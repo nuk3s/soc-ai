@@ -8,11 +8,12 @@ import {
   Filter,
   RefreshCw,
   Scale,
-  Server,
+  Network,
   UserCheck,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { usePageScroll, scrollBoxOf } from '../lib/pageScroll';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { StatusTag } from '../components/Badges';
 import { Checkbox, Select } from '../components/Controls';
@@ -25,7 +26,10 @@ import {
 import { ListToolbar } from '../components/ListToolbar';
 import { Panel, PanelHeader } from '../components/Panel';
 import { RoleChoice } from '../components/RoleChoice';
-import { EmptyState, ErrorState, Freshness, LoadingInline, LoadingState, StaleNotice } from '../components/States';
+import { Button } from '../components/ui/Button';
+import { PageHeader } from '../components/ui/PageHeader';
+import { StateChip } from '../components/ui/Chip';
+import { EmptyState, ErrorState, Freshness, PendingCount, SkeletonRows, StaleNotice } from '../components/States';
 import {
   bulkSetDossierOverride,
   clearDossierOverride,
@@ -42,7 +46,6 @@ import {
 } from '../lib/api';
 import { cn } from '../lib/cn';
 import { demoBlocked, useDemo } from '../lib/demo';
-import { roleAccent } from '../lib/hostColors';
 import {
   fieldLabel,
   machineRoleView,
@@ -58,25 +61,27 @@ import {
   listHref,
   machineHref,
   machineQuery,
+  nextSortDir,
   patchListParams,
   readListState,
+  hostsListPlace,
   rememberListScroll,
   rememberListUrl,
-  savedListScroll,
-  scrollParent,
   type HostsListState,
   type HostsLocationState,
   type ListSweep,
 } from '../lib/hostsList';
 import { plural } from '../lib/plural';
 import { SHOWN_ERRORS, sweepErrorList, sweepFailureSentence } from '../lib/sweepErrors';
-import { absTime, ago, timeTitle } from '../lib/timeRange';
+import { absTime, ago, timeTitle, utcStamp } from '../lib/timeRange';
+import { UtcTime } from '../components/UtcTime';
 import { useListSelection } from '../lib/useListSelection';
 import { useSavedViews } from '../lib/useSavedViews';
 import type {
   DossierConflictKind,
   DossierConflictRow,
   DossierRefreshStatus,
+  MachineCampaign,
   MachineRow,
   MachineSortKey,
   MachineSummary,
@@ -196,37 +201,37 @@ function ConflictRow({ c }: { c: DossierConflictRow }) {
   const yours = laneText(c.operator_value, c.operator_value_json);
   const theirs = laneText(c.inferred_value, c.inferred_value_json);
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border-faint px-3.5 py-2 text-[12.5px] last:border-0">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border-faint px-3.5 py-2 text-body last:border-0">
       <Link
         // ?field= is the host page's highlight target. The host page resolves
         // the address to its machine and keeps the address in focus.
         to={`/hosts/${encodeURIComponent(c.ip)}?field=${encodeURIComponent(c.field)}`}
-        className="flex-none font-mono text-[12px] font-semibold text-accent hover:underline"
+        className="flex-none font-mono text-meta font-semibold text-accent hover:underline"
       >
         {`${c.ip} · ${fieldLabel(c.field).toLowerCase()}`}
       </Link>
       {c.kind && (
-        <span className="flex-none text-[11px] text-faint" title={CONFLICT_KIND_HELP[c.kind]}>
+        <span className="flex-none text-micro text-faint" title={CONFLICT_KIND_HELP[c.kind]}>
           {c.kind}
         </span>
       )}
       <span className="flex min-w-0 items-center gap-1.5">
-        <span className="flex-none text-[11px] text-faint">yours</span>
-        <span className="min-w-0 break-all font-mono text-[11.5px] text-text-2">{yours ?? 'none'}</span>
+        <span className="flex-none text-micro text-faint">yours</span>
+        <span className="min-w-0 break-all font-mono text-meta text-text-2">{yours ?? 'none'}</span>
       </span>
       <span className="flex min-w-0 items-center gap-1.5">
-        <span className="flex-none text-[11px] text-faint">sweep</span>
-        <span className="min-w-0 break-all font-mono text-[11.5px] text-text-2">{theirs ?? 'none'}</span>
+        <span className="flex-none text-micro text-faint">sweep</span>
+        <span className="min-w-0 break-all font-mono text-meta text-text-2">{theirs ?? 'none'}</span>
       </span>
       <span
-        className="flex-none text-[11px] text-faint"
+        className="flex-none text-micro text-faint"
         title="The number of sweeps that reached this conclusion. The count starts at the time the disagreement opened."
       >
         seen {c.observations}x
       </span>
       {c.identity_rebound_at && (
         <span
-          className="flex-none text-[11px] font-semibold text-warn"
+          className="flex-none text-micro font-semibold text-warn"
           title={`A different host appears to hold this address since ${absolute(c.identity_rebound_at)}. The declaration may describe a host that has moved.`}
         >
           rebound
@@ -259,6 +264,9 @@ interface FilterGroup {
  * A small filter menu in a column header. The button shows the filter is on;
  * the menu lists each choice with its count where the summary has one.
  */
+/** The widest a column filter menu grows, in px. */
+const MENU_MAX_W = 320;
+
 function HeaderFilter({
   name,
   groups,
@@ -309,7 +317,9 @@ function HeaderFilter({
         setAt(
           align === 'right'
             ? { top: rect.bottom + 4, right: Math.max(8, window.innerWidth - rect.right) }
-            : { top: rect.bottom + 4, left: rect.left },
+            : // The menu stays inside the window: at most MENU_MAX_W wide,
+              // and it moves left when the button sits near the right edge.
+              { top: rect.bottom + 4, left: Math.max(8, Math.min(rect.left, window.innerWidth - MENU_MAX_W - 8)) },
         );
       }
     }
@@ -328,7 +338,7 @@ function HeaderFilter({
         title={active ? `The ${name.toLowerCase()} filter is on.` : `Filter by ${name.toLowerCase()}.`}
         onClick={toggle}
         className={cn(
-          'flex items-center rounded-[4px] p-[3px]',
+          'flex items-center rounded-chip p-1',
           active ? 'bg-accent/15 text-accent' : 'text-faint hover:text-text-2',
         )}
       >
@@ -340,19 +350,22 @@ function HeaderFilter({
           aria-label={`${name} filter`}
           style={at ? { position: 'fixed', top: at.top, left: at.left, right: at.right } : undefined}
           className={cn(
-            'z-50 min-w-[200px] rounded-card border border-border-strong bg-surface-card p-1 text-left normal-case tracking-normal shadow-palette',
+            // A sensible width (seams Y8): the note of the Role filter set
+            // the width of the menu, and the menu reached the right edge of
+            // the window at 1440 px. The note and the labels wrap whole.
+            'z-50 w-max min-w-[200px] max-w-[min(320px,calc(100vw-16px))] rounded-panel border border-border-strong bg-surface-card p-1 text-left normal-case tracking-normal shadow-palette',
             !at && 'absolute left-0 top-full mt-1',
           )}
         >
           {groups.map((g, gi) => (
             <div key={g.label ?? gi} role="group" aria-label={g.label ?? name}>
               {g.label && (
-                <div className="px-2 pb-0.5 pt-1.5 text-[10px] font-semibold uppercase tracking-[.06em] text-faint">
+                <div className="px-2 pb-0.5 pt-1.5 text-micro font-semibold uppercase tracking-caps text-faint">
                   {g.label}
                 </div>
               )}
               {g.note && (
-                <div data-testid="filter-group-note" className="px-2 pb-1 text-[10.5px] text-faint">
+                <div data-testid="filter-group-note" className="px-2 pb-1 text-micro text-faint">
                   {g.note}
                 </div>
               )}
@@ -366,14 +379,14 @@ function HeaderFilter({
                     g.onChange(o.value);
                     setOpen(false);
                   }}
-                  className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-[12px] font-normal text-text-2 hover:bg-surface-hover hover:text-text"
+                  className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-meta font-normal text-text-2 hover:bg-surface-hover hover:text-text"
                 >
                   <span className="flex w-3 flex-none justify-center text-accent">
                     {g.value === o.value && <Check size={11} />}
                   </span>
-                  <span className="flex-1">{o.label}</span>
+                  <span className="min-w-0 flex-1 break-words">{o.label}</span>
                   {o.count != null && (
-                    <span className="font-mono text-[10.5px] text-faint">{o.count.toLocaleString()}</span>
+                    <span className="font-mono text-micro text-faint">{o.count.toLocaleString()}</span>
                   )}
                 </button>
               ))}
@@ -394,59 +407,167 @@ interface Column {
   title?: string;
   /** The window that the header states after its label: "Findings · 7d". */
   scope?: string;
+  /** The header states the window on a line under its label. */
+  scopeBelow?: boolean;
 }
 
 /** The hover of the Findings header: what each count counts, and its window. */
 export const FINDINGS_HEADER_TITLE =
-  'Confirmed: the true positive verdicts on this machine in the last 7 days. Open leads: the leads that name this machine and are open or hunting now.';
+  'The work on this machine. Wait on you: the true positives of this machine that wait on a decision, at any age. Open leads: the leads that name this machine and are open or hunting now, at any age. Departures: the departures from the baseline in the last 7 days.';
 
-/** The window of the confirmed count of the Findings header: "Findings ·
- *  7d". The column counted 7 days and the header said no window (dogfood
- *  2026-11-17, N15). An older server sends no window, and the header then
- *  states none. */
-export function findingsWindow(rows: readonly { findings?: { days: number } | null }[]): string | undefined {
-  const days = rows.find((r) => r.findings)?.findings?.days;
-  return days ? `${days}d` : undefined;
+/** The window of one count in words: "in 7 days", or "at any age". */
+export function countWindowWords(days: number | null | undefined): string {
+  return typeof days === 'number' ? `in ${days} ${days === 1 ? 'day' : 'days'}` : 'at any age';
 }
 
+/** The order of the attention preset, in one sentence. */
+/** The note over the list when the last seen order follows the sweep. */
+export const SWEEP_ORDER_NOTE =
+  'The order follows the last sweep. Each cell shows the newest grid event of its machine.';
+
+export const ATTENTION_ORDER_TITLE =
+  'Sort the machines by the work on them: true positives that wait, then open leads, then departures in 7 days, then a campaign.';
+
+/** The one look and the one text of the two show-all controls. The head
+ *  read a bold "Show all." in the panel title and the foot a plain "show all
+ *  machines" (walk 3, objects-x9). */
+const SHOW_ALL_CLASS = 'font-normal normal-case text-accent underline-offset-2 hover:underline';
+const SHOW_ALL_WORDS = 'Show all machines.';
+
 const COLUMNS: Column[] = [
-  { key: 'name', label: 'Host', width: 'w-[19%]' },
-  { key: 'address', label: 'Address', width: 'w-[14%]' },
-  { key: 'agent', label: 'Agent', width: 'w-[13%]' },
-  { key: 'role', label: 'Role', width: 'w-[15%]' },
+  // The table fits the content of a 1100 px window, about 838 px, with no
+  // cut cell (review 2026-12-05, objects-19). The widths sum to 95%, so the
+  // 38 px select column fits beside them. A percentage resolves against the
+  // width of the table, so the Address column holds the longest IPv4 address
+  // (15 characters, 120 px) on one line at the narrowest table.
+  //
+  // The Host column is the link of a machine with no name, its address
+  // (objects-10). It takes 1% from Agent and 1% from Work. The Host cell has
+  // no right padding, because the Address cell pads its left, so an address
+  // of 13 characters holds one line at 1100 px. A right-aligned head has a
+  // narrow left padding, so First seen holds its sort and filter buttons
+  // (review 2026-12-06, objects-r10). Work at 15% holds "2 true positives
+  // wait on you" on one line at 1440 px.
+  { key: 'name', label: 'Host', width: 'w-[14%]' },
+  { key: 'address', label: 'Address', width: 'w-[17%]' },
+  { key: 'agent', label: 'Agent', width: 'w-[10%]' },
+  { key: 'role', label: 'Role', width: 'w-[10%]' },
   // L2: the security column. The list had none, and a machine with 27 true
   // positive investigations read like every other row (review 2026-11-12).
-  { key: 'findings', label: 'Findings', width: 'w-[11%]', title: FINDINGS_HEADER_TITLE },
-  { key: 'events', label: 'Events', right: true, width: 'w-[8%]' },
+  // The two counts of the cell have two windows, so each line states its
+  // own window and the header states none (study 2026-11-22, C15).
+  // The column sorts on the attention order, so the arrow of the header and
+  // the values of the cell agree (study 2026-11-22, C14).
+  { key: 'attention', label: 'Work', width: 'w-[15%]', title: FINDINGS_HEADER_TITLE },
+  // First seen takes 1% from Events, so its head holds one line with its
+  // sort and filter marks (walk 3, objects-x9).
+  { key: 'events', label: 'Events', right: true, width: 'w-[10%]' },
   { key: 'first_seen', label: 'First seen', right: true, width: 'w-[10%]' },
-  { key: 'last_seen', label: 'Last seen', right: true, width: 'w-[10%]' },
+  { key: 'last_seen', label: 'Last seen', right: true, width: 'w-[9%]' },
 ];
 
-/** The Findings cell: confirmed threats first, then the open leads. Red marks
- *  a confirmed threat only. */
+/** The columns of the table, with the window of the Events column in its
+ *  header: the events that the last sweep counted, in the days before it
+ *  (review 2026-12-05, objects-12). The column read "0" beside a campaign of
+ *  903 alerts and stated no window. An older server sends no window, and the
+ *  header then names the sweep. */
+export function hostColumns(lookbackDays: number | null | undefined, lastSweepAt: string | null | undefined): Column[] {
+  const days = typeof lookbackDays === 'number' && lookbackDays > 0 ? lookbackDays : null;
+  const when = lastSweepAt ? ` of ${utcStamp(lastSweepAt)}` : '';
+  return COLUMNS.map((col) =>
+    col.key === 'events'
+      ? {
+          ...col,
+          scope: days ? `${days} days` : 'sweep window',
+          scopeBelow: true,
+          title: days
+            ? `The events that the sweep${when} counted for this machine, in the ${days} days before it.`
+            : `The events that the sweep${when} counted for this machine.`,
+        }
+      : col,
+  );
+}
+
+/** The Work cell: what waits on the analyst first, then the open leads and
+ *  the departures of 7 days. These are the counts of the attention order, in
+ *  that order, so the cell shows the values that the order reads. The Host
+ *  cell names the campaign, the last key of the order. Red marks a true
+ *  positive that waits. Each count states its window.
+ *
+ *  The cell also stated the true positives of 7 days, in red when none of
+ *  them waited (review R17). The order has no key for that count, so a red
+ *  row sorted among the rows that read "none". A server that sends `waiting`
+ *  sorts on the attention order, and the cell leaves that count out. An
+ *  older server sends no `waiting`, and its cell keeps the count. */
 function FindingsCell({ row }: { row: MachineRow }) {
   const f = row.findings;
   if (!f) {
     return (
-      <span className="text-[12px] text-faint" title="This server sends no findings count.">
+      <span className="text-meta text-faint" title="This server sends no findings count.">
         not counted
       </span>
     );
   }
-  if (f.confirmed === 0 && f.open_leads === 0) {
+  // Each count with its own window. An older server sends the two counts in
+  // `findings` alone, with the window of the true positives.
+  const tps = row.waiting
+    ? { count: 0, days: null }
+    : (row.true_positives ?? { count: f.confirmed, days: f.days });
+  const allLeads = row.open_leads ?? { count: f.open_leads, days: null };
+  // The leads that wait on a decision, by the rule of Needs you. They are a
+  // part of the open leads, so the neutral line counts the rest. The cell
+  // named a lead that waits as "1 open lead" while the host page and Needs
+  // you said that it waits (walk 2026-12-06, objects-w1). An older server
+  // sends no count, and its cell keeps the one line.
+  const leadsWaiting = Math.min(row.leads_waiting?.count ?? 0, allLeads.count);
+  const leads = { ...allLeads, count: allLeads.count - leadsWaiting };
+  const waiting = row.waiting?.count ?? 0;
+  const departures = row.departures ?? { count: 0, days: null };
+  // The campaign of the machine waits on a decision: the server sends only
+  // an active campaign, and one with no decision waits. The true positives
+  // that the campaign holds are no part of `waiting`, so the cell named no
+  // campaign while the host page and Needs you did (review 2026-12-06,
+  // objects-f2). The line counts in the check of "none".
+  const campaignWaits = row.campaign && row.campaign.decision === null ? row.campaign : null;
+  if (tps.count === 0 && leads.count === 0 && leadsWaiting === 0 && waiting === 0 && departures.count === 0 && !campaignWaits) {
     return (
-      <span className="text-[12px] text-faint" title={FINDINGS_HEADER_TITLE}>
+      <span className="text-meta text-faint" title={FINDINGS_HEADER_TITLE}>
         none
       </span>
     );
   }
   return (
-    <div data-testid={`machine-findings-${row.key}`} className="text-[12px] leading-[1.4]" title={FINDINGS_HEADER_TITLE}>
-      {f.confirmed > 0 && (
-        <div className="font-semibold text-danger">{`${f.confirmed} confirmed in ${f.days} days`}</div>
+    <div data-testid={`machine-findings-${row.key}`} className="text-meta leading-[1.4]" title={FINDINGS_HEADER_TITLE}>
+      {/* Both lines state a wait on the analyst, so both are amber. Red is
+          for a threat only, and a wait is no verdict chip (review
+          2026-12-06, round 3, O2). */}
+      {waiting > 0 && (
+        <div data-testid="machine-waiting" className="font-medium text-warn">
+          {waiting === 1 ? '1 true positive waits on you' : `${waiting.toLocaleString()} true positives wait on you`}
+        </div>
       )}
-      {f.open_leads > 0 && (
-        <div className="text-text-2">{plural(f.open_leads, 'open lead')}</div>
+      {campaignWaits && (
+        <div data-testid="machine-campaign-waits" className="font-medium text-warn">
+          {`Campaign ${campaignWaits.id} waits on you`}
+        </div>
+      )}
+      {leadsWaiting > 0 && (
+        <div data-testid="machine-leads-waiting" className="font-medium text-warn">
+          {leadsWaiting === 1 ? '1 lead waits on you' : `${leadsWaiting.toLocaleString()} leads wait on you`}
+        </div>
+      )}
+      {tps.count > 0 && (
+        <div className={waiting > 0 ? 'text-text-2' : 'font-semibold text-danger'}>
+          {`${plural(tps.count, 'true positive')} ${countWindowWords(tps.days)}`}
+        </div>
+      )}
+      {leads.count > 0 && (
+        <div className="text-text-2">{`${plural(leads.count, 'open lead')} ${countWindowWords(leads.days)}`}</div>
+      )}
+      {departures.count > 0 && (
+        <div data-testid="machine-departures" className="text-warn">
+          {`${plural(departures.count, 'departure')} ${countWindowWords(departures.days)}`}
+        </div>
       )}
     </div>
   );
@@ -481,26 +602,32 @@ function SortHeader({
 }) {
   const active = state.sort === col.key;
   const ariaSort = active ? (state.dir === 'asc' ? 'ascending' : 'descending') : 'none';
-  const nextDir = active ? (state.dir === 'asc' ? 'desc' : 'asc') : FIRST_DIR[col.key];
+  const nextDir = nextSortDir(state, col.key);
   return (
     <th
       scope="col"
       aria-sort={ariaSort}
       title={col.title}
-      className={cn('px-2.5 py-[9px] font-semibold', col.width, col.right ? 'text-right' : 'text-left')}
+      className={cn('py-2 font-semibold', col.width, col.right ? 'pl-1.5 pr-2.5 text-right' : 'px-2.5 text-left')}
     >
-      <span className={cn('inline-flex items-center gap-1', col.right && 'justify-end')}>
+      {/* The label, the sort mark and the filter sit 2 px apart: the filter
+          of First seen stood 5 px into Last seen at 1100 px (review
+          2026-12-06, objects-r10). */}
+      <span className={cn('inline-flex items-center gap-0.5', col.right && 'justify-end')}>
         <button
           type="button"
           onClick={() => onSort(col.key)}
           title={`Sort by ${col.label.toLowerCase()}, ${nextDir === 'asc' ? 'ascending' : 'descending'}.`}
           className={cn(
-            'inline-flex items-center gap-1 uppercase tracking-[.06em] hover:text-text-2',
+            // On a wide screen the head keeps one line. FIRST SEEN wrapped on
+            // two lines beside its icons at 1440 px (walk 3, objects-x9). At
+            // 1100 px a head of one line overran its column, so it wraps.
+            'inline-flex items-center gap-0.5 uppercase tracking-caps hover:text-text-2 xl:whitespace-nowrap',
             active && 'text-text-2',
           )}
         >
           {col.label}
-          {col.scope && <span data-testid={`header-scope-${col.key}`}>{` · ${col.scope}`}</span>}
+          {col.scope && !col.scopeBelow && <span data-testid={`header-scope-${col.key}`}>{` · ${col.scope}`}</span>}
           {active ? (
             state.dir === 'asc' ? (
               <ChevronUp size={11} aria-hidden="true" />
@@ -513,22 +640,38 @@ function SortHeader({
         </button>
         {filter}
       </span>
+      {/* A window that does not fit beside a narrow label goes on its own
+          line, in plain words (objects-12). */}
+      {col.scope && col.scopeBelow && (
+        <span data-testid={`header-scope-${col.key}`} className="block font-normal text-faint">
+          {col.scope}
+        </span>
+      )}
     </th>
   );
 }
 
 // ---- one machine row --------------------------------------------------------
 
+function hasFlags(row: MachineRow): boolean {
+  const f = row.flags;
+  return (f.broken && !row.build_error) || f.conflict || f.rebound || f.new || f.declared;
+}
+
 function RowFlags({ row }: { row: MachineRow }) {
   const f = row.flags;
-  if (!f.broken && !f.conflict && !f.rebound && !f.new && !f.declared) return null;
+  if (!hasFlags(row)) return null;
   return (
     <span className="flex flex-none items-center gap-1">
-      {f.broken && (
+      {/* A failed sweep is a fault of the system, not a threat: the mark is
+          dim. A row with the sentence of the failure states it once, with
+          the mark in front of the sentence (review 2026-12-06, round 3,
+          O3). */}
+      {f.broken && !row.build_error && (
         <span
           title="The sweep cannot build this machine. The last build failed or never ran."
           aria-label="build failed"
-          className="flex items-center text-danger"
+          className="flex items-center text-dim"
         >
           <AlertTriangle size={11} />
         </span>
@@ -542,11 +685,11 @@ function RowFlags({ row }: { row: MachineRow }) {
           <Scale size={11} />
         </span>
       )}
+      {/* "rebound" and "new" are facts of the row, not a wait and not a
+          thing to press: plain words with no box (design system 2026-12-05,
+          the amber rule and the accent rule). */}
       {f.rebound && (
-        <span
-          title="A different machine may hold this address now."
-          className="rounded-chip border border-warn/40 px-1 font-mono text-[9.5px] font-semibold text-warn"
-        >
+        <span title="A different machine may hold this address now." className="text-micro font-medium text-text-2">
           rebound
         </span>
       )}
@@ -560,10 +703,7 @@ function RowFlags({ row }: { row: MachineRow }) {
         </span>
       )}
       {f.new && (
-        <span
-          title="First seen in the last 7 days."
-          className="rounded-chip border border-accent/40 px-1 font-mono text-[9.5px] font-semibold text-accent"
-        >
+        <span title="First seen in the last 7 days." className="text-micro font-medium text-text-2">
           new
         </span>
       )}
@@ -575,7 +715,7 @@ function RoleCell({ row }: { row: MachineRow }) {
   const view = machineRoleView(row.role);
   if (view.state === 'unknown') {
     return (
-      <span data-testid="role-unknown" className="text-[12px] text-faint" title={view.title}>
+      <span data-testid="role-unknown" className="text-meta text-faint" title={view.title}>
         unknown
       </span>
     );
@@ -591,15 +731,20 @@ function RoleCell({ row }: { row: MachineRow }) {
         title={view.title}
         className="inline-flex max-w-full flex-wrap items-baseline gap-x-1.5"
       >
+        {/* The guess and its words are neutral. Amber is for a wait on the
+            analyst, and the Work column holds that (review 2026-12-05,
+            objects-9). */}
         <span
           data-testid="role-guess"
-          className="inline-flex max-w-full items-center gap-1.5 whitespace-normal break-words rounded-chip border border-warn/40 bg-warn/[0.08] px-1.5 py-px text-[12px] font-medium text-warn"
+          className="max-w-full text-meta font-medium text-text-2 [overflow-wrap:normal]"
         >
-          <span className="h-1.5 w-1.5 flex-none rounded-full bg-warn" />
           {view.guess ?? view.qualifier ?? view.text}
         </span>
         {view.guess && (
-          <span data-testid="role-qualifier" className="text-[10.5px] text-warn">
+          <span
+            data-testid="role-qualifier"
+            className="text-meta text-faint"
+          >
             {view.qualifier}
           </span>
         )}
@@ -607,18 +752,39 @@ function RoleCell({ row }: { row: MachineRow }) {
     );
   }
   return (
-    <span className="inline-flex max-w-full items-baseline gap-1.5" title={view.title}>
-      <span
-        className={cn(
-          'inline-flex max-w-full flex-wrap rounded-chip border px-1.5 py-px text-[12px] font-medium',
-          roleAccent(view.accent),
-        )}
-      >
+    <span className="inline-flex max-w-full flex-wrap items-baseline gap-x-1.5" title={view.title}>
+      {/* A role is no condition, so the chip is neutral (design system,
+          2026-12-05). The note wraps under a long role, so the role keeps
+          the width of the cell (objects-19). The role is words with no
+          chip: a declared role of four words wrapped to a chip of four
+          lines at 1100 px (review 2026-12-06). */}
+      <span data-testid="role-words" className="max-w-full text-meta font-medium text-text-2 [overflow-wrap:normal]">
         {view.text}
       </span>
-      {view.note && <span className="text-[10.5px] text-faint">{view.note}</span>}
+      {view.note && <span className="text-micro text-faint">{view.note}</span>}
     </span>
   );
+}
+
+/** True when the agent name is the host name, by letter case. */
+function sameName(agent: string, host: string | null): boolean {
+  return Boolean(host) && agent.trim().toLowerCase() === (host ?? '').trim().toLowerCase();
+}
+
+/** A name with a break point after each hyphen and nowhere else:
+ *  "fleetserver-securityonion" wraps as "fleetserver-" and "securityonion". */
+function hyphenBreaks(name: string): ReactNode {
+  const parts = name.split('-');
+  return parts.map((part, i) => (
+    <Fragment key={i}>
+      {part}
+      {i < parts.length - 1 && (
+        <>
+          -<wbr />
+        </>
+      )}
+    </Fragment>
+  ));
 }
 
 function AddressCell({ row }: { row: MachineRow }) {
@@ -626,21 +792,79 @@ function AddressCell({ row }: { row: MachineRow }) {
   const others = row.addresses.filter((a) => a !== row.primary_ip);
   const unlisted = Math.max(0, more - others.length);
   const tip = `${others.join(', ')}${unlisted > 0 ? `${others.length ? ', ' : ''}and ${plural(unlisted, 'more address', 'more addresses')}` : ''}`;
+  // The address stays on one line, and the +N moves under it when the column
+  // has no room. The cell broke "10.20.30.254" into "10.20.30.2" and "54"
+  // beside its +1 (walk O11).
   return (
-    <span className="inline-flex min-w-0 items-baseline gap-1.5">
-      <span className="break-all font-mono text-[12.5px] text-text">{row.primary_ip}</span>
-      {more > 0 && (
+    <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1.5">
+      {/* An IPv6 address of up to 39 characters is wider than the column.
+          It breaks after a colon, so it never runs over the Agent cell
+          (review 2026-12-06, objects-r4). An IPv4 address stays whole. */}
+      <span
+        data-testid={`address-primary-${row.key}`}
+        className={cn(
+          'font-mono text-body text-text',
+          row.primary_ip.includes(':') ? 'min-w-0 [overflow-wrap:anywhere]' : 'whitespace-nowrap',
+        )}
+      >
+        {row.primary_ip.includes(':')
+          ? row.primary_ip.split(':').map((part, i) => (
+              <Fragment key={i}>
+                {i > 0 && (
+                  <>
+                    :<wbr />
+                  </>
+                )}
+                {part}
+              </Fragment>
+            ))
+          : row.primary_ip}
+      </span>
+      {/* A machine with two addresses shows the second one in full. A
+          "+1" hid it, and its press opened the host page (walk 4,
+          objects-y8). More addresses keep the count. */}
+      {more === 1 && others.length === 1 ? (
+        <span
+          data-testid="address-second"
+          title="The second address of this machine."
+          className="basis-full whitespace-nowrap font-mono text-meta text-dim"
+        >
+          {others[0]}
+        </span>
+      ) : more > 0 && (
         <span
           data-testid="address-more"
           title={tip}
           aria-label={`${plural(more, 'more address', 'more addresses')}: ${tip}`}
-          className="flex-none rounded-chip border border-border-2 px-1 font-mono text-[10.5px] text-dim"
+          className="flex-none rounded-chip border border-border-2 px-1 font-mono text-micro text-dim"
         >
           +{more}
         </span>
       )}
     </span>
   );
+}
+
+/** " · actor", " · target" or " · actor and target" after the campaign
+ *  number of a row. An earlier server sends no role (objects-10). A machine
+ *  that is no party reads " · named by an investigation" (walk 3, objects-x3). */
+function campaignRoleWords(role: MachineCampaign['role']): string {
+  if (role === 'actor') return '· actor';
+  if (role === 'target') return '· target';
+  if (role === 'both') return '· actor and target';
+  if (role === 'named') return '· named by an investigation';
+  return '';
+}
+
+/** The parts of the campaign chip of a row: "Campaign 1", "· actor",
+ *  "· authorized". A narrow cell wraps the chip between two parts, never
+ *  inside one, so no line ends on a dot (review 2026-12-06, round 3, O10). */
+function campaignChipParts(c: {
+  id: number;
+  role?: MachineCampaign['role'];
+  decision?: string | null;
+}): string[] {
+  return [`Campaign ${c.id}`, campaignRoleWords(c.role), c.decision === 'authorized' ? '· authorized' : ''].filter(Boolean);
 }
 
 function MachineTableRow({
@@ -653,11 +877,15 @@ function MachineTableRow({
   sweep,
   tourAnchor,
   lastEvent,
+  sortedOnShown = false,
 }: {
   row: MachineRow;
   /** The newest grid event of the row, read live for the page. Null when
    *  the read failed or found none in its window. */
   lastEvent?: string | null;
+  /** True when the server sorted the list on the last seen it sends. The
+   *  cell then shows that value, so the order follows the cell. */
+  sortedOnShown?: boolean;
   selectable: boolean;
   selected: boolean;
   onToggle: () => void;
@@ -689,7 +917,7 @@ function MachineTableRow({
     >
       {selectable && (
         <td
-          className="relative z-[1] w-[28px] px-2.5 py-[9px] align-middle"
+          className="relative z-[1] w-[28px] px-2.5 py-2 align-middle"
           onClick={(e) => {
             e.stopPropagation();
             onToggle();
@@ -702,7 +930,7 @@ function MachineTableRow({
           />
         </td>
       )}
-      <td className="min-w-0 px-2.5 py-[9px] align-middle">
+      <td className="min-w-0 py-2 pl-2.5 pr-0 align-middle">
         <div className="flex min-w-0 items-center gap-1.5">
           {/* The one tab stop per row. The whole row is a link for a mouse;
               this is the link for a keyboard. */}
@@ -715,103 +943,182 @@ function MachineTableRow({
             }}
             aria-label={`${row.name ?? 'No name'}, ${row.primary_ip}`}
             data-testid={`machine-link-${row.key}`}
-            className={cn(
-              "min-w-0 break-words text-[12.5px] after:absolute after:inset-0 after:content-[''] hover:text-accent focus-visible:text-accent",
-              row.name ? 'font-mono text-text' : 'italic text-faint',
-            )}
+            className="min-w-0 break-words font-mono text-body text-text after:absolute after:inset-0 after:content-[''] hover:text-accent focus-visible:text-accent"
           >
-            {row.name ?? 'no name'}
+            {/* A machine with no name is its address. The link read the
+                italic words "no name" on 30 rows, and the rows could not be
+                told apart in the first column (review 2026-12-06,
+                objects-10). The words move to the line under it. */}
+            {row.name ?? row.primary_ip}
           </Link>
-          <span className="relative z-[1]">
-            <RowFlags row={row} />
-          </span>
         </div>
-        {row.name && source && (
-          <div className="text-[10.5px] text-faint" title={nameSourceTitle(row.name_source)}>
-            {source}
+        {/* The second line: the source of the name, or "no name", and the
+            flags of the machine. The flags sat beside the name, and an
+            address of 13 characters then wrapped at 1100 px. */}
+        {(source || !row.name || hasFlags(row)) && (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5">
+            {row.name && source && (
+              <span className="text-micro text-faint" title={nameSourceTitle(row.name_source)}>
+                {source}
+              </span>
+            )}
+            {!row.name && <span className="text-micro text-faint">no name</span>}
+            <span className="relative z-[1] empty:hidden">
+              <RowFlags row={row} />
+            </span>
           </div>
+        )}
+        {/* The campaign of the machine, so a party of an authorized test
+            reads as one (study 2026-11-22, C15). */}
+        {row.campaign && (
+          <Link
+            to={row.campaign.href}
+            onClick={(e) => e.stopPropagation()}
+            data-testid={`machine-campaign-${row.key}`}
+            title={`${row.campaign.title}. The newest active campaign where this machine is a party. Open the campaign.`}
+            className="relative z-[1] mt-0.5 inline-flex max-w-full flex-wrap items-center gap-x-1 gap-y-0.5 text-meta text-text-2 transition-colors duration-120 ease-out hover:text-accent"
+          >
+            {/* One line: the number of the campaign. The title is the hover
+                (review 2026-12-05, objects-10). It wrapped to three lines. */}
+            {/* The chip stays in its column: at 1100 px "Campaign 1 · actor"
+                ran past the Host column into Address on one line that did
+                not wrap. The words now wrap inside the chip, and each part
+                keeps its words whole (review 2026-12-06, round 3, O10). */}
+            {/* The chip is the number of the campaign, whole on one line.
+                The role and the decision follow it as dim words, and a wrap
+                falls between them and the chip. The chip broke inside
+                itself: "· actor" stood on a second line of its wash (walk
+                2026-12-06, objects-w10 and round 3, O10). */}
+            <span data-testid="machine-campaign-words" className="contents">
+              {campaignChipParts(row.campaign).map((part, i) => (
+                <Fragment key={part}>
+                  {i > 0 && ' '}
+                  {i === 0 ? (
+                    <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-chip bg-surface-3 px-1.5">
+                      <Network size={11} aria-hidden className="flex-none text-faint" />
+                      {part}
+                    </span>
+                  ) : (
+                    <span className="whitespace-nowrap text-dim">{part}</span>
+                  )}
+                </Fragment>
+              ))}
+            </span>
+          </Link>
         )}
         {/* The sweep failure, in a sentence. The view printed
             "<address>: TimeoutError:" (dogfood 2026-10-06). */}
+        {/* A failed sweep is a fault of the tool, not a threat, so it is
+            dim with a mark: red stays for the true positives that wait
+            (review 2026-12-05, objects-9). */}
         {row.build_error && (
           <div
             data-testid={`machine-build-error-${row.key}`}
-            className="relative z-[1] text-[11px] leading-[1.4] text-danger"
+            className="relative z-[1] flex items-start gap-1 text-meta text-dim"
             title={row.build_error}
           >
-            {sweepFailureSentence(row.build_error)}
+            <AlertTriangle size={11} aria-label="build failed" className="mt-0.5 flex-none text-dim" />
+            <span className="min-w-0 break-words">{sweepFailureSentence(row.build_error)}</span>
           </div>
         )}
       </td>
-      <td className="min-w-0 px-2.5 py-[9px] align-middle">
+      <td className="min-w-0 px-2.5 py-2 align-middle">
         <span className="relative z-[1]">
           <AddressCell row={row} />
         </span>
       </td>
-      <td className="min-w-0 px-2.5 py-[9px] align-middle">
+      <td className="min-w-0 px-2.5 py-2 align-middle">
         {row.agent ? (
           <div
             className="relative z-[1] min-w-0"
-            title={
+            title={`Agent ${row.agent.name}. ${row.agent.os ? `${row.agent.os}. ` : ''}${
               row.agent.last_report
                 ? `The agent last reported ${timeTitle(row.agent.last_report)}.`
                 : 'The agent has no report time on record.'
-            }
+            }`}
           >
-            <div className="flex min-w-0 items-center gap-1">
-              <span className="break-all font-mono text-[12px] text-text-2">{row.agent.name}</span>
+            {/* The name breaks only after a hyphen, and the stale mark moves
+                under a long name. The cell broke "securityonion" into
+                "securityonio" and "n" (walk O11). break-words is
+                overflow-wrap: break-word, which still breaks inside a word
+                that does not fit, so the defect came back at 1100 px (review
+                2026-12-06, objects-f9). A name equal to the host name is
+                not repeated: the hover of the cell names the agent. */}
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
+              {sameName(row.agent.name, row.name) ? (
+                <span data-testid={`agent-same-${row.key}`} className="text-meta text-faint">
+                  same name
+                </span>
+              ) : (
+                <span className="min-w-0 font-mono text-meta text-text-2 [overflow-wrap:normal]">
+                  {hyphenBreaks(row.agent.name)}
+                </span>
+              )}
+              {/* "stale" is a second fact: a neutral state chip, so "same
+                  name stale" does not read as one phrase (review
+                  2026-12-06, round 3, O4). */}
               {staleTitle && (
-                <span
-                  data-testid={`agent-stale-${row.key}`}
-                  className="relative z-[1] flex-none rounded-chip border px-1 py-px text-[9.5px] font-semibold text-warn"
-                  style={{ borderColor: 'rgba(210,153,34,.45)' }}
+                <StateChip
+                  tone="neutral"
+                  testId={`agent-stale-${row.key}`}
+                  className="relative z-[1]"
                   title={staleTitle}
                 >
                   stale
-                </span>
+                </StateChip>
               )}
             </div>
-            {row.agent.os && <div className="break-words text-[10.5px] text-faint">{row.agent.os}</div>}
+            {/* The OS name is in the hover of the cell. It stood under the
+                agent in up to three lines, and the rows ran from 50 to 110
+                px (walk 2026-12-06, objects-w10). A name cannot be cut (no
+                cut label), so the line goes. The search reads the OS. */}
           </div>
         ) : (
-          <span className="text-[12px] text-faint" title="No agent reports from this machine.">
+          <span className="text-meta text-faint" title="No agent reports from this machine.">
             none
           </span>
         )}
       </td>
-      <td className="min-w-0 px-2.5 py-[9px] align-middle">
+      <td className="min-w-0 px-2.5 py-2 align-middle">
         <span className="relative z-[1]">
           <RoleCell row={row} />
         </span>
       </td>
-      <td className="min-w-0 px-2.5 py-[9px] align-middle">
+      <td className="min-w-0 px-2.5 py-2 align-middle">
         <span className="relative z-[1]">
           <FindingsCell row={row} />
         </span>
       </td>
-      <td className="px-2.5 py-[9px] text-right align-middle font-mono text-[12px] text-dim">
+      <td className="px-2.5 py-2 text-right align-middle font-mono text-meta text-dim">
         {row.events.toLocaleString()}
       </td>
-      <td className="px-2.5 py-[9px] text-right align-middle font-mono text-[11.5px] text-faint">
+      <td className="px-2.5 py-2 text-right align-middle font-mono text-meta text-faint">
         <span className="relative z-[1]" title={row.first_seen ? timeTitle(row.first_seen) : absolute(null)}>
           {ago(row.first_seen)}
         </span>
       </td>
-      <td className="px-2.5 py-[9px] text-right align-middle font-mono text-[11.5px] text-faint">
+      <td className="px-2.5 py-2 text-right align-middle font-mono text-meta text-faint">
         {/* L2: the time of the last grid event. The stored last seen is the
             newest event the last sweep saw, so every row read the age of the
             sweep while the host page read "last grid event now" (review
             2026-11-12). The page reads the grid once for its rows. */}
+        {/* The last seen sort reads the value the server sends, so under that
+            sort the cell shows it and reads no second value (study
+            2026-11-22, C14). */}
         <span
           className="relative z-[1]"
           data-testid={`machine-last-seen-${row.key}`}
           title={
-            lastEvent && newestOf(lastEvent, row.last_seen) === lastEvent
-              ? `The newest grid event of this machine: ${timeTitle(lastEvent)}. The console read it from the grid with the page.`
-              : `The newest grid event that the last sweep saw: ${row.last_seen ? timeTitle(row.last_seen) : absolute(null)}.`
+            sortedOnShown
+              ? row.last_seen_from === 'grid'
+                ? `The newest grid event of this machine: ${row.last_seen ? timeTitle(row.last_seen) : absolute(null)}. The list read it from the grid and sorts on it.`
+                : `The newest grid event that the last sweep saw: ${row.last_seen ? timeTitle(row.last_seen) : absolute(null)}. The list sorts on it.`
+              : lastEvent && newestOf(lastEvent, row.last_seen) === lastEvent
+                ? `The newest grid event of this machine: ${timeTitle(lastEvent)}. The console read it from the grid with the page.`
+                : `The newest grid event that the last sweep saw: ${row.last_seen ? timeTitle(row.last_seen) : absolute(null)}.`
           }
         >
-          {ago(newestOf(lastEvent, row.last_seen))}
+          {ago(sortedOnShown ? row.last_seen : newestOf(lastEvent, row.last_seen))}
         </span>
       </td>
     </tr>
@@ -832,8 +1139,8 @@ function Pager({
   onPage: (page: number) => void;
 }) {
   return (
-    <div className="flex items-center justify-between border-t border-border px-[15px] py-2.5">
-      <span data-testid="hosts-pager" className="font-mono text-[11.5px] text-faint">
+    <div className="flex items-center justify-between border-t border-border px-4 py-2.5">
+      <span data-testid="hosts-pager" className="font-mono text-meta text-faint">
         {`${from} to ${to} of ${total.toLocaleString()}`}
       </span>
       <div className="flex items-center gap-1.5">
@@ -841,7 +1148,7 @@ function Pager({
           type="button"
           onClick={() => onPage(Math.max(1, page - 1))}
           disabled={page <= 1}
-          className="rounded-control border border-border-strong px-2.5 py-1 text-[11.5px] font-semibold text-dim hover:text-text disabled:opacity-40"
+          className="rounded-control border border-border-strong px-2.5 py-1 text-meta font-semibold text-dim hover:text-text disabled:opacity-40"
         >
           Previous
         </button>
@@ -849,7 +1156,7 @@ function Pager({
           type="button"
           onClick={() => onPage(page + 1)}
           disabled={to >= total}
-          className="rounded-control border border-border-strong px-2.5 py-1 text-[11.5px] font-semibold text-dim hover:text-text disabled:opacity-40"
+          className="rounded-control border border-border-strong px-2.5 py-1 text-meta font-semibold text-dim hover:text-text disabled:opacity-40"
         >
           Next
         </button>
@@ -920,7 +1227,7 @@ export function roleMenuNote(counts: MachineSummary | null, activity: string): s
   if (counts == null) return undefined;
   const base =
     activity === 'active'
-      ? `Counts in this list of ${plural(counts.machines, 'machine')} with events.`
+      ? `Counts in this list of ${plural(counts.machines, 'machine')} with events or open work.`
       : `Counts across all ${plural(counts.machines, 'machine')}.`;
   const guesses = Object.values(counts.role_guesses ?? {}).some((n) => n > 0);
   return guesses ? `${base} A guessed role also counts in "weak guess" or "old guess".` : base;
@@ -1043,9 +1350,19 @@ export function Hosts() {
   // The newest grid event of each row, in one read for the page. The list
   // reads the store and keeps working with the grid down. A failed read
   // leaves the time the last sweep saw.
-  const pageIps = Array.from(
-    new Set((list.data?.rows ?? []).flatMap((r) => [r.primary_ip, ...r.addresses]).filter(Boolean)),
-  ).slice(0, 200);
+  // Under the last seen sort the server sorted on a value it sends, and the
+  // cell shows it. The page then reads no second value.
+  // Only a grid read gives the value of the cell. A network over the read
+  // size, or a grid that did not answer, sorts on the last sweep: every cell
+  // then read the age of the sweep, so the page reads the grid for its rows
+  // as before and a note states the order.
+  const sortedOnShown = list.data?.last_seen_source === 'grid';
+  const sweepOrder = list.data?.last_seen_source === 'sweep';
+  const pageIps = sortedOnShown
+    ? []
+    : Array.from(
+        new Set((list.data?.rows ?? []).flatMap((r) => [r.primary_ip, ...r.addresses]).filter(Boolean)),
+      ).slice(0, 200);
   const pageIpsKey = pageIps.join(',');
   const lastEvents = useAsync(
     () => (pageIps.length > 0 ? getHostLastEvents(pageIps) : Promise.resolve(null)),
@@ -1162,53 +1479,20 @@ export function Hosts() {
   const shownTo = Math.min(offset + HOSTS_PAGE_SIZE, total);
 
   // ---- the way back: the list URL and the scroll position ------------------
-  const rootRef = useRef<HTMLDivElement>(null);
-  const scrollTop = useRef(0);
-  // A row click saves the position at the click. The machine page then takes
-  // the place of the long list, the pane is short, and its scroll goes to 0
-  // before the unmount cleanup runs. The cleanup must not write that 0 over
-  // the click (dogfood 2026-10-02: 1729, then 0 52 ms later).
-  const savedAtOpen = useRef(false);
+  // The place of the list is the place of this URL (lib/pageScroll.ts). The
+  // store starts with the rows and stops before the machine page takes the
+  // pane, so the clamp of the short pane writes no 0 over the place
+  // (dogfood 2026-10-02: 1729, then 0 52 ms later).
   const search = location.search;
-  const searchRef = useRef(search);
-  searchRef.current = search;
   useEffect(() => {
     rememberListUrl(search);
-    // A click that opened a new tab left the list here, on a new URL now.
-    savedAtOpen.current = false;
   }, [search]);
-  useEffect(() => {
-    const scroller = scrollParent(rootRef.current);
-    if (!scroller) return;
-    const onScroll = () => {
-      scrollTop.current = scroller.scrollTop;
-    };
-    scroller.addEventListener('scroll', onScroll, { passive: true });
-    return () => {
-      scroller.removeEventListener('scroll', onScroll);
-      if (!savedAtOpen.current) rememberListScroll(searchRef.current, scrollTop.current);
-    };
-  }, []);
+  const rootRef = usePageScroll(!!listData, hostsListPlace(search));
+  // A row click saves the place at the click.
   const saveScroll = () => {
-    const scroller = scrollParent(rootRef.current);
-    rememberListScroll(search, scroller?.scrollTop ?? scrollTop.current);
-    savedAtOpen.current = true;
+    const box = scrollBoxOf(rootRef.current);
+    if (box) rememberListScroll(search, box.scrollTop);
   };
-  // Restore once, after the rows for this URL have rendered. Before the rows
-  // load the page is too short to hold the old position.
-  const restored = useRef(false);
-  useEffect(() => {
-    if (restored.current || !listData) return;
-    restored.current = true;
-    const top = savedListScroll(search);
-    if (top == null || top <= 0) return;
-    const scroller = scrollParent(rootRef.current);
-    if (scroller) {
-      scroller.scrollTop = top;
-      scrollTop.current = top;
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [listData]);
   const linkState: HostsLocationState = { fromList: `/hosts${search}` };
 
   // ---- bulk declare --------------------------------------------------------
@@ -1390,7 +1674,7 @@ export function Hosts() {
     views.clearActive();
   };
   const onSort = (key: MachineSortKey) => {
-    const dir = state.sort === key ? (state.dir === 'asc' ? 'desc' : 'asc') : FIRST_DIR[key];
+    const dir = nextSortDir(state, key);
     update({ sort: key, dir });
     views.clearActive();
   };
@@ -1459,44 +1743,97 @@ export function Hosts() {
   if (state.conflict) activeChips.push({ key: 'conflict', label: 'A declaration and the sweep disagree' });
 
   const machines = kpis.data?.machines;
+  const columns = hostColumns(kpis.data?.lookback_days, kpis.data?.last_sweep_at);
+  const lastSweepAt = kpis.data?.last_sweep_at ?? null;
+  const sweepAsOf =
+    lastSweepAt &&
+    (listSweep.scheduleEnabled === false || Date.now() - Date.parse(lastSweepAt) > 48 * 60 * 60 * 1000)
+      ? lastSweepAt
+      : null;
   const addresses = kpis.data?.addresses;
 
   return (
-    <div ref={rootRef} className="px-[22px] pb-[60px] pt-5">
-      {/* page header */}
-      <div data-tour="hosts-header" className="mb-4">
-        <div className="flex items-baseline gap-3">
-          <div className="text-title">Hosts</div>
-          <Freshness at={list.lastUpdated} />
-        </div>
-        <div data-testid="hosts-count" className="mt-0.5 font-mono text-[12.5px] text-text-2">
-          {machines != null && addresses != null
-            ? `${plural(machines, 'machine')} · ${plural(addresses, 'address', 'addresses')}`
-            : kpis.error
-              ? 'The machine count could not be read.'
-              : <LoadingInline>Counting machines</LoadingInline>}
-        </div>
-        <div className="mt-0.5 max-w-[760px] text-[13px] text-dim">
-          One row is one machine. A machine holds every address that soc-ai ties to one device.
-          You can declare your own answers. Your declaration replaces the sweep answer.
-        </div>
-      </div>
+    <div ref={rootRef} className="px-6 pb-12 pt-5">
+      {/* page header: the title, the count with its scope and the freshness
+          (design system, 2026-12-05). The explainer of the list is in the
+          closed fold at the end of the page. */}
+      <PageHeader
+        title="Hosts"
+        tour="hosts-header"
+        className="mb-4"
+        sentence={
+          <span data-testid="hosts-count">
+            {machines != null && addresses != null ? (
+              <>
+                <span className="font-mono tabular-nums text-text-2">{machines.toLocaleString()}</span>
+                {` ${machines === 1 ? 'machine' : 'machines'} · `}
+                <span className="font-mono tabular-nums text-text-2">{addresses.toLocaleString()}</span>
+                {` ${addresses === 1 ? 'address' : 'addresses'}`}
+              </>
+            ) : kpis.error ? (
+              // One sentence for a failed count on each list page (walk
+              // 4, shell-y5).
+              'soc-ai could not read the count.'
+            ) : (
+              // A dim bar of fixed width until the count lands, as on every
+              // list header (review 2026-12-06, triage-w5).
+              <PendingCount label="Counting machines" />
+            )}
+          </span>
+        }
+        note={
+          // The list shows the state of the last sweep. "updated now" named
+          // the time of the read beside a sweep two months old (review
+          // 2026-12-05, objects-12). An old sweep, or no schedule, names the
+          // time of the state.
+          sweepAsOf ? (
+            <span data-testid="hosts-state-of">
+              State of <UtcTime iso={sweepAsOf} seconds={false} />.
+              {listSweep.scheduleEnabled === false && ' Automatic sweeps are off.'}
+            </span>
+          ) : (
+            <Freshness at={list.lastUpdated} />
+          )
+        }
+      />
 
       {list.failCount >= 2 && (
         <StaleNotice since={list.lastUpdated} onRefresh={list.refetch} className="mb-3" />
       )}
 
       {/* The shared list toolbar. Hidden on first run. The toolbar holds the
-          bulk bar and stays on screen while the operator selects rows. */}
+          bulk bar and stays on screen while the operator selects rows. The
+          sticky form adds no padding: a bottom pad of 4 px moved each row
+          under the pointer on the first tick (review 2026-12-06,
+          objects-x10). */}
       {!firstRun && (
         <div
           data-testid="hosts-toolbar"
           data-tour="hosts-toolbar"
           className={cn(
-            (selecting || bulkShown) && 'sticky top-0 z-20 bg-bg pb-1 shadow-[0_1px_0_rgba(0,0,0,.4)]',
+            (selecting || bulkShown) && 'sticky top-0 z-20 bg-bg shadow-[0_1px_0_rgba(0,0,0,.4)]',
           )}
         >
+          {sweepOrder && state.sort === 'last_seen' && (
+            <p data-testid="hosts-sort-note" className="mb-1 text-meta text-faint">
+              {SWEEP_ORDER_NOTE}
+            </p>
+          )}
           <ListToolbar
+            presetsLabel="Order"
+            presets={[
+              {
+                id: 'attention',
+                label: 'Attention order',
+                title: ATTENTION_ORDER_TITLE,
+                active: state.sort === 'attention',
+              },
+            ]}
+            onPreset={() => {
+              // The chip applies the order. It does not turn the order round.
+              update({ sort: 'attention', dir: FIRST_DIR.attention });
+              views.clearActive();
+            }}
             views={views.views}
             activeViewId={views.activeViewId}
             onApplyView={views.onApplyView}
@@ -1504,6 +1841,10 @@ export function Hosts() {
             onSaveView={views.onSaveView}
             viewError={views.error}
             saveViewUnavailable={views.unavailable}
+            // The reason sits in the hover of the disabled control: the
+            // sentence stood above the first row (review 2026-12-06,
+            // objects-r8).
+            saveViewNoteInHover
             search={{
               value: qInput,
               onChange: (v) => {
@@ -1553,18 +1894,19 @@ export function Hosts() {
                             title="A bulk declaration takes a role from this list. Declare a new role on the host page."
                           />
                         )}
-                        <button
-                          disabled={bulkBusy || !bulkValue.trim()}
+                        <Button
+                          variant="primary"
+                          size="md"
+                          disabled={!bulkValue.trim()}
+                          loading={bulkBusy}
+                          icon={<UserCheck size={14} />}
                           onClick={() => {
                             void declare();
                           }}
                           title="Declare this value on the primary address of every selected machine. Your value replaces the sweep value. The next rebuild keeps it."
-                          className="flex items-center gap-1.5 rounded-[7px] border px-[11px] py-1.5 text-[12.5px] font-semibold text-[#cfe0ff] disabled:opacity-50"
-                          style={{ background: 'rgba(75,139,245,.14)', borderColor: 'rgba(75,139,245,.4)' }}
                         >
-                          <UserCheck size={12} />
-                          {bulkBusy ? 'Declaring' : `Declare (${sel.count})`}
-                        </button>
+                          {`Declare (${sel.count})`}
+                        </Button>
                       </>
                     ),
                   }
@@ -1572,17 +1914,17 @@ export function Hosts() {
             }
             trailing={
               isAdmin ? (
-                <button
+                <Button
+                  size="md"
                   onClick={() => {
                     void rebuild();
                   }}
                   disabled={starting || running}
+                  icon={<RefreshCw size={14} className={running || starting ? 'animate-spin' : ''} />}
                   title="Start a network sweep now. The sweep runs in the background because it queries hundreds of hosts."
-                  className="flex items-center gap-1.5 rounded-[7px] border border-border-strong px-[11px] py-1.5 text-[12.5px] font-semibold text-dim hover:text-text disabled:opacity-60"
                 >
-                  <RefreshCw size={12} className={running || starting ? 'animate-spin' : ''} />
                   {running ? 'Rebuilding' : 'Rebuild now'}
-                </button>
+                </Button>
               ) : undefined
             }
           />
@@ -1596,9 +1938,9 @@ export function Hosts() {
             <div
               data-testid="bulk-result"
               role="status"
-              className="mb-3.5 flex flex-wrap items-center gap-2 rounded-card border border-accent-deep bg-[#0d1726] px-[11px] py-[7px]"
+              className="mb-3.5 flex flex-wrap items-center gap-2 rounded-panel border border-accent-deep bg-surface-3 px-3 py-2"
             >
-              <span className="min-w-0 flex-1 break-words text-[12.5px] text-text-2">{bulkNote}</span>
+              <span className="min-w-0 flex-1 break-words text-body text-text-2">{bulkNote}</span>
               {lastBulk && (
                 <button
                   data-testid="bulk-undo"
@@ -1607,7 +1949,7 @@ export function Hosts() {
                   }}
                   disabled={undoBusy}
                   title="Undo the last bulk declaration. Each address gets back the value it held before. Nothing else changes."
-                  className="flex items-center gap-1.5 rounded-[7px] border border-warn/40 px-[11px] py-1.5 text-[12.5px] font-semibold text-warn hover:bg-warn/10 disabled:opacity-60"
+                  className="flex items-center gap-1.5 rounded-control border border-warn/40 px-3 py-1.5 text-body font-semibold text-warn hover:bg-warn/10 disabled:opacity-60"
                 >
                   {undoBusy
                     ? 'Undoing'
@@ -1633,7 +1975,7 @@ export function Hosts() {
           {/* The search reads the whole census. The activity filter does not
               apply to it, and the screen says so while a query is set. */}
           {state.q && (
-            <div data-testid="hosts-search-scope" className="-mt-1.5 mb-2 text-[11.5px] text-faint">
+            <div data-testid="hosts-search-scope" className="-mt-1.5 mb-2 text-meta text-faint">
               Searching all hosts. The activity filter does not apply to a search.
             </div>
           )}
@@ -1645,7 +1987,7 @@ export function Hosts() {
                   type="button"
                   onClick={() => setFilter({ [c.key]: null })}
                   aria-label={`Remove the filter ${c.label}`}
-                  className="flex items-center gap-1 rounded-chip border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11.5px] font-semibold text-accent hover:bg-accent/20"
+                  className="flex items-center gap-1 rounded-chip border border-accent/40 bg-accent/10 px-2 py-0.5 text-meta font-semibold text-accent hover:bg-accent/20"
                 >
                   {c.label}
                   <X size={11} />
@@ -1654,7 +1996,7 @@ export function Hosts() {
               <button
                 type="button"
                 onClick={clearFilters}
-                className="text-[11.5px] text-dim underline hover:text-text"
+                className="text-meta text-dim underline hover:text-text"
               >
                 Clear filters
               </button>
@@ -1665,7 +2007,7 @@ export function Hosts() {
 
       {/* Sweep feedback: the note from the POST and the last run's counters. */}
       {note && (
-        <div className="mb-3.5 rounded-card border border-warn/30 bg-warn/[0.06] px-3.5 py-2.5 text-[12.5px] text-text-2">
+        <div className="mb-3.5 rounded-panel border border-warn/30 bg-warn/[0.06] px-3.5 py-2.5 text-body text-text-2">
           {note === 'dossier disabled' ? (
             <>
               The host dossier is off. The sweep did not run. Turn the host dossier on in{' '}
@@ -1685,12 +2027,12 @@ export function Hosts() {
             <div
               data-testid="sweep-degraded"
               className={cn(
-                'rounded-card border border-warn/30 bg-warn/[0.06] px-3.5 py-2.5',
+                'rounded-panel border border-warn/30 bg-warn/[0.06] px-3.5 py-2.5',
                 showSweptCounts && 'mb-2',
               )}
             >
               <StatusTag color="#d29922" label="Sweep degraded" />
-              <div className="mt-1 max-w-[760px] text-[12px] leading-[1.5] text-text-2">
+              <div className="mt-1 max-w-[760px] text-meta leading-[1.5] text-text-2">
                 The last sweep recorded {plural(sweepErrorCount, 'error')}. The sweep did not read
                 the whole network. This list is incomplete. A host that is missing below, or that
                 shows old answers, may be a host the sweep could not reach.{' '}
@@ -1699,7 +2041,7 @@ export function Hosts() {
                   : 'An admin can read what failed on this screen. An admin can start another sweep.'}
               </div>
               {sweepErrors.length > 0 && (
-                <ul className="mt-1.5 max-w-[760px] space-y-0.5 text-[11.5px] text-dim">
+                <ul className="mt-1.5 max-w-[760px] space-y-0.5 text-meta text-dim">
                   {sweepErrors.slice(0, SHOWN_ERRORS).map((e, i) => (
                     <li key={i} className="break-words" title={e}>
                       {sweepFailureSentence(e)}
@@ -1718,7 +2060,7 @@ export function Hosts() {
             <div
               data-testid="sweep-run-summary"
               title="The most recent sweep wrote these counts. The summary line above gives the age of the data."
-              className="text-[11.5px] text-faint"
+              className="text-meta text-faint"
             >
               Last sweep: {sweptCounts.join(' · ')}
             </div>
@@ -1726,24 +2068,39 @@ export function Hosts() {
         </div>
       )}
 
-      {/* Network-wide, above everything the table says about a page of it. */}
+      {/* The census of the network: counts of every machine. The tiles sat
+          above the list and took the first screen (usability study
+          2026-11-22, C14). The fold holds them, closed at first, and its
+          head states the count of the machines. */}
       {!firstRun && (
-        <HostsSummary
-          summary={kpis.data}
-          failed={kpis.error != null}
-          linkFor={(patch) => listHref({ sort: state.sort, dir: state.dir, ...patch })}
-          scheduleEnabled={census.data ? census.data.schedule_enabled : null}
-          searchActive={!!state.q}
-        />
+        <details data-testid="hosts-census" data-tour="hosts-summary" className="mb-3 rounded-panel border border-border bg-surface-1">
+          <summary className="cursor-pointer select-none px-4 py-2 text-body font-semibold text-text-2 hover:text-text">
+            Census of the network
+            {/* The head states no count: the page header and the line of
+                the table state the machines, and "37 machines" showed three
+                times in the first screen (review 2026-12-06, objects-r8). A
+                failed count is stated once, in the page header (walk 4,
+                shell-y5). */}
+          </summary>
+          <div className="px-4 pb-1 pt-2">
+            <HostsSummary
+              summary={kpis.data}
+              failed={kpis.error != null}
+              linkFor={(patch) => listHref({ sort: state.sort, dir: state.dir, ...patch })}
+              scheduleEnabled={census.data ? census.data.schedule_enabled : null}
+              searchActive={!!state.q}
+            />
+          </div>
+        </details>
       )}
 
       {/* The disagreement queue: the single conflict surface on this screen. */}
       {!firstRun && pending > 0 && (
         <div
           data-tour="hosts-conflicts"
-          className="mb-3.5 overflow-hidden rounded-card border border-warn/30 bg-warn/[0.06]"
+          className="mb-3.5 overflow-hidden rounded-panel border border-warn/30 bg-warn/[0.06]"
         >
-          <div className="flex items-center gap-2.5 px-3.5 py-2.5 text-[13px]">
+          <div className="flex items-center gap-2.5 px-3.5 py-2.5 text-body">
             <AlertTriangle size={13} className="flex-none text-warn" />
             <button
               onClick={() => setShowConflicts((v) => !v)}
@@ -1753,7 +2110,7 @@ export function Hosts() {
                 {pending} disagreement{pending === 1 ? '' : 's'} need{pending === 1 ? 's' : ''}{' '}
                 review
               </span>
-              <span className="flex flex-none items-center gap-1 text-[11.5px] text-dim">
+              <span className="flex flex-none items-center gap-1 text-meta text-dim">
                 {showConflicts ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                 {showConflicts ? 'Hide' : 'Show'}
               </span>
@@ -1765,7 +2122,7 @@ export function Hosts() {
                 <ConflictRow key={`${c.ip}:${c.field}`} c={c} />
               ))}
               {pending > (conflicts.data?.rows.length ?? 0) && (
-                <div className="px-3.5 py-2 text-[11.5px] text-faint">
+                <div className="px-3.5 py-2 text-meta text-faint">
                   This queue shows the {conflicts.data?.rows.length} oldest disagreements. Resolve
                   these first.
                 </div>
@@ -1777,7 +2134,7 @@ export function Hosts() {
 
       {firstRun ? (
         <Panel>
-          <PanelHeader icon={<Server size={15} />} title="Hosts" />
+          <PanelHeader title="Hosts" />
           <EmptyState>
             <div className="mx-auto max-w-[520px]">
               {/* An empty census has several causes, and the sweep record
@@ -1797,7 +2154,7 @@ export function Hosts() {
                           ? 'read'
                           : 'unknown'
                 }
-                className="text-[13px] leading-[1.6] text-dim"
+                className="text-body leading-[1.6] text-dim"
               >
                 {sweepInFlight ? (
                   'The network sweep is running now. This list fills in after the sweep finishes. The sweep reads telemetry that Security Onion already holds. The sweep sends no traffic to your network.'
@@ -1808,7 +2165,7 @@ export function Hosts() {
                     This screen could not check the result of the last sweep. This screen cannot
                     tell you why this list is empty. A sweep that never ran leaves an empty list. A
                     sweep that failed leaves the same empty list.
-                    <span className="mt-1 block font-mono text-[11.5px] text-faint">
+                    <span className="mt-1 block font-mono text-meta text-faint">
                       {refresh.error?.message}
                     </span>
                   </>
@@ -1822,7 +2179,7 @@ export function Hosts() {
                     void rebuild();
                   }}
                   disabled={sweepInFlight}
-                  className="mx-auto mt-3 flex items-center gap-1.5 rounded-control border border-accent bg-accent/10 px-3.5 py-1.5 text-[12.5px] font-semibold text-accent hover:bg-accent/20 disabled:opacity-60"
+                  className="mx-auto mt-3 flex items-center gap-1.5 rounded-control border border-accent bg-accent/10 px-3.5 py-1.5 text-body font-semibold text-accent hover:bg-accent/20 disabled:opacity-60"
                 >
                   <RefreshCw size={12} className={sweepInFlight ? 'animate-spin' : ''} />
                   {sweepInFlight
@@ -1834,14 +2191,14 @@ export function Hosts() {
                         : 'Run the first sweep'}
                 </button>
               ) : (
-                <div className="mt-2 text-[12.5px] text-faint">
+                <div className="mt-2 text-body text-faint">
                   An admin starts it from this screen. An admin can also turn on the schedule.
                 </div>
               )}
               <div className="mt-2">
                 <Link
                   to={DOSSIER_CONFIG_HREF}
-                  className="text-[12.5px] font-semibold text-accent hover:underline"
+                  className="text-body font-semibold text-accent hover:underline"
                 >
                   Turn on scheduled sweeps
                 </Link>
@@ -1852,7 +2209,6 @@ export function Hosts() {
       ) : (
         <Panel>
           <PanelHeader
-            icon={<Server size={15} />}
             title={
               <span data-testid="hosts-list-scope">
                 {listScope(listData ? total : null, machines ?? null, {
@@ -1869,10 +2225,11 @@ export function Hosts() {
                       {' '}
                       <button
                         type="button"
+                        data-testid="hosts-show-all-head"
                         onClick={() => setFilter({ activity: 'all' })}
-                        className="normal-case text-accent underline-offset-2 hover:underline"
+                        className={SHOW_ALL_CLASS}
                       >
-                        Show all.
+                        {SHOW_ALL_WORDS}
                       </button>
                     </>
                   )}
@@ -1880,11 +2237,13 @@ export function Hosts() {
             }
           />
           <div className="overflow-x-auto">
-            <table data-testid="hosts-table" className="w-full table-fixed border-collapse text-[12.5px]">
-              <thead className="border-b border-border bg-surface-2 text-[10.5px] text-faint">
+            {/* The table keeps a width that holds each column whole. A narrow
+                window scrolls the table inside its panel. */}
+            <table data-testid="hosts-table" className="w-full min-w-[830px] table-fixed border-collapse text-body">
+              <thead className="border-b border-border bg-surface-2 text-micro text-faint">
                 <tr data-tour="hosts-columns">
                   {isAdmin && (
-                    <th scope="col" data-tour="hosts-select" className="w-[38px] px-2.5 py-[9px] text-left">
+                    <th scope="col" data-tour="hosts-select" className="w-[38px] px-2.5 py-2 text-left">
                       <Checkbox
                         checked={sel.allVisibleSelected}
                         indeterminate={!sel.allVisibleSelected && sel.someVisibleSelected}
@@ -1894,10 +2253,10 @@ export function Hosts() {
                       />
                     </th>
                   )}
-                  {COLUMNS.map((col) => (
+                  {columns.map((col) => (
                     <SortHeader
                       key={col.key}
-                      col={col.key === 'findings' ? { ...col, scope: findingsWindow(rows) } : col}
+                      col={col}
                       state={state}
                       onSort={onSort}
                       filter={
@@ -1947,7 +2306,7 @@ export function Hosts() {
                               {
                                 value: state.activity,
                                 options: [
-                                  { value: 'active', label: 'machines with events' },
+                                  { value: 'active', label: 'machines with events or open work' },
                                   { value: 'all', label: 'all machines', count: kpis.data?.machines },
                                 ],
                                 onChange: (v) => setFilter({ activity: v === 'all' ? 'all' : null }),
@@ -1979,7 +2338,7 @@ export function Hosts() {
                 {list.loading && !listData ? (
                   <tr>
                     <td colSpan={COLUMNS.length + (isAdmin ? 1 : 0)}>
-                      <LoadingState label="Loading machines" />
+                      <SkeletonRows label="Loading machines" />
                     </td>
                   </tr>
                 ) : list.error ? (
@@ -2011,6 +2370,7 @@ export function Hosts() {
                       linkState={linkState}
                       sweep={listSweep}
                       lastEvent={liveLastEvent(row, lastEvents.data?.events)}
+                      sortedOnShown={sortedOnShown}
                     />
                   ))
                 )}
@@ -2032,19 +2392,31 @@ export function Hosts() {
               gone, and the way back is one click. Not while a search is set:
               the search reads every machine. */}
           {!(list.loading && !listData) && !list.error && state.activity === 'active' && !state.q && (
-            <div className="px-[15px] pb-2.5 pt-1 text-[11.5px] text-faint">
-              This list hides quiet machines. A quiet machine has no events.{' '}
+            <div className="px-4 pb-2.5 pt-1 text-meta text-faint">
+              This list hides quiet machines. A quiet machine has no events, no open lead, no campaign and no true positive that waits.{' '}
+              {/* The look of "Show all." in the head: one action, one look
+                  (walk 2026-12-06, objects-w10). */}
               <button
                 type="button"
-                className="text-dim underline hover:text-text"
+                data-testid="hosts-show-all-foot"
+                className={SHOW_ALL_CLASS}
                 onClick={() => setFilter({ activity: 'all' })}
               >
-                show all machines
+                {SHOW_ALL_WORDS}
               </button>
             </div>
           )}
         </Panel>
       )}
+      <details data-testid="hosts-about" className="mt-6 text-meta text-dim">
+        <summary className="cursor-pointer select-none transition-colors duration-120 ease-out hover:text-text">
+          About this list
+        </summary>
+        <p className="mt-1.5 max-w-[80ch]">
+          One row is one machine. A machine holds every address that soc-ai ties to one device. You can declare
+          your own answers. Your declaration replaces the sweep answer.
+        </p>
+      </details>
     </div>
   );
 }

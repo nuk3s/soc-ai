@@ -4,8 +4,8 @@
 // drawer renders the chart and prints one definition for each box under it, so
 // a reader who cannot see the picture still gets the words. These tests pin the
 // chart, its words, its alt text, the definition lines and the close.
-import { fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 
 import chartSvg from '../assets/hunting-flow.svg?raw';
@@ -16,7 +16,9 @@ import {
   DEFINE_SCHEDULE,
 } from '../lib/tooltips';
 import { ShellProvider } from '../shell/ShellContext';
-import { FLOW_ALT, FLOW_SENTENCES, FlowLink, HowThisFlowsDrawer } from './HowThisFlows';
+import { FLOW_ALT, FLOW_SCROLL_HINT, FLOW_SENTENCES, FlowLink, HowThisFlowsDrawer, ShellFlowDrawer, flowChartSvg, loadFlowChart } from './HowThisFlows';
+
+const FLOW_CHART_SVG = flowChartSvg(chartSvg);
 
 /** The words of the chart, as a reader sees them: the text of each text
  *  element, joined. */
@@ -44,14 +46,92 @@ describe('HowThisFlowsDrawer', () => {
     // The drawer and the link read one name for one thing.
     expect(await screen.findByText('How this flows')).toBeTruthy();
     const chart = screen.getByTestId('hunting-flow-chart');
-    expect(chart.getAttribute('src')).toMatch(/hunting-flow\.svg/);
-    expect(chart.style.maxWidth).toBe('100%');
+    // The chart text loads when the drawer opens (perf-r3).
+    await waitFor(() => expect(chart.getAttribute('data-loaded')).toBe('true'));
+    // Inline, so the chart draws in the face of the console (system-9).
+    const svg = chart.querySelector('svg');
+    expect(svg).toBeTruthy();
+    expect(svg!.getAttribute('font-family')).toBe('IBM Plex Sans, sans-serif');
+    expect(svg!.getAttribute('style')).toContain('width:100%');
+    expect(svg!.hasAttribute('width')).toBe(false);
+    expect(chart.className).toContain('w-full');
+  });
+
+  // Review shell-r2: the chart scaled down to the drawer, and at 1100 px its
+  // text drew at about 8 px. It now keeps a floor width and scrolls sideways
+  // below it, and its smallest text holds 11 px at that width.
+  it('never draws its text below 11 px', async () => {
+    const { FLOW_CHART_MIN_FONT, FLOW_CHART_MIN_PX } = await import('./HowThisFlows');
+    mount();
+    const chart = screen.getByTestId('hunting-flow-chart');
+    expect(chart.className).toContain(`min-w-[${FLOW_CHART_MIN_PX}px]`);
+    expect(screen.getByTestId('hunting-flow-scroll').className).toContain('overflow-x-auto');
+    const sizes = Array.from(chartSvg.matchAll(/font-size="([\d.]+)"/g), (m) => Number(m[1]));
+    expect(sizes.length).toBeGreaterThan(100);
+    expect(Math.min(...sizes)).toBe(FLOW_CHART_MIN_FONT);
+    expect((FLOW_CHART_MIN_FONT * FLOW_CHART_MIN_PX) / 1600).toBeGreaterThanOrEqual(11);
+  });
+
+  // Walk 3 (2026-12-06, decide-x7, hunt-x14): at 1100 px the chart is wider
+  // than its box, the scroll bar is below the first screen, and the boxes at
+  // the right read as cut. A sentence says that the chart scrolls sideways,
+  // and the box takes the focus for the arrow keys.
+  it('says that the chart scrolls sideways when the box is narrower than the chart', async () => {
+    const sw = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(1340);
+    const cw = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1023);
+    try {
+      mount();
+      expect((await screen.findByTestId('hunting-flow-scroll-hint')).textContent).toBe(FLOW_SCROLL_HINT);
+      const box = screen.getByTestId('hunting-flow-scroll');
+      expect(box.getAttribute('tabindex')).toBe('0');
+      expect(box.getAttribute('role')).toBe('region');
+    } finally {
+      sw.mockRestore();
+      cw.mockRestore();
+    }
+  });
+
+  // NEGATIVE CONTROL: a box that holds the whole chart says nothing.
+  it('says nothing when the box holds the whole chart', async () => {
+    const sw = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(1340);
+    const cw = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1340);
+    try {
+      mount();
+      await waitFor(() =>
+        expect(screen.getByTestId('hunting-flow-chart').getAttribute('data-loaded')).toBe('true'),
+      );
+      expect(screen.queryByTestId('hunting-flow-scroll-hint')).toBeNull();
+      expect(screen.getByTestId('hunting-flow-scroll').hasAttribute('tabindex')).toBe(false);
+    } finally {
+      sw.mockRestore();
+      cw.mockRestore();
+    }
+  });
+
+  // Walk 3 (2026-12-06, shell-x11): the drawer closed with a bordered Close
+  // button, and each dialog closes with a quiet X.
+  it('closes with a quiet X, as a dialog does', async () => {
+    mount();
+    const close = await screen.findByRole('button', { name: 'Close' });
+    expect(close.textContent).toBe('');
+    expect(close.querySelector('svg')).toBeTruthy();
+  });
+
+  it('prefixes the ids of the chart, so another inline SVG cannot take them', () => {
+    const ids = [...FLOW_CHART_SVG.matchAll(/id="([^"]+)"/g)].map((m) => m[1]);
+    expect(ids.length).toBeGreaterThan(0);
+    for (const id of ids) expect(id.startsWith('hflow-')).toBe(true);
+    const refs = [...FLOW_CHART_SVG.matchAll(/url\(#([^)]+)\)/g)].map((m) => m[1]);
+    expect(refs.length).toBeGreaterThan(0);
+    for (const ref of refs) expect(ids).toContain(ref);
+    expect(FLOW_CHART_SVG).not.toMatch(/Inter/);
   });
 
   it('describes the chart for a reader who cannot see it', async () => {
     mount();
-    const chart = await screen.findByTestId('hunting-flow-chart');
-    const alt = chart.getAttribute('alt') ?? '';
+    const chart = await screen.findByRole('img', { name: FLOW_ALT });
+    expect(chart.getAttribute('data-testid')).toBe('hunting-flow-chart');
+    const alt = chart.getAttribute('aria-label') ?? '';
     for (const word of ['analytic', 'hit', 'lead', 'hunt', 'investigation', 'verdict', 'campaign', 'Needs you']) {
       expect(alt).toContain(word);
     }
@@ -116,14 +196,73 @@ describe('FlowLink', () => {
     );
   });
 
-  it('sends a reader on another page to the Hunt Console', () => {
+  // Review 2026-12-05, queue-18 and system-9: the link opens the chart over
+  // the page that holds it, so Close returns there with its filters.
+  it('keeps the address of any other page and adds the parameter', () => {
     render(
-      <MemoryRouter initialEntries={['/leads/12']}>
+      <MemoryRouter initialEntries={['/needs-you?type=rule']}>
         <FlowLink />
       </MemoryRouter>,
     );
     expect(screen.getByRole('link', { name: 'How this flows' }).getAttribute('href')).toBe(
-      '/hunts?flow=1',
+      '/needs-you?type=rule&flow=1',
     );
+  });
+});
+
+function Address() {
+  const { pathname, search } = useLocation();
+  return <div data-testid="address">{pathname + search}</div>;
+}
+
+const shellAt = (at: string) =>
+  render(
+    <MemoryRouter initialEntries={[at]}>
+      <ShellProvider>
+        <Routes>
+          <Route path="*" element={<FlowLink />} />
+        </Routes>
+        <ShellFlowDrawer />
+        <Address />
+      </ShellProvider>
+    </MemoryRouter>,
+  );
+
+describe('ShellFlowDrawer', () => {
+  it('opens over the page that holds the link and Close returns to it', async () => {
+    shellAt('/needs-you?type=rule');
+    expect(screen.queryByTestId('hunting-flow-chart')).toBeNull();
+    fireEvent.click(screen.getByRole('link', { name: 'How this flows' }));
+    expect(await screen.findByTestId('hunting-flow-chart')).toBeTruthy();
+    expect(screen.getByTestId('address').textContent).toBe('/needs-you?type=rule&flow=1');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByTestId('hunting-flow-chart')).toBeNull();
+    expect(screen.getByTestId('address').textContent).toBe('/needs-you?type=rule');
+  });
+
+  it('stays off on the Hunts page, which mounts its own drawer', () => {
+    shellAt('/hunts?flow=1');
+    expect(screen.queryByTestId('hunting-flow-chart')).toBeNull();
+    // Control: the same address on another page opens the shell drawer.
+  });
+
+  it('opens from the address on any other page', () => {
+    shellAt('/hosts?flow=1');
+    expect(screen.getByTestId('hunting-flow-chart')).toBeTruthy();
+  });
+});
+
+// Review 2026-12-06, perf-r3. The chart text was a static import, and the
+// shell mounts the drawer, so 18.6 KB of SVG sat in the entry chunk of every
+// page. The text now loads when a drawer opens.
+describe('the chart text', () => {
+  it('is no static import of the module', async () => {
+    const source = (await import('./HowThisFlows.tsx?raw')).default as string;
+    expect(source).not.toMatch(/^import [^;]*hunting-flow\.svg/m);
+    expect(source).toMatch(/import\('\.\.\/assets\/hunting-flow\.svg\?raw'\)/);
+  });
+
+  it('loads the same chart that the bundled file holds', async () => {
+    expect(await loadFlowChart()).toBe(FLOW_CHART_SVG);
   });
 });

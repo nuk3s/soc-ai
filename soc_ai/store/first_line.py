@@ -36,6 +36,7 @@ from typing import Any
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from soc_ai.campaigns.types import CLASS_FINDING
 from soc_ai.dossier.resolve import (
     DEFAULT_MIN_CONFIDENCE,
     DEFAULT_STALENESS_HOURS,
@@ -44,6 +45,7 @@ from soc_ai.dossier.resolve import (
 from soc_ai.store import authorized_activity as authorized_svc
 from soc_ai.store import event_at as event_at_svc
 from soc_ai.store import host_machines
+from soc_ai.store import relay as relay_svc
 from soc_ai.store.host_dossier import ROLE_FIELD
 from soc_ai.store.models import HostDossier, HostDossierField, HostMachine
 from soc_ai.triage_models import IMPACT_ORDER, TRUE_POSITIVE, is_pipeline_fallback
@@ -64,6 +66,11 @@ NOT_STATED = "not stated"
 FIRST_LINE_KEY = "first_line"
 ENDS_KEY = "ends"
 EVENT_TIME_KEY = event_at_svc.EVENT_TIME_KEY
+# The keys of ``report["ends"]`` beside the source and the target, for a run
+# whose destination is a relay (:mod:`soc_ai.store.relay`): the relay address
+# and the queried name. The name is absent when it is not known.
+VIA_KEY = "via"
+NAME_KEY = "name"
 
 
 @dataclass(frozen=True)
@@ -262,11 +269,18 @@ def build(
     source: str | None,
     target: str | None,
     labels: Mapping[str, HostLabel] | None = None,
+    *,
+    via: str | None = None,
+    name: str | None = None,
 ) -> str | None:
     """The first line of a run, or None for a run with no verdict.
 
     ``impact`` is read only for a true positive. A value that is none of the
     four prints as "not stated".
+
+    ``via`` is the relay of the activity (:mod:`soc_ai.store.relay`), and
+    ``name`` is the queried name. The line then names the far end and the
+    relay: "client 10.0.0.5 to example.org through 10.0.0.53."
     """
     words = VERDICT_WORDS.get(str(verdict or ""))
     if words is None:
@@ -276,6 +290,10 @@ def build(
     if verdict == TRUE_POSITIVE:
         stated = impact if isinstance(impact, str) and impact in IMPACT_ORDER else NOT_STATED
         parts.append(f"Impact: {stated}.")
+    relay = _clean(via)
+    if relay is not None:
+        parts.append(_relay_text(_clean(source), relay, _clean(name), held))
+        return " ".join(parts)
     src, dst = _clean(source), _clean(target)
     src_label = held.get(src) if src else None
     dst_label = held.get(dst) if dst else None
@@ -295,6 +313,22 @@ def build(
     return " ".join(parts)
 
 
+def _relay_text(
+    source: str | None, via: str, name: str | None, labels: Mapping[str, HostLabel]
+) -> str:
+    """The hosts part of the line of a relayed activity.
+
+    The source, the far end and the relay. The far end is the queried name,
+    and the part leaves it out when the name is not known.
+    """
+    left = end_text(source, labels.get(source) if source else None)
+    through = end_text(via, labels.get(via))
+    far = f" to {name}" if name else ""
+    if left:
+        return f"{left}{far} through {through}."
+    return f"{name} through {through}." if name else f"{through}."
+
+
 def headline(line: str | None) -> str:
     """The first line without the verdict words: the impact and the hosts."""
     text = (line or "").strip()
@@ -305,8 +339,36 @@ def headline(line: str | None) -> str:
     return text
 
 
+def relay_via(
+    src: str | None,
+    dst: str | None,
+    port: Any,
+    *,
+    attack_class: str | None = "",
+    hosts: Sequence[str] | None = None,
+) -> str | None:
+    """The relay address of a flow, or None: the one relay decision of a run.
+
+    The destination is a relay for the activity
+    (:func:`soc_ai.store.relay.is_relay`), and the flow has a source. For a
+    finding run ``hosts`` is the hosts of the finding, and the class is
+    "finding": the relay counts only when the finding names the source of
+    the flow. A finding that names only the relay is about the relay. An
+    alert run passes no hosts and the class of its rule.
+    """
+    source, target = _clean(src), _clean(dst)
+    if source is None or target is None or source == target:
+        return None
+    cls = CLASS_FINDING if hosts is not None else attack_class
+    if not relay_svc.is_relay(port, target, cls):
+        return None
+    if hosts is not None and source not in {str(h).strip() for h in hosts}:
+        return None
+    return target
+
+
 def finding_ends(
-    src: str | None, dst: str | None, hosts: Sequence[str]
+    src: str | None, dst: str | None, hosts: Sequence[str], *, port: Any = None
 ) -> tuple[str | None, str | None]:
     """(attacker, victim) of a finding run, from the finding and its anchor.
 
@@ -316,7 +378,14 @@ def finding_ends(
     response of the server, with the victim as its source. A finding that
     names both ends keeps the direction of the anchor. A finding that names
     no end of the flow has its first host as the victim and no attacker.
+
+    ``port`` is the destination port of the anchor. When the destination is
+    a relay and the finding names the source (:func:`relay_via`), the source
+    is the actor and the run has no target: the relay is never the attacker
+    and never the victim of a lookup that the client made.
     """
+    if relay_via(src, dst, port, hosts=hosts) is not None:
+        return _clean(src), None
     named_hosts = [str(h) for h in hosts if str(h).strip()]
     source, target = _clean(src), _clean(dst)
     named = [ip for ip in (source, target) if ip and ip in named_hosts]
@@ -353,17 +422,56 @@ def finding_pair(
 
 
 def alert_ends(
-    src: str | None, dst: str | None, host_name: str | None
+    src: str | None,
+    dst: str | None,
+    host_name: str | None,
+    *,
+    port: Any = None,
+    attack_class: str | None = "",
 ) -> tuple[str | None, str | None]:
     """(source, target) of an alert run.
 
     The two ends of the flow. An alert with no destination fired on a
-    machine, and that machine is the target.
+    machine, and that machine is the target. ``port`` is the destination
+    port and ``attack_class`` the class of the rule. When the destination is
+    a relay (:func:`relay_via`), the source stays and the run has no target.
     """
     source, target = _clean(src), _clean(dst)
+    if relay_via(source, target, port, attack_class=attack_class) is not None:
+        return source, None
     if target is None:
         target = _clean(host_name)
     return source, target
+
+
+def corrected_ends(
+    source: str | None,
+    target: str | None,
+    anchor: Mapping[str, Any] | None,
+    *,
+    attack_class: str | None = "",
+    hosts: Sequence[str] | None = None,
+) -> tuple[str | None, str | None, str | None]:
+    """(source, target, relay) of a stored run, with the relay rule applied.
+
+    ``source`` and ``target`` are the stored ends (:func:`run_ends`).
+    ``anchor`` is the stored alert or anchor document of the run, in its
+    SoAlert JSON keys. A run that an older release stored can name the relay
+    as its target, or as its source when the finding was the reverse of the
+    flow. When the anchor flow has a relay destination (:func:`relay_via`)
+    and the stored ends hold an end of that flow or are empty, the source of
+    the flow is the source and the run has no target. Every other run keeps
+    its ends.
+    """
+    held = anchor if isinstance(anchor, Mapping) else {}
+    src, dst = _clean(held.get("source_ip")), _clean(held.get("destination_ip"))
+    via = relay_via(src, dst, held.get("destination_port"), attack_class=attack_class, hosts=hosts)
+    if via is None:
+        return source, target, None
+    stored = {end for end in (_clean(source), _clean(target)) if end}
+    if stored and not stored & {src, via}:
+        return source, target, None
+    return src, None, via
 
 
 def run_ends(inv: Any) -> tuple[str | None, str | None]:
@@ -377,6 +485,28 @@ def run_ends(inv: Any) -> tuple[str | None, str | None]:
         getattr(inv, "dest_ip", None),
         getattr(inv, "host_name", None),
     )
+
+
+def run_relay(inv: Any) -> tuple[str | None, str | None]:
+    """(relay, queried name) of a stored run, or (None, None) when it has no relay."""
+    report = getattr(inv, "report", None)
+    stored = report.get(ENDS_KEY) if isinstance(report, dict) else None
+    if not isinstance(stored, dict):
+        return None, None
+    via = _clean(stored.get(VIA_KEY))
+    if via is None:
+        return None, None
+    return via, relay_svc.host_name(stored.get(NAME_KEY))
+
+
+def line_values(inv: Any) -> list[str]:
+    """The addresses and names that the first line of a stored run prints.
+
+    The ends of the run, then its relay. The relay is no end of the run, so
+    :func:`run_values` leaves it out.
+    """
+    via, _name = run_relay(inv)
+    return [*run_values(inv), *([via] if via else [])]
 
 
 def run_target(inv: Any) -> str | None:
@@ -427,7 +557,8 @@ def of_run(
     ):
         return stored
     source, target = run_ends(inv)
-    return build(verdict, held.get("impact"), source, target, labels)
+    via, name = run_relay(inv)
+    return build(verdict, held.get("impact"), source, target, labels, via=via, name=name)
 
 
 def event_time_of(inv: Any) -> datetime | None:
@@ -443,11 +574,14 @@ __all__ = [
     "ENDS_KEY",
     "EVENT_TIME_KEY",
     "FIRST_LINE_KEY",
+    "NAME_KEY",
     "NOT_STATED",
     "VERDICT_WORDS",
+    "VIA_KEY",
     "HostLabel",
     "alert_ends",
     "build",
+    "corrected_ends",
     "end_text",
     "event_time_of",
     "finding_ends",
@@ -456,9 +590,12 @@ __all__ = [
     "is_address",
     "labels_for",
     "labels_for_settings",
+    "line_values",
     "of_run",
     "parse_time",
+    "relay_via",
     "run_ends",
+    "run_relay",
     "run_target",
     "run_values",
 ]

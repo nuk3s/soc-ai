@@ -1,13 +1,16 @@
 import { RotateCw, ShieldAlert } from 'lucide-react';
+import { Button } from './ui/Button';
 import { Fragment } from 'react';
 import { Link } from 'react-router-dom';
 import { listInvestigations } from '../lib/api';
+import { isFailedStatus, noVerdictText } from '../lib/labels';
 import { plural } from '../lib/plural';
 import { absTime, localTitle, utcStamp } from '../lib/timeRange';
 import { partPhrases, partTone } from '../lib/truePositiveParts';
 import type { InvestigationRow, TruePositiveParts } from '../lib/types';
 import { useAsync } from '../lib/useAsync';
-import { VerdictPill } from './Badges';
+import { PipelineErrorChip, VerdictPill } from './Badges';
+import { windowNote } from './HostKpis';
 import { Panel, PanelHeader } from './Panel';
 import { LoadingState } from './States';
 
@@ -179,9 +182,25 @@ export function useHostInvestigations(entityKey: string, range?: '24h' | '7d') {
 
 export type HostInvestigationsRead = ReturnType<typeof useHostInvestigations>;
 
-/** The window of the block in words: "all time", "24h", "7d". */
-function windowWord(range: '24h' | '7d' | undefined): string {
-  return range ?? 'all time';
+/** The verdict mark of one row, by the rule of the verdict cell of the
+ *  Investigations list. A failed run, status error with no verdict, read
+ *  "Untriaged" here and "Failed" on the list (walk of production 2026-11-23,
+ *  P3). A pipeline fallback and a stopped run read "Failed", and a run in
+ *  progress reads "Running". */
+export function HostRowVerdict({ inv }: { inv: InvestigationRow }) {
+  if (inv.fallback) return <PipelineErrorChip />;
+  if (inv.verdict !== 'untriaged') return <VerdictPill verdict={inv.verdict} conf={inv.conf} />;
+  if (inv.status === 'running') {
+    return <span className="flex-none text-meta text-faint">{noVerdictText(inv)}</span>;
+  }
+  if (isFailedStatus(inv.status)) return <PipelineErrorChip hint={noVerdictText(inv)} />;
+  return <VerdictPill verdict={inv.verdict} conf={inv.conf} />;
+}
+
+/** The window of the block in the form of the other host panels: "Last
+ *  24h", "Last 7d", or "All time" (HostKpis windowNote, shell-w10). */
+function windowNoteOf(range: '24h' | '7d' | undefined): string {
+  return range ? windowNote(range) : 'All time';
 }
 
 export function HostInvestigations({
@@ -198,23 +217,45 @@ export function HostInvestigations({
   className?: string;
 }) {
   const data = read.data && read.data.key === entityKey ? read.data.list : null;
-  // The title names the window of the rows on screen.
+  // The head names the window of the rows on screen in the form of the
+  // other host panels: a note "Last 24h", and the count as the badge of the
+  // head. The title read "Investigations on this host · 24h · 0" (review
+  // 2026-12-06, shell-w10).
   const range = read.data?.range;
+  const title = 'Investigations on this host';
+  // An empty window is one line: the title and the sentence, with no panel
+  // body (review 2026-12-05, system-19).
+  if (data && range && data.total === 0) {
+    return (
+      <Panel className={className}>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
+          <ShieldAlert size={14} aria-hidden className="flex-none text-faint" />
+          <span data-testid="host-investigations-title" className="text-body font-semibold text-text-2">
+            {title}
+          </span>
+          <span data-testid="host-investigations-count" className="min-w-0 break-words text-body text-dim">
+            {`No investigation of this host judges an event of the last ${range === '7d' ? '7 days' : '24 hours'}.`}
+          </span>
+        </div>
+      </Panel>
+    );
+  }
   return (
     <Panel className={className}>
       <PanelHeader
-        icon={<ShieldAlert size={15} />}
         title={
-          <span data-testid="host-investigations-title">
-            {`Investigations on this host · ${windowWord(range)}${data ? ` · ${data.total.toLocaleString()}` : ''}`}
-          </span>
+          <span data-testid="host-investigations-title">{title}</span>
         }
+        count={data ? data.total : read.error ? undefined : null}
+        // The window shows with the read: before it, the block knows no
+        // window and would state "All time".
+        note={read.data ? <span data-testid="host-investigations-window">{windowNoteOf(range)}</span> : undefined}
         right={
           data && data.total > 0 ? (
             <Link
               data-testid="host-investigations-all"
               to={investigationsHref(entityKey, label, range ?? 'all')}
-              className="text-[11.5px] font-semibold text-accent hover:underline"
+              className="text-meta font-semibold text-accent hover:underline"
             >
               {data.total === 1 ? 'Open the investigation' : `Open the ${data.total.toLocaleString()} investigations`}
             </Link>
@@ -225,16 +266,12 @@ export function HostInvestigations({
         read.error && !read.loading ? (
           <div
             data-testid="host-investigations-error"
-            className="flex flex-wrap items-center gap-3 px-[15px] py-3 text-[12.5px] text-dim"
+            className="flex flex-wrap items-center gap-3 px-4 py-3 text-body text-dim"
           >
             <span>This page could not read the investigations of this host.</span>
-            <button
-              type="button"
-              onClick={read.refetch}
-              className="flex items-center gap-1.5 rounded-control border border-border-strong px-2.5 py-1 text-[11.5px] font-semibold text-text-2 hover:border-accent"
-            >
-              <RotateCw size={11} /> Retry
-            </button>
+            <Button onClick={read.refetch} icon={<RotateCw size={11} aria-hidden />}>
+              Retry
+            </Button>
           </div>
         ) : (
           <LoadingState label="Reading the investigations" />
@@ -243,7 +280,7 @@ export function HostInvestigations({
         <>
           <div
             data-testid="host-investigations-count"
-            className={`px-[15px] pt-3 text-[12.5px] ${data.truePositives > 0 && !data.truePositiveParts ? 'text-danger' : 'text-text-2'} ${data.rows.length ? '' : 'pb-3'}`}
+            className={`px-4 pt-3 text-body ${data.truePositives > 0 && !data.truePositiveParts ? 'text-danger' : 'text-text-2'} ${data.rows.length ? '' : 'pb-3'}`}
           >
             {range && data.total === 0 ? (
               `No investigation of this host judges an event of the last ${range === '7d' ? '7 days' : '24 hours'}.`
@@ -254,15 +291,15 @@ export function HostInvestigations({
             )}
           </div>
           {data.rows.length > 0 && (
-            <ul className="flex flex-col gap-1.5 px-[15px] pb-3 pt-2">
+            <ul className="flex flex-col gap-1.5 px-4 pb-3 pt-2">
               {data.rows.map((inv) => (
                 <li key={inv.id}>
                   <Link
                     data-testid="host-investigation-row"
                     to={`/investigation/${encodeURIComponent(inv.id)}`}
-                    className="flex items-center gap-3 rounded-card border border-border bg-surface-2 px-3 py-2 hover:border-accent"
+                    className="flex items-center gap-3 rounded-panel border border-border bg-surface-2 px-3 py-2 hover:border-accent"
                   >
-                    <span className="min-w-0 flex-1 break-words text-[12.5px] text-text">
+                    <span className="min-w-0 flex-1 break-words text-body text-text">
                       {inv.name || 'Investigation'}
                     </span>
                     {/* The time of the event that the investigation judges,
@@ -270,12 +307,12 @@ export function HostInvestigations({
                         the time of the investigation (dogfood 2026-11-17, AB2). */}
                     <span
                       data-testid="host-investigation-when"
-                      className="flex-none font-mono text-[10.5px] text-faint"
+                      className="flex-none font-mono text-micro text-faint"
                       title={rowTimeTitle(inv)}
                     >
                       {inv.eventAt || inv.ts ? absTime(inv.eventAt || inv.ts || '') : (inv.eventWhen || inv.when)}
                     </span>
-                    <VerdictPill verdict={inv.verdict} conf={inv.conf} />
+                    <HostRowVerdict inv={inv} />
                   </Link>
                 </li>
               ))}

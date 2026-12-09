@@ -58,3 +58,35 @@ export function isPrivateIp(ip: string): boolean {
     key === '::1'
   );
 }
+
+/** The class of an address that no analyst calls external. */
+export type AddressClass = 'loopback' | 'link-local' | 'documentation';
+
+/**
+ * Is this a loopback, a link-local or a documentation address?
+ *
+ * The configured internal ranges decide whether the server types an address
+ * internal or external (walk 2026-11-23, O1), and that type stays. But the page
+ * of 127.0.0.1 then read "127.0.0.1 is an external address", and no analyst
+ * calls a loopback address external (walk 2026-11-23, K3). The page names the
+ * class from here. Null for every other address, and for a value that is no
+ * address. Documentation is RFC 5737 and RFC 3849.
+ */
+export function addressClass(ip: string): AddressClass | null {
+  const key = ip.trim().toLowerCase();
+  if (!isIpKey(key)) return null;
+  if (key.indexOf(':') === -1) {
+    const [a, b, c] = key.split('.').map(Number);
+    if (a === 127) return 'loopback';
+    if (a === 169 && b === 254) return 'link-local';
+    if ((a === 192 && b === 0 && c === 2) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113)) {
+      return 'documentation';
+    }
+    return null;
+  }
+  if (key === '::1') return 'loopback';
+  // fe80::/10 holds fe80 to febf in its first group.
+  if (/^fe[89ab][0-9a-f]:/.test(key)) return 'link-local';
+  if (/^2001:0?db8:/.test(key)) return 'documentation';
+  return null;
+}

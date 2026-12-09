@@ -19,7 +19,7 @@ export function EgressPolicyPanel({
   const { data, loading, error } = useAsync(getEgressPolicy, []);
 
   return (
-    <div id="egress-policy" className="mb-[22px] scroll-mt-6">
+    <div id="egress-policy" className="mb-6 scroll-mt-6">
       <SectionTitle
         right={
           <span className="flex items-center gap-2 text-faint">
@@ -33,12 +33,12 @@ export function EgressPolicyPanel({
         Egress policy
       </SectionTitle>
       {!collapsed && (
-        <div className="overflow-hidden rounded-card border border-border bg-surface-1 p-[15px]">
+        <div className="overflow-hidden rounded-panel border border-border bg-surface-1 p-4">
           {loading && <LoadingState label="Loading egress policy" />}
           {error && <ErrorState error={error} />}
           {data && (
             <>
-              <div className="mb-3 text-[12.5px] leading-[1.55] text-dim">
+              <div className="mb-3 text-body leading-[1.55] text-dim">
                 The table lists every path that can send data out of this network. Each row gives
                 the enable state and the redaction. Each row counts the calls of the last 7 days
                 from the audit trail. A count of <span className="font-mono">—</span> has two
@@ -47,7 +47,7 @@ export function EgressPolicyPanel({
               </div>
 
               {data.zero_egress ? (
-                <div className="mb-3 flex items-start gap-2 rounded-control border border-[rgba(63,185,80,.3)] bg-[rgba(63,185,80,.06)] px-3 py-2.5 text-[12.5px] leading-[1.5] text-success">
+                <div className="mb-3 flex items-start gap-2 rounded-control border border-success/[0.3] bg-success/[0.06] px-3 py-2.5 text-body leading-[1.5] text-success">
                   <span className="mt-0.5 flex-none">
                     <ShieldCheck size={15} />
                   </span>
@@ -57,7 +57,7 @@ export function EgressPolicyPanel({
                   </span>
                 </div>
               ) : (
-                <div className="mb-3 flex items-start gap-2 rounded-control border border-[rgba(245,166,35,.3)] bg-[rgba(245,166,35,.06)] px-3 py-2.5 text-[12.5px] leading-[1.5] text-warn">
+                <div className="mb-3 flex items-start gap-2 rounded-control border border-warn/[0.3] bg-warn/[0.06] px-3 py-2.5 text-body leading-[1.5] text-warn">
                   <span className="mt-0.5 flex-none">⚠</span>
                   <span>
                     <strong>
@@ -69,31 +69,31 @@ export function EgressPolicyPanel({
                 </div>
               )}
 
-              <div className="overflow-hidden rounded-card border border-border bg-bg">
+              <div className="overflow-hidden rounded-panel border border-border bg-bg">
                 {data.destinations.map((d) => (
                   <div
                     key={d.id}
-                    className="flex items-start gap-3 border-b border-border-faint px-[15px] py-3 last:border-0"
+                    className="flex items-start gap-3 border-b border-border-faint px-4 py-3 last:border-0"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[13px] font-semibold text-text">{d.label}</span>
-                        <span className="font-mono text-[11px] text-faint">{d.id}</span>
+                        <span className="text-body font-semibold text-text">{d.label}</span>
+                        <span className="font-mono text-micro text-faint">{d.id}</span>
                         <span
-                          className="rounded px-1.5 py-0.5 text-[10.5px] font-semibold"
+                          className="rounded-chip px-1.5 py-0.5 text-micro font-semibold"
                           style={
                             d.enabled
-                              ? { background: 'rgba(240,68,56,.1)', color: '#f04438' }
-                              : { background: 'rgba(34,197,94,.1)', color: '#22c55e' }
+                              ? { background: 'rgb(var(--danger) / 0.1)', color: 'rgb(var(--danger))' }
+                              : { background: 'rgb(var(--success) / 0.1)', color: 'rgb(var(--success))' }
                           }
                         >
                           {d.enabled ? 'egress on' : 'off'}
                         </span>
                       </div>
-                      <div className="mt-1 text-[12px] text-dim">
+                      <div className="mt-1 text-meta text-dim">
                         <HelpText text={d.detail} />
                       </div>
-                      <div className="mt-1 flex items-center gap-1.5 text-[11.5px] text-faint">
+                      <div className="mt-1 flex items-center gap-1.5 text-meta text-faint">
                         <ShieldCheck size={12} className="flex-none" />
                         <span>
                           redaction: <HelpText className="text-text-2" text={d.redaction} />
@@ -101,10 +101,10 @@ export function EgressPolicyPanel({
                       </div>
                     </div>
                     <div className="flex-none text-right">
-                      <div className="font-mono text-[15px] font-semibold text-text">
+                      <div className="font-mono text-lead font-semibold text-text">
                         {d.count_7d == null ? '—' : d.count_7d}
                       </div>
-                      <div className="text-[10.5px] uppercase tracking-[.05em] text-faint">last 7 days</div>
+                      <div className="text-meta text-faint">last 7 days</div>
                     </div>
                   </div>
                 ))}

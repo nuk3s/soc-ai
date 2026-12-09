@@ -1,8 +1,15 @@
-import { AlertTriangle, Check, Loader2, RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, Check, RotateCcw, X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { dismissAction, restoreAction } from '../lib/api';
+import {
+  DISMISS_LEAVES_TEXT,
+  DISMISS_SCOPE_FAILED,
+  DISMISS_SCOPE_READING,
+  useDismissScope,
+} from '../lib/dismissScope';
 import { plural } from '../lib/plural';
 import type { InvestigationRow, WaitingAction } from '../lib/types';
+import { Button } from './ui/Button';
 import { waitingKey } from './WaitingActions';
 
 // ---------------------------------------------------------------------------
@@ -14,6 +21,11 @@ import { waitingKey } from './WaitingActions';
 // selected rows. Each dismissal goes through the route of the row, so the
 // server stores the actor and the time of each one. The press states a result
 // per row, and the Undo of the press restores each dismissal it made.
+//
+// The confirm states how many of the investigations then leave Needs you
+// (lab round 2026-11-22, X13). One read of the server names every action of
+// the press, and the server decides on the actions of each investigation
+// together: two actions of one row take the investigation out only together.
 // ---------------------------------------------------------------------------
 
 /** The waiting actions of one selected row. */
@@ -64,8 +76,23 @@ export function bulkDismissTargets(
 export const actionCount = (targets: readonly BulkDismissTarget[]): number =>
   targets.reduce((n, t) => n + t.actions.length, 0);
 
-/** The sentences of the confirm. */
-export function bulkDismissConfirmText(targets: readonly BulkDismissTarget[], offList: number): string[] {
+/** How many of the `total` investigations of the press then leave Needs you,
+ *  as a sentence. Null when each one stays. */
+export function bulkDismissLeavesText(leaving: number, total: number): string | null {
+  if (leaving <= 0) return null;
+  if (total === 1) return DISMISS_LEAVES_TEXT;
+  if (leaving === total) return `The ${total.toLocaleString()} investigations then leave Needs you.`;
+  const verb = leaving === 1 ? 'leaves' : 'leave';
+  return `${leaving.toLocaleString()} of the ${total.toLocaleString()} investigations then ${verb} Needs you.`;
+}
+
+/** The sentences of the confirm. `scopeNote` states what the press does to
+ *  Needs you, or that soc-ai reads it or could not read it. */
+export function bulkDismissConfirmText(
+  targets: readonly BulkDismissTarget[],
+  offList: number,
+  scopeNote: string | null = null,
+): string[] {
   const out = [
     `Dismiss ${plural(actionCount(targets), 'recommended action')} on ${plural(targets.length, 'investigation')}.`,
     'Dismiss writes nothing to Security Onion. soc-ai records your name and the time.',
@@ -77,6 +104,7 @@ export function bulkDismissConfirmText(targets: readonly BulkDismissTarget[], of
         : `${offList.toLocaleString()} selected investigations are not on this list. The press skips them.`,
     );
   }
+  if (scopeNote) out.push(scopeNote);
   out.push('You can undo the dismissal from the result line.');
   return out;
 }
@@ -159,9 +187,6 @@ export async function restoreEach(
   return [...byRun.values()];
 }
 
-const btn =
-  'flex items-center gap-1.5 rounded-control border px-3 py-1 text-[12.5px] font-semibold disabled:cursor-not-allowed disabled:opacity-50';
-
 /** The confirm of the press. The focus goes to Cancel, and Escape closes it. */
 export function BulkDismissConfirm({
   targets,
@@ -180,6 +205,22 @@ export function BulkDismissConfirm({
   useEffect(() => {
     cancelRef.current?.focus();
   }, []);
+  // What the press does to Needs you, read while the confirm is open. The
+  // confirm holds the press until the server answers. Each dismissal of the
+  // press changes Needs you, so the confirm keeps its answer while the press
+  // runs.
+  const scope = useDismissScope(
+    true,
+    targets.flatMap((t) => t.actions.map((a) => ({ id: t.runId, index: a.index }))),
+    busy,
+  );
+  const reading = scope.state === 'reading';
+  const scopeNote =
+    scope.state === 'reading'
+      ? DISMISS_SCOPE_READING
+      : scope.state === 'failed'
+        ? DISMISS_SCOPE_FAILED
+        : bulkDismissLeavesText(targets.filter((t) => scope.leaves.has(t.runId)).length, targets.length);
   return (
     <div
       data-testid="bulk-dismiss-confirm"
@@ -191,30 +232,21 @@ export function BulkDismissConfirm({
           onCancel();
         }
       }}
-      className="mb-3.5 rounded-[7px] border px-3 py-2.5"
-      style={{ borderColor: 'rgba(245,166,35,.35)', background: 'rgba(245,166,35,.07)' }}
+      // An amber line and the buttons, with no box (finding queue-11).
+      className="mb-4"
     >
-      <div className="mb-2.5 flex items-start gap-2 text-[12.5px] leading-[1.5] text-warn">
+      <div className="mb-2.5 flex items-start gap-2 text-body leading-[1.5] text-warn">
         <AlertTriangle size={13} className="mt-px flex-none" />
-        <span>{bulkDismissConfirmText(targets, offList).join(' ')}</span>
+        <span>{bulkDismissConfirmText(targets, offList, scopeNote).join(' ')}</span>
       </div>
       <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onConfirm}
-          className={`${btn} border-danger bg-[rgba(240,68,56,.1)] text-[#fca5a5] hover:bg-[rgba(240,68,56,.18)]`}
-        >
-          {busy ? <Loader2 size={13} className="animate-spin" /> : <X size={13} />} Confirm dismiss
-        </button>
-        <button
-          ref={cancelRef}
-          type="button"
-          onClick={onCancel}
-          className={`${btn} border-border-strong bg-surface-3 text-text-2 hover:text-text`}
-        >
+        {/* A dismissal has an undo, so it is no red (finding queue-12). */}
+        <Button icon={<X size={13} />} loading={busy} disabled={reading} onClick={onConfirm}>
+          Confirm dismiss
+        </Button>
+        <Button ref={cancelRef} variant="quiet" onClick={onCancel}>
           Cancel
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -237,45 +269,35 @@ export function BulkDismissResultLine({
     <div
       data-testid="bulk-dismiss-result"
       role="status"
-      className="mb-3.5 overflow-hidden rounded-card border"
-      style={{ borderColor: 'rgba(75,139,245,.30)', background: 'rgba(75,139,245,.06)' }}
+      // A result is no wait and no link, so its frame is neutral.
+      className="mb-4 overflow-hidden rounded-panel border border-border-2 bg-surface-1"
     >
-      <div className="flex items-center gap-2.5 px-3.5 py-2.5 text-[13px]">
+      <div className="flex items-center gap-2.5 px-3.5 py-2.5 text-body">
         {failed ? (
           <AlertTriangle size={13} className="flex-none text-warn" />
         ) : (
-          <Check size={13} className="flex-none text-accent" />
+          <Check size={13} className="flex-none text-success" />
         )}
         <span className="min-w-0 flex-1 break-words font-semibold text-text-2">
           {bulkDismissResultText(entry)}
         </span>
         {entry.undo && entry.undo.length > 0 && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onUndo}
-            className="flex flex-none items-center gap-1 text-[12.5px] font-semibold text-accent hover:underline disabled:opacity-50"
-          >
-            {busy ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />} Undo
-          </button>
+          <Button variant="quiet" icon={<RotateCcw size={12} />} loading={busy} onClick={onUndo}>
+            Undo
+          </Button>
         )}
-        <button
-          type="button"
-          onClick={onClose}
-          className="flex flex-none text-dim hover:text-text"
-          aria-label="Close the result"
-        >
-          <X size={14} />
-        </button>
+        <Button variant="quiet" className="w-7 px-0" onClick={onClose} aria-label="Close the result">
+          <X size={14} aria-hidden />
+        </Button>
       </div>
       {entry.rows.length > 0 && (
-        <div className="border-t border-border-faint px-3.5 py-2 text-[12.5px]">
+        <div className="border-t border-border-faint px-3.5 py-2 text-body">
           {entry.rows.map((r) => (
-            <div key={r.runId} data-testid={`bulk-dismiss-row-${r.runId}`} className="flex items-start gap-2 py-[3px]">
+            <div key={r.runId} data-testid={`bulk-dismiss-row-${r.runId}`} className="flex items-start gap-2 py-1">
               {r.failed.length ? (
-                <X size={12} className="mt-[3px] flex-none text-danger" />
+                <X size={12} className="mt-1 flex-none text-danger" />
               ) : (
-                <Check size={12} className="mt-[3px] flex-none text-success" />
+                <Check size={12} className="mt-1 flex-none text-success" />
               )}
               <span className="min-w-0 break-words text-text-2">{r.name}</span>
               <span className={r.failed.length ? 'text-danger' : 'text-faint'}>

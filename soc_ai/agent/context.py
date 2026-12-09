@@ -643,6 +643,7 @@ async def build_hunt_subject(
 
     observations: list[SubjectObservation] = []
     if lead_id is not None:
+        from soc_ai.hunting.wording import reword_legacy_summary  # noqa: PLC0415 - lazy
         from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
 
         for row in await leads_store.timeline(db, lead_id):
@@ -651,7 +652,10 @@ async def build_hunt_subject(
                     id=int(row.id),
                     kind=str(row.kind),
                     entity=f"{row.entity_kind} {row.entity_key}",
-                    summary=str(row.summary or ""),
+                    # The words of today, as the lead page states them.
+                    summary=str(
+                        reword_legacy_summary(row.summary, observed_at=row.observed_at) or ""
+                    ),
                     document_ids=_observation_document_ids(row.evidence_json),
                 )
             )

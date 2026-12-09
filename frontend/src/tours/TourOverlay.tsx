@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { isEditableTarget } from '../lib/triageKeys';
 import { type Box, findAnchor, placeCard, presentSteps, scrollParents, spotlightBox } from './anchors';
 import type { Tour, TourStep } from './types';
+import { Button } from '../components/ui/Button';
 
 /**
  * How a tour ended. The provider marks the tour seen on `done`, `skipped`,
@@ -315,17 +316,17 @@ export function TourOverlay({ tour, onEnd, onStep, returnFocus }: Props) {
       {spot ? (
         <div
           data-testid="tour-spotlight"
-          className={`pointer-events-none fixed rounded-[8px] ${motion}`}
+          className={`pointer-events-none fixed rounded-control ${motion}`}
           style={{
             top: spot.top,
             left: spot.left,
             width: spot.width,
             height: spot.height,
-            boxShadow: '0 0 0 2px #4b8bf5, 0 0 0 9999px rgba(4,6,9,.62)',
+            boxShadow: '0 0 0 2px rgb(var(--accent)), 0 0 0 9999px rgb(var(--bg) / 0.62)',
           }}
         />
       ) : (
-        <div className="pointer-events-none fixed inset-0" style={{ background: 'rgba(4,6,9,.62)' }} />
+        <div className="pointer-events-none fixed inset-0" style={{ background: 'rgb(var(--bg) / 0.62)' }} />
       )}
 
       <div
@@ -344,8 +345,8 @@ export function TourOverlay({ tour, onEnd, onStep, returnFocus }: Props) {
           <>
             <div className="flex items-start gap-2">
               <div className="min-w-0 flex-1">
-                <div className="text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint">{tour.name} tour</div>
-                <h2 id={titleId} className="mt-1 text-[14px] font-semibold text-text">
+                <div className="text-meta text-faint">{tour.name} tour</div>
+                <h2 id={titleId} className="mt-1 text-body font-semibold text-text">
                   {step.title}
                 </h2>
               </div>
@@ -359,78 +360,55 @@ export function TourOverlay({ tour, onEnd, onStep, returnFocus }: Props) {
                 <X size={14} />
               </button>
             </div>
-            <p id={bodyId} className="mt-2 text-[12.5px] leading-[1.6] text-text-2">
+            <p id={bodyId} className="mt-2 text-body leading-[1.6] text-text-2">
               {step.body}
             </p>
             {step.tryIt && (
-              <p className="mt-2 text-[11.5px] leading-[1.5] text-accent">
+              <p className="mt-2 text-meta leading-[1.5] text-accent">
                 The highlighted control works during the tour. Try it.
               </p>
             )}
             <div className="mt-4 flex items-center gap-2">
-              <span data-testid="tour-progress" className="font-mono text-[11px] text-faint">
+              <span data-testid="tour-progress" className="text-meta tabular-nums text-faint">
                 {n} of {m}
               </span>
-              <button
-                type="button"
-                onClick={() => setPhase('skip')}
-                className="rounded-control px-1.5 py-1 text-[12px] text-dim hover:text-text"
-              >
+              <Button variant="quiet" onClick={() => setPhase('skip')}>
                 Skip
-              </button>
+              </Button>
               <div className="flex-1" />
-              <button
-                type="button"
+              <Button
                 aria-disabled={!hasPrev}
                 onClick={() => hasPrev && go(-1)}
-                className="rounded-control border border-border-2 px-3 py-1.5 text-[12px] font-semibold text-text-2 hover:border-border-strong aria-disabled:cursor-default aria-disabled:opacity-40"
+                className="aria-disabled:cursor-default aria-disabled:opacity-40"
               >
                 Back
-              </button>
-              <button
-                type="button"
-                onClick={() => go(1)}
-                className="rounded-control border border-accent-deep bg-[rgba(75,139,245,.18)] px-3 py-1.5 text-[12px] font-semibold text-[#cfe0ff] hover:border-accent"
-              >
+              </Button>
+              <Button variant="primary" onClick={() => go(1)}>
                 {isLast ? 'Done' : 'Next'}
-              </button>
+              </Button>
             </div>
             {isLast && (
               <div className="mt-3 border-t border-border-2 pt-2.5">
-                <button
-                  type="button"
-                  onClick={() => end('off')}
-                  className="text-[11.5px] text-faint underline-offset-2 hover:text-text hover:underline"
-                >
+                <Button variant="quiet" onClick={() => end('off')}>
                   Turn off tours
-                </button>
+                </Button>
               </div>
             )}
           </>
         ) : (
           <>
-            <h2 id={titleId} className="text-[14px] font-semibold text-text">
+            <h2 id={titleId} className="text-body font-semibold text-text">
               Tours
             </h2>
-            <p id={bodyId} className="mt-2 text-[12.5px] leading-[1.6] text-text-2">
+            <p id={bodyId} className="mt-2 text-body leading-[1.6] text-text-2">
               Each page shows its tour one time, on the first visit. The ? menu in the top bar opens a
               tour at any time.
             </p>
             <div className="mt-4 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => end('off')}
-                className="rounded-control border border-border-2 px-3 py-1.5 text-[12px] font-semibold text-text-2 hover:border-border-strong"
-              >
-                Turn off tours
-              </button>
-              <button
-                type="button"
-                onClick={() => end('skipped')}
-                className="rounded-control border border-accent-deep bg-[rgba(75,139,245,.18)] px-3 py-1.5 text-[12px] font-semibold text-[#cfe0ff] hover:border-accent"
-              >
+              <Button onClick={() => end('off')}>Turn off tours</Button>
+              <Button variant="primary" onClick={() => end('skipped')}>
                 Keep tours on
-              </button>
+              </Button>
             </div>
           </>
         )}

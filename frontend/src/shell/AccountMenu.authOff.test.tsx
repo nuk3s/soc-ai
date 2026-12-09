@@ -80,6 +80,30 @@ describe('Account menu with sign-in off', () => {
     await waitFor(() => expect(screen.queryByText('Sign out')).toBeNull());
   });
 
+  // Walk 3 (2026-12-06, shell-x9): with sign-in off, Alerts hides its Mine
+  // chip, so the palette entry for that view goes too.
+  it('drops the entry Alerts: Mine from the palette', async () => {
+    me.mockResolvedValue(ANON);
+    const user = userEvent.setup();
+    renderShell();
+    await screen.findByRole('button', { name: 'Account menu. Anonymous session.' });
+    await user.click(screen.getByRole('button', { name: 'open palette' }));
+    await user.type(await screen.findByRole('combobox'), 'alerts');
+    expect(await screen.findByText('Critical alerts')).toBeInTheDocument();
+    expect(screen.queryByText('Alerts: Mine')).toBeNull();
+  });
+
+  // NEGATIVE CONTROL: a signed-in user keeps the entry.
+  it('keeps the entry Alerts: Mine for a signed-in user', async () => {
+    me.mockResolvedValue(SIGNED_IN);
+    const user = userEvent.setup();
+    renderShell();
+    await screen.findByRole('button', { name: /you are signed in as ana/i });
+    await user.click(screen.getByRole('button', { name: 'open palette' }));
+    await user.type(await screen.findByRole('combobox'), 'alerts');
+    expect(await screen.findByText('Alerts: Mine')).toBeInTheDocument();
+  });
+
   it('keeps every action for a signed-in user', async () => {
     me.mockResolvedValue(SIGNED_IN);
     const user = userEvent.setup();

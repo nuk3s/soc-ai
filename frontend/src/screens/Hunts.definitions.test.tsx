@@ -46,7 +46,7 @@ import {
 import { ShellProvider } from '../shell/ShellContext';
 import { Hunts } from './Hunts';
 
-function renderHunts(path = '/hunts') {
+function renderHunts(path = '/hunts?tab=hunts') {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <DemoProvider demo={false}>
@@ -62,13 +62,13 @@ function renderHunts(path = '/hunts') {
 
 describe('the Hunts page states what each thing is', () => {
   it('says what a hit is, under the Analytic hits header', async () => {
-    renderHunts();
+    renderHunts('/hunts?tab=analytics');
     const line = await screen.findByTestId('define-hit');
     expect(line.textContent).toContain(DEFINE_HIT);
   });
 
   it('says what a lead is, under the Leads header', async () => {
-    renderHunts();
+    renderHunts('/hunts');
     const line = await screen.findByTestId('define-lead');
     expect(line.textContent).toContain(DEFINE_LEAD);
   });
@@ -92,7 +92,7 @@ describe('the Hunts page states what each thing is', () => {
   });
 
   it('keeps the definition of a hit above the hits it describes', async () => {
-    renderHunts();
+    renderHunts('/hunts?tab=analytics');
     const line = await screen.findByTestId('define-hit');
     const block = document.getElementById('analytic-hits')!;
     expect(block.contains(line)).toBe(true);

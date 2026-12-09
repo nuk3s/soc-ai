@@ -71,6 +71,7 @@ __all__ = [
     "hold_reason_of",
     "hold_sentence_of",
     "hunt_did_not_run",
+    "hunt_gave_no_clean_answer",
     "hunt_is_queued",
     "hunt_outcome_of",
     "in_progress_clause",
@@ -943,6 +944,25 @@ def hunt_outcome_of(hunt: Hunt) -> str:
     return hunt_outcome(hunt.status, report.get("findings") or [])[1]
 
 
+def hunt_gave_no_clean_answer(hunt: Hunt) -> bool:
+    """Whether a complete hunt with no threat finding gives no clean answer.
+
+    The test of the hunt page (:func:`soc_ai.hunting.outcome.answer_withheld`):
+    the reading of the report field ``assessment`` is suspicious or cannot
+    determine, or the text of the model states that the hunt cannot determine
+    its answer. A ``clean`` hunt that this test holds reads "Suspicious" or
+    "No answer" there, so it closes no lead (owner decisions 2026-11-23 and
+    2026-11-24).
+    """
+    from soc_ai.hunting.outcome import answer_withheld  # noqa: PLC0415 - avoids an import cycle
+
+    if hunt.status != "complete":
+        return False
+    report = hunt.report if isinstance(hunt.report, dict) else {}
+    narrative = hunt.narrative or str(report.get("narrative") or "")
+    return answer_withheld(report.get("findings") or [], narrative, report.get("assessment"))
+
+
 def hunt_did_not_run(hunt: Hunt) -> bool:
     """Whether the hunt ended without an answer.
 
@@ -1122,6 +1142,11 @@ async def _clean_close_blocker(db: AsyncSession, hunt: Hunt) -> _Hold | None:
     console string decides nothing, because a wording edit in the runner then
     made a partial hunt close its lead as clean. The one exception is a row
     recorded before the ``partial`` flag existed (see :data:`_LEGACY_PARTIAL_TEXT`).
+
+    The settle rule reads the assessment and one text of the model before
+    this blocker: a hunt that gives no clean answer
+    (:func:`hunt_gave_no_clean_answer`) closes no lead. A wrong match keeps a
+    lead open and closes none.
     """
     if hunt.lead_id is not None:
         earlier = await db.scalars(
@@ -1221,7 +1246,7 @@ async def derived_hold_reason(db: AsyncSession, lead: Lead) -> str | None:
         if links and await _subject_verdicts(db, hunt, links) is None:
             return HOLD_NO_VERDICT
         return None
-    if hunt_outcome_of(hunt) != "clean":
+    if hunt_outcome_of(hunt) != "clean" or hunt_gave_no_clean_answer(hunt):
         return None
     blocker = await _clean_close_blocker(db, hunt)
     return blocker.reason if blocker is not None else None
@@ -1336,6 +1361,11 @@ async def settle_after_hunt(db: AsyncSession, hunt: Hunt, *, now: datetime | Non
       A failed tool call holds the lead only when the grid did not answer.
     - ``threats`` or ``gap``: the lead waits on the analyst. A threat is a
       decision, and a gap cannot be hunted away.
+    - ``clean`` with a report that gives no clean answer
+      (:func:`hunt_gave_no_clean_answer`): the assessment reads suspicious or
+      cannot determine, or the text states that the hunt cannot determine its
+      answer. The lead waits on the analyst and no hold is recorded, as for a
+      gap. The hunt page reads "Suspicious" or "No answer".
     - anything else (a query raised, or the hunt ended in error, cancelled
       or interrupted): the lead returns to open and keeps the hunt it names,
       so the row reads "Could not run" and the loop may try once more.
@@ -1408,6 +1438,8 @@ async def settle_after_hunt(db: AsyncSession, hunt: Hunt, *, now: datetime | Non
         return "closed"
     outcome = hunt_outcome_of(hunt)
     if outcome in ("threats", "gap"):
+        return "waits"
+    if outcome == "clean" and hunt_gave_no_clean_answer(hunt):
         return "waits"
     if outcome == "clean":
         if analyst_dismissed(lead):
@@ -1582,8 +1614,14 @@ def objective_for(
         f"The lead formed from {' and '.join(kinds) or 'several observations'}.",
         "Observations:",
     ]
+    # The words of today, as the lead page states them. An older row holds a
+    # local hour with no zone, or with a false "UTC" (review 2026-11-25).
+    from soc_ai.hunting.wording import reword_legacy_summary  # noqa: PLC0415 - lazy
+
     for o in observations[:12]:
-        summary = (o.summary or o.kind).strip()
+        summary = (
+            reword_legacy_summary(o.summary, observed_at=getattr(o, "observed_at", None)) or o.kind
+        ).strip()
         lines.append(f"- {summary}")
     if related:
         lines.append("Related leads at the start of this hunt:")
@@ -1653,7 +1691,10 @@ def evidence_block_for(
     because the numbers lived only in the summary sentence.
     """
     from soc_ai.hunting.rerun import window_minutes  # noqa: PLC0415 - lazy, avoids a cycle
-    from soc_ai.hunting.wording import statistic_sentence  # noqa: PLC0415 - lazy
+    from soc_ai.hunting.wording import (  # noqa: PLC0415 - lazy
+        reword_legacy_summary,
+        statistic_sentence,
+    )
 
     at = now or datetime.now(UTC)
     lines = ["Evidence documents, by observation:"]
@@ -1661,7 +1702,9 @@ def evidence_block_for(
     any_query = False
     for o in observations[:12]:
         ids = _evidence_ids(o)
-        summary = (o.summary or o.kind).strip()
+        summary = (
+            reword_legacy_summary(o.summary, observed_at=getattr(o, "observed_at", None)) or o.kind
+        ).strip()
         if ids:
             any_ids = True
             lines.append(f"- {summary}: document ids {', '.join(ids)}")

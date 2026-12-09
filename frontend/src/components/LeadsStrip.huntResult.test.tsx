@@ -5,11 +5,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
   getLeads: vi.fn(),
-  getLeadCount: vi.fn(),
+  getLeadCounts: vi.fn(),
   getNeedsYou: vi.fn(),
 }));
 
-import { getLeadCount, getLeads, getNeedsYou, type Lead } from '../lib/api';
+import { getLeadCounts, getLeads, getNeedsYou, type Lead } from '../lib/api';
 import { leadHuntResult } from '../lib/leadWords';
 import { LeadsStrip } from './LeadsStrip';
 
@@ -57,7 +57,7 @@ const resultOf = async (id: number) =>
 
 beforeEach(() => {
   vi.mocked(getLeads).mockReset();
-  vi.mocked(getLeadCount).mockReset().mockRejectedValue(new Error('not asked'));
+  vi.mocked(getLeadCounts).mockReset().mockRejectedValue(new Error('not asked'));
   vi.mocked(getNeedsYou).mockReset().mockResolvedValue({
     unread_shadow_hits: 0,
     leads_needing_decision: 0,
@@ -144,17 +144,22 @@ describe('the lead row', () => {
       lead({ id: 6, status: 'dismissed', dismissed_reason: 'known_change' }),
       hunted({ id: 7, status: 'dismissed', dismissed_reason: 'hunt_clean', hunt_outcome: 'clean' }),
     ]);
-    expect((await resultOf(1)).textContent).toBe('Hunt result: not hunted.');
+    // A lead with no hunt states what soc-ai saw. A hunted lead with no answer
+    // on record states the result (review 2026-12-05, hunt-2).
+    expect((await resultOf(1)).textContent).toMatch(/^(soc-ai saw|This lead formed from) /);
     expect((await resultOf(2)).textContent).toBe('Hunt result: found no threat.');
     expect((await resultOf(3)).textContent).toBe('Hunt result: found a threat.');
     expect((await resultOf(4)).textContent).toBe('Hunt result: hunt failed.');
-    expect((await resultOf(5)).textContent).toBe('Hunt result: not hunted.');
-    expect((await resultOf(6)).textContent).toBe('Hunt result: not hunted.');
+    expect((await resultOf(5)).textContent).toMatch(/^(soc-ai saw|This lead formed from) /);
+    expect((await resultOf(6)).textContent).toMatch(/^(soc-ai saw|This lead formed from) /);
+    expect((await resultOf(1)).getAttribute('data-hunt-result')).toBe('not_hunted');
     expect((await resultOf(7)).textContent).toBe('Hunt result: found no threat.');
     expect((await resultOf(3)).getAttribute('data-hunt-result')).toBe('threat');
   });
 
-  it('states what the hunt said and what it could not check', async () => {
+  // The row states what the hunt said, in two lines at most. What it could
+  // not check is on the lead page (review 2026-12-05, hunt-2).
+  it('states what the hunt said, and leaves what it could not check to the lead page', async () => {
     mount([
       hunted({
         id: 12,
@@ -166,11 +171,8 @@ describe('the lead row', () => {
         ],
       }),
     ]);
-    expect((await resultOf(12)).textContent).toBe(
-      'Hunt result: found no threat. Answer: No malicious indication. ' +
-        'Not checked: Container telemetry. The host has no agent. ' +
-        'TLS payloads. The grid holds no decrypted flow.',
-    );
+    expect((await resultOf(12)).textContent).toBe('No malicious indication.');
+    expect(screen.getByTestId('lead-12').textContent).not.toContain('Not checked');
   });
 
   it('NEGATIVE CONTROL: prints no answer line for a server that sends none', async () => {
@@ -178,5 +180,31 @@ describe('the lead row', () => {
     const line = await resultOf(9);
     expect(line.textContent).not.toContain('Answer:');
     expect(line.textContent).not.toContain('Not checked:');
+  });
+});
+
+// Review 2026-12-05, R1: the result had max-w-[80ch] beside basis-full. The
+// max width capped the basis, so the result no longer forced a new line in
+// the wrapping row, and it sat beside the actions. The outer box now takes
+// the full basis, and an inner box holds the measure.
+describe('the place of the result in the row', () => {
+  it('is the dim sentence of line 2 of the row, held to 80 characters', async () => {
+    mount([hunted({ id: 15, hunt_outcome: 'clean', hunt_answer: 'No host reached the address.' })]);
+    const result = await resultOf(15);
+    const prose = result.parentElement as HTMLElement;
+    expect(prose.className).toContain('max-w-[80ch]');
+    expect(prose.className).toContain('text-dim');
+    expect(result.textContent).toBe('No host reached the address.');
+  });
+
+  // The sentence holds two lines of 80 characters. A longer answer reads its
+  // head before the colon, and the row never cuts a sentence.
+  it('states the head of a long answer, whole, and never cuts it', async () => {
+    const answer =
+      'No malicious indication: ' + 'the host reached one external address on port 443 every hour for many days and nothing else, '.repeat(3).trim() + '.';
+    mount([hunted({ id: 16, hunt_outcome: 'clean', hunt_answer: answer })]);
+    const result = await resultOf(16);
+    expect(result.textContent).toBe('No malicious indication.');
+    expect(result.textContent).not.toMatch(/\.\.\.|\u2026/);
   });
 });

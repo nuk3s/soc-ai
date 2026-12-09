@@ -8,9 +8,11 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { listMachines } from '../lib/api';
+import { getCampaigns, getInvestigations, getLeads, listMachines } from '../lib/api';
+import type { CampaignRow, Lead } from '../lib/api';
+import type { InvestigationRow } from '../lib/types';
 import type { Config, Setting } from '../lib/types';
-import { CommandPalette } from './CommandPalette';
+import { CommandPalette, PALETTE_FINDS, PALETTE_NO_RESULT } from './CommandPalette';
 import { ShellProvider } from './ShellContext';
 import { flushEffects } from '../test/flushEffects';
 
@@ -65,6 +67,8 @@ const getConfigMock = vi.fn();
 vi.mock('../lib/api', () => ({
   getAbout: vi.fn(() => Promise.resolve({ version: '1.6.0' })),
   getAlerts: vi.fn(() => Promise.resolve({ groups: [], truncated: false, other_docs: 0 })),
+  getCampaigns: vi.fn(() => Promise.resolve({ rows: [], total: 0, stale: false })),
+  getLeads: vi.fn(() => Promise.resolve([])),
   getInvestigations: vi.fn(() => Promise.resolve([])),
   getConfig: () => getConfigMock(),
   listMachines: vi.fn(),
@@ -98,23 +102,25 @@ describe('CommandPalette', () => {
     vi.mocked(listMachines).mockResolvedValue({ rows: [], total: 0, limit: 8, offset: 0, sort: 'last_seen', dir: 'desc' });
   });
 
-  it('offers Go-to entries for every primary route, incl. Dashboard/Notifications/Backtest/Status', async () => {
+  it('offers Go-to entries for every primary route, incl. Needs you/Notifications/Backtest/Status', async () => {
     await openPalette();
-    for (const label of ['Dashboard', 'Notifications', 'Backtest', 'Alerts', 'Investigations', 'Hunts', 'Campaigns', 'Status', 'Runbooks', 'Settings']) {
+    for (const label of ['Needs you', 'Notifications', 'Backtest', 'Alerts', 'Investigations', 'Hunts', 'Campaigns', 'Status', 'Runbooks', 'Settings']) {
       expect(screen.getByRole('option', { name: new RegExp(`${label}\\s+Go to`) })).toBeInTheDocument();
     }
     // The old names are gone: one page, one name (dogfood 2026-10-06).
     expect(screen.queryByRole('option', { name: /^Config\s+Go to/ })).toBeNull();
     expect(screen.queryByRole('option', { name: /^Operate\s+Go to/ })).toBeNull();
+    // The Dashboard is gone (design refresh 2026-11-22).
+    expect(screen.queryByRole('option', { name: /^Dashboard\s+Go to/ })).toBeNull();
   });
 
-  // The campaign pages have no side item. The palette lists them after Hunts.
-  it('offers Campaigns after Hunts and opens the list', async () => {
+  // The palette keeps the order of the sidebar: Campaigns follows the queue.
+  it('offers Campaigns after Needs you and opens the list', async () => {
     await openPalette();
     const names = screen.getAllByRole('option').map((o) => o.textContent ?? '');
-    const hunts = names.findIndex((n) => /^Hunts\s*Go to/.test(n));
-    expect(hunts).toBeGreaterThanOrEqual(0);
-    expect(names[hunts + 1]).toMatch(/^Campaigns\s*Go to/);
+    const queue = names.findIndex((n) => /^Needs you\s*Go to/.test(n));
+    expect(queue).toBeGreaterThanOrEqual(0);
+    expect(names[queue + 1]).toMatch(/^Campaigns\s*Go to/);
     fireEvent.click(screen.getByRole('option', { name: /^Campaigns\s+Go to/ }));
     expect(navigateMock).toHaveBeenCalledWith('/campaigns');
   });
@@ -184,7 +190,7 @@ describe('CommandPalette', () => {
     getConfigMock.mockRejectedValue(new Error('403'));
     await openPalette();
     type('inherit');
-    expect(await screen.findByText('No matches')).toBeInTheDocument();
+    expect(await screen.findByText('No result matches the search.')).toBeInTheDocument();
     expect(screen.queryAllByText('Settings')).toHaveLength(0);
 
     // Reopening must not restart the failed fetch (no retry storm).
@@ -251,5 +257,107 @@ describe('CommandPalette', () => {
     flushEffects();
     fireEvent.keyDown(window, { key: 'Enter' });
     expect(navigateMock).toHaveBeenCalledWith('/hosts/agent%3A7f3a');
+  });
+
+  // Review 2026-12-06, shell-w5 and shell-r6.
+  it('matches each word of a settings query and drops a leading "settings"', async () => {
+    await openPalette();
+    type('settings queue floor');
+    expect(await screen.findByRole('option', { name: /Queue severity floor · Triage\s+Settings/ })).toBeInTheDocument();
+    // The words match apart: "floor queue" names the same setting.
+    type('floor queue');
+    expect(await screen.findByRole('option', { name: /Queue severity floor · Triage\s+Settings/ })).toBeInTheDocument();
+    // Negative control: a word that no setting holds finds no setting.
+    type('settings kerberos');
+    expect(await screen.findByText('No result matches the search.')).toBeInTheDocument();
+  });
+
+  it('finds a campaign and a lead by address, after the hosts and before the investigations', async () => {
+    vi.mocked(getCampaigns).mockResolvedValue({
+      rows: [
+        {
+          id: 1,
+          title: '10.99.0.40 against 10.99.0.30',
+          status: 'open',
+          stage: null,
+          actors: [{ machineKey: 'ip:10.99.0.40', name: null, address: '10.99.0.40' }],
+          targets: [{ machineKey: 'ip:10.99.0.30', name: null, address: '10.99.0.30' }],
+          targetsMore: 0,
+          firstEvent: '2026-12-01T00:00:00Z',
+          lastEvent: '2026-12-06T13:14:00Z',
+          members: 2,
+        } as CampaignRow,
+      ],
+      total: 1,
+      stale: false,
+    });
+    vi.mocked(getLeads).mockResolvedValue([
+      { id: 11, status: 'open', entities: [['address', '10.99.0.40']], kinds: [], observations: [] } as unknown as Lead,
+    ]);
+    vi.mocked(getInvestigations).mockResolvedValue([
+      { id: '01M83KVFP28TV3EKQFS7CKZKBH', name: 'ET INFO APT agent', verdict: 'false_positive', conf: 1, host: '10.99.0.30', dst: '10.99.0.50', when: '13d' } as InvestigationRow,
+    ]);
+    await openPalette();
+    type('10.99');
+    await screen.findByRole('option', { name: /10\.99\.0\.40 against 10\.99\.0\.30.*Campaigns/ });
+    const names = screen.getAllByRole('option').map((o) => o.textContent ?? '');
+    const campaign = names.findIndex((n) => n.endsWith('Campaigns'));
+    const lead = names.findIndex((n) => n.endsWith('Leads'));
+    const inv = names.findIndex((n) => n.endsWith('Investigations'));
+    expect(campaign).toBeGreaterThanOrEqual(0);
+    expect(lead).toBe(campaign + 1);
+    expect(inv).toBeGreaterThan(lead);
+    fireEvent.click(screen.getByRole('option', { name: /Lead 11.*Leads/ }));
+    expect(navigateMock).toHaveBeenCalledWith('/leads/11');
+  });
+
+  it('keeps an investigation id on one line in the detail', async () => {
+    vi.mocked(getInvestigations).mockResolvedValue([
+      { id: '01M83KVFP28TV3EKQFS7CKZKBH', name: 'ET INFO APT agent', verdict: 'false_positive', conf: 1, host: '10.99.0.30', dst: '10.99.0.50', when: '13d' } as InvestigationRow,
+    ]);
+    await openPalette();
+    type('APT agent');
+    const opt = await screen.findByRole('option', { name: /ET INFO APT agent/ });
+    const detail = opt.querySelector('[data-testid="palette-detail"]') as HTMLElement;
+    expect(detail.className).not.toContain('break-all');
+    const idPart = [...detail.querySelectorAll('span')].find((e) => e.textContent === 'Investigation 01M83KVFP28TV3EKQFS7CKZKBH');
+    expect(idPart?.className).toContain('whitespace-nowrap');
+    expect(detail.textContent).toBe('10.99.0.30 → 10.99.0.50 · Investigation 01M83KVFP28TV3EKQFS7CKZKBH');
+  });
+
+
+  // Walk 3 (2026-12-06, shell-x15): the detail line was mono for words. The
+  // words are sans now, and only the address and the id are mono.
+  it('writes the detail in sans with only the data in mono', async () => {
+    vi.mocked(getInvestigations).mockResolvedValue([
+      { id: '01M83KVFP28TV3EKQFS7CKZKBH', name: 'ET INFO APT agent', verdict: 'false_positive', conf: 1, host: '10.99.0.30', dst: '10.99.0.50', when: '13d' } as InvestigationRow,
+    ]);
+    await openPalette();
+    type('APT agent');
+    const opt = await screen.findByRole('option', { name: /ET INFO APT agent/ });
+    const detail = opt.querySelector('[data-testid="palette-detail"]') as HTMLElement;
+    expect(detail.className).not.toContain('font-mono');
+    const data = [...detail.querySelectorAll('[data-testid="palette-detail-datum"]')].map((e) => e.textContent);
+    expect(data).toEqual(['10.99.0.30', '10.99.0.50', '01M83KVFP28TV3EKQFS7CKZKBH']);
+    // NEGATIVE CONTROL: the words stay out of the mono spans.
+    expect(data).not.toContain('Investigation');
+  });
+
+  it('names what the search finds when nothing matches', async () => {
+    await openPalette();
+    type('zzzqqq-nothing');
+    const empty = await screen.findByTestId('palette-empty');
+    expect(empty.textContent).toContain(PALETTE_NO_RESULT);
+    expect(empty.textContent).toContain(PALETTE_FINDS);
+  });
+
+  it('marks the option that Enter runs with a rail, and only that option', async () => {
+    await openPalette();
+    const options = screen.getAllByRole('option');
+    expect(options[0].querySelector('[data-testid="palette-active-rail"]')).not.toBeNull();
+    expect(screen.getAllByTestId('palette-active-rail')).toHaveLength(1);
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    expect(options[0].querySelector('[data-testid="palette-active-rail"]')).toBeNull();
+    expect(options[1].querySelector('[data-testid="palette-active-rail"]')).not.toBeNull();
   });
 });

@@ -19,10 +19,14 @@ import {
   RULE_PRIOR_UNCHECKED,
 } from '../lib/tooltips';
 import { useAsync } from '../lib/useAsync';
+import { Button } from '../components/ui/Button';
+import { StateChip } from '../components/ui/Chip';
 
 // The nominations grid. One template for the header and the rows, so the
-// columns cannot drift apart.
-const NOMINATION_COLS = 'grid-cols-[1fr_80px_150px_170px_110px_90px]';
+// columns cannot drift apart. The fixed columns sum to 436 px: at a window
+// of 1100 px the Settings column is about 600 px wide, and 600 px of fixed
+// columns left the rule name no room (review 2026-12-05, lane shell).
+const NOMINATION_COLS = 'grid-cols-[minmax(0,1fr)_56px_104px_112px_92px_72px]';
 
 /** One line of the split of the covered alerts: the covers and the disagreements. */
 function PriorSplitLine({
@@ -70,7 +74,7 @@ function RulePriorCell({
   const split =
     n.prior_covered_internal !== undefined || n.prior_covered_known_external !== undefined;
   return (
-    <div data-testid={`rule-prior-${n.rule_name}`} className="min-w-0 text-[11px] leading-[1.45]">
+    <div data-testid={`rule-prior-${n.rule_name}`} className="min-w-0 text-micro leading-[1.45]">
       {covered > 0 ? (
         <>
           <div className="font-mono text-dim">
@@ -108,21 +112,16 @@ function RulePriorCell({
         </div>
       )}
       {n.prior_suspended && (
-        <div className="mt-1 flex items-center gap-1.5">
-          <span
-            title={RULE_PRIOR_SUSPENDED}
-            className="rounded-chip border px-1.5 py-px text-[9.5px] font-semibold uppercase tracking-[.04em]"
-            style={{ color: '#f04438', borderColor: 'rgba(240,68,56,.35)', background: 'rgba(240,68,56,.08)' }}
-          >
+        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+          <StateChip tone="threat" title={RULE_PRIOR_SUSPENDED}>
             Suspended
-          </span>
-          <button
+          </StateChip>
+          <Button
             onClick={onClear}
             disabled={busy}
-            className="rounded-[7px] border border-border-strong bg-surface-3 px-[8px] py-[2px] text-[11px] font-semibold text-text hover:border-accent disabled:cursor-not-allowed disabled:opacity-40"
           >
             Clear
-          </button>
+          </Button>
         </div>
       )}
     </div>
@@ -133,9 +132,9 @@ function RulePriorCell({
  *  housekeeping: red marks a confirmed threat or a failed write only (review
  *  2026-11-12), so the suggestion wears the accent. */
 function recBadge(rec: DetectionNomination['recommendation']): { color: string; label: string } {
-  if (rec === 'mute') return { color: '#4b8bf5', label: 'Mute' };
-  if (rec === 'monitor') return { color: '#f5a623', label: 'Monitor' };
-  return { color: '#8b949e', label: 'None' };
+  if (rec === 'mute') return { color: 'rgb(var(--accent))', label: 'Mute' };
+  if (rec === 'monitor') return { color: 'rgb(var(--warn))', label: 'Monitor' };
+  return { color: 'rgb(var(--dim))', label: 'None' };
 }
 
 /** The rules the next step mutes: a mute suggestion, not muted yet, and no
@@ -239,16 +238,16 @@ export function DetectionTuningPanel({
   };
 
   return (
-    <div id="detection-tuning" className="mb-[22px] scroll-mt-6">
+    <div id="detection-tuning" className="mb-6 scroll-mt-6">
       <div className="mb-1 flex items-center gap-2">
-        <div className="text-[15px] font-semibold">Detection tuning</div>
+        <div className="text-lead font-semibold">Detection tuning</div>
         {onToggleCollapse && (
           <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} label="Toggle Detection tuning" />
         )}
       </div>
       {!collapsed && (
       <>
-      <div className="mb-3 text-[12.5px] leading-[1.5] text-dim">
+      <div className="mb-3 text-body leading-[1.5] text-dim">
         soc-ai nominates a rule that fires often and returns a false positive each time. A mute
         hides the alerts of that rule from the default feed. A mute is reversible. A mute{' '}
         <strong>never changes Security Onion</strong>. soc-ai never nominates a rule that caught a
@@ -256,7 +255,7 @@ export function DetectionTuningPanel({
       </div>
 
       {actionError && (
-        <div className="mb-2 text-[12px] text-danger">{actionError}</div>
+        <div className="mb-2 text-meta text-danger">{actionError}</div>
       )}
 
       {/* L3: one next step above the table. The panel showed "37 · 25 MUTE
@@ -265,7 +264,7 @@ export function DetectionTuningPanel({
       {overridesKnown && nextStepSentence(nominations, data?.alert_total, data?.window) && (
         <div
           data-testid="tuning-next-step"
-          className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-card border border-border bg-surface-1 px-3.5 py-2.5 text-[12.5px] text-text-2"
+          className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-border bg-surface-1 px-3.5 py-2.5 text-body text-text-2"
         >
           <span className="min-w-0 flex-1">
             {nextStepSentence(nominations, data?.alert_total, data?.window)}
@@ -275,8 +274,7 @@ export function DetectionTuningPanel({
               <span className="text-dim">
                 {`Mute ${muteCandidates(nominations).length} rules? A mute hides their alerts from the default feed. It never changes Security Onion.`}
               </span>
-              <button
-                type="button"
+              <Button variant="primary"
                 data-testid="tuning-mute-all-confirm"
                 disabled={busy}
                 onClick={() => {
@@ -291,28 +289,23 @@ export function DetectionTuningPanel({
                     ),
                   );
                 }}
-                className="flex-none rounded-[7px] border border-accent bg-[rgba(75,139,245,.14)] px-[11px] py-[5px] text-[11.5px] font-semibold text-text hover:bg-[rgba(75,139,245,.22)] disabled:opacity-40"
               >
                 {`Mute ${muteCandidates(nominations).length} rules`}
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button variant="quiet"
                 onClick={() => setConfirmAll(false)}
-                className="flex-none rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-text-2 hover:text-text"
               >
                 Cancel
-              </button>
+              </Button>
             </span>
           ) : (
-            <button
-              type="button"
+            <Button
               data-testid="tuning-mute-all"
               disabled={busy}
               onClick={() => setConfirmAll(true)}
-              className="flex-none rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-text hover:border-accent disabled:opacity-40"
             >
               {muteCandidates(nominations).length === 1 ? 'Mute this rule' : `Mute these ${muteCandidates(nominations).length} rules`}
-            </button>
+            </Button>
           )}
         </div>
       )}
@@ -322,12 +315,12 @@ export function DetectionTuningPanel({
           (D10). Unknown until a load lands, for the reason given above. */}
       <div
         data-testid="nominated-count"
-        className="mb-1.5 text-[11px] font-semibold uppercase tracking-[.06em] text-faint"
+        className="mb-1.5 text-body font-semibold text-text-2"
       >
         Nominated rules ({overridesKnown ? nominationCountLine(nominations) : '—'})
       </div>
-      <div className="mb-4 overflow-hidden rounded-card border border-border bg-surface-1">
-        <div className={`grid ${NOMINATION_COLS} gap-2 border-b border-border bg-surface-2 px-3.5 py-2 text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint`}>
+      <div className="mb-4 overflow-hidden rounded-panel border border-border bg-surface-1">
+        <div className={`grid ${NOMINATION_COLS} gap-2 border-b border-border bg-surface-2 px-3.5 py-2 label-caps`}>
           <div>Rule</div>
           <div title="The alert events of the rule in the window of the panel.">{`Alerts · ${data?.window ?? '7d'}`}</div>
           <div title="False positive, true positive and needs more info verdicts on the rule.">
@@ -344,7 +337,7 @@ export function DetectionTuningPanel({
           </div>
         )}
         {!loading && !error && nominations.length === 0 && (
-          <div className="px-3.5 py-4 text-[12.5px] text-faint">
+          <div className="px-3.5 py-4 text-body text-faint">
             No rule is nominated. No rule reached the nomination thresholds.
           </div>
         )}
@@ -358,27 +351,27 @@ export function DetectionTuningPanel({
                 className={`grid ${NOMINATION_COLS} items-center gap-2 border-b border-border-faint px-3.5 py-3 last:border-b-0`}
               >
                 <div className="min-w-0">
-                  <div className="break-words text-[13px] font-medium" title={n.rule_name}>
+                  <div className="break-words text-body font-medium" title={n.rule_name}>
                     {n.rule_name}
                   </div>
-                  <div className="mt-0.5 text-[11px] leading-[1.4] text-faint">{n.reason}</div>
+                  <div className="mt-0.5 text-micro leading-[1.4] text-faint">{n.reason}</div>
                   {analystSignal(n) && (
                     <div
-                      className="mt-0.5 text-[11px] leading-[1.4] text-accent"
+                      className="mt-0.5 text-micro leading-[1.4] text-accent"
                       title="This line counts the analyst corrections on this rule. The counts drive the nomination."
                     >
                       {analystSignal(n)}
                     </div>
                   )}
                 </div>
-                <div className="font-mono text-[12px] text-dim">{n.alert_count.toLocaleString()}</div>
-                <div className="font-mono text-[11.5px] text-dim">
+                <div className="font-mono text-meta text-dim">{n.alert_count.toLocaleString()}</div>
+                <div className="font-mono text-meta text-dim">
                   {n.fp} / {n.tp} / {n.nmi}
                 </div>
                 <RulePriorCell n={n} busy={busy} onClear={() => mutate(clearRulePrior(n.rule_name))} />
                 <div>
                   <span
-                    className="inline-flex items-center gap-1.5 text-[11.5px]"
+                    className="inline-flex items-center gap-1.5 text-meta"
                     style={{ color: rb.color }}
                   >
                     <span className="h-1.5 w-1.5 rounded-full" style={{ background: rb.color }} />
@@ -387,15 +380,14 @@ export function DetectionTuningPanel({
                 </div>
                 <div className="text-right">
                   {n.already_muted ? (
-                    <span className="text-[11px] text-faint">muted</span>
+                    <span className="text-micro text-faint">muted</span>
                   ) : (
-                    <button
+                    <Button
                       onClick={() => mutate(muteRule(n.rule_name, n.reason))}
                       disabled={busy}
-                      className="flex-none rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-text hover:border-accent disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       Mute
-                    </button>
+                    </Button>
                   )}
                 </div>
               </div>
@@ -404,17 +396,17 @@ export function DetectionTuningPanel({
       </div>
 
       {/* ── Active overrides ─────────────────────────────────────────────── */}
-      <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-[.06em] text-faint">
+      <div className="mb-1.5 text-body font-semibold text-text-2">
         Muted rules ({overridesKnown ? overrides.length : '—'})
       </div>
-      <div className="overflow-hidden rounded-card border border-border bg-surface-1">
-        <div className="grid grid-cols-[1fr_140px_90px] gap-2 border-b border-border bg-surface-2 px-3.5 py-2 text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint">
+      <div className="overflow-hidden rounded-panel border border-border bg-surface-1">
+        <div className="grid grid-cols-[1fr_140px_90px] gap-2 border-b border-border bg-surface-2 px-3.5 py-2 label-caps">
           <div>Rule</div>
           <div>Muted by</div>
           <div />
         </div>
         {!loading && !error && overrides.length === 0 && (
-          <div className="px-3.5 py-4 text-[12.5px] text-faint">
+          <div className="px-3.5 py-4 text-body text-faint">
             No muted rules. Mute a nominated rule above to suppress it from the default feed.
           </div>
         )}
@@ -424,7 +416,7 @@ export function DetectionTuningPanel({
             refuse to claim the list is empty. Not shown when a previous load
             left rows on screen: they are stale, not absent. */}
         {error && !data && (
-          <div className="px-3.5 py-4 text-[12.5px] text-faint">
+          <div className="px-3.5 py-4 text-body text-faint">
             soc-ai could not load the muted rules. This is not a claim that none are muted.
           </div>
         )}
@@ -434,24 +426,23 @@ export function DetectionTuningPanel({
             className="grid grid-cols-[1fr_140px_90px] items-center gap-2 border-b border-border-faint px-3.5 py-3 last:border-b-0"
           >
             <div className="min-w-0">
-              <div className="break-words text-[13px] font-medium" title={o.rule_name}>
+              <div className="break-words text-body font-medium" title={o.rule_name}>
                 {o.rule_name}
               </div>
               {o.reason && (
-                <div className="mt-0.5 text-[11px] leading-[1.4] text-faint">{o.reason}</div>
+                <div className="mt-0.5 text-micro leading-[1.4] text-faint">{o.reason}</div>
               )}
             </div>
-            <div className="break-words text-[11.5px] text-dim" title={o.created_by}>
+            <div className="break-words text-meta text-dim" title={o.created_by}>
               {o.created_by}
             </div>
             <div className="text-right">
-              <button
+              <Button
                 onClick={() => mutate(unmuteRule(o.id))}
                 disabled={busy}
-                className="flex-none rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-text hover:border-accent disabled:cursor-not-allowed disabled:opacity-40"
               >
-                Un-mute
-              </button>
+                Unmute
+              </Button>
             </div>
           </div>
         ))}

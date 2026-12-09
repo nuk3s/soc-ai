@@ -1,12 +1,12 @@
 # Quickstart
 
-This page goes from `git clone` to a verdict on one of your own alerts in about
+This page goes from `git clone` to a verdict on a real alert of the grid in about
 30 minutes. The one-time Security Onion prerequisites take most of that time.
-Try the demo first, because it takes 5 minutes.
+Try the demo first, because the demo takes 5 minutes.
 
 ## 0. Demo
 
-The demo takes 5 minutes. It needs no Security Onion grid and no model.
+The demo takes 5 minutes. The demo needs no Security Onion grid and no model.
 
 ```bash
 git clone https://github.com/nuk3s/soc-ai.git && cd soc-ai
@@ -17,25 +17,25 @@ docker compose -f docker-compose.demo.yml up --build
 The demo holds one story on a small network of 24 machines. Some investigations
 are recordings of soc-ai on a test grid. A script generated the hosts, the leads,
 the analytics and the rest. Every page of the console shows data. The demo
-runs the same console that you connect to your grid later. No data leaves the
+runs the same console that later connects to the grid. No data leaves the
 host. The hosted copy is
-[the live demo](https://soc-ai-demo.onrender.com/). It needs no install and no
-login.
+[the live demo](https://soc-ai-demo.onrender.com/). The live demo needs no install
+and no login.
 
 ## 1. Requirements
 
-- A **Linux host** with `git` and `curl`. `setup.sh` installs Docker itself if
-  the host needs it. It does so on RHEL, Rocky and Alma 10 too.
-- **Network reach** to your Security Onion grid. The host needs the Security
+- A **Linux host** with `git` and `curl`. `setup.sh` installs Docker if the host
+  needs Docker. The script does so on RHEL, Rocky and Alma 10 too.
+- **Network reach** to the Security Onion grid. The host needs the Security
   Onion web UI and Elasticsearch on TCP 9200. Open a pinhole for the IP address
   of this host through the Security Onion firewall. See
   [SO prerequisites](SECURITY-ONION-SETUP.md).
-- **A model on one of two routes.** The installer asks which route you use.
+- **A model on one of two routes.** The installer asks which route the operator uses.
 
-| Route | What it is | Day-1 cost |
+| Route | Description | Day-1 cost |
 | --- | --- | --- |
-| **Local or self-hosted**, the primary route | Any OpenAI-compatible endpoint that you run: a LiteLLM gateway, vLLM or Ollama. If you have no backend, the bundled profile starts one. See [Standing one up](LESSER_MODELS.md#standing-one-up). | Model download + hardware |
-| **Cloud API key** | OpenRouter or another OpenAI-compatible provider. The installer turns on redacted egress and prints what the provider sees. Redacted egress tokenizes internal IP addresses, hostnames, usernames, MAC addresses and internal-domain emails before anything leaves. The reversal map stays on your host. | An API key. Redacted alert data leaves your network |
+| **Local or self-hosted**, the primary route | Any OpenAI-compatible endpoint that the operator runs: a LiteLLM gateway, vLLM or Ollama. With no backend, the bundled profile starts one. See [Standing one up](LESSER_MODELS.md#standing-one-up). | Model download + hardware |
+| **Cloud API key** | OpenRouter or another OpenAI-compatible provider. The installer turns on redacted egress and prints what the provider sees. Redacted egress tokenizes internal IP addresses, hostnames, usernames, MAC addresses and internal-domain emails before anything leaves. The reversal map stays on the soc-ai host. | An API key. Redacted alert data leaves the network |
 
 ```bash
 # minimal images lack git and curl:
@@ -46,16 +46,16 @@ sudo apt install -y git curl    # Debian / Ubuntu
 ## 2. Audit grant
 
 The tamper-evident audit log needs an Elasticsearch write grant. The stock
-`analyst` role does not have it. The audit log **fails closed**. Without the
-grant, every acknowledge, escalate and comment aborts and appears to do
-nothing. Run one command against your Security Onion manager:
+`analyst` role does not have that grant. The audit log **fails closed**. Without
+the grant, every acknowledge, escalate and comment aborts and appears to do
+nothing. Run one command against the Security Onion manager:
 
 ```bash
 ssh <admin>@<so-manager> 'sudo bash -s' < scripts/setup-audit-index.sh
 ```
 
-You can run it before the installer or after it. The doctor below reports a
-missing grant. For the detail, see [SO prerequisites](SECURITY-ONION-SETUP.md).
+The command can run before the installer or after the installer. The doctor
+below reports a missing grant. For the detail, see [SO prerequisites](SECURITY-ONION-SETUP.md).
 
 ## 3. Install
 
@@ -65,35 +65,35 @@ missing grant. For the detail, see [SO prerequisites](SECURITY-ONION-SETUP.md).
 
 The installer does the following:
 
-1. It validates the Security Onion and Elasticsearch credentials before the
-   build. The build takes about 3 minutes.
-2. It asks whether you run a local model or a cloud model.
-3. It lets you pick the model. The cloud route offers a curated shortlist. The
-   local route offers the live list from your endpoint.
-4. It offers day-1 auto-triage. Auto-triage runs every 5 min, it is capped at 25
-   targets a sweep, and it acts on high-severity alerts and above.
-5. It offers the 10-runbook starter pack.
-6. It generates the secrets and a TLS certificate.
-7. It starts the stack.
-8. It runs the **doctor**.
-9. It prints the URL and the admin password.
+1. The installer validates the Security Onion and Elasticsearch credentials
+   before the build. The build takes about 3 minutes.
+2. The installer asks whether the operator runs a local model or a cloud model.
+3. The installer lets the operator pick the model. The cloud route offers a
+   curated shortlist. The local route offers the live list from the endpoint.
+4. The installer offers day-1 auto-triage. Auto-triage runs every 5 min and is
+   capped at 25 targets a sweep. Auto-triage acts on high-severity alerts and above.
+5. The installer offers the 10-runbook starter pack.
+6. The installer generates the secrets and a TLS certificate.
+7. The installer starts the stack.
+8. The installer runs the **doctor**.
+9. The installer prints the URL and the admin password.
 
 ![soc-ai install: git clone, the guided ./setup.sh with the Security Onion connection check, the model route, the model pick, the day-1 prompts, the build and the doctor, then the banner with the URL and the admin password](img/install-walkthrough.gif)
 
 `setup.sh` builds the image from the Dockerfile in place. To skip the build, run
-`./setup.sh --prebuilt`. It pulls the image from
+`./setup.sh --prebuilt`. That command pulls the image from
 [GHCR](https://github.com/nuk3s/soc-ai/pkgs/container/soc-ai), pinned to the
 release version. Set `SOC_AI_IMAGE_TAG=<x.y.z>` to pin another version. The
 versions are on [the releases page](https://github.com/nuk3s/soc-ai/releases).
-If the registry refuses the pull, `setup.sh` says so. Then it offers to build
-from source in the same run.
+If the registry refuses the pull, `setup.sh` says so. Then the installer offers to
+build from source in the same run.
 
-The doctor prints a pass and fail table over every dependency. It checks the
-config, the local store and its migrations, and connectivity at the DNS, TCP and
-TLS layers. It checks Security Onion, the gateway, and the Elasticsearch
-privileges *including the audit grant*. It checks the index-pattern coverage and
-the measured fitness of the model against the triage contract. Every failing
-line names its fix.
+The doctor prints a pass and fail table over every dependency. The doctor checks
+the config, the local store and the store migrations, and connectivity at the DNS,
+TCP and TLS layers. The doctor checks Security Onion, the gateway, and the
+Elasticsearch privileges *including the audit grant*. The doctor checks the
+index-pattern coverage and the measured fitness of the model against the triage
+contract. Every failing line names the fix.
 
 Run the doctor again at any time with
 `docker exec soc-ai python -m soc_ai doctor`. From a source checkout, run
@@ -107,17 +107,18 @@ Run the doctor again at any time with
 1. Open `https://<host>:8443/app`.
 2. Accept the self-signed certificate.
 3. Sign in as `admin` with the printed password.
-4. Pick a detection and press **Investigate**.
+4. The console opens on Needs you. Open **Alerts** in the sidebar.
+5. Pick a detection and press **Investigate**.
 
-The agent then works in front of you. It pulls the alert with its Zeek and PCAP
-context, enriches the indicators, and writes a verdict that cites its evidence.
-Each write-back waits for your click. If you turned on auto-triage, auto-triage
-works through the backlog. Look again after 5 minutes.
+The console then shows the agent at work. The agent pulls the alert with the Zeek
+and PCAP context of the alert, and enriches the indicators. The agent then writes a
+verdict that cites the evidence. Each write-back waits for a click. If auto-triage
+is on, auto-triage works through the backlog. Look again after 5 minutes.
 
-![The soc-ai console: an investigation showing the verdict, confidence, reasoning, recommended actions, and the agent's evidence timeline](img/screenshot-investigation.png)
+![The soc-ai console: an investigation with the verdict, the confidence, the reasoning and the actions that wait on the analyst](img/screenshot-investigation.png)
 
 The picture shows an example detection on synthetic data. The real alerts on
-your grid look the same.
+the grid look the same.
 
 ## 5. Backup
 

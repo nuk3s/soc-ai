@@ -30,9 +30,9 @@ export function MaintenancePanel({
   const backups = data?.backups ?? [];
 
   return (
-    <div id="maintenance" className="mb-[22px] scroll-mt-6">
+    <div id="maintenance" className="mb-6 scroll-mt-6">
       <div className="mb-1 flex items-center gap-2">
-        <div className="text-[15px] font-semibold">Scheduled maintenance</div>
+        <div className="text-lead font-semibold">Scheduled maintenance</div>
         {onToggleCollapse && (
           <CollapseChevron
             collapsed={collapsed}
@@ -43,7 +43,7 @@ export function MaintenancePanel({
       </div>
       {!collapsed && (
         <>
-          <div className="mb-3 text-[12.5px] leading-[1.5] text-dim">
+          <div className="mb-3 text-body leading-[1.5] text-dim">
             This panel shows what the host cron jobs did. A nightly cron job backs up the
             database. The backup cron job keeps 14 days of archives. It also writes a copy
             outside the container. A daily cron job refreshes the blocklist feeds. A stale row
@@ -59,10 +59,10 @@ export function MaintenancePanel({
 
           {data && (
             <>
-              <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-[.06em] text-faint">
+              <div className="mb-1.5 text-body font-semibold text-text-2">
                 Blocklist feeds
               </div>
-              <div className="mb-4 rounded-card border border-border bg-surface-1 px-3.5 py-2.5 text-[12.5px] text-text-2">
+              <div className="mb-4 rounded-panel border border-border bg-surface-1 px-3.5 py-2.5 text-body text-text-2">
                 {data.blocklists_refreshed ? (
                   <>
                     <span className="font-semibold">{data.blocklist_files}</span> feed file
@@ -76,12 +76,12 @@ export function MaintenancePanel({
                 )}
               </div>
 
-              <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-[.06em] text-faint">
+              <div className="mb-1.5 text-body font-semibold text-text-2">
                 Backups
               </div>
-              <div className="overflow-hidden rounded-card border border-border bg-surface-1">
+              <div className="overflow-hidden rounded-panel border border-border bg-surface-1">
                 {backups.length === 0 && (
-                  <div className="px-3.5 py-4 text-[12.5px] text-faint">
+                  <div className="px-3.5 py-4 text-body text-faint">
                     soc-ai finds no backup archive in this directory. A backup job that writes to
                     another directory does not show here.
                   </div>
@@ -89,7 +89,7 @@ export function MaintenancePanel({
                 {backups.map((b) => (
                   <div
                     key={b.name}
-                    className="flex items-center gap-3 border-b border-border-faint px-3.5 py-2 text-[12px] last:border-0"
+                    className="flex items-center gap-3 border-b border-border-faint px-3.5 py-2 text-meta last:border-0"
                   >
                     <span className="min-w-0 flex-1 break-all font-mono">{b.name}</span>
                     <span className="flex-none text-faint">{fmtSize(b.size_bytes)}</span>
@@ -97,7 +97,7 @@ export function MaintenancePanel({
                   </div>
                 ))}
               </div>
-              <div className="mt-1.5 font-mono text-[10.5px] text-faint">
+              <div className="mt-1.5 font-mono text-micro text-faint">
                 The archives are in {data.backups_dir}.
               </div>
             </>

@@ -1,3 +1,4 @@
+import { usePageScroll } from "../lib/pageScroll";
 import {
   AlertTriangle,
   Check,
@@ -8,6 +9,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { plainReason } from '../lib/alertReason';
+import { PageHeader } from '../components/ui/PageHeader';
 import { Fragment, useEffect, useRef, useState } from "react";
 import {
   Link,
@@ -23,6 +26,7 @@ import { AuthorizedActivityCards } from "../components/AuthorizedActivityCards";
 import { ImpactChip } from "../components/ConfirmedThreats";
 import { RowTags, TAGS_COLUMN, TagsHeader } from "../components/RowTags";
 import { WaitingActions, waitingKey } from "../components/WaitingActions";
+import { MARK_HANDLED_ACTION } from "../components/MarkHandled";
 import {
   BulkDismissConfirm,
   BulkDismissResultLine,
@@ -39,7 +43,7 @@ import {
   TimeRangeFilter,
   type CustomRange,
 } from "../components/TimeRangeFilter";
-import { confidenceText, statusDetail, statusMeta } from "../lib/labels";
+import { confidenceText, noVerdictText, statusDetail, statusMeta, verdictLabel } from "../lib/labels";
 import {
   ago,
   agoFromLabel,
@@ -52,6 +56,8 @@ import {
   ErrorState,
   Freshness,
   LoadingState,
+  PendingCount,
+  SkeletonRows,
   StaleNotice,
 } from "../components/States";
 import {
@@ -69,10 +75,12 @@ import { CHIP_RUN_CLASS } from "../lib/tooltips";
 import { demoBlocked, useDemo } from "../lib/demo";
 import { useAsync } from "../lib/useAsync";
 import { useListSelection } from "../lib/useListSelection";
-import { useSavedViews } from "../lib/useSavedViews";
+import { AUTH_OFF, useSavedViews } from "../lib/useSavedViews";
+import { Button, ButtonLink } from "../components/ui/Button";
 import {
   NEEDS_YOU_PAGE,
   decisionCount,
+  decisionFloor,
   investigationsWaiting,
   useNeedsYouCount,
 } from "../lib/needsYou";
@@ -181,13 +189,20 @@ function latestRunFailure(
 // gives it 96 px, and the second line wraps after "investigated".
 const GRID = `28px minmax(240px,1fr) 132px 44px 88px 124px ${TAGS_COLUMN} 32px`;
 /** The sum of the column floors, the gaps and the row padding. */
-const GRID_MIN_WIDTH = 946;
+const GRID_MIN_WIDTH = 936;
 // Under 1280 px the row folds the Tags column into the detection cell and
 // shows two lines of a name. At 1100 px the row was 996 px wide in an 866 px
 // card: the Escalate button and Dismiss sat off the right edge (prod review
-// 2026-11-12, ui-core 12). The narrow row needs 774 px.
-const GRID_NARROW = "28px minmax(160px,1.4fr) 124px 44px minmax(120px,1fr) 88px 96px 32px";
-const GRID_NARROW_MIN_WIDTH = 790;
+// 2026-11-12, ui-core 12). The row has the rhythm of Needs you: a padding
+// of 12 by 16 px and a gap of 8 px. At 1100 px the detection cell was 191 px
+// beside a Source and Dest column of 137 px, and a headline wrapped to five
+// lines. The detection cell takes two parts of the free width now (review
+// round 3, T12). The narrow row needs 780 px.
+// The narrow row holds the flow in the detection cell, as the wide row does.
+// A Source and Dest column of its own left the detection text 218 px at
+// 1100 px, and a headline took five lines (review 2026-12-06, triage-x10).
+const GRID_NARROW = "28px minmax(200px,1fr) 124px 44px 88px 104px 32px";
+const GRID_NARROW_MIN_WIDTH = 700;
 
 // One SQL page. The server clamps to its own cap and echoes what it used; this
 // is only the size the screen ASKS for.
@@ -330,6 +345,14 @@ export function authorizationFromSearch(search: string): number | null {
   return Number.isInteger(id) && id > 0 ? id : null;
 }
 
+/** The campaign filter a link names: `?campaign=<id>`. The campaign page
+ *  links here with the investigations that the campaign holds (CB5). */
+export function campaignFromSearch(search: string): number | null {
+  const raw = new URLSearchParams(search).get("campaign");
+  const id = raw == null ? Number.NaN : Number(raw);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
 /** The filter of the true positives that wait, from the link of the
  *  Dashboard tile: `?waits=true` (round "decide once", DC3). */
 export function waitsFromSearch(search: string): boolean {
@@ -349,6 +372,10 @@ const STATUS_FILTER_VALUES: readonly string[] = [
   "cancelled",
 ];
 
+/** Every status but "running": the landing probe reads the newest
+ *  investigation that is not in progress (walk 2026-11-23, Q14). */
+const SETTLED_STATUSES = STATUS_FILTER_VALUES.filter((s) => s !== "running");
+
 /** The URL parameters that hold a filter of this screen. */
 const FILTER_PARAMS: readonly string[] = [
   "range",
@@ -363,6 +390,7 @@ const FILTER_PARAMS: readonly string[] = [
   "actions",
   "entity",
   "authorization",
+  "campaign",
   "view",
   "clock",
   "waits",
@@ -483,13 +511,29 @@ export function countLine(p: {
   replays: number;
   includesReplays: boolean;
   clock?: ListClock;
+  /** A search, a verdict, a status or a view narrows the list. The count is
+   *  then the count of the matches, not of every investigation (review
+   *  2026-12-06, triage-x3): a search read "15 investigations in total". */
+  narrowed?: boolean;
+  /** The Failed view. The line names the failed investigations: "0
+   *  investigations match started in the last 30 days" did not parse
+   *  (review 2026-12-06, triage-y4). */
+  failed?: boolean;
 }): string {
-  const window =
+  const span =
     p.range === ALL_TIME
-      ? "in total"
+      ? ""
       : p.clock === "investigated"
         ? `started in ${windowPhrase(p.range)}`
         : `in ${windowPhrase(p.range)}`;
+  if (p.failed) {
+    const subject = p.total === 0 ? "No failed investigation" : plural(p.total, "failed investigation");
+    return `${subject} ${span || "in total"}${p.total === 0 ? "." : ""}`;
+  }
+  const match = p.total === 1 ? "matches" : "match";
+  // "match started in" did not parse: a comma parts the two facts.
+  const joint = p.clock === "investigated" ? ", " : " ";
+  const window = p.narrowed ? (span ? `${match}${joint}${span}` : match) : span || "in total";
   const base =
     `${plural(p.total, "investigation")} ${window} · ` +
     `${p.running.toLocaleString()} in progress · ${plural(p.truePositives, "true positive")}`;
@@ -499,20 +543,17 @@ export function countLine(p: {
     : `${base} · ${plural(p.replays, "backtest replay")} not counted`;
 }
 
-/** What the verdict cell says on a row with no verdict. A dash read as "no
- *  data" on a run that failed, and as nothing on a run still going.
- *
- *  A failed run that is not its alert's primary run has a sibling: a later
- *  run, or an earlier complete one. The row says which. */
-export function noVerdictText(r: InvestigationRow): string {
-  if (r.status === "running") return "Running";
-  const latest = (r as WithLatestRun).latestRunId;
-  if (r.isPrimary === false) {
-    return latest && latest !== r.id
-      ? "Failed. A later investigation replaced it."
-      : "Failed. An earlier investigation holds the verdict.";
-  }
-  return "Failed. No investigation reached a verdict.";
+/** What the verdict cell says on a row with no verdict. The words live in
+ *  lib/labels.ts, so the host page states a failed run in the words of the
+ *  list (walk of production 2026-11-23, P3). */
+export { noVerdictText };
+
+/** "A later investigation gave a verdict: false positive." The verdict of a
+ *  later investigation of the alert, or a later verdict that the alert
+ *  inherits by its rule and its two machines (QU5). */
+export function laterVerdictWords(v: { verdict: string; source: string }): string {
+  const words = `A later investigation gave a verdict: ${verdictLabel(v.verdict).toLowerCase()}.`;
+  return v.source === "pair" ? `${words} The alert inherits it by its rule and its two machines.` : words;
 }
 
 /** A host-log alert: a Sigma alert, or any alert on a named machine, with no
@@ -534,18 +575,27 @@ export const FINDING_HOSTS_TITLE =
  *  investigation with no source names the hosts of its finding with no
  *  arrow, as its page does: a row read "— → <address>" (dogfood N5). A flow
  *  keeps the pair. */
-function FlowCell({ r, dim = false }: { r: InvestigationRow; dim?: boolean }) {
+/** The row names a flow, a host-log machine or the hosts of a finding. A
+ *  lead row named none and printed a lone dash line (review 2026-12-06,
+ *  triage-w12). */
+function hasFlow(r: InvestigationRow): boolean {
+  // The server writes an empty end as an em dash (U+2014).
+  const blank = (v: string | null | undefined) => !v || v.trim() === '' || v === '\u2014';
+  return (r.findingHosts ?? []).length > 0 || !!hostLogMachine(r) || !blank(r.host) || !blank(r.dst);
+}
+
+function FlowCell({ r, dim = false, narrow = false }: { r: InvestigationRow; dim?: boolean; narrow?: boolean }) {
   const findingHosts = r.findingHosts ?? [];
   if (findingHosts.length > 0) {
     return (
       <span
         data-testid={`finding-hosts-${r.id}`}
         title={FINDING_HOSTS_TITLE}
-        className={`inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 text-[12px] ${dim ? "opacity-70" : ""}`}
+        className={`inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 text-meta ${dim ? "opacity-70" : ""}`}
       >
         <span className="flex-none text-faint">hosts</span>
         {findingHosts.map((h) => (
-          <span key={h} className="break-all font-mono text-mono-amber">
+          <span key={h} className="break-all font-mono text-text-2">
             {h}
           </span>
         ))}
@@ -558,17 +608,19 @@ function FlowCell({ r, dim = false }: { r: InvestigationRow; dim?: boolean }) {
       <span
         data-testid={`host-log-${r.id}`}
         title={`A host-log alert on ${machine}. It has no network flow.`}
-        className={`inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1 text-[12px] ${dim ? "opacity-70" : ""}`}
+        className={`inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1 text-meta ${dim ? "opacity-70" : ""}`}
       >
         <span className="flex-none text-faint">on</span>{" "}
-        <span className="break-all font-mono text-mono-amber">{machine}</span>{" "}
+        <span className="break-all font-mono text-text-2">{machine}</span>{" "}
         <span className="flex-none text-faint">· host log</span>
       </span>
     );
   }
   return (
     <span className={dim ? "opacity-70" : ""}>
-      <FlowBadge src={r.host === "—" ? null : r.host} dst={r.dst} />
+      {/* The narrow row shows the addresses. The names and the roles of
+          the machines are in the hover (triage-w12). */}
+      <FlowBadge src={r.host === "—" ? null : r.host} dst={r.dst} labels={!narrow} />
     </span>
   );
 }
@@ -595,7 +647,7 @@ function VerdictCell({ r }: { r: InvestigationRow }) {
     <span
       data-testid={`no-verdict-${r.id}`}
       title={statusDetail(r.status)}
-      className="block text-[11.5px] leading-[1.3] text-faint"
+      className="block text-meta leading-[1.3] text-faint"
     >
       {noVerdictText(r)}
     </span>
@@ -613,10 +665,26 @@ function StatusCell({
 }) {
   const st = statusMeta(status);
   const pulse = status === "running";
+  // A finished investigation is the common case: plain faint words with no
+  // dot. A green "Complete" on every row of the list said nothing
+  // (triage-20). A status that is not complete keeps its dot and colour.
+  if (status === "complete") {
+    return (
+      <span
+        data-testid="status-cell"
+        data-status={status}
+        className={`${small ? "text-micro" : "text-meta"} text-faint`}
+        title={statusDetail(status)}
+      >
+        {st.label}
+      </span>
+    );
+  }
   return (
     <span
       data-testid="status-cell"
-      className={`inline-flex items-center gap-1.5 ${small ? "text-[11px]" : "text-[11.5px]"}`}
+      data-status={status}
+      className={`inline-flex items-center gap-1.5 ${small ? "text-micro" : "text-meta"}`}
       style={{ color: st.color }}
       title={statusDetail(status)}
     >
@@ -667,8 +735,11 @@ export function WhenCell({
       {later && r.ts && (
         <div
           data-testid={`investigated-${r.id}`}
-          className="font-sans text-[11px] text-faint"
+          className="whitespace-nowrap font-sans text-micro text-faint"
         >
+          {/* The line is one unit: "ago" broke to a line of its own in the
+              narrow column (triage-x10), and at 1100 px "investigated" broke
+              from "2mo ago" (review 2026-12-06, triage-y12). */}
           investigated <RelTime iso={r.ts} what="Investigated" />
         </div>
       )}
@@ -723,7 +794,7 @@ const PRESET_LABEL: Record<PresetView, { label: string; title: string }> = {
   failed: {
     label: "Failed",
     title:
-      "The investigations that produced no usable verdict and need a retry, started in the last 30 days. The Dashboard tile counts these investigations.",
+      "The investigations that produced no usable verdict and need a retry, started in the last 30 days. The Auto-Investigate panel of Status counts these investigations.",
   },
 };
 
@@ -750,29 +821,13 @@ export function activePreset(f: {
   return null;
 }
 
-/** The order of the impact values under the True positives view. A row with
- *  no impact follows the rows that state one. */
-const IMPACT_RANK: Record<string, number> = {
-  succeeded: 0,
-  unknown: 1,
-  attempted: 2,
-  none: 3,
-};
-
-/** The impact a row states, when the server sends one. */
-function impactOf(r: InvestigationRow): string | null {
-  const value = (r as { impact?: unknown }).impact;
-  return typeof value === "string" ? value : null;
-}
-
-/** The True positives order: the rows with an impact first, by impact, then
- *  the rest. Zero keeps the order of the sort the analyst chose. */
-export function cmpImpact(a: InvestigationRow, b: InvestigationRow): number {
-  const rank = (r: InvestigationRow) => {
-    const impact = impactOf(r);
-    return impact === null ? 99 : (IMPACT_RANK[impact] ?? 50);
-  };
-  return rank(a) - rank(b);
+/** Whether the True positives view reads the impact order of the server:
+ *  the default time sort of the view. The view sorted each page of 50 rows
+ *  by impact under a header that said "When" (study 2026-11-22, B17). The
+ *  server now sorts by impact across every page, and the header names the
+ *  sort (lab round 2026-11-22, WI7). */
+export function impactOrder(view: string | null, sort: { key: string; dir: string }): boolean {
+  return view === "true_positives" && sort.key === "when" && sort.dir === "desc";
 }
 
 export function Investigations() {
@@ -883,6 +938,29 @@ export function Investigations() {
       setOffset(0);
     }
   }, [location.search]);
+  // One campaign, from the link of the campaign page: the investigations
+  // that the campaign holds.
+  const [campaignFilter, setCampaignFilter] = useState(() =>
+    campaignFromSearch(location.search),
+  );
+  useEffect(() => {
+    const fromUrl = campaignFromSearch(location.search);
+    if (fromUrl != null) {
+      setCampaignFilter(fromUrl);
+      setOffset(0);
+    }
+  }, [location.search]);
+  const clearCampaignFilter = () => {
+    setCampaignFilter(null);
+    setOffset(0);
+    const next = new URLSearchParams(location.search);
+    next.delete("campaign");
+    const qs = next.toString();
+    navigate(`${location.pathname}${qs ? `?${qs}` : ""}`, {
+      replace: true,
+      state: FILTER_WRITE,
+    });
+  };
   // The true positives that wait, from the link of the Dashboard tile. The
   // server reads the rule of the tile, so the list holds the counted rows.
   const [waitsOnly, setWaitsOnly] = useState(() => waitsFromSearch(location.search));
@@ -929,6 +1007,9 @@ export function Investigations() {
     }
   }, [demo, seed.range]);
   const [custom, setCustom] = useState<CustomRange | null>(seed.custom);
+  // The window of the analyst before a view that owns a window, and the
+  // window that the view set. Read by applyPreset only.
+  const windowBeforeView = useRef<{ range: string; custom: CustomRange | null; viewRange: string } | null>(null);
   const [groupBy, setGroupBy] = useState<"none" | "detection">(seed.groupBy);
   // SQL paging offset. Every filter change resets it: page 3 of the old query
   // is a meaningless position in the new one.
@@ -990,6 +1071,7 @@ export function Investigations() {
       next.delete("entity_label");
     }
     if (authorizationFilter == null) next.delete("authorization");
+    if (campaignFilter == null) next.delete("campaign");
     if (!waitsOnly) next.delete("waits");
     const search = next.toString() ? `?${next.toString()}` : "";
     if (search !== location.search)
@@ -1013,6 +1095,7 @@ export function Investigations() {
     clock,
     entityFilter?.value,
     authorizationFilter,
+    campaignFilter,
     waitsOnly,
   ]);
 
@@ -1027,9 +1110,47 @@ export function Investigations() {
   // failed runs became unreachable under every filter the operator could set
   // (the newest-100 page was saturated by completed FPs). Array deps are joined
   // so a re-render with equal filters doesn't refetch.
+  // Shared sort mechanics; clicking a new column here starts it ascending.
+  // Read before the list: the True positives view sends the impact order of
+  // the server under the default time sort (WI7).
+  const { sort, toggleSort, caret, headerCls, ariaSort } = useSort<SortKey>(
+    { key: "when", dir: "desc" },
+    "asc",
+  );
+  // The number of list reads that started. Each answer carries the number of
+  // its read, so the keys of the done actions below know which answer is
+  // newer than their write (review 2026-11-23, Y2).
+  const reads = useRef(0);
+  // The request that the count line answers: every filter and the window,
+  // but not the page or the order, which change no count. Each answer
+  // carries the key of its request. During a change of view the hook keeps
+  // the answer of the old view, and the line joined the words of the new
+  // view with the number of the old one (round 7, decide-triage-z1).
+  const countKey = JSON.stringify([
+    entityFilter?.value ?? "",
+    authorizationFilter ?? 0,
+    campaignFilter ?? 0,
+    waitsOnly,
+    view,
+    range,
+    custom,
+    filterVerdicts.join(","),
+    filterStatuses.join(","),
+    debouncedQ,
+    errorState ?? "",
+    showReplays,
+    pendingOnly,
+    needsYouOnly,
+    clock,
+  ]);
+  const numbered = <T extends object>(answer: Promise<T>) => {
+    const read = ++reads.current;
+    const key = countKey;
+    return answer.then((list) => ({ ...list, read, key }));
+  };
   const { data, loading, error, lastUpdated, failCount, refetch } = useAsync(
     () =>
-      listInvestigations({
+      numbered(listInvestigations({
         ...(range === ALL_TIME ? {} : rangeToSinceUntil(range, custom)),
         verdict: filterVerdicts,
         status: filterStatuses,
@@ -1041,15 +1162,18 @@ export function Investigations() {
         clock: clock === "investigated" ? "investigated" : undefined,
         entity: entityFilter?.value,
         authorization: authorizationFilter ?? undefined,
+        campaign: campaignFilter ?? undefined,
         waits: waitsOnly || undefined,
         // The true positives view states the parts of its true positives.
         tpParts: view === "true_positives" || undefined,
+        sort: impactOrder(view, sort) ? "impact" : undefined,
         limit: PAGE_SIZE,
         offset,
-      }),
+      })),
     [
       entityFilter?.value ?? "",
       authorizationFilter ?? 0,
+      campaignFilter ?? 0,
       waitsOnly,
       view,
       range,
@@ -1063,6 +1187,7 @@ export function Investigations() {
       needsYouOnly,
       clock,
       offset,
+      impactOrder(view, sort),
     ],
     {
       refetchInterval: 10000, // live status (running → complete) without a reload
@@ -1075,14 +1200,17 @@ export function Investigations() {
   // timestamp, which is all it takes to name the narrowest window holding it.
   // Nothing is probed when the list already has rows, when the store is
   // empty, or when a link or the operator named the window.
+  // An investigation in progress does not count as a row here, and the read
+  // skips it. A new investigation of an old alert sits in the last 24 hours
+  // by its start, and the screen landed on it alone (walk 2026-11-23, Q14).
   const probed = useRef(false);
   useEffect(() => {
     if (!autoWindow || windowChosen.current || probed.current) return;
     if (loading || error || !data) return;
     probed.current = true;
-    if (data.total > 0 || data.totalAll === 0) return;
+    if (data.total - data.running > 0 || data.totalAll <= data.total) return;
     let alive = true;
-    listInvestigations({ limit: 1, offset: 0 })
+    listInvestigations({ limit: 1, offset: 0, status: SETTLED_STATUSES })
       .then((newest) => {
         if (!alive || windowChosen.current) return;
         // The default list bounds the time of the event.
@@ -1118,11 +1246,6 @@ export function Investigations() {
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);
-  // Shared sort mechanics; clicking a new column here starts it ascending.
-  const { sort, toggleSort, caret, headerCls, ariaSort } = useSort<SortKey>(
-    { key: "when", dir: "desc" },
-    "asc",
-  );
   // Under 1280 px a row folds its Tags into the detection cell (ui-core 12).
   const wideTable = useMediaQuery(WIDE_TABLE_QUERY);
   const grid = wideTable ? GRID : GRID_NARROW;
@@ -1159,19 +1282,26 @@ export function Investigations() {
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
 
   // The waiting actions this tab executed or dismissed from the pending-action
-  // list, as `run:index`. The row leaves the list at once, and the list asks
-  // the server again. A key stays only while the server still lists its
-  // action, so the server decides in the end (dogfood 2026-10-19, R1-I1).
-  const [doneActions, setDoneActions] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
+  // list, as `run:index`, each with the number of the last list read that
+  // started before its write. The row leaves the list at once, and the list
+  // asks the server again (dogfood 2026-10-19, R1-I1). A failed read keeps
+  // the key. The first answer of a read that started after the write drops
+  // the key, and the server then decides whether the action waits. An ack
+  // that found no alert writes nothing, and the server lists its action
+  // again. The key stayed while the server listed the action, and the row
+  // showed no decision control until a reload (review 2026-11-23, Y2). The
+  // rule of the Needs you page (X2).
+  const [doneActions, setDoneActions] = useState<
+    ReadonlyMap<string, number>
+  >(() => new Map());
   const actionDone = (key: string) => {
-    setDoneActions((cur) => new Set(cur).add(key));
+    const before = reads.current;
+    setDoneActions((cur) => new Map(cur).set(key, before));
     refetch();
   };
   const actionRestored = (key: string) => {
     setDoneActions((cur) => {
-      const next = new Set(cur);
+      const next = new Map(cur);
       next.delete(key);
       return next;
     });
@@ -1179,14 +1309,17 @@ export function Investigations() {
   };
   useEffect(() => {
     if (!data) return;
+    const { read } = data;
     const listed = new Set(
       data.rows.flatMap((r) =>
         (r.waitingActions ?? []).map((a) => waitingKey(r.id, a.index)),
       ),
     );
     setDoneActions((cur) => {
-      const kept = [...cur].filter((k) => listed.has(k));
-      return kept.length === cur.size ? cur : new Set(kept);
+      const kept = [...cur].filter(
+        ([k, before]) => listed.has(k) && read <= before,
+      );
+      return kept.length === cur.size ? cur : new Map(kept);
     });
   }, [data]);
 
@@ -1212,20 +1345,19 @@ export function Investigations() {
   // Filtering happens in SQL — `rows` IS the filter set's page. Only the sort
   // is applied here, and it orders the current page (the server pages by
   // recency; re-sorting a page by name orders that page, not the query).
-  // The True positives view puts the rows with the worst impact first while
-  // the analyst keeps the default time order.
-  const impactFirst = view === "true_positives" && sort.key === "when";
-  const visible = [...rows].sort(
-    (a, b) =>
-      (impactFirst ? cmpImpact(a, b) : 0) ||
-      cmpRows(a, b, sort.key, sort.dir, clock),
-  );
+  // The True positives view reads the impact order of the server, across
+  // every page, while the analyst keeps the default time order. The page
+  // keeps that order.
+  const impactFirst = impactOrder(view, sort);
+  const visible = impactFirst ? rows : [...rows].sort((a, b) => cmpRows(a, b, sort.key, sort.dir, clock));
 
   // Header figures come from the server's counts over the SAME filter set as
   // the rows. Tallying the page instead would describe up to PAGE_SIZE rows
   // while reading as the query's — the phantom-untriaged defect, again.
   // A row this tab acted on is off the list and off the figures, until the
   // server's next answer leaves it out on its own.
+  // The answer belongs to the view and the window on screen.
+  const countRead = !!data && data.key === countKey;
   const total = Math.max(0, (data?.total ?? 0) - actedRows.length);
   const totalAll = data?.totalAll ?? 0;
   const running = data?.running ?? 0;
@@ -1325,7 +1457,11 @@ export function Investigations() {
   const dismissOpener = useRef<HTMLButtonElement>(null);
   const dismissTargets =
     pendingOnly || needsYouOnly
-      ? bulkDismissTargets(data?.rows ?? [], sel.ids, doneActions)
+      ? bulkDismissTargets(
+          data?.rows ?? [],
+          sel.ids,
+          new Set(doneActions.keys()),
+        )
       : [];
   const dismissTotal = actionCount(dismissTargets);
   const closeDismissAsk = () => {
@@ -1333,10 +1469,11 @@ export function Investigations() {
     dismissOpener.current?.focus();
   };
   const markDone = (keys: string[], done: boolean) => {
+    const before = reads.current;
     setDoneActions((cur) => {
-      const next = new Set(cur);
+      const next = new Map(cur);
       for (const k of keys) {
-        if (done) next.add(k);
+        if (done) next.set(k, before);
         else next.delete(k);
       }
       return next;
@@ -1442,14 +1579,30 @@ export function Investigations() {
   // keeps the window.
   const applyPreset = (id: PresetView | "all") => {
     const own = id === "all" ? null : PRESET_FILTERS[id];
-    const nextRange =
-      id === "needs_you"
-        ? (needsYou.data?.verdict_window ?? ALL_TIME)
-        : (own?.range ?? range);
+    const owns = id === "needs_you" || own?.range !== undefined;
+    // A view that owns a window keeps the window of the analyst, and a view
+    // that owns none puts it back. The Failed view moved "all" to "30d",
+    // and a press on All kept 30d with no notice (review 2026-12-06,
+    // triage-y4). A window that the analyst picked in the view stays.
+    const kept = windowBeforeView.current;
+    let nextRange: string;
+    let nextCustom: CustomRange | null = custom;
+    if (owns) {
+      nextRange = id === "needs_you" ? (needsYou.data?.verdict_window ?? ALL_TIME) : (own?.range ?? range);
+      if (!kept || kept.viewRange !== range) windowBeforeView.current = { range, custom, viewRange: nextRange };
+      else windowBeforeView.current = { ...kept, viewRange: nextRange };
+    } else if (kept && kept.viewRange === range) {
+      nextRange = kept.range;
+      nextCustom = kept.custom;
+      windowBeforeView.current = null;
+    } else {
+      nextRange = range;
+      windowBeforeView.current = null;
+    }
     windowChosen.current = true;
     setWidenedFor(null);
     setRange(nextRange);
-    if (nextRange !== "custom") setCustom(null);
+    setCustom(nextRange === "custom" ? nextCustom : null);
     setFilterVerdicts(own ? [...own.verdicts] : []);
     setFilterStatuses([]);
     setErrorState(own?.errorState ?? null);
@@ -1472,10 +1625,15 @@ export function Investigations() {
       label: PRESET_LABEL[id].label,
       title: PRESET_LABEL[id].title,
       active: view === id,
-      // The Needs you chip states the badge number: one server query.
+      // The Needs you chip states the badge number: one server query. A dim
+      // bar holds its place until the count lands (triage-w5).
       count:
         id === "needs_you"
-          ? (investigationsWaiting(needsYou.data) ?? undefined)
+          ? needsYou.data
+            ? (investigationsWaiting(needsYou.data) ?? undefined)
+            : needsYou.failed
+              ? undefined
+              : null
           : undefined,
     })),
     {
@@ -1518,6 +1676,7 @@ export function Investigations() {
     // counted.
     if (!entityFilterFromSearch(location.search)) setEntityFilter(null);
     if (authorizationFromSearch(location.search) == null) setAuthorizationFilter(null);
+    if (campaignFromSearch(location.search) == null) setCampaignFilter(null);
     if (!waitsFromSearch(location.search)) setWaitsOnly(false);
     windowChosen.current = true;
     setWidenedFor(null);
@@ -1632,53 +1791,103 @@ export function Investigations() {
     </div>
   );
 
+  // The place of the page on Back (lib/pageScroll.ts).
+  const pageScrollRef = usePageScroll(!!data);
   return (
-    <div className="px-[22px] pb-[60px] pt-5">
-      <div data-tour="investigations-header" className="flex items-baseline gap-3">
-        <div className="text-title">Investigations</div>
-        <Freshness at={lastUpdated} />
-      </div>
-      {/* Server-side counts over the active filter set — never the page's.
-          The window rides with the count, because the screen may have chosen
-          it and a number read as the store's is how "5" becomes "5 ever". */}
-      <div
-        data-testid="investigations-count"
-        className="mb-4 mt-0.5 text-[13px] text-dim"
+    <div ref={pageScrollRef} className="px-6 pb-12 pt-5">
+      {/* The one title and one sentence with the count and its window
+          (design system). Server-side counts over the active filter set,
+          never the page's. The window rides with the count, because the
+          screen may have chosen it and a number read as the store's is how
+          "5" becomes "5 ever". */}
+      <PageHeader
+        tour="investigations-header"
+        className="mb-4"
+        title="Investigations"
+        note={<Freshness at={countRead ? lastUpdated : null} />}
+        sentence={
+          <span data-testid="investigations-count">
+            {/* No count while the read of the view on screen is in flight:
+                the sentence read "0 investigations in total" for the length
+                of the load (triage-w5), and the number of the old view
+                under the words of the new view (decide-triage-z1). A dim
+                bar of fixed width holds its place. */}
+            {!countRead && !error ? (
+              <PendingCount />
+            ) : !countRead ? (
+              // A failed first read states no count. The sentence read "0
+              // investigations in total" over the error (review 2026-12-06,
+              // shell-x4).
+              <span data-testid="investigations-count-unread" className="text-dim">
+                soc-ai could not read the count.
+              </span>
+            ) : (
+              countLine({
+                total,
+                running,
+                truePositives: tps,
+                range,
+                replays,
+                includesReplays: data?.includesBacktest ?? showReplays,
+                clock,
+                failed: view === "failed",
+                narrowed:
+                  view !== null ||
+                  debouncedQ.trim() !== "" ||
+                  filterVerdicts.length > 0 ||
+                  filterStatuses.length > 0 ||
+                  !!errorState ||
+                  pendingOnly ||
+                  waitsOnly ||
+                  entityFilter != null ||
+                  authorizationFilter != null ||
+                  campaignFilter != null,
+              })
+            )}
+          </span>
+        }
       >
-        <div>
-          {countLine({
-            total,
-            running,
-            truePositives: tps,
-            range,
-            replays,
-            includesReplays: data?.includesBacktest ?? showReplays,
-            clock,
-          })}
-        </div>
-        {view === "true_positives" && data?.truePositiveParts && (
-          <div data-testid="inv-tp-parts" className="mt-0.5 text-[12.5px] text-text-2">
-            {plural(data.truePositiveParts.total, "true positive")}.{" "}
-            {partPhrases(data.truePositiveParts).map((part, i) => (
-              <Fragment key={part.key}>
-                {i > 0 && " "}
-                <span data-part={part.key} className={partTone(part)}>
-                  {part.text}
-                </span>
-              </Fragment>
-            ))}
+        {((view === "true_positives" && data?.truePositiveParts) || widenedFor) && (
+          <div className="-mt-2.5 flex flex-col gap-0.5">
+            {view === "true_positives" && data?.truePositiveParts && (
+              <div data-testid="inv-tp-parts" className="max-w-[80ch] text-body text-text-2">
+                {/* The count line above states the total of true positives,
+                    so this line states the parts only (review 2026-12-06:
+                    "23 true positives" stood in two lines). */}
+                {partPhrases(data.truePositiveParts).map((part, i) => (
+                  <Fragment key={part.key}>
+                    {i > 0 && " "}
+                    <span data-part={part.key} className={partTone(part)}>
+                      {/* The true positives that wait on the analyst are the
+                          true positives of Needs you: the part opens them
+                          (triage-x3). */}
+                      {part.key === "waiting" &&
+                      part.n > 0 &&
+                      data.truePositiveParts?.waitingInCampaign !== undefined ? (
+                        <Link
+                          data-testid="inv-tp-waiting-link"
+                          to="/investigations?view=needs_you&verdict=true_positive"
+                          className="hover:underline"
+                        >
+                          {part.text}
+                        </Link>
+                      ) : (
+                        part.text
+                      )}
+                    </span>
+                  </Fragment>
+                ))}
+              </div>
+            )}
+            {widenedFor && (
+              <div data-testid="window-widened" className="max-w-[80ch] text-meta text-faint">
+                No investigation is of an event in the last 24 hours. The newest event was{" "}
+                {ago(widenedFor)}, so the list shows {windowPhrase(range)}.
+              </div>
+            )}
           </div>
         )}
-        {widenedFor && (
-          <div
-            data-testid="window-widened"
-            className="mt-0.5 text-[12px] text-faint"
-          >
-            No investigation is of an event in the last 24 hours. The newest event was{" "}
-            {ago(widenedFor)}, so the list shows {windowPhrase(range)}.
-          </div>
-        )}
-      </div>
+      </PageHeader>
       {failCount >= 2 && (
         <StaleNotice since={lastUpdated} onRefresh={refetch} className="mb-3" />
       )}
@@ -1699,7 +1908,9 @@ export function Investigations() {
         onDeleteView={views.onDeleteView}
         onSaveView={views.onSaveView}
         viewError={views.error}
-        saveViewUnavailable={views.unavailable}
+        // With authentication off the control and its sentence do not show
+        // (triage-13).
+        saveViewUnavailable={views.unavailable === AUTH_OFF ? null : views.unavailable}
         search={{
           value: q,
           onChange: (v) => {
@@ -1718,9 +1929,10 @@ export function Investigations() {
           actions: (
             <>
               {(pendingOnly || needsYouOnly) && (
-                <button
+                <Button
                   ref={dismissOpener}
-                  type="button"
+                  size="md"
+                  icon={<X size={12} />}
                   disabled={dismissTotal === 0 || bulkDismissBusy}
                   title={
                     dismissTotal === 0
@@ -1736,55 +1948,47 @@ export function Investigations() {
                           offList: sel.ids.length - dismissTargets.length,
                         })
                   }
-                  className="flex items-center gap-1.5 rounded-[7px] border border-border-strong bg-transparent px-[11px] py-1.5 text-[12.5px] font-semibold text-dim hover:border-danger hover:text-danger disabled:opacity-50"
                 >
-                  <X size={12} /> Dismiss actions ({dismissTotal})
-                </button>
+                  Dismiss actions ({dismissTotal})
+                </Button>
               )}
-              <button
+              <Button
+                size="md"
                 disabled={rehunting}
                 onClick={() => {
                   void handleRehunt();
                 }}
-                className="flex items-center gap-1.5 rounded-[7px] border px-[11px] py-1.5 text-[12.5px] font-semibold text-[#cfe0ff] disabled:opacity-50"
-                style={{
-                  background: "rgba(75,139,245,.14)",
-                  borderColor: "rgba(75,139,245,.4)",
-                }}
+                icon={<RefreshCw size={12} className={rehunting ? "animate-spin" : ""} />}
               >
-                <RefreshCw
-                  size={12}
-                  className={rehunting ? "animate-spin" : ""}
-                />
                 {rehunting ? "Starting" : `Re-investigate (${selCount})`}
-              </button>
+              </Button>
               {confirmDelete ? (
                 <>
-                  <button
+                  <Button
+                    size="md"
+                    variant="danger"
                     disabled={deleting}
                     onClick={() => {
                       void handleDelete();
                     }}
-                    className="flex items-center gap-1.5 rounded-[7px] border border-danger px-[11px] py-1.5 text-[12.5px] font-semibold text-danger disabled:opacity-50"
+                    icon={<Trash2 size={12} />}
                   >
-                    <Trash2 size={12} />
                     {deleting ? "Deleting" : `Confirm delete (${selCount})`}
-                  </button>
-                  <button
-                    onClick={() => setConfirmDelete(false)}
-                    className="rounded-[7px] border border-border-strong bg-transparent px-[11px] py-1.5 text-[12.5px] font-semibold text-dim hover:text-text"
-                  >
+                  </Button>
+                  <Button size="md" variant="quiet" onClick={() => setConfirmDelete(false)}>
                     Cancel
-                  </button>
+                  </Button>
                 </>
               ) : (
-                <button
+                <Button
+                  size="md"
+                  variant="quiet"
                   onClick={() => setConfirmDelete(true)}
                   title="Delete the selected investigations. Only an admin can delete."
-                  className="flex items-center gap-1.5 rounded-[7px] border border-border-strong bg-transparent px-[11px] py-1.5 text-[12.5px] font-semibold text-dim hover:border-danger hover:text-danger"
+                  icon={<Trash2 size={12} />}
                 >
-                  <Trash2 size={12} /> Delete
-                </button>
+                  Delete
+                </Button>
               )}
             </>
           ),
@@ -1798,14 +2002,14 @@ export function Investigations() {
                 ? `The filter reads every key of the machine: ${data.entityKeys.join(", ")}.`
                 : "The filter reads every address and name of the machine."
             }
-            className="flex items-center gap-1.5 rounded-chip border border-accent/40 bg-accent/10 px-2 py-1 text-[12px] font-semibold text-accent"
+            className="flex items-center gap-1.5 rounded-chip border border-accent/40 bg-accent/10 px-2 py-1 text-meta font-semibold text-accent"
           >
             Host: {entityFilter.label}
             <button
               type="button"
               aria-label="Clear the host filter"
               onClick={clearEntityFilter}
-              className="rounded px-0.5 text-accent hover:bg-accent/20"
+              className="rounded-chip px-0.5 text-accent hover:bg-accent/20"
             >
               ×
             </button>
@@ -1814,15 +2018,15 @@ export function Investigations() {
         {waitsOnly && (
           <span
             data-testid="inv-waits-filter"
-            title="The list shows only the true positives that wait on a decision. The Dashboard tile counts these investigations."
-            className="flex items-center gap-1.5 rounded-chip border border-danger/40 bg-danger/10 px-2 py-1 text-[12px] font-semibold text-danger"
+            title="The list shows only the true positives that wait on a decision. The Needs you page lists these investigations."
+            className="flex items-center gap-1.5 rounded-chip border border-warn/40 bg-warn/10 px-2 py-1 text-meta font-semibold text-warn"
           >
             True positives that wait
             <button
               type="button"
               aria-label="Clear the filter of the true positives that wait"
               onClick={clearWaitsFilter}
-              className="rounded px-0.5 text-danger hover:bg-danger/20"
+              className="rounded-chip px-0.5 text-warn hover:bg-warn/20"
             >
               ×
             </button>
@@ -1832,7 +2036,7 @@ export function Investigations() {
           <span
             data-testid="inv-authorization-filter"
             title="The list shows only the investigations that matched this authorized activity."
-            className="flex items-center gap-1.5 rounded-chip border border-accent/40 bg-accent/10 px-2 py-1 text-[12px] font-semibold text-accent"
+            className="flex items-center gap-1.5 rounded-chip border border-accent/40 bg-accent/10 px-2 py-1 text-meta font-semibold text-accent"
           >
             Authorized activity:{" "}
             {data?.rows.find((row) => row.authorizationId === authorizationFilter)
@@ -1841,13 +2045,33 @@ export function Investigations() {
               type="button"
               aria-label="Clear the authorized activity filter"
               onClick={clearAuthorizationFilter}
-              className="rounded px-0.5 text-accent hover:bg-accent/20"
+              className="rounded-chip px-0.5 text-accent hover:bg-accent/20"
+            >
+              ×
+            </button>
+          </span>
+        )}
+        {campaignFilter != null && (
+          <span
+            data-testid="inv-campaign-filter"
+            title="The list shows only the investigations that this campaign holds."
+            className="flex items-center gap-1.5 rounded-chip border border-accent/40 bg-accent/10 px-2 py-1 text-meta font-semibold text-accent"
+          >
+            Campaign:{" "}
+            {data?.rows.find((row) => row.campaign?.id === campaignFilter)?.campaign
+              ?.title ?? `campaign ${campaignFilter}`}
+            <button
+              type="button"
+              aria-label="Clear the campaign filter"
+              onClick={clearCampaignFilter}
+              className="rounded-chip px-0.5 text-accent hover:bg-accent/20"
             >
               ×
             </button>
           </span>
         )}
         <TimeRangeFilter
+          utc
           value={range}
           custom={custom}
           presets={PRESETS}
@@ -1902,13 +2126,13 @@ export function Investigations() {
             "Needs retry", so its number and this list's header now come off the
             same server query (dogfood 2026-09-07, D2). */}
         {filterVerdicts.includes("pipeline_error") && (
-          <div className="flex items-center gap-1 rounded-[7px] border border-border-strong p-[2px]">
+          <div className="flex items-center gap-1 rounded-control border border-border-strong p-0.5">
             {(
               [
                 [
                   "live",
                   "Needs retry",
-                  "These investigations produced no usable verdict. No operator has handled them. The Dashboard tile counts these investigations.",
+                  "These investigations produced no usable verdict. No operator has handled them. The Auto-Investigate panel of Status counts these investigations.",
                 ],
                 [
                   "handled",
@@ -1932,7 +2156,7 @@ export function Investigations() {
                   views.clearActive();
                 }}
                 className={
-                  "rounded-[5px] px-[9px] py-[3px] text-[12px] font-semibold " +
+                  "rounded-chip px-2 py-1 text-meta font-semibold " +
                   (errorState === value
                     ? "bg-surface-3 text-text"
                     : "text-dim hover:text-text")
@@ -1943,22 +2167,23 @@ export function Investigations() {
             ))}
           </div>
         )}
-        <button
+        {/* Two toggles of the filter row: Button md, 32 px, weight 500, with
+            aria-pressed. The on state is the accent border of the Button,
+            and the label holds no check mark (review 2026-12-06, shell-x3,
+            triage-x15). */}
+        <Button
+          size="md"
+          aria-pressed={groupBy === "detection"}
           onClick={() => {
             setGroupBy((g) => (g === "detection" ? "none" : "detection"));
             views.clearActive();
           }}
           title="Group investigations by detection rule"
-          className={
-            "rounded-[7px] border px-[11px] py-1.5 text-[12.5px] font-semibold " +
-            (groupBy === "detection"
-              ? "border-accent text-accent"
-              : "border-border-strong text-dim hover:text-text")
-          }
         >
-          Group by detection{groupBy === "detection" ? " ✓" : ""}
-        </button>
-        <button
+          Group by detection
+        </Button>
+        <Button
+          size="md"
           data-testid="show-backtest-replays"
           data-tour="investigations-replays"
           aria-pressed={showReplays}
@@ -1968,15 +2193,9 @@ export function Investigations() {
             views.clearActive();
           }}
           title="Show the investigations that a backtest ran. A replay measures the model on an alert that an analyst closed before. The figures then count the replays."
-          className={
-            "rounded-[7px] border px-[11px] py-1.5 text-[12.5px] font-semibold " +
-            (showReplays
-              ? "border-accent text-accent"
-              : "border-border-strong text-dim hover:text-text")
-          }
         >
-          Show backtest replays{showReplays ? " ✓" : ""}
-        </button>
+          Show backtest replays
+        </Button>
         {pendingOnly && (
           <button
             data-testid="pending-actions-filter"
@@ -1989,9 +2208,9 @@ export function Investigations() {
               setSearchParams(next, { replace: true, state: FILTER_WRITE });
             }}
             title="The list shows only the investigations with a recommended action that waits for you. Select to show every investigation."
-            className="rounded-[7px] border border-accent px-[11px] py-1.5 text-[12.5px] font-semibold text-accent"
+            className="rounded-control border border-accent px-3 py-1.5 text-body font-semibold text-accent"
           >
-            Action waits for you ✓
+            Action waits for you
           </button>
         )}
         {clock === "investigated" && (
@@ -2003,9 +2222,9 @@ export function Investigations() {
               setOffset(0);
             }}
             title="The window and the order read the time when soc-ai started each investigation. Select to read the time of the event."
-            className="rounded-[7px] border border-accent px-[11px] py-1.5 text-[12.5px] font-semibold text-accent"
+            className="rounded-control border border-accent px-3 py-1.5 text-body font-semibold text-accent"
           >
-            By the time of the investigation ✓
+            By the time of the investigation
           </button>
         )}
       </ListToolbar>
@@ -2014,12 +2233,13 @@ export function Investigations() {
           holds every decision, the campaigns first, and states the number
           of the top bar. */}
       {needsYouOnly && needsYou.data && (
-        <p data-testid="needs-you-page-note" className="mb-3 break-words text-[12.5px] text-dim">
+        <p data-testid="needs-you-page-note" className="mb-3 break-words text-body text-dim">
           This view lists the investigations that wait on you. The{" "}
           <Link to={NEEDS_YOU_PAGE} className="text-accent hover:underline">
             Needs you page
           </Link>{" "}
-          lists all {decisionCount(needsYou.data).toLocaleString()} decisions.
+          lists {decisionFloor(needsYou.data) ? "at least" : "all"}{" "}
+          {decisionCount(needsYou.data).toLocaleString()} decisions.
         </p>
       )}
 
@@ -2055,13 +2275,13 @@ export function Investigations() {
           const total = started.length + skipped.length;
           return (
             <div
-              className="mb-3.5 overflow-hidden rounded-card border"
+              className="mb-3.5 overflow-hidden rounded-panel border"
               style={{
                 borderColor: "rgba(75,139,245,.30)",
                 background: "rgba(75,139,245,.06)",
               }}
             >
-              <div className="flex items-center gap-2.5 px-3.5 py-2.5 text-[13px]">
+              <div className="flex items-center gap-2.5 px-3.5 py-2.5 text-body">
                 <RefreshCw size={13} className="flex-none text-accent" />
                 <button
                   onClick={() => total > 0 && setRehuntExpanded((v) => !v)}
@@ -2074,7 +2294,7 @@ export function Investigations() {
                     {skipped.length > 0 ? ` · ${skipped.length} skipped` : ""}
                   </span>
                   {total > 0 && (
-                    <span className="flex flex-none items-center gap-1 text-[11.5px] text-dim">
+                    <span className="flex flex-none items-center gap-1 text-meta text-dim">
                       {rehuntExpanded ? (
                         <ChevronDown size={13} />
                       ) : (
@@ -2096,11 +2316,11 @@ export function Investigations() {
                 </button>
               </div>
               {rehuntExpanded && total > 0 && (
-                <div className="border-t border-border-faint px-3.5 py-2 text-[12.5px]">
+                <div className="border-t border-border-faint px-3.5 py-2 text-body">
                   {started.map((s) => (
                     <div
                       key={s.invId}
-                      className="flex items-center gap-2 py-[3px]"
+                      className="flex items-center gap-2 py-1"
                     >
                       <Check size={12} className="flex-none text-success" />
                       <span className="min-w-0 break-words text-text-2">
@@ -2112,7 +2332,7 @@ export function Investigations() {
                   {skipped.map((s) => (
                     <div
                       key={s.invId}
-                      className="flex items-center gap-2 py-[3px]"
+                      className="flex items-center gap-2 py-1"
                     >
                       <X size={12} className="flex-none text-faint" />
                       <span className="min-w-0 break-words text-dim">
@@ -2131,11 +2351,11 @@ export function Investigations() {
 
       <div
         data-tour="investigations-list"
-        className="overflow-x-auto overflow-y-hidden rounded-card border border-border bg-surface-1"
+        className="overflow-x-auto overflow-y-hidden rounded-panel border border-border bg-surface-1"
       >
         <div
           role="row"
-          className="grid gap-2.5 border-b border-border bg-surface-2 px-3.5 py-[9px] text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint"
+          className="grid gap-2 border-b border-border bg-surface-2 px-4 py-2 text-micro font-semibold uppercase tracking-caps text-faint"
           style={{ gridTemplateColumns: grid, minWidth: gridMinWidth }}
         >
           <div
@@ -2168,7 +2388,7 @@ export function Investigations() {
                 Detection{caret("name")}
               </button>
             </div>
-            {wideTable && flowHeader}
+            {flowHeader}
           </div>
           <div role="columnheader" aria-sort={ariaSort("verdict")}>
             <button
@@ -2190,7 +2410,6 @@ export function Investigations() {
               Conf{caret("conf")}
             </button>
           </div>
-          {!wideTable && flowHeader}
           <div role="columnheader" aria-sort={ariaSort("status")}>
             <button
               type="button"
@@ -2205,17 +2424,25 @@ export function Investigations() {
             <button
               type="button"
               aria-label="Sort by When"
-              className={`text-left uppercase ${headerCls("when")}`}
               onClick={() => toggleSort("when")}
+              title={impactFirst ? "Impact, then when. The server sorts the true positives by impact, then the newest first, across every page." : undefined}
+              className={`whitespace-nowrap text-left uppercase ${headerCls("when")}`}
             >
-              When{caret("when")}
+              {/* One line: "Impact, then when" wrapped in its column and the
+                  head row grew 16 px. The title holds the full words
+                  (review 2026-12-06, triage-x15). */}
+              {impactFirst ? "Impact" : "When"}{caret("when")}
             </button>
           </div>
           {wideTable && <TagsHeader className="uppercase" />}
           <div />
         </div>
 
-        {loading && <LoadingState />}
+        {/* The rows of the old view do not stay under the chip of the new
+            view while its read is in flight: the dim rows of a first read
+            hold their place. A poll of the same view keeps its rows
+            (round 8, old-rows). */}
+        {loading && !countRead ? <SkeletonRows label="Loading investigations" /> : loading && <LoadingState />}
         {error && (
           <div className="p-3">
             <ErrorState
@@ -2231,12 +2458,9 @@ export function Investigations() {
           <EmptyState
             title="No investigations yet"
             action={
-              <Link
-                to="/alerts"
-                className="flex items-center gap-1.5 rounded-control border border-accent bg-accent/10 px-3.5 py-1.5 text-[12.5px] font-semibold text-accent hover:bg-accent/20"
-              >
+              <ButtonLink to="/alerts" variant="quiet">
                 Start from Alerts
-              </Link>
+              </ButtonLink>
             }
           >
             soc-ai runs an investigation on a detection. The investigation reads
@@ -2248,8 +2472,8 @@ export function Investigations() {
           <EmptyState
             action={
               range !== ALL_TIME ? (
-                <button
-                  type="button"
+                <Button
+                  variant="quiet"
                   onClick={() => {
                     windowChosen.current = true;
                     setWidenedFor(null);
@@ -2257,10 +2481,9 @@ export function Investigations() {
                     setOffset(0);
                     views.clearActive();
                   }}
-                  className="rounded-control border border-accent bg-accent/10 px-3.5 py-1.5 text-[12.5px] font-semibold text-accent hover:bg-accent/20"
                 >
                   {debouncedQ ? "Search all time" : "Show all time"}
-                </button>
+                </Button>
               ) : undefined
             }
           >
@@ -2293,7 +2516,7 @@ export function Investigations() {
                         : "No investigations in this time range. Widen the time range above."}
           </EmptyState>
         )}
-        {displayRows.map((r, i) => {
+        {(countRead || !loading) && displayRows.map((r, i) => {
           const failedNewer = latestRunFailure(r);
           const retries = retriesByAlert.get(r.alertId ?? "") ?? [];
           const expanded = !!expandedAlerts[r.alertId ?? ""];
@@ -2329,6 +2552,8 @@ export function Investigations() {
               replay={isBacktestReplay(r.ranBy)}
               replayTestId={`backtest-replay-${r.id}`}
               dismissed={r.errorDismissed}
+              dismissedAt={r.errorDismissedAt}
+              dismissedBy={r.errorDismissedBy}
               superseded={
                 r.isPrimary === false
                   ? r.status === "complete"
@@ -2347,14 +2572,11 @@ export function Investigations() {
                         });
                       }}
                       title={`A newer investigation of this alert reached no verdict. ${statusDetail(failedNewer.status)} Open the newer investigation.`}
-                      className="flex flex-none items-center gap-[4px] rounded-badge border px-[6px] py-[2px] text-[10.5px] font-semibold"
-                      style={{
-                        borderColor: "rgba(240,68,56,.45)",
-                        background: "rgba(240,68,56,.1)",
-                        color: "#fca5a5",
-                      }}
+                      // A failed investigation is no threat: dim words with
+                      // a warning icon, and no red (triage-11).
+                      className="flex flex-none items-center gap-1 text-meta text-dim hover:text-text hover:underline"
                     >
-                      <AlertTriangle size={10} />
+                      <AlertTriangle size={11} className="text-warn" aria-hidden />
                       {failedNewer.label}
                       {failedNewer.when && (
                         <span className="font-mono text-faint">
@@ -2373,7 +2595,7 @@ export function Investigations() {
                         }));
                       }}
                       title={`${retries.length} earlier investigation${retries.length === 1 ? "" : "s"} of this alert`}
-                      className="flex flex-none items-center gap-[3px] rounded-badge border border-border-2 bg-surface-2 px-[6px] py-[2px] font-mono text-[10.5px] text-faint hover:text-text-2"
+                      className="flex flex-none items-center gap-0.5 text-meta text-faint hover:text-text-2"
                     >
                       {expanded ? (
                         <ChevronDown size={11} />
@@ -2388,21 +2610,24 @@ export function Investigations() {
               chatCount={r.chatCount}
             />
           );
+          // A group of one investigation prints no group line: the line and
+          // the row named the detection two times (triage-x10).
           const showHeader =
             groupBy === "detection" &&
+            (groupCounts.get(groupName) ?? 0) >= 2 &&
             (i === 0 ||
               (displayRows[i - 1].name || "(unnamed detection)") !== groupName);
           return (
             <Fragment key={r.id}>
               {showHeader && (
-                <div className="flex items-center gap-2 border-b border-border bg-surface-2 px-3.5 py-2 text-[12px] font-semibold text-text-2">
+                <div className="flex items-center gap-2 border-b border-border bg-surface-2 px-3.5 py-2 text-meta font-semibold text-text-2">
                   <span title={groupName} className="min-w-0 break-words">
                     {groupName}
                   </span>
                   <span
                     data-testid={`group-count-${groupName}`}
                     title={`This detection has ${plural(groupCounts.get(groupName) ?? 0, "investigation")} ${groupScope}. The count includes the earlier investigations under each row.`}
-                    className="font-mono text-[11px] text-faint"
+                    className="font-mono text-micro text-faint"
                   >
                     {plural(groupCounts.get(groupName) ?? 0, "investigation")}
                     {groupScope === "on this page" ? " on this page" : ""}
@@ -2415,7 +2640,7 @@ export function Investigations() {
                     state: { from: "/investigations" },
                   })
                 }
-                className="group grid cursor-pointer items-center gap-2.5 border-b border-border-faint px-3.5 py-[11px] hover:bg-surface-hover"
+                className="group grid cursor-pointer items-center gap-2 border-b border-border-faint px-4 py-3 hover:bg-surface-hover"
                 style={{ gridTemplateColumns: grid, minWidth: gridMinWidth }}
               >
                 <div
@@ -2452,7 +2677,7 @@ export function Investigations() {
                     onClick={(e) => e.stopPropagation()}
                     title={r.name}
                     data-testid={`inv-name-${r.id}`}
-                    className="block min-w-0 whitespace-normal break-words text-[13px] font-medium leading-[1.4] hover:text-accent"
+                    className="block min-w-0 whitespace-normal break-words text-body font-medium leading-[1.4] hover:text-accent"
                   >
                     {r.name}
                   </Link>
@@ -2464,9 +2689,20 @@ export function Investigations() {
                   {r.headline?.trim() && (
                     <div
                       data-testid={`inv-headline-${r.id}`}
-                      className="mt-0.5 min-w-0 whitespace-normal break-words text-[12px] leading-[1.45] text-faint"
+                      className="mt-0.5 min-w-0 whitespace-normal break-words text-meta leading-[1.45] text-faint"
                     >
-                      {r.headline.trim()}
+                      {plainReason(r.headline)}
+                    </div>
+                  )}
+                  {/* The cause of a failed investigation, and the verdict
+                    of a later investigation of its alert (QU5). */}
+                  {r.failureCause && (
+                    <div
+                      data-testid={`inv-failure-${r.id}`}
+                      className="mt-0.5 min-w-0 whitespace-normal break-words text-meta leading-[1.45] text-text-2"
+                    >
+                      {r.failureCause}
+                      {r.laterVerdict && <> {laterVerdictWords(r.laterVerdict)}</>}
                     </div>
                   )}
                   {/* The reason of the impact chip when the guard lowered
@@ -2475,16 +2711,16 @@ export function Investigations() {
                   {r.impactNote && (
                     <div
                       data-testid={`inv-impact-note-${r.id}`}
-                      className="mt-0.5 min-w-0 whitespace-normal break-words text-[11.5px] leading-[1.45] text-dim"
+                      className="mt-0.5 min-w-0 whitespace-normal break-words text-meta leading-[1.45] text-dim"
                     >
                       {r.impactNote}
                     </div>
                   )}
-                  {/* A wide row: the flow under the name, as on the Alerts
-                    row. A narrow row keeps the flow in its own column. */}
-                  {wideTable && (
+                  {/* The flow under the name, as on the Alerts row, at both
+                    widths (triage-x10). */}
+                  {hasFlow(r) && (
                     <div data-testid={`inv-flow-${r.id}`} className="mt-1 min-w-0">
-                      <FlowCell r={r} />
+                      <FlowCell r={r} narrow={!wideTable} />
                     </div>
                   )}
                   {!wideTable && (
@@ -2502,18 +2738,13 @@ export function Investigations() {
                 <div>
                   <VerdictCell r={r} />
                 </div>
-                <div className="font-mono text-[12.5px] text-text-2">
+                <div className="font-mono text-body text-text-2">
                   {confidenceText(r.conf, "")}
                 </div>
-                {!wideTable && (
-                  <div className="min-w-0 overflow-hidden">
-                    <FlowCell r={r} />
-                  </div>
-                )}
                 <div>
                   <StatusCell status={r.status} />
                 </div>
-                <WhenCell r={r} className="font-mono text-[12px] text-dim" />
+                <WhenCell r={r} className="font-mono text-meta text-dim" />
                 {wideTable && tagsCell}
                 <div
                   className="flex justify-end"
@@ -2573,6 +2804,24 @@ export function Investigations() {
                   />
                 </div>
               )}
+              {/* A true positive of the Needs you view with no action that
+                  waits names its one step. "Lead 3" stood in the view with
+                  no line that said what waits (review 2026-12-06,
+                  triage-y5). The row proves the step: a true positive in
+                  Needs you with a read count of zero actions waits for the
+                  decision of the investigation page. */}
+              {view === "needs_you" &&
+                r.verdict === "true_positive" &&
+                r.pendingActions === 0 &&
+                !(r.waitingActions && r.waitingActions.length > 0) && (
+                  <div
+                    data-testid={`needs-you-step-${r.id}`}
+                    className="border-b border-border-faint py-2 pl-12 pr-3.5 text-meta text-dim"
+                    style={{ minWidth: gridMinWidth }}
+                  >
+                    {`${MARK_HANDLED_ACTION} on the investigation page.`}
+                  </div>
+                )}
               {expanded &&
                 retries.map((rt) => {
                   const retryTags = (
@@ -2595,41 +2844,36 @@ export function Investigations() {
                           state: { from: "/investigations" },
                         })
                       }
-                      className="group grid cursor-pointer items-center gap-2.5 border-b border-border-faint bg-surface-2/30 px-3.5 py-[8px] hover:bg-surface-hover"
+                      className="group grid cursor-pointer items-center gap-2 border-b border-border-faint bg-surface-2/30 px-4 py-2 hover:bg-surface-hover"
                       style={{ gridTemplateColumns: grid, minWidth: gridMinWidth }}
                     >
                       <div />
-                      <div className="flex min-w-0 flex-wrap items-center gap-[7px] pl-3 text-faint">
+                      <div className="flex min-w-0 flex-wrap items-center gap-2 pl-3 text-faint">
                         <CornerDownRight size={12} className="flex-none" />
                         <Link
                           to={`/investigation/${rt.id}`}
                           state={{ from: "/investigations" }}
                           onClick={(e) => e.stopPropagation()}
                           title="A newer investigation of this alert replaced this one."
-                          className="min-w-0 break-words text-[12px] hover:text-accent"
+                          className="min-w-0 break-words text-meta hover:text-accent"
                         >
                           superseded investigation
                         </Link>
-                        {wideTable && <FlowCell r={rt} dim />}
+                        {hasFlow(rt) && <FlowCell r={rt} dim narrow={!wideTable} />}
                         {!wideTable && retryTags}
                       </div>
                       <div>
                         <VerdictCell r={rt} />
                       </div>
-                      <div className="font-mono text-[12px] text-faint">
+                      <div className="font-mono text-meta text-faint">
                         {confidenceText(rt.conf, "")}
                       </div>
-                      {!wideTable && (
-                        <div className="min-w-0 overflow-hidden">
-                          <FlowCell r={rt} dim />
-                        </div>
-                      )}
                       <div>
                         <StatusCell status={rt.status} small />
                       </div>
                       <WhenCell
                         r={rt}
-                        className="font-mono text-[12px] text-faint"
+                        className="font-mono text-meta text-faint"
                       />
                       {wideTable && retryTags}
                       <div
@@ -2676,28 +2920,41 @@ export function Investigations() {
             the whole match set, so the range shown is exact, not inferred. */}
         {!loading && !error && total > PAGE_SIZE && (
           <div className="flex items-center justify-between border-t border-border px-3.5 py-2.5">
-            <span className="font-mono text-[11.5px] text-faint">
+            <span className="font-mono text-meta text-faint">
               {`${total === 0 ? 0 : offset + 1} to ${Math.min(offset + PAGE_SIZE, total)} of ${total.toLocaleString()}`}
             </span>
             <div className="flex items-center gap-1.5">
-              <button
+              <Button
                 onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
                 disabled={offset === 0}
-                className="rounded-control border border-border-strong px-2.5 py-1 text-[11.5px] font-semibold text-dim hover:text-text disabled:opacity-40"
               >
                 Previous
-              </button>
-              <button
+              </Button>
+              <Button
                 onClick={() => setOffset(offset + PAGE_SIZE)}
                 disabled={Math.min(offset + PAGE_SIZE, total) >= total}
-                className="rounded-control border border-border-strong px-2.5 py-1 text-[11.5px] font-semibold text-dim hover:text-text disabled:opacity-40"
               >
                 Next
-              </button>
+              </Button>
             </div>
           </div>
         )}
       </div>
+      {/* The failed view states the retry rule in force (QU5). No surface
+          said whether soc-ai retries a failed alert by itself (usability
+          study 2026-11-22, B9). The rule is an explainer of four lines, so
+          it sits in a closed fold at the end of the page and not above the
+          first row (design rule 3, review 2026-12-05, shell-f11). */}
+      {data?.retryRule && (
+        <details data-testid="inv-retry-fold" className="mt-4 text-body text-dim">
+          <summary className="cursor-pointer text-meta font-medium text-dim hover:text-text">
+            How soc-ai retries a failed alert
+          </summary>
+          <p data-testid="inv-retry-rule" className="mt-2 max-w-[80ch]">
+            {data.retryRule.sentence}
+          </p>
+        </details>
+      )}
     </div>
   );
 }

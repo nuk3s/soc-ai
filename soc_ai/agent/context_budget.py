@@ -25,6 +25,7 @@ from typing import Any
 import httpx
 
 from soc_ai.demo.guard import assert_egress_allowed
+from soc_ai.event_time import context_documents
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,16 +37,18 @@ _INPUT_BUDGET_FRACTION = 0.75
 # signal, and the reactive guard still backstops a pathological single event.
 _MIN_EVENTS_PER_PIVOT = 2
 
-# The five pivot lists on an AlertContext. PUBLIC because the dossier's host
-# widening reads the same five (orchestrator.dossier_hosts_for_alert): a sixth
+# The pivot lists on an AlertContext. PUBLIC because the dossier's host
+# widening reads the same lists (orchestrator.dossier_hosts_for_alert): a
 # pivot added here and not there would be trimmed for budget but never read for
-# identity, and nothing would fail.
+# identity, and nothing would fail. A name can be a dotted path:
+# ``target_follow_on.events`` is the list inside the target follow-on record.
 PIVOT_FIELDS = (
     "community_id_events",
     "host_events",
     "user_events",
     "process_events",
     "file_events",
+    "target_follow_on.events",
 )
 
 _WINDOW_CACHE_TTL_S = 300.0
@@ -123,6 +126,20 @@ async def _fetch_window(settings: Any, base: str, model: str) -> int | None:
     return None
 
 
+def _set_pivot(context: Any, name: str, events: list[Any]) -> None:
+    """Set the pivot list at the dotted path ``name`` on ``context``.
+
+    The caller reads the list first with ``context_documents``. A list that
+    the caller trims is therefore longer than the floor, so every step of the
+    path exists.
+    """
+    *steps, leaf = name.split(".")
+    holder = context
+    for step in steps:
+        holder = getattr(holder, step)
+    setattr(holder, leaf, events)
+
+
 def trim_enriched_for_budget(
     enriched: Any, budget_tokens: int | None
 ) -> tuple[str, dict[str, Any] | None]:
@@ -141,22 +158,22 @@ def trim_enriched_for_budget(
         return js, None
 
     work = enriched.model_copy(deep=True)
-    original_counts = {f: len(getattr(work, f, []) or []) for f in PIVOT_FIELDS}
+    original_counts = {f: len(context_documents(work, f)) for f in PIVOT_FIELDS}
     while estimate_tokens(js := work.model_dump_json()) > budget_tokens:
         # Longest pivot list still above the floor loses its last (oldest) event.
         longest = max(
             PIVOT_FIELDS,
-            key=lambda f: len(getattr(work, f, []) or []),
+            key=lambda f: len(context_documents(work, f)),
         )
-        events = list(getattr(work, longest, []) or [])
+        events = context_documents(work, longest)
         if len(events) <= _MIN_EVENTS_PER_PIVOT:
             break  # nothing left to trim — return the minimal shape
-        setattr(work, longest, events[:-1])
+        _set_pivot(work, longest, events[:-1])
 
     dropped = {
-        f: original_counts[f] - len(getattr(work, f, []) or [])
+        f: original_counts[f] - len(context_documents(work, f))
         for f in PIVOT_FIELDS
-        if original_counts[f] - len(getattr(work, f, []) or []) > 0
+        if original_counts[f] - len(context_documents(work, f)) > 0
     }
     if not dropped:
         return js, None

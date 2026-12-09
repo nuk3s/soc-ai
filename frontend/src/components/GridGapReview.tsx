@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Button } from './ui/Button';
 import { Link } from 'react-router-dom';
 
 import { getGridGapHits, markGridGapHitsBenign, setAnalyticStatus } from '../lib/api';
@@ -89,7 +90,7 @@ export function ReturnToLive({ hold, onDone }: { hold: GridGapHold; onDone?: () 
   };
   if (done) {
     return (
-      <div data-testid="return-to-live-done" className="text-[11.5px] text-text-2">
+      <div data-testid="return-to-live-done" className="text-meta text-text-2">
         The analytic is live again.
       </div>
     );
@@ -102,18 +103,18 @@ export function ReturnToLive({ hold, onDone }: { hold: GridGapHold; onDone?: () 
         onClick={() => void go()}
         data-testid={`return-to-live-${hold.analytic_id}`}
         title="Approve the analytic to live. soc-ai does not do this for you."
-        className="self-start whitespace-nowrap rounded-control border border-border-strong px-2.5 py-1 text-[11.5px] font-semibold hover:bg-surface-2 disabled:opacity-50"
+        className="self-start whitespace-nowrap rounded-control border border-border-strong px-2.5 py-1 text-meta font-semibold hover:bg-surface-2 disabled:opacity-50"
       >
         Return to live
       </button>
-      {failed && <div className="text-[11.5px] text-warn">{failed}</div>}
+      {failed && <div className="text-meta text-warn">{failed}</div>}
     </div>
   );
 }
 
 function HoldRow({ hold, onChanged }: { hold: GridGapHold; onChanged: () => void }) {
   return (
-    <li data-testid={`gap-hold-${hold.analytic_id}`} className="flex flex-col gap-1 py-2 text-[12px]">
+    <li data-testid={`gap-hold-${hold.analytic_id}`} className="flex flex-col gap-1 py-2 text-meta">
       <span className="font-semibold">{hold.title}</span>
       <span className="text-text-2">{gapHoldLine(hold)}</span>
       <span className="text-dim">{gapHoldOffer(hold)}</span>
@@ -175,22 +176,23 @@ function MarkControl({
   };
   if (!confirming || ids.length === 0) {
     return (
-      <button
+      <Button
+        variant="primary"
         type="button"
         disabled={ids.length === 0}
         onClick={() => setConfirming(true)}
         data-testid="gap-mark-benign"
         title={ids.length === 0 ? 'Select a hit to mark it benign.' : undefined}
-        className="self-start rounded-control bg-accent px-3 py-1 text-[12px] font-semibold text-white disabled:opacity-50"
+        className="self-start"
       >
         {markLabel(ids.length, review.count)}
-      </button>
+      </Button>
     );
   }
   return (
     <div
       data-testid="gap-mark-confirm"
-      className="flex flex-col gap-1.5 rounded-panel border border-border-strong px-3 py-2 text-[12px]"
+      className="flex flex-col gap-1.5 rounded-panel border border-border-strong px-3 py-2 text-meta"
     >
       <div>{`soc-ai marks ${plural(ids.length, 'hit')} benign with the note "${review.note}".`}</div>
       {rest > 0 && (
@@ -204,19 +206,19 @@ function MarkControl({
       )}
       <div className="text-text-2">No analytic changes status. You cannot undo the marks.</div>
       <div className="flex items-center gap-2">
-        <button
+        <Button
+          variant="primary"
           type="button"
           disabled={busy}
           onClick={() => void confirm()}
-          className="rounded-control bg-accent px-3 py-1 font-semibold text-white disabled:opacity-50"
         >
           Confirm
-        </button>
+        </Button>
         <button type="button" onClick={() => setConfirming(false)} className="text-dim">
           Cancel
         </button>
       </div>
-      {failed && <div className="text-[11.5px] text-warn">{failed}</div>}
+      {failed && <div className="text-meta text-warn">{failed}</div>}
     </div>
   );
 }
@@ -245,7 +247,7 @@ function ReviewBody({
   const shown: GridGapHits = { ...review, count: left, hits };
   const ids = hits.filter(isSelected).map((hit) => hit.id);
   return (
-    <div className="flex flex-col gap-4 p-4 text-[12.5px]">
+    <div className="flex flex-col gap-4 p-4 text-body">
       <div className="flex flex-col gap-1">
         <div className="font-semibold">{gapWords(review)}</div>
         <div className="text-text-2">
@@ -259,7 +261,7 @@ function ReviewBody({
       </div>
 
       <div>
-        <div className="mb-1.5 text-[13px] font-semibold">{`Hits · ${left}`}</div>
+        <div className="mb-1.5 text-body font-semibold">{`Hits · ${left}`}</div>
         {left === 0 ? (
           <div data-testid="gap-no-hits" className="text-dim">
             No hit of this gap waits for a review.
@@ -283,22 +285,22 @@ function ReviewBody({
                 <span className="font-semibold">{hit.analytic_title}</span>
                 <Link
                   to={entityPath(hit.entity_kind, hit.entity_key)}
-                  className="font-mono text-[12px] text-accent hover:underline"
+                  className="font-mono text-meta text-accent hover:underline"
                 >
                   {hit.entity_key}
                 </Link>
                 <span className="text-dim">{hit.kind_label}</span>
-                {hit.recorded_in_shadow && <span className="text-[11px] text-warn">shadow</span>}
+                {hit.recorded_in_shadow && <span className="text-micro text-warn">shadow</span>}
                 {hit.lead_id !== null && (
-                  <Link to={`/leads/${hit.lead_id}`} className="text-[11.5px] text-accent hover:underline">
+                  <Link to={`/leads/${hit.lead_id}`} className="text-meta text-accent hover:underline">
                     {`in lead ${hit.lead_id}`}
                   </Link>
                 )}
-                <span className="basis-full text-[11.5px] text-dim">
+                <span className="basis-full text-meta text-dim">
                   Events <UtcTime iso={hit.event_start} to={hit.event_end} seconds={false} />.
                 </span>
                 {(hit.reasons ?? []).map((reason) => (
-                  <span key={reason} className="basis-full text-[11.5px] text-warn">
+                  <span key={reason} className="basis-full text-meta text-warn">
                     {reason}
                   </span>
                 ))}
@@ -307,7 +309,7 @@ function ReviewBody({
           </ul>
         )}
         {left > hits.length && (
-          <div className="mt-1 text-[11.5px] text-dim">
+          <div className="mt-1 text-meta text-dim">
             {`The list shows the first ${hits.length} hits. ` +
               'Open the review again after the mark to read the rest.'}
           </div>
@@ -335,7 +337,7 @@ function ReviewBody({
 
       {(review.held.length > 0 || returned.length > 0) && (
         <div>
-          <div className="mb-1 text-[13px] font-semibold">Analytics soc-ai held</div>
+          <div className="mb-1 text-body font-semibold">Analytics soc-ai held</div>
           {returned.map((title) => (
             <div key={title} data-testid="gap-returned" role="status" className="text-text-2">
               {`The analytic "${title}" is live again.`}
@@ -383,12 +385,12 @@ export function GridGapReviewDrawer({
       open={gapId !== null}
       onClose={onClose}
       ariaLabel="Hits in a grid gap"
-      header={<span className="text-[13.5px] font-semibold">Hits in a grid gap</span>}
+      header={<span className="text-body font-semibold">Hits in a grid gap</span>}
     >
       {review.data ? (
         <ReviewBody key={review.data.gap.id} review={review.data} onChanged={changed} />
       ) : (
-        <div className="p-4 text-[12.5px] text-dim">
+        <div className="p-4 text-body text-dim">
           {review.error ? 'Could not read the gap.' : <LoadingInline>Reading the gap</LoadingInline>}
         </div>
       )}
@@ -416,7 +418,7 @@ export function GapHoldNote({ hold, onChanged }: { hold: GridGapHold; onChanged?
             type="button"
             onClick={() => setReviewing(gapId)}
             data-testid="analytic-held-gap-review"
-            className="self-start text-[11.5px] font-semibold text-accent hover:underline"
+            className="self-start text-meta font-semibold text-accent hover:underline"
           >
             Review the hits in this grid gap
           </button>

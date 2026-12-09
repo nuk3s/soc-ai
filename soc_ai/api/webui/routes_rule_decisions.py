@@ -14,9 +14,13 @@ the facts of the rule, and the analyst decides once
   the background. The server computes the selection again: it never takes a
   list from the client. The answer is 202 with the record.
 * ``POST /rule-decisions/{ruleKey}/end`` ends the standing decision of the
-  rule.
-* ``GET /rule-decisions`` lists the standing decisions in force and the
-  newest 20 that ended.
+  rule, or the decision ``leave_open`` when the body names it.
+* ``GET /rule-decisions`` lists the standing decisions in force, the newest
+  20 that ended, and the rules that an analyst left open.
+
+The decision ``leave_open`` writes nothing to Security Onion (RU1). It takes
+the rule out of Needs you for the term ``rule_decision_days``. No background
+work runs for it, and no reader of a standing decision returns it.
 
 ``ruleKey`` is the rule name in base64url with no padding. A signed-in
 analyst may decide, as on a campaign. The audit record comes first, and a
@@ -48,6 +52,7 @@ from soc_ai.api.webui._shared import _iso_utc, router
 from soc_ai.config import Settings
 from soc_ai.secret_scrub import scrub_secrets
 from soc_ai.so_client.elastic import ElasticClient
+from soc_ai.store import detection_overrides as override_svc
 from soc_ai.store import first_line as first_line_svc
 from soc_ai.store import rule_decisions as rd_store
 from soc_ai.store.auth import utcnow
@@ -164,6 +169,11 @@ class PlanOut(BaseModel):
     inherit their verdict, and ``held`` the alerts of the rule that a verdict
     of their own keeps open. ``capped`` is true when the scan of the grid
     stopped at its limit: more alerts can inherit the verdict.
+
+    ``older`` counts the alerts of ``alerts`` whose event is older than the
+    window of ``openAlerts`` (RU3a). A decision acknowledges the alert of a
+    selected investigation at any age, and the count of the grid reads
+    ``openAlertsDays``. The write exceeds that count by ``older``.
     """
 
     includeWeak: bool
@@ -173,6 +183,7 @@ class PlanOut(BaseModel):
     held: int
     capped: bool = False
     includeTruePositivePairs: bool = False
+    older: int = 0
 
 
 class PairCountOut(BaseModel):
@@ -187,14 +198,28 @@ class AcknowledgesAloneOut(BaseModel):
 
     ``since`` is the first such acknowledge after the newest hold
     ``high_stakes`` of the rule, ``acknowledged`` counts them, and ``before``
-    counts the open false positives that this hold keeps from before that
-    date. ``sentence`` states the fact for the analyst.
+    counts the open false positives that the hold ``high_stakes`` keeps
+    open. The count compares no date. ``sentence`` states the fact for the
+    analyst.
     """
 
     since: str | None = None
     acknowledged: int = 0
     before: int = 0
     sentence: str
+
+
+class RuleMuteOut(BaseModel):
+    """The active mute of the rule (RU2).
+
+    A mute hides the alerts of the rule in soc-ai and writes nothing to
+    Security Onion. ``id`` is the override that the unmute route takes.
+    """
+
+    id: int
+    by: str
+    at: str | None = None
+    reason: str | None = None
 
 
 class RuleDecisionOut(BaseModel):
@@ -248,6 +273,14 @@ class RulePageOut(BaseModel):
     history: list[RuleDecisionOut] = Field(default_factory=list)
     canStanding: bool = True
     canStandingWhy: str | None = None
+    # The decision ``leave_open`` in force (RU1): the rule is out of Needs you
+    # until ``endsAt``. It writes nothing and lifts no hold.
+    leftOpen: RuleDecisionOut | None = None
+    canLeaveOpen: bool = False
+    canLeaveOpenWhy: str | None = None
+    # The active mute of the rule (RU2). A muted rule has no open false
+    # positive in the selection, so both groups are then empty.
+    mute: RuleMuteOut | None = None
     investigationsHref: str
     # The term of a standing decision in days: the setting rule_decision_days.
     standingDays: int = 30
@@ -271,19 +304,27 @@ class RuleDecisionIn(BaseModel):
 
     ``includeTruePositivePairs`` adds the open false positives on the machine
     pair of a true positive of the rule. The default leaves them open (F4).
+    ``leave_open`` writes nothing to Security Onion and reads neither flag.
     """
 
-    decision: Literal["acknowledge", "standing"]
+    decision: Literal["acknowledge", "standing", "leave_open"]
     includeWeak: bool = False
     includeTruePositivePairs: bool = False
     note: str = Field(default="", max_length=2000)
 
 
+class RuleDecisionEndIn(BaseModel):
+    """The decision of the rule to end. The default is the standing decision."""
+
+    decision: Literal["standing", "leave_open"] = "standing"
+
+
 class RuleDecisionsOut(BaseModel):
-    """The standing decisions in force, and the newest 20 that ended."""
+    """The standing decisions in force, the newest 20 that ended, and the rules left open."""
 
     standing: list[RuleDecisionOut] = Field(default_factory=list)
     ended: list[RuleDecisionOut] = Field(default_factory=list)
+    leftOpen: list[RuleDecisionOut] = Field(default_factory=list)
 
 
 def record_out(row: RuleDecision) -> RuleDecisionOut:
@@ -403,19 +444,45 @@ async def _summaries(db: Any, run_ids: Sequence[str]) -> dict[str, str]:
     return {str(i): scrub_secrets(str(r or s or "")) for i, r, s in rows.all()}
 
 
+async def _alert_kind(db: Any, rule_name: str, rows: Sequence[rd.OpenFalsePositive]) -> str | None:
+    """The group type of the rule on the Alerts page, or None when soc-ai cannot tell.
+
+    The open false positives tell it. A page with none reads the newest
+    investigation of the rule: "Tune rule" opens the page of any rule, and a
+    muted rule has no open false positive (RU2). A Zeek notice has its name
+    in another field of the grid, so a count with the wrong type is wrong.
+    """
+    if rows:
+        return "notice" if all(r.kind == "notice" for r in rows) else "suricata"
+    stored = await db.scalar(
+        select(Investigation.kind)
+        .where(Investigation.rule_name == rule_name)
+        .order_by(Investigation.created_at.desc(), Investigation.id.desc())
+        .limit(1)
+    )
+    if stored is None:
+        return None
+    return "notice" if stored == "notice" else "suricata"
+
+
 async def _open_alerts(
-    elastic: ElasticClient, settings: Settings, rule_name: str, rows: Sequence[rd.OpenFalsePositive]
+    elastic: ElasticClient, settings: Settings, rule_name: str, kind: str | None
 ) -> int | None:
-    """The open alerts of the rule on the grid in the scan range, or None when the grid failed."""
+    """The open alerts of the rule on the grid in the scan range.
+
+    None when the grid failed, and when soc-ai does not know the type of the rule.
+    """
     from soc_ai.webui import alerts_query as aq  # noqa: PLC0415 - lazy
 
+    if kind is None:
+        return None
     try:
         async with asyncio.timeout(settings.webui_grid_timeout_s):
             return await aq.count_group_events(
                 elastic,
                 settings,
                 rule_name=rule_name,
-                kind="notice" if rows and all(r.kind == "notice" for r in rows) else "suricata",
+                kind=kind,
                 time_range=rd.CLUSTER_RANGE,
                 time_zone=settings.so_timezone,
                 hide_acked=True,
@@ -439,10 +506,15 @@ def alone_since_words(alone: rd.AcknowledgesAlone) -> str:
 
 
 def alone_out(alone: rd.AcknowledgesAlone, before: int) -> AcknowledgesAloneOut:
-    """The fact of F1 for the page. ``before`` counts the open holds from before the date."""
+    """The fact of F1 for the page. ``before`` counts the open holds ``high_stakes``.
+
+    The sentence read "from before that date", and no code compared a date
+    (RU3b). It now states what the count is.
+    """
     sentence = alone_since_words(alone)
     if before > 0:
-        sentence += f" The {before:,} here {'is' if before == 1 else 'are'} from before that date."
+        alerts = "1 alert" if before == 1 else f"{before:,} alerts"
+        sentence += f" The hold for a high-stakes alert keeps the {alerts} here open."
     return AcknowledgesAloneOut(
         since=_iso(alone.since),
         acknowledged=alone.acknowledged,
@@ -478,6 +550,22 @@ def standing_refusal(
     return None
 
 
+def leave_open_refusal(true_positives: Sequence[Any], left: RuleDecision | None) -> str | None:
+    """Why the rule takes no decision ``leave_open`` now, or None (RU1).
+
+    A true positive of the rule ends the decision at once, so the console
+    does not offer a choice that does nothing.
+    """
+    if true_positives:
+        return "This rule holds a true positive verdict that stands."
+    if left is not None and left.ends_at is not None:
+        return (
+            "An analyst left this rule open. The decision is in force until "
+            f"{left.ends_at:%Y-%m-%d %H:%M} UTC."
+        )
+    return None
+
+
 @router.get("/rule-decisions/{rule_key}", response_model=RulePageOut)
 async def get_rule_decision(
     request: Request,
@@ -497,6 +585,7 @@ async def get_rule_decision(
         )
         true_positives = await rd_store.standing_true_positives(db, rule_name)
         standing = await rd_store.in_force(db, rule_name, now=now)
+        left = (await rd_store.left_open(db, [rule_name], now=now)).get(rule_name)
         history = await rd_store.history(db, rule_name)
         severities = await ny_facts.run_severities(db, [r.id for r in rows])
         samples = sample_rows(rows)
@@ -506,7 +595,11 @@ async def get_rule_decision(
         tp_pairs = await rd.true_positive_pairs(db, rule_name)
         # With automatic acknowledge off, soc-ai acknowledges nothing by itself.
         alone = await rd.acknowledges_alone(db, rule_name) if settings.auto_ack_fp_enabled else None
-    open_alerts = await _open_alerts(elastic, settings, rule_name, rows)
+        kind = await _alert_kind(db, rule_name, rows)
+        mute = next(
+            (o for o in await override_svc.list_active(db) if o.rule_name == rule_name[:512]), None
+        )
+    open_alerts = await _open_alerts(elastic, settings, rule_name, kind)
     # What each choice writes, from the function of the decision. A grid that
     # did not answer the read of this page gives no plan.
     plans = (
@@ -520,6 +613,10 @@ async def get_rule_decision(
         true_positives, standing, auto_ack=settings.auto_ack_fp_enabled, alone=alone
     )
     past = alone is not None
+    leave_why = leave_open_refusal(true_positives, left)
+    # The alerts whose event is older than the window of the grid count (RU3a).
+    cutoff = now - timedelta(days=rd.CLUSTER_DAYS)
+    old_alerts = {r.alert_es_id for r in rows if (at := r.event_at or r.created_at) and at < cutoff}
     return RulePageOut(
         ruleKey=rd.rule_key(rule_name),
         ruleName=rule_name,
@@ -567,6 +664,16 @@ async def get_rule_decision(
         history=[record_out(row) for row in history],
         canStanding=why is None,
         canStandingWhy=why,
+        leftOpen=record_out(left) if left is not None else None,
+        canLeaveOpen=bool(rows) and leave_why is None,
+        canLeaveOpenWhy=leave_why,
+        mute=(
+            RuleMuteOut(
+                id=int(mute.id), by=mute.created_by, at=_iso(mute.created_at), reason=mute.reason
+            )
+            if mute is not None
+            else None
+        ),
         investigationsHref=(
             f"/investigations?verdict=false_positive&range=all&q={quote(rule_name, safe='')}"
         ),
@@ -585,6 +692,11 @@ async def get_rule_decision(
                 held=choice.plan.held,
                 capped=choice.plan.capped,
                 includeTruePositivePairs=choice.include_tp_pairs,
+                older=sum(
+                    1
+                    for alert, state in choice.plan.own.items()
+                    if state == rd_store.STATE_OPEN and alert in old_alerts
+                ),
             )
             for choice in plans or []
         ],
@@ -606,7 +718,7 @@ RULE_ACTION = ny_facts.NeedsYouActionOut(
     label="Decide on the rule",
     writes=(
         "Acknowledge writes to Security Onion. A standing decision also lets soc-ai "
-        "acknowledge later false positives of the rule."
+        "acknowledge later false positives of the rule. Leave open writes nothing."
     ),
 )
 
@@ -675,6 +787,9 @@ async def _build_summaries(state: Any) -> list[RuleSummary]:
     async with state.db_sessionmaker() as db:
         rows = await rd.open_false_positives(db, threshold=settings.auto_ack_fp_threshold)
         grouped = rd.by_rule(rows)
+        # A rule that the analyst left open waits on no decision (RU1).
+        left = await rd_store.left_open(db, grouped, now=utcnow())
+        grouped = {name: group for name, group in grouped.items() if name not in left}
         if not grouped:
             return []
         severities = await ny_facts.run_severities(db, [r.id for r in rows])
@@ -739,6 +854,31 @@ async def rule_summaries(state: Any) -> list[RuleSummary]:
 # ── The decision ───────────────────────────────────────────────────────────
 
 
+async def _refuse_leave_open(
+    db: Any, rule_name: str, rows: Sequence[rd.OpenFalsePositive], *, now: datetime
+) -> None:
+    """Raise the 409 of a decision ``leave_open`` that would do nothing (RU1).
+
+    A rule with no open false positive has no item in Needs you. A true
+    positive that stands ends the decision at once. A rule that is left open
+    takes no second decision of this type.
+    """
+    if not rows:
+        raise api_error(
+            409,
+            "rule_nothing_open",
+            "This rule has no open false positive. No item of it waits in Needs you.",
+        )
+    true_positives = await rd_store.standing_true_positives(db, rule_name, limit=1)
+    if true_positives:
+        raise api_error(
+            409, "rule_has_true_positive", leave_open_refusal(true_positives, None) or ""
+        )
+    left = (await rd_store.left_open(db, [rule_name], now=now)).get(rule_name)
+    if left is not None:
+        raise api_error(409, "rule_left_open", leave_open_refusal([], left) or "")
+
+
 @router.post("/rule-decisions/{rule_key}", response_model=RuleDecisionOut, status_code=202)
 async def decide_rule(
     request: Request,
@@ -757,10 +897,13 @@ async def decide_rule(
     needs more info or an analyst verdict. The record then states ``alerts``
     and ``failed``, and the audit record ``rule_decision_result`` follows.
 
+    The decision ``leave_open`` writes nothing to Security Onion (RU1). Its
+    record is ``done`` at once with a term, and no background work starts.
+
     Refusals: 404 ``rule_not_found``; 409 ``rule_decision_running``,
     ``rule_nothing_open``, ``rule_has_true_positive``, ``rule_auto_ack_off``,
-    ``rule_decision_standing`` and ``rule_acknowledges_alone``; 503
-    ``audit_unavailable`` and ``store_unavailable``.
+    ``rule_decision_standing``, ``rule_acknowledges_alone`` and
+    ``rule_left_open``; 503 ``audit_unavailable`` and ``store_unavailable``.
     """
     rule_name = _rule_or_404(rule_key)
     by = await identify_caller(request)
@@ -786,7 +929,9 @@ async def decide_rule(
             tp_pairs=tp_pairs,
             include_tp_pairs=body.includeTruePositivePairs,
         )
-        if body.decision == rd_store.DECISION_STANDING:
+        if body.decision == rd_store.DECISION_LEAVE_OPEN:
+            await _refuse_leave_open(db, rule_name, rows, now=now)
+        elif body.decision == rd_store.DECISION_STANDING:
             if not settings.auto_ack_fp_enabled:
                 raise api_error(409, "rule_auto_ack_off", AUTO_ACK_OFF_WHY)
             true_positives = await rd_store.standing_true_positives(db, rule_name, limit=1)
@@ -810,9 +955,10 @@ async def decide_rule(
             )
         # End the read snapshot: the write below starts its own.
         await db.rollback()
+        writes = body.decision in rd_store.WRITING_DECISIONS
         ends_at = (
             now + timedelta(days=settings.rule_decision_days)
-            if body.decision == rd_store.DECISION_STANDING
+            if body.decision in rd_store.TERM_DECISIONS
             else None
         )
         made = {
@@ -822,7 +968,7 @@ async def decide_rule(
             "note": note,
             "confident": len(rd.in_group(rows, rd.CONFIDENT)),
             "weak": len(rd.in_group(rows, rd.WEAK)),
-            "selected": len(chosen),
+            "selected": len(chosen) if writes else 0,
             "ends_at": _iso(ends_at),
             "include_true_positive_pairs": body.includeTruePositivePairs,
             "on_true_positive_pairs": sum(1 for r in rows if rd.on_true_positive_pair(r, tp_pairs)),
@@ -856,21 +1002,29 @@ async def decide_rule(
         )
         await db.refresh(row)
         out = record_out(row)
-    background.add_task(rd.execute, state, out.id)
+    if writes:
+        background.add_task(rd.execute, state, out.id)
     rd.invalidate(state)
     return out
 
 
 @router.post("/rule-decisions/{rule_key}/end", response_model=RuleDecisionOut)
-async def end_rule_decision(request: Request, rule_key: str) -> RuleDecisionOut:
+async def end_rule_decision(
+    request: Request, rule_key: str, body: RuleDecisionEndIn | None = None
+) -> RuleDecisionOut:
     """End the standing decision in force for the rule. A signed-in analyst may end it.
 
     The audit record ``rule_decision_ended`` comes first and fails closed.
     From then on the hold ``high_stakes`` applies to the rule again.
 
-    Refusals: 404 ``rule_not_found``; 409 ``rule_no_standing``; 503
-    ``audit_unavailable`` and ``store_unavailable``.
+    A body with ``decision`` ``leave_open`` ends that decision and no other
+    (RU1): the rule waits in Needs you again. Each call ends one decision
+    type, so the end of one never ends the other.
+
+    Refusals: 404 ``rule_not_found``; 409 ``rule_no_standing`` and
+    ``rule_not_left_open``; 503 ``audit_unavailable`` and ``store_unavailable``.
     """
+    which = body.decision if body is not None else rd_store.DECISION_STANDING
     rule_name = _rule_or_404(rule_key)
     by = await identify_caller(request)
     state = request.app.state
@@ -878,12 +1032,22 @@ async def end_rule_decision(request: Request, rule_key: str) -> RuleDecisionOut:
     await rd.settle_decisions(state)
     async with _lock(rule_name), state.db_sessionmaker() as db:
         now = utcnow()
-        row = await rd_store.in_force(db, rule_name, now=now)
-        if row is None:
-            raise api_error(
-                409, "rule_no_standing", "No standing decision is in force for this rule."
-            )
-        ended = {"decision_id": int(row.id), "rule_name": rule_name, "cause": "analyst"}
+        if which == rd_store.DECISION_LEAVE_OPEN:
+            row = (await rd_store.left_open(db, [rule_name], now=now)).get(rule_name)
+            if row is None:
+                raise api_error(409, "rule_not_left_open", "No analyst left this rule open.")
+        else:
+            row = await rd_store.in_force(db, rule_name, now=now)
+            if row is None:
+                raise api_error(
+                    409, "rule_no_standing", "No standing decision is in force for this rule."
+                )
+        ended = {
+            "decision_id": int(row.id),
+            "rule_name": rule_name,
+            "decision": which,
+            "cause": "analyst",
+        }
         try:
             if audit is not None:
                 await audit.log_kind(
@@ -909,15 +1073,21 @@ async def end_rule_decision(request: Request, rule_key: str) -> RuleDecisionOut:
 
 @router.get("/rule-decisions", response_model=RuleDecisionsOut)
 async def list_rule_decisions(request: Request) -> RuleDecisionsOut:
-    """The standing decisions in force, the newest first, and the newest 20 that ended."""
+    """The standing decisions in force, the newest first, and the newest 20 that ended.
+
+    ``leftOpen`` lists the rules that an analyst left open, so the console
+    has a path to the end of each one (RU1).
+    """
     await rd.settle_decisions(request.app.state)
     async with request.app.state.db_sessionmaker() as db:
         now = utcnow()
         standing = await rd_store.standing_rows(db, now=now)
         ended = await rd_store.ended_rows(db)
+        left = await rd_store.left_open_rows(db, now=now)
     return RuleDecisionsOut(
         standing=[record_out(row) for row in standing],
         ended=[record_out(row) for row in ended],
+        leftOpen=[record_out(row) for row in left],
     )
 
 
@@ -947,6 +1117,7 @@ __all__ = [
     "RULE_ACTION",
     "SUMMARY_TTL_S",
     "GroupOut",
+    "RuleDecisionEndIn",
     "RuleDecisionIn",
     "RuleDecisionOut",
     "RuleDecisionsOut",

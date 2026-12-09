@@ -9,10 +9,14 @@ write are fakes, and the data is synthetic.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from fastapi.testclient import TestClient
+from soc_ai.store.auth import utcnow
+from soc_ai.store.models import Investigation
 from soc_ai.webui import rule_decisions as rd
+from sqlalchemy import update
 
 from tests.test_rule_decision_api import (  # noqa: F401 - the shared fixtures
     KEY,
@@ -20,6 +24,7 @@ from tests.test_rule_decision_api import (  # noqa: F401 - the shared fixtures
     client_auto_ack_off,
     decide,
     grid,
+    run,
     seed,
     writer,
 )
@@ -54,7 +59,7 @@ def test_a_rule_that_soc_ai_acknowledges_by_itself_states_it(client: TestClient)
     day = alone["since"][:10]
     assert alone["sentence"] == (
         f"soc-ai acknowledges the false positives of this rule by itself since {day} UTC. "
-        "The 2 here are from before that date."
+        "The hold for a high-stakes alert keeps the 2 alerts here open."
     )
     # The standing choice adds nothing for the rule, and the hold reads in the past.
     assert facts["canStanding"] is False
@@ -70,6 +75,29 @@ def test_a_rule_that_soc_ai_acknowledges_by_itself_states_it(client: TestClient)
     refused = decide(client, writer(client), decision="standing")
     assert refused.status_code == 409
     assert refused.json()["detail"]["reason"] == "rule_acknowledges_alone"
+
+
+def test_the_count_of_the_hold_reads_the_hold_reason_and_compares_no_date(
+    client: TestClient,  # noqa: F811
+) -> None:
+    """NEGATIVE CONTROL: a false positive with another hold reason is not in the count (RU3b).
+
+    The sentence read "from before that date", and the code compared no date.
+    The count is the open false positives that the hold ``high_stakes`` keeps.
+    """
+    for alert in ("ev-old-1", "ev-weak"):
+        grid(client).add(alert)
+    seed(client, "ev-old-1", reason="high_stakes")
+    seed(client, "ev-weak", reason="below_threshold", confidence=0.5)
+    seed(client, "ev-new-1", reason=None, events=ACKED)
+
+    alone = page(client)["selfAcknowledging"]
+
+    assert alone["before"] == 1
+    assert alone["sentence"].endswith(
+        "The hold for a high-stakes alert keeps the 1 alert here open."
+    )
+    assert "before that date" not in alone["sentence"]
 
 
 def test_an_acknowledge_under_a_rule_decision_is_no_change_of_the_guard(
@@ -158,6 +186,7 @@ def test_the_page_states_what_each_choice_writes_and_the_decision_writes_it(
         "held": 1,
         "capped": False,
         "includeTruePositivePairs": False,
+        "older": 0,
     }
     both = _plan(facts, weak=True)
     assert (both["investigations"], both["alerts"], both["inherit"], both["held"]) == (3, 3, 1, 0)
@@ -168,6 +197,51 @@ def test_the_page_states_what_each_choice_writes_and_the_decision_writes_it(
     assert written == ["ev-1", "ev-2", "ev-sib"]
     assert len(written) == checked["alerts"] + checked["inherit"]
     assert not g.acked("ev-weak")
+
+
+def test_the_plan_counts_the_alerts_that_are_older_than_the_window_of_the_grid_count(
+    client: TestClient,  # noqa: F811
+) -> None:
+    """The write can exceed the count of the grid, and the plan states by how many (RU3a).
+
+    A decision acknowledges the alert of each selected investigation at any
+    age. The count of the grid reads 30 days. Production, 2026-11-22: a rule
+    wrote 34 alerts where the grid counted 32, and 2 alerts were 45 days old.
+    """
+    g = grid(client)
+    for alert in ("ev-old", "ev-edge", "ev-new", "ev-sib"):
+        g.add(alert)
+    old = seed(client, "ev-old")
+    edge = seed(client, "ev-edge", reason=None)
+    seed(client, "ev-new", reason=None)
+
+    async def age(maker: Any) -> None:
+        now = utcnow()
+        async with maker() as db:
+            for run_id, days in ((old, rd.CLUSTER_DAYS + 15), (edge, rd.CLUSTER_DAYS - 1)):
+                await db.execute(
+                    update(Investigation)
+                    .where(Investigation.id == run_id)
+                    .values(event_at=now - timedelta(days=days))
+                )
+            await db.commit()
+
+    run(client, age)
+
+    checked = _plan(page(client), weak=False)
+
+    assert (checked["alerts"], checked["inherit"]) == (3, 1)
+    # NEGATIVE CONTROL: the alert of 29 days is inside the window of the count.
+    assert checked["older"] == 1
+    # The decision still writes every alert of the plan, the old one too.
+    write = writer(client)
+    assert decide(client, write).status_code == 202
+    assert sorted(call.args[1]["alert_id"] for call in write.await_args_list) == [
+        "ev-edge",
+        "ev-new",
+        "ev-old",
+        "ev-sib",
+    ]
 
 
 def test_the_page_reads_the_plan_once_while_the_selection_stays(client: TestClient) -> None:  # noqa: F811

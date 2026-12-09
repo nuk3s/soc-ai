@@ -7,7 +7,7 @@ import dataclasses
 import logging
 import math
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
@@ -31,6 +31,7 @@ from soc_ai.api.webui._shared import (
 )
 from soc_ai.api.webui.kind_labels import kind_label
 from soc_ai.bootstrap_credential import clear_bootstrap_credential, uses_generated_password
+from soc_ai.campaigns import case as campaign_case
 from soc_ai.campaigns import service as campaign_svc
 from soc_ai.config import Settings
 from soc_ai.demo.guard import is_demo
@@ -52,6 +53,7 @@ from soc_ai.webui import (
     grid_gap_probe,
     probes,
 )
+from soc_ai.webui import related as related_svc
 from soc_ai.webui import (
     updates as updates_svc,
 )
@@ -143,7 +145,8 @@ class NotificationOut(BaseModel):
     group: str = "system"
     # How a hunt ended, on a hunt row and on a folded sweep row: one of
     # soc_ai.hunting.outcome.OUTCOMES (threat_found, no_threat, no_answer,
-    # could_not_run or running). None on every other row. The words are keys of
+    # suspicious, could_not_run, running, investigating, threats_confirmed,
+    # no_threat_confirmed or not_confirmed). None on every other row. The words are keys of
     # frontend/src/lib/labels.ts. The console paints the row from this field
     # and never from the title text.
     outcome: str | None = None
@@ -600,7 +603,9 @@ async def _quality_alarm_notifications(request: Request) -> list[NotificationOut
             tone=tone,
             title=title,
             when=_ago(since),
-            href="/dashboard",
+            # The Verdict quality panel is on Status. A /dashboard link opens
+            # the queue, which has no quality surface.
+            href="/operate",
             at=_at(since),
         )
     ]
@@ -1161,14 +1166,18 @@ async def list_notifications(
         hunts_running = await hunts_svc.list_recent_notifications(
             db, statuses=hunts_svc.OPEN_STATUSES, limit=_notif_cap(5, limit, share=4)
         )
-        # The findings and the narrative of the hunts the threat count cannot
-        # settle: a hunt with no threat is clean, unanswered or a failed run.
-        hunt_inputs = await hunts_svc.outcome_inputs(
-            db, [h.id for h in hunts_done if not h.threat_findings_count]
-        )
         # What the investigations of the hunts' findings decided. A verdict
         # outranks the hunt's own claim on the bell, as on the hunt list.
         hunt_verdicts = await hunts_svc.finding_verdicts(db, [h.id for h in hunts_done])
+        # The findings, the narrative and the assessment of the hunts the
+        # threat count cannot settle: a hunt with no new threat is clean,
+        # unanswered, suspicious or a failed run. The count holds the findings
+        # that a campaign holds too, so a hunt of held findings only needs the
+        # read: the bell said "no threat found" for a hunt whose page read
+        # "No answer" (review 2026-11-25).
+        hunt_inputs = await hunts_svc.outcome_inputs(
+            db, [h.id for h in hunts_done if _hunt_needs_inputs(h, hunt_verdicts.get(h.id))]
+        )
         # A true positive that a campaign holds raises no row of its own: the
         # row of the campaign change speaks for it.
         held_links = await campaign_svc.links_of(
@@ -1391,6 +1400,11 @@ def _urgency_tier(row: NotificationOut, *, stale_before: datetime) -> int:
     if prefix in ("hunt-done", "hunt-sweep"):
         if row.outcome in _THREAT_OUTCOMES:
             return _TIER_THREAT
+        if row.outcome in ("not_confirmed", "suspicious"):
+            # A threat finding needs more info, or the hunt states a
+            # suspicion: the analyst decides, as on a needs more info verdict
+            # row. It is no closure.
+            return _TIER_DECISION
         return _TIER_FAILURE if row.outcome == "could_not_run" else _TIER_CLOSURE
     if prefix == "campaign":
         # A campaign formed, reached a higher stage, gained a machine, opened
@@ -1630,9 +1644,21 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
+def _hunt_needs_inputs(h: Any, verdicts: Any) -> bool:
+    """Whether the bell reads the report of a hunt to state its outcome.
+
+    A hunt with a new threat finding reads "Threat found" from the count. Any
+    other hunt needs its findings, its narrative and its assessment. The
+    count holds the findings that a campaign holds too, so the held ones do
+    not count as new (:func:`_hunt_outcome_of` uses the same rule).
+    """
+    held = verdicts.held if verdicts is not None else 0
+    return int(h.threat_findings_count or 0) - held <= 0
+
+
 def _hunt_outcome_of(
     h: hunts_svc.HuntNotifRow,
-    inputs: dict[str, tuple[list[Any], str]],
+    inputs: dict[str, hunts_svc.OutcomeInputs],
     verdicts: FindingVerdicts | None = None,
 ) -> tuple[str, str]:
     """(outcome, headline) of one bell row: the same words the hunt list prints.
@@ -1647,9 +1673,14 @@ def _hunt_outcome_of(
     # A threat finding that a campaign holds is no new threat of the hunt.
     if int(h.threat_findings_count or 0) - (verdicts.held if verdicts is not None else 0) > 0:
         return "threat_found", ""
-    findings, narrative = inputs.get(h.id, ([], ""))
-    outcome = hunt_outcome.public_outcome(h.status, findings, narrative, verdicts)
-    headline = hunt_outcome.outcome_headline(outcome, h.status, findings, narrative) or ""
+    read = inputs.get(h.id)
+    findings: list[Any] = read.findings if read is not None else []
+    narrative = read.narrative if read is not None else ""
+    assessment = read.assessment if read is not None else None
+    outcome = hunt_outcome.public_outcome(h.status, findings, narrative, verdicts, assessment)
+    headline = (
+        hunt_outcome.outcome_headline(outcome, h.status, findings, narrative, assessment) or ""
+    )
     return outcome, headline
 
 
@@ -1665,13 +1696,16 @@ def _hunt_line(
     :func:`routes_hunts.objective_headline`. The tone comes from
     :data:`soc_ai.notify.HUNT_OUTCOME_TONE`, so the bell and the webhook agree.
     A hunt whose findings an investigation confirmed reads "Hunt finished: 2
-    confirmed · 1 not judged · of 3 threat findings".
+    confirmed · 1 needs more info · of 3 threat findings". A hunt that did not
+    confirm a threat reads "Hunt finished: did not confirm a threat · 1
+    finding needs more info".
     """
     title = routes_hunts.objective_headline(h.objective)
-    if outcome == "threats_confirmed":
+    if outcome in ("threats_confirmed", "not_confirmed"):
         from soc_ai.hunting.outcome import outcome_label  # noqa: PLC0415 - lazy
 
-        return f"Hunt finished: {outcome_label(outcome, verdicts)}. {title}"
+        words = outcome_label(outcome, verdicts)
+        return f"Hunt finished: {words[:1].lower()}{words[1:]}. {title}"
     if outcome == "could_not_run":
         noun = "Analytic" if _is_catalog_run(h) else "Hunt"
         reason = f" {_one_line(headline)}" if headline else ""
@@ -1694,7 +1728,7 @@ def _hunt_line(
 
 def _hunt_notifications(
     hunts: list[hunts_svc.HuntNotifRow],
-    inputs: dict[str, tuple[list[Any], str]],
+    inputs: dict[str, hunts_svc.OutcomeInputs],
     verdicts: dict[str, FindingVerdicts] | None = None,
 ) -> list[NotificationOut]:
     """The bell lines for finished hunts, newest first.
@@ -1713,8 +1747,12 @@ def _hunt_notifications(
     # inside one sweep gap.
     cluster_of: dict[str, list[tuple[hunts_svc.HuntNotifRow, str, str]]] = {}
     open_cluster: dict[str, list[tuple[hunts_svc.HuntNotifRow, str, str]]] = {}
+    from soc_ai.hunting.outcome import OPEN_THREAT_OUTCOMES  # noqa: PLC0415 - lazy
+
     for h, outcome, headline in rated:
-        if not _is_catalog_run(h) or outcome in ("threat_found", "threats_confirmed"):
+        # A run that leaves a threat finding open keeps its own line: a
+        # threat, a confirmed threat, or a finding that needs more info.
+        if not _is_catalog_run(h) or outcome in OPEN_THREAT_OUTCOMES:
             continue
         current = open_cluster.get(outcome)
         if current is None or _stamp(current[-1][0]) - _stamp(h) > _SWEEP_GAP:
@@ -1810,6 +1848,8 @@ _ACTION_EVENT_KINDS = (
     "approval_required",
     # The acknowledge or the escalate of the card "No automatic action".
     action_rules.SETTLED_EVENT,
+    # Mark as handled and its put back (owner decision 2026-11-23).
+    *action_rules.HANDLED_KINDS,
 )
 
 
@@ -1855,6 +1895,12 @@ class NeedsYouCountOut(BaseModel):
     needs_more_info: int | None = 0
     pending_actions: int | None = 0
     decisions: int = 0
+    # The two parts of ``decisions`` (QU2). ``threat_decisions`` sums
+    # ``campaigns``, ``investigations_waiting`` and ``leads_needing_decision``.
+    # ``housekeeping_decisions`` sums ``untriaged_groups`` and
+    # ``rules_waiting``. The two add up to ``decisions``.
+    threat_decisions: int = 0
+    housekeeping_decisions: int = 0
     review: int | None = 0
     investigations_waiting: int | None = 0
     # Deprecated: decisions plus review. An older console reads it.
@@ -2023,10 +2069,42 @@ async def needs_you_runs(
     run. ``since``, ``until``, ``clock`` and ``state`` are as in
     :func:`pending_action_runs`.
     """
-    from soc_ai.campaigns import threat_parts  # noqa: PLC0415 - cycle
     from soc_ai.store.models import Investigation  # noqa: PLC0415 - lazy
 
-    conds: list[Any] = [
+    conds = _needs_you_sql()
+    window = (
+        Investigation.created_at if clock == inv_svc.CLOCK_INVESTIGATED else Investigation.event_at
+    )
+    if since is not None:
+        conds.append(window >= since)
+    if until is not None:
+        conds.append(window <= until)
+    scanned = (await db.scalars(_needs_you_scan(conds))).all()
+    waiting = await waiting_of(db, scanned, state=state)
+    return {run_id: len(actions) for run_id, actions in waiting.items()}
+
+
+def _needs_you_scan(conds: Sequence[Any]) -> Any:
+    """The scan of :func:`needs_you_runs`: the newest runs of ``conds``, at most the cap.
+
+    :func:`dismiss_leaves` reads the same scan, so the confirm of a Dismiss
+    states no leave for a run that the cap keeps out of Needs you (Y3).
+    """
+    from soc_ai.store.models import Investigation  # noqa: PLC0415 - lazy
+
+    return (
+        select(Investigation)
+        .where(*conds)
+        .order_by(Investigation.created_at.desc())
+        .limit(_PENDING_ACTION_SCAN)
+    )
+
+
+def _needs_you_sql() -> list[Any]:
+    """The SQL half of the rule of :func:`needs_you_runs`: the runs that Needs you can hold."""
+    from soc_ai.store.models import Investigation  # noqa: PLC0415 - lazy
+
+    return [
         # The run half of the rule, in SQL (:func:`action_rules.run_requests`).
         Investigation.status == "complete",
         Investigation.verdict == action_rules.WAITING_VERDICT,
@@ -2038,30 +2116,232 @@ async def needs_you_runs(
         # the scan cap, so the held runs cannot fill the cap.
         not_(campaign_svc.held_sql()),
     ]
-    window = (
-        Investigation.created_at if clock == inv_svc.CLOCK_INVESTIGATED else Investigation.event_at
+
+
+async def waiting_of(db: Any, runs: Sequence[Any], *, state: Any = None) -> dict[str, list[Any]]:
+    """The runs that wait on the analyst, each with its waiting actions.
+
+    The Python half of the rule of :func:`needs_you_runs`, for the true
+    positives that the caller picked: a run that a follow-up answered waits
+    on nothing, and the part of each other run decides
+    (:mod:`soc_ai.campaigns.threat_parts`). A run that waits with no waiting
+    action holds an empty list. The campaign page reads it for the
+    investigations beyond the authorization and for the finding behind the
+    answer of a hunt, so the page and Needs you state one fact.
+    """
+    waits, reads = await _waiting_reads(db, runs, state=state)
+    return {inv.id: reads.waiting.get(inv.id, []) for inv in waits}
+
+
+async def _waiting_reads(
+    db: Any,
+    runs: Sequence[Any],
+    *,
+    state: Any = None,
+    rows: bool = True,
+    handled_marks: bool = True,
+) -> tuple[list[Any], ActionReads]:
+    """The runs of ``runs`` that wait on the analyst, and the action records of that read.
+
+    One pass for all the runs: the follow-ups, the action records
+    (:func:`action_reads`) and the parts (:mod:`soc_ai.campaigns.threat_parts`).
+    :func:`waiting_of` and :func:`dismiss_leaves` read it, so the queue and
+    the confirm of a Dismiss state one fact. ``rows`` and ``handled_marks``
+    are as in :func:`action_reads`.
+    """
+    from soc_ai.campaigns import threat_parts  # noqa: PLC0415 - cycle
+
+    answered = await inv_svc.answered_ids(db, runs)
+    kept = [inv for inv in runs if inv.id not in answered]
+    reads = await action_reads(db, kept, state=state, rows=rows, handled_marks=handled_marks)
+    parts = await threat_parts.standing_parts(db, kept, state=state, handled=reads.handled)
+    waits = [inv for inv in kept if parts.parts.get(inv.id) == threat_parts.PART_WAITS]
+    return waits, reads
+
+
+def dismiss_decides(decision: RunDecision, indexes: Collection[int]) -> bool:
+    """Whether the analyst decided on the run once the actions at ``indexes`` are dismissed.
+
+    A what-if on the facts of one read (:class:`RunDecision`). It reads no
+    store and writes nothing. The rule is the rule of the read
+    (:func:`action_rules.analyst_decided`), on a copy of the actions: the
+    real queue read never sees an action that this function takes as
+    dismissed.
+
+    A stored dismissal names its action by identity: tool name, arguments
+    and rationale (:func:`_timeline._action_identity`). So one Dismiss closes
+    each open action of that identity (:func:`_timeline._build_actions`),
+    and this reads the same. A report held one Escalate twice, the answer
+    for each was "stays", and one Dismiss closed both (X14).
+    """
+    from soc_ai.api.webui._timeline import _action_identity  # noqa: PLC0415 - lazy
+
+    named = {_action_identity(rec) for index, _action, rec in decision.actions if index in indexes}
+    pairs = [
+        (
+            action.model_copy(update={"dismissed": True})
+            if not action.applied and _action_identity(rec) in named
+            else action,
+            str(rec.get("tool_name") or ""),
+        )
+        for _index, action, rec in decision.actions
+    ]
+    return action_rules.analyst_decided(
+        decision.run, pairs, decision.facts, settled=decision.settled
     )
-    if since is not None:
-        conds.append(window >= since)
-    if until is not None:
-        conds.append(window <= until)
-    scanned = (
+
+
+async def dismiss_leaves(
+    db: Any, asked: Mapping[str, Collection[int]], *, state: Any = None
+) -> set[str]:
+    """The runs that a Dismiss of the named actions takes out of Needs you.
+
+    ``asked`` maps a run id to the report positions of the actions that one
+    press dismisses. The rule of the queue decides, in one pass for all the
+    runs and all their actions: Needs you can hold the run
+    (:func:`_needs_you_sql`), the run waits now (:func:`_waiting_reads`),
+    and with the named actions dismissed the analyst decided on it
+    (:func:`dismiss_decides`). Of the parts of
+    :func:`soc_ai.campaigns.threat_parts.part_of` only ``handled`` reads the
+    actions, so a run that waits and is then decided leaves. The range walk
+    of 2026-11-22 dismissed the action of a true positive, and the
+    investigation left Needs you with no word on the confirm (w4).
+
+    The confirm asks at the moment of the press. A flag on the loaded page
+    was stale after the first press on that page (lab round 2026-11-22, X3).
+
+    The read asks about each open action, a write that the console cannot
+    execute included. The card offers Dismiss on such a write, and the rule
+    counts its dismissal as a decision: the Dismiss of the one blocked
+    Escalate of a promoted lead took the lead out of Needs you with no word
+    (X4). The SQL half keeps out a run that a campaign holds. The Python
+    half alone reads such a run as one that waits.
+
+    The SQL half is the scan of the queue with its cap
+    (:func:`_needs_you_scan`): a handled true positive stays in the scan, so
+    newer ones can push an older run out of Needs you (Y3).
+    """
+    from soc_ai.campaigns.facts import chunked  # noqa: PLC0415 - lazy
+    from soc_ai.store.models import Investigation  # noqa: PLC0415 - lazy
+
+    scan = _needs_you_scan(_needs_you_sql()).with_only_columns(Investigation.id)
+    runs: list[Any] = []
+    for ids in chunked(sorted(asked)):
+        found = await db.scalars(
+            select(Investigation).where(Investigation.id.in_(scan), Investigation.id.in_(ids))
+        )
+        runs.extend(found.all())
+    # The scope reads no list row (Y2).
+    waits, reads = await _waiting_reads(db, runs, state=state, rows=False)
+    return {
+        inv.id
+        for inv in waits
+        if (decision := reads.undecided.get(inv.id)) is not None
+        and dismiss_decides(decision, asked[inv.id])
+    }
+
+
+async def handled_controls(db: Any, inv: Any, *, state: Any = None) -> tuple[bool, bool]:
+    """Whether the page offers "Mark as handled", and whether it offers the put back.
+
+    One rule for the controls of the page and for the two routes (owner
+    decision 2026-11-23). Both apply only to a run with no step that the
+    console can write (:func:`action_rules.mark_handled_applies`) that the
+    scan of the queue can hold (:func:`_needs_you_scan`, the scan of
+    :func:`dismiss_leaves`), and that waits when no mark counts
+    (:func:`_waiting_reads` with ``handled_marks`` false). Then a mark that
+    stands gives the put back, and no mark gives the mark.
+
+    A run that a resolution, an acknowledge of the card "No automatic
+    action", a campaign decision or a follow-up takes out of Needs you does
+    not wait with the mark gone. The put back would not bring it back, so
+    the console does not offer it.
+    """
+    from soc_ai.store.models import Investigation, InvestigationEvent  # noqa: PLC0415 - lazy
+
+    if not action_rules.mark_handled_applies(inv):
+        return False, False
+    scan = _needs_you_scan(_needs_you_sql()).with_only_columns(Investigation.id)
+    found = await db.scalar(
+        select(Investigation.id).where(Investigation.id.in_(scan), Investigation.id == inv.id)
+    )
+    if found is None:
+        return False, False
+    waits, _reads = await _waiting_reads(db, [inv], state=state, rows=False, handled_marks=False)
+    if not waits:
+        return False, False
+    records = (
         await db.scalars(
-            select(Investigation)
-            .where(*conds)
-            .order_by(Investigation.created_at.desc())
-            .limit(_PENDING_ACTION_SCAN)
+            select(InvestigationEvent).where(
+                InvestigationEvent.investigation_id == inv.id,
+                InvestigationEvent.kind.in_(action_rules.HANDLED_KINDS),
+            )
         )
     ).all()
-    answered = await inv_svc.answered_ids(db, scanned)
-    runs = [inv for inv in scanned if inv.id not in answered]
-    reads = await action_reads(db, runs, state=state)
-    parts = await threat_parts.standing_parts(db, runs, state=state, handled=reads.handled)
-    return {
-        inv.id: len(reads.waiting.get(inv.id, []))
-        for inv in runs
-        if parts.parts.get(inv.id) == threat_parts.PART_WAITS
-    }
+    stands = action_rules.handled_mark_stands(records)
+    return not stands, stands
+
+
+# The most actions that one read of the Dismiss scope names. The bulk Dismiss
+# of the console asks in parts of this size.
+DISMISS_SCOPE_MAX = 100
+
+
+class DismissScopeOut(BaseModel):
+    """What a Dismiss of the named recommended actions does to Needs you."""
+
+    # The ids of the investigations that then leave Needs you.
+    leaves: list[str] = []
+
+
+def _dismiss_scope_asked(actions: Sequence[str]) -> dict[str, set[int]]:
+    """The ``action`` values of the scope route as the positions of each investigation."""
+    if len(actions) > DISMISS_SCOPE_MAX:
+        raise api_error(
+            422,
+            "too_many_actions",
+            f"One request names at most {DISMISS_SCOPE_MAX} actions. Send the others in a "
+            "second request.",
+        )
+    asked: dict[str, set[int]] = {}
+    for raw in actions:
+        inv_id, sep, index = raw.rpartition(":")
+        if not sep or not inv_id or not index.isdigit():
+            raise api_error(
+                422,
+                "bad_action",
+                "Send each action as the investigation id, a colon and the position of the "
+                "action, such as INV-1:0.",
+            )
+        asked.setdefault(inv_id, set()).add(int(index))
+    return asked
+
+
+@router.get("/needs-you/dismiss-scope", response_model=DismissScopeOut)
+async def dismiss_scope(
+    request: Request, action: list[str] = Query(default_factory=list)
+) -> DismissScopeOut:
+    """What one Dismiss press does to Needs you, read before the press.
+
+    ``action`` names each recommended action that the press dismisses, as
+    ``<investigation id>:<position>``. One press of the action card or of a
+    list row names one action. The bulk Dismiss names each action of its
+    selection. ``leaves`` holds the investigations that the press takes out
+    of Needs you (:func:`dismiss_leaves`). An investigation that is not in
+    Needs you, and an id that the store does not hold, are not in ``leaves``.
+
+    The read writes nothing, and one pass over the store serves every named
+    action. The confirm of the Dismiss reads it when it opens, so the
+    sentence "The investigation then leaves Needs you." is true at the
+    moment of the press (lab round 2026-11-22, EX3a, X3).
+    """
+    asked = _dismiss_scope_asked(action)
+    if not asked:
+        return DismissScopeOut()
+    state = request.app.state
+    async with state.db_sessionmaker() as db:
+        leaves = await dismiss_leaves(db, asked, state=state)
+    return DismissScopeOut(leaves=sorted(leaves))
 
 
 async def pending_actions_by_run(
@@ -2112,6 +2392,27 @@ def _target_type(run: Any, tool_name: str) -> str:
     return action_rules.promoted_kind(run) or "alert"
 
 
+def _campaign_case_id(link: Any, cases: Mapping[int, Any]) -> str | None:
+    """The case id of the campaign of ``link`` among ``cases``, or None."""
+    record = cases.get(link.id) if link is not None else None
+    return str(record.case_id) if record is not None else None
+
+
+@dataclasses.dataclass(frozen=True)
+class RunDecision:
+    """The facts that decide whether the analyst decided on one run.
+
+    The arguments of :func:`action_rules.analyst_decided` as one read gave
+    them (:func:`action_reads`). ``actions`` holds each recommended action
+    with its report position and its report record.
+    """
+
+    run: Any
+    actions: Sequence[tuple[int, Any, dict[str, Any]]]
+    facts: action_rules.ActionFacts
+    settled: bool
+
+
 @dataclasses.dataclass(frozen=True)
 class ActionReads:
     """What one read of the action records gives for a set of runs.
@@ -2125,6 +2426,9 @@ class ActionReads:
 
     waiting: dict[str, list[Any]]
     handled: set[str]
+    # The facts of each run with a recommended action that the analyst did
+    # not decide on. A what-if reads them (:func:`dismiss_decides`).
+    undecided: dict[str, RunDecision] = dataclasses.field(default_factory=dict)
 
 
 async def _waiting_actions(
@@ -2135,7 +2439,14 @@ async def _waiting_actions(
 
 
 async def action_reads(  # noqa: PLR0915 - one pass over the runs and their records
-    db: Any, runs: Sequence[Any], *, demo: bool = False, state: Any = None, held: bool = True
+    db: Any,
+    runs: Sequence[Any],
+    *,
+    demo: bool = False,
+    state: Any = None,
+    held: bool = True,
+    rows: bool = True,
+    handled_marks: bool = True,
 ) -> ActionReads:
     """The waiting actions of each run and the runs that the analyst decided on.
 
@@ -2147,8 +2458,19 @@ async def action_reads(  # noqa: PLR0915 - one pass over the runs and their reco
 
     The decision of each run (:func:`action_rules.analyst_decided`) reads
     its actions, its analyst resolution, the record of the card "No
-    automatic action" (:data:`action_rules.SETTLED_EVENT`) and the
-    escalation ledger (``alert_escalations``) for its alert.
+    automatic action" (:data:`action_rules.SETTLED_EVENT`), a mark of
+    "Mark as handled" that stands (:func:`action_rules.handled_mark_stands`)
+    while the run has no step that the console can write
+    (:func:`action_rules.no_write_step`), and the escalation ledger
+    (``alert_escalations``) for its alert. With
+    ``handled_marks`` false the read counts no mark: the controls of the
+    mark ask whether the run waits without it (:func:`handled_controls`).
+
+    With ``rows`` false the read builds no list row, and ``waiting`` is
+    empty. The row of a finding escalate reads the one-case record of the
+    finding (``finding_case_blocked``, two reads for each action). The
+    Dismiss scope reads only ``handled`` and ``undecided``, so it skips that
+    read (lab round, Y2).
     """
     from soc_ai.api.webui._timeline import (  # noqa: PLC0415 - lazy
         _ACTION_TAG,
@@ -2230,6 +2552,21 @@ async def action_reads(  # noqa: PLR0915 - one pass over the runs and their reco
     )
     # A run that a campaign holds waits on the campaign.
     campaigns = await campaign_svc.links_of(db, [r.id for r in candidates]) if held else {}
+    # The case of each campaign that holds a run with an open comment: the
+    # comment may go to it, so the rule reads the fact that the card reads.
+    commented = {
+        run_id
+        for run_id, pairs in open_actions.items()
+        if any(rec.get("tool_name") == "add_case_comment" for _i, _action, rec in pairs)
+    }
+    campaign_cases = await campaign_case.cases_of(
+        db,
+        {
+            link.id
+            for run_id, link in campaigns.items()
+            if run_id in commented and campaign_svc.held(link)
+        },
+    )
     facts_of: dict[str, action_rules.ActionFacts] = {}
     for run in candidates:
         standing = None if inv_svc.is_hunt_subject(run) else analyst.get(run.alert_es_id)
@@ -2249,6 +2586,7 @@ async def action_reads(  # noqa: PLR0915 - one pass over the runs and their reco
                 authorized=mark.label if mark is not None and mark.holds else None,
             ),
             campaigns.get(run.id),
+            case_id=_campaign_case_id(campaigns.get(run.id), campaign_cases),
         )
     # The decision of the analyst on each run. An escalate of its alert, from
     # any page of soc-ai, is in the ledger. The acknowledge or the escalate of
@@ -2258,21 +2596,36 @@ async def action_reads(  # noqa: PLR0915 - one pass over the runs and their reco
         [r.alert_es_id for r in runs if r.alert_es_id and not inv_svc.is_hunt_subject(r)],
     )
     handled: set[str] = set()
+    undecided: dict[str, RunDecision] = {}
     for run in runs:
-        settled = any(e.kind == action_rules.SETTLED_EVENT for e in by_run.get(run.id, [])) or (
-            bool(run.alert_es_id) and not inv_svc.is_hunt_subject(run) and run.alert_es_id in ledger
+        settled = (
+            any(e.kind == action_rules.SETTLED_EVENT for e in by_run.get(run.id, []))
+            or (
+                bool(run.alert_es_id)
+                and not inv_svc.is_hunt_subject(run)
+                and run.alert_es_id in ledger
+            )
+            or (
+                handled_marks
+                and action_rules.handled_mark_stands(by_run.get(run.id, []))
+                # A mark counts while each write of the run is closed for
+                # good. A write that opens again waits again (range walk
+                # 2026-11-23, F1).
+                and action_rules.no_write_step(run)
+            )
         )
         pairs = [
             (action, str(rec.get("tool_name") or "")) for _i, action, rec in built.get(run.id, [])
         ]
-        if action_rules.analyst_decided(
-            run, pairs, facts_of.get(run.id, action_rules.ActionFacts()), settled=settled
-        ):
+        run_facts = facts_of.get(run.id, action_rules.ActionFacts())
+        if action_rules.analyst_decided(run, pairs, run_facts, settled=settled):
             handled.add(run.id)
+        elif run.id in built:
+            undecided[run.id] = RunDecision(run, built[run.id], run_facts, settled)
     out: dict[str, list[Any]] = {}
-    for run in candidates:
+    for run in candidates if rows else ():
         facts = facts_of[run.id]
-        case_id = facts.case_id
+        case_id = action_rules.comment_case(facts)
         waiting: list[Any] = []
         for index, action, rec in open_actions[run.id]:
             tool_name = str(rec.get("tool_name") or "")
@@ -2312,7 +2665,7 @@ async def action_reads(  # noqa: PLR0915 - one pass over the runs and their reco
             )
         if waiting:
             out[run.id] = waiting
-    return ActionReads(waiting=out, handled=handled)
+    return ActionReads(waiting=out, handled=handled, undecided=undecided)
 
 
 async def _read_rule_part(request: Request, out: NeedsYouCountOut) -> None:
@@ -2422,18 +2775,25 @@ async def needs_you_count(request: Request) -> NeedsYouCountOut:
         # A part of the decisions: the count is a floor, and the console says so.
         out.unknown.append("investigations_waiting")
     await _read_rule_part(request, out)
-    out.decisions, out.review = routes_analytics.split_needs_you(
-        {
-            "campaigns": out.campaigns,
-            "investigations_waiting": out.investigations_waiting,
-            "leads_needing_decision": out.leads_needing_decision,
-            "untriaged_groups": out.untriaged_groups,
-            "unread_shadow_hits": out.unread_shadow_hits,
-            "rules_waiting": out.rules_waiting,
-        }
-    )
-    out.total = out.decisions + (out.review or 0)
+    _sum_decisions(out)
     return out
+
+
+def _sum_decisions(out: NeedsYouCountOut) -> None:
+    """Set ``decisions``, ``review``, the two part counts (QU2) and ``total`` from the parts."""
+    from soc_ai.api.webui import routes_analytics  # noqa: PLC0415 - lazy
+
+    parts = {
+        "campaigns": out.campaigns,
+        "investigations_waiting": out.investigations_waiting,
+        "leads_needing_decision": out.leads_needing_decision,
+        "untriaged_groups": out.untriaged_groups,
+        "unread_shadow_hits": out.unread_shadow_hits,
+        "rules_waiting": out.rules_waiting,
+    }
+    out.decisions, out.review = routes_analytics.split_needs_you(parts)
+    out.threat_decisions, out.housekeeping_decisions = ny_facts.part_counts(parts)
+    out.total = out.decisions + (out.review or 0)
 
 
 # The most items GET /needs-you/items lists, the most important first.
@@ -2465,6 +2825,10 @@ class NeedsYouItemOut(BaseModel):
     since: str | None = None
     href: str
     stage: str | None = None
+    # The activity status of a campaign (``open`` or ``ended``), else null.
+    # A campaign item has no decision in force, so the row wears the state
+    # chip "Waits" of the Campaigns list with the hover of this status.
+    campaignStatus: str | None = None
     verdict: str | None = None
     confidence: float | None = None
     impact: str | None = None
@@ -2474,6 +2838,22 @@ class NeedsYouItemOut(BaseModel):
     eventAt: str | None = None
     why: str = ""
     action: ny_facts.NeedsYouActionOut | None = None
+    # The bottom line of the verdict of an investigation, the sentence that
+    # its page states (routes_investigations.run_headline, QU1). Null for
+    # every other type.
+    headline: str | None = None
+    # Each recommended action that the row can execute, with its words, what
+    # the press writes, the count of the alerts and the keys of the execute
+    # route (ny_facts.NeedsYouRowActionOut, QU1). Empty for an item with none.
+    actions: list[ny_facts.NeedsYouRowActionOut] = Field(default_factory=list)
+    # The part of the queue (QU2): ``threat`` for a campaign, an
+    # investigation and a lead, ``housekeeping`` for a rule and the alert
+    # groups (ny_facts.part_of).
+    part: str = ny_facts.PART_THREAT
+    # ``week`` when the newest event of the item is at most 7 days old, else
+    # ``older`` (ny_facts.age_group). The item of the alert groups takes the
+    # age of its window. The list puts ``week`` first.
+    ageGroup: str = ny_facts.AGE_OLDER
     # True when the record holds a source and a target, and ``machines``
     # names the source first and the target second (OW5). The row then
     # shows the direction. False for every other item.
@@ -2486,6 +2866,24 @@ class NeedsYouItemOut(BaseModel):
     count: int | None = None
     confident: int | None = None
     weak: int | None = None
+    # The related objects of an investigation item (soc_ai.webui.related):
+    # their count, whether the verdicts of the set differ, the count of the
+    # related verdicts that differ from the verdict of the item, and a group
+    # id that is equal for the items of one related set. A lead item holds
+    # the group id alone (Q5). Null on the other items, and when the read
+    # failed.
+    relatedCount: int | None = None
+    verdictsDiffer: bool | None = None
+    differingVerdicts: int | None = None
+    relatedGroupId: str | None = None
+    # True for an investigation that waits by its verdict, with no settled
+    # verdict: the queue holds it by inv_svc.waits_unsettled_sql. The row
+    # offers "Close with no verdict" by this field. False on every other item.
+    canCloseNoVerdict: bool = False
+    # True for a true positive that waits with no step that the console can
+    # write (action_rules.mark_handled_applies). The row offers "Mark as
+    # handled" by this field. False on every other item.
+    canMarkHandled: bool = False
 
 
 class NeedsYouItemsOut(BaseModel):
@@ -2538,7 +2936,18 @@ def _campaign_items(
                 if getattr(row, "alerts_behind", False) and read_at is not None
                 else ""
             )
-            parts.append(f"{_plural_words(row.alerts, 'alert event', 'alert events')}{read}.")
+            # The count between the parties, as the Campaigns list states it.
+            # A stored read can hold alerts on a machine that a rebuild
+            # dropped: the list read "0 alerts" and this item "903 alert
+            # events." (skeptic round 4, objects-w3).
+            party = getattr(row, "party_alerts", None)
+            count, between = (
+                (party, " between the parties")
+                if party is not None and party != row.alerts
+                else (row.alerts, "")
+            )
+            words = _plural_words(count, "alert event", "alert events")
+            parts.append(f"{words}{between}{read}.")
         impact, severity = worst.get(row.id, (None, None))
         since = getattr(row, "since_decision", None)
         first = (*since.actors, *since.targets) if since is not None else ()
@@ -2566,6 +2975,7 @@ def _campaign_items(
                 since=_at(row.waits_since or row.first_event),
                 href=f"/campaigns/{row.id}",
                 stage=row.stage,
+                campaignStatus=row.status,
                 verdict="true_positive",
                 impact=impact,
                 severity=severity,
@@ -2601,6 +3011,8 @@ async def _investigation_items(request: Request, db: Any) -> tuple[list[NeedsYou
     rows. The list took the oldest 200, and the live lead was row 31 of 31
     under 30 investigations of 134 days (dogfood 2026-11-17).
     """
+    from soc_ai.api.webui import routes_investigations  # noqa: PLC0415 - cycle
+
     # The true positives that wait, 0 for one with no waiting action (OW2).
     found = await request_needs_you_runs(request, db, since=None)
     pending = {run_id: n for run_id, n in found.items() if n > 0}
@@ -2612,19 +3024,28 @@ async def _investigation_items(request: Request, db: Any) -> tuple[list[NeedsYou
     rows = list(page.rows)
     # An investigation beyond the authorization of its campaign says so first.
     links = await campaign_svc.links_of(db, [inv.id for inv in rows])
+    # The read-only demo marks each row action not executable, with its reason.
     waiting = await waiting_actions_by_run(
-        db, [inv for inv in rows if inv.id in pending], state=request.app.state
+        db,
+        [inv for inv in rows if inv.id in pending],
+        demo=is_demo(request.app.state.settings),
+        state=request.app.state,
     )
     severities = await ny_facts.run_severities(db, [inv.id for inv in rows])
     # A verdict that needs more info states what soc-ai needs (round 3 part 2, P2).
     questions = await ny_facts.open_questions_by_run(
         db, [inv for inv in rows if inv.id not in found]
     )
+    # The anchor flow of each finding run, the rule of the Investigations list (QU4).
+    hosts = await routes_investigations.finding_hosts_of(db, rows)
+    flows = {inv.id: routes_investigations.finding_flow(inv, hosts.get(inv.id)) for inv in rows}
     labels = await ny_facts.labels_for(
         db,
         request.app.state.settings,
-        [value for inv in rows for value in ny_facts.run_machine_values(inv)],
+        [value for inv in rows for value in ny_facts.row_machine_values(inv, flows[inv.id])],
     )
+    # The headline under the mark of each run, as its page states it (QU1).
+    marks = await authorized_svc.marks_for(db, [inv.authorization_id for inv in rows])
     out: list[NeedsYouItemOut] = []
     for inv in rows:
         actions = pending.get(inv.id, 0)
@@ -2640,7 +3061,9 @@ async def _investigation_items(request: Request, db: Any) -> tuple[list[NeedsYou
         elif no_action:
             why = ny_facts.no_action_why(inv.report)
             detail = why
-            action = ny_facts.NO_ACTION_ACTION
+            # The step that the page offers: its card of the two writes, a
+            # Dismiss of each blocked write, or Mark as handled (Q2).
+            action = ny_facts.no_action_action(inv)
         else:
             detail = "The verdict needs more info."
             why = ny_facts.verdict_why(questions.get(inv.id, []))
@@ -2652,13 +3075,13 @@ async def _investigation_items(request: Request, db: Any) -> tuple[list[NeedsYou
         machines, more = ny_facts.capped(
             [
                 machine
-                for value in ny_facts.run_machine_values(inv)
+                for value in ny_facts.row_machine_values(inv, flows[inv.id])
                 if (machine := ny_facts.machine_of(value, labels)) is not None
             ]
         )
         out.append(
             NeedsYouItemOut(
-                machinesDirected=ny_facts.run_directed(inv, machines),
+                machinesDirected=ny_facts.row_directed(inv, machines, flows[inv.id]),
                 type="investigation",
                 id=str(inv.id),
                 title=inv.rule_name or f"Investigation {inv.id}",
@@ -2674,9 +3097,40 @@ async def _investigation_items(request: Request, db: Any) -> tuple[list[NeedsYou
                 eventAt=ny_facts.iso(inv.event_at),
                 why=why,
                 action=action,
+                headline=routes_investigations.run_headline(
+                    inv.report if isinstance(inv.report, dict) else {},
+                    inv,
+                    marks.get(inv.authorization_id or 0),
+                ).strip()
+                or None,
+                actions=ny_facts.row_actions(inv, waiting.get(inv.id, [])),
+                # A row that is no true positive of ``found`` is in the page by
+                # the verdict half of the queue rule.
+                canCloseNoVerdict=inv.id not in found,
+                canMarkHandled=no_action and action_rules.mark_handled_applies(inv),
             )
         )
     return out, total
+
+
+async def _related_facts(request: Request, items: Sequence[NeedsYouItemOut]) -> None:
+    """Set the related facts of each investigation item and each lead item (AC2).
+
+    One batch read for the queue. A lead item joins the group of the
+    investigation items of its activity, and it states its group alone: the
+    rows of a lead and of the investigation of its observation had no link
+    (browser walk 2026-11-23, Q5).
+    """
+    runs = [item.id for item in items if item.type == "investigation"]
+    leads = [int(item.id) for item in items if item.type == "lead" and item.id.isdigit()]
+    facts = await related_svc.queue_facts(request.app.state.db_sessionmaker, runs, leads)
+    if facts is None:
+        return
+    for item in items:
+        key = related_svc.lead_key(item.id) if item.type == "lead" else item.id
+        if item.type in ("investigation", "lead") and (fact := facts.get(key)) is not None:
+            item.relatedCount, item.verdictsDiffer = fact.related_count, fact.verdicts_differ
+            item.differingVerdicts, item.relatedGroupId = fact.differing, fact.group_id
 
 
 async def _lead_items(request: Request, db: Any) -> tuple[list[NeedsYouItemOut], int]:
@@ -2715,6 +3169,7 @@ async def _lead_items(request: Request, db: Any) -> tuple[list[NeedsYouItemOut],
             .group_by(EntityObservation.lead_id)
         )
         newest = {int(lead_id): at for lead_id, at in found.all() if at is not None}
+    reopened = await _reopened_lead_facts(db, rows)
     labels = await ny_facts.labels_for(
         db,
         request.app.state.settings,
@@ -2736,22 +3191,75 @@ async def _lead_items(request: Request, db: Any) -> tuple[list[NeedsYouItemOut],
             ]
         )
         hunted = lead.hunt_id is not None
+        why = ny_facts.LEAD_HUNTED_WHY if hunted else ny_facts.LEAD_NOT_HUNTED_WHY
+        # A reopened lead waits from the reopen (walk 2026-11-23, P1), or from
+        # the end of the hunt that ran after it (walk of the range, F2).
+        why, since = reopened.get(
+            int(lead.id), (why, ny_facts.lead_reopen_at(lead) or lead.formed_at)
+        )
         out.append(
             NeedsYouItemOut(
                 type="lead",
                 id=str(lead.id),
                 title=f"Lead {lead.id} on {', '.join(entities) or 'an entity'}",
                 detail=f"Observations: {kinds}." if kinds else "The lead waits on a decision.",
-                since=_at(lead.formed_at),
+                since=_at(since),
                 href=f"/leads/{lead.id}",
                 machines=machines,
                 machinesMore=more,
                 eventAt=ny_facts.iso(newest.get(int(lead.id))),
-                why=ny_facts.LEAD_HUNTED_WHY if hunted else ny_facts.LEAD_NOT_HUNTED_WHY,
+                why=why,
                 action=ny_facts.LEAD_DECIDE_ACTION if hunted else ny_facts.LEAD_HUNT_ACTION,
             )
         )
     return out, total
+
+
+async def _reopened_lead_facts(
+    db: Any, leads: Sequence[Any]
+) -> dict[int, tuple[str, datetime | str]]:
+    """Why each reopened lead with a hunt on record waits, and since when, by lead id.
+
+    One read for the queue. A reopen by soc-ai clears ``hunt_id``, and the row
+    read "No hunt read the lead" over a lead that a hunt had closed (walk
+    2026-11-23, P1). The Reopen of an analyst keeps ``hunt_id``, and the row
+    read the generic "The hunt of the lead ended" with no reopen and no answer
+    (walk of the range 2026-11-23, F2). So the reopen comes from the decisions
+    of the lead (``ny_facts.lead_reopen_at``), for both hands.
+    ``routes_hunts.lead_reopened`` keeps its meaning: the pill "Reopened" of
+    the Leads tab reads it. The newest hunt comes from the readers of the
+    Leads tab (``LeadOut.newest_hunt``).
+
+    A hunt that started after the reopen is the answer on record: the row
+    states it with no reopen, and the wait counts from its end. A reopened
+    lead that no hunt read keeps its sentence.
+    """
+    from soc_ai.store.models import Hunt  # noqa: PLC0415 - lazy
+
+    reopens = {int(lead.id): at for lead in leads if (at := ny_facts.lead_reopen_at(lead))}
+    wanted = [lead for lead in leads if int(lead.id) in reopens]
+    if not wanted:
+        return {}
+    named = [str(lead.hunt_id) for lead in wanted if lead.hunt_id]
+    hunts = (
+        await db.scalars(
+            select(Hunt).where(Hunt.lead_id.in_([lead.id for lead in wanted]) | Hunt.id.in_(named))
+        )
+    ).all()
+    verdicts = await hunts_svc.finding_verdicts(db, [h.id for h in hunts])
+    now = datetime.now(UTC)
+    out: dict[int, tuple[str, datetime | str]] = {}
+    for lead in wanted:
+        mine = routes_hunts._hunts_of(lead, hunts)
+        if not mine:
+            continue
+        reopen_at = reopens[int(lead.id)]
+        after = ny_facts.started_after(mine[0].created_at, reopen_at)
+        newest = routes_hunts._lead_hunt_out(mine[0], 0, verdicts.get(mine[0].id))
+        threats = routes_hunts._hunt_tally(mine, verdicts)[1]
+        why = ny_facts.lead_reopened_why(newest, threats, now=now, after_reopen=after)
+        out[int(lead.id)] = (why, (mine[0].finished_at or reopen_at) if after else reopen_at)
+    return out
 
 
 def _window_words(window: str) -> str:
@@ -2859,6 +3367,7 @@ async def needs_you_items(request: Request) -> NeedsYouItemsOut:
                 "needs-you items: the %s items failed (continuing)", name, exc_info=True
             )
             out.unknown.append(name)
+    await _related_facts(request, items)
     try:
         rules = await _rule_items(request)
         items += rules
@@ -2876,9 +3385,19 @@ async def needs_you_items(request: Request) -> NeedsYouItemsOut:
     except Exception:
         _LOGGER.warning("needs-you items: the alert groups failed (continuing)", exc_info=True)
         out.unknown.append("alerts")
-    # The most important first: the groups, then impact, severity and the
-    # newest event (:func:`ny_facts.order_key`). The list was the oldest
-    # first, and the live lead was its last row.
+    # The part and the age group of each item (QU2). The item of the alert
+    # groups names no event, and its window gives its age.
+    now = datetime.now(UTC)
+    for item in items:
+        item.part = ny_facts.part_of(item.type)
+        item.ageGroup = (
+            ny_facts.window_age_group(routes_alerts.NEEDS_YOU_ALERT_RANGE)
+            if item.type == "alerts"
+            else ny_facts.age_group(item.eventAt, now)
+        )
+    # This week first, then the most important: the groups, then impact,
+    # severity and the newest event (:func:`ny_facts.order_key`). The list was
+    # the oldest first, and the live lead was its last row.
     items.sort(key=ny_facts.order_key)
     out.items = items[:NEEDS_YOU_ITEMS_MAX]
     return out

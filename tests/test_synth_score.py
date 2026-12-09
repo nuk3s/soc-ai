@@ -56,14 +56,14 @@ def test_score_all_correct_yields_recall_one() -> None:
 
     score = score_synth_stratum(rows, scenarios=scenarios)
 
-    assert score.true_positive_count == 17
+    assert score.true_positive_count == 23
     assert score.false_negative_count == 0
     assert score.escalation_recall == 1.0
-    # 17/17 → Wilson 95% lower bound ≈ 0.816. The catalogue widening from 9 to
-    # 17 attacks is visible right here: perfect recall on 9 could only claim
-    # 0.70 with 95% confidence, on 17 it claims 0.82 — the same result, said
-    # with more of the noise squeezed out.
-    assert score.escalation_recall_ci[0] == pytest.approx(0.816, abs=0.01)
+    # 23/23 → Wilson 95% lower bound ≈ 0.857. The catalogue widening from 9 to
+    # 23 attacks is visible right here: perfect recall on 9 could only claim
+    # 0.70 with 95% confidence, and on 23 the claim is 0.86. The result is the
+    # same, and the noise is smaller.
+    assert score.escalation_recall_ci[0] == pytest.approx(0.857, abs=0.01)
     assert score.escalation_recall_ci[1] == 1.0
 
 
@@ -86,7 +86,7 @@ def test_score_all_missed_yields_recall_zero() -> None:
     score = score_synth_stratum(rows, scenarios=scenarios)
 
     assert score.true_positive_count == 0
-    assert score.false_negative_count == 17
+    assert score.false_negative_count == 23
     assert score.escalation_recall == 0.0
 
 
@@ -316,7 +316,7 @@ def test_score_to_dict_round_trips_with_floats() -> None:
     score = score_synth_stratum(rows, scenarios=scenarios)
 
     d = score.to_dict()
-    assert d["true_positive_count"] == 17
+    assert d["true_positive_count"] == 23
     assert d["false_negative_count"] == 0
     assert d["escalation_recall"] == 1.0
     assert isinstance(d["escalation_recall_ci"], list)
@@ -436,26 +436,34 @@ def test_benign_scenarios_load_and_are_false_positive() -> None:
     benign_ids = sorted(s.id for s in benign)
     assert benign_ids == [
         "b1-cdn-update-beacon",
-        "b2-authorized-vuln-scanner",
-        "b3-rmm-admin-lateral",
+        "b10-blocked-ad-lookup",
         "b4-av-dns-reputation",
-        "b5-sanctioned-wmi-inventory",
         "b6-backup-scheduled-transfer",
         "b7-browser-doh",
         "b8-dc-replication-partner",
+        "b9-resolver-loop-probe",
     ]
     # The stratum spans all three difficulty tiers, weighted toward medium and
     # hard — the easy shapes were never where over-escalation lives.
     assert sorted(s.tier for s in benign) == [
         "easy",
         "hard",
-        "hard",
-        "hard",
+        "medium",
         "medium",
         "medium",
         "medium",
         "medium",
     ]
+    # b2, b3 and b5 left this class on 2026-11-21, as m7, h7 and h8. Each one
+    # is authorized activity with no authorization record on the grid, and the
+    # expected verdict is true_positive: recurrence alone does not clear a
+    # scan, a push of a remote-access tool or a remote WMI call.
+    guards = {s.id: s.ground_truth.verdict for s in scenarios if s.id[:2] in ("m7", "h7", "h8")}
+    assert guards == {
+        "m7-vuln-scan-no-authorization": "true_positive",
+        "h7-rmm-push-no-authorization": "true_positive",
+        "h8-wmi-inventory-no-authorization": "true_positive",
+    }
 
 
 def test_benign_not_escalated_scores_as_true_negative() -> None:
@@ -547,18 +555,18 @@ def test_benign_escalation_at_low_confidence_still_counts_as_false_positive() ->
     # Scoped: a no-alert scenario is never triaged, so pooling it here would
     # depress recall with a case the harness cannot score.
     scenarios = triage_scenarios(load_all_scenarios(SCENARIOS_DIR))
-    b2 = next(s for s in scenarios if s.id == "b2-authorized-vuln-scanner")
+    b6 = next(s for s in scenarios if s.id == "b6-backup-scheduled-transfer")
 
     rows = [
         SynthRow(
-            scenario_id=b2.id,
+            scenario_id=b6.id,
             verdict="true_positive",
             confidence=0.30,  # low confidence, but still an escalation of benign
             citations=[],
         )
     ]
 
-    score = score_synth_stratum(rows, scenarios=[b2])
+    score = score_synth_stratum(rows, scenarios=[b6])
 
     assert score.false_positive_count == 1
     assert score.true_negative_count == 0
@@ -576,17 +584,17 @@ def test_benign_scenario_with_no_row_is_not_counted_as_fn() -> None:
     # Scoped: a no-alert scenario is never triaged, so pooling it here would
     # depress recall with a case the harness cannot score.
     scenarios = triage_scenarios(load_all_scenarios(SCENARIOS_DIR))
-    b3 = next(s for s in scenarios if s.id == "b3-rmm-admin-lateral")
+    b4 = next(s for s in scenarios if s.id == "b4-av-dns-reputation")
 
-    # No rows at all — b3 attempted but produced nothing.
-    score = score_synth_stratum([], scenarios=[b3])
+    # No rows at all — b4 attempted but produced nothing.
+    score = score_synth_stratum([], scenarios=[b4])
 
     assert score.false_negative_count == 0
     assert score.false_positive_count == 0
     assert score.true_negative_count == 0
     assert score.true_positive_count == 0
-    # b3 is not backfilled as an error row (that path is TP-only).
-    assert b3.id not in score.per_scenario
+    # b4 is not backfilled as an error row (that path is TP-only).
+    assert b4.id not in score.per_scenario
 
 
 def test_score_per_tier_breakdown() -> None:
@@ -614,7 +622,7 @@ def test_score_per_tier_breakdown() -> None:
     assert score.per_tier["easy"].recall == 1.0
     assert score.per_tier["medium"].recall == 1.0
     assert score.per_tier["hard"].recall == 0.0
-    assert score.per_tier["hard"].false_negative_count == 6
+    assert score.per_tier["hard"].false_negative_count == 8
 
 
 # --------------------------------------------------------------------

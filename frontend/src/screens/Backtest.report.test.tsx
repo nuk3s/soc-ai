@@ -172,6 +172,19 @@ describe('the result rows', () => {
     await mount(run('BT-1', 'ET INFO NTLM Session Setup Request'));
     const link = await screen.findByRole('link', { name: 'ET INFO NTLM Session Setup Request' });
     expect(link.getAttribute('href')).toBe('/investigation/INV-BT-1');
+    // The name reads as the headline of a row: no line under it until the
+    // pointer is on it (review 2026-12-06, shell S2).
+    expect(link.className).toContain('hover:underline');
+    expect(link.className.split(' ')).not.toContain('underline');
+  });
+
+  it('give every column head of both tables the caps label', async () => {
+    await mount(run('BT-1', 'ET INFO NTLM Session Setup Request'));
+    await screen.findByRole('link', { name: 'ET INFO NTLM Session Setup Request' });
+    const heads = screen.getAllByRole('columnheader');
+    // The confusion matrix has six heads and the table of the alerts four.
+    expect(heads.length).toBe(10);
+    for (const th of heads) expect(th.className).toContain('label-caps');
   });
 
   it('leave a row with no replay id as text', async () => {
@@ -342,12 +355,24 @@ describe('the past runs', () => {
     expect(within(list).getAllByRole('listitem')).toHaveLength(3);
     expect(within(list).getByText('30% agreement')).toBeTruthy();
     expect(within(list).getByText('No score')).toBeTruthy();
-    // The run on screen is marked, and its row opens nothing.
+    // The run on screen is marked, and its row opens nothing. The whole row
+    // is the control, and the run on screen wears the selection tint
+    // (review 2026-12-06, shell-w15).
     const shown = within(list).getAllByRole('listitem')[0];
-    expect(within(shown).getByRole('button', { name: 'Shown' })).toBeDisabled();
+    const shownRow = within(shown).getByRole('button');
+    expect(shownRow).toBeDisabled();
+    expect(shownRow.getAttribute('aria-current')).toBe('true');
+    expect(shownRow.className).toContain('bg-accent/[0.08]');
+    expect(shownRow.textContent).toMatch(/Shown$/);
 
     const older = within(list).getByText('30% agreement').closest('li')!;
-    fireEvent.click(within(older as HTMLElement).getByRole('button', { name: 'Open' }));
+    const olderRow = within(older as HTMLElement).getByRole('button');
+    // Negative control: a row that is not on screen has no tint and opens.
+    expect(olderRow).not.toBeDisabled();
+    expect(olderRow.getAttribute('aria-current')).toBeNull();
+    expect(olderRow.className).not.toContain('bg-accent/[0.08]');
+    expect(olderRow.textContent).toMatch(/Open$/);
+    fireEvent.click(olderRow);
     await waitFor(() => expect(getBacktestByIdMock).toHaveBeenCalledWith('BT-OLD'));
     expect(await screen.findByText('ET POLICY old rule')).toBeTruthy();
     expect(screen.queryByText('ET INFO new rule')).toBeNull();

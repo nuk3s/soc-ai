@@ -67,34 +67,38 @@ const LazyMarkdown = lazyWithReload(async () => {
         remarkPlugins={[remarkGfm]}
         urlTransform={safeUrl}
         components={{
-          p: ({ children }) => <p className="mb-1.5 last:mb-0">{children}</p>,
+          // Prose holds to 80 characters a line: a longer line loses the eye
+          // at each return (design system, 2026-12-05, finding system-11).
+          p: ({ children }) => <p className="mb-1.5 max-w-[80ch] last:mb-0">{children}</p>,
           ul: ({ children }) => (
-            <ul className="mb-1.5 ml-[18px] list-disc space-y-0.5 last:mb-0">{children}</ul>
+            <ul className="mb-1.5 ml-4 max-w-[80ch] list-disc space-y-0.5 last:mb-0">{children}</ul>
           ),
           ol: ({ children }) => (
-            <ol className="mb-1.5 ml-[18px] list-decimal space-y-0.5 last:mb-0">{children}</ol>
+            <ol className="mb-1.5 ml-4 max-w-[80ch] list-decimal space-y-0.5 last:mb-0">{children}</ol>
           ),
           li: ({ children }) => <li className="leading-[1.5]">{children}</li>,
           strong: ({ children }) => <strong className="font-semibold text-text">{children}</strong>,
           em: ({ children }) => <em className="italic">{children}</em>,
           code: ({ children }) => (
-            <code className="rounded-[4px] bg-bg px-1 py-px font-mono text-[11.5px] text-mono-amber">
+            // A command is data: neutral mono on the raised surface. Amber
+            // is for a wait only (design system, 2026-12-05, system-8).
+            <code className="rounded-chip bg-surface-3 px-1 py-px font-mono text-meta text-text-2">
               {children}
             </code>
           ),
           pre: ({ children }) => (
-            <pre className="mb-1.5 overflow-x-auto rounded-control border border-border bg-bg p-2 font-mono text-[11.5px] leading-[1.5] last:mb-0">
+            <pre className="mb-1.5 overflow-x-auto rounded-control border border-border bg-bg p-2 font-mono text-meta leading-[1.5] last:mb-0">
               {children}
             </pre>
           ),
           h1: ({ children }) => (
-            <div className="mb-1 mt-2 text-[13px] font-semibold text-text first:mt-0">{children}</div>
+            <div className="mb-1 mt-2 text-body font-semibold text-text first:mt-0">{children}</div>
           ),
           h2: ({ children }) => (
-            <div className="mb-1 mt-2 text-[13px] font-semibold text-text first:mt-0">{children}</div>
+            <div className="mb-1 mt-2 text-body font-semibold text-text first:mt-0">{children}</div>
           ),
           h3: ({ children }) => (
-            <div className="mb-1 mt-2 text-[12.5px] font-semibold text-text-2 first:mt-0">{children}</div>
+            <div className="mb-1 mt-2 text-body font-semibold text-text-2 first:mt-0">{children}</div>
           ),
           // With `appLinks`, a same-app path opens in the console. The chat
           // answer's addresses, leads and investigations are such links
@@ -116,7 +120,7 @@ const LazyMarkdown = lazyWithReload(async () => {
           // their label width — that's what forces the scroll instead of the crush.
           table: ({ children }) => (
             <div className="mb-1.5 overflow-x-auto last:mb-0">
-              <table className="w-full border-collapse text-[12px]">{children}</table>
+              <table className="w-full border-collapse text-meta">{children}</table>
             </div>
           ),
           th: ({ children }) => (

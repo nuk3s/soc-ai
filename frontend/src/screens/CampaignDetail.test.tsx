@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CampaignDetail } from './CampaignDetail';
 import { ShellProvider, useShell } from '../shell/ShellContext';
+import type { NeedsYouItem } from '../lib/api';
 
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof import('../lib/api')>('../lib/api');
@@ -14,12 +15,15 @@ vi.mock('../lib/api', async () => {
     getCampaignCloseScope: vi.fn(),
     getCampaignCaseScope: vi.fn(),
     openCampaignCase: vi.fn(),
+    getNeedsYouItems: vi.fn(),
   };
 });
 import {
   ApiError,
   closeCampaign,
+  emitNeedsYouChanged,
   getCampaign,
+  getNeedsYouItems,
   getCampaignCaseScope,
   getCampaignCloseScope,
   openCampaignCase,
@@ -35,6 +39,7 @@ import {
   CAMPAIGN_HUNTED,
   CAMPAIGN_WAITS,
   EVENTS,
+  MEMBER,
   PAIR,
   TARGET,
   earlierCampaign,
@@ -45,6 +50,11 @@ function CrumbProbe() {
   const { crumbName } = useShell();
   return <div data-testid="crumb-name">{crumbName ? `${crumbName.key}|${crumbName.name}` : 'none'}</div>;
 }
+
+/** The address of the page with the fold "Activity and order of events"
+ *  open: the facts and the order of events left the brief for that fold
+ *  (walk 2026-12-06, objects-w4). */
+const WITH_ACTIVITY = '/campaigns/7?open=activity';
 
 function mount(at = '/campaigns/7') {
   return render(
@@ -86,10 +96,14 @@ describe('CampaignDetail', () => {
     expect(stage).toHaveTextContent('Action on the target');
     // The dot of the chip wears the color of the stage on the graphics.
     expect(within(stage).getByTestId('campaign-stage-dot').style.background).toBe(STAGE_COLOR.action);
-    expect(screen.getByTestId('campaign-period')).toHaveTextContent('2026-10-24 00:40 to 2026-10-28 22:44 UTC');
+    // The facts of the activity are in a closed fold under the graphics
+    // (walk 2026-12-06, objects-w4). The brief holds no period line.
+    expect(within(header).queryByTestId('campaign-period')).toBeNull();
+    expect(screen.getByTestId('fold-activity')).toHaveAttribute('data-open', 'false');
     const bottom = screen.getByTestId('campaign-bottom-line');
     expect(bottom).toHaveTextContent(CAMPAIGN.bottomLine);
-    expect(bottom.className).toContain('text-[14px]');
+    // The answer sentence of a brief is in the lead role (design system, 2026-12-05).
+    expect(bottom.className).toContain('text-lead');
     expect(screen.getByTestId('campaign-earlier')).toHaveTextContent(
       'The same machines formed an earlier campaign: actor-a against web-1 in October.',
     );
@@ -102,15 +116,100 @@ describe('CampaignDetail', () => {
     expect(screen.queryByTestId('campaign-merged')).toBeNull();
   });
 
-  it('states the facts of the grid under the bottom line', async () => {
-    mount();
-    const facts = await screen.findByTestId('campaign-facts');
-    expect(facts).toHaveTextContent(
-      '47 alerts of 3 confirmed rules. soc-ai did not confirm 12 alerts of 2 other rules. 1 hunt finding. 1,840 grid records between the machines.',
+  it('states the activity beside the decision chip of the header (CB1)', async () => {
+    vi.mocked(getCampaign).mockResolvedValue({
+      ...CAMPAIGN_CLOSED,
+      status: 'open',
+      lastActivity: '2026-10-28T22:44:56Z',
+      endsAt: '2026-11-07T14:09:00Z',
+    });
+    mount(WITH_ACTIVITY);
+    const header = await screen.findByTestId('campaign-header');
+    expect(within(header).getByTestId('campaign-state')).toHaveTextContent('Closed');
+    // The end is a labeled fact. The period and the line "Last event" state
+    // the last activity, so the line names no "Quiet since" (round 3, O1).
+    const activity = screen.getByTestId('fold-activity');
+    expect(within(activity).getByTestId('campaign-activity')).toHaveTextContent('2026-11-07 14:09 UTC if no new event comes');
+    expect(within(activity).getByTestId('campaign-activity').closest('div')).toHaveTextContent(/^Ends2026-11-07/);
+    // The head of the closed fold states the end in one sentence, as the
+    // Campaigns row does.
+    expect(within(activity).getByTestId('fold-activity-detail')).toHaveTextContent(
+      'Quiet since 2026-10-28 22:44 UTC. Ends after 2026-11-07 14:09 UTC with no new event.',
     );
+  });
+
+  it('states no activity line for a server that sends no end time', async () => {
+    mount();
+    await screen.findByTestId('campaign-header');
+    expect(screen.queryByTestId('campaign-activity')).toBeNull();
+  });
+
+  it('states the facts of the grid in the activity fold, one labeled line each', async () => {
+    mount(WITH_ACTIVITY);
+    const facts = await screen.findByTestId('campaign-facts');
+    // Round 3, O1: the facts were one dim paragraph of counts. Each fact is
+    // now one line with a label, and its counts are data in mono.
+    expect(within(facts).getAllByRole('term').map((t) => t.textContent)).toEqual([
+      'State',
+      'Period',
+      'Last event',
+      'Confirmed alerts',
+      'Not confirmed',
+      'Grid records',
+    ]);
+    expect(screen.getByTestId('campaign-fact-confirmed')).toHaveTextContent('47 alerts of 3 rules');
+    expect(screen.getByTestId('campaign-fact-other')).toHaveTextContent('12 alerts of 2 other rules');
+    expect(screen.getByTestId('campaign-fact-records')).toHaveTextContent('1,840 records between the machines');
+    const count = within(screen.getByTestId('campaign-fact-confirmed')).getByText('47');
+    expect(count.className).toContain('font-mono');
+    expect(within(screen.getByTestId('campaign-fact-confirmed')).getByText(/alerts of/).className ?? '').not.toContain('font-mono');
     expect(
       screen.getByTestId('campaign-bottom-line').compareDocumentPosition(facts) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    // NEGATIVE CONTROL: each end of each pair is a party, so no line names a
+    // machine outside the parties.
+    expect(screen.queryByTestId('campaign-outside')).toBeNull();
+  });
+
+  it('states a machine outside the parties directly under the bottom line', async () => {
+    const outsidePair = { ...EVENTS.pairs[0], target: 'ip:198.51.100.50' };
+    vi.mocked(getCampaign).mockResolvedValue({ ...CAMPAIGN, events: { ...EVENTS, pairs: [outsidePair] } });
+    mount(WITH_ACTIVITY);
+    const outside = await screen.findByTestId('campaign-outside');
+    expect(outside).toHaveTextContent('198.51.100.50 is not a party of this campaign.');
+    // The note follows the bottom line at once, in the normal tone, and no
+    // fact line repeats it.
+    expect(screen.getByTestId('campaign-bottom-line').nextElementSibling).toBe(outside);
+    expect(outside.className).toContain('text-text');
+    expect(outside.className).not.toContain('text-dim');
+    expect(screen.getByTestId('campaign-facts')).not.toHaveTextContent('not a party');
+    // The counts of the facts cover the pairs whose two ends are parties.
+    // The one pair goes outside, so no confirmed alert is between the
+    // parties (walk 2026-12-06, objects-w3 and shell-w11).
+    expect(screen.getByTestId('campaign-fact-confirmed')).toHaveTextContent('No confirmed alert between the parties');
+    expect(screen.getByTestId('campaign-fact-records')).toHaveTextContent('0 records between the parties');
+    expect(screen.getByTestId('campaign-facts')).not.toHaveTextContent('between the machines');
+  });
+
+  // Walk 3, objects-x6: "No activity beyond the target." stood beside the
+  // sentence that names a third machine, and the brief read as a
+  // contradiction. The header drops that engine sentence when the note shows.
+  it('drops "No activity beyond the target." when a machine outside the parties shows', async () => {
+    const outsidePair = { ...EVENTS.pairs[0], target: 'ip:198.51.100.50' };
+    const bottomLine = 'actor-a sent exploit requests to web-1. No activity beyond the target.';
+    vi.mocked(getCampaign).mockResolvedValue({ ...CAMPAIGN, bottomLine, events: { ...EVENTS, pairs: [outsidePair] } });
+    mount(WITH_ACTIVITY);
+    await screen.findByTestId('campaign-outside');
+    expect(screen.getByTestId('campaign-bottom-line').textContent).toBe('actor-a sent exploit requests to web-1.');
+  });
+
+  it('keeps "No activity beyond the target." when no machine is outside the parties', async () => {
+    // NEGATIVE CONTROL: with no outside note the engine sentence stays.
+    const bottomLine = 'actor-a sent exploit requests to web-1. No activity beyond the target.';
+    vi.mocked(getCampaign).mockResolvedValue({ ...CAMPAIGN, bottomLine });
+    mount(WITH_ACTIVITY);
+    expect((await screen.findByTestId('campaign-bottom-line')).textContent).toBe(bottomLine);
+    expect(screen.queryByTestId('campaign-outside')).toBeNull();
   });
 
   it('states the facts of the stored events when soc-ai could not read the grid', async () => {
@@ -118,10 +217,13 @@ describe('CampaignDetail', () => {
       ...CAMPAIGN,
       events: { ...EVENTS, source: 'stored', alerts: 1, findings: 2, records: null },
     });
-    mount();
-    expect(await screen.findByTestId('campaign-facts')).toHaveTextContent(
-      '1 alert event that the investigations hold. 2 hunt findings.',
+    mount(WITH_ACTIVITY);
+    expect(await screen.findByTestId('campaign-fact-stored')).toHaveTextContent(
+      'Alert events1 alert event that the investigations hold',
     );
+    // The line counts no hunt finding: the fold Findings states its count
+    // (review 2026-12-06, objects-6).
+    expect(screen.getByTestId('campaign-facts')).not.toHaveTextContent('finding');
     // NEGATIVE CONTROL: the stored events state no grid record.
     expect(screen.getByTestId('campaign-facts')).not.toHaveTextContent('grid record');
   });
@@ -151,9 +253,11 @@ describe('CampaignDetail', () => {
     await screen.findByTestId('campaign-header');
     const parts = [
       screen.getByTestId('campaign-header'),
-      screen.getByTestId('stage-ladder'),
-      screen.getByTestId('attack-graph'),
+      // The picture follows the bottom line: the timeline at the full width,
+      // the attack graph, then the stage ladder (design refresh 2026-11-22).
       screen.getByTestId('campaign-timeline'),
+      screen.getByTestId('attack-graph'),
+      screen.getByTestId('stage-ladder'),
       fold('Alerts'),
       fold('Findings'),
       fold('Machines'),
@@ -215,10 +319,63 @@ describe('CampaignDetail', () => {
       'true',
     );
     expect(within(members).getByTestId('campaign-members')).toBeInTheDocument();
-    // The fold draws no panel inside its panel.
-    expect(members.querySelectorAll('.rounded-panel')).toHaveLength(1);
+    // The fold draws no panel: the folds are sections of one panel with
+    // dividers (review 2026-12-05, objects-8).
+    expect(members.querySelectorAll('.rounded-panel')).toHaveLength(0);
+    expect(screen.getByTestId('campaign-folds')).toContainElement(members);
     fireEvent.click(within(members).getByRole('button', { name: 'Collapse Investigations' }));
     expect(screen.queryByTestId('campaign-members')).toBeNull();
+  });
+
+  // Walk 2026-12-06, objects-w4: the brief held the Activity list and the
+  // order of events, and the graph started under the first screen.
+  it('puts the activity and the order of events in a closed fold under the graphics', async () => {
+    mount();
+    const header = await screen.findByTestId('campaign-header');
+    expect(within(header).queryByTestId('campaign-facts')).toBeNull();
+    expect(within(header).queryByTestId('campaign-row-order')).toBeNull();
+    const activity = fold('Activity and order of events');
+    expect(activity).toHaveAttribute('data-testid', 'fold-activity');
+    expect(activity).toHaveAttribute('data-open', 'false');
+    // The tour step of the order of events follows the fold.
+    expect(activity).toHaveAttribute('data-tour', 'campaign-order');
+    // The timeline and the graph come first.
+    for (const chart of [screen.getByTestId('campaign-timeline'), screen.getByTestId('attack-graph')]) {
+      expect(chart.compareDocumentPosition(activity) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    // NEGATIVE CONTROL: the closed fold holds no facts until a click.
+    expect(screen.queryByTestId('campaign-facts')).toBeNull();
+    openFold('Activity and order of events');
+    expect(within(fold('Activity and order of events')).getByTestId('campaign-facts')).toBeInTheDocument();
+    expect(within(fold('Activity and order of events')).getByTestId('campaign-row-order')).toBeInTheDocument();
+  });
+
+  // Review 2026-12-06, objects-r3: the defaults of the folds followed each
+  // decision, so the Investigations fold closed under the analyst after a close.
+  it('keeps the folds that the page opened at the mount after a decision', async () => {
+    vi.mocked(getCampaign).mockResolvedValue(CAMPAIGN_WAITS);
+    vi.mocked(getCampaignCloseScope).mockResolvedValue({ alerts: 0, rules: 0, capped: false });
+    vi.mocked(closeCampaign).mockResolvedValue(CAMPAIGN_CLOSED);
+    mount();
+    await screen.findByTestId('campaign-header');
+    expect(fold('Investigations')).toHaveAttribute('data-open', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Close with a reason' }));
+    const dialog = screen.getByRole('dialog', { name: 'Close the campaign' });
+    await waitFor(() => expect(within(dialog).getByRole('radio', { name: 'Test that is over' })).toBeEnabled());
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'Test that is over' }));
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Close the campaign' })).toBeEnabled());
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close the campaign' }));
+    await waitFor(() => expect(screen.getByTestId('campaign-decision')).toHaveAttribute('data-state', 'closed'));
+    // The campaign holds a decision now, and the fold stays open.
+    expect(fold('Investigations')).toHaveAttribute('data-open', 'true');
+  });
+
+  it('opens the Investigations fold of a decided campaign closed', async () => {
+    // NEGATIVE CONTROL: the default at the mount still reads the decision.
+    vi.mocked(getCampaign).mockResolvedValue(CAMPAIGN_CLOSED);
+    mount();
+    await screen.findByTestId('campaign-header');
+    expect(fold('Investigations')).toHaveAttribute('data-open', 'false');
   });
 
   it('shows one alert row for each rule of each pair, the confirmed rules first, then by alerts', async () => {
@@ -245,7 +402,7 @@ describe('CampaignDetail', () => {
     );
     const table = within(openFold('Alerts')).getByTestId('campaign-alerts');
     const head = within(table).getAllByRole('columnheader').map((h) => h.textContent);
-    expect(head).toEqual(['Rule', 'Alerts', 'From', 'To', 'First', 'Last', 'soc-ai verdict']);
+    expect(head).toEqual(['Rule', 'Alerts', 'From', 'To', 'First and last', 'soc-ai verdict']);
     const rows = within(table).getAllByTestId('alert-row');
     expect(rows.map((r) => [r.getAttribute('data-rule'), r.getAttribute('data-verdict')])).toEqual([
       ['ET EXPLOIT PHP file upload', 'true_positive'],
@@ -290,7 +447,7 @@ describe('CampaignDetail', () => {
       '/investigation/run-shell',
     );
     expect(within(row).getByRole('link', { name: 'View hunt' })).toHaveAttribute('href', '/hunts/hunt-9');
-    expect(within(row).getByTestId('impact-chip')).toHaveTextContent('Succeeded');
+    expect(within(row).getByTestId('impact-chip')).toHaveTextContent('Attack succeeded');
     expect(within(row).getByTestId('finding-stage')).toHaveTextContent('Action on the target');
     // NEGATIVE CONTROL: an alert investigation is no finding.
     expect(within(table).queryByTestId('finding-run-seed')).toBeNull();
@@ -320,10 +477,18 @@ describe('CampaignDetail', () => {
     expect(actor).toHaveTextContent('Actor');
     expect(actor).toHaveTextContent('192.0.2.11');
     expect(actor).toHaveTextContent('agent report');
-    expect(actor).toHaveTextContent('This machine has an agent.');
+    // The cell states the coverage in two words, with the sentence in the
+    // hover. The table states the consequence of no agent once (objects-8).
+    expect(within(actor).getByTestId('party-coverage')).toHaveTextContent('Agent');
+    expect(within(actor).getByTestId('party-coverage')).toHaveAttribute('title', 'This machine has an agent.');
     const target = screen.getByTestId(`party-${TARGET.machineKey}`);
     expect(target).toHaveTextContent('network record');
-    expect(target).toHaveTextContent('This machine has no agent. soc-ai cannot read processes or files on it.');
+    expect(within(target).getByTestId('party-coverage')).toHaveTextContent('No agent');
+    expect(within(target).getByTestId('party-coverage')).toHaveAttribute(
+      'title',
+      'This machine has no agent. soc-ai cannot read processes or files on it.',
+    );
+    expect(screen.getAllByTestId('campaign-parties-no-agent')).toHaveLength(1);
     // NEGATIVE CONTROL: the first target carries no beyond mark.
     expect(within(target).queryByTestId('party-beyond')).toBeNull();
     const beyond = screen.getByTestId('party-net:192.0.2.30');
@@ -348,7 +513,7 @@ describe('CampaignDetail', () => {
       '/investigation/run-seed',
     );
     expect(seed).toHaveTextContent('True positive');
-    expect(within(seed).getByTestId('impact-chip')).toHaveTextContent('Attempted');
+    expect(within(seed).getByTestId('impact-chip')).toHaveTextContent('Attack attempted');
     expect(within(seed).getByTestId('member-stage')).toHaveTextContent('Attempt');
     expect(seed).toHaveTextContent('First confirmed attack');
     expect(within(seed).getByTestId('member-link-sentence')).toHaveTextContent(
@@ -493,6 +658,13 @@ describe('CampaignDetail', () => {
     const proto = HTMLElement.prototype as { scrollIntoView?: unknown };
     const before = proto.scrollIntoView;
     proto.scrollIntoView = undefined;
+    // A second investigation on another pair, so the pick of the arrow
+    // removes a row. A pick that keeps each row selects nothing (walk 4,
+    // objects-y5).
+    vi.mocked(getCampaign).mockResolvedValue({
+      ...CAMPAIGN,
+      members: [...CAMPAIGN.members, { ...MEMBER, runId: 'run-other', sourceKey: TARGET.machineKey, targetKey: 'net:192.0.2.30' }],
+    });
     try {
       mount();
       await screen.findByTestId('campaign-header');
@@ -512,7 +684,11 @@ describe('CampaignDetail', () => {
   });
 
   it('opens the Investigations fold on a machine pick when the campaign has no Alerts fold', async () => {
-    vi.mocked(getCampaign).mockResolvedValue(earlierCampaign());
+    const earlier = earlierCampaign();
+    vi.mocked(getCampaign).mockResolvedValue({
+      ...earlier,
+      members: [...earlier.members, { ...MEMBER, runId: 'run-other', sourceKey: ACTOR.machineKey, targetKey: 'net:192.0.2.30' }],
+    });
     mount();
     await screen.findByTestId('campaign-header');
     expect(screen.queryByTestId('fold-alerts')).toBeNull();
@@ -520,8 +696,19 @@ describe('CampaignDetail', () => {
     const members = fold('Investigations');
     expect(members).toHaveAttribute('data-open', 'true');
     expect(within(members).getByTestId('members-selection')).toHaveTextContent(
-      'Showing 4 of 4 investigations: web-1.',
+      'Showing 4 of 5 investigations: web-1.',
     );
+  });
+
+  it('selects nothing and opens no fold on a machine pick that keeps each row', async () => {
+    // Walk 4, objects-y5: the pick showed "4 of 4 investigations" and
+    // scrolled the page. It removed nothing.
+    vi.mocked(getCampaign).mockResolvedValue(earlierCampaign());
+    mount();
+    await screen.findByTestId('campaign-header');
+    fireEvent.click(screen.getByRole('button', { name: 'web-1: show its alerts' }));
+    expect(fold('Investigations')).toHaveAttribute('data-open', 'false');
+    expect(screen.queryByTestId('members-selection')).toBeNull();
   });
 
   it('shows the related candidates', async () => {
@@ -655,8 +842,9 @@ describe('CampaignDetail', () => {
     vi.mocked(getCampaign).mockResolvedValue(earlierCampaign());
     mount();
     await screen.findByTestId('campaign-header');
-    // The header states no facts, and the timeline and the Alerts fold do not render.
-    expect(screen.queryByTestId('campaign-facts')).toBeNull();
+    // The header states no count facts, and the timeline and the Alerts fold do not render.
+    expect(screen.queryByTestId('campaign-fact-confirmed')).toBeNull();
+    expect(screen.queryByTestId('campaign-fact-stored')).toBeNull();
     expect(screen.queryByTestId('campaign-timeline')).toBeNull();
     expect(screen.queryByTestId('fold-alerts')).toBeNull();
     // The arrow reads its finding. The ladder states no headline and no evidence.
@@ -801,19 +989,84 @@ describe('CampaignDetail', () => {
     expect(notice.compareDocumentPosition(screen.getByTestId('campaign-header')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('puts the decision bar first under the title and shows the answer of Open again', async () => {
+  // C11 (usability study 2026-11-22): the header mixed the past decision and
+  // the open question. The bar of a decision sits in "Decision in force". The
+  // bar of a campaign with no decision sits in "Waits on the analyst".
+  it('puts the decision bar in the row of its state and shows the answer of Open again', async () => {
     vi.mocked(getCampaign).mockResolvedValue(CAMPAIGN_CLOSED);
     vi.mocked(reopenCampaign).mockResolvedValue(CAMPAIGN_WAITS);
     mount();
     const bar = await screen.findByTestId('campaign-decision');
     expect(bar).toHaveAttribute('data-state', 'closed');
-    // Nothing of the header sits between the title row and the bar.
-    const titleRow = screen.getByRole('heading', { name: 'actor-a against web-1' }).parentElement as HTMLElement;
-    expect(titleRow.nextElementSibling).toBe(bar);
+    const decisionRow = screen.getByTestId('campaign-row-decision');
+    const waitsRow = screen.getByTestId('campaign-row-waits');
+    expect(decisionRow).toHaveTextContent('Decision in force');
+    expect(decisionRow.contains(bar)).toBe(true);
+    expect(within(decisionRow).getByTestId('campaign-state')).toHaveTextContent('Closed');
+    // The acknowledgement of the close failed for 2 alerts. The button of the
+    // rest sits in the aside, and the aside does not say that nothing waits
+    // (review R18). Needs you counts no closed campaign, so the aside reads
+    // "Follow-up" with a secondary button and the rail is neutral (review
+    // 2026-12-06, objects-r1).
+    const rest = await within(waitsRow).findByTestId('campaign-acknowledge-rest');
+    expect(rest).toHaveTextContent('Acknowledge the remaining alerts');
+    expect(rest).toHaveAttribute('data-variant', 'secondary');
+    // AcknowledgeRest reports its state to the header in an effect, and the
+    // label of the aside follows that state. Wait for it on a loaded runner.
+    await waitFor(() => expect(screen.getByTestId('campaign-row-waits')).toHaveTextContent('Follow-up'));
+    expect(waitsRow).not.toHaveTextContent('Waits on the analyst');
+    expect(waitsRow).toHaveAttribute('data-waits', 'false');
+    expect(screen.getByTestId('campaign-header')).toHaveAttribute('data-tone', 'neutral');
+    expect(within(decisionRow).queryByTestId('campaign-acknowledge-rest')).toBeNull();
+    expect(within(waitsRow).queryByTestId('campaign-nothing-waits')).toBeNull();
     fireEvent.click(within(bar).getByRole('button', { name: 'Open again' }));
     fireEvent.click(within(screen.getByTestId('campaign-reopen-confirm')).getByRole('button', { name: 'Open again' }));
     expect(await screen.findByText('This campaign waits on your decision since 2026-10-24 00:40 UTC.')).toBeInTheDocument();
     expect(screen.getByTestId('campaign-decision')).toHaveAttribute('data-state', 'waits');
+    // The bar moved to the row of the wait, with the write buttons, and the
+    // row of the decision says that none is in force.
+    expect(screen.getByTestId('campaign-row-waits').contains(screen.getByTestId('campaign-decision'))).toBe(true);
+    expect(within(screen.getByTestId('campaign-row-decision')).getByTestId('campaign-no-decision')).toHaveTextContent(
+      'None. The campaign has no decision.',
+    );
+    expect(within(screen.getByTestId('campaign-row-decision')).queryByTestId('campaign-state')).toBeNull();
+    expect(screen.queryByTestId('campaign-nothing-waits')).toBeNull();
+  });
+
+  // C4: one chip stated the decision, and no line said whether the activity
+  // goes on. The row "Activity" states the status, the period and the age of
+  // the last event for a campaign with a decision too.
+  it('states the activity beside the decision of a closed campaign', async () => {
+    vi.mocked(getCampaign).mockResolvedValue(CAMPAIGN_CLOSED);
+    mount(WITH_ACTIVITY);
+    const row = await screen.findByTestId('campaign-row-activity');
+    expect(row).toHaveTextContent('Activity');
+    expect(within(row).getByTestId('campaign-activity-state')).toHaveTextContent('Open');
+    expect(within(row).getByTestId('campaign-period')).toHaveTextContent('2026-10-24 00:40 to 2026-10-28 22:44 UTC');
+    expect(within(row).getByTestId('campaign-last-event')).toHaveTextContent(/^\d+ days ago$/);
+    expect(within(row).getByTestId('campaign-last-event').closest('div')).toHaveTextContent(/^Last event\d+ days ago$/);
+    expect(within(screen.getByTestId('campaign-row-decision')).getByTestId('campaign-state')).toHaveTextContent('Closed');
+  });
+
+  // C6: Access showed after Action on the target. The order line takes the
+  // inferred time of a stage that a later stage holds, and each decision.
+  it('states the order of events with the times, oldest first', async () => {
+    vi.mocked(getCampaign).mockResolvedValue(CAMPAIGN_CLOSED);
+    mount(WITH_ACTIVITY);
+    const steps = within(await screen.findByTestId('campaign-order')).getAllByTestId('campaign-order-step');
+    // The hover holds the time of each step. The step of the decision in
+    // force shows no time on the line: the receipt states it (seams Y3).
+    const times = steps.map((s) => Date.parse(`${s.getAttribute('title')!.match(/\d{4}-\d\d-\d\d \d\d:\d\d/)![0].replace(' ', 'T')}Z`));
+    expect([...times].sort((a, b) => a - b)).toEqual(times);
+    const types = steps.map((s) => s.getAttribute('data-type'));
+    expect(types.filter((t) => t === 'stage').length).toBeGreaterThan(0);
+    // The two closes and the reopen of the fixture follow the stages.
+    expect(steps.filter((s) => s.getAttribute('data-type') === 'decision').map((s) => s.textContent!.replace(/\d{4}.*$/, '').trim())).toEqual([
+      'Closed',
+      'Opened again',
+      'Closed',
+    ]);
+    expect(steps[steps.length - 1]).toHaveAttribute('aria-label', 'Closed at 2026-11-14 21:00 UTC.');
   });
 
   it('closes the campaign from the dialog and shows the closed bar', async () => {
@@ -829,6 +1082,70 @@ describe('CampaignDetail', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(screen.getByTestId('campaign-decision')).toHaveAttribute('data-state', 'closed');
     expect(closeCampaign).toHaveBeenCalledWith(7, { reason: 'test_over', note: '', acknowledge: true });
+  });
+
+  // objects-x1: the campaign page had no way back, and after a decision it
+  // offered no next item, while the page of an investigation did both.
+  // shell-f2: the Campaigns list showed "Waits" and the campaign page only
+  // the stage.
+  it('wears the chip "Waits" beside the stage of a campaign that waits', async () => {
+    vi.mocked(getCampaign).mockResolvedValue(CAMPAIGN_WAITS);
+    mount();
+    const header = await screen.findByTestId('campaign-header');
+    const chips = within(header).getAllByTestId('campaign-state');
+    expect(chips.map((c) => c.textContent)).toEqual(['Waits']);
+    expect(chips[0]).toHaveAttribute('data-waits', 'true');
+  });
+
+  it('wears no "Waits" chip on a decided campaign', async () => {
+    // NEGATIVE CONTROL: the decision chip shows once, in "Decision in force".
+    vi.mocked(getCampaign).mockResolvedValue(CAMPAIGN_CLOSED);
+    mount();
+    const header = await screen.findByTestId('campaign-header');
+    expect(within(header).getAllByTestId('campaign-state').map((c) => c.textContent)).toEqual(['Closed']);
+  });
+
+  it('leads back to the Campaigns list', async () => {
+    mount();
+    const back = await screen.findByTestId('campaign-back');
+    expect(back).toHaveTextContent('Campaigns');
+    expect(back).toHaveAttribute('href', '/campaigns');
+  });
+
+  it('offers the next item that waits after a close, and nothing before it', async () => {
+    const waiting = (id: string, href: string, title: string) =>
+      ({ type: href.startsWith('/campaigns/') ? 'campaign' : 'lead', id, title, detail: '', since: null, href }) as NeedsYouItem;
+    vi.mocked(getNeedsYouItems).mockReset().mockResolvedValue({
+      items: [waiting('7', '/campaigns/7', 'actor-a against web-1'), waiting('17', '/leads/17', 'Lead 17 on web-1')],
+      total: 2,
+    } as never);
+    vi.mocked(getCampaign).mockResolvedValue(CAMPAIGN_WAITS);
+    vi.mocked(getCampaignCloseScope).mockResolvedValue({ alerts: 1083, rules: 7, capped: false });
+    vi.mocked(closeCampaign).mockImplementation(async () => {
+      emitNeedsYouChanged();
+      return CAMPAIGN_CLOSED;
+    });
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: 'Close with a reason' }));
+    // NEGATIVE CONTROL: no bar before the decision.
+    expect(screen.queryByTestId('next-waits-bar')).toBeNull();
+    // The campaign still waits in this read: the bar stays away.
+    act(() => emitNeedsYouChanged());
+    await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('next-waits-bar')).toBeNull();
+    vi.mocked(getNeedsYouItems).mockResolvedValue({
+      items: [waiting('17', '/leads/17', 'Lead 17 on web-1')],
+      total: 1,
+    } as never);
+    const dialog = screen.getByRole('dialog', { name: 'Close the campaign' });
+    await within(dialog).findByRole('checkbox');
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'Test that is over' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close the campaign' }));
+    expect(await screen.findByTestId('next-waits-title')).toHaveTextContent('Lead 17 on web-1');
+    expect(within(screen.getByTestId('next-waits-bar')).getByRole('link', { name: 'Open' })).toHaveAttribute(
+      'href',
+      '/leads/17',
+    );
   });
 
   it('opens one case from the dialog and shows the case bar', async () => {
@@ -864,5 +1181,98 @@ describe('CampaignDetail', () => {
     mount();
     await screen.findByTestId('campaign-header');
     expect(screen.queryByTestId('fold-changes')).toBeNull();
+  });
+});
+
+// Review of the design refresh, X6. The read of an address kept the last
+// campaign of the page on a failure, and while the read was on its way. After
+// the link to the earlier campaign 3, the page showed campaign 7 under the
+// address of campaign 3, with the decision of campaign 7. A 404 of campaign 3
+// showed campaign 7. The page shows only the campaign of its address.
+describe('CampaignDetail after a link to another campaign', () => {
+  const heading = () => screen.queryByRole('heading', { name: 'actor-a against web-1' });
+  const answer3 = (three: () => Promise<typeof CAMPAIGN>) =>
+    vi.mocked(getCampaign).mockImplementation((id: number) => (id === 3 ? three() : Promise.resolve(CAMPAIGN)));
+  const followEarlier = async () => {
+    await screen.findByTestId('campaign-earlier');
+    fireEvent.click(within(screen.getByTestId('campaign-earlier')).getByRole('link'));
+  };
+  const showsNothingOf7 = () => {
+    expect(heading()).toBeNull();
+    expect(screen.queryByTestId('campaign-header')).toBeNull();
+    expect(screen.queryByText(/Refresh failed/)).toBeNull();
+  };
+
+  it('states that campaign 3 does not exist, and shows nothing of campaign 7', async () => {
+    answer3(() => Promise.reject(new ApiError('campaign_not_found', 404, 'campaign_not_found')));
+    mount();
+    await followEarlier();
+    expect(await screen.findByText('No such campaign')).toBeInTheDocument();
+    expect(getCampaign).toHaveBeenLastCalledWith(3);
+    showsNothingOf7();
+  });
+
+  it('states that the read of campaign 3 failed, with a Retry, and shows nothing of campaign 7', async () => {
+    answer3(() => Promise.reject(new ApiError('boom', 500)));
+    mount();
+    await followEarlier();
+    expect(await screen.findByText('Could not load this campaign')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    showsNothingOf7();
+  });
+
+  it('shows the read of campaign 3 on its way, and nothing of campaign 7', async () => {
+    answer3(() => new Promise(() => {}));
+    mount();
+    await followEarlier();
+    expect(await screen.findByText('Reading the campaign')).toBeInTheDocument();
+    showsNothingOf7();
+  });
+
+  it('NEGATIVE CONTROL: a failed read of campaign 7 keeps campaign 7 and states that the refresh failed', async () => {
+    vi.mocked(getCampaign)
+      .mockResolvedValueOnce({ ...CAMPAIGN, stale: true })
+      .mockRejectedValue(new ApiError('boom', 500));
+    mount();
+    await screen.findByTestId('campaign-header');
+    fireEvent.click(within(screen.getByRole('status')).getByRole('button'));
+    expect(await screen.findByText(/Refresh failed/)).toBeInTheDocument();
+    expect(heading()).toBeInTheDocument();
+    expect(screen.queryByText('Could not load this campaign')).toBeNull();
+  });
+});
+
+// C29 (usability study 2026-11-22): the campaign page had no tour.
+describe('the campaign page tour', () => {
+  it('finds every anchor it names', async () => {
+    const { CAMPAIGN_TOUR } = await import('../tours/content');
+    const { missingAnchors } = await import('../tours/testing');
+    mount();
+    await screen.findByTestId('campaign-timeline');
+    expect(missingAnchors(CAMPAIGN_TOUR)).toEqual([]);
+  });
+});
+
+/** The page that a link opens: it states the path and the router state that
+ *  the link carried (triage-x4). */
+function BackProbe() {
+  const location = useLocation();
+  return <div data-testid="back-probe">{`${location.pathname}|${JSON.stringify(location.state ?? null)}`}</div>;
+}
+
+describe('the back link of the campaign page (triage-x4)', () => {
+  it('carries the state of a Back, so the list opens at its place', async () => {
+    render(
+      <MemoryRouter initialEntries={['/campaigns/7']}>
+        <ShellProvider>
+          <Routes>
+            <Route path="/campaigns/:id" element={<CampaignDetail />} />
+            <Route path="/campaigns" element={<BackProbe />} />
+          </Routes>
+        </ShellProvider>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByTestId('campaign-back'));
+    expect(await screen.findByTestId('back-probe')).toHaveTextContent('/campaigns|{"back":true}');
   });
 });

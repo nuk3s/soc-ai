@@ -57,19 +57,44 @@ describe('a run a newer run replaced', () => {
     );
     const banner = screen.getByTestId('superseded-banner');
     expect(banner.textContent).toContain('A newer investigation on this alert reached true positive (0.65).');
-    expect(screen.getByRole('link', { name: 'Open it.' }).getAttribute('href')).toBe(
-      '/investigation/INV-NEW',
+    // The link to the newer investigation is the one primary of the record
+    // (triage-x6).
+    const open = screen.getByRole('link', { name: 'Open the newer investigation' });
+    expect(open.getAttribute('href')).toBe('/investigation/INV-NEW');
+    expect(open.getAttribute('data-variant')).toBe('primary');
+    // The record offers no write and no Dismiss. The card states the reason,
+    // and the head names no wait (review 2026-12-05, triage-f2).
+    expect(screen.queryByRole('button', { name: /Escalate to case/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Dismiss/ })).toBeNull();
+    expect(screen.getByTestId('action-locked')).toBeInTheDocument();
+    expect(screen.getByTestId('actions-head').textContent).toBe('Nothing waits on you.');
+    // The record lists no question, so no open questions call shows: no
+    // Investigate again, no chat link and no "Start a focused
+    // re-investigation" (review 2026-12-06, triage-x6).
+    expect(screen.queryByRole('button', { name: /Investigate again with these questions/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Resolve in chat/ })).toBeNull();
+    expect(screen.queryByTestId('open-questions')).toBeNull();
+    expect(document.body.textContent).not.toContain('Start a focused re-investigation');
+  });
+
+  it('keeps the recorded questions of a record, with no button', () => {
+    mount(
+      inv({
+        openQuestions: ['Did the host run the dropped file?'],
+        supersededBy: 'INV-NEW',
+        supersededRun: { id: 'INV-NEW', status: 'complete', verdict: 'true_positive', conf: 0.65 },
+      }),
     );
-    expect(screen.getByRole('button', { name: /Escalate to case/ })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /Dismiss/ })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /Request more info/ })).toBeDisabled();
+    expect(screen.getByTestId('open-questions').textContent).toContain('Did the host run the dropped file?');
+    expect(screen.queryByRole('button', { name: /Investigate again with these questions/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Resolve in chat/ })).toBeNull();
   });
 
   it('control: the newest run has no banner and keeps its buttons', () => {
     mount(inv());
     expect(screen.queryByTestId('superseded-banner')).toBeNull();
     expect(screen.getByRole('button', { name: /Escalate to case/ })).not.toBeDisabled();
-    expect(screen.getByRole('button', { name: /Request more info/ })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: /Investigate again with these questions/ })).not.toBeDisabled();
   });
 
   it('says a newer run is in progress while it runs', () => {
@@ -77,5 +102,16 @@ describe('a run a newer run replaced', () => {
       'A newer investigation on this alert is in progress.',
     );
     expect(supersededSentence(null)).toBe('A newer investigation on this alert replaced this one.');
+  });
+});
+
+// shell-x10 (review 2026-12-06): the two columns of the page had two gaps,
+// 24 px and 16 px. One gap, 24 px.
+describe('the gap between the panels of the page', () => {
+  it('is 24 px in the column and in the rail', () => {
+    mount(inv());
+    expect(screen.getByTestId('investigation-column').className).toContain('gap-6');
+    expect(screen.getByTestId('investigation-rail').className).toContain('gap-6');
+    expect(screen.getByTestId('investigation-rail').className).not.toContain('gap-4');
   });
 });

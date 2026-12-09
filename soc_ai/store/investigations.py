@@ -25,7 +25,7 @@ from soc_ai.campaigns import refresh as campaign_refresh
 from soc_ai.run_meter import RunCounters, apply_counters
 from soc_ai.secret_scrub import MODEL_TEXT_EVENT_KINDS, scrub_optional, scrub_value
 from soc_ai.so_client.fields import DETECTION_KINDS, detection_kind_of_alert_payload
-from soc_ai.store import authorized_activity, chat_memory
+from soc_ai.store import authorized_activity, chat_memory, first_line
 from soc_ai.store import event_at as event_at_rule
 from soc_ai.store.auth import utcnow
 from soc_ai.store.models import ChatMessage, Investigation, InvestigationEvent
@@ -288,6 +288,46 @@ def _replaces(other: Any, *, by_complete: bool = False) -> Any:
     )
 
 
+def waits_unsettled_sql(*, cleared: bool = False) -> Any:
+    """The SQL for a run that waits in Needs you with a verdict that is not settled.
+
+    The rule of the queue, and :func:`query_page` reads it for
+    ``needs_you_ids``: a real needs_more_info verdict that no later run
+    replaced and that no clear took out of Needs you. It reads no status. A
+    run that failed after its report keeps the verdict of the report, and it
+    waits. The close with no verdict reads this rule too
+    (:func:`waits_unsettled`), so the console offers the close for each run
+    that the queue holds by its verdict, and for no other run.
+
+    ``cleared`` reads the other side of the clear: a run that only a clear
+    holds out of Needs you. Such a run waits again when the clear goes, and
+    the put back of the console reads it.
+    """
+    mark = needs_you_cleared_sql()
+    return and_(
+        Investigation.is_fallback.isnot(True),
+        Investigation.verdict == "needs_more_info",
+        ~superseded_sql(),
+        mark if cleared else ~mark,
+    )
+
+
+async def waits_unsettled(db: AsyncSession, inv_id: str, *, cleared: bool = False) -> bool:
+    """Whether the run waits in Needs you with a verdict that is not settled.
+
+    :func:`waits_unsettled_sql` for one run. Needs you holds no backtest
+    replay (:func:`query_page` with its default ``include_backtest``), so a
+    replay does not wait. ``cleared`` asks whether the run waits again when
+    its clear goes.
+    """
+    found = await db.scalar(
+        select(Investigation.id).where(
+            Investigation.id == inv_id, waits_unsettled_sql(cleared=cleared), not_backtest()
+        )
+    )
+    return found is not None
+
+
 async def _observe_verdict(db: AsyncSession, inv: Investigation) -> None:
     """Write the alert observation for this verdict. Never fail the caller.
 
@@ -321,6 +361,13 @@ async def _observe_verdict(db: AsyncSession, inv: Investigation) -> None:
         return
     from soc_ai.hunting.sources import observe_alert_verdict  # noqa: PLC0415 - cycle
 
+    # The true ends of the run, as the run stored them: the source, the target
+    # and the host name. A lookup through an internal DNS server has no
+    # target, and the relay gets no observation and no lead
+    # (soc_ai.store.relay). A row of an older release reads its columns.
+    source, target = first_line.run_ends(inv)
+    via, _name = first_line.run_relay(inv)
+    hosts = [host for host in (source, target, inv.host_name) if host is None or host != via]
     try:
         await observe_alert_verdict(
             db,
@@ -328,7 +375,7 @@ async def _observe_verdict(db: AsyncSession, inv: Investigation) -> None:
             rule_name=inv.rule_name,
             verdict=inv.verdict,
             confidence=inv.confidence,
-            hosts=[inv.src_ip, inv.dest_ip, inv.host_name],
+            hosts=hosts,
             now=datetime.now(UTC),
         )
     except Exception:
@@ -696,22 +743,78 @@ def follow_up_id(inv: Any) -> str | None:
     return str(fid) if fid else None
 
 
-async def dismiss_error(db: AsyncSession, inv_id: str) -> Investigation | None:
-    """Stamp the operator's ack of a pipeline-error run.
+# The length of ``Investigation.error_dismissed_by`` (migration 0077).
+ERROR_DISMISSED_BY_MAX = 64
 
-    Idempotent: an already-dismissed row keeps its ORIGINAL timestamp (the first
-    ack is the auditable moment). Returns the row, or ``None`` if not found.
-    Whether the run actually IS a pipeline fallback is the caller's check —
-    this helper only records the ack.
+
+class ErrorDismissal(NamedTuple):
+    """The row after a Dismiss or an Undo, and whether this call changed it."""
+
+    row: Investigation
+    wrote: bool
+
+
+async def dismiss_error(db: AsyncSession, inv_id: str, *, by: str) -> ErrorDismissal | None:
+    """Stamp the operator's ack of a pipeline-error run, with its actor.
+
+    ``by`` is the caller (``identify_caller``): it lands in
+    ``error_dismissed_by``, cut to the column length. Idempotent: an
+    already-dismissed row keeps its ORIGINAL time and actor, so a repeat
+    press moves neither. The write is one conditional UPDATE, so of two
+    presses at once the first one stands and the second has ``wrote=False``.
+    After :func:`undo_dismiss_error` the next Dismiss stamps a new time and
+    a new actor. Returns ``None`` if not found. Whether the run actually IS
+    a pipeline fallback is the caller's check — this helper only records
+    the ack.
     """
     inv = await db.get(Investigation, inv_id)
     if inv is None:
         return None
+    # The session can hold the row from an earlier read of this request.
+    await db.refresh(inv)
+    wrote = False
     if inv.error_dismissed_at is None:
-        inv.error_dismissed_at = utcnow()
+        result = await db.execute(
+            sa_update(Investigation)
+            .where(Investigation.id == inv_id, Investigation.error_dismissed_at.is_(None))
+            .values(
+                error_dismissed_at=utcnow(),
+                error_dismissed_by=(by or "anonymous")[:ERROR_DISMISSED_BY_MAX],
+            )
+            .execution_options(synchronize_session=False)
+        )
+        wrote = bool(getattr(result, "rowcount", 0))
         await db.commit()
         await db.refresh(inv)
-    return inv
+    return ErrorDismissal(inv, wrote)
+
+
+async def undo_dismiss_error(db: AsyncSession, inv_id: str) -> ErrorDismissal | None:
+    """Take back the operator's ack of a pipeline-error run.
+
+    Writes NULL back to ``error_dismissed_at`` and ``error_dismissed_by``,
+    the state of the fields before the Dismiss, so every reader of the field
+    returns to its earlier answer. Idempotent: a row with no ack changes
+    nothing. Returns ``None`` if not found. The pipeline-error check is the
+    caller's, as for the Dismiss.
+    """
+    inv = await db.get(Investigation, inv_id)
+    if inv is None:
+        return None
+    # The session can hold the row from an earlier read of this request.
+    await db.refresh(inv)
+    wrote = False
+    if inv.error_dismissed_at is not None:
+        result = await db.execute(
+            sa_update(Investigation)
+            .where(Investigation.id == inv_id, Investigation.error_dismissed_at.isnot(None))
+            .values(error_dismissed_at=None, error_dismissed_by=None)
+            .execution_options(synchronize_session=False)
+        )
+        wrote = bool(getattr(result, "rowcount", 0))
+        await db.commit()
+        await db.refresh(inv)
+    return ErrorDismissal(inv, wrote)
 
 
 async def reap_stale_running(
@@ -1126,7 +1229,9 @@ async def failed_runs_for_alerts(
     return out
 
 
-async def standing_for_alerts(db: AsyncSession, alert_ids: list[str]) -> dict[str, Investigation]:
+async def standing_for_alerts(
+    db: AsyncSession, alert_ids: list[str], *, skip_fallback: bool = False
+) -> dict[str, Investigation]:
     """The newest COMPLETE, verdict-bearing run per alert: its standing verdict.
 
     The per-alert twin of :func:`latest_complete_for_rules`. A rule-keyed
@@ -1135,18 +1240,20 @@ async def standing_for_alerts(db: AsyncSession, alert_ids: list[str]) -> dict[st
     the lead. The Alerts row then opened a run its own page called superseded
     (dogfood 2026-10-19, R2-D3). Same filters as :func:`latest_for_alerts`,
     plus the complete-and-verdict rule of the standing verdict.
+
+    ``skip_fallback`` leaves pipeline fallbacks out, for a reader that ranks
+    verdicts: the verdict mix of an Alerts row leaves them out, so a later
+    fallback must not replace the run that the mix ranks.
     """
-    return await _latest_by(
-        db,
-        Investigation.alert_es_id,
-        alert_ids,
-        where=and_(
-            Investigation.status == "complete",
-            Investigation.verdict.is_not(None),
-            not_hunt_subject(),
-            not_backtest(),
-        ),
+    where = and_(
+        Investigation.status == "complete",
+        Investigation.verdict.is_not(None),
+        not_hunt_subject(),
+        not_backtest(),
     )
+    if skip_fallback:
+        where = and_(where, Investigation.is_fallback.isnot(True))
+    return await _latest_by(db, Investigation.alert_es_id, alert_ids, where=where)
 
 
 # The ``resolved_via`` values :func:`resolve` stamps for a person's verdict: a
@@ -2006,7 +2113,13 @@ MAX_PAGE_LIMIT = 500
 # worst verdict first, and the true positives in the order of their impact.
 SORT_NEWEST = "newest"
 SORT_VERDICT = "verdict"
-PAGE_SORTS: tuple[str, ...] = (SORT_NEWEST, SORT_VERDICT)
+# ``impact`` puts the true positives in the order of their impact, then the
+# newest first. Every other run comes after the true positives. The true
+# positive view of the console sorted each page of 50 rows by impact under a
+# header that said "When" (study 2026-11-22, B17). The order now holds
+# across the pages (lab round 2026-11-22, WI7).
+SORT_IMPACT = "impact"
+PAGE_SORTS: tuple[str, ...] = (SORT_NEWEST, SORT_VERDICT, SORT_IMPACT)
 
 # The time that the window of the list bounds and the order of the list reads.
 # ``event`` (the default) is the time of the event that a run judges
@@ -2076,6 +2189,30 @@ def _verdict_order_sql() -> list[Any]:
         else_=unknown,
     )
     return [verdict_rank, impact_rank]
+
+
+def _impact_order_sql() -> list[Any]:
+    """ORDER BY for ``sort=impact``: the true positives by impact, then the rest.
+
+    The impact ranks of :data:`IMPACT_ORDER`: succeeded, attempted, unknown,
+    none. A true positive that states no impact sorts as unknown. A run that
+    is no true positive, or a pipeline fallback, sorts after every true
+    positive, so a mixed list never reads a false positive as "unknown".
+    """
+    stated = impact_sql()
+    unknown = IMPACT_ORDER.index("unknown")
+    return [
+        case(
+            (Investigation.is_fallback.is_(True), len(IMPACT_ORDER)),
+            (Investigation.verdict != "true_positive", len(IMPACT_ORDER)),
+            *[
+                (stated == value, rank)
+                for rank, value in enumerate(IMPACT_ORDER)
+                if rank != unknown
+            ],
+            else_=unknown,
+        )
+    ]
 
 
 def _blank_verdict_sql() -> Any:
@@ -2200,9 +2337,11 @@ async def query_page(
     ``impacts`` keeps the true positives whose impact is one of the values
     (H2). ``unknown`` also matches a true positive that states no impact.
 
-    ``sort`` is ``newest`` (the default) or ``verdict``: the worst verdict
-    first, the true positives in the order of their impact, then the newest
-    first (:func:`_verdict_order_sql`).
+    ``sort`` is ``newest`` (the default), ``verdict`` or ``impact``.
+    ``verdict``: the worst verdict first, the true positives in the order of
+    their impact, then the newest first (:func:`_verdict_order_sql`).
+    ``impact``: the true positives in the order of their impact, then the
+    newest first, and every other run after them (:func:`_impact_order_sql`).
 
     ``include_backtest`` puts the backtest replays (:func:`is_backtest`) into
     the rows and the counts. Off by default: a replay is a measurement, and
@@ -2284,17 +2423,7 @@ async def query_page(
         # Eight of the ten such rows on production had a later run with a
         # settled verdict, and each one read as a decision (2026-11-13). A
         # verdict that a clear took out of Needs you waits on nobody too.
-        conds.append(
-            or_(
-                and_(
-                    not_fallback,
-                    Investigation.verdict == "needs_more_info",
-                    ~superseded_sql(),
-                    ~needs_you_cleared_sql(),
-                ),
-                Investigation.id.in_(list(needs_you_ids)),
-            )
-        )
+        conds.append(or_(waits_unsettled_sql(), Investigation.id.in_(list(needs_you_ids))))
     if primary_only:
         conds.append(~superseded_sql())
     if entity_keys is not None:
@@ -2322,7 +2451,13 @@ async def query_page(
     limit = max(1, min(limit, MAX_PAGE_LIMIT))
     offset = max(0, offset)
 
-    order: list[Any] = _verdict_order_sql() if sort == SORT_VERDICT else []
+    order: list[Any] = (
+        _verdict_order_sql()
+        if sort == SORT_VERDICT
+        else _impact_order_sql()
+        if sort == SORT_IMPACT
+        else []
+    )
     rows = list(
         (
             await db.scalars(
@@ -2993,6 +3128,129 @@ async def prior_outcomes(
         }
         for row in rows
     ]
+
+
+@dataclass(frozen=True)
+class EarlierVerdict:
+    """One earlier verdict of soc-ai on the same rule and pair."""
+
+    id: str
+    at: datetime | None
+    verdict: str
+    confidence: float | None
+    summary: str | None
+
+
+@dataclass(frozen=True)
+class EarlierVerdicts:
+    """The earlier verdicts on one rule and pair: a count for each verdict and the newest."""
+
+    counts: dict[str, int]
+    newest: list[EarlierVerdict]
+
+    @property
+    def total(self) -> int:
+        return sum(self.counts.values())
+
+
+async def earlier_verdicts(
+    db: AsyncSession,
+    *,
+    rule_name: str | None,
+    src_ip: str | None,
+    dest_ip: str | None,
+    alert_es_id: str | None,
+    alert_at: datetime | None,
+    window_days: int,
+    limit: int,
+) -> EarlierVerdicts | None:
+    """The verdicts that soc-ai gave earlier to this rule on this source and destination.
+
+    Only the exact tier of :func:`prior_outcomes`: the same rule, the same
+    source and the same destination, in that position. A reversed flow or one
+    shared endpoint is a different pair. The window is the ``window_days``
+    before the time of the alert, read on the event time of each row
+    (``event_at``, or ``created_at`` on a row with none). With no alert time the
+    window ends now.
+
+    A row counts when it is a complete alert investigation with a verdict. Out:
+    a promoted hunt finding or lead (its ``rule_name`` is a title), a run whose
+    subject is a hunt, a pipeline fallback, a backtest replay, a run marked as
+    a synthetic evaluation, and every run of the same alert, so a re-run does
+    not read its own earlier verdict.
+
+    Returns ``None`` when the alert has no rule or no full pair, or when no
+    row matches. Otherwise the count for each verdict over every match and the
+    newest ``limit`` rows, newest first.
+    """
+    if not rule_name or not src_ip or not dest_ip or limit <= 0:
+        return None
+    end = _naive_utc(alert_at) or utcnow()
+    start = end - timedelta(days=window_days)
+    at = func.coalesce(Investigation.event_at, Investigation.created_at)
+    where = [
+        # The equality prefix rides ix_investigations_similarity.
+        Investigation.rule_name == rule_name,
+        Investigation.src_ip == src_ip,
+        Investigation.dest_ip == dest_ip,
+        Investigation.status == "complete",
+        Investigation.verdict.is_not(None),
+        at >= start,
+        at <= end,
+        Investigation.is_fallback.isnot(True),
+        Investigation.is_synth_eval.isnot(True),
+        Investigation.kind.not_in(PROMOTED_KINDS),
+        not_hunt_subject(),
+        not_backtest(),
+    ]
+    if alert_es_id:
+        where.append(Investigation.alert_es_id != alert_es_id)
+    count_rows = (
+        await db.execute(
+            select(Investigation.verdict, func.count())
+            .where(*where)
+            .group_by(Investigation.verdict)
+        )
+    ).all()
+    counts = {str(v): int(n) for v, n in count_rows if v}
+    if not counts:
+        return None
+    rows = (
+        await db.execute(
+            select(
+                Investigation.id,
+                at.label("at"),
+                Investigation.verdict,
+                Investigation.confidence,
+                Investigation.summary,
+            )
+            .where(*where)
+            .order_by(at.desc(), Investigation.id.desc())
+            .limit(limit)
+        )
+    ).all()
+    return EarlierVerdicts(
+        counts=counts,
+        newest=[
+            EarlierVerdict(
+                id=str(r.id),
+                at=r.at,
+                verdict=str(r.verdict),
+                confidence=r.confidence,
+                summary=r.summary,
+            )
+            for r in rows
+        ],
+    )
+
+
+def _naive_utc(value: datetime | None) -> datetime | None:
+    """A time as naive UTC, the shape every stamp of the store holds."""
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        return value.astimezone(UTC).replace(tzinfo=None)
+    return value
 
 
 # How far back a community id still means "the same session". A community id is

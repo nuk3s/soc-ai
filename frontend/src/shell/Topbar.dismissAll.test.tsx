@@ -121,7 +121,8 @@ describe('the bell panel accounts for every unit of the badge', () => {
     expect(within(block).getByTestId('needs-you-review').textContent).toBe(
       '300 shadow hits to review, all unread',
     );
-    expect(screen.getByTestId('notif-summary').textContent).toBe('9 need you · 2 notifications');
+    // The block states the count: the header states the other rows only.
+    expect(screen.getByTestId('notif-summary').textContent).toBe('2 notifications');
     expect(bell().getAttribute('aria-label')).toBe('Notifications, 9 need you. 300 shadow hits to review');
   });
 

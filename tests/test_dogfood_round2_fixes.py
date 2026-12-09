@@ -101,7 +101,9 @@ def test_novelty_names_the_noun_and_counts_in_words() -> None:
 
 def test_off_hours_names_the_hour_not_the_cell() -> None:
     text = _phrase(Kind.OFF_HOURS, _dep("active_hours", 3, 12))
-    assert "03:00 UTC" in text and "cell" not in text
+    # The hour is local. A departure with no zone label claims no zone.
+    assert "03:00 in the local time of the analytic" in text and "cell" not in text
+    assert "UTC" not in text
 
 
 def test_rate_departures_state_the_numbers_instead_of_far_above() -> None:
@@ -135,8 +137,10 @@ def test_legacy_summaries_are_reworded_on_the_way_out() -> None:
         "active at hour 23 — outside this entity's measured hours (7 events)"
         " — against a baseline of 15 over 8d"
     )
+    # The hour is a local hour of the analytic, and the old row names no zone.
     assert reword_legacy_summary(hour) == (
-        "Active around 23:00 UTC. This host is not normally active then (7 events)."
+        "Active around 23:00 in the local time of the analytic. "
+        "This host is not normally active then (7 events)."
         " The baseline holds 15 values over 8 days."
     )
     above = "connection_rate in the off cell is far ABOVE its own median (129/h)"

@@ -5,8 +5,8 @@ import { getGridGaps } from '../lib/api';
 import { cn } from '../lib/cn';
 import { plural } from '../lib/plural';
 import { rangeToSinceUntil, utcStamp } from '../lib/timeRange';
-import type { GridGap } from '../lib/types';
-import { useAsync } from '../lib/useAsync';
+import type { GridGap, GridGaps } from '../lib/types';
+import { useAsync, type UseAsyncResult } from '../lib/useAsync';
 import { GridGapReviewDrawer } from './GridGapReview';
 import type { CustomRange } from './TimeRangeFilter';
 
@@ -31,7 +31,7 @@ import type { CustomRange } from './TimeRangeFilter';
 
 /** The strip re-reads the ledger on this cadence, so an open gap closes on
  *  screen within a few minutes of the grid coming back. */
-const REFETCH_MS = 300_000;
+export const REFETCH_MS = 300_000;
 
 /** A gap edge in the console's one absolute format, UTC with its zone:
  *  "2026-10-15 13:36 UTC". The strip said "Oct 18 14:00 UTC" above a
@@ -107,16 +107,20 @@ interface Props {
   range: string;
   custom?: CustomRange | null;
   className?: string;
+  /** The read of the page, when the page reads the same window. The strip
+   *  then sends no read of its own. The host page sent the same read twice. */
+  read?: UseAsyncResult<GridGaps>;
 }
 
-export function GridGapStrip({ range, custom, className }: Props) {
+export function GridGapStrip({ range, custom, className, read }: Props) {
   // The window converts INSIDE the loader. A preset then keeps the same deps
   // on every render, and each poll re-anchors "now".
-  const ledger = useAsync(
-    () => getGridGaps(rangeToSinceUntil(range, custom)),
-    [range, custom?.from, custom?.to],
-    { refetchInterval: REFETCH_MS },
+  const own = useAsync(
+    () => (read ? Promise.resolve(null) : getGridGaps(rangeToSinceUntil(range, custom))),
+    [range, custom?.from, custom?.to, read === undefined],
+    { refetchInterval: read ? undefined : REFETCH_MS },
   );
+  const ledger = read ?? own;
   // The gap whose review drawer is open. The drawer sits outside the strip, so
   // a read of the ledger after a mark does not close it.
   const [reviewing, setReviewing] = useState<number | null>(null);
@@ -133,11 +137,13 @@ export function GridGapStrip({ range, custom, className }: Props) {
           data-testid="grid-gap-strip"
           data-tour="grid-gap"
           className={cn(
-            'flex items-start gap-2 rounded-card border border-warn/30 bg-warn/[0.06] px-3.5 py-2.5 text-[12.5px] leading-[1.5] text-text-2',
+            // A note of a state of the grid, in the neutral frame. Amber
+            // marks a wait on the analyst (review 2026-12-05, hunt-f12).
+            'flex items-start gap-2 rounded-panel border border-border-2 bg-surface-1 px-3.5 py-2.5 text-body leading-[1.5] text-text-2',
             className,
           )}
         >
-          <AlertTriangle size={14} className="mt-[3px] flex-none text-warn" />
+          <AlertTriangle size={14} className="mt-1 flex-none text-dim" />
           <div className="min-w-0 flex-1">
             {gaps.map((gap) => {
               const toReview = gap.open ? 0 : (gap.hits_to_review ?? 0);

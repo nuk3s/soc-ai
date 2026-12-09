@@ -12,6 +12,9 @@ Placeholder grammar (intentionally minimal — not Jinja):
   the triage-target event in practice)
 - ``{{ same_as_triage }}`` → the triage target's community_id, joining
   supporting Zeek events back to the alert
+
+An event with ``repeat`` renders into ``repeat.count`` documents
+(:class:`soc_ai.eval.synth_loader.EventRepeat`).
 """
 
 from __future__ import annotations
@@ -197,6 +200,27 @@ def _stamp_synth_metadata(body: dict[str, Any], scenario: Scenario, plant_id: st
     body.setdefault("synth.scenario_version", scenario.version)
 
 
+def _copy_token(value: Any, number: int) -> Any:
+    """Write the copy number into the ``{n}`` token of a varied string value."""
+    return value.replace("{n}", str(number)) if isinstance(value, str) else value
+
+
+def _copies(event: EventTemplate) -> list[tuple[dict[str, Any], int]]:
+    """The field set and the time shift of each copy of ``event``.
+
+    One pair for an event with no ``repeat``.
+    """
+    if event.repeat is None:
+        return [(event.fields, 0)]
+    out: list[tuple[dict[str, Any], int]] = []
+    for k in range(event.repeat.count):
+        fields = dict(event.fields)
+        for name, values in event.repeat.vary.items():
+            fields[name] = _copy_token(values[k % len(values)], k + 1)
+        out.append((fields, k * event.repeat.step_seconds))
+    return out
+
+
 def _render_event(
     event: EventTemplate,
     *,
@@ -204,10 +228,11 @@ def _render_event(
     run_time: datetime,
     triage_community_id: str | None,
     plant_id: str | None = None,
+    fields: dict[str, Any] | None = None,
 ) -> RenderedDoc:
     # First pass: substitute non-community-id placeholders.
     pre_rendered: dict[str, Any] = {}
-    for key, value in event.fields.items():
+    for key, value in (event.fields if fields is None else fields).items():
         if isinstance(value, str) and _COMMUNITY_ID_RE.match(value):
             # Defer — needs other fields rendered first.
             pre_rendered[key] = value
@@ -240,14 +265,15 @@ def render_scenario(
 
     The triage-target event is rendered first so its community_id is
     available when supporting events resolve ``{{ same_as_triage }}``.
-    The returned list preserves the scenario's authored event order.
+    The returned list preserves the scenario's authored event order. The copies
+    of a repeated event stay together, in copy order.
 
     ``plant_id`` overrides the ``synth.scenario_id`` stamp (see
     :func:`_stamp_synth_metadata`); ``None`` keeps the scenario's own id.
     """
     triage_idx = next((i for i, e in enumerate(scenario.events) if e.is_triage_target), None)
 
-    docs: list[RenderedDoc | None] = [None] * len(scenario.events)
+    docs: list[list[RenderedDoc]] = [[] for _ in scenario.events]
     triage_community_id: str | None = None
     if triage_idx is not None:
         # Rendered FIRST so its community_id is available when supporting
@@ -260,7 +286,7 @@ def render_scenario(
             plant_id=plant_id,
         )
         triage_community_id = triage_doc.body.get("network.community_id")
-        docs[triage_idx] = triage_doc
+        docs[triage_idx] = [triage_doc]
     # No triage target is legal for a spec_journey scenario: the case the whole
     # declarative catalog exists for is telemetry that never becomes an alert,
     # so there is no alert document to anchor on. A scenario in that shape may
@@ -270,12 +296,16 @@ def render_scenario(
     for i, event in enumerate(scenario.events):
         if i == triage_idx:
             continue
-        docs[i] = _render_event(
-            event,
-            scenario=scenario,
-            run_time=run_time,
-            triage_community_id=triage_community_id,
-            plant_id=plant_id,
-        )
+        docs[i] = [
+            _render_event(
+                event,
+                scenario=scenario,
+                run_time=run_time + timedelta(seconds=shift),
+                triage_community_id=triage_community_id,
+                plant_id=plant_id,
+                fields=fields,
+            )
+            for fields, shift in _copies(event)
+        ]
 
-    return [d for d in docs if d is not None]
+    return [doc for copies in docs for doc in copies]

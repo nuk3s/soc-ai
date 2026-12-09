@@ -101,3 +101,22 @@ describe('entity links on the investigation page', () => {
     expect(segs.filter((s) => s.t === 'entity').map((s) => s.v)).toEqual(['10.0.0.1']);
   });
 });
+
+// triage-w12 (review 2026-12-06). The server writes "—" for an empty source
+// or destination. The alert details made it an underlined accent link.
+describe('an empty end in the alert details', () => {
+  it('is a plain faint dash and no link', () => {
+    mount(inv({ alert: { rule: 'Grid Node Login Failure', src: '—', dst: '—', proto: '', action: 'allowed', count: 1 } }));
+    const empties = screen.getAllByTestId('endpoint-empty');
+    expect(empties.length).toBeGreaterThanOrEqual(2);
+    for (const e of empties) {
+      expect(e.textContent).toBe('—');
+      expect(e.closest('a')).toBeNull();
+    }
+  });
+
+  it('NEGATIVE CONTROL: an address stays a link', () => {
+    mount(inv());
+    expect(screen.queryByTestId('endpoint-empty')).toBeNull();
+  });
+});

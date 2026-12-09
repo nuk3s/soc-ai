@@ -100,23 +100,19 @@ function rowTag(row: IdentifierRow): TagTone {
 
 function Tag({ tone }: { tone: TagTone }) {
   return (
-    <span
-      className="flex-none rounded-chip border px-1.5 py-[1.5px] text-[9.5px] font-semibold uppercase tracking-[.04em]"
-      style={{ color: tone.color, background: tone.bg, borderColor: tone.border }}
-    >
-      {tone.label}
-    </span>
+    // The origin of an entry is a fact: plain dim text with no box.
+    <span className="flex-none text-meta text-dim first-letter:uppercase">{tone.label}</span>
   );
 }
 
 const ctrlBtn =
-  'rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-text hover:border-accent disabled:opacity-40 disabled:cursor-not-allowed';
+  'rounded-control border border-border-strong bg-surface-3 px-3 py-1 text-meta font-semibold text-text hover:border-accent disabled:opacity-40 disabled:cursor-not-allowed';
 
 const bulkBtn =
-  'rounded-[7px] border border-border-strong bg-surface-3 px-[9px] py-[3px] text-[11px] font-semibold text-dim hover:border-accent hover:text-text';
+  'rounded-control border border-border-strong bg-surface-3 px-2 py-1 text-micro font-semibold text-dim hover:border-accent hover:text-text';
 
 const dangerBtn =
-  'rounded-[7px] border px-[9px] py-[3px] text-[11px] font-semibold text-danger hover:bg-[rgba(240,68,56,.12)]';
+  'rounded-control border px-2 py-1 text-micro font-semibold text-danger hover:bg-[rgba(240,68,56,.12)]';
 
 export function ManagedList({
   title,
@@ -205,7 +201,7 @@ export function ManagedList({
 
   return (
     <div className="mb-3">
-      <div className="mb-1.5 text-[12.5px] font-semibold text-text-2">{title}</div>
+      <div className="mb-1.5 text-body font-semibold text-text-2">{title}</div>
 
       {searchable && (
         <div className="mb-1.5 flex items-center gap-2.5">
@@ -217,10 +213,10 @@ export function ManagedList({
               // A new filter means a new result set — re-collapse to pageSize.
               setExpanded(false);
             }}
-            className="w-[240px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-[12.5px] text-text outline-none focus:border-accent"
+            className="w-[240px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent"
           />
           {query !== '' && (
-            <span className="text-[11.5px] text-faint">
+            <span className="text-meta text-faint">
               {`${filtered.length} of ${rows.length} shown`}
             </span>
           )}
@@ -228,8 +224,8 @@ export function ManagedList({
       )}
 
       {bulk && (shownIds.length > 0 || selectedCount > 0) && (
-        <div className="mb-1.5 flex flex-wrap items-center gap-2.5 rounded-card border border-border bg-surface-2 px-[15px] py-[7px]">
-          <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-dim">
+        <div className="mb-1.5 flex flex-wrap items-center gap-2.5 rounded-panel border border-border bg-surface-2 px-4 py-2">
+          <label className="flex cursor-pointer items-center gap-2 text-meta text-dim">
             <input
               type="checkbox"
               aria-label="Select all shown"
@@ -241,7 +237,7 @@ export function ManagedList({
           </label>
           {selectedCount > 0 && (
             <>
-              <span className="text-[11.5px] font-semibold text-text-2">
+              <span className="text-meta font-semibold text-text-2">
                 {selectedCount} selected
               </span>
               <div className="ml-auto flex items-center gap-1.5">
@@ -295,7 +291,7 @@ export function ManagedList({
         </div>
       )}
 
-      <div className="overflow-hidden rounded-card border border-border bg-surface-1">
+      <div className="overflow-hidden rounded-panel border border-border bg-surface-1">
         {rows.length === 0 ? (
           <EmptyState>No {title.toLowerCase()} yet.</EmptyState>
         ) : filtered.length === 0 ? (
@@ -310,7 +306,7 @@ export function ManagedList({
             return (
               <div
                 key={row.id ?? `static:${row.value}`}
-                className="flex items-center gap-3 border-b border-border-faint px-[15px] py-[11px] last:border-0"
+                className="flex items-center gap-3 border-b border-border-faint px-4 py-3 last:border-0"
               >
                 {/* Only a mutable row with a real id can be acted on in bulk;
                     the rest keep a spacer so every value stays in one column. */}
@@ -330,14 +326,14 @@ export function ManagedList({
                   <div className="flex flex-wrap items-center gap-2">
                     <span
                       className={
-                        'break-all font-mono text-[12.5px] ' + (active ? 'text-text' : 'text-faint')
+                        'break-all font-mono text-body ' + (active ? 'text-text' : 'text-faint')
                       }
                     >
                       {row.value}
                     </span>
                     <Tag tone={tone} />
                   </div>
-                  {prov && <div className="mt-1 text-[11.5px] text-faint">{prov}</div>}
+                  {prov && <div className="mt-1 text-meta text-faint">{prov}</div>}
                 </div>
                 <div className="flex flex-none items-center gap-2">
                   <div className="flex flex-col items-end gap-0.5">
@@ -347,13 +343,13 @@ export function ManagedList({
                       onChange={(next) => row.id != null && onSetActive(row.id, next)}
                       label={`Active: ${row.value}`}
                     />
-                    {!row.mutable && <span className="text-[10px] text-faint">always on</span>}
+                    {!row.mutable && <span className="text-micro text-faint">always on</span>}
                   </div>
                   {/* Manual rows: hard DELETE (backend 409s on a detected id). */}
                   {row.mutable && row.source === 'manual' && row.id != null && (
                     <button
                       onClick={() => onRemove(row.id as number)}
-                      className="rounded-[7px] border px-[11px] py-[5px] text-[11.5px] font-semibold text-danger hover:bg-[rgba(240,68,56,.12)]"
+                      className="rounded-control border px-3 py-1 text-meta font-semibold text-danger hover:bg-[rgba(240,68,56,.12)]"
                       style={{ borderColor: 'rgba(240,68,56,.3)' }}
                     >
                       Remove
@@ -369,14 +365,14 @@ export function ManagedList({
                             onDismiss(row.id as number);
                             setPendingDismiss(null);
                           }}
-                          className="rounded-[7px] border px-[11px] py-[5px] text-[11.5px] font-semibold text-danger hover:bg-[rgba(240,68,56,.12)]"
+                          className="rounded-control border px-3 py-1 text-meta font-semibold text-danger hover:bg-[rgba(240,68,56,.12)]"
                           style={{ borderColor: 'rgba(240,68,56,.3)' }}
                         >
                           Confirm
                         </button>
                         <button
                           onClick={() => setPendingDismiss(null)}
-                          className="rounded-[7px] border border-border-strong bg-surface-3 px-[9px] py-[5px] text-[11.5px] font-semibold text-dim hover:text-text"
+                          className="rounded-control border border-border-strong bg-surface-3 px-2 py-1 text-meta font-semibold text-dim hover:text-text"
                         >
                           Cancel
                         </button>
@@ -385,7 +381,7 @@ export function ManagedList({
                       <button
                         onClick={() => setPendingDismiss(row.id as number)}
                         title="Dismiss removes this suggestion permanently. Add it again by hand to restore it."
-                        className="rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-dim hover:border-accent hover:text-text"
+                        className="rounded-control border border-border-strong bg-surface-3 px-3 py-1 text-meta font-semibold text-dim hover:border-accent hover:text-text"
                       >
                         Dismiss
                       </button>
@@ -400,7 +396,7 @@ export function ManagedList({
           {pageable && (
             <button
               onClick={() => setExpanded((prev) => !prev)}
-              className="w-full px-[15px] py-[9px] text-center text-[11.5px] font-semibold text-dim hover:bg-surface-2 hover:text-text"
+              className="w-full px-4 py-2 text-center text-meta font-semibold text-dim hover:bg-surface-2 hover:text-text"
             >
               {expanded ? `Show first ${pageSize}` : `Show all ${filtered.length}`}
             </button>
@@ -418,7 +414,7 @@ export function ManagedList({
           onKeyDown={(e) => {
             if (e.key === 'Enter') submit();
           }}
-          className="w-[240px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-[12.5px] text-text outline-none focus:border-accent"
+          className="w-[240px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent"
         />
         <button onClick={submit} disabled={!value.trim()} className={ctrlBtn}>
           + add

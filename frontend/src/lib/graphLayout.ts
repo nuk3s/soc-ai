@@ -8,7 +8,7 @@
 //
 // Every node label is part of the node box. The layout separates boxes, never
 // points, so a label cannot sit on top of another node or another label. The
-// label font is JetBrains Mono, a monospace face with an advance of 0.6 em, so
+// label font is IBM Plex Mono, a monospace face with an advance of 0.6 em, so
 // the width of a line is known from its length before anything renders.
 //
 // d3-force places a free graph. The "ring" mode places one subject node in
@@ -33,6 +33,9 @@ export interface GraphLine {
   text: string;
   /** primary: the name. secondary: a fact under it. threat: a red fact. */
   tone?: 'primary' | 'secondary' | 'threat';
+  /** The line is a sentence, such as the title of a finding. It reads in
+   *  sans. Mono is for data only: an address, a name, a count (round 3, H11). */
+  prose?: boolean;
 }
 
 export interface GraphNodeView {
@@ -96,12 +99,65 @@ export interface GraphView {
 
 // ---- text metrics ---------------------------------------------------------------
 
-/** Font size, advance per character and line height for each label tone. */
+/** Font size, advance per character and line height for each label tone.
+ *  Every tone is 11 px, the floor of the type scale (text-micro): a fact
+ *  under a name was 10 px (review 2026-12-05, shell-f9). The advance is
+ *  0.6 em of IBM Plex Mono. */
 export const LINE_METRICS = {
   primary: { font: 11, advance: 6.6, height: 15 },
-  secondary: { font: 10, advance: 6, height: 13 },
-  threat: { font: 10, advance: 6, height: 13 },
+  secondary: { font: 11, advance: 6.6, height: 15 },
+  threat: { font: 11, advance: 6.6, height: 15 },
 } as const;
+
+/** The metrics of a sentence line: 12 px sans (text-meta). The browser
+ *  measures each sentence on a canvas. A test has no canvas, and the layout
+ *  then takes a fixed advance of 0.6 em, wider than any line of IBM Plex
+ *  Sans. */
+export const PROSE_METRICS = { font: 12, advance: 7.2, height: 16 } as const;
+
+/** The CSS font of a sentence line, for the canvas. */
+const PROSE_FONT = `${PROSE_METRICS.font}px "IBM Plex Sans", system-ui, sans-serif`;
+
+const proseWidths = new Map<string, number>();
+let proseContext: CanvasRenderingContext2D | null | undefined;
+
+/** The width of a sentence in pixels: measured on a canvas in the browser,
+ *  else the fixed advance. */
+export function proseWidth(text: string): number {
+  if (proseContext === undefined) {
+    // jsdom has no canvas, and its getContext logs an error.
+    const jsdom = typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent);
+    proseContext = !jsdom && typeof document !== 'undefined' ? document.createElement('canvas').getContext('2d') : null;
+    if (proseContext) proseContext.font = PROSE_FONT;
+  }
+  if (!proseContext) return text.length * PROSE_METRICS.advance;
+  const known = proseWidths.get(text);
+  if (known !== undefined) return known;
+  const w = proseContext.measureText(text).width;
+  // A width measured before IBM Plex Sans loads comes from the fallback
+  // font. It is not kept, so the next layout measures again (review
+  // hunt-r8).
+  if (proseFontReady()) proseWidths.set(text, w);
+  return w;
+}
+
+/** True when the sans font of a sentence line has loaded, or when the
+ *  browser cannot say. */
+function proseFontReady(): boolean {
+  const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
+  if (!fonts || typeof fonts.check !== 'function') return true;
+  try {
+    return fonts.check(PROSE_FONT);
+  } catch {
+    return true;
+  }
+}
+
+/** The metrics of one line: a sentence reads in sans, every other line in
+ *  mono at its tone. */
+export function lineMetrics(line: GraphLine): { font: number; height: number } {
+  return line.prose ? PROSE_METRICS : LINE_METRICS[line.tone ?? 'primary'];
+}
 
 /** The rendered label pads each line with 4px on each side. The estimate also
  *  takes 6% on top of the advance, for a fallback face if the web font fails. */
@@ -113,6 +169,7 @@ const RING_ROOM = 12;
 const LABEL_GAP = 4;
 
 export function lineWidth(line: GraphLine): number {
+  if (line.prose) return Math.ceil(proseWidth(line.text) * WIDTH_SAFETY) + LINE_PAD_X;
   const m = LINE_METRICS[line.tone ?? 'primary'];
   return Math.ceil(line.text.length * m.advance * WIDTH_SAFETY) + LINE_PAD_X;
 }
@@ -121,7 +178,7 @@ export function lineWidth(line: GraphLine): number {
 export function nodeBox(node: Pick<GraphNodeView, 'size' | 'lines'>): { w: number; h: number; shapeBox: number } {
   const shapeBox = node.size + RING_ROOM;
   const textW = node.lines.reduce((max, l) => Math.max(max, lineWidth(l)), 0);
-  const textH = node.lines.reduce((sum, l) => sum + LINE_METRICS[l.tone ?? 'primary'].height, 0);
+  const textH = node.lines.reduce((sum, l) => sum + lineMetrics(l).height, 0);
   return {
     w: Math.max(shapeBox, textW),
     h: shapeBox + (node.lines.length ? LABEL_GAP + textH : 0),
@@ -327,6 +384,150 @@ export function anyOverlap(boxes: { x: number; y: number; w: number; h: number }
   return false;
 }
 
+/** True when the segment from (x1, y1) to (x2, y2) passes through the
+ *  rectangle. Liang-Barsky clipping. */
+export function segmentHitsRect(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  r: { left: number; top: number; right: number; bottom: number },
+): boolean {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  let t0 = 0;
+  let t1 = 1;
+  const edges: [number, number][] = [
+    [-dx, x1 - r.left],
+    [dx, r.right - x1],
+    [-dy, y1 - r.top],
+    [dy, r.bottom - y1],
+  ];
+  for (const [p, q] of edges) {
+    if (p === 0) {
+      if (q < 0) return false;
+      continue;
+    }
+    const t = q / p;
+    if (p < 0) {
+      if (t > t1) return false;
+      if (t > t0) t0 = t;
+    } else {
+      if (t < t0) return false;
+      if (t < t1) t1 = t;
+    }
+  }
+  return t1 - t0 > 1e-6;
+}
+
+/** Above this many labelled boxes, the layout keeps the first side of each
+ *  label (review hunt-r8). */
+export const LABEL_SIDE_LIMIT = 150;
+
+/** The label rectangle of a box on one side of its shape, inset by 1 px. */
+function labelRect(b: Box, above: boolean): { left: number; top: number; right: number; bottom: number } {
+  const top = above ? b.y - b.h / 2 : b.y - b.h / 2 + b.shapeBox;
+  const bottom = above ? b.y + b.h / 2 - b.shapeBox : b.y + b.h / 2;
+  return { left: b.x - b.w / 2 + 1, top: top + 1, right: b.x + b.w / 2 - 1, bottom: bottom - 1 };
+}
+
+/** The centre of the shape of a box with its label on one side. */
+function shapeCentreY(b: Box, above: boolean): number {
+  return above ? b.y + b.h / 2 - b.shapeBox / 2 : b.y - b.h / 2 + b.shapeBox / 2;
+}
+
+/**
+ * Put each label above or below its shape, on the side where fewer edges
+ * cross a label. The boxes do not move, so no two labels overlap after it as
+ * before it. A few greedy sweeps settle the choice.
+ */
+function chooseLabelSides(
+  boxes: Box[],
+  edges: GraphEdgeView[],
+  byId: Map<string, Box>,
+  labelBoxes: Map<string, Box>,
+) {
+  const labelled = boxes.filter((b) => b.h > b.shapeBox + 0.5);
+  if (!labelled.length || !edges.length) return;
+  // A large map keeps the first side of each label. The sweeps cost about
+  // half the layout at 300 nodes, on the main thread (review hunt-r8).
+  if (labelled.length > LABEL_SIDE_LIMIT) return;
+  const side = new Map(boxes.map((b) => [b.id, b.labelAbove]));
+  const centre = (b: Box) => ({ x: b.x, y: shapeCentreY(b, side.get(b.id) ?? false) });
+  type Seg = { a: { x: number; y: number }; b: { x: number; y: number }; ends: [string, string] };
+  // The segments of one edge, from the shape centres and through a label
+  // box when the edge has one.
+  const edgeSegments = (e: GraphEdgeView): Seg[] => {
+    const s = byId.get(e.source)!;
+    const t = byId.get(e.target)!;
+    const lb = labelBoxes.get(e.id);
+    const ends: [string, string] = [e.source, e.target];
+    if (lb) {
+      return [
+        { a: centre(s), b: { x: lb.x, y: lb.y }, ends },
+        { a: { x: lb.x, y: lb.y }, b: centre(t), ends },
+      ];
+    }
+    return [{ a: centre(s), b: centre(t), ends }];
+  };
+  // The segments of every edge, built once. A flip of one label moves only
+  // the segments of the edges of its box, so only those are built again
+  // (review hunt-r8). The rebuild of every segment on each cost call was
+  // O(edges) per call.
+  const segs: Seg[][] = edges.map(edgeSegments);
+  const edgesOf = new Map<string, number[]>();
+  edges.forEach((e, i) => {
+    for (const end of [e.source, e.target]) {
+      const list = edgesOf.get(end);
+      if (list) list.push(i);
+      else edgesOf.set(end, [i]);
+    }
+  });
+  const rebuildFor = (id: string) => {
+    for (const i of edgesOf.get(id) ?? []) segs[i] = edgeSegments(edges[i]);
+  };
+  // The crossings that the side of one label decides: every edge over its
+  // label, and its own edges over every label.
+  const cost = (b: Box) => {
+    let n = 0;
+    const own = labelRect(b, side.get(b.id) ?? false);
+    for (const list of segs) {
+      for (const sg of list) {
+        if (segmentHitsRect(sg.a.x, sg.a.y, sg.b.x, sg.b.y, own)) n += 1;
+      }
+    }
+    for (const i of edgesOf.get(b.id) ?? []) {
+      for (const sg of segs[i]) {
+        for (const o of labelled) {
+          if (o === b) continue;
+          if (segmentHitsRect(sg.a.x, sg.a.y, sg.b.x, sg.b.y, labelRect(o, side.get(o.id) ?? false))) n += 1;
+        }
+      }
+    }
+    return n;
+  };
+  for (let sweep = 0; sweep < 3; sweep++) {
+    let changed = false;
+    for (const b of labelled) {
+      const now = side.get(b.id) ?? false;
+      const keep = cost(b);
+      side.set(b.id, !now);
+      rebuildFor(b.id);
+      const flip = cost(b);
+      if (flip < keep) changed = true;
+      else {
+        side.set(b.id, now);
+        rebuildFor(b.id);
+      }
+    }
+    if (!changed) break;
+  }
+  for (const b of boxes) {
+    b.labelAbove = side.get(b.id) ?? false;
+    b.shapeY = b.labelAbove ? b.h / 2 - b.shapeBox / 2 : b.shapeBox / 2 - b.h / 2;
+  }
+}
+
 /** The distance from a shape centre to its outline along a unit direction. */
 function clipRadius(b: Box, ux: number, uy: number): number {
   const half = b.size / 2 + (b.ringed ? 5 : 1);
@@ -345,7 +546,11 @@ const r1 = (n: number) => Math.round(n * 10) / 10;
  * Place a view. Deterministic: d3-force seeds its jitter from a fixed
  * generator, and every start position comes from the input order.
  */
-export function layoutGraph(view: Pick<GraphView, 'nodes' | 'edges' | 'layout'>): GraphLayout {
+export function layoutGraph(
+  view: Pick<GraphView, 'nodes' | 'edges' | 'layout'>,
+  /** `labelSides: false` keeps the first side of each label, for a test. */
+  opts: { labelSides?: boolean } = {},
+): GraphLayout {
   const known = new Set(view.nodes.map((n) => n.id));
   const edges = view.edges.filter((e) => known.has(e.source) && known.has(e.target) && e.source !== e.target);
 
@@ -434,6 +639,9 @@ export function layoutGraph(view: Pick<GraphView, 'nodes' | 'edges' | 'layout'>)
       }
     }
   }
+  // Each label then takes the side of its shape where fewer edges cross it.
+  // The hunt map drew labels on its edges (round 3, H11).
+  if (opts.labelSides !== false) chooseLabelSides(boxes, edges, byId, labelBoxes);
 
   // Translate so the drawing starts at the margin.
   let minX = Infinity;

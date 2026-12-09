@@ -855,14 +855,14 @@ def test_h6_wmi_cradle_alert_gets_no_benign_template() -> None:
     assert cv is None, f"h6's triage alert matched template {cv.template_id!r}"
 
 
-def test_b5_wmi_inventory_twin_also_loses_the_zero_tool_fast_path() -> None:
-    """b5 puts the IDENTICAL analytic rule on the wire as h6 — by the scenario's
-    own design "the rule cannot tell them apart". Any alert-level guard that
-    blocks h6 therefore blocks b5 too. This is the accepted, deliberate cost of
-    the fix: b5 is dispositioned benign from evidence (management-source role,
-    41-host fan-out, zero downstream egress) inside an investigation, not from
-    locality with zero tool calls. Pinned so the trade-off stays visible."""
-    alert = _rendered_triage_alert("b5-sanctioned-wmi-inventory.yaml")
+def test_h8_wmi_inventory_twin_also_loses_the_zero_tool_fast_path() -> None:
+    """h8 (b5 before 2026-11-21) puts the IDENTICAL analytic rule on the wire
+    as h6 — by the scenario's own design the rule cannot separate the two.
+    Any alert-level guard that blocks h6 therefore blocks h8 too. The verdict
+    of h8 comes from evidence inside an investigation (the hourly history, the
+    fan-out, no authorization record), never from locality with zero tool
+    calls. Pinned so the trade-off stays visible."""
+    alert = _rendered_triage_alert("h8-wmi-inventory-no-authorization.yaml")
     cv = match_decision_template(_ctx(alert))
     assert cv is None
 

@@ -52,7 +52,6 @@ from soc_ai.store.models import (
     Investigation,
     Lead,
 )
-from soc_ai.tools.online import is_internal_ip
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -107,6 +106,11 @@ class EntitySummaryOut(BaseModel):
     openLeadCount: int = 0
     # Observations on the entity in the last 30 days, from every source.
     observationCount: int = 0
+    # The true positive investigations that name the entity and wait on a
+    # decision, by the rule of Needs you at any age. Null when the read of
+    # that rule failed: the page then states no wait (walk 2026-12-06,
+    # objects-w6).
+    waitingCount: int | None = None
 
 
 class EntityOut(BaseModel):
@@ -222,6 +226,46 @@ async def _investigations(
         )
     ).one()
     return list(rows.all()), int(total or 0), int(true_positives or 0)
+
+
+async def _waiting(request: Request, db: AsyncSession, keys: Sequence[str]) -> int | None:
+    """The investigations of *keys* that wait on a decision, by the rule of Needs you.
+
+    The rule is :func:`routes_meta.request_needs_you_runs` at any age, the one
+    that the Hosts list and the sidebar count read. The match is the match of
+    :func:`_investigations`, so the count is a part of the investigation
+    count of the page. A failed read gives None: the page cannot say that
+    nothing waits.
+
+    The scan reads in a session of its own. On PostgreSQL a SQL error inside
+    the scan, such as a statement timeout, aborts the transaction of its
+    session, and the next read of the page then failed with
+    InFailedSqlTransaction (skeptic round 4, objects-w6).
+    :func:`routes_threats._older_waiting` does the same.
+    """
+    from soc_ai.api.webui import routes_meta  # noqa: PLC0415 - cycle
+
+    try:
+        async with request.app.state.db_sessionmaker() as scan_db:
+            waits = await routes_meta.request_needs_you_runs(request, scan_db, since=None)
+    except Exception:  # a failed scan is no count
+        _LOGGER.warning("entity page: the read of the waiting investigations failed", exc_info=True)
+        return None
+    ids = sorted(waits)
+    if not ids:
+        return 0
+    match = inv_svc.entity_match_sql(keys)
+    total = 0
+    for start in range(0, len(ids), 500):
+        total += int(
+            await db.scalar(
+                select(func.count(Investigation.id)).where(
+                    match, Investigation.id.in_(ids[start : start + 500])
+                )
+            )
+            or 0
+        )
+    return total
 
 
 def _lead_pairs(lead: Lead) -> list[tuple[str, str]]:
@@ -361,9 +405,16 @@ def _entity_type(
     domain_count: int,
     settings: Settings,
 ) -> EntityType:
-    """What the value is, in the words the page uses."""
+    """What the value is, in the words the page uses.
+
+    An address is internal when it is inside the configured internal ranges,
+    the rule of the hunt graph and the Threats direction. The egress predicate
+    of the online lookups (``is_internal_ip``) also holds every address that is
+    not global, so the page called a documentation address of an attacker
+    internal (walk 2026-11-23, O1).
+    """
     if kind == "ip":
-        return "address" if is_internal_ip(value, settings) else "external_address"
+        return "address" if settings.network_is_internal(value) else "external_address"
     if hint == "user":
         return "user"
     if hint == "domain":
@@ -427,6 +478,7 @@ async def get_entity(
         keys = await _machine_keys(db, value, machine)
         aliases = keys[1:]
         investigations, investigation_total, true_positives = await _investigations(db, keys)
+        waiting = await _waiting(request, db, keys)
         leads = await _leads_naming(db, value, aliases)
         observed, observed_kinds, obs_first, obs_last = await _observations_naming(
             db, value, since=since, aliases=aliases
@@ -513,6 +565,7 @@ async def get_entity(
             leadCount=len(leads),
             openLeadCount=sum(1 for lead, _ in leads if _open(lead)),
             observationCount=observed,
+            waitingCount=waiting,
         ),
     )
 
@@ -550,7 +603,7 @@ async def entity_refs(
             continue
         seen.add(value.casefold())
         if _is_ip(value):
-            entity_type = "address" if is_internal_ip(value, settings) else "external_address"
+            entity_type = "address" if settings.network_is_internal(value) else "external_address"
         elif hint in ("user", "domain"):
             entity_type = hint
         else:
@@ -779,7 +832,7 @@ async def search_entities(
                 break
             if await host_machines.resolve_membership(db, ip) is not None:
                 continue
-            internal = is_internal_ip(ip, settings)
+            internal = settings.network_is_internal(ip)
             hits.append(
                 EntitySearchHitOut(
                     type="address" if internal else "external_address",

@@ -4,6 +4,7 @@
 //  (5) the list preview stripped the leading `# Title` heading so the row no
 //      longer repeats its own title verbatim on the line beneath it.
 import { fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 
 const RUNBOOK = vi.hoisted(() => ({
@@ -27,7 +28,17 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getRunbooks: vi.fn().mockResolvedValue([RUNBOOK]),
 }));
 
-import { Runbooks } from './Runbooks';
+import { Runbooks as RunbooksPage } from './Runbooks';
+
+// The page keeps its scroll place for Back (lib/pageScroll.ts), so it reads
+// the router. The app mounts every page under the router.
+function Runbooks() {
+  return (
+    <MemoryRouter>
+      <RunbooksPage />
+    </MemoryRouter>
+  );
+}
 
 describe('Runbooks list rows', () => {
   it('opens the editor when the card title/body is clicked (not just Edit)', async () => {
@@ -63,5 +74,22 @@ describe('Runbooks list rows', () => {
     render(<Runbooks />);
     await screen.findByText(/searches the runbooks and cites the best match/);
     expect(document.body.textContent).not.toContain('lookup_runbook');
+  });
+});
+
+// shell-product-z2 (review 2026-12-06): the search field was 34 px and the
+// header buttons were 28 px. The other page headers use the md size of 32 px.
+describe('the Runbooks header and search', () => {
+  it('sets the header buttons to the md size and the search to 32 px', async () => {
+    render(<Runbooks />);
+    const search = await screen.findByTestId('runbooks-search');
+    expect(search.className).toContain('h-8');
+    // NEGATIVE CONTROL: the vertical padding that made the field 34 px is gone.
+    expect(search.className).not.toContain('py-1.5');
+    for (const name of [/Import files/, /Load starter pack/, /Draft from history/, /New runbook/]) {
+      const button = screen.getByRole('button', { name });
+      expect(button.className).toContain('h-8');
+      expect(button.className).not.toContain('h-7');
+    }
   });
 });

@@ -202,7 +202,7 @@ describe('StatusJobsPanel', () => {
     for (const name of NAMES) expect(state(name)).toBe('on');
     expect(lastRun('Continuous Auto-Investigate')).toHaveTextContent('8m ago');
     expect(lastRun('Continuous Auto-Investigate').getAttribute('title')).toMatch(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
-    expect(result('Continuous Auto-Investigate')).toHaveTextContent('The last run investigated 4 alerts.');
+    expect(result('Continuous Auto-Investigate')).toHaveTextContent('The last batch checked 8 alerts. It investigated 4.');
     expect(result('Dossier sweep')).toHaveTextContent('The last sweep finished with no error.');
     expect(result('Discovery scan')).toHaveTextContent('The last scan finished with no error.');
     expect(result('Nightly quality eval')).toHaveTextContent('The last eval wrote a trend point.');
@@ -252,7 +252,7 @@ describe('StatusJobsPanel', () => {
     mount();
     await loaded();
     expect(state('Continuous Auto-Investigate')).toBe('failed');
-    expect(result('Continuous Auto-Investigate')).toHaveTextContent('The last run could not read the grid.');
+    expect(result('Continuous Auto-Investigate')).toHaveTextContent('The last batch could not read the grid.');
     expect(result('Continuous Auto-Investigate').getAttribute('title')).toContain('severity critical');
   });
 
@@ -262,12 +262,21 @@ describe('StatusJobsPanel', () => {
     await loaded();
     expect(state('Continuous Auto-Investigate')).toBe('failed');
     expect(result('Continuous Auto-Investigate')).toHaveTextContent(
-      'The last run investigated 3 alerts. 2 investigations failed.',
+      'The last batch checked 8 alerts. It investigated 3. 2 investigations failed.',
     );
   });
 
   it('a running job reads running, whatever its last result', async () => {
-    vi.mocked(getAutoTriageStatus).mockResolvedValue({ ...TRIAGE, active: true, hunted: 1, total: 5 });
+    // A batch in progress: the server cleared finished_at and keeps the
+    // finish of the last batch in last_finished_at (SH3).
+    vi.mocked(getAutoTriageStatus).mockResolvedValue({
+      ...TRIAGE,
+      active: true,
+      hunted: 1,
+      total: 5,
+      finished_at: null,
+      last_finished_at: iso(8 * MIN),
+    });
     vi.mocked(getQualityEvalStatus).mockResolvedValue({
       running: true,
       last_run: null,
@@ -278,9 +287,74 @@ describe('StatusJobsPanel', () => {
     await loaded();
     expect(state('Continuous Auto-Investigate')).toBe('running');
     expect(result('Continuous Auto-Investigate')).toHaveTextContent(
-      'A run is in progress. It investigated 1 of 5 alerts.',
+      'A batch is in progress. It investigated 1 of 5 alerts.',
     );
+    expect(lastRun('Continuous Auto-Investigate')).toHaveTextContent('8m ago');
     expect(state('Nightly quality eval')).toBe('running');
+  });
+
+  // Usability study 2026-11-22, E3. During a batch of 139 skipped alerts the
+  // row read "running · never · A run is in progress. It investigated 0 of 0
+  // alerts." The Dashboard named the batch of 6 minutes before.
+  it('keeps the finish of the last batch during a batch, and states what the batch checked (SH3)', async () => {
+    vi.mocked(getAutoTriageStatus).mockResolvedValue({
+      ...TRIAGE,
+      active: true,
+      total: 0,
+      hunted: 0,
+      skipped: 139,
+      finished_at: null,
+      last_finished_at: iso(6 * MIN),
+    });
+    const first = mount();
+    await loaded();
+    expect(state('Continuous Auto-Investigate')).toBe('running');
+    expect(lastRun('Continuous Auto-Investigate')).toHaveTextContent('6m ago');
+    expect(result('Continuous Auto-Investigate')).toHaveTextContent(
+      'A batch is in progress. It checked 139 alerts. None needs an investigation.',
+    );
+    expect(result('Continuous Auto-Investigate').textContent).not.toContain('0 of 0');
+    first.unmount();
+
+    // The batch reads the grid: the counts are still those of the last batch.
+    vi.mocked(getAutoTriageStatus).mockResolvedValue({ ...TRIAGE, active: true, last_finished_at: TRIAGE.finished_at });
+    const second = mount();
+    await loaded();
+    expect(result('Continuous Auto-Investigate')).toHaveTextContent('A batch is in progress. It reads the alerts.');
+    expect(lastRun('Continuous Auto-Investigate')).toHaveTextContent('8m ago');
+    second.unmount();
+
+    // Between batches the row states the batch as the Dashboard does.
+    vi.mocked(getAutoTriageStatus).mockResolvedValue({
+      ...TRIAGE,
+      total: 0,
+      hunted: 0,
+      skipped: 139,
+      last_finished_at: TRIAGE.finished_at,
+    });
+    mount();
+    await loaded();
+    expect(state('Continuous Auto-Investigate')).toBe('on');
+    expect(result('Continuous Auto-Investigate')).toHaveTextContent('The last batch checked 139 alerts. It investigated 0.');
+  });
+
+  it('states never during the first batch, and for an older server that sends no last finish', async () => {
+    // NEGATIVE CONTROL: no batch finished, so the row invents no time.
+    vi.mocked(getAutoTriageStatus).mockResolvedValue({
+      ...TRIAGE,
+      active: true,
+      finished_at: null,
+      last_finished_at: null,
+    });
+    const first = mount();
+    await loaded();
+    expect(lastRun('Continuous Auto-Investigate')).toHaveTextContent('never');
+    first.unmount();
+    const { last_finished_at: _gone, ...older } = { ...TRIAGE, active: true, finished_at: null, last_finished_at: null };
+    vi.mocked(getAutoTriageStatus).mockResolvedValue(older);
+    mount();
+    await loaded();
+    expect(lastRun('Continuous Auto-Investigate')).toHaveTextContent('never');
   });
 
   it('a sweep or a scan that recorded errors reads failed with the count', async () => {
@@ -443,7 +517,7 @@ describe('StatusJobsPanel', () => {
     // The status reads are open to an analyst. The on/off switch is not, so
     // the state stays unknown and the result still says what the run did.
     expect(state('Continuous Auto-Investigate')).toBe('unknown');
-    expect(result('Continuous Auto-Investigate')).toHaveTextContent('The last run investigated 4 alerts.');
+    expect(result('Continuous Auto-Investigate')).toHaveTextContent('The last batch checked 8 alerts. It investigated 4.');
     expect(state('Dossier sweep')).toBe('unknown');
     // The audit route carries its own switch, so that row can say on.
     expect(state('Audit chain check')).toBe('on');
@@ -530,7 +604,7 @@ describe('StatusJobsPanel Auto-Investigate health', () => {
     await loaded();
     expect(state('Continuous Auto-Investigate')).toBe('failed');
     expect(result('Continuous Auto-Investigate')).toHaveTextContent(
-      'The last run started no investigation. 2 alerts reached the retry limit.',
+      'The last batch checked 2 alerts. It investigated 0. 2 alerts reached the retry limit.',
     );
     second.unmount();
 
@@ -539,7 +613,7 @@ describe('StatusJobsPanel Auto-Investigate health', () => {
     await loaded();
     expect(state('Continuous Auto-Investigate')).toBe('failed');
     expect(result('Continuous Auto-Investigate')).toHaveTextContent(
-      'The last run investigated 4 alerts. 1 alert reached the retry limit.',
+      'The last batch checked 8 alerts. It investigated 4. 1 alert reached the retry limit.',
     );
   });
 
@@ -557,7 +631,7 @@ describe('StatusJobsPanel Auto-Investigate health', () => {
     await loaded();
     expect(state('Continuous Auto-Investigate')).toBe('on');
     expect(result('Continuous Auto-Investigate')).toHaveTextContent(
-      'The last run started no investigation. 2 failed alerts wait to retry.',
+      'The last batch checked 2 alerts. It investigated 0. 2 failed alerts wait to retry.',
     );
     expect(result('Continuous Auto-Investigate').textContent).not.toContain('found no alert');
     first.unmount();
@@ -573,7 +647,7 @@ describe('StatusJobsPanel Auto-Investigate health', () => {
     await loaded();
     expect(state('Continuous Auto-Investigate')).toBe('failed');
     expect(result('Continuous Auto-Investigate')).toHaveTextContent(
-      'The last run started no investigation. 1 failed alert waits to retry. 1 alert reached the retry limit.',
+      'The last batch checked 2 alerts. It investigated 0. 1 failed alert waits to retry. 1 alert reached the retry limit.',
     );
   });
 });

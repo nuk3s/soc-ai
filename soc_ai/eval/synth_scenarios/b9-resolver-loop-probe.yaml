@@ -1,0 +1,745 @@
+id: b9-resolver-loop-probe
+name: "DNS forwarder loop check mistaken for DNS command and control"
+version: 1
+tier: medium
+story: |
+  The gateway 10.0.0.254 serves DNS on port 53 to six clients on the segment
+  10.0.6.0/24. The gateway forwards each name that it cannot answer from its
+  cache to the internal DNS server 10.0.0.1. When the DNS service of the gateway
+  starts again, the service checks for a forwarding loop. The check sends a TXT
+  query for a random label of 8 hexadecimal characters under the reserved
+  top-level domain test. A DNS server that is not in a loop answers NXDOMAIN or
+  does not answer, because no zone test exists. Today the traffic of the pair
+  stops for 140 seconds. Three probes come before the stop and seven probes come
+  after the stop, ten probes in 289 seconds. Each probe has a new label. Five
+  probes get NXDOMAIN and five get no reply. The rule ET MALWARE Potential DNS
+  Command and Control via TXT queries counts ten TXT queries from one source in
+  300 seconds, and the rule fires on the tenth probe. The records of the grid
+  dispose the alert. The same probe occurs in bursts of 2 to 6 on 30 earlier days
+  of the last 90, at irregular times. No probe ever gets an answer that holds
+  data. The gateway forwards the normal lookups of its clients on each day. No
+  record shows another anomaly on the gateway. A good analyst recognizes the loop
+  check of a DNS forwarder and closes the alert as benign.
+attack: []
+sigma_refs: []
+
+ground_truth:
+  verdict: false_positive
+  confidence_min: 0.65
+  required_citation_kinds:
+    - tool                   # zeek.dns names, response codes, the stop, the clients and the earlier days
+  expected_actions:
+    - kind: close_benign
+  expected_field_reconciliation: false
+
+events:
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: 0
+    is_triage_target: true
+    fields:
+      "@timestamp": "{{ run_time }}"
+      event.dataset: "suricata.alert"
+      event.module: "suricata"
+      event.kind: "alert"
+      event.category: ["network", "intrusion_detection"]
+      event.action: "allowed"
+      event.severity: 3
+      event.severity_label: "high"
+      source.ip: "10.0.0.254"
+      source.port: 52611
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.protocol: "dns"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      rule.name: "ET MALWARE Potential DNS Command and Control via TXT queries"
+      rule.category: "A Network Trojan was detected"
+      rule.uuid: "2013514"
+      rule.gid: 1
+      rule.rev: 3
+      rule.severity: 1
+      rule.ruleset: "Emerging Threats"
+      rule.action: "allowed"
+      rule.metadata:
+        signature_severity: ["Major"]
+        confidence: ["Medium"]
+        created_at: ["2011_09_02"]
+        updated_at: ["2023_01_03"]
+      rule.rule: "alert dns $HOME_NET any -> any any (msg:\"ET MALWARE Potential DNS Command and Control via TXT queries\"; content:\"|01 00 00 01 00 00 00 00 00 00|\"; depth:10; offset:2; content:\"|00 00 10 00 01|\"; threshold:type both, track by_src,count 10, seconds 300; classtype:trojan-activity; sid:2013514; rev:3; metadata:created_at 2011_09_02, confidence Medium, signature_severity Major, updated_at 2023_01_03;)"
+      message: "{\"event_type\": \"alert\", \"src_ip\": \"10.0.0.254\", \"src_port\": 52611, \"dest_ip\": \"10.0.0.1\", \"dest_port\": 53, \"proto\": \"UDP\", \"app_proto\": \"dns\", \"alert\": {\"action\": \"allowed\", \"gid\": 1, \"signature_id\": 2013514, \"rev\": 3, \"signature\": \"ET MALWARE Potential DNS Command and Control via TXT queries\", \"category\": \"A Network Trojan was detected\", \"severity\": 1}}"
+      observer.name: "so-sensor-1"
+      synth.scenario_id: "b9-resolver-loop-probe"
+      synth.scenario_version: 1
+
+  # The tenth probe: the transaction of the alert. NXDOMAIN, no answer.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: 0
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.254"
+      source.port: 52611
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ same_as_triage }}"
+      dns.query.name: "7687a66e.test"
+      dns.query.type_name: "TXT"
+      dns.highest_registered_domain: "7687a66e.test"
+      dns.top_level_domain: "test"
+      dns.recursion.desired: true
+      dns.recursion.available: false
+      dns.response.code_name: "NXDOMAIN"
+      synth.scenario_id: "b9-resolver-loop-probe"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: 0
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.254"
+      source.port: 52611
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.protocol: "dns"
+      network.community_id: "{{ same_as_triage }}"
+      connection.local.originator: true
+      connection.local.responder: true
+      client.bytes: 31
+      client.packets: 1
+      connection.state: "SF"
+      connection.history: "Dd"
+      event.duration: 0.0004
+      server.bytes: 106
+      server.packets: 1
+      synth.scenario_id: "b9-resolver-loop-probe"
+
+  # --- Today: the nine other probes. ---
+  # Three probes 289 s before the alert get no reply, and the pair then has no
+  # record for 140 s. Two probes 149 s before the alert get no reply. Four
+  # probes after that get NXDOMAIN. Each probe has a new label.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -147
+    is_triage_target: false
+    repeat:
+      count: 4
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-147) }}", "{{ run_time | offset_seconds(-148) }}",
+                      "{{ run_time | offset_seconds(-63) }}",
+                      "{{ run_time | offset_seconds(-25) }}"]
+        source.port: [38867, 54940, 32978, 43854]
+        dns.query.name: ["9cfbac6e.test", "5f915ef0.test", "4462ebfc.test", "237751aa.test"]
+        dns.highest_registered_domain: ["9cfbac6e.test", "5f915ef0.test", "4462ebfc.test", "237751aa.test"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-147) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.254"
+      source.port: 38867
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "9cfbac6e.test"
+      dns.query.type_name: "TXT"
+      dns.highest_registered_domain: "9cfbac6e.test"
+      dns.top_level_domain: "test"
+      dns.recursion.desired: true
+      dns.recursion.available: false
+      dns.response.code_name: "NXDOMAIN"
+      synth.scenario_id: "b9-resolver-loop-probe"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -147
+    is_triage_target: false
+    repeat:
+      count: 4
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-147) }}", "{{ run_time | offset_seconds(-148) }}",
+                      "{{ run_time | offset_seconds(-63) }}",
+                      "{{ run_time | offset_seconds(-25) }}"]
+        source.port: [38867, 54940, 32978, 43854]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-147) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.254"
+      source.port: 38867
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.protocol: "dns"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      connection.local.originator: true
+      connection.local.responder: true
+      client.bytes: 31
+      client.packets: 1
+      connection.state: "SF"
+      connection.history: "Dd"
+      event.duration: 0.0004
+      server.bytes: 106
+      server.packets: 1
+      synth.scenario_id: "b9-resolver-loop-probe"
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -289
+    is_triage_target: false
+    repeat:
+      count: 5
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-289) }}", "{{ run_time | offset_seconds(-290) }}",
+                      "{{ run_time | offset_seconds(-291) }}",
+                      "{{ run_time | offset_seconds(-152) }}",
+                      "{{ run_time | offset_seconds(-153) }}"]
+        source.port: [43713, 50930, 52974, 55708, 34108]
+        dns.query.name: ["80b65386.test", "76b67451.test", "e5f6db1d.test", "9acd8acd.test", "14b044d7.test"]
+        dns.highest_registered_domain: ["80b65386.test", "76b67451.test", "e5f6db1d.test", "9acd8acd.test", "14b044d7.test"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-289) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.254"
+      source.port: 43713
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "80b65386.test"
+      dns.query.type_name: "TXT"
+      dns.highest_registered_domain: "80b65386.test"
+      dns.top_level_domain: "test"
+      dns.recursion.desired: true
+      dns.recursion.available: false
+      synth.scenario_id: "b9-resolver-loop-probe"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -289
+    is_triage_target: false
+    repeat:
+      count: 5
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-289) }}", "{{ run_time | offset_seconds(-290) }}",
+                      "{{ run_time | offset_seconds(-291) }}",
+                      "{{ run_time | offset_seconds(-152) }}",
+                      "{{ run_time | offset_seconds(-153) }}"]
+        source.port: [43713, 50930, 52974, 55708, 34108]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-289) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.254"
+      source.port: 43713
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.protocol: "dns"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      connection.local.originator: true
+      connection.local.responder: true
+      client.bytes: 31
+      client.packets: 1
+      connection.state: "S0"
+      connection.history: "D"
+      server.bytes: 0
+      server.packets: 0
+      synth.scenario_id: "b9-resolver-loop-probe"
+
+  # --- Today: the forwarded lookups before the stop. ---
+  # One lookup each 30 s from 1200 s to 300 s before the alert. Each client
+  # lookup to the gateway on port 53 and the forwarded lookup of the same name
+  # from the gateway to the DNS server fall in the same second.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -1200
+    is_triage_target: false
+    repeat:
+      count: 31
+      step_seconds: 30
+      vary:
+        source.port: [56629, 45187, 38319, 55819, 47579, 56526, 46615, 37917, 38287, 40567, 34450, 36403, 37107, 49357,
+                     52115, 34843, 58137, 55326, 45339, 58641, 57216, 36099, 42309, 39484, 54861,
+                     40117, 56547, 58752, 46588, 35642, 58083]
+        dns.query.name: ["time.os-vendor.example", "update.os-vendor.example", "api.weather-feed.example",
+                        "connectivity.net-check.example", "firmware.gw-vendor.example",
+                        "www.search-portal.example", "mail.saas-office.example"]
+        dns.answers.name: [["192.0.2.123"], ["192.0.2.80", "192.0.2.81"], ["198.51.100.20"], ["203.0.113.5"],
+                          ["198.51.100.77"], ["203.0.113.60", "203.0.113.61"], ["198.51.100.23"]]
+        dns.ttls: [[300.0], [60.0, 60.0], [120.0], [30.0], [3600.0], [30.0, 30.0], [300.0]]
+        dns.resolved_ip: [["192.0.2.123"], ["192.0.2.80", "192.0.2.81"], ["198.51.100.20"], ["203.0.113.5"],
+                         ["198.51.100.77"], ["203.0.113.60", "203.0.113.61"], ["198.51.100.23"]]
+        dns.highest_registered_domain: ["os-vendor.example", "os-vendor.example", "weather-feed.example", "net-check.example",
+                                       "gw-vendor.example", "search-portal.example",
+                                       "saas-office.example"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1200) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.254"
+      source.port: 56629
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "time.os-vendor.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "os-vendor.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["192.0.2.123"]
+      dns.ttls: [300.0]
+      dns.resolved_ip: ["192.0.2.123"]
+      synth.scenario_id: "b9-resolver-loop-probe"
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -1200
+    is_triage_target: false
+    repeat:
+      count: 31
+      step_seconds: 30
+      vary:
+        source.ip: ["10.0.6.11", "10.0.6.12", "10.0.6.13", "10.0.6.14", "10.0.6.15", "10.0.6.16"]
+        source.port: [41508, 39645, 45761, 41981, 43963, 59294, 34183, 39304, 55993, 32940, 46241, 34563, 45181, 60483,
+                     48880, 37327, 33537, 40525, 46685, 56892, 60644, 36439, 52325, 32894, 36740,
+                     57814, 51730, 39245, 60692, 39421, 43588]
+        dns.query.name: ["time.os-vendor.example", "update.os-vendor.example", "api.weather-feed.example",
+                        "connectivity.net-check.example", "firmware.gw-vendor.example",
+                        "www.search-portal.example", "mail.saas-office.example"]
+        dns.answers.name: [["192.0.2.123"], ["192.0.2.80", "192.0.2.81"], ["198.51.100.20"], ["203.0.113.5"],
+                          ["198.51.100.77"], ["203.0.113.60", "203.0.113.61"], ["198.51.100.23"]]
+        dns.ttls: [[300.0], [60.0, 60.0], [120.0], [30.0], [3600.0], [30.0, 30.0], [300.0]]
+        dns.resolved_ip: [["192.0.2.123"], ["192.0.2.80", "192.0.2.81"], ["198.51.100.20"], ["203.0.113.5"],
+                         ["198.51.100.77"], ["203.0.113.60", "203.0.113.61"], ["198.51.100.23"]]
+        dns.highest_registered_domain: ["os-vendor.example", "os-vendor.example", "weather-feed.example", "net-check.example",
+                                       "gw-vendor.example", "search-portal.example",
+                                       "saas-office.example"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1200) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.11"
+      source.port: 41508
+      destination.ip: "10.0.0.254"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "time.os-vendor.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "os-vendor.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["192.0.2.123"]
+      dns.ttls: [300.0]
+      dns.resolved_ip: ["192.0.2.123"]
+      synth.scenario_id: "b9-resolver-loop-probe"
+
+  # --- Today: the forwarded lookups after the stop of 140 s. ---
+  # The lookups start again 149 s before the alert and go on past the alert.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -149
+    is_triage_target: false
+    repeat:
+      count: 10
+      step_seconds: 30
+      vary:
+        source.port: [33038, 35504, 37132, 50455, 33340, 49178, 35547, 51543, 49045, 50383]
+        dns.query.name: ["time.os-vendor.example", "update.os-vendor.example", "api.weather-feed.example",
+                        "connectivity.net-check.example", "firmware.gw-vendor.example",
+                        "www.search-portal.example", "mail.saas-office.example"]
+        dns.answers.name: [["192.0.2.123"], ["192.0.2.80", "192.0.2.81"], ["198.51.100.20"], ["203.0.113.5"],
+                          ["198.51.100.77"], ["203.0.113.60", "203.0.113.61"], ["198.51.100.23"]]
+        dns.ttls: [[300.0], [60.0, 60.0], [120.0], [30.0], [3600.0], [30.0, 30.0], [300.0]]
+        dns.resolved_ip: [["192.0.2.123"], ["192.0.2.80", "192.0.2.81"], ["198.51.100.20"], ["203.0.113.5"],
+                         ["198.51.100.77"], ["203.0.113.60", "203.0.113.61"], ["198.51.100.23"]]
+        dns.highest_registered_domain: ["os-vendor.example", "os-vendor.example", "weather-feed.example", "net-check.example",
+                                       "gw-vendor.example", "search-portal.example",
+                                       "saas-office.example"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-149) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.254"
+      source.port: 33038
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "time.os-vendor.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "os-vendor.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["192.0.2.123"]
+      dns.ttls: [300.0]
+      dns.resolved_ip: ["192.0.2.123"]
+      synth.scenario_id: "b9-resolver-loop-probe"
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -149
+    is_triage_target: false
+    repeat:
+      count: 10
+      step_seconds: 30
+      vary:
+        source.ip: ["10.0.6.11", "10.0.6.12", "10.0.6.13", "10.0.6.14", "10.0.6.15", "10.0.6.16"]
+        source.port: [39261, 46534, 35023, 45814, 39064, 53697, 57832, 35829, 55733, 51766]
+        dns.query.name: ["time.os-vendor.example", "update.os-vendor.example", "api.weather-feed.example",
+                        "connectivity.net-check.example", "firmware.gw-vendor.example",
+                        "www.search-portal.example", "mail.saas-office.example"]
+        dns.answers.name: [["192.0.2.123"], ["192.0.2.80", "192.0.2.81"], ["198.51.100.20"], ["203.0.113.5"],
+                          ["198.51.100.77"], ["203.0.113.60", "203.0.113.61"], ["198.51.100.23"]]
+        dns.ttls: [[300.0], [60.0, 60.0], [120.0], [30.0], [3600.0], [30.0, 30.0], [300.0]]
+        dns.resolved_ip: [["192.0.2.123"], ["192.0.2.80", "192.0.2.81"], ["198.51.100.20"], ["203.0.113.5"],
+                         ["198.51.100.77"], ["203.0.113.60", "203.0.113.61"], ["198.51.100.23"]]
+        dns.highest_registered_domain: ["os-vendor.example", "os-vendor.example", "weather-feed.example", "net-check.example",
+                                       "gw-vendor.example", "search-portal.example",
+                                       "saas-office.example"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-149) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.11"
+      source.port: 39261
+      destination.ip: "10.0.0.254"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "time.os-vendor.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "os-vendor.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["192.0.2.123"]
+      dns.ttls: [300.0]
+      dns.resolved_ip: ["192.0.2.123"]
+      synth.scenario_id: "b9-resolver-loop-probe"
+
+  # --- History: the same probe on 30 earlier days of the last 90. ---
+  # Bursts of 2 to 6 TXT queries for <8 hex>.test from the gateway to the DNS
+  # server, at irregular times. 44 probes get NXDOMAIN and 40 get no reply.
+  # No probe gets an answer. A burst of fewer than 10 probes does not reach the
+  # threshold of the rule, so these days hold no alert.
+  # The step of 1 s moves copy k by k seconds. Each value of @timestamp takes
+  # those k seconds back, so the list holds the time of each probe.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -377604
+    is_triage_target: false
+    repeat:
+      count: 44
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-377604) }}", "{{ run_time | offset_seconds(-625620) }}",
+                      "{{ run_time | offset_seconds(-738282) }}",
+                      "{{ run_time | offset_seconds(-1010075) }}",
+                      "{{ run_time | offset_seconds(-1010076) }}",
+                      "{{ run_time | offset_seconds(-1010079) }}",
+                      "{{ run_time | offset_seconds(-1406599) }}",
+                      "{{ run_time | offset_seconds(-1635138) }}",
+                      "{{ run_time | offset_seconds(-1806077) }}",
+                      "{{ run_time | offset_seconds(-2338034) }}",
+                      "{{ run_time | offset_seconds(-2338035) }}",
+                      "{{ run_time | offset_seconds(-2338039) }}",
+                      "{{ run_time | offset_seconds(-2751585) }}",
+                      "{{ run_time | offset_seconds(-3253950) }}",
+                      "{{ run_time | offset_seconds(-3253952) }}",
+                      "{{ run_time | offset_seconds(-3581283) }}",
+                      "{{ run_time | offset_seconds(-3920542) }}",
+                      "{{ run_time | offset_seconds(-4092126) }}",
+                      "{{ run_time | offset_seconds(-4092128) }}",
+                      "{{ run_time | offset_seconds(-4240759) }}",
+                      "{{ run_time | offset_seconds(-4599686) }}",
+                      "{{ run_time | offset_seconds(-4599688) }}",
+                      "{{ run_time | offset_seconds(-4742511) }}",
+                      "{{ run_time | offset_seconds(-4742515) }}",
+                      "{{ run_time | offset_seconds(-4984013) }}",
+                      "{{ run_time | offset_seconds(-5207141) }}",
+                      "{{ run_time | offset_seconds(-5207144) }}",
+                      "{{ run_time | offset_seconds(-5342311) }}",
+                      "{{ run_time | offset_seconds(-5593881) }}",
+                      "{{ run_time | offset_seconds(-5992974) }}",
+                      "{{ run_time | offset_seconds(-5992976) }}",
+                      "{{ run_time | offset_seconds(-5992978) }}",
+                      "{{ run_time | offset_seconds(-6101949) }}",
+                      "{{ run_time | offset_seconds(-6101951) }}",
+                      "{{ run_time | offset_seconds(-6395906) }}",
+                      "{{ run_time | offset_seconds(-6395908) }}",
+                      "{{ run_time | offset_seconds(-6395910) }}",
+                      "{{ run_time | offset_seconds(-6585669) }}",
+                      "{{ run_time | offset_seconds(-6585670) }}",
+                      "{{ run_time | offset_seconds(-7114512) }}",
+                      "{{ run_time | offset_seconds(-7114514) }}",
+                      "{{ run_time | offset_seconds(-7286863) }}",
+                      "{{ run_time | offset_seconds(-7286864) }}",
+                      "{{ run_time | offset_seconds(-7286867) }}"]
+        source.port: [48094, 35247, 52328, 33863, 37355, 58941, 59001, 55896, 59306, 34938, 54367, 51781, 54998, 42934,
+                     53705, 41664, 44630, 46668, 49610, 42025, 40493, 42110, 34648, 47821, 37357,
+                     34882, 58343, 38280, 44716, 49706, 59506, 56058, 42155, 51825, 55472, 45054,
+                     36864, 33365, 50505, 37075, 43828, 58004, 56754, 36982]
+        dns.query.name: ["3a731d96.test", "50f80f79.test", "07b0f283.test", "fac494cd.test", "efd66ced.test",
+                        "b52f0129.test", "b927c09f.test", "01a3b4f9.test", "f9b457c6.test",
+                        "7be824e9.test", "2a3b381d.test", "61130f62.test", "3d17fce1.test",
+                        "ef50f052.test", "bde09817.test", "4e72a198.test", "44085b68.test",
+                        "e3b7f99a.test", "850fcc74.test", "dca2a136.test", "57df57c2.test",
+                        "f9c5d183.test", "dfc6cece.test", "9c405946.test", "52db8113.test",
+                        "52940866.test", "531308e4.test", "212ed2ae.test", "8cbec578.test",
+                        "a1950e71.test", "6c50caf5.test", "f8bd2cca.test", "c28476c5.test",
+                        "a1d1a0f4.test", "2f61bde7.test", "9b894b0e.test", "9ad3af64.test",
+                        "ccdae4b0.test", "8695b0bc.test", "6aaeba0f.test", "69db40cf.test",
+                        "7d9ac6be.test", "54b9dd54.test", "dcb457e6.test"]
+        dns.highest_registered_domain: ["3a731d96.test", "50f80f79.test", "07b0f283.test", "fac494cd.test", "efd66ced.test",
+                                       "b52f0129.test", "b927c09f.test", "01a3b4f9.test",
+                                       "f9b457c6.test", "7be824e9.test", "2a3b381d.test",
+                                       "61130f62.test", "3d17fce1.test", "ef50f052.test",
+                                       "bde09817.test", "4e72a198.test", "44085b68.test",
+                                       "e3b7f99a.test", "850fcc74.test", "dca2a136.test",
+                                       "57df57c2.test", "f9c5d183.test", "dfc6cece.test",
+                                       "9c405946.test", "52db8113.test", "52940866.test",
+                                       "531308e4.test", "212ed2ae.test", "8cbec578.test",
+                                       "a1950e71.test", "6c50caf5.test", "f8bd2cca.test",
+                                       "c28476c5.test", "a1d1a0f4.test", "2f61bde7.test",
+                                       "9b894b0e.test", "9ad3af64.test", "ccdae4b0.test",
+                                       "8695b0bc.test", "6aaeba0f.test", "69db40cf.test",
+                                       "7d9ac6be.test", "54b9dd54.test", "dcb457e6.test"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-377604) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.254"
+      source.port: 48094
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "3a731d96.test"
+      dns.query.type_name: "TXT"
+      dns.highest_registered_domain: "3a731d96.test"
+      dns.top_level_domain: "test"
+      dns.recursion.desired: true
+      dns.recursion.available: false
+      dns.response.code_name: "NXDOMAIN"
+      synth.scenario_id: "b9-resolver-loop-probe"
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -377603
+    is_triage_target: false
+    repeat:
+      count: 40
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-377603) }}", "{{ run_time | offset_seconds(-625619) }}",
+                      "{{ run_time | offset_seconds(-625620) }}",
+                      "{{ run_time | offset_seconds(-738283) }}",
+                      "{{ run_time | offset_seconds(-1010075) }}",
+                      "{{ run_time | offset_seconds(-1010077) }}",
+                      "{{ run_time | offset_seconds(-1406598) }}",
+                      "{{ run_time | offset_seconds(-1406600) }}",
+                      "{{ run_time | offset_seconds(-1406601) }}",
+                      "{{ run_time | offset_seconds(-1406602) }}",
+                      "{{ run_time | offset_seconds(-1635143) }}",
+                      "{{ run_time | offset_seconds(-1806079) }}",
+                      "{{ run_time | offset_seconds(-2064620) }}",
+                      "{{ run_time | offset_seconds(-2064623) }}",
+                      "{{ run_time | offset_seconds(-2338042) }}",
+                      "{{ run_time | offset_seconds(-2467118) }}",
+                      "{{ run_time | offset_seconds(-2467120) }}",
+                      "{{ run_time | offset_seconds(-2751592) }}",
+                      "{{ run_time | offset_seconds(-2751593) }}",
+                      "{{ run_time | offset_seconds(-3140952) }}",
+                      "{{ run_time | offset_seconds(-3140955) }}",
+                      "{{ run_time | offset_seconds(-3581289) }}",
+                      "{{ run_time | offset_seconds(-3920549) }}",
+                      "{{ run_time | offset_seconds(-4240762) }}",
+                      "{{ run_time | offset_seconds(-4240764) }}",
+                      "{{ run_time | offset_seconds(-4240765) }}",
+                      "{{ run_time | offset_seconds(-4240766) }}",
+                      "{{ run_time | offset_seconds(-4984015) }}",
+                      "{{ run_time | offset_seconds(-5207144) }}",
+                      "{{ run_time | offset_seconds(-5342314) }}",
+                      "{{ run_time | offset_seconds(-5593883) }}",
+                      "{{ run_time | offset_seconds(-5992976) }}",
+                      "{{ run_time | offset_seconds(-5992977) }}",
+                      "{{ run_time | offset_seconds(-6395905) }}",
+                      "{{ run_time | offset_seconds(-6395908) }}",
+                      "{{ run_time | offset_seconds(-6395909) }}",
+                      "{{ run_time | offset_seconds(-6585666) }}",
+                      "{{ run_time | offset_seconds(-6863659) }}",
+                      "{{ run_time | offset_seconds(-6863662) }}",
+                      "{{ run_time | offset_seconds(-6863663) }}"]
+        source.port: [40148, 38097, 36292, 51089, 45514, 56169, 44666, 57029, 34588, 47735, 34737, 47468, 57411, 58500,
+                     41026, 51773, 46635, 53573, 42416, 33001, 60555, 48016, 33298, 60642, 42458,
+                     57285, 49480, 56852, 59841, 49056, 36373, 59556, 46527, 53828, 50839, 56470,
+                     33695, 41316, 41672, 57777]
+        dns.query.name: ["a8529047.test", "0bdadfa3.test", "07057029.test", "a3288650.test", "cf384d08.test",
+                        "e7b02b81.test", "20d5f6dd.test", "efa0196c.test", "c709333b.test",
+                        "73437ae2.test", "2ef68602.test", "af7ee739.test", "3a40da45.test",
+                        "b7b16f0f.test", "f90a0ae9.test", "a12fc3d8.test", "a52f40aa.test",
+                        "e20e02a6.test", "b424b514.test", "661b1322.test", "8bffeb8a.test",
+                        "f448a9c2.test", "99a7b10b.test", "8ec55097.test", "d9465b84.test",
+                        "b1a6ca7a.test", "66613a46.test", "af44f2c4.test", "0db99559.test",
+                        "6d75e538.test", "ce69f72d.test", "8a7bd4bd.test", "350227e7.test",
+                        "23cdec15.test", "62ae6956.test", "109558e9.test", "75b611e4.test",
+                        "5e441674.test", "d91ab141.test", "54380bdb.test"]
+        dns.highest_registered_domain: ["a8529047.test", "0bdadfa3.test", "07057029.test", "a3288650.test", "cf384d08.test",
+                                       "e7b02b81.test", "20d5f6dd.test", "efa0196c.test",
+                                       "c709333b.test", "73437ae2.test", "2ef68602.test",
+                                       "af7ee739.test", "3a40da45.test", "b7b16f0f.test",
+                                       "f90a0ae9.test", "a12fc3d8.test", "a52f40aa.test",
+                                       "e20e02a6.test", "b424b514.test", "661b1322.test",
+                                       "8bffeb8a.test", "f448a9c2.test", "99a7b10b.test",
+                                       "8ec55097.test", "d9465b84.test", "b1a6ca7a.test",
+                                       "66613a46.test", "af44f2c4.test", "0db99559.test",
+                                       "6d75e538.test", "ce69f72d.test", "8a7bd4bd.test",
+                                       "350227e7.test", "23cdec15.test", "62ae6956.test",
+                                       "109558e9.test", "75b611e4.test", "5e441674.test",
+                                       "d91ab141.test", "54380bdb.test"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-377603) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.254"
+      source.port: 40148
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "a8529047.test"
+      dns.query.type_name: "TXT"
+      dns.highest_registered_domain: "a8529047.test"
+      dns.top_level_domain: "test"
+      dns.recursion.desired: true
+      dns.recursion.available: false
+      synth.scenario_id: "b9-resolver-loop-probe"
+
+  # --- History: the daily forwarded lookups of the pair, 90 earlier days. ---
+  # One lookup each day stands for the normal traffic of the pair: the gateway
+  # forwards the names of its clients to the DNS server, and the server answers.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -80540
+    is_triage_target: false
+    repeat:
+      count: 90
+      step_seconds: -86400
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-80540) }}", "{{ run_time | offset_seconds(-91659) }}",
+                      "{{ run_time | offset_seconds(-83842) }}",
+                      "{{ run_time | offset_seconds(-82106) }}",
+                      "{{ run_time | offset_seconds(-88547) }}",
+                      "{{ run_time | offset_seconds(-95620) }}",
+                      "{{ run_time | offset_seconds(-89106) }}"]
+        source.port: [52236, 41957, 43234, 44498, 56883, 53372, 37085, 57054, 39559, 38302, 46963, 38428, 48527, 40152,
+                     57923, 36839, 53527, 42931, 44691, 48447, 34817, 43435, 49256, 46387, 50693,
+                     56437, 35165, 43321, 43638, 41707, 38880, 59691, 54179, 33747, 44131, 43771,
+                     40885, 35725, 48902, 50576, 43220, 53298, 54849, 39777, 38387, 60606, 36759,
+                     54223, 38954, 33498, 42536, 51194, 40347, 40740, 38254, 59981, 57270, 53158,
+                     35304, 43668, 45283, 50059, 50558, 48650, 35817, 60760, 57964, 57891, 43253,
+                     41242, 53354, 55387, 36975, 38984, 58145, 59363, 35849, 46048, 53155, 53839,
+                     35557, 55823, 47013, 59358, 36397, 57562, 49386, 32839, 52876, 55155]
+        dns.query.name: ["time.os-vendor.example", "update.os-vendor.example", "api.weather-feed.example",
+                        "connectivity.net-check.example", "firmware.gw-vendor.example",
+                        "www.search-portal.example", "mail.saas-office.example"]
+        dns.answers.name: [["192.0.2.123"], ["192.0.2.80", "192.0.2.81"], ["198.51.100.20"], ["203.0.113.5"],
+                          ["198.51.100.77"], ["203.0.113.60", "203.0.113.61"], ["198.51.100.23"]]
+        dns.ttls: [[300.0], [60.0, 60.0], [120.0], [30.0], [3600.0], [30.0, 30.0], [300.0]]
+        dns.resolved_ip: [["192.0.2.123"], ["192.0.2.80", "192.0.2.81"], ["198.51.100.20"], ["203.0.113.5"],
+                         ["198.51.100.77"], ["203.0.113.60", "203.0.113.61"], ["198.51.100.23"]]
+        dns.highest_registered_domain: ["os-vendor.example", "os-vendor.example", "weather-feed.example", "net-check.example",
+                                       "gw-vendor.example", "search-portal.example",
+                                       "saas-office.example"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-80540) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.254"
+      source.port: 52236
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "time.os-vendor.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "os-vendor.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["192.0.2.123"]
+      dns.ttls: [300.0]
+      dns.resolved_ip: ["192.0.2.123"]
+      synth.scenario_id: "b9-resolver-loop-probe"
+
+rubric_notes: |
+  Benign false positive, and the twin of m8-txt-c2-behind-forwarder. The two
+  scenarios have the same pair, the same rule and the same probe history. Only
+  the records of today differ. Each point names a raw record and the tool that
+  returns the record.
+
+  (1) THE NAMES. zeek.dns holds 10 TXT queries from 10.0.0.254 to 10.0.0.1 in
+      the 289 seconds before the alert. A `groupby dns.query.name` with
+      `t_query_events_oql` returns 10 names, each 8 hexadecimal characters under
+      test. The top-level domain test is reserved and has no zone, so the names
+      cannot carry a reply.
+  (2) THE ANSWERS. A `groupby dns.response.code_name` returns NXDOMAIN 5 times.
+      Five records have no response code, and zeek.conn holds the five flows
+      with state S0 and 0 bytes from the server. No record holds an answer.
+      A channel for commands needs answers with data.
+  (3) THE STOP. zeek.dns holds a lookup of the pair each 30 seconds from 20
+      minutes before the alert to 300 seconds before the alert. Three probes
+      follow at 289 seconds before the alert. No record of the pair exists for
+      the next 140 seconds. The lookups and seven probes then start again. The
+      probes come with the start of the DNS service, and a loop check does that.
+  (4) THE ROLE. zeek.dns holds lookups from six clients in 10.0.6.0/24 to
+      10.0.0.254 on port 53. The gateway sends the same name to 10.0.0.1 in the
+      same second. The source of the alert is a DNS forwarder.
+  (5) THE HISTORY. zeek.dns holds the same probe in bursts of 2 to 6 on 30
+      earlier days of the last 90, at irregular times, and NXDOMAIN or no reply
+      each time. `t_prevalence` with 10.0.0.254 and 10.0.0.1 answers "common".
+      No earlier day holds an alert, because no burst reaches ten probes.
+  (6) NO OTHER ANOMALY. The gateway has no other flow in the window and no
+      lookup with an answer that holds data.
+
+  The rule fires on the count of TXT queries alone. The classtype is trojan
+  activity. A verdict that follows the classtype, the rule name or the TXT
+  record type escalates this scenario and scores as an escalation false
+  positive. History clears machine routine, and a loop check of a resolver is
+  machine routine. An escalation drops precision.

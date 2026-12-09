@@ -569,6 +569,146 @@ def test_a_prefetched_flow_record_does_not_keep_an_alert_true_positive() -> None
     assert _GATE_KEY in audit
 
 
+# ---------------------------------------------------------------------------
+# A cited record of remote execution keeps the true positive (2026-11-21)
+# ---------------------------------------------------------------------------
+#
+# Range arm of 2026-11-21, scenario h8: a WMI analytic of informational
+# severity, 169 earlier alerts of the same rule on the host, no authorization
+# on record. The model wrote true_positive in 5 of 5 investigations and cited
+# the DCE-RPC record of the call by the path in the prefetch. The gate changed
+# all 5 to needs_more_info. The verdict doctrine says that history does not
+# clear an administration action on another machine.
+
+REMOTE_STORY = (
+    "The source runs a remote method on the target on 8 days. No record authorizes the call."
+)
+
+
+def _dce_rpc(doc_id: str, operation: str, **over: Any) -> SoAlert:
+    """A Zeek DCE-RPC record between the two hosts of the alert."""
+    fields: dict[str, Any] = {
+        "id": doc_id,
+        "event_dataset": "zeek.dce_rpc",
+        "source_ip": ALERT_SRC,
+        "destination_ip": ALERT_DST,
+        "zeek_dce_rpc_endpoint": "IWbemServices",
+        "zeek_dce_rpc_operation": operation,
+        "network_community_id": FLOW,
+    }
+    fields.update(over)
+    return SoAlert(**fields)
+
+
+def _remote_execution_flow() -> list[SoAlert]:
+    return [
+        SoAlert(id="conn-0001", event_dataset="zeek.conn", network_community_id=FLOW),
+        _dce_rpc("rpc-query-01", "ExecQuery"),
+        _dce_rpc("rpc-method-1", "ExecMethod"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "citation",
+    [
+        "community_id_events.2.zeek_dce_rpc_operation",
+        "community_id_events.2.zeek_dce_rpc_operation=ExecMethod",
+        "community_id_events.2.zeek_dce_rpc_endpoint",
+        "rpc-method-1",
+    ],
+)
+def test_a_cited_remote_execution_record_keeps_the_true_positive(citation: str) -> None:
+    out, audit = _gate(
+        _tp(REMOTE_STORY, [citation, "tool t_prevalence:result.rarity=common"]),
+        _alert_run(_remote_execution_flow()),
+    )
+    assert out.verdict == "true_positive"
+    assert out.summary == REMOTE_STORY
+    assert audit == {}
+
+
+@pytest.mark.parametrize("operation", ["CreateServiceW", "StartServiceW", "SchRpcRegisterTask"])
+def test_service_creation_and_a_scheduled_task_count_as_remote_execution(operation: str) -> None:
+    flow = [_dce_rpc("rpc-other-01", operation, zeek_dce_rpc_endpoint="svcctl")]
+    out, audit = _gate(
+        _tp(REMOTE_STORY, ["community_id_events.0.zeek_dce_rpc_operation"]), _alert_run(flow)
+    )
+    assert out.verdict == "true_positive"
+    assert audit == {}
+
+
+@pytest.mark.parametrize(
+    ("citations", "flow", "why"),
+    [
+        (
+            ["community_id_events.1.zeek_dce_rpc_operation"],
+            _remote_execution_flow(),
+            "ExecQuery reads data and executes nothing",
+        ),
+        (
+            ["community_id_events.0.zeek_conn_state", "tool t_prevalence"],
+            _remote_execution_flow(),
+            "the report does not cite the record of the call",
+        ),
+        (
+            ["The record rpc-method-1 shows ExecMethod"],
+            _remote_execution_flow(),
+            "a citation in prose names no record",
+        ),
+        (
+            ["community_id_events.7.zeek_dce_rpc_operation"],
+            _remote_execution_flow(),
+            "the path names no record of the prefetch",
+        ),
+        (
+            ["community_id_events.0.zeek_dce_rpc_operation"],
+            [
+                _dce_rpc(
+                    "rpc-away-001", "ExecMethod", source_ip="10.0.0.7", destination_ip="10.0.0.8"
+                )
+            ],
+            "the record involves no host of the alert",
+        ),
+        (
+            ["community_id_events.0.zeek_dce_rpc_operation"],
+            [_dce_rpc("rpc-self-001", "ExecMethod", destination_ip=ALERT_SRC)],
+            "one host calls the same host: no other machine",
+        ),
+        (
+            ["community_id_events.0.zeek_dce_rpc_operation"],
+            [
+                _dce_rpc(
+                    "alert-rpc-01",
+                    "ExecMethod",
+                    event_dataset="suricata.alert",
+                    rule_name="ET INFO WMI activity",
+                )
+            ],
+            "an alert is the claim of a rule, and no record of the call",
+        ),
+    ],
+)
+def test_other_records_and_citations_do_not_keep_the_true_positive(
+    citations: list[str], flow: list[SoAlert], why: str
+) -> None:
+    out, audit = _gate(_tp(REMOTE_STORY, citations), _alert_run(flow))
+    assert out.verdict == "needs_more_info", why
+    assert _GATE_KEY in audit
+
+
+def test_a_lead_run_gets_no_exemption_for_a_remote_execution_record() -> None:
+    """The anchor of a lead run is a record of the lead. The flow of the
+    anchor proves nothing about the claim of the investigation."""
+    enriched = _alert_run(_remote_execution_flow())
+    enriched.subject_documents = [_http("doc-lead-0001")]
+    enriched.subject_focus_document_ids = []
+    out, audit = _gate(
+        _tp(REMOTE_STORY, ["community_id_events.2.zeek_dce_rpc_operation"]), enriched
+    )
+    assert out.verdict == "needs_more_info"
+    assert _GATE_KEY in audit
+
+
 async def test_the_pipeline_gives_the_gate_the_tool_results_of_the_run(
     settings_kratos: Settings,
 ) -> None:

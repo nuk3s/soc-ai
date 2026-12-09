@@ -19,6 +19,8 @@ vi.mock('react-router-dom', async (importOriginal) => {
 vi.mock('../lib/api', () => ({
   getAbout: vi.fn(() => Promise.resolve({ version: '1.6.0' })),
   getAlerts: vi.fn(() => Promise.resolve({ groups: [], truncated: false, other_docs: 0 })),
+  getCampaigns: vi.fn(() => Promise.resolve({ rows: [], total: 0, stale: false })),
+  getLeads: vi.fn(() => Promise.resolve([])),
   getInvestigations: vi.fn(() => Promise.resolve([])),
   getConfig: vi.fn(() => Promise.resolve({ groups: [], tokens: [], users: [], dangerHost: '' })),
   listMachines: vi.fn(),
@@ -165,7 +167,7 @@ describe('CommandPalette: users, domains, addresses and hunts', () => {
       // The next keystroke: the old host hit must go before the new answer lands.
       type('192.0.2.15x');
       expect(screen.queryByRole('option', { name: /ws-15/ })).toBeNull();
-      expect(screen.getByText('No matches')).toBeInTheDocument();
+      expect(screen.getByText('No result matches the search.')).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }
@@ -197,7 +199,7 @@ describe('CommandPalette: the order of the results', () => {
           type: 'hunt',
           value: 'H-49',
           label: 'Lead 49 hunt: 192.0.2.15',
-          detail: 'Hunt H-49 · 1 confirmed · 0 not judged · of 1 threat finding',
+          detail: 'Hunt H-49 · 1 confirmed · 0 need more info · of 1 threat finding',
           href: '/hunts/H-49',
         },
       ],

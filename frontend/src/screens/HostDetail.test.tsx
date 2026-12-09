@@ -19,9 +19,10 @@
 // compare document positions — because reasoning about JSX has already missed
 // a doubled SVG label on this very feature.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { absTime } from '../lib/timeRange';
+import { flushEffects } from '../test/flushEffects';
 import type {
   Dossier,
   DossierField,
@@ -640,20 +641,19 @@ describe('HostDetail — a sweep that came back blind does not report an address
     // could not have known.
     vi.mocked(getDossier).mockResolvedValue(neverSeen());
     vi.mocked(getDossierRefreshStatus).mockResolvedValue(cleanSweep());
-    vi.mocked(startDossierRefresh).mockResolvedValue({
-      running: true,
-      last_run: null,
-      last_summary: null,
-      note: 'started',
+    // The sweep dies against the grid the moment it starts. A finished run
+    // advances `last_run`, which is how the page tells the run it started from
+    // the one it was looking at when it clicked. The POST flips the status, as
+    // the server does: a read before the kickoff still sees the old run, also
+    // when the page asks for it after the click.
+    vi.mocked(startDossierRefresh).mockImplementation(async () => {
+      vi.mocked(getDossierRefreshStatus).mockResolvedValue(
+        sweepStatus({ errors: ['refresh failed; see server logs'] }, false, '2026-08-14T02:41:00Z'),
+      );
+      return { running: true, last_run: null, last_summary: null, note: 'started' };
     });
     mount();
     const button = await screen.findByRole('button', { name: /sweep the network now/i });
-    // The sweep dies against the grid the moment it starts. A finished run
-    // advances `last_run`, which is how the page tells the run it started from
-    // the one it was looking at when it clicked.
-    vi.mocked(getDossierRefreshStatus).mockResolvedValue(
-      sweepStatus({ errors: ['refresh failed; see server logs'] }, false, '2026-08-14T02:41:00Z'),
-    );
     fireEvent.click(button);
     await waitFor(() => expect(startDossierRefresh).toHaveBeenCalled());
     await settled('blind');
@@ -790,7 +790,12 @@ describe('HostDetail — a sweep that came back blind does not report an address
       await act(async () => {
         await vi.advanceTimersByTimeAsync(0);
       });
-      expect(screen.getByText(/The last sweep failed on this host/i)).toBeTruthy();
+      expect(screen.getByText(/The last sweep failed/i)).toBeTruthy();
+      // A failed sweep is a fault, not a threat: a neutral notice with no red
+      // (review 2026-12-06, shell-f8).
+      const failed = screen.getByTestId('host-build-failed');
+      expect(failed.className).not.toMatch(/danger/);
+      expect(failed.querySelectorAll('[class*="danger"]')).toHaveLength(0);
 
       vi.mocked(getDossier).mockResolvedValue(dossier());
       vi.mocked(getDossierRefreshStatus).mockResolvedValue(
@@ -932,9 +937,17 @@ describe('HostDetail — the identity sentence', () => {
   it('says one thing plainly on the common sparse host', async () => {
     vi.mocked(getDossier).mockResolvedValue(sparse());
     mount();
-    expect((await screen.findByTestId('host-sentence')).textContent).toBe(
-      `${IP} is a workstation.`,
-    );
+    // The title of the page is the address, so the sentence does not open
+    // on the address a second time (review 2026-12-06, round 3, O11).
+    expect((await screen.findByTestId('host-sentence')).textContent).toBe('This address is a workstation.');
+    expect(screen.getByTestId('hero-name')).toHaveTextContent(IP);
+  });
+
+  it('keeps the name as the subject when the title is the name', async () => {
+    // NEGATIVE CONTROL: a host with a name opens the sentence on the name.
+    vi.mocked(getDossier).mockResolvedValue(rich());
+    mount();
+    expect((await screen.findByTestId('host-sentence')).textContent).toMatch(/^blue /);
   });
 
   it('admits when nothing is known instead of rendering twelve empty boxes', async () => {
@@ -950,6 +963,29 @@ describe('HostDetail — the identity sentence', () => {
 // The hero: name, colour, coverage, freshness
 // ---------------------------------------------------------------------------
 
+// Review 2026-12-06, round 3, O9: the h1 of the host page sat at 139 px and
+// the h1 of the campaign page at 125 px. The window toggle and Refresh set
+// the height of the back row.
+describe('HostDetail: the back row', () => {
+  it('is one line of text tall, 12 px above the Brief, with the controls in it', async () => {
+    vi.mocked(getDossier).mockResolvedValue(rich());
+    mount();
+    await screen.findByTestId('host-hero');
+    const row = screen.getByTestId('host-back-row');
+    expect(row.className).toMatch(/(^| )mb-3( |$)/);
+    expect(row.className).toContain('min-h-5');
+    const controls = within(row).getByTestId('host-back-row-controls');
+    expect(controls.className).toContain('-my-1.5');
+    expect(within(controls).getByRole('button', { name: 'Refresh host' })).toBeInTheDocument();
+    // Walk 4, shell-y4: the window uses the time segment of the list pages
+    // at weight 500. It was a 22 px toggle at weight 600.
+    const day = within(controls).getByRole('button', { name: '24h' });
+    expect(day.className).toContain('h-[30px]');
+    expect(day.className).toContain('font-medium');
+    expect(day.className).not.toContain('font-semibold');
+  });
+});
+
 describe('HostDetail — the hero banner', () => {
   it('leads with the name a human uses and keeps the address beside it', async () => {
     vi.mocked(getDossier).mockResolvedValue(rich());
@@ -964,37 +1000,39 @@ describe('HostDetail — the hero banner', () => {
     expect((await screen.findByTestId('hero-name')).textContent).toBe(IP);
   });
 
-  it('wears the role family colour on chip and rail alike', async () => {
+  // Design system, 2026-12-05: a colour states a condition and nothing
+  // else. A role is no condition, so the chip is neutral and the rail of the
+  // Brief states the state of the host.
+  it('shows the role as a neutral chip, and the rail states the state', async () => {
     vi.mocked(getDossier).mockResolvedValue(rich());
     mount();
     const chip = await screen.findByTestId('hero-role');
     expect(chip.textContent).toContain('hypervisor');
-    expect(chip.className).toContain(roleAccent('hypervisor'));
+    expect(chip).toHaveAttribute('data-tone', 'neutral');
+    expect(chip.className).not.toContain(roleAccent('hypervisor'));
     const hero = await screen.findByTestId('host-hero');
-    const wearsTheRail = Array.from(hero.querySelectorAll('div')).some((el) =>
-      el.className.split(' ').includes(roleRail('hypervisor')),
-    );
-    expect(wearsTheRail).toBe(true);
+    expect(['threat', 'waits', 'neutral']).toContain(hero.getAttribute('data-tone'));
+    expect(hero.querySelector(`.${roleRail('hypervisor').split(' ')[0]}`)).toBeNull();
   });
 
-  it('speaks freshness in relative time, keeping the wall clock in the tooltip', async () => {
+  // Walk 2026-12-06, objects-w9: every time of the console is in UTC (owner
+  // decision). The header facts stated relative ages with the UTC time only
+  // in the hover. They now state the UTC time, and the age is in the hover.
+  it('states the times of the header facts in UTC, with the age in the hover', async () => {
     vi.mocked(getDossier).mockResolvedValue(rich());
     mount();
     const facts = await screen.findByTestId('hero-facts');
-    // Four second-precision timestamps was the old header. Now: relative ages
-    // a reader can feel, absolute times one hover away.
-    expect(facts.textContent).toMatch(/first seen .*ago/i);
-    expect(facts.textContent).toMatch(/last grid event .*ago/i);
-    expect(facts.textContent).toMatch(/swept .*ago/i);
-    expect(facts.textContent).not.toMatch(/2026/);
+    expect(facts.textContent).toMatch(/First seen \d{4}-\d\d-\d\d \d\d:\d\d UTC/);
+    expect(facts.textContent).toMatch(/Last grid event \d{4}-\d\d-\d\d \d\d:\d\d UTC/);
+    expect(facts.textContent).toMatch(/Swept \d{4}-\d\d-\d\d \d\d:\d\d UTC/);
+    // NEGATIVE CONTROL: no fact states a relative age on the screen.
+    expect(facts.textContent).not.toMatch(/\bago\b/);
     expect(facts.textContent).toContain('48,213 events');
     // "built from 433 events" beside "last built —" was the F3 giveaway; the
     // phrase is retired.
     expect(facts.textContent).not.toMatch(/built from/i);
-    const withClock = Array.from(facts.querySelectorAll('[title]')).some((el) =>
-      /2026/.test(el.getAttribute('title') ?? ''),
-    );
-    expect(withClock).toBe(true);
+    const aged = Array.from(facts.querySelectorAll('time[title]')).filter((el) => / ago\./.test(el.getAttribute('title') ?? ''));
+    expect(aged.length).toBe(3);
   });
 
   it('says "agent on box" when the machine reports on itself', async () => {
@@ -1107,10 +1145,13 @@ describe('HostDetail — the why-care strip', () => {
   it('translates "no agent" into what the analyst cannot see', async () => {
     vi.mocked(getDossier).mockResolvedValue(sparse());
     mount();
-    const briefing = await screen.findByTestId('host-briefing');
-    expect(briefing.textContent).toMatch(/processes, its users or/i);
-    expect(briefing.textContent).toMatch(/network traffic/i);
-    expect((await screen.findByTestId('hero-agent')).textContent).toMatch(/network-only view/i);
+    // The header chip states it once, with the sentence in its hover. The
+    // strip held the same sentence a second time (objects-14).
+    const chip = await screen.findByTestId('hero-agent');
+    expect(chip.textContent).toMatch(/network-only view/i);
+    expect(chip.getAttribute('title')).toMatch(/processes, its users or/i);
+    expect(chip.getAttribute('title')).toMatch(/network traffic/i);
+    expect(screen.queryByTestId('host-no-agent')).toBeNull();
   });
 
   it('does not caveat coverage on a host whose agent reports', async () => {
@@ -1137,7 +1178,8 @@ describe('HostDetail — the common case is one fact, not sixteen boxes of absen
     const summaryLine = unknown.querySelector('summary')?.textContent ?? '';
     expect(summaryLine).toMatch(/unknown/i);
     expect(summaryLine).toContain('MAC address');
-    expect(summaryLine).toMatch(/\+\d+ more/);
+    // Walk 3, objects-x14: each name, never a cut label such as "+4 more".
+    expect(summaryLine).not.toMatch(/\+\d+ more/);
   });
 
   it('offers no declare buttons until the reader asks for the unknowns', async () => {
@@ -1807,11 +1849,48 @@ describe('HostDetail — a failed build is a red banner, not an invisible shrug'
       note: 'started',
     });
     mount();
+    // The failure is one line of the brief, and Sweep again is an action of
+    // its head (walk 2026-12-06, shell-w10).
     const banners = await screen.findAllByRole('alert');
     const banner = banners.find((b) => /ConnectionTimeout/.test(b.textContent ?? ''))!;
-    fireEvent.click(within(banner).getByRole('button', { name: /sweep again/i }));
+    const hero = screen.getByTestId('host-hero');
+    expect(hero.contains(banner)).toBe(true);
+    fireEvent.click(within(hero).getByRole('button', { name: /sweep again/i }));
     await waitFor(() => expect(startDossierRefresh).toHaveBeenCalled());
     expect(await screen.findByText(/sweep runs in the background/i)).toBeTruthy();
+  });
+
+  it('keeps the receipt of a retry pressed before the first sweep read lands', async () => {
+    // CI pipeline 4233: on a slow runner the click came before the page's first
+    // status read. The page then had no `last_run` to compare against, took
+    // null, and the next read of the same finished sweep cleared the receipt
+    // as if the new sweep had ended. The receipt never showed.
+    vi.mocked(getDossier).mockResolvedValue(broken());
+    let releaseFirstRead: (s: DossierRefreshStatus) => void = () => {};
+    vi.mocked(getDossierRefreshStatus).mockImplementationOnce(
+      () => new Promise<DossierRefreshStatus>((resolve) => (releaseFirstRead = resolve)),
+    );
+    vi.mocked(startDossierRefresh).mockResolvedValue({
+      running: true,
+      last_run: null,
+      last_summary: null,
+      note: 'started',
+    });
+    mount();
+    const hero = await screen.findByTestId('host-hero');
+    const retry = await within(hero).findByRole('button', { name: /sweep again/i });
+    await waitFor(() => expect(getDossierRefreshStatus).toHaveBeenCalledTimes(1));
+    fireEvent.click(retry);
+    await waitFor(() => expect(startDossierRefresh).toHaveBeenCalled());
+    expect(await screen.findByText(/sweep runs in the background/i)).toBeTruthy();
+    // Every status read after the click reports the same finished sweep, so no
+    // read may retire the receipt. The click's reads are all asked by now.
+    // Release the held read last, then let React run the effects of every read
+    // before the check.
+    await act(async () => releaseFirstRead(cleanSweep()));
+    flushEffects();
+    expect(screen.getByText(/sweep runs in the background/i)).toBeTruthy();
+    expect(within(screen.getByTestId('host-hero')).queryByRole('button', { name: /sweep again/i })).toBeNull();
   });
 
   it('does not claim a build it never completed', async () => {
@@ -1951,11 +2030,29 @@ describe('HostDetail — the KPI strip', () => {
     vi.mocked(getHostActivity).mockResolvedValue(busy());
     mount();
     expect(within(await screen.findByTestId('kpi-services')).getByText('2')).toBeTruthy();
-    expect(within(await screen.findByTestId('kpi-users')).getByText('2')).toBeTruthy();
     expect(
       within(await screen.findByTestId('kpi-events')).getByText((1204).toLocaleString()),
     ).toBeTruthy();
+    // The Users panel above the strip lists the users, so the strip has no
+    // Users card (review 2026-12-06, shell-f8).
+    expect(await screen.findByTestId('host-users')).toBeTruthy();
+    expect(screen.queryByTestId('kpi-users')).toBeNull();
     expect(within(await screen.findByTestId('kpi-alerts')).getByText('3')).toBeTruthy();
+  });
+
+  // Walk 2026-12-06, shell-w10: "24 2026-12-06 14:17:01 UTC" ran a count and
+  // a time together with no label, and "1 detections" had no plural rule.
+  it('labels the logons of each user and counts one detection in the singular', async () => {
+    vi.mocked(getDossier).mockResolvedValue(rich());
+    vi.mocked(getHostActivity).mockResolvedValue({ ...busy(), alerts_7d: 1 });
+    mount();
+    const logons = await screen.findAllByTestId('host-user-logons');
+    expect(logons.map((l) => l.textContent)).toEqual([
+      '12 logons · last 2026-08-07 09:12 UTC',
+      '3 logons · last 2026-08-07 08:40 UTC',
+    ]);
+    expect(await screen.findByTestId('kpi-alerts')).toHaveTextContent('detection naming this host');
+    expect(screen.getByTestId('kpi-alerts')).not.toHaveTextContent('detections');
   });
 
   it('shows a dash, never a zero, for the numbers the grid could not answer', async () => {
@@ -1965,7 +2062,7 @@ describe('HostDetail — the KPI strip', () => {
     );
     mount();
     expect(within(await screen.findByTestId('kpi-services')).getByText('2')).toBeTruthy();
-    for (const kpi of ['kpi-users', 'kpi-events', 'kpi-alerts']) {
+    for (const kpi of ['kpi-events', 'kpi-alerts']) {
       expect(within(await screen.findByTestId(kpi)).getByText('—')).toBeTruthy();
     }
   });
@@ -2106,7 +2203,10 @@ describe('HostDetail — the activity row', () => {
 
   it('will not turn "no host logs in this window" into "nobody logged in"', async () => {
     vi.mocked(getDossier).mockResolvedValue(dossier());
-    vi.mocked(getHostActivity).mockResolvedValue(activity({ users: null }));
+    // One connection record, so the window is not empty (system-19).
+    vi.mocked(getHostActivity).mockResolvedValue(
+      activity({ users: null, volume: [{ ts: '2026-08-07T09:00:00Z', events: 1 }] }),
+    );
     mount();
     const users = await screen.findByTestId('host-users');
     expect(within(users).getByText(/no logon in this window/i)).toBeTruthy();
@@ -2230,7 +2330,8 @@ describe('HostDetail — the activity row', () => {
 describe('HostDetail — the activity window', () => {
   it('re-reads the grid for the window the analyst picked', async () => {
     vi.mocked(getDossier).mockResolvedValue(dossier());
-    vi.mocked(getHostActivity).mockResolvedValue(activity());
+    // One connection record, so the window cards show (system-19).
+    vi.mocked(getHostActivity).mockResolvedValue(activity({ volume: [{ ts: '2026-08-07T09:00:00Z', events: 1 }] }));
     mount();
     await waitFor(() => expect(getHostActivity).toHaveBeenCalledWith(IP, '24h'));
 
@@ -2387,5 +2488,28 @@ describe('HostDetail — the leads on this host', () => {
       'true',
     );
     expect(within(strip).getByRole('button', { name: 'Closed' })).toBeTruthy();
+  });
+});
+
+/** The page that a link opens: it states the path and the router state that
+ *  the link carried (triage-x4). */
+function BackProbe() {
+  const location = useLocation();
+  return <div data-testid="back-probe">{`${location.pathname}|${JSON.stringify(location.state ?? null)}`}</div>;
+}
+
+describe('the back link of the host page (triage-x4)', () => {
+  it('carries the state of a Back, so the list opens at its place', async () => {
+    vi.mocked(getDossier).mockResolvedValue(rich());
+    render(
+      <MemoryRouter initialEntries={[`/hosts/${IP}`]}>
+        <Routes>
+          <Route path="/hosts/:key" element={<HostDetail />} />
+          <Route path="/hosts" element={<BackProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByTestId('hosts-crumb'));
+    expect(await screen.findByTestId('back-probe')).toHaveTextContent('/hosts|{"back":true}');
   });
 });

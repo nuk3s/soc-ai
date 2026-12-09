@@ -69,7 +69,7 @@ function row(id: string, over: Partial<HuntRow>): HuntRow {
 
 function renderHunts() {
   return render(
-    <MemoryRouter initialEntries={['/hunts']}>
+    <MemoryRouter initialEntries={['/hunts?tab=hunts']}>
       <DemoProvider demo={false}>
         <ShellProvider>
           <Routes>

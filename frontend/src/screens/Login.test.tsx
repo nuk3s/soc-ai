@@ -15,7 +15,18 @@ vi.mock('react-router-dom', async (importOriginal) => {
 });
 
 import { POST_LOGIN_REDIRECT_KEY } from '../lib/api';
+import { claimReceipts, readReceipts, writeReceipts, type StoredReceipt } from '../lib/sessionReceipts';
 import { Login } from './Login';
+
+const RECEIPT: StoredReceipt = {
+  key: 'investigation:run-tp',
+  row: 'investigation:run-tp',
+  headline: 'ET EXPLOIT Example Upload Request',
+  href: '/investigation/run-tp',
+  sentence: 'casey marked this investigation as handled.',
+  at: new Date().toISOString(),
+  undo: { kind: 'handled', id: 'run-tp' },
+};
 
 // Pinned literally (not imported) so a copy edit can't silently self-approve.
 const BANNER_COPY =
@@ -77,7 +88,7 @@ describe('Login demo banner', () => {
 // A 401 mid-session stashes where the analyst was (api.ts::redirectToLogin) so
 // sign-in can put them back. Login used to navigate to /dashboard flatly and
 // never read the key, so following a colleague's link to a host page while
-// signed out silently became "here is the dashboard" (#84).
+// signed out silently became "here is the home page" (#84).
 describe('Login post-login redirect', () => {
   function mockSignIn() {
     fetchMock.mockImplementation((input: RequestInfo | URL) => {
@@ -106,6 +117,21 @@ describe('Login post-login redirect', () => {
     return navigateMock.mock.calls[0][0] as string;
   }
 
+  // Skeptic round 4, queue-r2: the claim of the receipts had no test.
+  it('removes the Needs you receipts of another analyst at the sign in', async () => {
+    claimReceipts('casey');
+    writeReceipts([RECEIPT]);
+    await signIn();
+    expect(readReceipts()).toEqual([]);
+  });
+
+  it('NEGATIVE CONTROL: the analyst of the receipts keeps them at the sign in', async () => {
+    claimReceipts('ana');
+    writeReceipts([RECEIPT]);
+    await signIn();
+    expect(readReceipts()).toEqual([RECEIPT]);
+  });
+
   it('returns the analyst to the deep link the 401 captured, and consumes it', async () => {
     sessionStorage.setItem(POST_LOGIN_REDIRECT_KEY, '/app/hosts/198.51.100.5?field=role');
     expect(await signIn()).toBe('/hosts/198.51.100.5?field=role');
@@ -113,8 +139,8 @@ describe('Login post-login redirect', () => {
     expect(sessionStorage.getItem(POST_LOGIN_REDIRECT_KEY)).toBeNull();
   });
 
-  it('lands on the dashboard when nothing was captured', async () => {
-    expect(await signIn()).toBe('/dashboard');
+  it('lands on the home page when nothing was captured', async () => {
+    expect(await signIn()).toBe('/needs-you');
   });
 
   it.each([
@@ -130,12 +156,12 @@ describe('Login post-login redirect', () => {
     // in from — which reads as a sign-in that failed.
     ['the login screen in another case', '/app/LOGIN'],
     ['the login screen with a fragment', '/app/login#back'],
-  ])('refuses %s and falls back to the dashboard', async (_label, hostile) => {
+  ])('refuses %s and falls back to the home page', async (_label, hostile) => {
     // Both sources of this value (sessionStorage, ?next=) are writable by
     // anyone who can hand the analyst a link, so the guard is an allow-list:
     // an in-app path under the SPA's own prefix, or nothing.
     sessionStorage.setItem(POST_LOGIN_REDIRECT_KEY, hostile);
-    expect(await signIn()).toBe('/dashboard');
+    expect(await signIn()).toBe('/needs-you');
     // Cleared even when refused — it must not linger for the next sign-in.
     expect(sessionStorage.getItem(POST_LOGIN_REDIRECT_KEY)).toBeNull();
   });
@@ -238,7 +264,7 @@ describe('Login transport and sign-in state', () => {
     expect(await screen.findByText('Sign-in is off')).toBeInTheDocument();
     expect(screen.queryByLabelText('Password')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Open the console' }));
-    expect(navigateMock).toHaveBeenCalledWith('/dashboard', { replace: true });
+    expect(navigateMock).toHaveBeenCalledWith('/needs-you', { replace: true });
     fireEvent.click(screen.getByRole('button', { name: 'Sign in with an account' }));
     expect(screen.getByLabelText('Password')).toBeInTheDocument();
   });

@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import type { RefObject } from 'react';
-import { useShell } from '../shell/ShellContext';
+import { useOptionalShell } from '../shell/ShellContext';
 
 // Focusable descendants for the initial focus + Tab focus-trap. Excludes
 // tabindex="-1" (programmatic-only) targets.
@@ -46,11 +46,16 @@ export function useModalSurface({
   initialFocusRef,
   returnFocusRef,
 }: ModalSurfaceOptions): void {
-  const { paletteOpen, pushModal, popModal } = useShell();
+  // The optional shell: a test can mount a dialog with no shell, and the
+  // dialog still keeps its focus and Escape contract.
+  const shell = useOptionalShell();
+  const paletteOpen = shell?.paletteOpen ?? false;
+  const pushModal = shell?.pushModal;
+  const popModal = shell?.popModal;
 
   useEffect(() => {
     if (!open) return;
-    pushModal();
+    pushModal?.();
     const opener = document.activeElement as HTMLElement | null;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -64,7 +69,7 @@ export function useModalSurface({
     return () => {
       window.clearTimeout(t);
       document.body.style.overflow = prevOverflow;
-      popModal();
+      popModal?.();
       (returnFocusRef?.current ?? opener)?.focus?.();
     };
   }, [open, pushModal, popModal, containerRef, initialFocusRef, returnFocusRef]);

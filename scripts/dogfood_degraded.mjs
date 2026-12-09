@@ -486,14 +486,21 @@ const JOB = { later: 12_000 };
  *  page that may legitimately be showing an error card instead. */
 const plan = (ctx) => [
   {
-    name: 'dashboard',
-    path: '/app/dashboard',
+    // The home page. The Dashboard is gone, and a stored link to it opens here.
+    name: 'needs-you',
+    path: '/app/needs-you',
     actions: [
       [
         'ask-chat',
         async (page) => {
-          const box = page.locator('textarea').first();
-          if (!(await box.count())) return false;
+          // The general chat is the Ask soc-ai panel. The top bar button opens it.
+          if (!(await clickIfPresent(page, page.locator('[data-tour="ask"]')))) return false;
+          const box = page.getByLabel('Your question').first();
+          try {
+            await box.waitFor({ state: 'visible', timeout: 8000 });
+          } catch {
+            return false;
+          }
           await box.fill('Which internal hosts talked to the internet in the last 24 hours?');
           await box.press('Enter');
           return true;
@@ -502,6 +509,9 @@ const plan = (ctx) => [
       ['expand-error-details', expandErrorDetails],
     ],
   },
+  // Status holds the operator panels of the old Dashboard: Setup health,
+  // Auto-Investigate, Verdict quality and Enrichment posture.
+  { name: 'status', path: '/app/operate', actions: [['expand-error-details', expandErrorDetails]] },
   {
     name: 'alerts',
     path: '/app/alerts',
@@ -511,16 +521,16 @@ const plan = (ctx) => [
       ['investigate', (page) => clickIfPresent(page, page.locator('[aria-label="Investigate"]'))],
       ['ack-group', (page) => selectFirstGroupThen(page, /^Acknowledge/)],
       ['escalate-group', escalateFocusedGroup],
-      // The Dashboard's Auto-Investigate tile is READ-ONLY — the sweep is
+      // The Auto-Investigate panel on Status is READ-ONLY — the sweep is
       // started here. Kicking it off from Alerts is what puts the degraded
-      // badge on that tile, which the dashboard-after-run-sweep shot then reads.
+      // badge on that panel, which the status-after-run-sweep shot then reads.
       ['run-sweep', (page) => clickIfPresent(page, page.getByRole('button', { name: /Bulk Investigate/ })), JOB],
     ],
   },
-  // Shot AFTER the sweep above, on purpose: this is the tile the sweep's
+  // Shot AFTER the sweep above, on purpose: this is the panel the sweep's
   // degraded badge lands on, and it is the single most important false-all-clear
   // surface in the product ("Last batch · 0 investigated" during an outage).
-  { name: 'dashboard-after-run-sweep', path: '/app/dashboard', actions: [] },
+  { name: 'status-after-run-sweep', path: '/app/operate', actions: [] },
   {
     name: 'investigations',
     path: '/app/investigations',
@@ -675,7 +685,8 @@ const main = async () => {
   await page.fill('#username', manifest.admin_user);
   await page.fill('#password', manifest.admin_password);
   await page.click('button:has-text("Sign in")');
-  await page.waitForURL(/\/app\/(dashboard|alerts)/, { timeout: 30_000 });
+  // The sign-in opens the home page, Needs you (frontend/src/screens/Login.tsx).
+  await page.waitForURL(/\/app\/(needs-you|alerts)/, { timeout: 30_000 });
   log(`logged in as ${manifest.admin_user}`);
 
   // Pick the host-detail target once, healthy, so a degraded run never has to

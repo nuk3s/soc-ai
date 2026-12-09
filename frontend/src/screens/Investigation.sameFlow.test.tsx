@@ -1,9 +1,10 @@
 // Dogfood 2026-10-19, R2-D9: the NTLMv1 report and the WMIExec report covered
 // one attack step and neither named the other. The report now carries a
 // same-flow block beside the alert details, on the page and in the drawer.
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { InvestigationSiblings } from '../lib/api';
 import type { Investigation as Inv } from '../lib/types';
 
 vi.mock('../lib/api', async (importOriginal) => ({
@@ -122,5 +123,114 @@ describe('the same-flow block of a report (R2-D9)', () => {
     await waitFor(() => expect(screen.getAllByText(/Sweep for remote execution/).length).toBeGreaterThan(0));
     expect(getInvestigationSiblings).not.toHaveBeenCalled();
     expect(screen.queryByTestId('same-flow-panel')).toBeNull();
+  });
+});
+
+// Review of the design refresh, N2 (the open half of R15). On a false
+// positive in the drawer, the write buttons of the decision stood above the
+// line "A true positive shares this flow.". The block of the flow then comes
+// before the decision, with the one read that it makes. The decision does not
+// wait for the read.
+describe('the same-flow block before the decision in the drawer (N2)', () => {
+  const WMI = 'ET INFO Suspected Impacket WMIExec Activity';
+  const tpSibling: InvestigationSiblings = {
+    siblings: [{ name: WMI, kind: 'suricata', verdict: 'true_positive', conf: 0.72, invId: 'INV-WMI', signals: ['hosts'] }],
+    siblingCount: 1,
+    reason: null,
+  };
+  const fp = (over: Partial<Inv> = {}) =>
+    baseInv({ id: 'INV-NTLM', name: NTLM, verdict: 'false_positive', fallback: null, ...over } as Partial<Inv>);
+  const follows = (first: Element, second: Element) =>
+    Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const drawer = (inv: Inv) =>
+    render(
+      <MemoryRouter>
+        <Investigation layout="drawer" inv={inv} />
+      </MemoryRouter>,
+    );
+
+  it('states a true positive on the flow before the Acknowledge of a false positive', async () => {
+    vi.mocked(getInvestigationSiblings).mockResolvedValue(tpSibling);
+    drawer(fp());
+    const panel = await screen.findByTestId('same-flow-panel');
+    expect(panel).toHaveTextContent('A true positive shares this flow.');
+    expect(follows(panel, screen.getByRole('button', { name: 'Acknowledge' }))).toBe(true);
+    expect(screen.getAllByTestId('same-flow-panel')).toHaveLength(1);
+    expect(getInvestigationSiblings).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the decision while the read of the flow is on its way', () => {
+    vi.mocked(getInvestigationSiblings).mockReturnValue(new Promise(() => {}));
+    drawer(fp());
+    expect(screen.getByRole('button', { name: 'Acknowledge' })).toBeEnabled();
+    expect(screen.queryByTestId('same-flow-panel')).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: a flow with no true positive keeps the block after the decision', async () => {
+    drawer(fp());
+    const panel = await screen.findByTestId('same-flow-panel');
+    expect(panel).not.toHaveTextContent('A true positive shares this flow.');
+    expect(follows(screen.getByRole('button', { name: 'Acknowledge' }), panel)).toBe(true);
+  });
+
+  it('NEGATIVE CONTROL: the page keeps the block in its column, with one read', async () => {
+    vi.mocked(getInvestigationSiblings).mockResolvedValue(tpSibling);
+    render(
+      <MemoryRouter>
+        <Investigation layout="page" inv={fp()} />
+      </MemoryRouter>,
+    );
+    const panel = await screen.findByTestId('same-flow-panel');
+    expect(follows(screen.getByRole('button', { name: 'Acknowledge' }), panel)).toBe(true);
+    expect(getInvestigationSiblings).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows no block of A on B while the read of B is on its way', async () => {
+    vi.mocked(getInvestigationSiblings).mockImplementation((id: string) =>
+      id === 'INV-NTLM' ? Promise.resolve(tpSibling) : new Promise(() => {}),
+    );
+    const { rerender } = drawer(fp());
+    await screen.findByTestId('same-flow-panel');
+    rerender(
+      <MemoryRouter>
+        <Investigation layout="drawer" inv={fp({ id: 'INV-B', name: 'ET POLICY Other rule' })} />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(getInvestigationSiblings).toHaveBeenCalledWith('INV-B'));
+    expect(screen.queryByTestId('same-flow-panel')).toBeNull();
+  });
+});
+
+// Review of the design refresh, X9. One read of the flow serves the page and
+// the drawer since N2, and it ran for every status. A failed investigation
+// shows no block of the flow, and each open of one still sent a search of
+// the grid.
+describe('the read of the flow of a failed investigation (X9)', () => {
+  const flush = () => act(async () => { await Promise.resolve(); });
+
+  it.each([
+    ['page', 'error'],
+    ['drawer', 'error'],
+    ['page', 'cancelled'],
+    ['drawer', 'interrupted'],
+  ] as const)('the %s of an investigation with the status %s asks for no flow', async (layout, status) => {
+    render(
+      <MemoryRouter>
+        <Investigation layout={layout} inv={baseInv({ status, verdict: 'untriaged', conf: 0 })} />
+      </MemoryRouter>,
+    );
+    await flush();
+    expect(getInvestigationSiblings).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('same-flow-panel')).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: an investigation on its way reads its flow once', async () => {
+    render(
+      <MemoryRouter>
+        <Investigation layout="page" inv={baseInv({ status: 'investigating', verdict: 'untriaged', conf: 0 })} />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(getInvestigationSiblings).toHaveBeenCalledWith('INV-WMI'));
+    expect(getInvestigationSiblings).toHaveBeenCalledTimes(1);
   });
 });

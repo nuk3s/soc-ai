@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from soc_ai.config import Settings
@@ -363,6 +364,51 @@ async def test_finalize_records_the_alert_on_its_internal_hosts(
         rows = await _rows(db)
     assert [r.entity_key for r in rows] == ["10.1.2.3"]
     assert rows[0].fingerprint == "es-1"
+
+
+async def _finalize_lookup(settings: Settings, alert_id: str, ends: dict[str, Any]) -> list[Any]:
+    """A true positive alert run from a client to an internal port 53 destination."""
+    from soc_ai.store import investigations as inv_store
+
+    _engine, maker = await _db(settings)
+    async with maker() as db:
+        inv = await inv_store.create(
+            db,
+            alert_es_id=alert_id,
+            rule_name="ET DNS Query for .cc TLD",
+            started_by="test",
+            src_ip="10.40.60.129",
+            dest_ip="10.20.0.22",
+        )
+        await inv_store.finalize(
+            db,
+            inv.id,
+            status="complete",
+            verdict="true_positive",
+            confidence=0.9,
+            report={"verdict": "true_positive", "ends": ends},
+        )
+        rows = await _rows(db)
+        leads = (await db.execute(select(Lead))).scalars().all()
+    return [rows, leads]
+
+
+async def test_a_lookup_through_a_relay_forms_a_lead_on_the_client_only(
+    settings_kratos: Settings,
+) -> None:
+    """The DNS server relays the lookup. It gets no observation and no lead."""
+    ends = {"source": "10.40.60.129", "target": None, "via": "10.20.0.22"}
+    rows, leads = await _finalize_lookup(settings_kratos, "es-dns-1", ends)
+    assert [r.entity_key for r in rows] == ["10.40.60.129"]
+    assert len(leads) == 1
+    assert ["host", "10.20.0.22"] not in leads[0].entities_json
+
+
+async def test_a_flow_with_no_relay_records_both_internal_ends(settings_kratos: Settings) -> None:
+    """Negative control: the same flow with no relay keeps both internal ends."""
+    ends = {"source": "10.40.60.129", "target": "10.20.0.22"}
+    rows, _leads = await _finalize_lookup(settings_kratos, "es-dns-2", ends)
+    assert sorted(r.entity_key for r in rows) == ["10.20.0.22", "10.40.60.129"]
 
 
 async def test_resolve_to_false_positive_removes_the_alert_observation(

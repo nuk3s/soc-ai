@@ -38,7 +38,7 @@ import {
 } from '../lib/api';
 import { SECOND_CLOCK_OFF, reloadSecondClock, setSecondClock } from '../lib/clock';
 import { ShellProvider, useShell } from './ShellContext';
-import { HEALTH_FAILED_LABEL, HEALTH_RETRY_MS, Topbar, healthFailure, notificationSummary } from './Topbar';
+import { BELL_READ_FAILED, HEALTH_FAILED_LABEL, HEALTH_RETRY_MS, HUNT_CRUMB_CHARS, Topbar, healthFailure, notificationSummary } from './Topbar';
 
 const NOTIF_MS = 15_000;
 
@@ -214,8 +214,15 @@ describe('Topbar badge states the needs-you count', () => {
     const { container } = mount();
     await flush();
     expect(container.querySelector('[data-testid="notif-badge"]')?.textContent).toBe('11');
+    // A decision count waits on the analyst: amber, as the sidebar count
+    // (design system 2026-12-05, queue-12).
+    expect(container.querySelector('[data-testid="notif-badge"]')).toHaveAttribute('data-tone', 'waits');
+    expect(container.querySelector('[data-testid="notif-badge"]')?.className).toContain('bg-warn');
     act(() => bell().click());
-    expect(screen.getByTestId('notif-summary').textContent).toBe('11 need you · 8 notifications');
+    // The block of the parts states the count under the header. The header
+    // states the other rows only (shell-w7).
+    expect(screen.getByTestId('notif-summary').textContent).toBe('8 notifications');
+    expect(within(screen.getByTestId('needs-you-block')).getByTestId('needs-you-page-link')).toHaveTextContent('Needs you11');
     expect(bell()).toHaveAccessibleName('Notifications, 11 need you');
   });
 
@@ -238,6 +245,8 @@ describe('Topbar badge states the needs-you count', () => {
     const { container } = mount();
     await flush();
     expect(container.querySelector('[data-testid="notif-badge"]')?.textContent).toBe('!');
+    // NEGATIVE CONTROL: a fault stays red.
+    expect(container.querySelector('[data-testid="notif-badge"]')).toHaveAttribute('data-tone', 'threat');
     expect(bell()).toHaveAccessibleName('Notifications, 1 urgent');
   });
 
@@ -261,6 +270,22 @@ describe('Topbar badge states the needs-you count', () => {
     expect(container.querySelector('[data-testid="notif-badge"]')?.textContent).toBe('2');
     act(() => bell().click());
     expect(screen.getByTestId('notif-summary').textContent).toBe('Could not read what needs you · 3 notifications');
+  });
+
+  // Walk 3 2026-12-06, decide-x8: while the count loaded, the badge showed a
+  // red "2" from the rows and then an amber "13". The fallback is for a
+  // failed read only.
+  it('shows no badge while the count loads, and no red tone', async () => {
+    vi.mocked(getNeedsYouCount).mockReturnValue(new Promise(() => {}));
+    vi.mocked(getNotifications).mockResolvedValue([
+      { id: 'inv-done:2', tone: 'danger', title: 'Verdict true_positive: ET MALWARE Z', when: '3m', href: null },
+      { id: 'hunt-done:3', tone: 'warn', title: 'Hunt finished, 2 threat findings: sweep', when: '4m', href: null },
+    ]);
+    const { container } = mount();
+    await flush();
+    expect(getNotifications).toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="notif-badge"]')).toBeNull();
+    expect(bell().getAttribute('aria-label')).toBe('Notifications');
   });
 });
 
@@ -397,7 +422,7 @@ describe('Topbar dropdowns close like the account menu', () => {
     expect(b).toHaveAttribute('aria-expanded', 'true');
     // The badge states the needs-you count and the panel shows three other
     // rows: the header says so.
-    expect(screen.getByTestId('notif-summary').textContent).toBe('2 need you · 3 notifications');
+    expect(screen.getByTestId('notif-summary').textContent).toBe('3 notifications');
   });
 
   it('closes the bell on Escape and gives focus back to the bell', async () => {
@@ -465,6 +490,17 @@ describe('notificationSummary', () => {
     expect(notificationSummary(1, 0, true)).toBe('1+ need you');
     expect(notificationSummary(null, 2)).toBe('Could not read what needs you · 2 notifications');
     expect(notificationSummary(undefined, 0)).toBe('Reading what needs you');
+  });
+
+  // Walk 2 2026-12-06, shell-w7: the panel stated "12 need you" and "Needs
+  // you 12" one line apart.
+  it('states the other rows only when the block of the parts states the count', () => {
+    expect(notificationSummary(12, 2, false, true)).toBe('2 notifications');
+    expect(notificationSummary(12, 0, false, true)).toBe('');
+    // NEGATIVE CONTROL: a count that the panel does not show stays.
+    expect(notificationSummary(12, 2, false, false)).toBe('12 need you · 2 notifications');
+    expect(notificationSummary(null, 2, false, true)).toBe('Could not read what needs you · 2 notifications');
+    expect(notificationSummary(0, 1, true, true)).toBe('Could not count what needs you · 1 notification');
   });
 });
 
@@ -603,6 +639,15 @@ describe('Topbar breadcrumb on a machine page', () => {
               }
             />
             <Route path="/investigation/:id" element={<Topbar />} />
+            <Route
+              path="/hunts/:id"
+              element={
+                <>
+                  <Topbar />
+                  <NameSetter name={name} />
+                </>
+              }
+            />
           </Routes>
         </ShellProvider>
       </MemoryRouter>,
@@ -637,7 +682,7 @@ describe('Topbar breadcrumb on a machine page', () => {
   // its end. tests/browser/test_page_widths.py proves the boxes in a real
   // browser. This test holds the classes that the proof depends on.
   it('keeps the id on one line and lets the search field give way', async () => {
-    mountAt('/investigation/01M44S6F4JPXDCK7FC19KVS0D9', null);
+    mountAt('/hosts/01M44S6F4JPXDCK7FC19KVS0D9', null);
     await flush();
     const crumb = screen.getByTestId('topbar-crumb2');
     expect(crumb.className).toContain('whitespace-nowrap');
@@ -647,7 +692,7 @@ describe('Topbar breadcrumb on a machine page', () => {
     expect(trail.className).toContain('flex-none');
     expect(trail.className).not.toContain('min-w-0');
     const search = screen.getByTestId('topbar-search');
-    expect(search.className).toContain('shrink-[1000]');
+    expect(search.className).toContain('shrink-[1000000]');
     expect(search.className).toContain('topbar-search');
     expect(search.className).not.toContain('flex-none');
     // The words hide by the width of the field, never by the viewport.
@@ -664,16 +709,67 @@ describe('Topbar breadcrumb on a machine page', () => {
     expect(screen.getByTestId('topbar-crumb2').className).toContain('break-words');
     expect(screen.getByTestId('topbar-breadcrumb').className).toContain('min-w-0');
     // Round 4, C5: the box of a name gives way only after the search field.
-    expect(screen.getByTestId('topbar-breadcrumb').className).toContain('shrink-[0.001]');
+    // Seams 2026-12-06, S5: a shrink under 1 left a long name at its width
+    // after the search field hit its minimum, so the name has a shrink of 1
+    // and the search field a shrink of one million.
+    const trailClasses = screen.getByTestId('topbar-breadcrumb').className.split(/\s+/);
+    expect(trailClasses).toContain('shrink');
+    expect(trailClasses.some((c) => /^shrink-\[0?\./.test(c))).toBe(false);
     expect(screen.getByTestId('topbar-search-words').classList.contains('hidden')).toBe(false);
   });
 
   it('keeps the id of a page that is not a machine page', async () => {
-    mountAt('/investigation/01M44S6F4JPXDCK7FC19KVS0D9', null);
+    mountAt('/hosts/01M44S6F4JPXDCK7FC19KVS0D9', null);
     await flush();
     const crumb = screen.getByTestId('topbar-crumb2');
     expect(crumb.textContent).toBe('01M44S6F4JPXDCK7FC19KVS0D9');
     expect(crumb.getAttribute('title')).toBeNull();
+  });
+
+  // Walk 4 (2026-12-07, shell-y3): the bar repeated the whole title of the
+  // object above the h1 that states it. The bar states the list and the
+  // short name of the object. An investigation states the list alone.
+  it('states the list alone on an investigation page', async () => {
+    mountAt('/investigation/01M44S6F4JPXDCK7FC19KVS0D9', { key: '01M44S6F4JPXDCK7FC19KVS0D9', name: 'ET EXPLOIT Apache ActiveMQ' });
+    await flush();
+    expect(screen.getByTestId('topbar-crumb').textContent).toBe('Investigations');
+    expect(screen.queryByTestId('topbar-crumb2')).toBeNull();
+    expect(screen.getByTestId('topbar-breadcrumb').textContent).not.toContain('ActiveMQ');
+  });
+
+  // Walk 5, 2026-12-06, hunt-objects-z1: every hunt page read "Hunts / Hunt".
+  it('states the short name of a hunt and keeps the name in the hover text', async () => {
+    mountAt('/hunts/01HUNT', { key: '01HUNT', name: 'Lead 8 hunt: 10.1.10.41' });
+    await flush();
+    const crumb = screen.getByTestId('topbar-crumb2');
+    expect(crumb.textContent).toBe('Lead 8 hunt: 10.1.10.41');
+    expect(crumb.className).not.toContain('font-mono');
+    expect(crumb.getAttribute('title')).toBe('Lead 8 hunt: 10.1.10.41');
+  });
+
+  it('states the short name of 40 characters', async () => {
+    const name = 'A'.repeat(HUNT_CRUMB_CHARS);
+    mountAt('/hunts/01HUNT', { key: '01HUNT', name });
+    await flush();
+    expect(screen.getByTestId('topbar-crumb2').textContent).toBe(name);
+  });
+
+  // NEGATIVE CONTROL: a longer name is a title sentence. The bar states
+  // "Hunt", and the hover text holds the name.
+  it('states Hunt for a hunt name longer than 40 characters', async () => {
+    const name = 'Sweep the network for a beacon to an external address';
+    expect(name.length).toBeGreaterThan(HUNT_CRUMB_CHARS);
+    mountAt('/hunts/01HUNT', { key: '01HUNT', name });
+    await flush();
+    expect(screen.getByTestId('topbar-crumb2').textContent).toBe('Hunt');
+    expect(screen.getByTestId('topbar-crumb2').getAttribute('title')).toBe(name);
+  });
+
+  // NEGATIVE CONTROL: a host page keeps the host name, its short name.
+  it('keeps the host name on a host page', async () => {
+    mountAt(`/hosts/${encodeURIComponent(KEY)}`, { key: KEY, name: 'web-01' });
+    await flush();
+    expect(screen.getByTestId('topbar-crumb2').textContent).toBe('web-01');
   });
 });
 
@@ -770,7 +866,7 @@ describe('Topbar clock', () => {
     // The clocks never shrink. The search field gives way.
     expect(screen.getByTestId('topbar-clock').className).toContain('flex-none');
     expect(screen.getByTestId('topbar-clock-button').className).toContain('whitespace-nowrap');
-    expect(screen.getByTestId('topbar-search').className).toContain('shrink-[1000]');
+    expect(screen.getByTestId('topbar-search').className).toContain('shrink-[1000000]');
     act(() => setSecondClock(SECOND_CLOCK_OFF));
     expect(bar.getAttribute('data-second-clock')).toBeNull();
   });
@@ -797,5 +893,58 @@ describe('Topbar clock', () => {
       for (const spy of spies) spy.mockRestore();
       reloadSecondClock();
     }
+  });
+});
+
+// Review 2026-12-06, decide-f6: the bell listed "9h ago", and the
+// Notifications page stated the same items in UTC. Every time of the console
+// is in UTC (owner decision). The age stays in the hover text.
+describe('the time of a bell row', () => {
+  it('states the UTC time in mono, with the age in the hover', async () => {
+    vi.mocked(getNeedsYouCount).mockResolvedValue(needsYou(0));
+    vi.mocked(getNotifications).mockResolvedValue([
+      { id: 'inv:1', tone: 'accent', title: 'Verdict false_positive: ET INFO X', when: '9h', at: '2026-12-06T00:20:00Z', href: null },
+      { id: 'inv:2', tone: 'accent', title: 'Verdict false_positive: ET INFO Y', when: '2m', href: null },
+    ]);
+    mount();
+    await flush();
+    act(() => bell().click());
+    const at = screen.getByTestId('notification-at');
+    expect(at).toHaveTextContent('2026-12-06 00:20 UTC');
+    expect(at.className).toContain('font-mono');
+    expect(at).toHaveAttribute('title', '9h ago');
+    // NEGATIVE CONTROL: a row with no time keeps its relative age in sans.
+    expect(screen.getAllByTestId('notification-at')).toHaveLength(1);
+    expect(screen.getByText('2m ago').className).not.toContain('font-mono');
+  });
+});
+
+// Walk 3 2026-12-06, decide-x9: a failed read of the events showed "No other
+// notifications.", an unknown shown as zero.
+describe('the bell panel after a failed read of the events', () => {
+  it('states the failure in place of "No other notifications."', async () => {
+    vi.mocked(getNeedsYouCount).mockResolvedValue({
+      leads_needing_decision: 1, campaigns: 0, unread_shadow_hits: 0, untriaged_groups: 0, needs_more_info: 0,
+      pending_actions: 0, investigations_waiting: 0, decisions: 1, review: 0, total: 1, unknown: [],
+    } as never);
+    vi.mocked(getNotifications).mockRejectedValue(new Error('500'));
+    mount();
+    await flush();
+    act(() => bell().click());
+    expect(screen.getByText(BELL_READ_FAILED)).toBeInTheDocument();
+    expect(screen.queryByText('No other notifications.')).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: a good read with no event keeps "No other notifications."', async () => {
+    vi.mocked(getNeedsYouCount).mockResolvedValue({
+      leads_needing_decision: 1, campaigns: 0, unread_shadow_hits: 0, untriaged_groups: 0, needs_more_info: 0,
+      pending_actions: 0, investigations_waiting: 0, decisions: 1, review: 0, total: 1, unknown: [],
+    } as never);
+    vi.mocked(getNotifications).mockResolvedValue([]);
+    mount();
+    await flush();
+    act(() => bell().click());
+    expect(screen.getByText('No other notifications.')).toBeInTheDocument();
+    expect(screen.queryByText(BELL_READ_FAILED)).toBeNull();
   });
 });

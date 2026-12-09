@@ -2,7 +2,7 @@
 // timeline (change D): the documents the findings cite, in event time, in
 // UTC, with a chip for each finding that cites a document. The step clock of
 // the Hunt timeline is labelled UTC. Every time is an offset from Date.now().
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EventTimeline, HuntDetailData } from '../lib/types';
@@ -147,6 +147,29 @@ describe('the hunt Event timeline section', () => {
     mount();
     expect(await screen.findByText(/step times in UTC$/)).toBeTruthy();
     expect(screen.getByText('1 step · 6m 0s · step times in UTC')).toBeTruthy();
+  });
+
+  // Review 2026-12-06, hunt-x13: each row of the hunt timeline repeated its
+  // group label in the colour of the group.
+  it('states the group label once for each run of steps of one group', async () => {
+    const step = (id: string, group: string) => ({ id, group, title: `Step ${id}`, time: '00:01', detail: '' });
+    getHunt.mockResolvedValue({
+      ...HUNT,
+      timeline: [step('s1', 'Tool calls'), step('s2', 'Tool calls'), step('s3', 'Reasoning'), step('s4', 'Tool calls')],
+    });
+    mount();
+    const section = await screen.findByTestId('hunt-timeline');
+    if (section.getAttribute('data-open') !== 'true') {
+      fireEvent.click(screen.getByRole('button', { name: /Hunt timeline/ }));
+    }
+    await screen.findByText('Step s1');
+    const labels = screen.getAllByTestId('hunt-step-group');
+    // Tool calls, Reasoning, Tool calls: three runs, and s2 shows no label.
+    expect(labels.map((l) => l.textContent)).toEqual(['Tool calls', 'Reasoning', 'Tool calls']);
+    for (const l of labels) {
+      expect(l.getAttribute('style')).toBeNull();
+      expect(l.className).toContain('label-caps');
+    }
   });
 
   it('is absent on a catalog hunt with no event timeline', async () => {

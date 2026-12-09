@@ -6,6 +6,7 @@ import {
   listUrlToReturnTo,
   machineHref,
   machineQuery,
+  nextSortDir,
   patchListParams,
   readListState,
   rememberListUrl,
@@ -17,7 +18,7 @@ describe('the list URL', () => {
   it('reads the defaults from a bare URL', () => {
     expect(readListState(new URLSearchParams())).toEqual({
       q: '',
-      sort: 'last_seen',
+      sort: 'attention',
       dir: 'desc',
       role: '',
       agent: '',
@@ -28,6 +29,32 @@ describe('the list URL', () => {
       conflict: '',
       page: 1,
     });
+  });
+
+  // Review V4: the Work cell shows the attention counts, and no header
+  // carries the findings key. An older address with that key reads as the
+  // attention order. The attention order has one direction (walk O12).
+  it('reads an older findings sort as the attention order', () => {
+    expect(readListState(new URLSearchParams('sort=findings&dir=desc'))).toMatchObject({
+      sort: 'attention',
+      dir: 'desc',
+    });
+    expect(readListState(new URLSearchParams('sort=findings'))).toMatchObject({ sort: 'attention', dir: 'desc' });
+    expect(readListState(new URLSearchParams('sort=findings&dir=asc'))).toMatchObject({
+      sort: 'attention',
+      dir: 'desc',
+    });
+    expect(machineQuery(readListState(new URLSearchParams('sort=findings')))).toMatchObject({ sort: 'attention' });
+    // The next write of the list drops the key, as it drops the default order.
+    expect(patchListParams(new URLSearchParams('sort=findings&dir=desc'), { role: 'server' }).toString()).toBe(
+      'role=server',
+    );
+    // NEGATIVE CONTROL: each other key keeps its order.
+    expect(readListState(new URLSearchParams('sort=last_seen&dir=asc'))).toMatchObject({
+      sort: 'last_seen',
+      dir: 'asc',
+    });
+    expect(readListState(new URLSearchParams('sort=events')).sort).toBe('events');
   });
 
   it('reads the health and conflict filters, and drops a value it does not know', () => {
@@ -62,7 +89,7 @@ describe('the list URL', () => {
 
   it('reads a value the API would refuse as the default', () => {
     const state = readListState(new URLSearchParams('sort=importance&dir=up&agent=maybe&page=-2'));
-    expect(state).toMatchObject({ sort: 'last_seen', dir: 'desc', agent: '', page: 1 });
+    expect(state).toMatchObject({ sort: 'attention', dir: 'desc', agent: '', page: 1 });
   });
 
   it('resets the page in the same write when anything else changes', () => {
@@ -73,9 +100,14 @@ describe('the list URL', () => {
   });
 
   it('keeps defaults out of the URL', () => {
-    expect(patchListParams(new URLSearchParams(), { sort: 'last_seen', dir: 'desc' }).toString()).toBe('');
+    expect(patchListParams(new URLSearchParams(), { sort: 'attention', dir: 'desc' }).toString()).toBe('');
     expect(patchListParams(new URLSearchParams(), { sort: 'name', dir: 'asc' }).toString()).toBe('sort=name');
-    expect(patchListParams(new URLSearchParams(), { sort: 'last_seen', dir: 'asc' }).toString()).toBe('dir=asc');
+    // The attention order has one direction, so the URL names none (walk O12).
+    expect(patchListParams(new URLSearchParams(), { sort: 'attention', dir: 'asc' }).toString()).toBe('');
+    // The order of the last seen time is no default, so the URL names it.
+    expect(patchListParams(new URLSearchParams(), { sort: 'last_seen', dir: 'desc' }).toString()).toBe(
+      'sort=last_seen',
+    );
     expect(patchListParams(new URLSearchParams('activity=all'), { activity: 'active' }).toString()).toBe('');
   });
 
@@ -137,5 +169,31 @@ describe('agentStaleTitle', () => {
   it('marks nothing it cannot date', () => {
     expect(agentStaleTitle(null, { scheduleEnabled: false, staleHours: 61 }, NOW)).toBeNull();
     expect(agentStaleTitle('not a time', { scheduleEnabled: false, staleHours: 61 }, NOW)).toBeNull();
+  });
+});
+
+// Walk O12: "Work" ascending put the machines with open leads first, then
+// the machines with 2 and 3 true positives, and the machines with no work
+// last. The server keeps a machine with no work last in both directions, so
+// the ascending order was no reverse of the attention order. The attention
+// order now has one direction.
+describe('the direction of a sort', () => {
+  it('keeps the attention order in its one direction', () => {
+    expect(readListState(new URLSearchParams('dir=asc'))).toMatchObject({ sort: 'attention', dir: 'desc' });
+    expect(nextSortDir({ sort: 'attention', dir: 'desc' }, 'attention')).toBe('desc');
+    expect(nextSortDir({ sort: 'name', dir: 'asc' }, 'attention')).toBe('desc');
+    expect(machineQuery(readListState(new URLSearchParams('dir=asc')))).toMatchObject({
+      sort: 'attention',
+      dir: 'desc',
+    });
+  });
+
+  // NEGATIVE CONTROL: every other key turns round on a second click.
+  it('turns every other order round', () => {
+    expect(nextSortDir({ sort: 'name', dir: 'asc' }, 'name')).toBe('desc');
+    expect(nextSortDir({ sort: 'last_seen', dir: 'desc' }, 'last_seen')).toBe('asc');
+    expect(nextSortDir({ sort: 'attention', dir: 'desc' }, 'events')).toBe('desc');
+    expect(nextSortDir({ sort: 'attention', dir: 'desc' }, 'address')).toBe('asc');
+    expect(readListState(new URLSearchParams('sort=events&dir=asc'))).toMatchObject({ sort: 'events', dir: 'asc' });
   });
 });

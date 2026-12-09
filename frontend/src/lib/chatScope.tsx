@@ -111,6 +111,10 @@ export interface ChatState {
   activeScope: ChatScope;
   /** The general scope is on. `general_chat_enabled` in /about turns it off. */
   generalEnabled: boolean;
+  /** The /about read of the general switch has landed, or a test passed the
+   *  switch. Until then the top bar holds the place of the button with a
+   *  dim bar. */
+  generalKnown: boolean;
   /** Whether `scope` can open. Only the general scope has a switch. */
   available: (scope: ChatScope) => boolean;
   /** Open the panel on the page scope, or on the general scope. `ask` sends
@@ -175,6 +179,7 @@ export function ChatProvider({
     };
   }, [aboutReady, generalOverride]);
   const generalEnabled = generalOverride ?? aboutFlag === true;
+  const generalKnown = generalOverride !== undefined || aboutFlag !== null;
 
   const register = useCallback((reg: Omit<ChatRegistration, 'token'>) => {
     tokenRef.current += 1;
@@ -278,6 +283,7 @@ export function ChatProvider({
       pageScope,
       activeScope,
       generalEnabled,
+      generalKnown,
       available,
       openChat,
       closeChat,
@@ -294,6 +300,7 @@ export function ChatProvider({
       pageScope,
       activeScope,
       generalEnabled,
+      generalKnown,
       available,
       openChat,
       closeChat,

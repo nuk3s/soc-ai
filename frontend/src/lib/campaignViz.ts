@@ -38,10 +38,10 @@ export const STAGE_COLOR: Record<CampaignStage, string> = {
 /** The color of a mark with no proven stage. */
 export const NO_STAGE_COLOR = '#5b6676';
 
-/** The color of a pair of machines with an investigation outside the
+/** The color of the count mark of the investigations outside the
  *  authorization of the campaign: the danger tone of the console (`--danger`).
- *  It adds no color to the palette. Its hue sits off the stage ramp, so an
- *  arrow outside never reads as a stage. */
+ *  It adds no color to the palette. Its hue sits off the stage ramp, so the
+ *  mark never reads as a stage. The arrow of the pair keeps its stage color. */
 export const OUTSIDE_COLOR = '#f04438';
 /** The neutral tone of the console (`--text-2`): the shield of a listed
  *  machine and the band of the period of an authorization. */
@@ -442,6 +442,55 @@ export function clusterPoints(
     }
   }
   return out;
+}
+
+/** Where the count of a mark draws: inside the mark, beside it, or nowhere
+ *  for lack of room. `mark` is the height of a mark in pixels, which is also
+ *  the round cap at each end. The rule of the drawing in CampaignTimeline. */
+export function countPlace(
+  clusters: readonly Pick<TimeCluster, 'x0' | 'x1' | 'count'>[],
+  index: number,
+  mark: number,
+): 'inside' | 'beside' | null {
+  const c = clusters[index];
+  const text = c.count.toLocaleString();
+  const w = c.x1 - c.x0 + mark;
+  if (w >= text.length * 6.6 + 8) return 'inside';
+  const next = clusters[index + 1];
+  const room = next ? next.x0 - c.x1 - mark : Infinity;
+  return room >= text.length * 6.2 + 10 ? 'beside' : null;
+}
+
+/** The marks of a lane with each count drawn. A mark of more than one
+ *  alert whose count has room neither inside nor beside joins its nearest
+ *  neighbor: the counts add and the mark spans both. The pass repeats until
+ *  each such count draws, so the numbers on screen add to the total at each
+ *  width. At 1440 px the marks of 3, 30 and 266 alerts drew a plain dot, and
+ *  the numbers added to 601 of 903 (walk 3, objects-x7). A mark of one
+ *  alert may stay a plain dot. The stage of a joined mark is the highest
+ *  stage of its parts, and its span covers both, so its hover and its press
+ *  state the span of both. */
+export function joinForCounts(clusters: readonly TimeCluster[], mark: number): TimeCluster[] {
+  const out = clusters.map((c) => ({ ...c, points: [...c.points] }));
+  for (;;) {
+    const i = out.findIndex((c, k) => c.count > 1 && countPlace(out, k, mark) === null);
+    if (i < 0 || out.length < 2) return out;
+    const before = i > 0 ? out[i].x0 - out[i - 1].x1 : Infinity;
+    const after = i < out.length - 1 ? out[i + 1].x0 - out[i].x1 : Infinity;
+    const a = before <= after ? i - 1 : i;
+    const left = out[a];
+    const right = out[a + 1];
+    out.splice(a, 2, {
+      key: left.key,
+      x0: left.x0,
+      x1: right.x1,
+      t0: left.t0,
+      t1: right.t1,
+      points: [...left.points, ...right.points],
+      stage: highestStage([left.stage, right.stage]),
+      count: left.count + right.count,
+    });
+  }
 }
 
 const MINUTE = 60_000;

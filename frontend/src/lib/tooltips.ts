@@ -22,6 +22,7 @@
 // The sentences match the chart the "How this flows" link opens, so the words
 // on the page and the words on the chart are the same words.
 
+import type { HuntOutcomeKey } from './labels';
 import { CLOSE_RULE_CLAUSE } from './leadDecisions';
 
 export const DEFINE_HIT =
@@ -85,7 +86,7 @@ export const DEFINE_CAMPAIGN_DECISION =
 export const DEFINE_NEEDS_YOU =
   'Needs you lists the work that waits on you, the most important first. The work is the campaigns ' +
   'with no decision, the investigations that wait, the leads that need a decision, the rules ' +
-  'with open false positives and the alert groups with no verdict. The top bar, the Dashboard ' +
+  'with open false positives and the alert groups with no verdict. The top bar, the sidebar ' +
   'and the Needs you page state the same number.';
 
 export const DEFINE_TWO_VERBS =
@@ -124,6 +125,12 @@ export const CLOSE_RULE = `${CLOSE_RULE_CLAUSE.charAt(0).toUpperCase()}${CLOSE_R
 
 export const PILL_CLOSED_BY_HUNT =
   'Closed: soc-ai closed this lead. Its hunt found no threat. Reopen puts it back in the queue.';
+
+/** The pill of a lead that an earlier version closed on a hunt that now
+ *  reads "No answer" (owner decision 2026-11-23). The current version keeps
+ *  such a lead open. */
+export const PILL_CLOSED_BY_HUNT_NO_ANSWER =
+  'Closed: an earlier version of soc-ai closed this lead. Its hunt gave no answer. Reopen puts it back in the queue.';
 
 /** The pill of a lead soc-ai closed because every finding of its hunt has a
  *  verdict. The pill read "Promoted", the word of an analyst's act. */
@@ -280,7 +287,7 @@ export function chipNotApplicable(n: number): string {
 // ── The hit filters ─────────────────────────────────────────────────────────
 
 export const HIT_FILTER_ALL =
-  'Every hit from the last 7 days, and every unread shadow hit of any age.';
+  'Every hit seen in the window of the block, and every unread shadow hit at any age.';
 
 export const HIT_FILTER_UNREAD =
   'Every shadow hit that nobody has opened or acted on, at any age.';
@@ -309,6 +316,45 @@ export const HIT_GROUP_APPROVE =
 
 export const HIT_GROUP_REJECT =
   'Reject analytic. The analytic is retired and stops. Its hits leave this list.';
+
+// ── The daily hit limit at Approve ─────────────────────────────────────────
+//
+// soc-ai moved one analytic back to shadow after each of three approvals, after
+// 12, 9 and 98 minutes. The Approve control stated no limit and offered no way
+// to change one (lab round 2026-11-22, AN1). The control now states the count
+// against the limit before the press, and offers a field for a new limit.
+
+const observations = (n: number) =>
+  n === 1 ? '1 observation' : `${n.toLocaleString()} observations`;
+
+/** The count against the limit, in the words of the Approve control. */
+export function approveLimitLine(count: number, limit: number): string {
+  return (
+    `The analytic wrote or refreshed ${observations(count)} in the last 24 hours. ` +
+    `The daily limit is ${limit.toLocaleString()}. ` +
+    'soc-ai moves the analytic back to shadow above the limit.'
+  );
+}
+
+/** The largest count of one day, when it is above the limit in force. */
+export function approveLargestDayLine(count: number): string {
+  return `The largest count of one day in the last 7 days is ${count.toLocaleString()}.`;
+}
+
+/** Who raised the limit in force, and the limit of the file. */
+export function approveLimitSetByLine(by: string, fileLimit: number): string {
+  return `The analyst ${by} set this limit. The limit of the file is ${fileLimit.toLocaleString()}.`;
+}
+
+/** The line beside the field: what an empty field does, and the lowest limit. */
+export function approveLimitFieldHint(limit: number, fileLimit: number): string {
+  return (
+    `Leave the field empty to keep the limit of ${limit.toLocaleString()}. ` +
+    `The lowest limit is ${fileLimit.toLocaleString()}, the limit of the file.`
+  );
+}
+
+export const APPROVE_LIMIT_INVALID = 'Type the new daily limit as a whole number.';
 
 /** The effect of "Mark N read". `n` is the number on the button. */
 export function hitGroupMarkRead(n: number): string {
@@ -498,6 +544,37 @@ export const CHIP_INTERVAL = 'The interval a schedule runs at.';
 export const DISPOSITION =
   'What the hunt concluded, from the worst threat finding it reported.';
 
+/** The hover text of the outcome chip of the hunt page, by outcome. Each one
+ *  states the source of its outcome (soc_ai/hunting/outcome.py,
+ *  public_outcome). The chip "No answer" read DISPOSITION, and no threat
+ *  finding sets that outcome (walk of the range 2026-11-23, F5). */
+const BY_VERDICTS = 'What the hunt concluded, from the verdicts of the investigations of its threat findings.';
+export const DISPOSITION_TITLE: Record<HuntOutcomeKey, string> = {
+  threat_found: DISPOSITION,
+  // The text states no test of the objective. A hunt with an observation and
+  // visibility gaps reads this outcome, and its narrative can state that the
+  // hunt could not test the lead (check of the range 2026-11-23, M1).
+  no_threat:
+    'What the hunt concluded. No finding of the hunt claims a threat. ' +
+    'A visibility gap among the findings names data that the hunt did not read.',
+  no_threat_gap:
+    'What the hunt concluded. The hunt found no threat, and it could not see part of what it looked for.',
+  no_answer:
+    'The hunt ran and did not test its objective. Every finding is a visibility gap, a query ' +
+    'failed, or the hunt states that it cannot determine an answer.',
+  suspicious: 'What the hunt concluded. The hunt states a suspicion. No finding of the hunt claims a threat.',
+  could_not_run:
+    'The hunt stopped before it finished, or every finding of the hunt records a failed query. ' +
+    'The hunt holds no answer.',
+  running: 'The hunt runs now. It has no outcome yet.',
+  investigating: 'The hunt landed its report. The investigations of its threat findings run now.',
+  threats_confirmed: `${BY_VERDICTS} At least one verdict is true positive.`,
+  no_threat_confirmed: `${BY_VERDICTS} Each threat finding is a false positive.`,
+  not_confirmed:
+    `${BY_VERDICTS} No verdict is true positive, and at least one threat finding has no ` +
+    'false positive verdict.',
+};
+
 export const CHIP_LEAD = 'The lead that asked for this hunt. Open it to decide.';
 
 export const CHIP_SEVERITY = 'The severity of this finding, as the hunt reported it.';
@@ -506,8 +583,9 @@ export const CHIP_SEVERITY = 'The severity of this finding, as the hunt reported
  *  raised an alert, and a hunt finding. The console drew three chip styles
  *  for them and named neither, so a reader could not tell whose level it was.
  *  `label` is the screen word, "High". */
-export function severityTitle(label: string, source: 'rule' | 'finding' = 'rule'): string {
+export function severityTitle(label: string, source: 'rule' | 'finding' | 'analytic' = 'rule'): string {
   if (source === 'finding') return `Finding severity: ${label}. The hunt reported it.`;
+  if (source === 'analytic') return `Analytic level: ${label}. The analytic gives this level to each hit.`;
   // The alert severity is the level that Security Onion records on the alert
   // (`event.severity_label`). The rule metadata of a Suricata rule can carry a
   // second level, `signature_severity`, and a card showed "rule severity High"
@@ -540,7 +618,8 @@ export const DIFF_NOT_REPORTED =
 export const STEP_DETAIL = 'Open the step to read what the agent did.';
 
 export const LEDGER_OBSERVATIONS =
-  'The observations this analytic wrote over the window, and the entities they name.';
+  'The hits of this analytic over the window: the hits first seen in it, and the hits first seen ' +
+  'before it and seen again in it. The entities are the entities of the new hits.';
 
 export const LEDGER_LEADS = 'The leads this analytic fed over the window.';
 
@@ -631,16 +710,19 @@ export const DEFINE_CONFIRMED_THREATS =
   'A confirmed threat is a true positive verdict. The panel lists the campaigns first, the worst ' +
   'stage first. It merges the other investigations by target host and lists the worst host first.';
 
-/** The word and the sentence of each impact chip. Only Succeeded and
- *  Attempted wear a color. */
+/** The word and the sentence of each impact chip. Only the chips of an
+ *  attack that succeeded and of an attack that the evidence shows as an
+ *  attempt wear a color. The red chip read "Succeeded", and it read as the
+ *  status of a job (usability study 2026-11-22, A22 and B30). Each chip
+ *  names the attack. */
 export const CHIP_IMPACT: Record<'succeeded' | 'attempted' | 'unknown' | 'none', { label: string; title: string }> = {
   succeeded: {
-    label: 'Succeeded',
-    title: 'Succeeded: the evidence shows that the attack worked on the target.',
+    label: 'Attack succeeded',
+    title: 'Attack succeeded: the evidence shows that the attack worked on the target.',
   },
   attempted: {
-    label: 'Attempted',
-    title: 'Attempted: the evidence shows an attack on the target. It shows no success.',
+    label: 'Attack attempted',
+    title: 'Attack attempted: the evidence shows an attack on the target. It shows no success.',
   },
   unknown: {
     label: 'Impact unknown',

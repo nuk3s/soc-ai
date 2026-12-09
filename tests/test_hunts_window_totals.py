@@ -125,14 +125,15 @@ def test_totals_count_the_whole_window_past_the_list_cap(client: TestClient) -> 
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["hunts"] == 140
-    # A catalog run whose one finding is a gap answered nothing. Its list cell
-    # states no count, so the header counts none of its findings (R3-D6).
-    assert body["findings"] == 80
+    # A catalog run whose one finding is a gap answered nothing. It ran, so
+    # its list cell and its page state the finding (review 2026-12-05,
+    # hunt-f6). A run that could not run states none (R3-D6).
+    assert body["findings"] == 170
     assert body["threat_findings"] == 40
     assert body["running"] == 10
     assert body["by_kind"]["triggered"] == {
         "hunts": 90,
-        "findings": 0,
+        "findings": 90,
         "threat_findings": 0,
         "running": 0,
     }

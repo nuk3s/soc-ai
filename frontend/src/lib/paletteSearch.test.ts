@@ -4,7 +4,8 @@
 // 2026-07-15). searchEntities matches investigations and alert groups by
 // rule-name fragment or IP, case-insensitively.
 import { describe, expect, it } from 'vitest';
-import { machineHitLabel, searchEntities } from './paletteSearch';
+import { machineHitLabel, machineKeyWords, queryWords, searchCampaigns, searchEntities, searchLeads } from './paletteSearch';
+import type { CampaignRow, Lead } from './api';
 import type { AlertGroup, InvestigationRow, MachineRow } from './types';
 
 const inv = (over: Partial<InvestigationRow>): InvestigationRow =>
@@ -130,5 +131,100 @@ describe('machineHitLabel', () => {
       }),
     );
     expect(label).toBe('192.0.2.40 · low confidence: hypervisor');
+  });
+});
+
+// The palette found hosts and investigations on '10.99', and not campaign 1
+// ('10.99.0.40 against 10.99.0.30') or the leads on those addresses. 'Lead 11'
+// found only hunts (review 2026-12-06, shell-w5).
+describe('campaigns and leads in the palette', () => {
+  const party = (address: string) => ({ machineKey: `ip:${address}`, name: null, address });
+  const campaign = (over: Partial<CampaignRow>): CampaignRow =>
+    ({
+      id: 1,
+      title: '10.99.0.40 against 10.99.0.30',
+      status: 'open',
+      stage: 'recon',
+      actors: [party('10.99.0.40')],
+      targets: [party('10.99.0.30')],
+      targetsMore: 0,
+      firstEvent: '2026-12-01T00:00:00Z',
+      lastEvent: '2026-12-06T13:14:00Z',
+      members: 3,
+      ...over,
+    }) as CampaignRow;
+  const lead = (id: number, address: string, over: Partial<Lead> = {}): Lead =>
+    ({
+      id,
+      status: 'open',
+      formed_at: null,
+      updated_at: null,
+      entities: [['address', address]],
+      kinds: ['smb_exchange'],
+      kind_labels: ['SMB exchange'],
+      weight_at_formation: 1,
+      scope_count: 1,
+      hunt_id: null,
+      shadow: false,
+      single_signal: false,
+      observations: [],
+      ...over,
+    }) as Lead;
+
+  it('splits a query into words and drops a # before a number', () => {
+    expect(queryWords('  Lead   #11 ')).toEqual(['lead', '11']);
+    expect(queryWords('a#1')).toEqual(['a#1']);
+  });
+
+  it('finds a campaign by an address of a party, by title and by number', () => {
+    const rows = [campaign({}), campaign({ id: 2, title: '10.1.10.42 against 10.1.10.11', actors: [party('10.1.10.42')], targets: [party('10.1.10.11')] })];
+    expect(searchCampaigns('10.99', rows).map((h) => h.to)).toEqual(['/campaigns/1']);
+    expect(searchCampaigns('against 10.1.10', rows).map((h) => h.to)).toEqual(['/campaigns/2']);
+    expect(searchCampaigns('campaign 2', rows).map((h) => h.to)).toEqual(['/campaigns/2']);
+    // The word "campaign" alone names every campaign.
+    expect(searchCampaigns('campaign', rows)).toHaveLength(2);
+    // Negative control: a number that is no campaign and no part of a field.
+    expect(searchCampaigns('campaign 7', rows)).toEqual([]);
+    const hit = searchCampaigns('10.99', rows)[0];
+    expect(hit.label).toBe('10.99.0.40 against 10.99.0.30');
+    expect(hit.detail).toMatch(/^Campaign 1 · /);
+  });
+
+  it('finds a lead by number and by address, and lead 11 is not lead 110', () => {
+    const leads = [lead(110, '10.5.5.5'), lead(11, '10.99.0.40', { hunt_outcome_label: 'Threat found' }), lead(23, '10.99.0.50')];
+    expect(searchLeads('Lead 11', leads).map((h) => h.to)).toEqual(['/leads/11']);
+    // After the word "lead" a number is the number of the lead only: a lead
+    // on 10.1.10.11 is not lead 11. Without the word it matches the address.
+    const onAddress = [...leads, lead(5, '10.1.10.11')];
+    expect(searchLeads('lead 11', onAddress).map((h) => h.to)).toEqual(['/leads/11']);
+    expect(searchLeads('11', onAddress).map((h) => h.to)).toEqual(['/leads/11', '/leads/5']);
+    expect(searchLeads('#23', leads).map((h) => h.to)).toEqual(['/leads/23']);
+    expect(searchLeads('10.99', leads).map((h) => h.to)).toEqual(['/leads/11', '/leads/23']);
+    expect(searchLeads('smb exchange', leads)).toHaveLength(3);
+    const hit = searchLeads('lead 11', leads)[0];
+    expect(hit.label).toBe('10.99.0.40');
+    expect(hit.detail).toBe('Lead 11 · Threat found');
+    // Negative control: one char finds nothing, and a word no lead holds finds nothing.
+    expect(searchLeads('1', leads)).toEqual([]);
+    expect(searchLeads('lead kerberos', leads)).toEqual([]);
+  });
+
+  it('puts the record with the number of the query first and keeps five', () => {
+    const leads = Array.from({ length: 8 }, (_, i) => lead(100 + i, `10.0.0.${i}`, { entities: [['address', `10.0.0.${i}`], ['address', '10.0.0.107']] }));
+    const hits = searchLeads('107', leads);
+    expect(hits).toHaveLength(5);
+    expect(hits[0].to).toBe('/leads/107');
+  });
+});
+
+// Walk 3 (2026-12-06, shell-x15): the detail line showed the key
+// "Machine ip:10.99.0.30". The address stands alone.
+describe('machineKeyWords', () => {
+  it('drops the ip key and writes MAC and agent as words', () => {
+    expect(machineKeyWords('ip:10.99.0.30')).toBe('10.99.0.30');
+    expect(machineKeyWords('mac:aa:bb:cc:dd:ee:ff')).toBe('MAC aa:bb:cc:dd:ee:ff');
+    expect(machineKeyWords('agent:7f3a')).toBe('agent 7f3a');
+    // NEGATIVE CONTROL: a value with no key prefix stays as it is.
+    expect(machineKeyWords('ws-15')).toBe('ws-15');
   });
 });

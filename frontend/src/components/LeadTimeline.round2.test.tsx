@@ -72,27 +72,27 @@ function mount(lead: object = LEAD) {
 describe('the lead timeline counts findings (R3-D4)', () => {
   it('counts every finding an investigation covers', () => {
     mount();
-    expect(screen.getByText('Timeline · 0 observations · 1 decision · 2 investigated findings')).toBeTruthy();
+    expect(screen.getByText('0 observations · 1 decision · 2 investigated findings')).toBeTruthy();
   });
 
   it('names the finding that shares the investigation', () => {
     expect(promotedFindingSentence({ ...RUN, shared_with: [1] })).toBe(
       'soc-ai opened an investigation on finding F1. F2 shares this investigation. ' +
-        'Investigation 01M59W451530W107Q50PPAPA5N: true positive 0.72.',
+        'Its verdict is true positive 0.72.',
     );
     expect(promotedFindingSentence({ ...RUN, shared_with: [1, 3] })).toBe(
       'soc-ai opened an investigation on finding F1. F2 and F4 share this investigation. ' +
-        'Investigation 01M59W451530W107Q50PPAPA5N: true positive 0.72.',
+        'Its verdict is true positive 0.72.',
     );
   });
 
   // Control: an older server sends no shared_with. One run is one finding.
   it('counts one finding per run on an older server', () => {
     mount({ ...LEAD, promoted_findings: [RUN] });
-    expect(screen.getByText('Timeline · 0 observations · 1 decision · 1 investigated finding')).toBeTruthy();
+    expect(screen.getByText('0 observations · 1 decision · 1 investigated finding')).toBeTruthy();
     expect(promotedFindingSentence(RUN)).toBe(
       'soc-ai opened an investigation on finding F1. ' +
-        'Investigation 01M59W451530W107Q50PPAPA5N: true positive 0.72.',
+        'Its verdict is true positive 0.72.',
     );
   });
 });

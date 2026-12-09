@@ -148,6 +148,24 @@ describe('the row pill shows the window verdict', () => {
     const r = await row(INH_FP);
     expect(r.textContent).toContain('· inherited 3d ago');
     expect(within(r).getByTitle(/No investigation of this detection ran in this window/)).toBeTruthy();
+    // Review round 3, T4: the hover of the age holds the UTC time, as every
+    // relative age does.
+    const age = within(r).getByTestId(`inherited-age-${INH_FP.id}`);
+    expect(age.tagName).toBe('TIME');
+    expect(age.textContent).toBe('3d ago');
+    expect(age.getAttribute('title')).toMatch(/\d{4}-\d\d-\d\d \d\d:\d\d UTC/);
+  });
+
+  it('NEGATIVE CONTROL: an age that an older server states in words has no time element', async () => {
+    const old = group('old', {
+      inherited: true,
+      inheritedReason: 'Inherited from the same detection, investigated 1d ago.',
+      windowVerdict: undefined,
+    });
+    mountAt('/alerts?range=24h&hide_acked=false', [old]);
+    const r = await row(old);
+    expect(r.textContent).toContain('· inherited');
+    expect(within(r).queryByTestId(`inherited-age-${old.id}`)).toBeNull();
   });
 
   it('does not say "inherited" for a verdict from a run in the window', async () => {

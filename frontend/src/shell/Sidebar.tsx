@@ -1,4 +1,6 @@
 import {
+  AlertTriangle,
+  Bell,
   BookOpen,
   ChevronDown,
   ChevronRight,
@@ -8,7 +10,6 @@ import {
   History,
   Inbox,
   Info,
-  LayoutDashboard,
   Network,
   Search,
   Server,
@@ -21,20 +22,23 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { getAbout, getMe } from '../lib/api';
 import {
   NEEDS_YOU_PAGE,
+  alertGroupFloor,
   campaignsWaiting,
   decisionCount,
   decisionFloor,
   investigationsWaiting,
-  needsYouLinks,
   needsYouPart,
+  needsYouPartLink,
   reviewCount,
   scopeOfWindow,
   ANY_AGE,
   useNeedsYouCount,
 } from '../lib/needsYou';
+import { systemStateSentence, systemWarningCount, useSystemState } from '../lib/systemState';
 import type { AboutInfo, Me } from '../lib/types';
 import { ScopeMark, Wordmark } from '../components/Logo';
-import { AccountMenu } from './AccountMenu';
+import { SkeletonBar } from '../components/States';
+import { AccountMenu, AccountPending } from './AccountMenu';
 import { entityNavSection } from './pages';
 import { useSession } from './Session';
 import { useShell } from './ShellContext';
@@ -58,18 +62,22 @@ interface NavGroup {
   items: NavItem[];
 }
 
+/** The page that the Operator entry opens. */
+const STATUS_PAGE = '/operate';
+
 const NAV_GROUPS: NavGroup[] = [
   {
     // The analyst's loop. Always open.
     label: 'Analyst',
     items: [
-      // The one list of every decision that waits, with the count of the top
-      // bar and the Dashboard tile. The analyst found the page through the
-      // tile and the bell only (dogfood 2026-11-17).
-      { to: NEEDS_YOU_PAGE, label: 'Needs you', icon: <Inbox size={16} /> },
-      { to: '/dashboard', label: 'Dashboard', icon: <LayoutDashboard size={16} /> },
+      // The home page: the one list of every decision that waits, with the
+      // count of the top bar. The console opened on a Dashboard that said no
+      // threat waited while 18 true positives waited in this list (usability
+      // study 2026-11-22, A1 and A8). The Dashboard entry is gone. The rule
+      // decision pages are part of the queue.
+      { to: NEEDS_YOU_PAGE, label: 'Needs you', icon: <Inbox size={16} />, match: [NEEDS_YOU_PAGE] },
       // The campaign is the unit of work of the analyst (owner, 2026-11-14),
-      // so Campaigns sits directly after Dashboard. Its item lights on the
+      // so Campaigns sits directly after the queue. Its item lights on the
       // list and on each campaign page.
       { to: '/campaigns', label: 'Campaigns', icon: <Network size={16} />, match: ['/campaigns'] },
       { to: '/alerts', label: 'Alerts', icon: <Triangle size={16} /> },
@@ -79,22 +87,22 @@ const NAV_GROUPS: NavGroup[] = [
       { to: '/hosts', label: 'Hosts', icon: <Server size={16} />, match: ['/hosts'] },
       // A lead lives on the Hunts page, so a lead page keeps Hunts lit. The
       // campaign pages light their own item above.
-      // Notifications left the sidebar: the bell opens the same list, and
-      // its "View all notifications" link opens the page.
       { to: '/hunts', label: 'Hunts', icon: <Crosshair size={16} />, match: ['/hunts', '/leads'] },
     ],
   },
   {
-    // The operator's loop rather than the analyst's: prove the model/audit
-    // chain are trustworthy, replay history, configure. Collapsed by default
-    // (see OPERATE_NAV_KEY) so a first-run session reads as an analyst tool,
-    // not a cockpit — Wave-2 progressive disclosure.
+    // The seventh entry. The work of the operator: the system state, the
+    // record of notifications, the runbooks, the replay of history and the
+    // settings. The entry opens Status and shows the count of system
+    // warnings, so a folded group hides no failure (usability study
+    // 2026-11-22, E8). Its pages stay folded (see OPERATE_NAV_KEY) until the
+    // operator opens the entry or a page of the group.
     label: 'Operator',
     collapsible: true,
     items: [
-      // The hub entry leads the group (route lives in App.tsx). The group and
-      // its first page both read "Operate", so the page is "Status" now.
-      { to: '/operate', label: 'Status', icon: <Wrench size={16} /> },
+      { to: STATUS_PAGE, label: 'Status', icon: <Wrench size={16} /> },
+      // The bell opens the newest rows. This entry opens the whole record.
+      { to: '/notifications', label: 'Notifications', icon: <Bell size={16} /> },
       { to: '/runbooks', label: 'Runbooks', icon: <BookOpen size={16} /> },
       { to: '/backtest', label: 'Backtest', icon: <History size={16} /> },
       { to: '/config', label: 'Settings', icon: <Settings size={16} /> },
@@ -139,8 +147,9 @@ interface NavBadge {
   tone: 'decision' | 'review';
   /** The words after the count in the accessible name: "need you". */
   noun: (n: number) => string;
-  /** True when a part of the count could not be read: the count is a floor
-   *  and shows "+", as the bell badge does. */
+  /** True when a part of the count could not be read, or when the grid
+   *  stopped at its group limit: the count is a floor and shows "+", as the
+   *  bell badge does. */
   floor?: boolean;
 }
 
@@ -173,14 +182,29 @@ function badgeWords(badge: NavBadge, failed: boolean, loaded: boolean): string |
 
 /** The name of a nav link on the collapsed rail, where the label is not on
  *  screen. It carries the badges in words. */
-function railLinkName(label: string, badges: NavBadge[] | undefined, failed: boolean, loaded: boolean): string {
+function railLinkName(
+  label: string,
+  badges: NavBadge[] | undefined,
+  failed: boolean,
+  loaded: boolean,
+  extra: string | null = null,
+): string {
   const words = (badges ?? []).map((b) => badgeWords(b, failed, loaded)).filter((w): w is string => !!w);
-  return [label, ...words].join(', ');
+  return [label, ...words, ...(extra ? [extra] : [])].join(', ');
 }
 
-const BADGE_STYLE = {
-  decision: { color: '#d29922', borderColor: 'rgba(210,153,34,.45)', background: 'rgba(210,153,34,.1)' },
-  neutral: { color: '#8b949e', borderColor: 'rgba(139,148,158,.45)', background: 'rgba(139,148,158,.1)' },
+/** The system warnings in words, for the name of the link to Status. */
+function warningWords(count: number | null): string | null {
+  if (!count) return null;
+  return `${count} system ${count === 1 ? 'warning' : 'warnings'}`;
+}
+
+// The look of a soft CountBadge (components/ui/Chip): a wash with no border.
+// Amber for a count that waits on the analyst, neutral for the rest. Whole
+// literal strings, because Tailwind reads this file to build its CSS.
+const BADGE_TONE = {
+  waits: 'bg-warn/[0.12] text-warn',
+  neutral: 'bg-surface-3 text-dim',
 };
 
 function NeedsYouBadge({
@@ -203,20 +227,26 @@ function NeedsYouBadge({
   if (st === 'none') return null;
   const unknown = st === 'unknown';
   const value = badge.value ?? 0;
+  const tone = unknown || badge.tone === 'review' ? 'neutral' : 'waits';
   // The badge is a link of its own, beside the nav link. The badge on
   // Investigations said 39 and the entry opened 64 other rows (production
   // review 2026-11-12, ui-core 7). Each badge opens the list it counts.
   return (
     <Link
       to={badge.to}
+      // Not a stop of the Tab key: the nav link beside it carries the count
+      // in its name. Each badge was a second stop after its nav link, so the
+      // Tab key took 22 presses to reach the page (review 2026-12-06,
+      // shell-w9). The pointer still opens the list the badge counts.
+      tabIndex={-1}
       data-testid={badge.testId}
       aria-label={`${badgeWords(badge, failed, loaded) ?? 'could not count what needs you'} in ${label}`}
-      className={
+      data-tone={tone}
+      className={`${
         compact
-          ? 'rounded-chip border px-1 text-[9px] font-semibold leading-[14px] tabular-nums hover:brightness-125'
-          : 'rounded-chip border px-1.5 py-px text-[10px] font-semibold tabular-nums hover:brightness-125'
-      }
-      style={unknown || badge.tone === 'review' ? BADGE_STYLE.neutral : BADGE_STYLE.decision}
+          ? 'rounded-chip px-0.5 font-mono text-micro font-semibold leading-[14px] tabular-nums hover:brightness-125'
+          : 'min-w-4 rounded-chip px-1 text-center font-mono text-micro font-semibold tabular-nums hover:brightness-125'
+      } ${BADGE_TONE[tone]}`}
       title={unknown ? 'Could not read what needs you. Open the page to try again.' : badge.title}
     >
       {unknown ? '?' : compact && value > 99 ? '99+' : `${value}${badge.floor ? '+' : ''}`}
@@ -239,14 +269,29 @@ function NavBadges({
   loaded: boolean;
   compact: boolean;
 }) {
-  const shown = badges.filter((b) => badgeState(b, failed, loaded) !== 'none');
+  // One unknown mark for each item. A failed read made every badge of the
+  // item unknown, and Hunts read "? ?" (walk 3, 2026-12-06, shell-x4). The
+  // counts that soc-ai did read stay beside the one mark.
+  let unknownShown = false;
+  const shown = badges.filter((b) => {
+    const st = badgeState(b, failed, loaded);
+    if (st === 'none') return false;
+    if (st !== 'unknown') return true;
+    if (unknownShown) return false;
+    unknownShown = true;
+    return true;
+  });
   if (shown.length === 0) return null;
   const list = compact ? shown.slice(0, 1) : shown;
   return (
     <span
       className={
+        // On the rail the count starts 3 px right of the centre of the
+        // icon, so it holds the corner of the icon and not its glyph. At
+        // 11 px a count of two digits is 19 px wide and "99+" is 26 px: both
+        // end inside the rail of 64 px.
         compact
-          ? 'absolute right-0.5 top-0 flex'
+          ? 'absolute left-[calc(50%+3px)] top-0 flex'
           : 'absolute right-[9px] top-1/2 flex -translate-y-1/2 items-center gap-1'
       }
     >
@@ -257,14 +302,75 @@ function NavBadges({
   );
 }
 
+/** The count of system warnings: a triangle and a number. A system failure
+ *  takes no chip and no red: red is a threat that waits on the analyst. The
+ *  mark is a link to Status. Nothing shows at zero and before the first read. */
+function SystemWarningMark({
+  count,
+  to,
+  sentence,
+  compact = false,
+}: {
+  count: number | null;
+  to: string;
+  sentence: string;
+  compact?: boolean;
+}) {
+  if (!count) return null;
+  return (
+    <Link
+      to={to}
+      // Not a stop of the Tab key: the Operator link carries the count in
+      // its name, and both open Status.
+      tabIndex={-1}
+      data-testid="sidebar-system-warnings"
+      aria-label={`${count} system ${count === 1 ? 'warning' : 'warnings'}. Open Status.`}
+      title={`${sentence} Select the mark to open Status.`}
+      className={
+        // On the rail the mark is the count badge of every other entry: the
+        // same chip, the same place. A bare triangle and count overlapped the
+        // wrench and ran to the edge of the rail (review 2026-12-05, shell-f15).
+        compact
+          ? `rounded-chip px-0.5 font-mono text-micro font-semibold leading-[14px] tabular-nums hover:brightness-125 ${BADGE_TONE.waits}`
+          : 'inline-flex items-center gap-1 font-mono text-micro font-semibold tabular-nums text-warn hover:brightness-125'
+      }
+    >
+      {!compact && <AlertTriangle size={11} aria-hidden />}
+      {count}
+    </Link>
+  );
+}
+
+/** The account of a failed /me read: the placeholder the block showed
+ *  before the read. */
+const ME_PLACEHOLDER: Me = { username: 'analyst', role: 'analyst', status: '' };
+
 export function Sidebar() {
   const { collapsed, toggleNav } = useShell();
   const location = useLocation();
+  // The label of the rail entry under the pointer or the focus, and the
+  // middle of the entry on the screen.
+  const [railTip, setRailTip] = useState<{ label: string; y: number } | null>(null);
+  const showRailTip = (label: string, el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    setRailTip({ label, y: r.top + r.height / 2 });
+  };
+  const hideRailTip = () => setRailTip(null);
+  // A new route or the wide sidebar closes the tip.
+  useEffect(() => setRailTip(null), [location.pathname, collapsed]);
   // Hold every read until /me answers (see Session.tsx, D14).
   const ready = useSession().status === 'ready';
 
-  const [me, setMe] = useState<Me>({ username: 'analyst', role: 'analyst', status: '' });
+  // Null until /me answers: the account block shows dim bars and no name.
+  // It read "analyst / analyst" and then "anonymous / Anonymous session"
+  // when the read landed (review 2026-12-06, decide-w13). A failed read
+  // keeps the old placeholder, so the menu and Sign out stay reachable.
+  const [me, setMe] = useState<Me | null>(null);
   const [about, setAbout] = useState<AboutInfo | null>(null);
+  // The version line holds its place with a dim bar until /about answers,
+  // so Collapse does not move up when the line lands. A failed read takes
+  // the line away.
+  const [aboutFailed, setAboutFailed] = useState(false);
   // Lazy initializer: read the persisted preference once on mount, same
   // "localStorage read once" idiom as ShellContext's navCollapsed (there it's
   // hydrated via an effect; here a lazy initializer avoids a post-mount flash
@@ -280,8 +386,18 @@ export function Sidebar() {
   // and their badge on Hunts is grey (production review 2026-11-12, ui-core
   // 4). The Investigations badge counts the runs of the list's Needs you view,
   // with the same query, so the badge and the view state one number (ui-core 7).
+  //
+  // Each decision badge opens the Needs you page with its type filter, the
+  // list that its number counts (QU3). The badge opened the list of its page,
+  // and the same number on the Dashboard opened Needs you (usability study
+  // 2026-11-22, A3). The review badge keeps the Hunts page.
   const needsYou = useNeedsYouCount();
-  const links = needsYouLinks(needsYou.data);
+  // The count of system warnings on the Operator entry. The mark is a
+  // triangle with a number and no chip: a count chip in this list is a
+  // decision that waits on the analyst.
+  const system = useSystemState();
+  const systemWarnings = systemWarningCount(system);
+  const link = (key: Parameters<typeof needsYouPartLink>[0]) => needsYouPartLink(key, needsYou.data);
   const verdictScope = scopeWords(needsYou.data?.verdict_window ?? '30d');
   const badges: Record<string, NavBadge[]> = {
     [NEEDS_YOU_PAGE]: [
@@ -289,8 +405,7 @@ export function Sidebar() {
         testId: 'sidebar-needs-you-total',
         value: needsYou.data ? decisionCount(needsYou.data) : null,
         floor: needsYou.data ? decisionFloor(needsYou.data) : false,
-        title:
-          'Decisions that wait on you: the number of the top bar and the Dashboard. Select the badge to open the list.',
+        title: 'Decisions that wait on you: the number of the top bar. Select the badge to open the list.',
         to: NEEDS_YOU_PAGE,
         tone: 'decision',
         noun: (n) => `${n === 1 ? 'decision waits' : 'decisions wait'} on you`,
@@ -300,8 +415,8 @@ export function Sidebar() {
       {
         testId: 'sidebar-needs-you-campaigns',
         value: campaignsWaiting(needsYou.data),
-        title: 'Campaigns that wait on your decision, at any age. Select the badge to open them.',
-        to: links.campaigns,
+        title: 'Campaigns that wait on your decision, at any age. Select the badge to open them in Needs you.',
+        to: link('campaigns'),
         tone: 'decision',
         noun: needYou,
       },
@@ -310,8 +425,9 @@ export function Sidebar() {
       {
         testId: 'sidebar-needs-you-alerts',
         value: needsYouPart(needsYou.data, 'untriaged_groups'),
-        title: `Alert groups with no verdict ${scopeWords(needsYou.data?.alert_window ?? '7d')}. The count hides acknowledged groups.`,
-        to: links.untriaged,
+        floor: alertGroupFloor(needsYou.data),
+        title: `Alert groups with no verdict ${scopeWords(needsYou.data?.alert_window ?? '7d')}. The count hides acknowledged groups. Select the badge to open them in Needs you.`,
+        to: link('untriaged_groups'),
         tone: 'decision',
         noun: needYou,
       },
@@ -320,8 +436,8 @@ export function Sidebar() {
       {
         testId: 'sidebar-needs-you-investigations',
         value: investigationsWaiting(needsYou.data),
-        title: `Investigations that need more info or have a recommended action that waits for you, ${verdictScope}. An investigation of a campaign waits on the campaign. Select the badge to open the Needs you view.`,
-        to: links.investigations,
+        title: `Investigations that need more info or have a recommended action that waits for you, ${verdictScope}. An investigation of a campaign waits on the campaign. Select the badge to open them in Needs you.`,
+        to: link('investigations_waiting'),
         tone: 'decision',
         noun: needYou,
       },
@@ -330,8 +446,8 @@ export function Sidebar() {
       {
         testId: 'sidebar-needs-you',
         value: needsYouPart(needsYou.data, 'leads_needing_decision'),
-        title: 'Leads that wait on a decision. Select the badge to open them.',
-        to: links.leads,
+        title: 'Leads that wait on a decision. Select the badge to open them in Needs you.',
+        to: link('leads_needing_decision'),
         tone: 'decision',
         noun: needYou,
       },
@@ -339,7 +455,7 @@ export function Sidebar() {
         testId: 'sidebar-review-hits',
         value: needsYou.data ? reviewCount(needsYou.data) : null,
         title: 'Unread shadow hits to review. A shadow hit is not a decision. Select the badge to open the hits.',
-        to: links.shadowHits,
+        to: link('unread_shadow_hits'),
         tone: 'review',
         noun: (n) => `shadow ${n === 1 ? 'hit' : 'hits'} to review`,
       },
@@ -348,8 +464,12 @@ export function Sidebar() {
 
   useEffect(() => {
     if (!ready) return;
-    getMe().then(setMe).catch(() => {/* keep placeholder */});
-    getAbout().then(setAbout).catch(() => {/* version line just stays hidden */});
+    getMe()
+      .then(setMe)
+      .catch(() => setMe((cur) => cur ?? ME_PLACEHOLDER));
+    getAbout()
+      .then(setAbout)
+      .catch(() => setAboutFailed(true));
   }, [ready]);
 
   // Force-expand: while the active route lives inside the Operate group, it
@@ -382,6 +502,20 @@ export function Sidebar() {
       className="flex flex-none flex-col overflow-hidden border-r border-border bg-surface-1 px-3 py-3.5 transition-[width] duration-[180ms] ease-in-out"
       style={{ width: collapsed ? 64 : 212 }}
     >
+      {/* The label of a rail entry on hover and on focus. The rail showed a
+          label only through the slow native title, so the wrench and the
+          gear were a guess (walk 3, 2026-12-06, shell-x14). The tip is fixed,
+          because the sidebar clips its overflow. The link keeps its name. */}
+      {collapsed && railTip && (
+        <span
+          aria-hidden
+          data-testid="rail-tip"
+          className="pointer-events-none fixed left-[70px] z-50 -translate-y-1/2 animate-fadeUp whitespace-nowrap rounded-control border border-border-2 bg-surface-3 px-2 py-1 text-meta text-text shadow-dropdown"
+          style={{ top: railTip.y }}
+        >
+          {railTip.label}
+        </span>
+      )}
       {/* logo */}
       <div
         className="flex items-center gap-2.5 px-1.5 pb-4 pt-1.5"
@@ -403,59 +537,96 @@ export function Sidebar() {
           const groupCollapsed = group.collapsible ? (operateForceExpanded ? false : operateStoredCollapsed) : false;
           return (
             <div key={group.label}>
+              {/* The collapsed rail keeps the group structure: a divider and
+                  12 px above the Operator icons (review 2026-12-05,
+                  system-21). */}
+              {collapsed && group.collapsible && (
+                <div data-testid="rail-divider" aria-hidden className="mx-2 mb-2 mt-3 border-t border-border-2" />
+              )}
               {!collapsed &&
                 (group.collapsible ? (
-                  <button
-                    type="button"
-                    onClick={toggleOperateCollapsed}
-                    aria-expanded={!groupCollapsed}
-                    className="mb-0.5 flex w-full items-center gap-1 rounded-control px-2 pb-1.5 pt-2 text-[10.5px] font-semibold uppercase tracking-[.07em] text-faint hover:text-text"
-                  >
-                    {groupCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                    {group.label}
-                  </button>
-                ) : (
-                  <div className="px-2 pb-1.5 pt-2 text-[10.5px] font-semibold uppercase tracking-[.07em] text-faint">
-                    {group.label}
+                  // One entry for the group: the link opens Status, the mark
+                  // counts the system warnings and the chevron folds the pages.
+                  <div className="relative mt-2 border-t border-border-faint pt-2">
+                    <NavLink
+                      to={STATUS_PAGE}
+                      data-testid="sidebar-operator"
+                      title={systemStateSentence(system)}
+                      aria-label={systemWarnings ? railLinkName(group.label, undefined, false, true, warningWords(systemWarnings)) : undefined}
+                      className="mb-0.5 flex items-center gap-2.5 rounded-control px-2 py-2 text-body font-medium hover:bg-surface-3"
+                    >
+                      <span className="flex w-[17px] flex-none" style={{ color: operateForceExpanded ? 'rgb(var(--accent))' : 'rgb(var(--faint))' }}>
+                        <Wrench size={16} />
+                      </span>
+                      <span className="flex-1 whitespace-nowrap" style={{ color: operateForceExpanded ? 'rgb(var(--text))' : 'rgb(var(--dim))' }}>
+                        {group.label}
+                      </span>
+                    </NavLink>
+                    <span className="absolute right-[5px] top-[calc(50%+4px)] flex -translate-y-1/2 items-center gap-1">
+                      <SystemWarningMark count={systemWarnings} to={STATUS_PAGE} sentence={systemStateSentence(system)} />
+                      <button
+                        type="button"
+                        onClick={toggleOperateCollapsed}
+                        aria-expanded={!groupCollapsed}
+                        aria-label={groupCollapsed ? 'Show the Operator pages' : 'Hide the Operator pages'}
+                        className="flex rounded-chip p-1 text-faint hover:bg-surface-3 hover:text-text"
+                      >
+                        {groupCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                      </button>
+                    </span>
                   </div>
-                ))}
+                ) : null)}
               {(collapsed || !groupCollapsed) &&
                 group.items.map((n) => {
                   const active = isItemActive(n, location.pathname, location.search);
                   const badgeFailed = needsYou.failed && !needsYou.data;
                   const badgeLoaded = needsYou.data !== null;
-                  const railName = collapsed
-                    ? railLinkName(n.label, badges[n.to], badgeFailed, badgeLoaded)
-                    : undefined;
+                  // The link carries its badges in words, on the rail and
+                  // in the wide sidebar, because the badges take no Tab stop.
+                  const linkName = railLinkName(
+                    n.label,
+                    badges[n.to],
+                    badgeFailed,
+                    badgeLoaded,
+                    collapsed && n.to === STATUS_PAGE ? warningWords(systemWarnings) : null,
+                  );
+                  const named = linkName !== n.label ? linkName : undefined;
+                
                   return (
-                    <div key={n.to} className="relative">
+                    <div key={n.to} className={`relative ${group.collapsible && !collapsed ? 'ml-3 border-l border-border-faint pl-1' : ''}`}>
                       <NavLink
                         to={n.to}
-                        title={railName ?? n.label}
-                        aria-label={railName}
-                        className="relative mb-0.5 flex items-center gap-2.5 rounded-control px-[9px] py-2 text-[13.5px] font-medium hover:bg-surface-3"
+                        // On the rail the tip holds the name, so the native
+                        // title does not show a second label a second later.
+                        title={collapsed ? undefined : n.label}
+                        aria-label={collapsed ? linkName : named}
+                        onMouseEnter={collapsed ? (e) => showRailTip(linkName, e.currentTarget) : undefined}
+                        onMouseLeave={collapsed ? hideRailTip : undefined}
+                        onFocus={collapsed ? (e) => showRailTip(linkName, e.currentTarget) : undefined}
+                        onBlur={collapsed ? hideRailTip : undefined}
+                        className="relative mb-0.5 flex items-center gap-2.5 rounded-control px-2 py-2 text-body font-medium hover:bg-surface-3"
                         style={{
                           justifyContent: collapsed ? 'center' : 'flex-start',
-                          background: active ? '#11161e' : 'transparent',
+                          background: active ? 'rgb(var(--surface-3))' : 'transparent',
                         }}
                       >
-                        <span className="flex w-[17px] flex-none" style={{ color: active ? '#4b8bf5' : '#7d8896' }}>
+                        <span className="flex w-[17px] flex-none" style={{ color: active ? 'rgb(var(--accent))' : 'rgb(var(--faint))' }}>
                           {n.icon}
                         </span>
                         {!collapsed && (
-                          <span className="flex-1 whitespace-nowrap" style={{ color: active ? '#e6e9ef' : '#8b94a3' }}>
+                          <span className="flex-1 whitespace-nowrap" style={{ color: active ? 'rgb(var(--text))' : 'rgb(var(--dim))' }}>
                             {n.label}
                           </span>
                         )}
                         {!collapsed && n.dev && (
-                          <span
-                            className="rounded-chip border px-1.5 py-px text-[9.5px] font-semibold uppercase tracking-[.04em]"
-                            style={{ color: '#f5a623', borderColor: 'rgba(245,166,35,.35)', background: 'rgba(245,166,35,.08)' }}
-                          >
-                            dev
-                          </span>
+                          <span className="text-meta text-faint">dev</span>
                         )}
                       </NavLink>
+                      {collapsed && n.to === STATUS_PAGE && (
+                        <span className="absolute left-[calc(50%+3px)] top-0 flex">
+                          <SystemWarningMark count={systemWarnings} to={STATUS_PAGE} sentence={systemStateSentence(system)} compact />
+                        </span>
+                      )}
                       {badges[n.to] && (
                         <NavBadges
                           badges={badges[n.to]}
@@ -480,29 +651,42 @@ export function Sidebar() {
         onClick={toggleNav}
         title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-        className="mb-1.5 flex items-center gap-2.5 rounded-control px-[9px] py-[7px] text-faint hover:bg-surface-3 hover:text-text"
+        className="mb-1.5 flex items-center gap-2.5 rounded-control px-2 py-2 text-faint hover:bg-surface-3 hover:text-text"
         style={{ justifyContent: collapsed ? 'center' : 'flex-start' }}
       >
         <span className="flex w-[17px] flex-none">
           {collapsed ? <ChevronsRight size={16} /> : <ChevronsLeft size={16} />}
         </span>
-        {!collapsed && <span className="flex-1 whitespace-nowrap text-[12.5px] font-medium">Collapse</span>}
+        {!collapsed && <span className="flex-1 whitespace-nowrap text-body font-medium">Collapse</span>}
       </button>
 
       {/* version line — quiet, always-visible, deep-links to the About panel */}
+      {!about && !aboutFailed && (
+        <div
+          data-testid="about-pending"
+          aria-hidden
+          className="mb-1.5 flex items-center gap-2.5 px-2 py-1.5"
+          style={{ justifyContent: collapsed ? 'center' : 'flex-start' }}
+        >
+          <span className="flex h-[18px] w-[17px] flex-none items-center justify-center">
+            <SkeletonBar width={14} height={14} className="rounded-full" />
+          </span>
+          {!collapsed && <SkeletonBar width={84} height={8} />}
+        </div>
+      )}
       {about && (
         <NavLink
           to="/config#about"
           title={`About soc-ai v${about.version}`}
           aria-label={`About soc-ai, version ${about.version}`}
-          className="mb-1.5 flex items-center gap-2.5 rounded-control px-[9px] py-[6px] text-faint hover:bg-surface-3 hover:text-text"
+          className="mb-1.5 flex items-center gap-2.5 rounded-control px-2 py-1.5 text-faint hover:bg-surface-3 hover:text-text"
           style={{ justifyContent: collapsed ? 'center' : 'flex-start' }}
         >
           <span className="flex w-[17px] flex-none justify-center">
             <Info size={15} />
           </span>
           {!collapsed && (
-            <span className="flex-1 whitespace-nowrap text-[12px]">
+            <span className="flex-1 whitespace-nowrap text-meta">
               soc-ai <span className="font-mono text-faint">v{about.version}</span>
             </span>
           )}
@@ -510,7 +694,7 @@ export function Sidebar() {
       )}
 
       {/* account — one menu, reachable in BOTH sidebar states */}
-      <AccountMenu me={me} onMe={setMe} />
+      {me ? <AccountMenu me={me} onMe={setMe} /> : <AccountPending />}
     </div>
   );
 }

@@ -70,7 +70,8 @@ describe('the confidence word', () => {
     mount(0.9);
     const sev = screen.getByTestId('rule-severity');
     expect(sev.getAttribute('title')).toBe(RULE_SEVERITY_TIP);
-    expect(sev.textContent).toContain('alert severity');
+    // Sentence case: caps are for a column head and a brief label only.
+    expect(sev.textContent).toContain('Alert severity');
     // Round 3 part 2, P4: the tooltip names the second field, the severity
     // of the rule metadata, so "High" beside "Informational" reads as two fields.
     expect(sev.getAttribute('title')).toContain('rule metadata severity');

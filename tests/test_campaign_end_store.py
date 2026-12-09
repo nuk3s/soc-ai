@@ -116,7 +116,7 @@ async def test_the_fill_sets_the_two_columns_from_the_stored_read(
         await conn.run_sync(_upgrade_to, "head")
         held = await conn.run_sync(_columns)
         head = await conn.execute(text("SELECT version_num FROM alembic_version"))
-        assert head.scalar_one() == "0076"
+        assert head.scalar_one() == "0077"
     await engine.dispose()
     assert {"last_alert_at", "events_to"}.isdisjoint(before)
     filled = {cid: (_naive(a), _naive(b)) for cid, (a, b) in held.items()}

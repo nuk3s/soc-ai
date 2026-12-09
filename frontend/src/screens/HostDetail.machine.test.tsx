@@ -332,18 +332,24 @@ describe('HostDetail: the machine header', () => {
     const agent = screen.getByTestId('hero-agent');
     expect(agent.textContent).toMatch(/agent files01/);
     expect(agent.textContent).toMatch(/Debian 12/);
-    expect(agent.textContent).toMatch(/last report 1h ago/);
+    // The last report states its UTC time, and the age is in the hover
+    // (walk 2026-12-06, objects-w9).
+    expect(screen.getByTestId('hero-last-report').textContent).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d UTC$/);
+    expect(screen.getByTestId('hero-last-report').parentElement?.getAttribute('title')).toMatch(/^1h ago\./);
+    expect(agent.textContent).not.toMatch(/\bago\b/);
     expect(screen.getByTestId('hero-primary').textContent).toMatch(/primary address 192\.0\.2\.10/);
     expect(screen.getByTestId('hero-primary').textContent).toMatch(/and 2 more/);
     expect(screen.getByTestId('hero-role').textContent).toMatch(/server/);
     expect(screen.getByTestId('hero-role').textContent).toMatch(/inferred/);
-    expect(screen.getByTestId('host-crumb-name').textContent).toBe('files01');
+    // The top bar names the machine. The page holds one back control and no
+    // second crumb (review 2026-12-06, objects-18).
+    expect(screen.queryByTestId('host-crumb-name')).toBeNull();
   });
 
   it('says when no agent reports from the machine', async () => {
     vi.mocked(getMachine).mockResolvedValue({ ...MACHINE, agent: null, name: null, name_source: null });
     mount(['/hosts/agent%3Aea2d']);
-    expect((await screen.findByTestId('hero-agent')).textContent).toBe('No agent reports from this machine');
+    expect((await screen.findByTestId('hero-agent')).textContent).toBe('No agent');
     expect(screen.getByTestId('hero-name').textContent).toBe(PRIMARY);
     expect(screen.getByTestId('hero-name-source').textContent).toBe('no name');
   });
@@ -483,6 +489,58 @@ describe('HostDetail: the way back to the list', () => {
   });
 });
 
+describe('HostDetail: the way back to a campaign (objects-5)', () => {
+  it('names the campaign in the crumb and goes back to it with its folds', async () => {
+    mount(
+      [
+        { pathname: '/campaigns/1', search: '?open=machines' },
+        {
+          pathname: '/hosts/agent%3Aea2d',
+          state: { fromCampaign: { to: '/campaigns/1?open=machines', label: 'Campaign 1' } },
+        },
+      ],
+      1,
+    );
+    await screen.findByTestId('host-addresses');
+    const crumb = screen.getByTestId('campaign-crumb');
+    expect(crumb.textContent).toBe(' Campaign 1');
+    expect(crumb.getAttribute('href')).toBe('/campaigns/1?open=machines');
+    // NEGATIVE CONTROL: the Hosts crumb does not show beside it.
+    expect(screen.queryByTestId('hosts-crumb')).toBeNull();
+    fireEvent.click(crumb);
+    await waitFor(() => expect(url()).toBe('/campaigns/1?open=machines'));
+  });
+});
+
+describe('HostDetail: the role control of the header (objects-15)', () => {
+  it('opens the declare form of an unknown role under the header', async () => {
+    vi.mocked(getMe).mockResolvedValue({ username: 'ana', role: 'admin', status: '' });
+    vi.mocked(getMachine).mockResolvedValue({
+      ...MACHINE,
+      role: { value: null, label: null, confidence: null, state: 'unknown', guess: null, stale_hours: null },
+    });
+    mount(['/hosts/agent%3Aea2d']);
+    const button = await screen.findByTestId('hero-role-declare');
+    expect(button.textContent).toBe('Declare the role');
+    expect(screen.queryByTestId('host-role-declare')).toBeNull();
+    fireEvent.click(button);
+    expect(await screen.findByTestId('host-role-declare')).toBeInTheDocument();
+    // Walk 3, objects-x10: the form names its write and the host.
+    expect(screen.getByTestId('host-role-declare-title').textContent).toMatch(/^Declare the role of \S+/);
+  });
+
+  it('keeps the chip for a session that cannot declare', async () => {
+    // NEGATIVE CONTROL: an analyst reads the role, with no control.
+    vi.mocked(getMachine).mockResolvedValue({
+      ...MACHINE,
+      role: { value: null, label: null, confidence: null, state: 'unknown', guess: null, stale_hours: null },
+    });
+    mount(['/hosts/agent%3Aea2d']);
+    expect((await screen.findByTestId('hero-role')).textContent).toBe('role unknown');
+    expect(screen.queryByTestId('hero-role-declare')).toBeNull();
+  });
+});
+
 // The top bar read the raw key "agent:<uuid>" (range dogfood 2026-10-05, C5).
 // The page reports the machine name to the shell, and takes it back when it
 // leaves.
@@ -566,7 +624,7 @@ describe('HostDetail: the confirmed threats strip', () => {
     expect(within(strip).getByTestId('host-threats-count').textContent).toBe(
       'This host has 42 true positive investigations in the last 24 hours.',
     );
-    expect(within(strip).getByTestId('impact-chip').textContent).toBe('Succeeded');
+    expect(within(strip).getByTestId('impact-chip').textContent).toBe('Attack succeeded');
     expect(strip.textContent).toContain(threatRow.headline);
     expect(within(strip).getByTestId('host-threats-primary').textContent).toBe('3 actions wait');
     // The read names the machine key and the page window: 24 hours by
@@ -614,7 +672,7 @@ describe('HostDetail: the campaigns of the machine', () => {
     // The campaign waits on the analyst: the state chip states it in the
     // warning tone. The authorized investigations come from the confirmed
     // threats of the host.
-    expect(within(lines[0]).getByTestId('campaign-state')).toHaveTextContent('Open');
+    expect(within(lines[0]).getByTestId('campaign-state')).toHaveTextContent('Waits');
     expect(within(lines[0]).getByTestId('campaign-state')).toHaveAttribute('data-waits', 'true');
     expect(await within(lines[0]).findByTestId('host-campaign-authorized')).toHaveTextContent('4 authorized');
     expect(within(lines[0]).queryByTestId('host-campaign-waiting')).toBeNull();

@@ -132,7 +132,9 @@ describe('the Alerts row at 1100 px', () => {
     const folded = within(title).getByTestId('alert-folded');
     expect(within(folded).getByRole('button', { name: `Release ${LONG}` })).toBeTruthy();
     expect(within(folded).getByTestId('alert-tags-g1')).toBeTruthy();
-    expect(folded.textContent).toContain('×306');
+    // The count stays beside the name, out of the folded span (triage-x8).
+    expect(folded.textContent).not.toContain('×306');
+    expect(within(title).getByTestId('alert-name').parentElement?.textContent).toBe(`${LONG} ×306`);
     expect(screen.queryByTestId('tags-header')).toBeNull();
     expect(screen.queryByText('Owner')).toBeNull();
 
@@ -141,6 +143,76 @@ describe('the Alerts row at 1100 px', () => {
     expect(within(name).getByTestId('alert-name').textContent).toBe(LONG);
     expect(name.className).toContain('break-words');
     expect(name.className).not.toMatch(/max-h-|overflow-hidden|\btruncate\b|line-clamp/);
+  });
+
+  // Review 2026-12-05, triage-f9: the narrow row stacks the severity over the
+  // verdict, so the detection cell takes the free width.
+  it('stacks the severity over the verdict in one column', async () => {
+    media = windowIs(false);
+    mountAlerts([group()]);
+    const row = await screen.findByTestId('alert-row-g1');
+    const columns = floors(row.style.gridTemplateColumns);
+    expect(columns).toHaveLength(5);
+    const sev = within(row).getByTestId('alert-sev-g1');
+    // The severity sits in the cell of the verdict, on its own line.
+    expect(sev.parentElement).toBe(cells(row)[2]);
+    expect(sev.className).toContain('w-full');
+    expect(screen.getByTestId('alerts-head-sev-verdict').textContent).toContain('Severity');
+    expect(screen.getByTestId('alerts-head-sev-verdict').textContent).toContain('soc-ai verdict');
+  });
+
+  // Review round 3, T7: at 1100 by 800 px one full row showed under the
+  // chart. The detection cell was about 315 px. The narrow row now folds the
+  // confidence beside the verdict chip, and the count, the owner and the tags
+  // at the end of the flow line.
+  it('folds the confidence beside the verdict and the tags into the flow line', async () => {
+    media = windowIs(false);
+    mountAlerts([group()]);
+    const row = await screen.findByTestId('alert-row-g1');
+    expect(screen.queryByText('Conf')).toBeNull();
+    const verdictCell = cells(row)[2];
+    expect(within(verdictCell).getByTestId('alert-conf-g1')).toHaveTextContent('0.75');
+    const who = within(row).getByTestId('group-who');
+    expect(within(who).getByTestId('alert-folded')).toBeTruthy();
+    expect(within(within(who).getByTestId('alert-folded')).getByTestId('alert-tags-g1')).toBeTruthy();
+    // The actions column is 144 px, the width of "Open investigation".
+    const columns = floors(row.style.gridTemplateColumns);
+    expect(columns[columns.length - 1]).toBe(144);
+  });
+
+  it('NEGATIVE CONTROL: a row with no flow and no host keeps the folded chips on their own line', async () => {
+    media = windowIs(false);
+    mountAlerts([group({ src: undefined, dst: undefined, host: undefined, siblingCount: 0 })]);
+    const row = await screen.findByTestId('alert-row-g1');
+    expect(within(row).queryByTestId('group-who')).toBeNull();
+    expect(within(row).getByTestId('alert-folded')).toBeTruthy();
+  });
+
+  // Review round 3, T7: with a custom window the facet row wrapped at
+  // 1100 px and "Hide acknowledged" sat on a line of its own. It sits on the
+  // row of the views now, beside the density and the sort.
+  it('puts Hide acknowledged on the row of the views', async () => {
+    media = windowIs(false);
+    mountAlerts([group()]);
+    await screen.findByTestId('alert-row-g1');
+    const controls = screen.getByTestId('alerts-view-controls');
+    const toggle = within(controls).getByRole('button', { name: /Hide acknowledged/ });
+    expect(toggle.getAttribute('data-variant')).toBe('secondary');
+    // 32 px, the height of the filter controls (review 2026-12-06, shell-y4).
+    expect(toggle.className).toContain('h-8');
+    expect(screen.getAllByRole('button', { name: /Hide acknowledged/ })).toHaveLength(1);
+  });
+
+  // Review round 3, T8: 45 bordered "Open investigation" buttons ran down
+  // the right edge. The button is quiet, so the verdict chip is the strongest
+  // mark of a row.
+  it('draws Open investigation as a quiet button, and NEGATIVE CONTROL: Investigate stays secondary', async () => {
+    media = windowIs(true);
+    mountAlerts([group(), group({ id: 'g2', name: 'ET SCAN Other', invId: undefined, owner: undefined, state: undefined })]);
+    const row = await screen.findByTestId('alert-row-g1');
+    expect(within(row).getByRole('button', { name: 'Open investigation' }).getAttribute('data-variant')).toBe('quiet');
+    const other = await screen.findByTestId('alert-row-g2');
+    expect(within(other).getByRole('button', { name: 'Investigate' }).getAttribute('data-variant')).toBe('secondary');
   });
 
   it('keeps every column at a wide window', async () => {
@@ -153,6 +225,12 @@ describe('the Alerts row at 1100 px', () => {
     expect(screen.getByTestId('tags-header')).toBeTruthy();
     expect(screen.getByText('Owner')).toBeTruthy();
     expect(within(row).queryByTestId('alert-folded')).toBeNull();
+    // The confidence keeps its own column at a wide window.
+    expect(screen.getByText('Conf')).toBeTruthy();
+    expect(within(row).queryByTestId('alert-conf-g1')).toBeNull();
+    // The severity keeps its own column at a wide window.
+    expect(within(row).queryByTestId('alert-sev-g1')).toBeNull();
+    expect(screen.queryByTestId('alerts-head-sev-verdict')).toBeNull();
     const name = within(row).getByTestId('alert-name-box');
     expect(name.className).not.toContain('max-h-');
   });
@@ -193,6 +271,40 @@ describe('the wide rows at 1440 px', () => {
     expect(name.parentElement?.textContent).toBe(`${LONG} ×306`);
   });
 
+  // Review round 3, T5: "Campaign 1 · Waits" broke onto two lines in the
+  // tags column of 100 px. A list with a campaign gives the column 144 px.
+  it('give the tags column the width of a campaign chip when a group holds one', async () => {
+    media = windowIs(true);
+    const campaign = { id: 1, title: '10.99.0.40 against 10.99.0.30', status: 'open', stage: null, differs: false, decision: null };
+    mountAlerts([group(), group({ id: 'g2', name: 'ET SCAN Other', campaign } as Partial<AlertGroup>)]);
+    const row = await screen.findByTestId('alert-row-g1');
+    const tracks = row.style.gridTemplateColumns.split(/\s+(?![^(]*\))/);
+    // 144 px of content and 12 px of left padding (review 2026-12-06, triage-w10).
+    expect(tracks[tracks.length - 2]).toBe('156px');
+    const header = screen.getByTestId('tags-header').parentElement as HTMLElement;
+    expect(header.style.gridTemplateColumns).toBe(row.style.gridTemplateColumns);
+    expect(Number.parseInt(row.style.minWidth, 10)).toBeGreaterThanOrEqual(needs(row, 8, 28));
+  });
+
+  it('NEGATIVE CONTROL: a list with no campaign keeps the tags column of 100 px', async () => {
+    media = windowIs(true);
+    mountAlerts([group()]);
+    const row = await screen.findByTestId('alert-row-g1');
+    const tracks = row.style.gridTemplateColumns.split(/\s+(?![^(]*\))/);
+    expect(tracks[tracks.length - 2]).toBe('112px');
+  });
+
+  // triage-w10 (review 2026-12-06). The right-aligned Last seen head and the
+  // Tags head nearly touched. The head and the cell of Tags hold 12 px of
+  // left padding, so the label and the chips start at one x.
+  it('parts the Tags head from the Last seen head', async () => {
+    media = windowIs(true);
+    mountAlerts([group()]);
+    await screen.findByTestId('alert-row-g1');
+    expect(screen.getByTestId('tags-header').className).toContain('pl-3');
+    expect(screen.getByTestId('alert-tags-g1').parentElement?.className).toContain('pl-3');
+  });
+
   it('give the Investigations detection column the free width and the flow', async () => {
     listInvestigations.mockReset().mockResolvedValue(list([inv()]));
     listSavedViews.mockReset().mockResolvedValue([]);
@@ -207,17 +319,20 @@ describe('the wide rows at 1440 px', () => {
     expect(template.split(/\s+(?![^(]*\))/)[1]).toMatch(/^minmax\(\d+px, ?1fr\)$/);
     // 13 px Investigations names are narrower than 13.5 px Alerts names, and
     // the widest flow on the demo data is 467 px.
-    expect(frWidth(template, CARD_AT_1440, 10)).toBeGreaterThanOrEqual(467);
+    expect(frWidth(template, CARD_AT_1440, 8)).toBeGreaterThanOrEqual(467);
     expect(screen.getByRole('button', { name: 'Sort by Source → Dest' })).toBeTruthy();
   });
 
-  it('control: a narrow row keeps the flow in its own column', async () => {
+  // triage-x10 (review 2026-12-06): the flow column of the narrow row left
+  // the detection text 218 px at 1100 px. The narrow row holds the flow in
+  // the detection cell too, and the sort sits beside the Detection sort.
+  it('a narrow row holds the flow in the detection cell too', async () => {
     listInvestigations.mockReset().mockResolvedValue(list([inv()]));
     listSavedViews.mockReset().mockResolvedValue([]);
     media = windowIs(false);
     mountInvestigations();
     await screen.findByTestId('inv-name-INV-X');
-    expect(screen.queryByTestId('inv-flow-INV-X')).toBeNull();
+    expect(screen.getByTestId('inv-flow-INV-X')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Sort by Source → Dest' })).toBeTruthy();
   });
 });
@@ -310,12 +425,22 @@ describe('the Investigations row at 1100 px', () => {
     const row = await rowOf('INV-X');
     const minWidth = Number.parseInt(row.style.minWidth, 10);
     expect(minWidth).toBeLessThanOrEqual(CARD_AT_1100);
-    expect(minWidth).toBeGreaterThanOrEqual(needs(row, 10, 28));
+    expect(minWidth).toBeGreaterThanOrEqual(needs(row, 8, 32));
     const rowCells = cells(row);
     expect(rowCells).toHaveLength(floors(row.style.gridTemplateColumns).length);
     expect(within(rowCells[rowCells.length - 1]).getByTitle('Delete investigation')).toBeTruthy();
     // The tags sit under the name.
     expect(within(screen.getByTestId('inv-folded-INV-X')).getByTestId('inv-tags-INV-X')).toBeTruthy();
+    // Review round 3, T12: the rhythm of Needs you, a padding of 12 by 16 px
+    // and a gap of 8 px, and the detection cell takes two parts of the free
+    // width beside one part for the Source and Dest column.
+    expect(row.className).toContain('px-4');
+    expect(row.className).toContain('py-3');
+    expect(row.className).toContain('gap-2 ');
+    const tracks = row.style.gridTemplateColumns.split(/\s+(?![^(]*\))/);
+    // No flow column: the detection cell takes the free width (triage-x10).
+    expect(tracks[1]).toBe('minmax(200px,1fr)');
+    expect(tracks.filter((t) => t.startsWith('minmax'))).toHaveLength(1);
     expect(screen.queryByTestId('tags-header')).toBeNull();
     const name = screen.getByTestId('inv-name-INV-X');
     expect(name.textContent).toBe(LONG);
@@ -334,7 +459,7 @@ describe('the Investigations row at 1100 px', () => {
     mountInvestigations();
     const row = await rowOf('INV-X');
     expect(within(row).getByTestId('inv-impact-note-INV-X').textContent).toBe(note);
-    expect(within(row).getByTestId('impact-chip')).toHaveTextContent('Attempted');
+    expect(within(row).getByTestId('impact-chip')).toHaveTextContent('Attack attempted');
     // NEGATIVE CONTROL: a row with no stored change states no reason.
     expect(screen.queryByTestId('inv-impact-note-INV-Y')).toBeNull();
   });
@@ -432,7 +557,7 @@ describe('the Investigations row at 1100 px', () => {
     expect(screen.getByTestId('tags-header')).toBeTruthy();
     expect(screen.queryByTestId('inv-folded-INV-X')).toBeNull();
     expect(cells(row)).toHaveLength(floors(row.style.gridTemplateColumns).length);
-    expect(Number.parseInt(row.style.minWidth, 10)).toBeGreaterThanOrEqual(needs(row, 10, 28));
+    expect(Number.parseInt(row.style.minWidth, 10)).toBeGreaterThanOrEqual(needs(row, 8, 32));
     expect(screen.getByTestId('inv-name-INV-X').className).not.toContain('max-h-');
   });
 });

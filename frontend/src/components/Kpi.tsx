@@ -35,8 +35,10 @@ export function Kpi({
    *  empty box when there is nothing honest to draw. */
   chart?: ReactNode;
   /** A fact with no page window, such as the services of the profile. The
-   *  card takes a dashed border, so it sits apart from the window counts
-   *  beside it (dogfood 2026-11-17, AB1). */
+   *  label names its source, and the card sits after the window counts
+   *  (dogfood 2026-11-17, AB1). The card took a dashed border, a second
+   *  border style (review 2026-12-06, objects-r4): it now has the one panel
+   *  border, and `data-fact` marks it. */
   fact?: boolean;
 }) {
   return (
@@ -45,21 +47,21 @@ export function Kpi({
       data-fact={fact ? 'true' : undefined}
       title={title}
       className={cn(
-        'rounded-panel border bg-surface-1 px-4 py-3.5',
-        fact ? 'border-dashed border-border-strong' : 'border-border',
+        'rounded-panel border border-border bg-surface-1 px-4 py-3.5',
       )}
     >
       <div className="flex items-start justify-between gap-2">
-        <div className="text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint">
+        <div className="text-meta text-dim">
           {label}
         </div>
-        <span className={cn('flex flex-none', tone)}>{icon}</span>
+        {/* The icon names the card and states no condition: faint. */}
+        <span className="flex flex-none text-faint">{icon}</span>
       </div>
-      <div className={cn('mt-2 text-[27px] font-semibold leading-none tabular-nums', tone)}>
+      <div className={cn('mt-2 font-mono text-numeral font-semibold leading-none tabular-nums', tone)}>
         {value}
       </div>
       {chart}
-      <div className="mt-1.5 text-[11.5px] leading-[1.4] text-dim">{sub}</div>
+      <div className="mt-1.5 text-meta leading-[1.4] text-dim">{sub}</div>
     </div>
   );
 }

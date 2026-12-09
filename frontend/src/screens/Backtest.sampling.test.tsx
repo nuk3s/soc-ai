@@ -22,6 +22,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   startBacktest: vi.fn(),
 }));
 
+import { MemoryRouter } from 'react-router-dom';
 import { Backtest } from './Backtest';
 
 const IDLE: BacktestData = {
@@ -95,7 +96,12 @@ const GRID_REFUSAL = {
 
 const mount = async (d: BacktestData) => {
   state.current = d;
-  render(<Backtest />);
+  // The page keeps its place on Back, so it reads the router (seams Y6).
+  render(
+    <MemoryRouter>
+      <Backtest />
+    </MemoryRouter>,
+  );
   // findBy, not getBy: the panel under test renders off the getBacktest fetch,
   // so a synchronous assertion after this would race the very thing it checks.
   await screen.findByText('New backtest');

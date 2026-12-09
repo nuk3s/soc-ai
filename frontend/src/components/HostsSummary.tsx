@@ -14,7 +14,7 @@ import { RadioTower, RefreshCw, Scale, Server, Sparkles, WifiOff } from 'lucide-
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { cn } from '../lib/cn';
-import { provenanceTone, roleRail } from '../lib/hostColors';
+import { roleRail } from '../lib/hostColors';
 import { roleLabel } from '../lib/hostDossier';
 import { plural } from '../lib/plural';
 import { ago, timeTitle } from '../lib/timeRange';
@@ -78,9 +78,12 @@ const BUCKET_TITLES: Record<string, string> = {
   unknown: 'The sweep has no role for these machines.',
 };
 
+// A guess of low confidence and an old guess are states of the evidence, not
+// a wait on the analyst, so they are neutral as in the Role column of the
+// list (design system 2026-12-05, the amber rule).
 function sliceRail(s: RoleSlice): string {
-  if (s.filter === 'low_confidence') return 'bg-warn/55';
-  if (s.filter === 'stale') return 'bg-warn/30';
+  if (s.filter === 'low_confidence') return 'bg-dim/55';
+  if (s.filter === 'stale') return 'bg-dim/30';
   if (s.filter === 'unknown') return roleRail(null);
   return roleRail(s.filter);
 }
@@ -105,11 +108,11 @@ function RoleBar({
       to={hrefOf(s)}
       data-testid={`role-legend-${s.filter}`}
       title={titleOf(s)}
-      className="flex items-center gap-1.5 text-[11.5px] text-dim hover:text-text"
+      className="flex items-center gap-1.5 text-meta text-dim hover:text-text"
     >
       <span className={cn('h-2 w-2 flex-none rounded-full', sliceRail(s))} />
       {s.label}
-      <span className="font-mono text-[11px] font-semibold text-text-2">
+      <span className="font-mono text-micro font-semibold text-text-2">
         {s.count.toLocaleString()}
       </span>
     </Link>
@@ -117,7 +120,7 @@ function RoleBar({
   return (
     <div data-testid="role-bar" className="mt-3 rounded-panel border border-border bg-surface-1 px-4 py-3">
       <div className="mb-2 flex items-baseline justify-between gap-2">
-        <span className="text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint">
+        <span className="text-meta text-dim">
           Roles
         </span>
         {/* The population, named. The Role menu in the table counts the list
@@ -125,7 +128,7 @@ function RoleBar({
             nothing to say why (dogfood 2026-10-06). */}
         <span
           data-testid="role-bar-scope"
-          className="text-[11px] text-faint"
+          className="text-micro text-faint"
           title="The role of each machine. An operator declaration replaces the sweep value."
         >
           across all {plural(summary.machines, 'machine')}, quiet ones too
@@ -133,7 +136,7 @@ function RoleBar({
       </div>
       {/* Each segment is a link to the machines it counts. The legend below
           carries the same links with words, for a segment too thin to click. */}
-      <div className="flex h-2.5 w-full overflow-hidden rounded-pill" aria-label="Role distribution">
+      <div className="flex h-2.5 w-full overflow-hidden rounded-chip" aria-label="Role distribution">
         {slices.map((s) => (
           <Link
             key={s.filter}
@@ -153,7 +156,7 @@ function RoleBar({
             data-testid="role-bar-unconfirmed"
             className="flex flex-wrap items-center gap-x-3.5 gap-y-1 border-l border-border pl-3.5"
           >
-            <span className="text-[11px] text-faint">No confirmed role:</span>
+            <span className="text-micro text-faint">No confirmed role:</span>
             {buckets.map(legendLink)}
           </span>
         )}
@@ -181,7 +184,7 @@ function CardLink({
       to={to}
       data-testid={testId}
       aria-label={label}
-      className="block rounded-panel outline-none transition-colors hover:[&>div]:border-accent/60 focus-visible:[&>div]:border-accent"
+      className="block h-full rounded-panel outline-none transition-colors [&>div]:h-full hover:[&>div]:border-accent/60 focus-visible:[&>div]:border-accent"
     >
       {children}
     </Link>
@@ -300,15 +303,17 @@ export function HostsSummary({
   const tone = (good: string) => (summary == null ? UNKNOWN_TONE : good);
   const parts = summary ? attentionList(summary) : null;
   return (
-    <div data-testid="hosts-summary" data-tour="hosts-summary" className="mb-3.5">
+    <div data-testid="hosts-summary" className="mb-3.5">
       {searchActive && (
-        <div data-testid="hosts-summary-scope" className="mb-1.5 text-[11.5px] text-faint">
+        <div data-testid="hosts-summary-scope" className="mb-1.5 text-meta text-faint">
           The cards and the role bar count every machine. The search does not filter them.
         </div>
       )}
       <div
         className={cn(
-          'grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6',
+          // The tiles of one row share one height. Six tiles had three
+          // heights at 1440 px (walk 3, objects-x9).
+          'grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6 [&>*]:h-full',
           searchActive && 'opacity-70',
         )}
       >
@@ -329,7 +334,7 @@ export function HostsSummary({
                   : `${summary.named.toLocaleString()} named · ${summary.unnamed.toLocaleString()} unnamed`
             }
             icon={<Server size={16} />}
-            tone={tone('text-accent')}
+            tone={tone('text-text')}
             title="Every machine in the census. One machine can hold many addresses."
           />
         </CardLink>
@@ -344,9 +349,7 @@ export function HostsSummary({
             value={n(summary?.with_agent)}
             sub={summary == null ? UNKNOWN : 'an agent reports from the machine'}
             icon={<RadioTower size={16} />}
-            tone={
-              summary == null || summary.with_agent === 0 ? UNKNOWN_TONE : provenanceTone('hostlog')
-            }
+            tone={summary == null || summary.with_agent === 0 ? UNKNOWN_TONE : 'text-text'}
             title="An agent on the machine ships its own logs."
           />
         </CardLink>
@@ -376,7 +379,7 @@ export function HostsSummary({
             value={n(summary?.new_7d)}
             sub={summary == null ? UNKNOWN : 'first seen in the last 7 days'}
             icon={<Sparkles size={16} />}
-            tone={tone(summary && summary.new_7d > 0 ? 'text-accent' : 'text-text-2')}
+            tone={tone(summary && summary.new_7d > 0 ? 'text-text' : 'text-text-2')}
           />
         </CardLink>
         {/* The number lists the machines it counts, and each part lists its
@@ -455,7 +458,7 @@ export function HostsSummary({
             }
             icon={<Scale size={16} />}
             tone={
-              summary == null ? UNKNOWN_TONE : summary.conflicts > 0 ? 'text-warn' : 'text-mono-green'
+              summary == null ? UNKNOWN_TONE : summary.conflicts > 0 ? 'text-warn' : 'text-text-2'
             }
             title="An operator declaration and the sweep disagree. Each one needs a decision."
           />
@@ -466,13 +469,13 @@ export function HostsSummary({
 
       {/* The strip's one status line. */}
       {summary == null ? (
-        <div className="mt-1.5 text-[12px] text-dim">
+        <div className="mt-1.5 text-meta text-dim">
           {failed
             ? 'The counts could not be read. The machine list below is a separate query. The list still works.'
             : <LoadingInline>Counting the network</LoadingInline>}
         </div>
       ) : (
-        <div className="mt-1.5 text-[11.5px] text-faint">
+        <div className="mt-1.5 text-meta text-faint">
           {failed && 'Could not refresh. These are the last counts. '}
           {summary.last_sweep_at == null ? (
             <span title="No sweep has built a machine yet.">Never swept.</span>

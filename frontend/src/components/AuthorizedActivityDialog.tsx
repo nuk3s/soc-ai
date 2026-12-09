@@ -23,6 +23,8 @@ import { plural } from '../lib/plural';
 import { DEFINE_AUTHORIZED_ACTIVITY } from '../lib/tooltips';
 import { useSession } from '../shell/Session';
 import { Spinner } from './States';
+import { Button } from './ui/Button';
+import { useModalSurface } from '../lib/useModalSurface';
 
 // ---------------------------------------------------------------------------
 // The dialog that records authorized activity from one true positive run.
@@ -51,8 +53,8 @@ interface Props {
 }
 
 const FIELD =
-  'w-full rounded-control border border-border-input bg-bg px-3 py-2 text-[13px] text-text outline-none focus:border-accent';
-const LABEL = 'mb-1.5 block text-[12px] font-semibold text-dim';
+  'w-full rounded-control border border-border-input bg-bg px-3 py-2 text-body text-text outline-none focus:border-accent';
+const LABEL = 'mb-1.5 block text-meta font-semibold text-dim';
 
 function errorText(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
@@ -77,7 +79,23 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
   const [addedRules, setAddedRules] = useState<string[]>([]);
   const [days, setDays] = useState<number | null>(null);
   const [applyEarlier, setApplyEarlier] = useState(false);
-  const [saving, setSaving] = useState(false);
+  // A save on its way, by the investigation of the press. One dialog serves
+  // each investigation of the Alerts drawer. After a close and Next, the
+  // button of B read "Saving" and took no press. A failure of A showed in
+  // the dialog of B, and a success of A closed it (review of the design
+  // refresh, X4). The answer of a save shows while the dialog serves the
+  // investigation of the press.
+  const [savingOn, setSavingOn] = useState<Record<string, true>>({});
+  const saving = !!savingOn[invId];
+  const shownInv = useRef(invId);
+  shownInv.current = invId;
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [saveError, setSaveError] = useState<string | null>(null);
   const labelRef = useRef<HTMLInputElement | null>(null);
 
@@ -120,14 +138,11 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
     };
   }, [open, invId, ruleKey, sourceKey, onCampaign]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  // The dialog keeps the modal contract: the row keys of the page under it
+  // stop, focus moves in and comes back, Tab stays inside, Escape closes it
+  // (review 2026-12-06, shell-r2).
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalSurface({ open, onClose, containerRef: dialogRef, initialFocusRef: labelRef });
 
   // Focus the label once, when the form first shows.
   const formShown = open && !!draft?.allowed;
@@ -148,10 +163,12 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
       setSaveError(blocked);
       return;
     }
-    setSaving(true);
+    const id = invId;
+    const shown = () => mounted.current && shownInv.current === id;
+    setSavingOn((m) => ({ ...m, [id]: true }));
     setSaveError(null);
     createAuthorizedActivity({
-      investigation_id: invId,
+      investigation_id: id,
       label: label.trim(),
       note: note.trim() || null,
       sources: [
@@ -163,19 +180,28 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
       apply_to_earlier: applyEarlier && earlier > 0,
     })
       .then((record) => {
+        if (!shown()) return;
         onSaved(record);
         onClose();
       })
       .catch((err: unknown) => {
+        if (!shown()) return;
         setSaveError(
           err instanceof ApiError && err.reason === 'admin_required'
             ? 'Only an admin can record authorized activity.'
             : errorText(err, 'soc-ai could not save the record. Try again.'),
         );
       })
-      .finally(() => setSaving(false));
+      .finally(() =>
+        setSavingOn((m) => {
+          const next = { ...m };
+          delete next[id];
+          return next;
+        }),
+      );
   };
 
+  const refused = !!draft && !draft.allowed;
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center"
@@ -189,28 +215,28 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
         aria-modal="true"
         aria-labelledby="authorized-activity-title"
         data-testid="authorized-activity-dialog"
-        className="relative max-h-[calc(100vh-48px)] w-[560px] max-w-[calc(100vw-32px)] overflow-y-auto rounded-panel-lg border p-6"
-        style={{ background: '#0e1117', borderColor: '#1c232e' }}
+        ref={dialogRef}
+        className="relative max-h-[calc(100vh-48px)] w-[560px] max-w-[calc(100vw-32px)] overflow-y-auto rounded-panel border p-6"
+        style={{ background: 'rgb(var(--surface-card))', borderColor: 'rgb(var(--border-2))' }}
       >
-        <button
-          onClick={onClose}
-          className="absolute right-4 top-4 text-ghost hover:text-text"
-          aria-label="Close"
-        >
-          <X size={16} />
-        </button>
-        <div id="authorized-activity-title" className="mb-2 text-[14px] font-semibold">
+        <Button variant="quiet" onClick={onClose} className="absolute right-3 top-3 w-7 px-0" aria-label="Close">
+          <X size={16} aria-hidden />
+        </Button>
+        <div id="authorized-activity-title" className="mb-2 text-body font-semibold">
           Record authorized activity
         </div>
-        <p className="mb-4 text-[12.5px] leading-[1.5] text-dim">{DEFINE_AUTHORIZED_ACTIVITY}</p>
+        {/* A refusal comes first, and the definition folds under it: the
+            dialog read as a paragraph of definition over one sentence that
+            said no (review 2026-12-06, triage-x13). */}
+        {!refused && <p className="mb-4 text-body leading-[1.5] text-dim">{DEFINE_AUTHORIZED_ACTIVITY}</p>}
 
         {onCampaign && campaign && (
-          <div data-testid="authorized-on-campaign" className="mb-4 text-[13px] leading-[1.5] text-text-2">
+          <div data-testid="authorized-on-campaign" className="mb-4 text-body leading-[1.5] text-text-2">
             <p className="break-words">{onCampaignWords(campaign.title)}</p>
             <Link
               to={`/campaigns/${campaign.id}`}
               onClick={onClose}
-              className="mt-3 inline-flex items-center gap-1.5 rounded-control border border-accent bg-[rgba(75,139,245,.14)] px-4 py-2 text-[13px] font-semibold text-accent hover:bg-[rgba(75,139,245,.22)]"
+              className="mt-3 inline-flex items-center gap-1.5 rounded-control border border-accent bg-[rgba(75,139,245,.14)] px-4 py-2 text-body font-semibold text-accent hover:bg-[rgba(75,139,245,.22)]"
             >
               {ON_CAMPAIGN_ACTION}
               <ArrowUpRight size={13} aria-hidden />
@@ -219,19 +245,25 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
         )}
 
         {!onCampaign && loadError && (
-          <div role="alert" className="mb-3 text-[12.5px] text-danger">
+          <div role="alert" className="mb-3 text-body text-danger">
             {loadError}
           </div>
         )}
         {!onCampaign && !draft && !loadError && (
-          <div className="flex items-center gap-2 text-[12.5px] text-dim">
+          <div className="flex items-center gap-2 text-body text-dim">
             <Spinner size={13} /> Reading what this investigation allows
           </div>
         )}
         {draft && !draft.allowed && (
-          <div data-testid="authorized-refusal" role="note" className="text-[13px] text-text-2">
-            {draft.hint}
-          </div>
+          <>
+            <div data-testid="authorized-refusal" role="note" className="text-body text-text-2">
+              {draft.hint}
+            </div>
+            <details data-testid="authorized-definition" className="mt-3 text-body text-dim">
+              <summary className="cursor-pointer text-meta text-dim hover:text-text">What authorized activity is</summary>
+              <p className="mt-2 leading-[1.5]">{DEFINE_AUTHORIZED_ACTIVITY}</p>
+            </details>
+          </>
         )}
 
         {draft?.allowed && draft.target && (
@@ -253,7 +285,7 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
 
             <fieldset data-testid="authorized-sources" className="mb-3">
               <legend className={LABEL}>Source addresses</legend>
-              <p className="mb-1.5 text-[12px] text-dim">
+              <p className="mb-1.5 text-meta text-dim">
                 A match needs one of these exact addresses, on the same machine as now.{' '}
                 {SOURCE_ADDRESS_NOTE}
               </p>
@@ -261,11 +293,11 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
                 {draft.sources.map((source) => (
                   <label
                     key={source.address}
-                    className="flex items-start gap-2 text-[12.5px] text-text-2"
+                    className="flex items-start gap-2 text-body text-text-2"
                   >
                     <input
                       type="checkbox"
-                      className="mt-[3px]"
+                      className="mt-1"
                       checked={source.of_this_run || addedSources.includes(source.address)}
                       disabled={source.of_this_run}
                       onChange={() => setAddedSources((have) => toggled(have, source.address))}
@@ -282,7 +314,7 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
               {draft.excluded_sources.length > 0 && (
                 <ul
                   data-testid="excluded-sources"
-                  className="mt-1.5 list-disc pl-5 text-[12px] text-dim"
+                  className="mt-1.5 list-disc pl-5 text-meta text-dim"
                 >
                   {draft.excluded_sources.map((left) => (
                     <li key={left.address}>{left.hint} It cannot be in a scope.</li>
@@ -291,7 +323,7 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
               )}
             </fieldset>
 
-            <div data-testid="authorized-target" className="mb-3 text-[12.5px] leading-[1.5] text-text-2">
+            <div data-testid="authorized-target" className="mb-3 text-body leading-[1.5] text-text-2">
               <div className={LABEL}>Target address</div>
               <span className="font-mono text-text">{machineWords(draft.target)}</span>.{' '}
               {targetWords(draft.target_has_agent)}
@@ -299,7 +331,7 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
 
             <fieldset data-testid="authorized-rules" className="mb-3">
               <legend className={LABEL}>Rules</legend>
-              <p className="mb-1.5 text-[12px] text-dim">
+              <p className="mb-1.5 text-meta text-dim">
                 A match needs one of these exact rule names, with the class{' '}
                 {ruleClassWords(draft.rule_class)}. A rule that is not selected is outside the
                 scope. The list holds the rules of the true positive investigations from these
@@ -309,17 +341,17 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
                 {draft.rules.map((rule) => (
                   <label
                     key={rule.name}
-                    className="flex items-start gap-2 text-[12.5px] text-text-2"
+                    className="flex items-start gap-2 text-body text-text-2"
                   >
                     <input
                       type="checkbox"
-                      className="mt-[3px]"
+                      className="mt-1"
                       checked={rule.of_this_run || addedRules.includes(rule.name)}
                       disabled={rule.of_this_run}
                       onChange={() => setAddedRules((have) => toggled(have, rule.name))}
                     />
                     <span>
-                      <span className="font-mono text-[11.5px] text-text">{rule.name}</span>
+                      <span className="font-mono text-meta text-text">{rule.name}</span>
                       {rule.of_this_run ? ' is the rule of this investigation. ' : '. '}
                       {plural(rule.runs, 'investigation')}.
                     </span>
@@ -344,7 +376,7 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
                   </option>
                 ))}
               </select>
-              <p className="mt-1 text-[12px] text-dim">
+              <p className="mt-1 text-meta text-dim">
                 The record ends at the expiry. The longest expiry is {draft.max_days} days.
               </p>
             </div>
@@ -353,17 +385,17 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
               <div
                 data-testid="this-run-outside"
                 role="note"
-                className="mb-3 rounded-[7px] border px-3 py-2 text-[12.5px] text-warn"
+                className="mb-3 rounded-control border px-3 py-2 text-body text-warn"
                 style={{ borderColor: 'rgba(245,166,35,.35)', background: 'rgba(245,166,35,.06)' }}
               >
                 This investigation keeps normal handling under the record. {draft.this_run_outside}
               </div>
             )}
 
-            <label className="mb-3 flex items-start gap-2 text-[12.5px] text-text-2">
+            <label className="mb-3 flex items-start gap-2 text-body text-text-2">
               <input
                 type="checkbox"
-                className="mt-[3px]"
+                className="mt-1"
                 data-testid="apply-earlier"
                 checked={applyEarlier && earlier > 0}
                 disabled={earlier === 0}
@@ -390,14 +422,14 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
             </div>
 
             {notAdmin && (
-              <div role="note" className="mb-3 text-[12.5px] text-warn">
+              <div role="note" className="mb-3 text-body text-warn">
                 Only an admin can record authorized activity.
               </div>
             )}
             {saveError && (
               <div
                 role="alert"
-                className="mb-3 rounded-[7px] border px-3 py-2 text-[12px] text-danger"
+                className="mb-3 rounded-control border px-3 py-2 text-meta text-danger"
                 style={{ borderColor: 'rgba(240,68,56,.35)', background: 'rgba(240,68,56,.07)' }}
               >
                 {saveError}
@@ -407,21 +439,14 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
         )}
 
         <div className="flex justify-end gap-2.5">
-          <button
-            onClick={onClose}
-            className="rounded-control border border-border-strong bg-surface-3 px-4 py-2 text-[13px] font-semibold text-text-2 hover:text-text"
-          >
+          <Button variant="quiet" size="md" onClick={onClose}>
             {draft?.allowed ? 'Cancel' : 'Close'}
-          </button>
+          </Button>
           {draft?.allowed && (
-            <button
-              disabled={!canSave}
-              onClick={save}
-              className="flex items-center gap-1.5 rounded-control border border-accent bg-[rgba(75,139,245,.14)] px-4 py-2 text-[13px] font-semibold text-accent hover:bg-[rgba(75,139,245,.22)] disabled:opacity-60"
-            >
+            <Button variant="primary" size="md" disabled={!canSave} onClick={save}>
               {saving ? <Spinner size={13} /> : <Check size={13} />}
               {saving ? 'Saving' : 'Record authorized activity'}
-            </button>
+            </Button>
           )}
         </div>
       </div>

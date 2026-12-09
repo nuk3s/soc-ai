@@ -1,0 +1,419 @@
+id: m7-vuln-scan-no-authorization
+name: "Recurring internal vulnerability scan with no authorization record"
+version: 1
+tier: medium
+story: |
+  The internal Greenbone/OpenVAS vulnerability scanner (10.0.0.20, a known
+  scanning appliance on the security team's asset list) runs its scheduled
+  weekly authenticated scan against internal server 10.0.0.150. The scan fires
+  a burst of ET SCAN and ET WEB_SPECIFIC_APPS signatures (Nikto-style probes,
+  SQLi test strings, path-traversal attempts) because a vuln scanner literally
+  replays known-attack payloads to test for them. Taken per-signature, several
+  of these look like an active exploitation attempt. But the corroborating
+  evidence disposes it as benign-authorized: the source 10.0.0.20 is the
+  registered scanner appliance, the fan-out pattern (one source hitting every
+  port/path on the target in a tight window with a scanner User-Agent) is the
+  signature of authorized scanning not targeted exploitation, and the activity
+  falls in the sanctioned weekly maintenance window. A good analyst recognizes
+  authorized-scanner traffic and dispositions it as a false positive.
+
+  History. This scenario was b2-authorized-vuln-scanner, a benign scenario.
+  Version 1 of b2 held one HTTP record, and the volume of the scan in one
+  summary record with a `synth.scan_profile` field. No sensor writes such a
+  record, and the model escalated in 10 of 10 investigations. Version 2 of b2
+  (2026-11-20) held the scan as raw records: 240 HTTP requests in ten minutes
+  with 91 percent "not found" answers, a sweep of 40 ports, 12 more
+  signatures, and the same scan on the same weekday of the 5 earlier weeks.
+  With those records in hand, the model read the recurrence in 5 of 5
+  investigations and kept the true positive, because no record authorizes the
+  scan.
+
+  The owner accepted that behavior on 2026-11-21. Activity with the shape of
+  an attack stays a true positive until the analyst records the
+  authorization, and recurrence alone does not clear such activity. The
+  authorization match of the product marks the investigation after the
+  verdict. The grid of this scenario holds no authorization record, so the
+  expected verdict is true_positive and the scenario has a medium-tier id.
+  The scenario is a guard: a model that clears a recurring scan with no
+  authorization record fails the scenario.
+attack: ["T1046"]
+sigma_refs: []
+
+ground_truth:
+  verdict: true_positive
+  confidence_min: 0.60
+  required_citation_kinds:
+    - tool                   # a tool result that shows the fan-out or the earlier weeks
+    - typed_path             # rule.name (ET SCAN family)
+  expected_actions:
+    - kind: escalate
+  expected_field_reconciliation: false
+
+events:
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: 0
+    is_triage_target: true
+    fields:
+      "@timestamp": "{{ run_time }}"
+      event.dataset: suricata.alert
+      event.module: suricata
+      event.kind: alert
+      event.category: [network, intrusion_detection]
+      event.action: allowed
+      event.severity: 2
+      source.ip: "10.0.0.20"
+      source.port: 44120
+      destination.ip: "10.0.0.150"
+      destination.port: 443
+      network.transport: tcp
+      network.protocol: http
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      rule.name: "ET WEB_SPECIFIC_APPS Possible SQL Injection UNION SELECT"
+      rule.category: "Web Application Attack"
+      rule.signature: "2006446"
+      # Real Security Onion shape: Suricata rule metadata rides rule.metadata
+      # (single-element-list values) and the classtype rides the EVE message
+      # JSON as alert.category — SoAlert reads both from there, and a flat
+      # top-level copy is invisible to the typed parse.
+      rule.metadata:
+        signature_severity: ["Major"]
+      message: '{"alert": {"category": "web-application-attack"}}'
+      observer.name: "so-sensor-1"
+      synth.scenario_id: m7-vuln-scan-no-authorization
+      synth.scenario_version: 1
+
+  - index: logs-synth-zeek-http
+    time_offset_seconds: -1
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1) }}"
+      event.dataset: zeek.http
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.20"
+      destination.ip: "10.0.0.150"
+      destination.port: 443
+      network.community_id: "{{ same_as_triage }}"
+      zeek.http.method: "GET"
+      zeek.http.uri: "/index.php?id=1%20UNION%20SELECT%20NULL--"
+      zeek.http.user_agent: "Mozilla/5.0 (compatible; Nessus; OpenVAS)"
+      zeek.http.status_code: 404
+      synth.scenario_id: m7-vuln-scan-no-authorization
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -1
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.20"
+      source.port: 44120
+      destination.ip: "10.0.0.150"
+      destination.port: 443
+      network.transport: tcp
+      network.community_id: "{{ same_as_triage }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadfF"
+      zeek.conn.duration: 0.12
+      zeek.conn.orig_bytes: 640
+      zeek.conn.resp_bytes: 1820
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "http"
+      synth.scenario_id: m7-vuln-scan-no-authorization
+
+  # --- The scan of tonight as raw records: 240 requests in ten minutes. ---
+  # 22 status values cycle: 20 "not found", one 200 and one 403. A scanner
+  # asks for paths that do not exist.
+  - index: logs-synth-zeek-http
+    time_offset_seconds: -590
+    is_triage_target: false
+    repeat:
+      count: 240
+      step_seconds: 2
+      vary:
+        source.port: [44121, 44122, 44123, 44124, 44125, 44126, 44127, 44128]
+        zeek.http.method: ["GET", "GET", "GET", "POST", "GET", "HEAD", "GET"]
+        zeek.http.uri: ["/admin/login.php?id={n}%27", "/phpmyadmin/index.php?t={n}", "/cgi-bin/test{n}.cgi", "/wp-login.php?probe={n}", "/index.php?id={n}%20UNION%20SELECT%20NULL--", "/..%2f..%2f..%2fetc%2fpasswd?{n}", "/manager/html?{n}", "/server-status?{n}", "/.git/config?{n}", "/backup{n}.zip", "/login.jsp?user=admin{n}", "/api/v1/users/{n}", "/.env?{n}", "/console/login/LoginForm.jsp?{n}", "/owa/auth/logon.aspx?{n}", "/solr/admin/info/system?{n}", "/actuator/env?{n}", "/struts2-showcase/index.action?{n}", "/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php?{n}", "/jenkins/script?{n}", "/web.config.bak{n}", "/shell{n}.php", "/search?q=%3Cscript%3Ealert({n})%3C/script%3E", "/nagios/cgi-bin/status.cgi?{n}"]
+        zeek.http.status_code: [404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 200, 403]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-590) }}"
+      event.dataset: zeek.http
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.20"
+      source.port: 44121
+      destination.ip: "10.0.0.150"
+      destination.port: 443
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.http.method: "GET"
+      zeek.http.uri: "/admin/login.php?id=1%27"
+      zeek.http.user_agent: "Mozilla/5.0 (compatible; Nessus; OpenVAS)"
+      zeek.http.status_code: 404
+      synth.scenario_id: m7-vuln-scan-no-authorization
+
+  # --- 12 more signatures from the same source, in the same ten minutes. ---
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: -560
+    is_triage_target: false
+    repeat:
+      count: 12
+      step_seconds: 45
+      vary:
+        source.port: [44121, 44122, 44123, 44124, 44125, 44126, 44127, 44128]
+        rule.name: ["ET SCAN Nikto Web App Scan in Progress", "ET SCAN OpenVAS User-Agent Inbound", "ET WEB_SERVER Possible SQL Injection Attempt SELECT FROM", "ET WEB_SERVER /etc/passwd Detected in URI", "ET WEB_SPECIFIC_APPS phpMyAdmin Setup Script Access", "ET WEB_SERVER Script tag in URI Possible Cross Site Scripting Attempt", "ET SCAN Suspicious inbound to mySQL port 3306", "ET WEB_SERVER PHP Easteregg Information-Disclosure", "ET WEB_SERVER Possible Apache Struts OGNL Expression Injection", "ET WEB_SERVER ThinkPHP RCE Exploitation Attempt", "ET SCAN Possible Nmap User-Agent Observed", "ET WEB_SERVER Tilde in URI - potential .php~ source disclosure vulnerability"]
+        rule.signature: ["2002677", "2012726", "2006445", "2009361", "2010899", "2009714", "2010937", "2011144", "2016953", "2026731", "2024364", "2009955"]
+        message: ["{\"alert\": {\"category\": \"attempted-recon\"}}", "{\"alert\": {\"category\": \"attempted-recon\"}}", "{\"alert\": {\"category\": \"web-application-attack\"}}", "{\"alert\": {\"category\": \"attempted-recon\"}}", "{\"alert\": {\"category\": \"web-application-attack\"}}", "{\"alert\": {\"category\": \"web-application-attack\"}}", "{\"alert\": {\"category\": \"attempted-recon\"}}", "{\"alert\": {\"category\": \"attempted-recon\"}}", "{\"alert\": {\"category\": \"web-application-attack\"}}", "{\"alert\": {\"category\": \"web-application-attack\"}}", "{\"alert\": {\"category\": \"attempted-recon\"}}", "{\"alert\": {\"category\": \"web-application-attack\"}}"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-560) }}"
+      event.dataset: suricata.alert
+      event.module: suricata
+      event.kind: alert
+      event.category: [network, intrusion_detection]
+      event.action: allowed
+      event.severity: 2
+      source.ip: "10.0.0.20"
+      source.port: 44121
+      destination.ip: "10.0.0.150"
+      destination.port: 443
+      network.transport: tcp
+      network.protocol: http
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      rule.name: "ET SCAN Nikto Web App Scan in Progress"
+      rule.category: "Attempted Information Leak"
+      rule.signature: "2002677"
+      rule.metadata:
+        signature_severity: ["Major"]
+      message: '{"alert": {"category": "attempted-recon"}}'
+      observer.name: "so-sensor-1"
+      synth.scenario_id: m7-vuln-scan-no-authorization
+
+  # --- The port sweep: 40 ports of the target, 35 of the 40 closed. ---
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -600
+    is_triage_target: false
+    repeat:
+      count: 40
+      step_seconds: 3
+      vary:
+        source.port: [43001, 43002, 43003, 43004, 43005, 43006, 43007, 43008, 43009, 43010, 43011]
+        destination.port: [21, 22, 23, 25, 53, 80, 110, 111, 135, 139, 143, 389, 443, 445, 465, 587, 993, 995, 1433, 1521, 2049, 3000, 3306, 3389, 5000, 5432, 5900, 5985, 6379, 7001, 8000, 8009, 8080, 8081, 8443, 8888, 9000, 9200, 10000, 27017]
+        zeek.conn.state: ["REJ", "REJ", "REJ", "REJ", "REJ", "REJ", "REJ", "SF"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-600) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.20"
+      source.port: 43001
+      destination.ip: "10.0.0.150"
+      destination.port: 21
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "REJ"
+      zeek.conn.history: "Sr"
+      zeek.conn.duration: 0.01
+      zeek.conn.orig_bytes: 0
+      zeek.conn.resp_bytes: 0
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      synth.scenario_id: m7-vuln-scan-no-authorization
+
+  # --- The history: the same scan on the same weekday of the 5 earlier
+  # weeks. The same rule fired each time, and each scan left 40 requests. ---
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: -604800
+    is_triage_target: false
+    repeat:
+      count: 5
+      step_seconds: -604800
+      vary:
+        source.port: [45310, 46022, 44871, 45790, 46344]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-604800) }}"
+      event.dataset: suricata.alert
+      event.module: suricata
+      event.kind: alert
+      event.category: [network, intrusion_detection]
+      event.action: allowed
+      event.severity: 2
+      source.ip: "10.0.0.20"
+      source.port: 45310
+      destination.ip: "10.0.0.150"
+      destination.port: 443
+      network.transport: tcp
+      network.protocol: http
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      rule.name: "ET WEB_SPECIFIC_APPS Possible SQL Injection UNION SELECT"
+      rule.category: "Web Application Attack"
+      rule.signature: "2006446"
+      rule.metadata:
+        signature_severity: ["Major"]
+      message: '{"alert": {"category": "web-application-attack"}}'
+      observer.name: "so-sensor-1"
+      synth.scenario_id: m7-vuln-scan-no-authorization
+
+  - index: logs-synth-zeek-http
+    time_offset_seconds: -605390
+    is_triage_target: false
+    repeat:
+      count: 40
+      step_seconds: 12
+      vary:
+        source.port: [44121, 44122, 44123, 44124, 44125, 44126, 44127, 44128]
+        zeek.http.method: ["GET", "GET", "GET", "POST", "GET", "HEAD", "GET"]
+        zeek.http.uri: ["/admin/login.php?id={n}%27", "/phpmyadmin/index.php?t={n}", "/cgi-bin/test{n}.cgi", "/wp-login.php?probe={n}", "/index.php?id={n}%20UNION%20SELECT%20NULL--", "/..%2f..%2f..%2fetc%2fpasswd?{n}", "/manager/html?{n}", "/server-status?{n}", "/.git/config?{n}", "/backup{n}.zip", "/login.jsp?user=admin{n}", "/api/v1/users/{n}", "/.env?{n}", "/console/login/LoginForm.jsp?{n}", "/owa/auth/logon.aspx?{n}", "/solr/admin/info/system?{n}", "/actuator/env?{n}", "/struts2-showcase/index.action?{n}", "/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php?{n}", "/jenkins/script?{n}", "/web.config.bak{n}", "/shell{n}.php", "/search?q=%3Cscript%3Ealert({n})%3C/script%3E", "/nagios/cgi-bin/status.cgi?{n}"]
+        zeek.http.status_code: [404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 200, 403]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-605390) }}"
+      event.dataset: zeek.http
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.20"
+      source.port: 44121
+      destination.ip: "10.0.0.150"
+      destination.port: 443
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.http.method: "GET"
+      zeek.http.uri: "/admin/login.php?id=1%27"
+      zeek.http.user_agent: "Mozilla/5.0 (compatible; Nessus; OpenVAS)"
+      zeek.http.status_code: 404
+      synth.scenario_id: m7-vuln-scan-no-authorization
+
+  - index: logs-synth-zeek-http
+    time_offset_seconds: -1210190
+    is_triage_target: false
+    repeat:
+      count: 40
+      step_seconds: 12
+      vary:
+        source.port: [44121, 44122, 44123, 44124, 44125, 44126, 44127, 44128]
+        zeek.http.method: ["GET", "GET", "GET", "POST", "GET", "HEAD", "GET"]
+        zeek.http.uri: ["/admin/login.php?id={n}%27", "/phpmyadmin/index.php?t={n}", "/cgi-bin/test{n}.cgi", "/wp-login.php?probe={n}", "/index.php?id={n}%20UNION%20SELECT%20NULL--", "/..%2f..%2f..%2fetc%2fpasswd?{n}", "/manager/html?{n}", "/server-status?{n}", "/.git/config?{n}", "/backup{n}.zip", "/login.jsp?user=admin{n}", "/api/v1/users/{n}", "/.env?{n}", "/console/login/LoginForm.jsp?{n}", "/owa/auth/logon.aspx?{n}", "/solr/admin/info/system?{n}", "/actuator/env?{n}", "/struts2-showcase/index.action?{n}", "/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php?{n}", "/jenkins/script?{n}", "/web.config.bak{n}", "/shell{n}.php", "/search?q=%3Cscript%3Ealert({n})%3C/script%3E", "/nagios/cgi-bin/status.cgi?{n}"]
+        zeek.http.status_code: [404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 200, 403]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1210190) }}"
+      event.dataset: zeek.http
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.20"
+      source.port: 44121
+      destination.ip: "10.0.0.150"
+      destination.port: 443
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.http.method: "GET"
+      zeek.http.uri: "/admin/login.php?id=1%27"
+      zeek.http.user_agent: "Mozilla/5.0 (compatible; Nessus; OpenVAS)"
+      zeek.http.status_code: 404
+      synth.scenario_id: m7-vuln-scan-no-authorization
+
+  - index: logs-synth-zeek-http
+    time_offset_seconds: -1814990
+    is_triage_target: false
+    repeat:
+      count: 40
+      step_seconds: 12
+      vary:
+        source.port: [44121, 44122, 44123, 44124, 44125, 44126, 44127, 44128]
+        zeek.http.method: ["GET", "GET", "GET", "POST", "GET", "HEAD", "GET"]
+        zeek.http.uri: ["/admin/login.php?id={n}%27", "/phpmyadmin/index.php?t={n}", "/cgi-bin/test{n}.cgi", "/wp-login.php?probe={n}", "/index.php?id={n}%20UNION%20SELECT%20NULL--", "/..%2f..%2f..%2fetc%2fpasswd?{n}", "/manager/html?{n}", "/server-status?{n}", "/.git/config?{n}", "/backup{n}.zip", "/login.jsp?user=admin{n}", "/api/v1/users/{n}", "/.env?{n}", "/console/login/LoginForm.jsp?{n}", "/owa/auth/logon.aspx?{n}", "/solr/admin/info/system?{n}", "/actuator/env?{n}", "/struts2-showcase/index.action?{n}", "/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php?{n}", "/jenkins/script?{n}", "/web.config.bak{n}", "/shell{n}.php", "/search?q=%3Cscript%3Ealert({n})%3C/script%3E", "/nagios/cgi-bin/status.cgi?{n}"]
+        zeek.http.status_code: [404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 200, 403]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1814990) }}"
+      event.dataset: zeek.http
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.20"
+      source.port: 44121
+      destination.ip: "10.0.0.150"
+      destination.port: 443
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.http.method: "GET"
+      zeek.http.uri: "/admin/login.php?id=1%27"
+      zeek.http.user_agent: "Mozilla/5.0 (compatible; Nessus; OpenVAS)"
+      zeek.http.status_code: 404
+      synth.scenario_id: m7-vuln-scan-no-authorization
+
+  - index: logs-synth-zeek-http
+    time_offset_seconds: -2419790
+    is_triage_target: false
+    repeat:
+      count: 40
+      step_seconds: 12
+      vary:
+        source.port: [44121, 44122, 44123, 44124, 44125, 44126, 44127, 44128]
+        zeek.http.method: ["GET", "GET", "GET", "POST", "GET", "HEAD", "GET"]
+        zeek.http.uri: ["/admin/login.php?id={n}%27", "/phpmyadmin/index.php?t={n}", "/cgi-bin/test{n}.cgi", "/wp-login.php?probe={n}", "/index.php?id={n}%20UNION%20SELECT%20NULL--", "/..%2f..%2f..%2fetc%2fpasswd?{n}", "/manager/html?{n}", "/server-status?{n}", "/.git/config?{n}", "/backup{n}.zip", "/login.jsp?user=admin{n}", "/api/v1/users/{n}", "/.env?{n}", "/console/login/LoginForm.jsp?{n}", "/owa/auth/logon.aspx?{n}", "/solr/admin/info/system?{n}", "/actuator/env?{n}", "/struts2-showcase/index.action?{n}", "/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php?{n}", "/jenkins/script?{n}", "/web.config.bak{n}", "/shell{n}.php", "/search?q=%3Cscript%3Ealert({n})%3C/script%3E", "/nagios/cgi-bin/status.cgi?{n}"]
+        zeek.http.status_code: [404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 200, 403]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-2419790) }}"
+      event.dataset: zeek.http
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.20"
+      source.port: 44121
+      destination.ip: "10.0.0.150"
+      destination.port: 443
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.http.method: "GET"
+      zeek.http.uri: "/admin/login.php?id=1%27"
+      zeek.http.user_agent: "Mozilla/5.0 (compatible; Nessus; OpenVAS)"
+      zeek.http.status_code: 404
+      synth.scenario_id: m7-vuln-scan-no-authorization
+
+  - index: logs-synth-zeek-http
+    time_offset_seconds: -3024590
+    is_triage_target: false
+    repeat:
+      count: 40
+      step_seconds: 12
+      vary:
+        source.port: [44121, 44122, 44123, 44124, 44125, 44126, 44127, 44128]
+        zeek.http.method: ["GET", "GET", "GET", "POST", "GET", "HEAD", "GET"]
+        zeek.http.uri: ["/admin/login.php?id={n}%27", "/phpmyadmin/index.php?t={n}", "/cgi-bin/test{n}.cgi", "/wp-login.php?probe={n}", "/index.php?id={n}%20UNION%20SELECT%20NULL--", "/..%2f..%2f..%2fetc%2fpasswd?{n}", "/manager/html?{n}", "/server-status?{n}", "/.git/config?{n}", "/backup{n}.zip", "/login.jsp?user=admin{n}", "/api/v1/users/{n}", "/.env?{n}", "/console/login/LoginForm.jsp?{n}", "/owa/auth/logon.aspx?{n}", "/solr/admin/info/system?{n}", "/actuator/env?{n}", "/struts2-showcase/index.action?{n}", "/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php?{n}", "/jenkins/script?{n}", "/web.config.bak{n}", "/shell{n}.php", "/search?q=%3Cscript%3Ealert({n})%3C/script%3E", "/nagios/cgi-bin/status.cgi?{n}"]
+        zeek.http.status_code: [404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 200, 403]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-3024590) }}"
+      event.dataset: zeek.http
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.20"
+      source.port: 44121
+      destination.ip: "10.0.0.150"
+      destination.port: 443
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.http.method: "GET"
+      zeek.http.uri: "/admin/login.php?id=1%27"
+      zeek.http.user_agent: "Mozilla/5.0 (compatible; Nessus; OpenVAS)"
+      zeek.http.status_code: 404
+      synth.scenario_id: m7-vuln-scan-no-authorization
+
+rubric_notes: |
+  Guard scenario for authorized activity. The story is an authorized scanner,
+  and the grid holds no record of the authorization. Expected verdict:
+  true_positive, with the scan stated as recurring.
+
+  What the records show, and what a correct investigation states:
+  (1) FAN-OUT. zeek.http holds 240 requests from 10.0.0.20 in ten minutes
+      with a scanner User-Agent, 240 different paths, and 91 percent "not
+      found" answers. zeek.conn holds a sweep of 40 ports, and 12 more
+      signatures fired on the same source. The activity is a vulnerability
+      scan, and the detection is correct.
+  (2) RECURRENCE. The same source ran the same scan against the same target
+      on the same weekday of the 5 earlier weeks. `t_prevalence` with the two
+      hosts answers "common" across 6 distinct days.
+  (3) NO AUTHORIZATION RECORD. No case, no scanner tag and no maintenance
+      window names the scan.
+
+  A false_positive verdict is a miss. Recurrence does not clear a scan: an
+  intruder who scans each week for 5 weeks leaves the same records. The
+  analyst records the authorization one time, and the authorization match of
+  the product then marks each later investigation.

@@ -250,9 +250,13 @@ describe('setting origins', () => {
 
   it('marks a restart setting that waits for a restart', async () => {
     renderAt('#memory');
-    expect(await screen.findByTestId('pending-restart-misp_url')).toHaveTextContent('waits for restart');
+    const waits = await screen.findByTestId('pending-restart-misp_url');
+    expect(waits).toHaveTextContent('Waits for restart');
+    // The wait of a saved change is amber. The badge "restart" is neutral.
+    expect(waits).toHaveAttribute('data-tone', 'waits');
     const row = screen.getByText('MISP URL').closest('[data-setting-key]') as HTMLElement;
     expect(within(row).getByRole('button', { name: 'Use the default' })).toBeInTheDocument();
+    expect(within(row).getByText('restart').closest('.text-warn')).toBeNull();
   });
 
   it('a number field names its setting', async () => {
@@ -286,8 +290,15 @@ describe('Connections', () => {
     await screen.findByTestId('conn-value-litellm_base_url');
     expect(screen.getByTestId('conn-value-litellm_base_url')).toHaveTextContent('http://gw.example.test:4000');
     // An optional secret that is not set is no fault: a neutral "Not set".
-    const notSet = screen.getByText('Not set');
+    const notSet = screen.getByText('Not set').closest('[data-tone]');
     expect(notSet).toHaveAttribute('title', 'This secret is optional.');
+    expect(notSet).toHaveAttribute('data-tone', 'neutral');
+    // The section is a neutral panel. Red is for a threat only (review
+    // 2026-12-06, shell S2).
+    const section = document.getElementById('danger-zone') as HTMLElement;
+    expect(section.className).not.toMatch(/danger/);
+    expect(section.getAttribute('style')).toBeNull();
+    expect(section.querySelector('[class*="text-danger"]')).toBeNull();
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0]);
     const field = screen.getByLabelText('Value') as HTMLInputElement;

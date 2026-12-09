@@ -122,12 +122,12 @@ export function DraftDetectionPane({ onDraft, provenance, autoRun = false }: Dra
           Security Onion" reassurance must not be exclusive to the surface that
           owns its own trigger bar. autoRun only drops the button. */}
       <div
-        className="flex flex-wrap items-center gap-2.5 rounded-card border px-3.5 py-3"
+        className="flex flex-wrap items-center gap-2.5 rounded-panel border px-3.5 py-3"
         style={{ borderColor: 'rgba(75,139,245,.3)', background: 'rgba(75,139,245,.05)' }}
       >
         <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-semibold text-text">Draft a Sigma detection</div>
-          <p className="mt-1 text-[12px] leading-[1.5] text-dim">
+          <div className="text-body font-semibold text-text">Draft a Sigma detection</div>
+          <p className="mt-1 text-meta leading-[1.5] text-dim">
             The draft uses the evidence in this finding. Review it, edit it, and export it. soc-ai
             writes nothing to Security Onion.
           </p>
@@ -137,7 +137,7 @@ export function DraftDetectionPane({ onDraft, provenance, autoRun = false }: Dra
             type="button"
             onClick={run}
             disabled={loading}
-            className="flex items-center gap-1.5 rounded-[7px] border px-[11px] py-1.5 text-[12.5px] font-semibold text-[#cfe0ff] disabled:opacity-60"
+            className="flex items-center gap-1.5 rounded-control border px-3 py-1.5 text-body font-semibold text-[#cfe0ff] disabled:opacity-60"
             style={{ background: 'rgba(75,139,245,.14)', borderColor: 'rgba(75,139,245,.4)' }}
           >
             {loading ? <Spinner size={13} /> : <FileCode2 size={13} />}
@@ -148,31 +148,29 @@ export function DraftDetectionPane({ onDraft, provenance, autoRun = false }: Dra
 
       {attempted && (
         <div className="overflow-hidden rounded-panel border border-border bg-surface-1">
-          <div className="border-b border-border px-[15px] py-3">
-            <div className="text-[13px] font-semibold uppercase tracking-[.05em] text-text-2">
-              Detection review
-            </div>
+          <div className="border-b border-border px-4 py-3">
+            <div className="text-lead font-semibold">Detection review</div>
           </div>
-          <div className="flex flex-col gap-3 px-[15px] py-3.5">
+          <div className="flex flex-col gap-3 px-4 py-3.5">
             {error && (
               <div
                 role="alert"
-                className="rounded-card border px-3.5 py-2.5 text-[12.5px] text-danger"
+                className="rounded-panel border px-3.5 py-2.5 text-body text-danger"
                 style={{ borderColor: 'rgba(240,68,56,.35)', background: 'rgba(240,68,56,.08)' }}
               >
                 {error}
               </div>
             )}
             {loading && !draft && (
-              <div className="flex items-center gap-2 text-[12.5px] text-dim">
+              <div className="flex items-center gap-2 text-body text-dim">
                 <Spinner size={13} /> Drafting a detection
               </div>
             )}
             {draft && (
               <>
                 <div>
-                  <div className="text-[13.5px] font-semibold text-text">{draft.title}</div>
-                  <p className="mt-1 text-[12.5px] leading-[1.5] text-text-2">{draft.rationale}</p>
+                  <div className="text-body font-semibold text-text">{draft.title}</div>
+                  <p className="mt-1 text-body leading-[1.5] text-text-2">{draft.rationale}</p>
                 </div>
 
                 {/* Both validator verdicts hide once the analyst has edited the
@@ -183,19 +181,19 @@ export function DraftDetectionPane({ onDraft, provenance, autoRun = false }: Dra
                     will load the rule (F6). */}
                 {draft.schema_ok === true && !edited && (
                   <div
-                    className="text-[12px] font-semibold text-success"
+                    className="text-meta font-semibold text-success"
                     title="The rule parses, has the required keys, and uses recognized fields. soc-ai has not loaded it into Security Onion."
                   >
                     Rule structure valid
                   </div>
                 )}
                 {draft.schema_ok === false && !edited && (
-                  <div className="text-[12px] font-semibold text-danger">
+                  <div className="text-meta font-semibold text-danger">
                     {draft.validator_note ?? 'The rule structure check failed.'}
                   </div>
                 )}
                 {edited && (
-                  <div className="text-[12px] text-warn">
+                  <div className="text-meta text-warn">
                     The check and the dry run describe the original draft. soc-ai has not checked
                     your edits.
                   </div>
@@ -203,7 +201,7 @@ export function DraftDetectionPane({ onDraft, provenance, autoRun = false }: Dra
 
                 {dry && (
                   <div
-                    className="text-[12.5px] text-text-2"
+                    className="text-body text-text-2"
                     style={edited ? { opacity: 0.55 } : undefined}
                   >
                     {dry.ran === false ? (
@@ -219,7 +217,7 @@ export function DraftDetectionPane({ onDraft, provenance, autoRun = false }: Dra
                           {dry.total_is_lower_bound ? ', a lower bound' : ''}
                         </span>
                         {dry.sample_ids.length > 0 && (
-                          <div className="mt-1.5 flex flex-wrap gap-1.5 font-mono text-[10.5px]">
+                          <div className="mt-1.5 flex flex-wrap gap-1.5 font-mono text-micro">
                             {dry.sample_ids.map((id) => (
                               <span
                                 key={id}
@@ -233,7 +231,7 @@ export function DraftDetectionPane({ onDraft, provenance, autoRun = false }: Dra
                       </>
                     )}
                     {dry.ran !== false && (
-                      <p className="mt-1 text-[11px] leading-[1.5] text-faint">
+                      <p className="mt-1 text-micro leading-[1.5] text-faint">
                         The would-have-fired count comes from an equivalent OQL query against your
                         telemetry. soc-ai did not load the Sigma rule into Security Onion.
                       </p>
@@ -247,17 +245,17 @@ export function DraftDetectionPane({ onDraft, provenance, autoRun = false }: Dra
                     same logic. Read-only by design — edits belong in the YAML. */}
                 {draft.oql && (
                   <div className="flex flex-col gap-1.5">
-                    <span className="text-[11.5px] font-semibold uppercase tracking-[.05em] text-faint">
+                    <span className="text-meta text-dim">
                       Measured by this read-only OQL query
                     </span>
-                    <code className="block w-full overflow-x-auto whitespace-pre-wrap break-all rounded-card border border-border bg-surface-2 px-2.5 py-2 font-mono text-[11.5px] leading-[1.5] text-text-2">
+                    <code className="block w-full overflow-x-auto whitespace-pre-wrap break-all rounded-panel border border-border bg-surface-2 px-2.5 py-2 font-mono text-meta leading-[1.5] text-text-2">
                       {draft.oql}
                     </code>
                   </div>
                 )}
 
                 <label className="flex flex-col gap-1.5">
-                  <span className="text-[11.5px] font-semibold uppercase tracking-[.05em] text-faint">
+                  <span className="text-meta text-dim">
                     Sigma rule YAML. Edit before export.
                   </span>
                   <textarea
@@ -265,7 +263,7 @@ export function DraftDetectionPane({ onDraft, provenance, autoRun = false }: Dra
                     onChange={(e) => setYamlEdit(e.target.value)}
                     rows={14}
                     spellCheck={false}
-                    className="w-full resize-y rounded-card border border-border-input bg-surface-2 px-2.5 py-2 font-mono text-[12px] leading-[1.5] text-text-2 outline-none focus:border-accent"
+                    className="w-full resize-y rounded-panel border border-border-input bg-surface-2 px-2.5 py-2 font-mono text-meta leading-[1.5] text-text-2 outline-none focus:border-accent"
                   />
                 </label>
 
@@ -276,7 +274,7 @@ export function DraftDetectionPane({ onDraft, provenance, autoRun = false }: Dra
                     <button
                       type="button"
                       onClick={copyRule}
-                      className="flex items-center gap-1.5 rounded-control border border-border-strong bg-surface-3 px-[11px] py-1.5 text-[12px] font-semibold text-dim hover:border-accent hover:text-text"
+                      className="flex items-center gap-1.5 rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-meta font-semibold text-dim hover:border-accent hover:text-text"
                     >
                       <Copy size={13} />
                       {copied ? 'Copied' : 'Copy rule'}
@@ -285,7 +283,7 @@ export function DraftDetectionPane({ onDraft, provenance, autoRun = false }: Dra
                   <button
                     type="button"
                     onClick={downloadYaml}
-                    className="flex items-center gap-1.5 rounded-control border border-border-strong bg-surface-3 px-[11px] py-1.5 text-[12px] font-semibold text-dim hover:border-accent hover:text-text"
+                    className="flex items-center gap-1.5 rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-meta font-semibold text-dim hover:border-accent hover:text-text"
                   >
                     <Download size={13} />
                     Download .yml

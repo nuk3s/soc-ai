@@ -1118,24 +1118,28 @@ async def test_m1_rendered_beacon_pair_flags_periodic_in_beacon_profile(
 
 
 @pytest.mark.asyncio
-async def test_b1_benign_twin_does_not_flag_in_beacon_profile(
+async def test_b1_benign_twin_flags_periodic_like_m1_in_beacon_profile(
     settings_kratos: Settings,
 ) -> None:
-    """The discrimination guard: b1 (the benign updater twin) must NOT flag —
-    its single raw zeek.conn row stays under the tool's min_events floor, so
-    the cadence sweep surfaces m1 alone and the TLS/JA3 pivot (stock WinHTTP
-    fingerprint + real vendor SNI vs the Cobalt Strike JA3/JA3S pair) remains
-    the evidence that separates the twins' verdicts. If this ever starts
-    flagging, re-check that m1 vs b1 still turns on evidence, not shape."""
+    """The twin shape of b1 version 2 (2026-11-21). b1 plants the raw polls
+    of the update cycle: 13 rows at ~300 s today. The cadence sweep flags the
+    b1 pair as periodic, the same as the m1 pair, so the sweep alone does not
+    separate the twins. The TLS records separate the two: a stock WinHTTP JA3
+    and the real vendor SNI on b1, the Cobalt Strike JA3/JA3S pair on m1.
+    The earlier cycles of b1 sit outside the 24 h window of the sweep.
+    Version 1 of b1 held one raw row under the min_events floor, and the
+    sweep never measured the twin."""
     elastic = _scenario_rendered_elastic(settings_kratos, "b1-cdn-update-beacon", id_prefix="b1")
 
     out = await beacon_profile(elastic=elastic, settings=settings_kratos, include_synth=True)
 
     assert out.get("error") is not True
-    assert out["items"] == [], (
-        f"b1's benign updater must stay under the cadence tool's evidence "
-        f"floor (one raw conn row < min_events); got items: {out['items']}"
-    )
+    pairs = {(item["src"], item["dst"]): item for item in out["items"]}
+    item = pairs.get(("10.0.0.61", "151.101.65.67"))
+    assert item is not None, f"b1's poll pair is invisible to t_beacon_profile: {out['items']}"
+    assert item["events"] == 13  # the cycle of today only
+    assert item["mean_interval_s"] == pytest.approx(300.0, abs=5.0)
+    assert item["verdict_hint"] == "periodic"
 
 
 # ---------------------------------------------------------------------------
@@ -1969,9 +1973,12 @@ def test_b4_holdout_benign_twin_loads_through_the_real_loader() -> None:
     assert b4.attack == []
     assert [a.kind for a in b4.ground_truth.expected_actions] == ["close_benign"]
 
-    # The catalogue's benign stratum is now eight scenarios.
+    # The catalogue's benign stratum is seven scenarios. b2, b3 and b5 left
+    # the stratum on 2026-11-21 as m7, h7 and h8: authorized activity with no
+    # authorization record on the grid expects true_positive. b9 and b10 joined
+    # on 2026-12-03.
     benign = {s.id for s in scenarios if s.ground_truth.verdict == "false_positive"}
-    assert len(benign) == 8
+    assert len(benign) == 7
     assert "b4-av-dns-reputation" in benign
 
     # Synth pollution kill-switch invariant: every event in the whole

@@ -31,6 +31,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getObservations: vi.fn(),
   getLeads: vi.fn(),
   getLeadCount: vi.fn(),
+  getLeadCounts: vi.fn(),
   getNeedsYou: vi.fn(),
   getGridGaps: vi.fn(),
 }));
@@ -42,6 +43,7 @@ import {
   getHostActivity,
   getHostChat,
   getLeadCount,
+  getLeadCounts,
   getLeads,
   getMachine,
   getMe,
@@ -49,6 +51,7 @@ import {
   getObservations,
   resolveMachine,
 } from '../lib/api';
+import { leadCountsOf } from '../test/leadCounts';
 import { HostDetail } from './HostDetail';
 
 const PRIMARY = '192.0.2.10';
@@ -179,6 +182,9 @@ beforeEach(() => {
   vi.mocked(getLeadCount)
     .mockReset()
     .mockImplementation(async (status = 'open', query) => ({ status, entity: query?.entity ?? null, total: 0 }));
+  vi.mocked(getLeadCounts)
+    .mockReset()
+    .mockImplementation(async (query) => leadCountsOf(() => 0, query));
   vi.mocked(getNeedsYou).mockReset().mockRejectedValue(new Error('offline'));
   vi.mocked(getGridGaps).mockReset().mockImplementation(async (window) => ({
     since: window.since,

@@ -65,6 +65,19 @@ export function formatNotificationTitle(title: string): string {
   return `${meta.label}: ${m[2]}`;
 }
 
+/** The title of a row with its outcome chip. A hunt title of the server
+ *  states the outcome in words, "Hunt finished: suspicious. Lead 23 hunt",
+ *  and the chip beside it states the same outcome: the row said it twice
+ *  (walk 3 2026-12-06, decide-x12). With a chip, the words of the outcome
+ *  go. A title with a count, "Hunt finished, 2 threat findings: X", holds
+ *  more than the chip and stays whole. */
+export function notificationTitleWords(title: string, outcome: string | null | undefined): string {
+  const words = formatNotificationTitle(title);
+  if (!huntOutcomeChip(outcome)) return words;
+  const m = words.match(/^Hunt finished: [^.:]+\. ([\s\S]+)$/);
+  return m ? `Hunt finished. ${m[1]}` : words;
+}
+
 /**
  * The row's relative time, as a phrase.
  *
@@ -113,6 +126,8 @@ export const NOTIFICATION_KINDS: ReadonlyArray<{ id: NotificationKind; label: st
 /** The one empty-state line for the bell and the Notifications screen. They
  *  said "No notifications." and "No active notifications." (D8). */
 export const NO_NOTIFICATIONS = 'No active notifications.';
+/** The header sentence of an empty Notifications page. */
+export const NO_NOTIFICATION_SENTENCE = 'No notification. Finished investigations and hunts cover the last 24 hours.';
 
 /** The rows that are part of the needs-you count: the leads and the unread
  *  shadow hits. Every other row is an event. The bell panel and the
@@ -430,7 +445,10 @@ const SYSTEM_NOUN: [string, string] = ['system notice', 'system notices'];
  * and only when the list holds a finished run.
  */
 export function describeNotifications(rows: ReadonlyArray<{ id: string }>, more: boolean): string {
-  if (rows.length === 0) return '0 notifications.';
+  // An empty list states its window once. "0 notifications.", the chip "All
+  // 0" and the panel line stated zero three times (walk 4 2026-12-07,
+  // decide-y8).
+  if (rows.length === 0) return NO_NOTIFICATION_SENTENCE;
   const order: string[] = [];
   const counts = new Map<string, number>();
   for (const r of rows) {
@@ -446,7 +464,7 @@ export function describeNotifications(rows: ReadonlyArray<{ id: string }>, more:
   });
   const list = joinWords(parts);
   const finished = rows.some((r) => FINISHED_RUNS.has(r.id.split(':', 1)[0]));
-  const window = finished ? ' Finished investigations and hunts cover the last 24 h.' : '';
+  const window = finished ? ' Finished investigations and hunts cover the last 24 hours.' : '';
   // One row has one name on every surface: a notification. The header said
   // "items" and the bell said "events" (dogfood 2026-10-19, V1-S7).
   const count = `${rows.length} notification${rows.length === 1 ? '' : 's'}`;

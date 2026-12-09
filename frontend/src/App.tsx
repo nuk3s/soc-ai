@@ -1,7 +1,10 @@
 import { Suspense, useEffect, useState } from 'react';
-import { Link, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { RouteFallback } from './components/States';
+import { ButtonLink } from './components/ui/Button';
+import { pageFrame } from './components/ui/PageFrame';
+import { PageHeader } from './components/ui/PageHeader';
 import { getMe } from './lib/api';
 import { useConsoleTimeZone } from './lib/clock';
 import { lazyWithReload } from './lib/lazyWithReload';
@@ -22,7 +25,6 @@ const CampaignDetail = lazyWithReload(() => import('./screens/CampaignDetail').t
 const Campaigns = lazyWithReload(() => import('./screens/Campaigns').then((m) => ({ default: m.Campaigns })));
 const NeedsYou = lazyWithReload(() => import('./screens/NeedsYou').then((m) => ({ default: m.NeedsYou })));
 const Config = lazyWithReload(() => import('./screens/Config').then((m) => ({ default: m.Config })));
-const Dashboard = lazyWithReload(() => import('./screens/Dashboard').then((m) => ({ default: m.Dashboard })));
 const Entity = lazyWithReload(() => import('./screens/Entity').then((m) => ({ default: m.Entity })));
 const HostDetail = lazyWithReload(() => import('./screens/HostDetail').then((m) => ({ default: m.HostDetail })));
 const Hosts = lazyWithReload(() => import('./screens/Hosts').then((m) => ({ default: m.Hosts })));
@@ -56,34 +58,40 @@ function EntityRoute() {
 }
 
 /**
- * An address that is no page. It redirected to the Dashboard and said
- * nothing, so a mistyped or stale link read as a link to the Dashboard
+ * An address that is no page. It redirected to the home page and said
+ * nothing, so a mistyped or stale link read as a link to the home page
  * (dogfood 2026-10-06). The page says so, names the address and offers the
- * Dashboard. It renders inside the shell, so the sidebar and the search stay.
+ * home page. It renders inside the shell, so the sidebar and the search stay.
+ *
+ * It stands in the frame of a list page with a PageHeader, so its title
+ * stands at the y and the x of every other page title. It had no title and
+ * a centered card (review 2026-12-06, round 4, shell-w13).
  */
 function UnknownRoute() {
   const { pathname } = useLocation();
   return (
-    <div className="px-[22px] pb-[60px] pt-5">
-      <div
-        data-testid="unknown-route"
-        className="mx-auto flex max-w-[560px] flex-col items-center gap-2 rounded-card border border-border bg-surface-1 px-4 py-8 text-center"
-      >
-        <div className="text-[13.5px] font-semibold text-text-2">No page at this address.</div>
-        <div className="text-[12.5px] leading-[1.6] text-faint">
-          The console has no page at <span className="font-mono text-dim">{pathname}</span>. The link
-          is wrong or out of date.
-        </div>
-        <Link
-          to="/dashboard"
-          className="mt-1 rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-[12px] font-semibold text-text-2 hover:border-accent hover:text-text"
-        >
-          Open the Dashboard
-        </Link>
-      </div>
+    <div data-testid="unknown-route" className={pageFrame('list')}>
+      <PageHeader
+        title="No page at this address"
+        sentence={
+          <>
+            The console has no page at <span className="font-mono text-text-2">{pathname}</span>. The link is
+            wrong or out of date.
+          </>
+        }
+      />
+      <ButtonLink to={HOME_PAGE}>Open Needs you</ButtonLink>
     </div>
   );
 }
+
+/**
+ * The home page of the console: the queue. The console opened on a Dashboard
+ * that said no threat waited while 18 true positives waited in the queue
+ * (usability study 2026-11-22, A1, A8 and B2). The owner accepted the queue
+ * as the home page on 2026-11-22.
+ */
+export const HOME_PAGE = '/needs-you';
 
 /**
  * The bare root. With auth on, `/me` is a 401 and the login screen is the
@@ -97,7 +105,7 @@ function RootRoute() {
   useEffect(() => {
     let live = true;
     getMe().then(
-      () => live && setTo('/dashboard'),
+      () => live && setTo(HOME_PAGE),
       () => live && setTo('/login'),
     );
     return () => {
@@ -124,7 +132,9 @@ export function App() {
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route element={<AppShell />}>
-            <Route path="/dashboard" element={<Dashboard />} />
+            {/* The Dashboard is gone. A stored link opens the home page. Its
+                charts are on Alerts, and its operator panels are on Status. */}
+            <Route path="/dashboard" element={<Navigate to={HOME_PAGE} replace />} />
             <Route path="/alerts" element={<Alerts />} />
             <Route path="/investigations" element={<Investigations />} />
             <Route path="/investigation/:id" element={<InvestigationPage />} />

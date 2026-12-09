@@ -1,5 +1,7 @@
 import { machineRoleView, nameSourceLabel } from './hostDossier';
 import { VERDICT } from './tokens';
+import type { CampaignRow, Lead } from './api';
+import { STATUS_LABEL, stageLabel } from './campaignWords';
 import type { AlertGroup, EntitySearchHit, InvestigationRow, MachineRow } from './types';
 
 /**
@@ -16,9 +18,16 @@ export function machineHitLabel(row: MachineRow): string {
 /** The second line of a machine hit: the key soc-ai holds it under, and
  *  where its name came from. Two machines with the same name and address
  *  read apart on this line. */
+/** A machine key in words: the address of an "ip:" key alone, "MAC" and
+ *  "agent" as words. The line read "Machine ip:10.99.0.30" (walk 3,
+ *  2026-12-06, shell-x15). */
+export function machineKeyWords(key: string): string {
+  return key.replace(/^ip:/, '').replace(/^mac:/, 'MAC ').replace(/^agent:/, 'agent ');
+}
+
 export function machineHitDetail(row: MachineRow): string {
   const source = nameSourceLabel(row.name_source);
-  return [`Machine ${row.key}`, source ? `name from ${source}` : null]
+  return [`Machine ${machineKeyWords(row.key)}`, source ? `name from ${source}` : null]
     .filter((p): p is string => !!p)
     .join(' · ');
 }
@@ -116,4 +125,114 @@ export interface QueryResult<T> {
 /** The rows of a result set when it answers the query in the box, else none. */
 export function rowsFor<T>(result: QueryResult<T>, q: string): T[] {
   return result.q === q.trim() ? result.rows : [];
+}
+
+/**
+ * The words of a query. Each word must match on its own, so "settings agent"
+ * and "lead 11" find what the two words name together. A leading "#" on a
+ * number goes: "#11" is 11.
+ */
+export function queryWords(q: string): string[] {
+  return q
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .map((w) => w.replace(/^#(?=\d)/, ''))
+    .filter(Boolean);
+}
+
+/**
+ * Whether every word of a query names one record. `noun` is the type of the
+ * record ("campaign", "lead"): that word and its plural match every record.
+ * After the noun, a word of digits is the number of the record and nothing
+ * else, so "lead 11" finds lead 11 and not lead 110 or a lead on 10.1.10.11.
+ * With no noun, a word of digits also matches a part of a field.
+ */
+function namesRecord(words: string[], noun: string, id: number, fields: string[]): boolean {
+  const hay = fields.join(' ').toLowerCase();
+  const isNoun = (w: string) => w === noun || w === `${noun}s`;
+  const numbered = words.some(isNoun);
+  return words.every((w) => {
+    if (isNoun(w)) return true;
+    if (/^\d+$/.test(w)) return w === String(id) || (!numbered && hay.includes(w));
+    return hay.includes(w);
+  });
+}
+
+/** A palette hit on a campaign or a lead. */
+export interface RecordHit {
+  group: 'Campaigns' | 'Leads';
+  label: string;
+  detail: string;
+  to: string;
+}
+
+/** At most this many campaigns and this many leads in the palette. */
+const RECORD_CAP = 5;
+
+/** A record whose number is a word of the query comes first. */
+function byNumberFirst<T extends { id: number }>(rows: T[], words: string[]): T[] {
+  const exact = (r: T) => (words.includes(String(r.id)) ? 0 : 1);
+  return [...rows].sort((a, b) => exact(a) - exact(b));
+}
+
+/**
+ * The campaigns that a query names: by number ("campaign 1"), by title, or
+ * by the name or the address of a party ("10.99"). The palette found hosts
+ * and investigations on an address, and not the campaign of that address
+ * (review 2026-12-06, shell-w5).
+ */
+export function searchCampaigns(q: string, rows: CampaignRow[]): RecordHit[] {
+  const words = queryWords(q);
+  if (q.trim().length < MIN_QUERY || words.length === 0) return [];
+  const hits = rows.filter((c) =>
+    namesRecord(words, 'campaign', c.id, [
+      c.title,
+      ...[...c.actors, ...c.targets].flatMap((p) => [p.name ?? '', p.address ?? '']),
+    ]),
+  );
+  return byNumberFirst(hits, words)
+    .slice(0, RECORD_CAP)
+    .map((c) => ({
+      group: 'Campaigns',
+      label: c.title,
+      detail: [`Campaign ${c.id}`, c.stage ? stageLabel(c.stage) : null, STATUS_LABEL[c.status] ?? c.status]
+        .filter(Boolean)
+        .join(' · '),
+      to: `/campaigns/${c.id}`,
+    }));
+}
+
+/** The state word of a lead on its second line. */
+const LEAD_STATUS_WORD: Record<string, string> = {
+  open: 'Open',
+  hunting: 'Hunting',
+  dismissed: 'Dismissed',
+  promoted: 'Promoted',
+  fleet_condition: 'Fleet condition',
+};
+
+/**
+ * The leads that a query names: by number ("lead 11"), by an entity of the
+ * lead ("10.99"), or by the type of an observation. The label is the first
+ * entity of the lead, as on the Hunts page. The second line holds the
+ * number and the hunt result or the state.
+ */
+export function searchLeads(q: string, leads: Lead[]): RecordHit[] {
+  const words = queryWords(q);
+  if (q.trim().length < MIN_QUERY || words.length === 0) return [];
+  const hits = leads.filter((l) =>
+    namesRecord(words, 'lead', l.id, [
+      ...l.entities.map((e) => e[1] ?? ''),
+      ...(l.kind_labels ?? l.kinds),
+    ]),
+  );
+  return byNumberFirst(hits, words)
+    .slice(0, RECORD_CAP)
+    .map((l) => ({
+      group: 'Leads',
+      label: l.entities[0]?.[1] || `Lead ${l.id}`,
+      detail: [`Lead ${l.id}`, l.hunt_outcome_label || LEAD_STATUS_WORD[l.status] || l.status].join(' · '),
+      to: `/leads/${l.id}`,
+    }));
 }

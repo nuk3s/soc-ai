@@ -85,7 +85,7 @@ describe('the page of a backtest replay', () => {
     expect(closed.className).toContain('text-dim');
     expect(closed.textContent).toBe('Not executable. This run is a backtest replay.');
     expect(screen.queryByTestId('action-record')).toBeNull();
-    expect(screen.queryByText(/Executed by/)).toBeNull();
+    expect(screen.queryByText(/executed this action/)).toBeNull();
   });
 
   it('control: a live executed action keeps its green record', () => {
@@ -95,7 +95,7 @@ describe('the page of a backtest replay', () => {
       ]),
     );
     expect(screen.queryByTestId('action-closed')).toBeNull();
-    expect(screen.getByTestId('action-record').textContent).toContain('Executed by alice');
+    expect(screen.getByTestId('action-record').textContent).toContain('alice executed this action.');
   });
 
   it('offers no settled bar on a replay', () => {

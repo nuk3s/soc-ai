@@ -402,7 +402,14 @@ def test_the_investigation_page_states_the_clear(client: TestClient) -> None:
     _clear(client, _audit(), before=_ago(1.95))
     body = client.get(f"/api/v1/investigations/{runs['old']}").json()
     today = datetime.now(UTC).date().isoformat()
-    assert body["needsYouCleared"] == f"Cleared from Needs you on {today} by analyst-1: {REASON}"
+    # A clear of a verdict that needs more info closed the item with no
+    # verdict: the line of the console close (lab round 2026-11-22, EX4).
+    line = body["needsYouCleared"]
+    assert line.startswith(f"analyst-1 closed this item with no verdict at {today} "), line
+    assert line.endswith(f" UTC. Reason: {REASON} soc-ai wrote nothing to Security Onion."), line
+    # NEGATIVE CONTROL: the clear of a true positive keeps its own line.
+    alone = client.get(f"/api/v1/investigations/{runs['alone']}").json()
+    assert alone["needsYouCleared"] == f"Cleared from Needs you on {today} by analyst-1: {REASON}"
     # The verdict on the page is the verdict of the run.
     assert body["verdict"] == "needs_more_info"
     _restore(client, _audit(), runs["old"])

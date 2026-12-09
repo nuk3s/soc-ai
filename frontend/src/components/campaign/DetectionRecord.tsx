@@ -18,7 +18,7 @@ export function DetectionRecord({ detection, embedded = false }: { detection: Ca
         <li
           key={r.stage}
           data-testid={`detection-${r.stage}`}
-          className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-[15px] py-2.5 text-[12.5px]"
+          className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2.5 text-body"
         >
           <span className="font-semibold text-text">{stageLabel(r.stage)}</span>
           <span className="text-text-2">{detectionSentence(r)}</span>

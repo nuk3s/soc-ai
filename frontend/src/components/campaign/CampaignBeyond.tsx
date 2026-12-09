@@ -1,14 +1,35 @@
+import { Button } from '../ui/Button';
 import { AlertTriangle } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { CampaignBeyondRun, CampaignParty } from '../../lib/api';
-import { BEYOND_SHOW, BEYOND_TAIL, beyondSentence, beyondWhyWords, partyName } from '../../lib/campaignWords';
+import {
+  BEYOND_ACTION_LEAD,
+  BEYOND_MACHINE_OPEN,
+  BEYOND_NOTHING_WAITS,
+  BEYOND_SHOW,
+  BEYOND_TAIL,
+  beyondBlockSentence,
+  beyondReasonWords,
+  beyondSentence,
+  partyName,
+} from '../../lib/campaignWords';
+import { machineHref } from '../../lib/hostsList';
 import { utcStamp } from '../../lib/timeRange';
 import { UNKNOWN, UNKNOWN_TONE } from '../Kpi';
 import { runHref } from './shared';
 
+/** The investigations outside the authorization that wait on the analyst.
+ *  The server marks an investigation that the analyst handled `waits: false`.
+ *  An earlier server sends no `waits`, and each row then waits. */
+export function waitingBeyond(beyond: readonly CampaignBeyondRun[] | undefined): CampaignBeyondRun[] {
+  return (beyond ?? []).filter((b) => b.waits !== false);
+}
+
 /** The one alarm of an authorized campaign, under the decision bar: the count
- *  of the investigations outside the authorization, in the danger tone, and
- *  a button that opens their fold. No investigation outside, no banner. */
+ *  of the investigations outside the authorization that wait, in the danger
+ *  tone, and a button that opens their fold. The banner counted each row, and
+ *  stated "Its actions wait on you" for a row that waits on nothing (review
+ *  R18). No investigation that waits, no banner: the fold states the rest. */
 export function BeyondBanner({
   beyond,
   onShow,
@@ -16,36 +37,45 @@ export function BeyondBanner({
   beyond: readonly CampaignBeyondRun[] | undefined;
   onShow?: () => void;
 }) {
-  const n = beyond?.length ?? 0;
+  const n = waitingBeyond(beyond).length;
   if (n === 0) return null;
   return (
-    <div
-      data-testid="campaign-beyond-banner"
-      className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-card border border-danger/55 bg-danger/[.10] px-3 py-2"
-    >
-      <AlertTriangle size={16} aria-hidden className="flex-none text-danger" />
-      <span className="min-w-0 flex-[1_1_20rem] break-words text-[13px] leading-snug">
+    <div data-testid="campaign-beyond-banner" className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <AlertTriangle size={15} aria-hidden className="flex-none text-danger" />
+      <span className="min-w-0 flex-[1_1_20rem] break-words text-body">
         <span data-testid="campaign-beyond-count" className="font-semibold text-danger">
           {beyondSentence(n)}
         </span>{' '}
         <span className="text-text-2">{BEYOND_TAIL}</span>
       </span>
       {onShow && (
-        <button
-          type="button"
-          data-testid="campaign-beyond-show"
-          onClick={onShow}
-          className="flex-none whitespace-nowrap rounded-control border border-danger/60 bg-danger/[.12] px-3 py-1.5 text-[12.5px] font-semibold text-danger hover:bg-danger/[.2]"
-        >
+        <Button size="md" data-testid="campaign-beyond-show" onClick={onShow} className="flex-none">
           {BEYOND_SHOW}
-        </button>
+        </Button>
       )}
     </div>
   );
 }
 
+/** The line at the top of the block of the investigations outside the
+ *  authorization: the count, and how many wait on the analyst (CB4). */
+export function BeyondSummary({ beyond }: { beyond: readonly CampaignBeyondRun[] }) {
+  return (
+    <p
+      data-testid="campaign-beyond-summary"
+      className="border-b border-border-faint px-4 py-2 text-body text-text-2"
+    >
+      {beyondBlockSentence(beyond)}
+    </p>
+  );
+}
+
 /** The investigations outside the authorization, oldest event first: the
- *  event time, the investigation, the two machines and why it is outside. */
+ *  event time, the investigation, the two machines and why it is outside.
+ *  The reason names the machine that the authorization does not list, with a
+ *  link to its page when the Hosts data holds the machine. Each row states
+ *  the action that waits, as its Needs you row does, with a link to the
+ *  investigation that holds the action (CB4). */
 export function CampaignBeyond({
   beyond,
   parties,
@@ -63,9 +93,9 @@ export function CampaignBeyond({
           key={r.runId}
           data-testid={`beyond-${r.runId}`}
           data-why={r.why}
-          className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-[15px] py-2.5 text-[12.5px]"
+          className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2.5 text-body"
         >
-          <span className="w-[150px] flex-none whitespace-nowrap font-mono text-[11.5px] text-text-2">
+          <span className="w-[150px] flex-none whitespace-nowrap font-mono text-meta text-text-2">
             {r.eventAt ? utcStamp(r.eventAt) : <span className={UNKNOWN_TONE}>{UNKNOWN}</span>}
           </span>
           <span className="min-w-0 flex-[1_1_22rem]">
@@ -76,8 +106,30 @@ export function CampaignBeyond({
               {name(r.sourceKey)} to {name(r.targetKey)}
             </span>
             <span data-testid="beyond-why" className="mt-0.5 block break-words font-semibold text-danger">
-              {beyondWhyWords(r.why)}
+              {beyondReasonWords(r.why, r.machine)}
             </span>
+            {r.machine?.key && (
+              <Link
+                data-testid="beyond-machine"
+                to={machineHref(r.machine.key)}
+                className="mt-0.5 inline-block text-meta font-semibold text-accent hover:underline"
+              >
+                {BEYOND_MACHINE_OPEN}
+              </Link>
+            )}
+            {r.action ? (
+              <span data-testid="beyond-action" className="mt-0.5 block break-words text-meta text-text-2">
+                {BEYOND_ACTION_LEAD}
+                <Link to={runHref(r.runId)} className="font-semibold text-accent hover:underline">
+                  {r.action.label}
+                </Link>
+                <span className="text-dim">. {r.action.writes}</span>
+              </span>
+            ) : r.waits === false ? (
+              <span data-testid="beyond-action" className="mt-0.5 block text-meta text-dim">
+                {BEYOND_NOTHING_WAITS}
+              </span>
+            ) : null}
           </span>
         </li>
       ))}

@@ -36,6 +36,14 @@ function mount(campaign: CampaignDetail = CAMPAIGN) {
   return onSelect;
 }
 
+/** A campaign with a second pair, so a pick of actor-a or of its arrow
+ *  removes a row. A pick that keeps each row selects nothing (walk 4,
+ *  objects-y5). */
+const SPLIT: CampaignDetail = {
+  ...CAMPAIGN,
+  events: { ...CAMPAIGN.events!, pairs: [PAIR, pair(TARGET.machineKey, 'net:192.0.2.30')] },
+};
+
 const NO_SESSIONS: CampaignDetail = {
   ...CAMPAIGN,
   related: { ...CAMPAIGN.related, sessions: [] },
@@ -63,11 +71,25 @@ describe('AttackGraph', () => {
     expect(within(role('actor-a') as HTMLElement).queryByTestId('node-stage')).toBeNull();
   });
 
-  it('lists the five stages in the legend', () => {
+  // C5 and C18 (usability study 2026-11-22): the legend held each of the
+  // five stages, and the graph drew two of them.
+  it('lists in the legend the stage of each arrow that the graph draws, and no other stage', () => {
     mount(NO_SESSIONS);
     const legend = screen.getByTestId('stage-legend');
-    for (const stage of STAGE_ORDER) expect(legend).toHaveTextContent(STAGE_LABEL[stage]);
-    expect(legend).toHaveTextContent('No proven stage');
+    const drawn = new Set(
+      screen
+        .getAllByTestId('graph-link')
+        .filter((l) => l.getAttribute('data-related') === 'false')
+        .map((l) => l.getAttribute('data-stage') ?? 'none'),
+    );
+    const keyed = new Set([...legend.querySelectorAll('[data-stage]')].map((e) => e.getAttribute('data-stage')));
+    expect(keyed).toEqual(drawn);
+    expect(keyed.size).toBeGreaterThan(0);
+    expect(keyed.size).toBeLessThan(STAGE_ORDER.length + 1);
+    for (const stage of STAGE_ORDER) {
+      if (keyed.has(stage)) expect(legend).toHaveTextContent(STAGE_LABEL[stage]);
+      else expect(legend).not.toHaveTextContent(STAGE_LABEL[stage]);
+    }
     // NEGATIVE CONTROL: with no session, the key of a related line is absent.
     expect(legend).not.toHaveTextContent('Related, not proven');
     expect(screen.getAllByTestId('graph-link').every((l) => l.getAttribute('data-related') === 'false')).toBe(true);
@@ -88,7 +110,7 @@ describe('AttackGraph', () => {
   });
 
   it('selects a machine on a click and clears it on a second click', () => {
-    const onSelect = mount();
+    const onSelect = mount(SPLIT);
     const actor = screen.getByRole('button', { name: 'actor-a: show its alerts' });
     fireEvent.click(actor);
     expect(onSelect).toHaveBeenLastCalledWith({ kind: 'machine', key: ACTOR.machineKey, label: 'actor-a' });
@@ -99,7 +121,7 @@ describe('AttackGraph', () => {
   });
 
   it('selects the arrow on a click', () => {
-    const onSelect = mount();
+    const onSelect = mount(SPLIT);
     fireEvent.click(screen.getByRole('button', { name: 'actor-a to web-1: 47 alerts.' }));
     expect(onSelect).toHaveBeenLastCalledWith({
       kind: 'edge',
@@ -111,6 +133,38 @@ describe('AttackGraph', () => {
     onSelect.mockClear();
     fireEvent.click(screen.getByRole('button', { name: /Related, not proven\.$/ }));
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('makes the machine name the link to the host page', () => {
+    mount();
+    const node = screen
+      .getByRole('button', { name: 'actor-a: show its alerts' })
+      .closest('[data-testid="graph-node"]') as HTMLElement;
+    const link = within(node).getByRole('link', { name: 'Open the host page of actor-a' });
+    // The name is the text of the link. The arrow at the edge of the node is gone.
+    expect(link).toHaveTextContent('actor-a');
+    expect(within(node).getAllByRole('link')).toHaveLength(1);
+  });
+
+  it('selects nothing for a machine or an arrow that each row holds, and says so in the hover', () => {
+    // In CAMPAIGN each alert and each investigation names actor-a.
+    const onSelect = mount();
+    const actor = screen.getByRole('button', { name: 'actor-a: show its alerts' });
+    fireEvent.click(actor);
+    fireEvent.click(screen.getByRole('button', { name: 'actor-a to web-1: 47 alerts.' }));
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(actor).toHaveAttribute('aria-pressed', 'false');
+    expect(actor).toHaveAttribute('aria-disabled', 'true');
+    expect(actor).toHaveAttribute('title', expect.stringContaining('The filter removes no row.'));
+  });
+
+  it('selects a machine that a row does not hold', () => {
+    // NEGATIVE CONTROL: with a pair between web-1 and 192.0.2.30 the pick of actor-a removes a row.
+    const onSelect = mount(SPLIT);
+    const actor = screen.getByRole('button', { name: 'actor-a: show its alerts' });
+    expect(actor).not.toHaveAttribute('aria-disabled');
+    fireEvent.click(actor);
+    expect(onSelect).toHaveBeenCalledTimes(1);
   });
 
   it('selects nothing for an arrow that only a document shows', () => {
@@ -280,5 +334,30 @@ describe('AttackGraph', () => {
       .getByRole('button', { name: 'web-1: show its alerts' })
       .closest('[data-testid="graph-node"]') as HTMLElement;
     expect(parseFloat(beyond.style.left)).toBeGreaterThan(parseFloat(web.style.left));
+  });
+});
+
+// Walk 4, objects-y4: the brief stated 903 and 46 alerts to 10.99.0.50
+// above a graph that showed none. One dim caption states them. The graph
+// draws no node for the machine.
+describe('AttackGraph: the caption on a machine that is no party', () => {
+  it('states the alerts to a machine that is no party, and draws no node for it', () => {
+    mount({
+      ...CAMPAIGN,
+      events: {
+        ...CAMPAIGN.events!,
+        pairs: [PAIR, pair(ACTOR.machineKey, 'ip:10.99.0.50', { alerts: 903, otherAlerts: 46 })],
+      },
+    });
+    expect(screen.getByTestId('graph-outside-caption')).toHaveTextContent(
+      /^949 alerts go to 10\.99\.0\.50, which is not a party of the campaign\.$/,
+    );
+    expect(screen.getAllByTestId('graph-node')).toHaveLength(3);
+  });
+
+  it('shows no caption when each end is a party', () => {
+    // NEGATIVE CONTROL.
+    mount();
+    expect(screen.queryByTestId('graph-outside-caption')).toBeNull();
   });
 });

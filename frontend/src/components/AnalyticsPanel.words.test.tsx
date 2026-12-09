@@ -25,7 +25,7 @@ import {
 } from '../lib/analyticRuns';
 import { ShellProvider } from '../shell/ShellContext';
 import { drawerRunState } from './AnalyticDrawer';
-import { AnalyticsPanel } from './AnalyticsPanel';
+import { AnalyticsPanel, analyticSeverity } from './AnalyticsPanel';
 
 const base = {
   level: 'high',
@@ -144,5 +144,18 @@ describe('analytic words', () => {
     expect(appliesWord('user')).toBe('account');
     // Negative control: a value this build does not know reads as itself.
     expect(methodWord('quantum_thing')).toBe('quantum thing');
+  });
+});
+
+// Review 2026-12-05, R5: the level of an analytic was plain dim text beside
+// "no benign baseline", and the two read as one phrase. The level is now the
+// one severity tag with its 6 px square.
+describe('the level of an analytic', () => {
+  it('maps a Sigma level onto the severity ramp', () => {
+    expect(analyticSeverity('critical')).toBe('critical');
+    expect(analyticSeverity('High')).toBe('high');
+    expect(analyticSeverity('informational')).toBe('info');
+    // NEGATIVE CONTROL: a level off the ramp is unknown, never a guess.
+    expect(analyticSeverity('urgent')).toBe('unknown');
   });
 });

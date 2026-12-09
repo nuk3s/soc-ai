@@ -401,6 +401,38 @@ def test_the_no_baseline_record_names_the_spec_and_its_exceptions() -> None:
     ]
 
 
+def test_the_floor_record_names_the_investigation_and_never_the_run() -> None:
+    """The open question of the floor gate is analyst text (walk 2026-11-23, P13).
+
+    Seven needs-more-info rows of Needs you read "a tool result of this run."
+    The analyst word is "investigation". The model reads ``reason`` through
+    the Oracle view, and no model reads ``missing``.
+    """
+    entry = {
+        "original_verdict": "true_positive",
+        "capped_verdict": "needs_more_info",
+        "confidence": 0.41,
+        "floor": 0.6,
+        "n_citations": 8,
+    }
+    change = verdict_change_from_audit({"verdict_floor_rewrite": entry})
+    assert change is not None
+    assert change["missing"] == [
+        "A citation that resolves to a document, a field or a tool result of this investigation."
+    ]
+    assert not any(re.search(r"\bthis run\b", text) for text in change["missing"])
+    # NEGATIVE CONTROLS: the reason and the branch with no citation keep their words.
+    assert change["reason"] == (
+        "The confidence 0.41 is below the floor 0.60. "
+        "Fewer than one in four citations of the report resolve."
+    )
+    bare = verdict_change_from_audit({"verdict_floor_rewrite": {**entry, "n_citations": 0}})
+    assert bare is not None
+    assert bare["missing"] == [
+        "Evidence for the verdict. The report cites no document, field or tool result."
+    ]
+
+
 def test_two_gates_name_the_first_verdict_and_the_last_gate() -> None:
     """The ICMP gate sets a false positive, and the decoy gate then refuses it.
     The record names the verdict of the model and the gate that set the

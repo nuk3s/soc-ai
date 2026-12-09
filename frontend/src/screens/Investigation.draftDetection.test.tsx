@@ -243,9 +243,12 @@ describe('draft-detection review pane', () => {
     fireEvent.click(await screen.findByRole('button', { name: /draft detection/i }));
     await screen.findByRole('button', { name: /download \.yml/i });
 
-    expect(screen.getByRole('button', { name: /export decision record/i })).toBeTruthy();
+    // The export is an item of the overflow menu of the brief (triage-7).
+    fireEvent.click(screen.getByTestId('investigation-more'));
+    expect(screen.getByRole('menuitem', { name: /export decision record/i })).toBeTruthy();
     // No control left reading just "Export".
     expect(screen.queryByRole('button', { name: /^export$/i })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: /^export$/i })).toBeNull();
   });
 
   it('surfaces a rejected draft request as an honest error, not a silent no-op', async () => {

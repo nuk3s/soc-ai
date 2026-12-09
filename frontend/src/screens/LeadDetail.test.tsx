@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LeadDetail } from './LeadDetail';
 
@@ -30,6 +30,7 @@ import {
   WEIGHT_NOW,
 } from '../lib/tooltips';
 import { ShellProvider } from '../shell/ShellContext';
+import { utcStamp } from '../lib/timeRange';
 
 const LEAD = {
   id: 12,
@@ -218,12 +219,16 @@ describe('LeadDetail', () => {
     } as never);
     mount();
     const dated = await screen.findByTestId('observation-time-2');
-    expect(dated.textContent).toBe('20h ago');
+    // The row leads with its UTC time, then the age (round 3, H2).
+    expect(dated.textContent).toBe(`${utcStamp(event)} · 20h ago`);
+    // A row with one event time states it once: no "Event ... UTC." line.
+    expect(screen.queryByTestId('observation-window-2')).toBeNull();
     expect(dated.getAttribute('title')).toMatch(/^Event time .+\. Recorded .+\.$/);
     // Negative control: no document time on record, so the row reads the
     // record time and says it has no event time.
     const recordOnly = screen.getByTestId('observation-time-3');
-    expect(recordOnly.textContent).toBe('5m ago');
+    expect(recordOnly.textContent).toBe(`${utcStamp(recorded)} · 5m ago`);
+    expect(screen.getByTestId('observation-window-3').textContent).toMatch(/No document time is on record\.$/);
     expect(recordOnly.getAttribute('title')).toMatch(/No document time is on record\.$/);
   });
 
@@ -257,7 +262,7 @@ describe('LeadDetail', () => {
     const link = within(row).getByRole('link', { name: 'Hunt with this query' });
     expect(within(row).getByRole('button', { name: 'Copy query' })).toBeTruthy();
     const href = link.getAttribute('href') ?? '';
-    expect(href.startsWith('/hunts?new=1&objective=')).toBe(true);
+    expect(href.startsWith('/hunts?tab=hunts&new=1&objective=')).toBe(true);
     expect(decodeURIComponent(href.split('objective=')[1])).toContain(query);
     // The column ids lead the evidence chips.
     const evidence = screen.getByTestId('observation-2');
@@ -402,8 +407,13 @@ describe('LeadDetail hunts on the lead', () => {
     } as never);
     mount();
     const record = await screen.findByTestId('lead-hunt-record');
-    expect(record.textContent).toBe('3 of 4 hunts found a threat. The newest lead hunt found none.');
-    expect(screen.getByTestId('lead-status').textContent).toBe(
+    // The found line states the newest hunt, so the record states the count
+    // alone (round 3, H4).
+    expect(record.textContent).toBe('3 of 4 hunts found a threat.');
+    // The pill states two words; the whole sentence is in data-label
+    // (review 2026-12-05, hunt-5).
+    expect(screen.getByTestId('lead-status').textContent).toBe('Hunted · Earlier threat');
+    expect(screen.getByTestId('lead-status').getAttribute('data-label')).toBe(
       'Hunted · An earlier hunt found a threat',
     );
   });
@@ -540,7 +550,7 @@ describe('LeadDetail hunts on the lead', () => {
     // The outcome in the words and the tone of lib/labels.ts.
     const chip = within(panel).getByTestId('lead-hunt-outcome-H-OLD');
     expect(chip.textContent).toBe('Threat found');
-    expect(chip.getAttribute('data-tone')).toBe('danger');
+    expect(chip.getAttribute('data-tone')).toBe('threat');
     expect(within(panel).queryByText(/0 threat findings/)).toBeNull();
   });
 
@@ -585,6 +595,26 @@ describe('LeadDetail hunts on the lead', () => {
     await waitFor(() => expect(huntLead).toHaveBeenCalledWith(12));
   });
 
+  // Walk of the range 2026-11-23, F3: the lead hunt found no threat, and the
+  // lead that an analyst reopened did not close. The confirm said it would.
+  it('states the wait in the confirm of a lead that an analyst reopened', async () => {
+    vi.mocked(getHunts).mockResolvedValue([HUNT_ON_LEAD as never]);
+    vi.mocked(getLead).mockResolvedValue({
+      ...LEAD,
+      status: 'open',
+      hunt_id: 'H-LEAD-1',
+      hunt_status: 'complete',
+      analyst_decides: true,
+    } as never);
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: 'Hunt again' }));
+    const confirm = screen.getByTestId('lead-hunt-again-confirm');
+    expect(confirm.textContent).toContain(
+      'After the new hunt, the lead waits on your decision. soc-ai does not close a lead that an analyst reopened.',
+    );
+    expect(confirm.textContent).not.toContain('soc-ai closes the lead');
+  });
+
   // V1-H4: Escape did not close the Hunt again confirm.
   it('closes the Hunt again confirm on Escape', async () => {
     vi.mocked(getHunts).mockResolvedValue([HUNT_ON_LEAD as never]);
@@ -602,7 +632,9 @@ describe('LeadDetail hunts on the lead', () => {
     expect(document.activeElement?.textContent).toBe('Cancel');
     fireEvent.keyDown(document.activeElement as Element, { key: 'Escape' });
     expect(screen.queryByTestId('lead-hunt-again-confirm')).toBeNull();
-    expect(document.activeElement).toBe(again);
+    // The confirm opened in place of the buttons, so the focus goes to the
+    // Hunt again button that is back in the brief.
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Hunt again' }));
     expect(huntLead).not.toHaveBeenCalled();
   });
 });
@@ -635,12 +667,22 @@ describe('LeadDetail dismissal and reopen', () => {
   it('states what the dismissal does next on a lead an analyst dismissed', async () => {
     vi.mocked(getLead).mockResolvedValue(DISMISSED as never);
     mount();
+    // Round 3, H9: one receipt states the dismissal, and its hover states
+    // what the dismissal does next.
     const line = await screen.findByTestId('lead-dismiss-effect');
-    expect(line.textContent).toBe(
-      'Dismissed. The observations on this lead and their repeats form no new lead. ' +
-        'A new observation on 10.1.2.3 can form a new lead. Select Reopen to undo.',
+    expect(line.getAttribute('title')).toBe(
+      'The observations on this lead and their repeats form no new lead. ' +
+        'A new observation on 10.1.2.3 can form a new lead.',
     );
-    expect(line.textContent).not.toMatch(/\d+ days/);
+    expect(line.getAttribute('title')).not.toMatch(/\d+ days/);
+    const receipt = screen.getByTestId('lead-dismiss-receipt');
+    // Seams Y2: the Leads tab, the lead page and Needs you state a
+    // dismissal in one form: who, what, and when in UTC.
+    expect(receipt.textContent).toMatch(/^alice dismissed lead \d+ at 2026-09-18 12:00 UTC\. Reason: Expected for this role\./);
+    // The dismissal shows once in the brief: no wait sentence and no
+    // reason in the meta line.
+    expect(screen.queryByTestId('lead-wait-sentence')).toBeNull();
+    expect(screen.queryByTestId('lead-closed-reason')).toBeNull();
   });
 
   // Negative control: a lead the hunt closed is not the analyst's dismissal,
@@ -671,7 +713,8 @@ describe('LeadDetail dismissal and reopen', () => {
   it('offers only Reopen on a dismissed lead', async () => {
     vi.mocked(getLead).mockResolvedValue(DISMISSED as never);
     mount();
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Reopen' })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Reopen the lead' })).toBeTruthy());
+    expect(screen.queryByRole('button', { name: 'Reopen' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Hunt this lead' })).toBeNull();
     expect(screen.queryByRole('button', { name: /Open an investigation|Promote/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
@@ -690,13 +733,21 @@ describe('LeadDetail dismissal and reopen', () => {
     } as never);
     mount();
     const chip = await screen.findByTestId('lead-status');
-    expect(chip.textContent).toBe('Closed. The lead hunt found no threat.');
+    expect(chip.textContent).toBe('Closed · No threat');
+    expect(chip.getAttribute('data-label')).toBe('Closed. The lead hunt found no threat.');
+    expect(chip.getAttribute('data-tone')).toBe('ok');
     expect(screen.getByTestId('lead-closed-reason').textContent).toBe('closed by soc-ai');
     const event = screen.getByTestId('lead-dismissal');
     expect(event.textContent).toContain('by soc-ai. No threat found.');
     expect(event.textContent).not.toContain('auto-hunt');
     expect(event.textContent).not.toContain('hunt_clean');
-    expect(screen.getByRole('button', { name: 'Reopen' })).toBeTruthy();
+    // L-H2: the close of soc-ai is a receipt: who, what, the UTC time and
+    // the undo, as a dismissal is.
+    const receipt = screen.getByTestId('lead-close-receipt');
+    expect(receipt.textContent).toContain('soc-ai closed the lead. It waits on nothing.');
+    expect(receipt.textContent).toMatch(/\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/);
+    expect(within(receipt).getByRole('button', { name: 'Reopen the lead' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Reopen' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
     // The form the analyst opens after a reopen still offers five reasons.
     expect(
@@ -713,7 +764,8 @@ describe('LeadDetail dismissal and reopen', () => {
       investigation_id: 'INV-1',
     } as never);
     mount();
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Reopen' })).toBeTruthy());
+    // The close is one receipt, and its undo reopens the lead (hunt-x3).
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Reopen the lead' })).toBeTruthy());
     expect(
       screen.getByRole('link', { name: 'View investigation' }).getAttribute('href'),
     ).toBe('/investigation/INV-1');
@@ -733,13 +785,13 @@ describe('LeadDetail dismissal and reopen', () => {
     mount();
     expect(await screen.findByText('The investigation no longer exists')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'View investigation' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Reopen' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Reopen the lead' })).toBeTruthy();
   });
 
   it('posts the reopen and reads the lead again', async () => {
     vi.mocked(getLead).mockResolvedValue(DISMISSED as never);
     mount();
-    fireEvent.click(await screen.findByRole('button', { name: 'Reopen' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Reopen the lead' }));
     await waitFor(() => expect(reopenLead).toHaveBeenCalledWith(12));
     await waitFor(() => expect(vi.mocked(getLead).mock.calls.length).toBeGreaterThan(1));
   });
@@ -760,7 +812,7 @@ describe('LeadDetail counting', () => {
     // K6: the header counts hosts, not entities.
     expect(screen.getByText(/1 host$/)).toBeTruthy();
     expect(screen.queryByText(/entity named/)).toBeNull();
-    expect(screen.getByText('Timeline · 1 observation')).toBeTruthy();
+    expect(screen.getByText('1 observation')).toBeTruthy();
   });
 
   it('names the entities and drops the scope count', async () => {
@@ -787,7 +839,7 @@ describe('LeadDetail counting', () => {
     mount();
     const line = await screen.findByTestId('lead-no-observations');
     expect(line.textContent).toBe(
-      'No observation remains on this lead. It formed from triaged alert.',
+      'No observation remains on this lead. It formed from observations of the type triaged alert.',
     );
   });
 });
@@ -822,7 +874,10 @@ describe('LeadDetail decisions', () => {
       expect.stringContaining('Reopened by ann.'),
       expect.stringContaining('Closed by soc-ai. No threat found.'),
     ]);
-    expect(within(rows[0]).getByText('INV-9').getAttribute('href')).toBe('/investigation/INV-9');
+    // The link names the act, and the id moves to the hover (hunt-20).
+    const inv = within(rows[0]).getByRole('link', { name: 'View investigation' });
+    expect(inv.getAttribute('href')).toBe('/investigation/INV-9');
+    expect(inv.getAttribute('title')).toContain('INV-9');
     // K5: the link names the act, and the hunt id moves to the hover.
     const read = within(rows[4]).getByRole('link', { name: 'Read the hunt' });
     expect(read.getAttribute('href')).toBe('/hunts/H-1');
@@ -861,7 +916,7 @@ describe('LeadDetail decisions', () => {
       status: 'hunting',
       hunt_id: 'H-3',
       hunt_status: 'complete',
-      hunt_outcome_label: '2 confirmed · 1 not judged · of 3 threat findings',
+      hunt_outcome_label: '2 confirmed · 1 needs more info · of 3 threat findings',
       hold_reason: 'no_verdict',
       hold_sentence: null,
       decisions: [
@@ -940,9 +995,10 @@ describe('LeadDetail lead taxonomy', () => {
     expect(chip.textContent).toBe('Dismissed');
     // One word for one chip. The strip reads "reason: …" and the page read
     // "Closed: …", so one dismissal read two ways on two screens.
-    expect(screen.getByTestId('lead-closed-reason').textContent).toBe(
-      'reason: Expected for this role',
-    );
+    // The receipt names the reason once. The meta line read "reason: ..."
+    // beside it (round 3, H9).
+    expect(screen.queryByTestId('lead-closed-reason')).toBeNull();
+    expect(screen.getByTestId('lead-dismiss-receipt').textContent).toMatch(/dismissed lead \d+ at .+ UTC\. Reason: Expected for this role\./);
   });
 
   // One sentence for one button. The strip said "back in the queue" and the
@@ -955,7 +1011,7 @@ describe('LeadDetail lead taxonomy', () => {
     } as never);
     mount();
     expect(
-      (await screen.findByRole('button', { name: 'Reopen' })).getAttribute('title'),
+      (await screen.findByRole('button', { name: 'Reopen the lead' })).getAttribute('title'),
     ).toBe(ACTION_REOPEN);
   });
 
@@ -968,6 +1024,16 @@ describe('LeadDetail lead taxonomy', () => {
     mount();
     const chip = await screen.findByTestId('lead-status');
     expect(chip.textContent).toBe('Promoted');
+    // NEGATIVE CONTROL of L-H2: an analyst closed this lead, so the receipt
+    // names no close by soc-ai. Each closed lead has one aside recipe: the
+    // label Decision and a receipt (review 2026-12-06, hunt-x3).
+    const receipt = screen.getByTestId('lead-close-receipt');
+    expect(receipt).toHaveTextContent(/^An analyst closed the lead with an investigation\. It waits on nothing\./);
+    expect(receipt.textContent).not.toMatch(/soc-ai/);
+    expect(screen.getByTestId('lead-next')).toHaveTextContent(/^Decision/);
+    expect(screen.getByRole('button', { name: 'Reopen the lead' })).toBeTruthy();
+    // No second Reopen beside the receipt.
+    expect(screen.queryByRole('button', { name: 'Reopen' })).toBeNull();
   });
 });
 
@@ -1076,7 +1142,7 @@ describe('LeadDetail when the read fails', () => {
       .mockResolvedValueOnce({ ...LEAD, status: 'promoted', investigation_id: 'INV-1' } as never)
       .mockRejectedValueOnce(new ApiError('500 Internal Server Error', 500));
     mount();
-    fireEvent.click(await screen.findByRole('button', { name: 'Reopen' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Reopen the lead' }));
     await waitFor(() => expect(vi.mocked(getLead).mock.calls.length).toBe(2));
     await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/Refresh failed/));
     expect(screen.getByText('10.1.2.3')).toBeTruthy();
@@ -1133,5 +1199,41 @@ describe('LeadDetail wording', () => {
     mount();
     const line = await screen.findByTestId('define-lead');
     expect(line.textContent).toContain(DEFINE_LEAD);
+  });
+});
+
+/** The page that a link opens: it states the path and the router state that
+ *  the link carried (triage-x4). */
+function BackProbe() {
+  const location = useLocation();
+  return <div data-testid="back-probe">{`${location.pathname}|${JSON.stringify(location.state ?? null)}`}</div>;
+}
+
+describe('the back link of the lead page (triage-x4)', () => {
+  const mountWithList = () =>
+    render(
+      <MemoryRouter initialEntries={['/leads/12']}>
+        <ShellProvider>
+          <Routes>
+            <Route path="/leads/:id" element={<LeadDetail />} />
+            <Route path="/hunts" element={<BackProbe />} />
+          </Routes>
+        </ShellProvider>
+      </MemoryRouter>,
+    );
+
+  it('carries the state of a Back, so the list opens at its place', async () => {
+    mountWithList();
+    fireEvent.click(await screen.findByTestId('lead-back'));
+    expect(await screen.findByTestId('back-probe')).toHaveTextContent('/hunts|{"back":true}');
+  });
+
+  it('puts no Back state on a link that goes forward to the same list', async () => {
+    // NEGATIVE CONTROL: the analytic link opens /hunts too, but it is no
+    // way back, so the list opens at the top.
+    mountWithList();
+    await waitFor(() => expect(screen.getByText('identity-4662-dcsync-nonmachine')).toBeTruthy());
+    fireEvent.click(screen.getByText('identity-4662-dcsync-nonmachine'));
+    expect(await screen.findByTestId('back-probe')).toHaveTextContent('/hunts|null');
   });
 });

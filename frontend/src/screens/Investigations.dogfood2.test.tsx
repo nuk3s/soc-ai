@@ -90,6 +90,16 @@ describe('the window', () => {
     );
   });
 
+  // triage-x3 (review 2026-12-06): a search read "15 investigations in
+  // total". A filter states the count of the matches.
+  it('states the matches when a filter narrows the list', () => {
+    const base = { running: 0, truePositives: 0, replays: 0, includesReplays: false, narrowed: true };
+    expect(countLine({ ...base, total: 15, range: 'all' })).toBe('15 investigations match · 0 in progress · 0 true positives');
+    expect(countLine({ ...base, total: 1, range: '7d' })).toBe(
+      '1 investigation matches in the last 7 days · 0 in progress · 0 true positives',
+    );
+  });
+
   it('widens to the newest run, sends no lower edge and says why', async () => {
     const old = new Date(Date.now() - 45 * 86_400_000).toISOString();
     listInvestigations
@@ -198,6 +208,13 @@ describe('a row with no verdict', () => {
     const statuses = screen.getAllByTestId('status-cell');
     const failed = statuses.find((s) => s.textContent === 'Failed')!;
     expect(failed.getAttribute('title')).toMatch(/service restart/);
+    // triage-20: a complete row states its status in faint words, with no
+    // dot and no green. Failed keeps its dot.
+    const complete = statuses.find((s) => s.getAttribute('data-status') === 'complete')!;
+    expect(complete.textContent).toBe('Complete');
+    expect(complete.className).toContain('text-faint');
+    expect(complete.querySelector('span')).toBeNull();
+    expect(failed.querySelector('span')).not.toBeNull();
     // Negative control: a row with a verdict shows its pill and no sentence.
     expect(screen.queryByTestId('no-verdict-OK')).toBeNull();
     expect(within(screen.getByTestId('when-OK')).getByText('9h ago')).toBeTruthy();

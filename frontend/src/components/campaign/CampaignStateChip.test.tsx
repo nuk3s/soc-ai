@@ -36,7 +36,7 @@ describe('CampaignStateChip', () => {
     const chip = screen.getByTestId('campaign-state');
     expect(chip.textContent).toBe('Open');
     expect(chip).toHaveAttribute('data-waits', 'true');
-    expect(chip.className).toMatch(/text-warn/);
+    expect(chip).toHaveAttribute('data-tone', 'waits');
     expect(chip.getAttribute('title')).toMatch(/waits on your decision\.$/);
     // The hover text states the end rule: a later alert of a confirmed rule is activity.
     expect(chip).toHaveAttribute(
@@ -77,8 +77,32 @@ describe('CampaignStateChip', () => {
     expect(chip.textContent).toBe('Authorized');
     expect(chip).toHaveAttribute(
       'title',
-      'The authorization of this campaign expired 2026-11-01 09:00 UTC, and a later event waits on you.',
+      'The authorization of this campaign expired 2026-11-01 09:00 UTC. A later event keeps normal handling.',
     );
+  });
+
+  it('states an investigation that waits in the hover text only when one is beyond the authorization', () => {
+    const authorization = { expiresAt: '2026-11-01T09:00:00Z', state: 'expired' as const };
+    const base = { ...LINK, decision: 'authorized' as const, state: 'authorized' as const, authorization };
+    // The count of a list row, and the list of the campaign page.
+    const { unmount } = render(<CampaignStateChip campaign={{ ...base, beyond: 2 }} />);
+    expect(screen.getByTestId('campaign-state')).toHaveAttribute(
+      'title',
+      'The authorization of this campaign expired 2026-11-01 09:00 UTC. 2 investigations beyond it wait on you.',
+    );
+    unmount();
+    const one = render(<CampaignStateChip campaign={{ ...base, authorization: null, beyond: [{}] }} />);
+    expect(screen.getByTestId('campaign-state')).toHaveAttribute(
+      'title',
+      'An authorization covers this campaign. 1 investigation beyond it waits on you.',
+    );
+    one.unmount();
+    // NEGATIVE CONTROL: a count of 0, an empty list and no count claim no wait.
+    for (const beyond of [0, [], undefined, null]) {
+      const view = render(<CampaignStateChip campaign={{ ...base, authorization: null, beyond }} />);
+      expect(screen.getByTestId('campaign-state')).toHaveAttribute('title', 'An authorization covers this campaign.');
+      view.unmount();
+    }
   });
 
   it('states the time of the case in the hover text', () => {

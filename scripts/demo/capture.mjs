@@ -41,7 +41,7 @@ const main = async () => {
   await page.fill('#username', manifest.admin_user);
   await page.fill('#password', manifest.admin_password);
   await page.click('button:has-text("Sign in")');
-  await page.waitForURL(/\/app\/(dashboard|alerts)/, { timeout: 20000 });
+  await page.waitForURL(/\/app\/(needs-you|alerts)/, { timeout: 20000 });
   console.log('logged in');
 
   // ---- alerts (expand the Emotet group so per-event rows show) ----
@@ -70,10 +70,10 @@ const main = async () => {
   await page.waitForTimeout(1500); // timeline + graph render
   await shot(page, 'screenshot-investigation');
 
-  // ---- dashboard ----
-  await page.goto(`${BASE}/app/dashboard`, { waitUntil: 'networkidle' });
-  await page.waitForTimeout(2000); // KPI cards + recent lists
-  await shot(page, 'screenshot-dashboard');
+  // ---- the home page: the queue ----
+  await page.goto(`${BASE}/app/needs-you`, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(2000); // the counts of the strip and the list
+  await shot(page, 'screenshot-needs-you');
 
   // ---- hunt detail ----
   await page.goto(`${BASE}/app/hunts/${manifest.hunt}`, { waitUntil: 'networkidle' });

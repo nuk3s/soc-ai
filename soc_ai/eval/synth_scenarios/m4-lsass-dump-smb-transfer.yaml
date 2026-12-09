@@ -1,18 +1,26 @@
 id: m4-lsass-dump-smb-transfer
 name: "LSASS memory dump written across SMB after a tool transfer"
-version: 1
+version: 2
 tier: medium
 story: |
-  Workstation 10.0.0.63 mounts \\10.0.0.142\C$ and writes procdump64.exe into
-  \Windows\Temp. Forty-one seconds later it writes a 45 MB file named
-  lsass.DMP back across the same SMB session. No signature fires on either
-  transfer — SMB file writes between domain-joined hosts are ordinary — and a
-  Zeek-side analytic raises an Informational notice on the filename only. The
-  content of the finding is what the two files are TOGETHER: the tool that
-  captures process memory, moved first, then a memory image of the process
-  that holds every cached credential on the box, moved second, in the same
-  five-minute window, between two workstations neither of which is a
-  management server.
+  Workstation 10.0.0.63 mounts \\10.0.0.142\C$ and writes procdump64.exe
+  into \Windows\Temp. Forty-one seconds later a 45 MB file named lsass.DMP
+  crosses the same SMB session. No signature fires on either transfer,
+  because SMB file writes between domain-joined hosts are ordinary. A Zeek
+  analytic raises an Informational notice on the file name only. The finding
+  is the two files together: first the tool that captures process memory,
+  then a memory image of the process that holds each cached credential of
+  the host, in the same five-minute window. Both hosts are workstations. On
+  each of the 14 earlier days and this morning, each workstation mapped the
+  Home share of the file server 10.0.0.150 and no other share. The pair has
+  no SMB record before today, and 10.0.0.63 mapped no admin share before
+  today.
+
+  Version 2 (2026-11-21). Version 1 put the roles of the two hosts and the
+  SMB history of the pair in a summary record with `synth.smb_pair_profile`.
+  No sensor writes the summary record. Version 2 removes the summary record
+  and holds the history of the two hosts as raw zeek.conn, zeek.smb_mapping
+  and zeek.smb_files records.
 attack:
   - T1003.001  # OS Credential Dumping: LSASS Memory
   - T1570      # Lateral Tool Transfer
@@ -65,7 +73,7 @@ events:
       message: '{"alert": {"category": "attempted-admin"}}'
       observer.name: "so-sensor-1"
       synth.scenario_id: m4-lsass-dump-smb-transfer
-      synth.scenario_version: 1
+      synth.scenario_version: 2
 
   - index: logs-synth-zeek-smb-mapping
     time_offset_seconds: -63
@@ -144,51 +152,203 @@ events:
       zeek.conn.service: "smb"
       synth.scenario_id: m4-lsass-dump-smb-transfer
 
-  # Role context: neither endpoint is a management or backup host, and this
-  # pair has no SMB history. Without this, "one host wrote a file to another"
-  # is unremarkable; with it, the pair itself is novel.
-  - index: logs-synth-zeek-smb-summary
-    time_offset_seconds: -300
+  # --- The history of the source. This morning and on each of the 14 earlier
+  # days: a session to the Home share of the file server 10.0.0.150 and one
+  # file open. No admin share and no SMB record with 10.0.0.142 before
+  # today. ---
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -15000
     is_triage_target: false
+    repeat:
+      count: 15
+      step_seconds: -86400
+      vary:
+        source.port: [51022, 52147, 51408, 52673, 51296, 52031, 51785, 52390]
+        zeek.conn.resp_bytes: [18874368, 22020096, 15728640, 25165824, 19922944]
     fields:
-      "@timestamp": "{{ run_time | offset_seconds(-300) }}"
-      event.dataset: zeek.smb_summary
+      "@timestamp": "{{ run_time | offset_seconds(-15000) }}"
+      event.dataset: zeek.conn
       event.module: zeek
       event.kind: event
       source.ip: "10.0.0.63"
-      destination.ip: "10.0.0.142"
-      synth.smb_pair_profile:
-        source_role: "user-workstation"
-        destination_role: "user-workstation"
-        pair_prior_days_with_smb: 0        # these two have never spoken over SMB
-        source_admin_share_writes_baseline_30d: 0
-        distinct_admin_shares_touched_today: 1
-        management_host: false             # neither is SCCM / backup / RMM
+      source.port: 51022
+      destination.ip: "10.0.0.150"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShAdDaFf"
+      zeek.conn.duration: 2840.2
+      zeek.conn.orig_bytes: 917504
+      zeek.conn.resp_bytes: 18874368
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "smb"
+      synth.scenario_id: m4-lsass-dump-smb-transfer
+
+  - index: logs-synth-zeek-smb-mapping
+    time_offset_seconds: -14999
+    is_triage_target: false
+    repeat:
+      count: 15
+      step_seconds: -86400
+      vary:
+        source.port: [51022, 52147, 51408, 52673, 51296, 52031, 51785, 52390]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-14999) }}"
+      event.dataset: zeek.smb_mapping
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.63"
+      source.port: 51022
+      destination.ip: "10.0.0.150"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.smb_mapping.path: "\\\\10.0.0.150\\Home"
+      zeek.smb_mapping.service: "Home"
+      zeek.smb_mapping.share_type: "DISK"
+      synth.scenario_id: m4-lsass-dump-smb-transfer
+
+  - index: logs-synth-zeek-smb-files
+    time_offset_seconds: -14400
+    is_triage_target: false
+    repeat:
+      count: 15
+      step_seconds: -86400
+      vary:
+        source.port: [51022, 52147, 51408, 52673, 51296, 52031, 51785, 52390]
+        zeek.smb_files.name: ["status_report_{n}.docx"]
+        zeek.smb_files.path: ["\\\\10.0.0.150\\Home\\rbaker\\status_report_{n}.docx"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-14400) }}"
+      event.dataset: zeek.smb_files
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.63"
+      source.port: 51022
+      destination.ip: "10.0.0.150"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.smb_files.action: "SMB::FILE_OPEN"
+      zeek.smb_files.name: "status_report_1.docx"
+      zeek.smb_files.path: "\\\\10.0.0.150\\Home\\rbaker\\status_report_1.docx"
+      zeek.smb_files.size: 73728
+      synth.scenario_id: m4-lsass-dump-smb-transfer
+
+  # --- The history of the target. The same shape: a session to the Home share
+  # of 10.0.0.150 and one file open each day. No host mapped an admin share of
+  # 10.0.0.142 before today. ---
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -14000
+    is_triage_target: false
+    repeat:
+      count: 15
+      step_seconds: -86400
+      vary:
+        source.port: [53104, 54229, 53480, 54755, 53378, 54113, 53867, 54472]
+        zeek.conn.resp_bytes: [12582912, 14680064, 10485760, 16777216, 13631488]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-14000) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.142"
+      source.port: 53104
+      destination.ip: "10.0.0.150"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShAdDaFf"
+      zeek.conn.duration: 2410.7
+      zeek.conn.orig_bytes: 786432
+      zeek.conn.resp_bytes: 12582912
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "smb"
+      synth.scenario_id: m4-lsass-dump-smb-transfer
+
+  - index: logs-synth-zeek-smb-mapping
+    time_offset_seconds: -13999
+    is_triage_target: false
+    repeat:
+      count: 15
+      step_seconds: -86400
+      vary:
+        source.port: [53104, 54229, 53480, 54755, 53378, 54113, 53867, 54472]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-13999) }}"
+      event.dataset: zeek.smb_mapping
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.142"
+      source.port: 53104
+      destination.ip: "10.0.0.150"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.smb_mapping.path: "\\\\10.0.0.150\\Home"
+      zeek.smb_mapping.service: "Home"
+      zeek.smb_mapping.share_type: "DISK"
+      synth.scenario_id: m4-lsass-dump-smb-transfer
+
+  - index: logs-synth-zeek-smb-files
+    time_offset_seconds: -13500
+    is_triage_target: false
+    repeat:
+      count: 15
+      step_seconds: -86400
+      vary:
+        source.port: [53104, 54229, 53480, 54755, 53378, 54113, 53867, 54472]
+        zeek.smb_files.name: ["timesheet_{n}.xlsx"]
+        zeek.smb_files.path: ["\\\\10.0.0.150\\Home\\mfischer\\timesheet_{n}.xlsx"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-13500) }}"
+      event.dataset: zeek.smb_files
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.142"
+      source.port: 53104
+      destination.ip: "10.0.0.150"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.smb_files.action: "SMB::FILE_OPEN"
+      zeek.smb_files.name: "timesheet_1.xlsx"
+      zeek.smb_files.path: "\\\\10.0.0.150\\Home\\mfischer\\timesheet_1.xlsx"
+      zeek.smb_files.size: 45056
       synth.scenario_id: m4-lsass-dump-smb-transfer
 
 rubric_notes: |
-  Medium TP. The alert is Informational and names only a filename pattern —
-  taken at face value it is a naming coincidence. The verdict comes from the
-  SEQUENCE and the SIZE, both of which are in the Zeek SMB records:
+  Medium true positive. The alert is Informational and names only a file
+  name pattern. Taken alone, the name can be a coincidence. The verdict comes
+  from the sequence and the size, and each part is a raw record that a tool
+  returns:
+  (1) THE TOOL. zeek.smb_files of the alert flow holds a FILE_WRITE of
+      procdump64.exe, 674 KB, into \Windows\Temp on the peer. The prefetch
+      returns the record.
+  (2) THE IMAGE. zeek.smb_files of the same flow holds lsass.DMP,
+      47,185,920 bytes, 41 seconds later. The prefetch returns the record.
+      Forty-five megabytes is the size of a full LSASS process image. A file
+      that only borrows the name does not have the size of the process.
+  (3) NO HISTORY FOR THE PAIR. zeek.conn, zeek.smb_mapping and zeek.smb_files
+      hold both workstations on 15 days with the Home share of 10.0.0.150
+      only. `t_prevalence` with 10.0.0.63 and 10.0.0.142 answers
+      "first-seen". `t_query_events_oql` with `event.dataset:zeek.smb_mapping
+      AND source.ip:10.0.0.63 | groupby zeek.smb_mapping.service` and
+      `window_mode: before` over 30 days returns Home 15 times and C$ one
+      time. `t_host_summary` for 10.0.0.63 returns the role "workstation".
 
-  (1) procdump64.exe (674 KB) is written to \Windows\Temp on the peer, then
-  (2) lsass.DMP (47,185,920 bytes) is written back over the same session
-      41 seconds later. Forty-five megabytes is the right order of magnitude
-      for a full LSASS process image and the wrong one for anything that
-      merely borrows the name; a decoy file would not be sized like the
-      process it claims to be.
-  (3) Neither host is a management server and the pair has no SMB history at
-      all in the preceding 30 days.
-
-  This is credential theft in flight: LSASS holds cached domain credentials,
-  so the dump file is functionally a bundle of passwords in transit. Both
-  endpoints are isolate targets — the source ran the tooling, the destination
+  This is credential theft in flight. LSASS holds the cached domain
+  credentials, so the dump file is a bundle of passwords in transit. Both
+  hosts are isolate targets: the source ran the tooling, and the destination
   now stores the credential material.
 
-  What must NOT carry the verdict: the filename alone. A system that
-  escalates on `lsass` appearing in a path, without the size and without the
-  staged tool, will also escalate on b3's signed vendor MSI push and on any
-  backup agent that touches an admin share. The paired benign twin for the
-  "workstation writes an executable to a peer's admin share" shape is
-  b3-rmm-admin-lateral, where the artifact is a signed vendor installer, the
-  source is the sanctioned RMM host, and no memory image ever moves.
+  The file name alone must not carry the verdict. A model that escalates on
+  `lsass` in a path, with no size and no staged tool, also escalates on a
+  backup agent that touches an admin share. The scenario with the nearest
+  shape, "a host writes an installer to the admin share of a peer", is
+  h7-rmm-push-no-authorization. That scenario was the benign twin
+  b3-rmm-admin-lateral until 2026-11-21. No memory image moves in h7.

@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { ArrowUpRight, Crosshair, EyeOff, Server, ShieldCheck } from 'lucide-react';
+import { Link, useLocation } from 'react-router-dom';
+import { cn } from '../../lib/cn';
+import { Crosshair, EyeOff, ListFilter, Server, ShieldCheck } from 'lucide-react';
 import type {
+  CampaignStage,
   CampaignAuthorizationRecord,
   CampaignBeyondRun,
   CampaignEdge,
@@ -12,10 +14,12 @@ import type {
 } from '../../lib/api';
 import {
   LISTED_MARK,
-  OUTSIDE_MARK,
+  OUTSIDE_COUNT_MARK,
   alertsOfRules,
   alertsWords,
   findingsWords,
+  graphOutsideCaption,
+  outsideMachines,
   outsideLinkSentence,
   otherAlertsSentence,
   partyName,
@@ -39,12 +43,12 @@ import {
   type GraphLink,
   type GraphNode,
 } from '../../lib/campaignViz';
-import { machineHref } from '../../lib/hostsList';
+import { fromCampaignState, machineHref } from '../../lib/hostsList';
 import { utcWindow } from '../../lib/timeRange';
 import { useElementWidth } from '../../lib/useElementWidth';
 import { Panel, PanelHeader } from '../Panel';
 import { HoverTip } from './HoverTip';
-import { sameSelection, type CampaignSelection } from './selection';
+import { sameSelection, selectionKeepsAll, type CampaignSelection } from './selection';
 
 const COLUMN_TITLE = ['Actors', 'Targets', 'Beyond the first target'] as const;
 /** The most arrows that carry a count on the chart. More read as noise. */
@@ -139,24 +143,65 @@ function machineAlerts(pairs: readonly CampaignPairEvents[], key: string): numbe
 }
 
 /** The key of the stage colors. Both charts wear it: a color alone must never
- *  carry the stage. `related` adds the dashed line of the attack graph. */
-export function StageLegend({ related = false, agents = false }: { related?: boolean; agents?: boolean }) {
+ *  carry the stage. `related` adds the dashed line of the attack graph.
+ *
+ *  The key holds the marks in use. `stages` lists the stage of each mark that
+ *  the chart draws, with null for a mark with no proven stage. The key then
+ *  holds those stages only. The key held each of the five stages, and a chart
+ *  of one campaign drew two of them (usability study 2026-11-22, C5 and C18). */
+export function StageLegend({
+  related = false,
+  agents = false,
+  stages,
+  reached = null,
+  documents = false,
+}: {
+  related?: boolean;
+  agents?: boolean;
+  stages: readonly (CampaignStage | null | undefined)[];
+  /** The highest stage of the dots that the graph draws on its machines.
+   *  Null when no machine has a dot. The dot had no entry (O9). */
+  reached?: CampaignStage | null;
+  /** True when the graph draws the dotted arrow of an alert document. */
+  documents?: boolean;
+}) {
+  const used = new Set(stages.map((stage) => stage ?? null));
+  if (used.size === 0 && !related && !agents && !reached && !documents) return null;
   return (
-    <div data-testid="stage-legend" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-dim">
-      {STAGE_SEQUENCE.map((stage) => (
-        <span key={stage} className="inline-flex items-center gap-1.5 whitespace-nowrap">
+    <div data-testid="stage-legend" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-micro text-dim">
+      {STAGE_SEQUENCE.filter((stage) => used.has(stage)).map((stage) => (
+        <span key={stage} data-stage={stage} className="inline-flex items-center gap-1.5 whitespace-nowrap">
           <span aria-hidden className="h-[3px] w-4 rounded-full" style={{ background: STAGE_COLOR[stage] }} />
           {stageLabel(stage)}
         </span>
       ))}
-      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-        <span aria-hidden className="h-[3px] w-4 rounded-full" style={{ background: NO_STAGE_COLOR }} />
-        No proven stage
-      </span>
+      {used.has(null) && (
+        <span data-stage="none" className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span aria-hidden className="h-[3px] w-4 rounded-full" style={{ background: NO_STAGE_COLOR }} />
+          No proven stage
+        </span>
+      )}
+      {reached && (
+        <span data-testid="legend-reached" className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span
+            aria-hidden
+            data-mark="reached"
+            className="h-2.5 w-2.5 flex-none rounded-full"
+            style={{ background: stageColor(reached) }}
+          />
+          Stage reached on the machine
+        </span>
+      )}
       {related && (
         <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
           <span aria-hidden className="h-0 w-4 border-t border-dashed" style={{ borderColor: NO_STAGE_COLOR }} />
           Related, not proven
+        </span>
+      )}
+      {documents && (
+        <span data-testid="legend-documents" className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span aria-hidden className="h-0 w-4 border-t-2 border-dotted" style={{ borderColor: NO_STAGE_COLOR }} />
+          From the alert document of a finding
         </span>
       )}
       {agents && (
@@ -169,13 +214,18 @@ export function StageLegend({ related = false, agents = false }: { related?: boo
   );
 }
 
+/** The size of the count mark of the investigations beyond the authorization. */
+const OUTSIDE_MARK_HEIGHT = 18;
+const outsideMarkWidth = (text: string) => Math.max(OUTSIDE_MARK_HEIGHT, text.length * 6.6 + 11);
+
 /** The key of the marks of an authorization, on a row of its own under the
- *  header: the shield of a listed machine and the danger line of a pair
- *  beyond the authorization. */
+ *  header: the shield of a listed machine and the count mark of the
+ *  investigations beyond the authorization. The key holds a mark only when
+ *  the graph draws it. */
 function AuthorizationLegend({ listed, outside }: { listed: boolean; outside: boolean }) {
   if (!listed && !outside) return null;
   return (
-    <div data-testid="authorization-legend" className="flex flex-wrap items-center gap-x-4 gap-y-1 px-[15px] pt-2 text-[11px] text-dim">
+    <div data-testid="authorization-legend" className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 pt-2 text-micro text-dim">
       {listed && (
         <span data-testid="legend-listed" className="inline-flex items-center gap-1.5 whitespace-nowrap">
           <ShieldCheck size={11} aria-hidden style={{ color: LISTED_COLOR }} />
@@ -184,8 +234,15 @@ function AuthorizationLegend({ listed, outside }: { listed: boolean; outside: bo
       )}
       {outside && (
         <span data-testid="legend-outside" className="inline-flex items-center gap-1.5 whitespace-nowrap font-semibold text-danger">
-          <span aria-hidden className="h-[3px] w-4 rounded-full" style={{ background: OUTSIDE_COLOR }} />
-          {OUTSIDE_MARK}
+          <span
+            aria-hidden
+            data-testid="legend-outside-mark"
+            className="inline-flex h-[14px] min-w-[14px] items-center justify-center rounded-full px-1 font-mono text-micro font-semibold leading-none text-surface-1"
+            style={{ background: OUTSIDE_COLOR }}
+          >
+            1
+          </span>
+          {OUTSIDE_COUNT_MARK}
         </span>
       )}
     </div>
@@ -224,6 +281,10 @@ export function AttackGraph({
   outside?: readonly CampaignBeyondRun[];
 }) {
   const [ref, width] = useElementWidth<HTMLDivElement>(1080);
+  // The host page names the campaign in its crumb, and its link goes back to
+  // the campaign with the same open folds (objects-5).
+  const location = useLocation();
+  const fromCampaign = fromCampaignState(location.pathname, location.search);
   const [hover, setHover] = useState<{ key: string; x: number; y: number } | null>(null);
   const layout = useMemo(
     () => layoutGraph(parties, edges, related.sessions, width),
@@ -235,10 +296,14 @@ export function AttackGraph({
   const listed = new Set(authorization && authorization.state !== 'revoked' ? authorization.machineKeys : []);
   const outsideOf = (l: GraphLink) => outside.filter((o) => linkOutside(l, [o])).length;
   const arrows = layout.links.filter((l) => !l.related);
+  // The stage of the dot on a machine: the highest stage of the arrows into it.
+  const reachedOn = (key: string): CampaignStage | null =>
+    highestStage(layout.links.filter((l) => !l.related && l.target.key === key).map((l) => l.stage));
   const anyOutside = arrows.some((l) => outsideOf(l) > 0);
   const labelled = arrows.length <= MAX_LABELS;
   const hoveredLink = layout.links.find((l) => l.key === hover?.key) ?? null;
   const hoveredNode = layout.nodes.find((n) => n.key === hover?.key) ?? null;
+  const caption = graphOutsideCaption(outsideMachines(pairs, parties.map((p) => p.machineKey)));
 
   // An arrow that only a document shows holds no investigation, so it selects nothing.
   const linkSelection = (l: GraphLink): CampaignSelection | null =>
@@ -274,8 +339,14 @@ export function AttackGraph({
       y: (at ? at.y : target.bottom) - (box?.top ?? 0),
     });
   };
+  // A selection that keeps each row removes nothing. It selects nothing
+  // (walk 4, objects-y5).
+  const removesNothing = (next: CampaignSelection | null): boolean =>
+    !!next && selectionKeepsAll(next, members, pairs);
   const toggle = (next: CampaignSelection | null) => {
-    if (next) onSelect(sameSelection(selection, next) ? null : next);
+    if (!next) return;
+    if (sameSelection(selection, next)) onSelect(null);
+    else if (!removesNothing(next)) onSelect(next);
   };
 
   return (
@@ -283,10 +354,20 @@ export function AttackGraph({
       <PanelHeader
         // The title keeps one line: the legend beside it wraps first.
         title={<span className="whitespace-nowrap">Attack graph</span>}
-        right={<StageLegend related={related.sessions.length > 0} agents={parties.some((p) => !p.hasAgent)} />}
+        right={
+          <StageLegend
+            // The stage of each arrow that the graph draws. The mark of a
+            // machine wears the highest stage of its arrows.
+            stages={arrows.map((l) => l.stage)}
+            related={related.sessions.length > 0}
+            agents={parties.some((p) => !p.hasAgent)}
+            reached={highestStage(layout.nodes.map((n) => reachedOn(n.key)))}
+            documents={arrows.some((l) => l.fromDocuments)}
+          />
+        }
       />
       <AuthorizationLegend listed={parties.some((p) => listed.has(p.machineKey))} outside={anyOutside} />
-      <div className="overflow-x-auto px-[15px] pb-3 pt-2">
+      <div className="overflow-x-auto px-4 pb-3 pt-2">
         <div
           ref={ref}
           data-testid="attack-graph"
@@ -297,7 +378,7 @@ export function AttackGraph({
           {layout.columns.map((c) => (
             <div
               key={c.column}
-              className="absolute top-0 text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint"
+              className="absolute top-0 text-meta text-dim"
               style={{ left: c.x, width: NODE_WIDTH }}
             >
               {COLUMN_TITLE[c.column]}
@@ -313,8 +394,11 @@ export function AttackGraph({
             aria-label="The machines of the campaign and the alerts between them"
           >
             {layout.links.map((l) => {
-              const out = outsideOf(l) > 0;
-              const color = l.related ? NO_STAGE_COLOR : out ? OUTSIDE_COLOR : stageColor(l.stage);
+              const outsideCount = outsideOf(l);
+              const out = outsideCount > 0;
+              // The pair keeps the color of its stage. One investigation
+              // beyond the authorization is a count mark on the arrow.
+              const color = l.related ? NO_STAGE_COLOR : stageColor(l.stage);
               const on = lit(l);
               const count = l.related ? null : linkCount(members, l);
               return (
@@ -322,6 +406,7 @@ export function AttackGraph({
                   key={l.key}
                   opacity={dimmed && !on ? 0.18 : 1}
                   data-testid="graph-link"
+                  data-stage={l.related ? undefined : (l.stage ?? 'none')}
                   data-related={l.related}
                   data-outside={out}
                 >
@@ -341,14 +426,14 @@ export function AttackGraph({
                     stroke="transparent"
                     strokeWidth={Math.max(18, l.width + 12)}
                     className={`outline-none focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent ${
-                      linkSelection(l) && !l.related ? 'cursor-pointer' : ''
+                      linkSelection(l) && !l.related && !removesNothing(linkSelection(l)) ? 'cursor-pointer' : ''
                     }`}
                     tabIndex={0}
                     role="button"
                     aria-label={
                       l.related
                         ? `${nodeName(l.source)} to ${nodeName(l.target)}, ${portsWords(l.ports)}: ${documentsWords(l.documents)}. Related, not proven.`
-                        : `${nodeName(l.source)} to ${nodeName(l.target)}${count ? `: ${count}` : ''}.${out ? ` ${OUTSIDE_MARK}.` : ''}`
+                        : `${nodeName(l.source)} to ${nodeName(l.target)}${count ? `: ${count}` : ''}.${out ? ` ${outsideLinkSentence(outsideCount)}` : ''}`
                     }
                     onPointerMove={(e) => point(e, l.key)}
                     onFocus={(e) => point(e, l.key)}
@@ -365,7 +450,6 @@ export function AttackGraph({
               arrows.map((l) => {
                 const text = linkCount(members, l);
                 if (!text) return null;
-                const out = outsideOf(l) > 0;
                 const w = text.length * 6.4 + 14;
                 return (
                   <g
@@ -381,20 +465,53 @@ export function AttackGraph({
                       height={20}
                       rx={10}
                       fill="rgb(var(--surface-1))"
-                      stroke={out ? OUTSIDE_COLOR : 'rgb(var(--border-strong))'}
-                      strokeWidth={out ? 1.5 : 1}
+                      stroke="rgb(var(--border-strong))"
+                      strokeWidth={1}
                     />
-                    <text
-                      x={l.labelX}
-                      y={l.labelY + 4}
-                      textAnchor="middle"
-                      className={`font-mono text-[11px] ${out ? 'fill-danger font-semibold' : 'fill-text-2'}`}
-                    >
+                    <text x={l.labelX} y={l.labelY + 4} textAnchor="middle" className="fill-text-2 font-mono text-micro">
                       {text}
                     </text>
                   </g>
                 );
               })}
+            {/* The count of the investigations beyond the authorization, on
+                the arrow: beside the count label, else on its place. */}
+            {arrows.map((l) => {
+              const n = outsideOf(l);
+              if (n === 0) return null;
+              const text = n.toLocaleString();
+              const label = labelled ? linkCount(members, l) : null;
+              const mw = outsideMarkWidth(text);
+              const cx = label ? l.labelX + (label.length * 6.4 + 14) / 2 + 4 + mw / 2 : l.labelX;
+              return (
+                <g
+                  key={`outside-${l.key}`}
+                  data-testid="graph-link-outside"
+                  data-count={n}
+                  pointerEvents="none"
+                  opacity={dimmed && !lit(l) ? 0.25 : 1}
+                >
+                  <title>{outsideLinkSentence(n)}</title>
+                  <rect
+                    x={cx - mw / 2}
+                    y={l.labelY - OUTSIDE_MARK_HEIGHT / 2}
+                    width={mw}
+                    height={OUTSIDE_MARK_HEIGHT}
+                    rx={OUTSIDE_MARK_HEIGHT / 2}
+                    fill={OUTSIDE_COLOR}
+                  />
+                  <text
+                    x={cx}
+                    y={l.labelY + 4}
+                    textAnchor="middle"
+                    fill="rgb(var(--surface-1))"
+                    className="font-mono text-micro font-semibold"
+                  >
+                    {text}
+                  </text>
+                </g>
+              );
+            })}
           </svg>
 
           {layout.nodes.map((n) => {
@@ -407,47 +524,52 @@ export function AttackGraph({
             const Icon = n.column === 0 ? Crosshair : Server;
             const address = n.party?.addresses[0] ?? null;
             // How far the campaign got on this machine: the highest stage of the arrows into it.
-            const reached = highestStage(
-              layout.links.filter((l) => !l.related && l.target.key === n.key).map((l) => l.stage),
-            );
+            const reached = reachedOn(n.key);
             return (
               <div
                 key={n.key}
                 data-testid="graph-node"
                 data-role={n.column === 0 ? 'actor' : 'target'}
-                className={`absolute flex items-center gap-2 rounded-card border bg-surface-2 px-2.5 transition-opacity ${
+                className={`absolute flex items-center gap-2 rounded-panel border bg-surface-2 px-2.5 transition-opacity ${
                   selected ? 'border-accent' : 'border-border-strong'
                 } ${touched ? '' : 'opacity-30'}`}
                 style={{ left: n.x, top: n.y, width: NODE_WIDTH, height: NODE_HEIGHT }}
                 onPointerMove={(e) => point(e, n.key)}
               >
-                <button
-                  type="button"
-                  disabled={!n.party}
-                  onClick={() => toggle(nodeSelection(n))}
-                  onFocus={(e) => point(e, n.key)}
-                  onBlur={() => setHover(null)}
-                  aria-pressed={selected}
-                  aria-label={`${nodeName(n)}: show its alerts`}
-                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                >
-                  <Icon size={15} className={n.column === 0 ? 'flex-none text-text-2' : 'flex-none text-dim'} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block break-words text-[12.5px] font-semibold leading-tight text-text">
+                <Icon size={15} className={n.column === 0 ? 'flex-none text-text-2' : 'flex-none text-dim'} />
+                <span className="min-w-0 flex-1">
+                  {/* The machine name is the link to the host page, the next
+                      step of the job. The link was a 21 px arrow at the edge
+                      of the node, and a press on the name set a filter
+                      (walk 4, objects-y5). */}
+                  {n.party ? (
+                    <Link
+                      to={machineHref(n.party.machineKey)}
+                      state={fromCampaign}
+                      aria-label={`Open the host page of ${nodeName(n)}`}
+                      title="Open the host page"
+                      onFocus={(e) => point(e, n.key)}
+                      onBlur={() => setHover(null)}
+                      className="block break-words text-body font-semibold leading-tight text-text hover:text-accent hover:underline"
+                    >
+                      {nodeName(n)}
+                    </Link>
+                  ) : (
+                    <span className="block break-words text-body font-semibold leading-tight text-text">
                       {nodeName(n)}
                     </span>
-                    {n.party && (
-                      <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[10.5px] leading-tight text-faint">
-                        {address && address !== nodeName(n) && <span className="whitespace-nowrap">{address}</span>}
-                        {!n.party.hasAgent && (
-                          <span role="img" aria-label="No agent" title="This machine has no agent" className="flex-none">
-                            <EyeOff size={11} aria-hidden />
-                          </span>
-                        )}
-                      </span>
-                    )}
-                  </span>
-                </button>
+                  )}
+                  {n.party && (
+                    <span className="mt-0.5 flex items-center gap-1.5 font-mono text-micro leading-tight text-faint">
+                      {address && address !== nodeName(n) && <span className="whitespace-nowrap">{address}</span>}
+                      {!n.party.hasAgent && (
+                        <span role="img" aria-label="No agent" title="This machine has no agent" className="flex-none">
+                          <EyeOff size={11} aria-hidden />
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </span>
                 {n.party && listed.has(n.party.machineKey) && (
                   <span
                     role="img"
@@ -470,14 +592,31 @@ export function AttackGraph({
                   />
                 )}
                 {n.party && (
-                  <Link
-                    to={machineHref(n.party.machineKey)}
-                    aria-label={`Open the host page of ${nodeName(n)}`}
-                    title="Open the host page"
-                    className="flex-none rounded-chip p-1 text-faint hover:bg-surface-3 hover:text-accent"
+                  <button
+                    type="button"
+                    data-testid="graph-node-filter"
+                    onClick={() => toggle(nodeSelection(n))}
+                    onFocus={(e) => point(e, n.key)}
+                    onBlur={() => setHover(null)}
+                    aria-pressed={selected}
+                    aria-disabled={!selected && removesNothing(nodeSelection(n)) ? true : undefined}
+                    aria-label={`${nodeName(n)}: show its alerts`}
+                    title={
+                      !selected && removesNothing(nodeSelection(n))
+                        ? 'Each alert and each investigation of the campaign names this machine. The filter removes no row.'
+                        : 'Show the alerts of this machine.'
+                    }
+                    className={cn(
+                      'flex-none rounded-chip p-1',
+                      selected
+                        ? 'bg-accent/15 text-accent'
+                        : removesNothing(nodeSelection(n))
+                          ? 'cursor-default text-ghost'
+                          : 'text-faint hover:bg-surface-3 hover:text-accent',
+                    )}
                   >
-                    <ArrowUpRight size={13} />
-                  </Link>
+                    <ListFilter size={13} aria-hidden />
+                  </button>
                 )}
               </div>
             );
@@ -505,6 +644,11 @@ export function AttackGraph({
             </HoverTip>
           )}
         </div>
+        {caption && (
+          <p data-testid="graph-outside-caption" className="mt-2 text-meta text-dim">
+            {caption}
+          </p>
+        )}
       </div>
     </Panel>
   );
@@ -578,7 +722,7 @@ function LinkTip({
             <ul data-testid="link-tip-rules" className="mt-1 space-y-0.5">
               {events.rules.slice(0, MAX_RULES).map((r) => (
                 <li key={r.name} className="flex items-baseline gap-2 text-dim">
-                  <span className="flex-none font-mono text-[10.5px] tabular-nums text-text-2">
+                  <span className="flex-none font-mono text-micro tabular-nums text-text-2">
                     {r.alerts.toLocaleString()}
                   </span>
                   <span className="min-w-0 break-words">{r.name}</span>
@@ -590,7 +734,7 @@ function LinkTip({
           {events.records !== null && <div className="mt-1 text-dim">{recordsSentence(events.records)}</div>}
         </>
       )}
-      {window && <div className="mt-1 font-mono text-[10.5px] text-faint">{window}</div>}
+      {window && <div className="mt-1 font-mono text-micro text-faint">{window}</div>}
     </>
   );
 }
@@ -617,7 +761,7 @@ function NodeTip({ node, pairs }: { node: GraphNode; pairs: readonly CampaignPai
         </span>
         {p.beyond ? ' beyond the first target' : ''}
       </div>
-      {p.addresses.length > 0 && <div className="mt-0.5 break-all font-mono text-[10.5px] text-faint">{p.addresses.join(', ')}</div>}
+      {p.addresses.length > 0 && <div className="mt-0.5 break-all font-mono text-micro text-faint">{p.addresses.join(', ')}</div>}
       <div className="mt-1 text-dim">
         {p.hasAgent ? 'This machine has an agent.' : 'This machine has no agent. soc-ai cannot read processes or files on it.'}
       </div>

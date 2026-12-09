@@ -86,3 +86,46 @@ def test_every_payload_states_one_state_through_a_close_and_an_open_again(
     assert client.post(f"/api/v1/campaigns/{campaign_id}/reopen", json={}).status_code == 200
     again = _states(client, campaign_id)
     assert again == {name: {"open"} for name in again}
+
+
+# ── The activity beside the decision (CB1) ─────────────────────────────────
+
+
+def test_a_campaign_ends_one_horizon_after_its_last_activity() -> None:
+    from datetime import datetime, timedelta
+
+    from soc_ai.hunting.weight import decay_horizon_hours
+
+    last = datetime(2026, 11, 10, 8, 0)
+    ends = campaign_svc.ends_at(campaign_svc.STATUS_OPEN, last)
+    assert ends == last + timedelta(hours=decay_horizon_hours())
+    assert campaign_svc.ends_at(campaign_svc.STATUS_ENDED, last) == ends
+    # The time is the edge of the status rule: open at it, ended after it.
+    status = campaign_svc.STATUS_ACTIVE
+    assert ends is not None
+    assert campaign_svc._status_of(status, last, None, ends) == campaign_svc.STATUS_OPEN
+    after = ends + timedelta(seconds=1)
+    assert campaign_svc._status_of(status, last, None, after) == campaign_svc.STATUS_ENDED
+    # The negative control: a merged or a withdrawn campaign ends at no time.
+    assert campaign_svc.ends_at(campaign_svc.STATUS_MERGED, last) is None
+    assert campaign_svc.ends_at(campaign_svc.STATUS_WITHDRAWN, last) is None
+
+
+def test_a_closed_campaign_states_its_activity_and_its_end_on_the_list_and_the_page(
+    client: TestClient,  # noqa: F811
+) -> None:
+    from datetime import datetime, timedelta
+
+    from soc_ai.hunting.weight import decay_horizon_hours
+
+    campaign_id = _seed_campaign(client)
+    assert _close(client, campaign_id).status_code == 200
+    detail = client.get(f"/api/v1/campaigns/{campaign_id}").json()
+    (row,) = client.get("/api/v1/campaigns").json()["rows"]
+    horizon = timedelta(hours=decay_horizon_hours())
+    for payload in (detail, row):
+        # The decision and the activity: the state is "closed", and the
+        # campaign is open, with its last activity and the time it ends.
+        assert (payload["state"], payload["status"]) == ("closed", "open")
+        last = datetime.fromisoformat(payload["lastActivity"])
+        assert datetime.fromisoformat(payload["endsAt"]) == last + horizon

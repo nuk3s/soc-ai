@@ -1,11 +1,15 @@
+import { ChevronLeft } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { CampaignView } from '../components/campaign/CampaignView';
-import { ErrorState, LoadingState, NotFoundState, StaleNotice } from '../components/States';
+import { NextWaitsBar } from '../components/NextWaitsBar';
+import { ErrorState, NotFoundState, ObjectSkeleton, StaleNotice } from '../components/States';
 import { ApiError, getCampaign, isNotFound, type CampaignDetail as CampaignDetailT } from '../lib/api';
 import { useAsync } from '../lib/useAsync';
 import { useTabTitle } from '../lib/useTabTitle';
 import { useOptionalShell } from '../shell/ShellContext';
+import { pageFrame } from '../components/ui/PageFrame';
+import { backLabel } from '../lib/campaignWords';
 
 // ---------------------------------------------------------------------------
 // One campaign. The page loads it and gates the states. CampaignView draws
@@ -40,12 +44,26 @@ export function CampaignDetail() {
   const [decided, setDecided] = useState<{ data: CampaignDetailT; at: number } | null>(null);
   const fresh =
     decided && decided.data.id === campaignId && decided.at > (campaign.lastUpdated ?? 0) ? decided.data : null;
-  const d = fresh ?? campaign.data;
+  // useAsync keeps the last campaign through the read of a new address and
+  // through its failure. After a link to the earlier campaign, the page
+  // showed the campaign before it under the new address, with its decision,
+  // and a 404 showed it too (review of the design refresh, X6). The route
+  // answers each id with its own campaign.
+  const read = campaign.data && campaign.data.id === campaignId ? campaign.data : null;
+  const d = fresh ?? read;
   useTabTitle(d ? `Campaign ${d.id}` : validId ? `Campaign ${campaignId}` : null);
   // The top bar names the campaign by its number. The title holds the names
   // of the parties and is long: the top bar broke it inside a word at 900 px.
   // The header of the page states the title.
-  const setCrumbName = useOptionalShell()?.setCrumbName;
+  const shell = useOptionalShell();
+  const setCrumbName = shell?.setCrumbName;
+  // The way back is the page the analyst came from: Needs you, a host, the
+  // Campaigns list. The other object pages had a back link and the campaign
+  // page had none (review 2026-12-06, shell-f4 and objects-x1). A previous
+  // page that is this campaign is none.
+  const prev = shell?.previousPage ?? null;
+  const back =
+    prev && !prev.path.split(/[?#]/, 1)[0].endsWith(`/campaigns/${id}`) ? prev : { path: '/campaigns', label: 'Campaigns' };
   const crumb = d ? `Campaign ${d.id}` : null;
   useEffect(() => {
     if (!setCrumbName || !crumb) return;
@@ -53,21 +71,44 @@ export function CampaignDetail() {
     return () => setCrumbName(null);
   }, [setCrumbName, id, crumb]);
 
-  if (campaign.loading && !d) return <LoadingState label="Reading the campaign" />;
+  // The skeleton of the page: the h1 stands at its y before and after the
+  // load (review 2026-12-06, shell-w2).
+  if (campaign.loading && !d) {
+    return (
+      <div className={pageFrame('object')}>
+        <ObjectSkeleton label="Reading the campaign" />
+      </div>
+    );
+  }
   // A 404 is an answer, and a Retry of it fails again. Any other failure keeps
   // the error card and its Retry.
   if (campaign.error && !d) {
-    return isNotFound(campaign.error) ? (
-      <NotFoundState what="campaign" id={id} backTo="/campaigns" backLabel="Back to campaigns" />
-    ) : (
-      <ErrorState error={campaign.error} onRetry={campaign.refetch} label="this campaign" />
+    // The card keeps the page gutter. It ran edge to edge.
+    return (
+      <div className={pageFrame('object')}>
+        {isNotFound(campaign.error) ? (
+          <NotFoundState what="campaign" id={id} backTo="/campaigns" backLabel="Back to campaigns" />
+        ) : (
+          <ErrorState error={campaign.error} onRetry={campaign.refetch} label="this campaign" />
+        )}
+      </div>
     );
   }
   if (!d) return null;
   const builtAt = Date.parse(d.builtAt);
 
   return (
-    <div className="p-5">
+    <div className={pageFrame('object')}>
+      <Link
+        to={back.path}
+        // The link means Back: the list opens at the place that the
+        // analyst left (lib/pageScroll.ts, triage-x4).
+        state={{ back: true }}
+        data-testid="campaign-back"
+        className="mb-3 inline-flex items-center gap-1.5 text-body text-dim hover:text-text"
+      >
+        <ChevronLeft size={13} /> {backLabel(back, d.parties)}
+      </Link>
       {campaign.error ? (
         // The re-read failed. The page keeps the campaign it read before.
         <StaleNotice
@@ -90,6 +131,10 @@ export function CampaignDetail() {
       {/* The key resets the selection, the folds and the member filter when
           a link opens another campaign. */}
       <CampaignView key={d.id} campaign={d} onDecided={(next) => setDecided({ data: next, at: Date.now() })} />
+      {/* After a decision on this page, the next item that waits on the
+          analyst, as on the page of an investigation (objects-x1). The bar
+          shows nothing while the campaign still waits. */}
+      <NextWaitsBar currentId={String(d.id)} itemType="campaign" />
     </div>
   );
 }

@@ -1,10 +1,10 @@
 // One "Needs you" count everywhere (dogfood 2026-10-06). The landing page said
 // "queue clear" while 11 leads waited, the bell said "None need attention", and
-// only the Hunts badge knew. The Dashboard tile, the sidebar badges and the bell
+// only the Hunts badge knew. The home page, the sidebar badges and the bell
 // now read one provider. This test seeds one item of each part and reads the
 // same decision count on all three surfaces. The unread shadow hit is review
 // work, and every surface states it apart (production review 2026-11-12).
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -27,25 +27,17 @@ vi.mock('../lib/api', async (importOriginal) => ({
     so: { ok: true, detail: 'ok' },
     pcap: null,
   }),
-  // The Dashboard.
+  // The queue page and its situation strip.
   getAlerts: vi.fn().mockResolvedValue({ groups: [], truncated: false, other_docs: 0 }),
-  getDossierConflicts: vi.fn().mockResolvedValue({ pending: 0, rows: [] }),
-  getQualityEvalStatus: vi.fn().mockResolvedValue({ running: false }),
-  listInvestigations: vi.fn().mockResolvedValue({
-    rows: [], total: 0, running: 0, truePositives: 0, totalAll: 0, active: false, limit: 100, offset: 0,
-  }),
-  getAutoTriageStatus: vi.fn().mockResolvedValue({ active: false, hunted: 0, total: 0 }),
-  getDataSources: vi.fn().mockResolvedValue({ sources: [] }),
-  getQualityTrend: vi.fn().mockResolvedValue({ points: [] }),
-  getDetectionTuningSummary: vi.fn().mockResolvedValue(null),
   getPreflight: vi.fn().mockResolvedValue({ status: 'green', failing: 0, warned: 0, checked_at: '2026-10-06T00:00:00+00:00' }),
-  getPreflightDetail: vi.fn().mockResolvedValue({ rows: [], checked_at: '2026-10-06T00:00:00+00:00' }),
-  getShadowHits: vi.fn().mockResolvedValue({ hits: [], unread: 1 }),
+  getGridGaps: vi.fn().mockResolvedValue({ gaps: [] }),
+  getNeedsYouItems: vi.fn(),
+  getRuleDecisions: vi.fn().mockResolvedValue({ standing: [], leftOpen: [] }),
 }));
 
-import { getNeedsYouCount, getNotifications, type NeedsYouCount } from '../lib/api';
+import { getNeedsYouCount, getNeedsYouItems, getNotifications, type NeedsYouCount } from '../lib/api';
 import { NeedsYouProvider } from '../lib/needsYou';
-import { Dashboard } from '../screens/Dashboard';
+import { NeedsYou } from '../screens/NeedsYou';
 import { ShellProvider } from './ShellContext';
 import { Sidebar } from './Sidebar';
 import { Topbar } from './Topbar';
@@ -58,6 +50,8 @@ const ONE_OF_EACH: NeedsYouCount = {
   needs_more_info: 1,
   pending_actions: 1,
   decisions: 4,
+  threat_decisions: 3,
+  housekeeping_decisions: 1,
   review: 1,
   investigations_waiting: 2,
   total: 5,
@@ -69,12 +63,12 @@ const ONE_OF_EACH: NeedsYouCount = {
 
 function mount() {
   return render(
-    <MemoryRouter initialEntries={['/dashboard']}>
+    <MemoryRouter initialEntries={['/needs-you']}>
       <ShellProvider>
         <NeedsYouProvider enabled>
           <Sidebar />
           <Topbar />
-          <Dashboard />
+          <NeedsYou />
         </NeedsYouProvider>
       </ShellProvider>
     </MemoryRouter>,
@@ -86,6 +80,7 @@ const badge = (testId: string) => Number(screen.getByTestId(testId).textContent)
 beforeEach(() => {
   localStorage.clear();
   vi.mocked(getNeedsYouCount).mockReset();
+  vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [], total: 4, unknown: [] });
   vi.mocked(getNotifications).mockResolvedValue([
     { id: 'lead:18', tone: 'warn', title: 'Lead 18 formed on host-a: rare process', when: '3d', href: '/leads/18' },
     { id: 'shadow-hit:4', tone: 'warn', title: 'Shadow hit: rare logon on host-a', when: '1h', href: '/hunts?hits=unread' },
@@ -93,46 +88,43 @@ beforeEach(() => {
   ]);
 });
 
-describe('One needs-you count on the tile, the badges and the bell', () => {
+// The Dashboard tile was the third surface until the design refresh of
+// 2026-11-22. The home page is the queue now, and its header states the two
+// parts of the same count.
+describe('One needs-you count on the home page, the badges and the bell', () => {
   it('reads the same total on all three surfaces', async () => {
     vi.mocked(getNeedsYouCount).mockResolvedValue(ONE_OF_EACH);
     mount();
 
-    // The tile: the decisions and one line per decision part. The hit has
-    // its own line under them.
-    await waitFor(() => expect(screen.getByTestId('needs-you-total').textContent).toBe('4'));
-    // One line for the 2 investigations that wait: the verdict that needs
-    // more info and the action are no lines of their own.
-    for (const key of ['investigations', 'leads', 'alerts']) {
-      expect(screen.getByTestId(`needs-you-line-${key}`)).toBeTruthy();
-    }
-    expect(screen.queryByTestId('needs-you-line-nmi')).toBeNull();
-    expect(screen.queryByTestId('needs-you-line-actions')).toBeNull();
-    const lines = within(screen.getByTestId('kpi-needs-you')).getAllByRole('listitem');
-    expect(lines.reduce((sum, line) => sum + Number(line.textContent!.split(' ')[0]), 0)).toBe(4);
-    expect(screen.getByTestId('needs-you-line-hits').textContent).toBe('1 shadow hit to review · all unread');
-    expect(screen.getByTestId('kpi-needs-you').textContent).not.toContain('Nothing needs you');
+    // The home page: the two parts of the count add up to the decisions.
+    await waitFor(() => expect(screen.getByTestId('needs-you-total').textContent).toBe('4 decisions wait on you.'));
+    const threat = Number(screen.getByTestId('needs-you-count-threat').textContent!.match(/^\d+/)![0]);
+    const housekeeping = Number(screen.getByTestId('needs-you-count-housekeeping').textContent!.match(/^\d+/)![0]);
+    expect(threat + housekeeping).toBe(4);
 
-    // The badges: Alerts 1, Investigations 2 runs, Hunts 1 lead, and the hit
-    // on its own grey badge.
+    // The badges: the total on Needs you, Alerts 1, Investigations 2, Hunts
+    // 1 lead, and the hit on its own grey badge.
+    expect(badge('sidebar-needs-you-total')).toBe(4);
     expect(badge('sidebar-needs-you-alerts')).toBe(1);
     expect(badge('sidebar-needs-you-investigations')).toBe(2);
     expect(badge('sidebar-needs-you')).toBe(1);
     expect(badge('sidebar-review-hits')).toBe(1);
 
-    // The bell: the badge and the header state the same decision count.
+    // The bell: the badge and the panel state the same decision count. The
+    // panel states it once, in the block of the parts. The header states
+    // the other rows (walk 2 2026-12-06, shell-w7).
     await waitFor(() => expect(screen.getByTestId('notif-badge').textContent).toBe('4'));
     act(() => screen.getByRole('button', { name: /^Notifications/ }).click());
-    expect(screen.getByTestId('notif-summary').textContent).toBe('4 need you · 1 notification');
+    expect(screen.getByTestId('needs-you-page-link').textContent).toBe('Needs you4');
+    expect(screen.getByTestId('notif-summary').textContent).toBe('1 notification');
     expect(screen.getByTestId('needs-you-review').textContent).toBe('1 shadow hit to review, all unread');
 
-    // One read feeds all three. Three surfaces polling apart could each catch
-    // a different moment.
+    // One read feeds all three. Three surfaces that poll apart could each
+    // catch a different moment.
     expect(getNeedsYouCount).toHaveBeenCalledTimes(1);
   });
 
-  // NEGATIVE CONTROL. With nothing waiting, no surface claims work and no
-  // surface hides that the read happened.
+  // NEGATIVE CONTROL. With nothing waiting, no surface claims work.
   it('says nothing needs you on every surface when every part is zero', async () => {
     vi.mocked(getNeedsYouCount).mockResolvedValue({
       ...ONE_OF_EACH,
@@ -142,14 +134,23 @@ describe('One needs-you count on the tile, the badges and the bell', () => {
       needs_more_info: 0,
       pending_actions: 0,
       decisions: 0,
+      threat_decisions: 0,
+      housekeeping_decisions: 0,
       review: 0,
       investigations_waiting: 0,
       total: 0,
     });
+    vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [], total: 0, unknown: [] });
     vi.mocked(getNotifications).mockResolvedValue([]);
     mount();
-    await waitFor(() => expect(screen.getByTestId('needs-you-total').textContent).toBe('0'));
-    expect(screen.getByTestId('kpi-needs-you').textContent).toContain('Nothing needs you.');
+    await waitFor(() => expect(screen.getByTestId('needs-you-total').textContent).toBe('0 decisions wait on you.'));
+    expect(await screen.findByText('Nothing needs you.')).toBeTruthy();
+    // No red on a zero: red is a threat that waits. The part counts hide
+    // when no part holds items: the sentence states the 0 (seams
+    // 2026-12-06, S7).
+    expect(screen.queryByTestId('needs-you-parts')).toBeNull();
+    expect(screen.getByTestId('needs-you-total').innerHTML).not.toContain('text-danger');
+    expect(screen.queryByTestId('sidebar-needs-you-total')).toBeNull();
     expect(screen.queryByTestId('sidebar-needs-you')).toBeNull();
     expect(screen.queryByTestId('sidebar-needs-you-alerts')).toBeNull();
     expect(screen.queryByTestId('sidebar-needs-you-investigations')).toBeNull();
@@ -157,7 +158,7 @@ describe('One needs-you count on the tile, the badges and the bell', () => {
   });
 
   // NEGATIVE CONTROL. 236 unread hits and no decision: no surface takes the
-  // decision color, and each one still states the hits.
+  // decision color, and the review surfaces still state the hits.
   it('keeps the hits out of the count on every surface', async () => {
     vi.mocked(getNeedsYouCount).mockResolvedValue({
       ...ONE_OF_EACH,
@@ -167,15 +168,16 @@ describe('One needs-you count on the tile, the badges and the bell', () => {
       needs_more_info: 0,
       pending_actions: 0,
       decisions: 0,
+      threat_decisions: 0,
+      housekeeping_decisions: 0,
       review: 236,
       investigations_waiting: 0,
       total: 236,
     });
+    vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [], total: 0, unknown: [] });
     vi.mocked(getNotifications).mockResolvedValue([]);
     mount();
-    await waitFor(() => expect(screen.getByTestId('needs-you-total').textContent).toBe('0'));
-    expect(screen.getByTestId('kpi-needs-you').textContent).toContain('Nothing needs you.');
-    expect(screen.getByTestId('needs-you-line-hits').textContent).toBe('236 shadow hits to review · all unread');
+    await waitFor(() => expect(screen.getByTestId('needs-you-total').textContent).toBe('0 decisions wait on you.'));
     expect(screen.queryByTestId('notif-badge')).toBeNull();
     expect(screen.queryByTestId('sidebar-needs-you')).toBeNull();
     expect(badge('sidebar-review-hits')).toBe(236);

@@ -21,8 +21,8 @@ const MAX_BAR = 26;
 /** The least space for one day label, in pixels. */
 const LABEL_ROOM = 64;
 const TIP_W = 260;
-/** The side padding of the chart box, in pixels: `px-[15px]`. */
-const PAD_X = 15;
+/** The side padding of the chart box, in pixels: `px-4`. */
+const PAD_X = 16;
 /** The top padding of the chart box, in pixels: `pt-3`. */
 const PAD_TOP = 12;
 
@@ -68,7 +68,7 @@ export function RuleDayBars({
     return (
       <Panel className="mt-3">
         <PanelHeader title="Investigations by day" />
-        <div data-testid="rule-day-bars-empty" className="px-[15px] py-3 text-[12.5px] text-dim">
+        <div data-testid="rule-day-bars-empty" className="px-4 py-3 text-body text-dim">
           soc-ai holds no event time for the open false positives of this rule.
         </div>
       </Panel>
@@ -93,9 +93,9 @@ export function RuleDayBars({
     <Panel className="mt-3">
       <PanelHeader
         title="Investigations by day"
-        right={<span className="text-[11.5px] text-faint">UTC days. The bars stack the two groups.</span>}
+        right={<span className="text-meta text-faint">UTC days. The bars stack the two groups.</span>}
       />
-      <div ref={ref} data-testid="rule-day-bars" className="relative px-[15px] pb-2 pt-3">
+      <div ref={ref} data-testid="rule-day-bars" className="relative px-4 pb-2 pt-3">
         <svg
           width={svgW}
           height={svgH}
@@ -105,10 +105,10 @@ export function RuleDayBars({
         >
           {/* The base line and the count of the highest bar. */}
           <line x1={LEFT} x2={LEFT + plot} y1={base} y2={base} stroke="rgb(var(--border-strong))" />
-          <text x={LEFT - 6} y={TOP + 4} textAnchor="end" className="fill-faint font-mono text-[10.5px]">
+          <text x={LEFT - 6} y={TOP + 4} textAnchor="end" className="fill-faint font-mono text-micro">
             {peak.toLocaleString()}
           </text>
-          <text x={LEFT - 6} y={base} textAnchor="end" className="fill-faint font-mono text-[10.5px]">
+          <text x={LEFT - 6} y={base} textAnchor="end" className="fill-faint font-mono text-micro">
             0
           </text>
           {filled.map((d, i) => {
@@ -166,7 +166,7 @@ export function RuleDayBars({
                     x={cx}
                     y={base + 15}
                     textAnchor="middle"
-                    className="fill-faint font-mono text-[10.5px]"
+                    className="fill-faint font-mono text-micro"
                   >
                     {d.day.slice(5)}
                   </text>
@@ -203,18 +203,18 @@ export function RuleDayBars({
             <span className="break-words text-text-2">{dayText(shown)}</span>
           </HoverTip>
         )}
-        <div data-testid="rule-day-legend" className="mt-1.5 flex flex-wrap gap-4 font-mono text-[11px] text-dim">
+        <div data-testid="rule-day-legend" className="mt-1.5 flex flex-wrap gap-4 font-mono text-micro text-dim">
           <span className="flex items-center gap-1.5">
-            <span className="h-[9px] w-[9px] rounded-[2px]" style={{ background: CONFIDENT_COLOR, opacity: 0.8 }} />
+            <span className="h-[9px] w-[9px] rounded-none" style={{ background: CONFIDENT_COLOR, opacity: 0.8 }} />
             Checked evidence {confident.toLocaleString()}
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="h-[9px] w-[9px] rounded-[2px]" style={{ background: WEAK_COLOR }} />
+            <span className="h-[9px] w-[9px] rounded-none" style={{ background: WEAK_COLOR }} />
             Weak evidence {weak.toLocaleString()}
           </span>
           {marked.size > 0 && (
             <span data-testid="rule-day-legend-true-positive" className="flex items-center gap-1.5">
-              <span className="h-[4px] w-[9px] rounded-[1px]" style={{ background: TRUE_POSITIVE_COLOR }} />
+              <span className="h-[4px] w-[9px] rounded-none" style={{ background: TRUE_POSITIVE_COLOR }} />
               True positive
             </span>
           )}

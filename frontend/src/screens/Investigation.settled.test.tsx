@@ -2,7 +2,7 @@
 // "re-run it to get a real verdict". Rendering "VERDICT SETTLED — TAKE ACTION"
 // (ack/escalate) directly under it contradicts that guidance (dogfood
 // 2026-07-15): there is no settled verdict to act on.
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Investigation as Inv } from '../lib/types';
@@ -214,5 +214,70 @@ describe('the settled bar confirm step', () => {
     expect(screen.getByTestId('settled-confirm').textContent).toContain(
       'Acknowledge every unacknowledged alert of this rule.',
     );
+    // RU3f: no route removes an acknowledge, and the form says so.
+    expect(screen.getByTestId('settled-confirm').textContent).toContain(
+      'soc-ai has no undo for this write. Change it in Security Onion.',
+    );
+  });
+});
+
+// Review of the design refresh, M5 (CS3). The bar named the case ids of its
+// escalate as plain text, and the url of each case went unused. When the
+// message goes away, the bar has no record to read. Each case id of the
+// result is a link to its case in Security Onion, as on the action card.
+describe('the case of an escalate from the settled bar', () => {
+  const press = () => {
+    fireEvent.click(screen.getByRole('button', { name: /escalate to case/i }));
+    fireEvent.click(screen.getByRole('button', { name: /confirm escalate/i }));
+  };
+
+  it('links each case that the escalate opened', async () => {
+    vi.mocked(escalateGroup).mockResolvedValue({
+      escalated: 2,
+      failed: 0,
+      total: 2,
+      capped: false,
+      cases: [
+        { id: 'case-7a1', url: 'https://so.example/#/case/case-7a1' },
+        { id: 'case-7a2', url: 'https://so.example/#/case/case-7a2' },
+      ],
+    });
+    mountDrawer();
+    press();
+    const msg = await screen.findByTestId('settled-msg');
+    expect(msg.textContent).toBe('Opened 2 cases for GPL ICMP Large ICMP Packet: case-7a1, case-7a2');
+    expect(within(msg).getByRole('link', { name: 'case-7a1' })).toHaveAttribute('href', 'https://so.example/#/case/case-7a1');
+    expect(within(msg).getByRole('link', { name: 'case-7a2' })).toHaveAttribute('href', 'https://so.example/#/case/case-7a2');
+  });
+
+  it('links the case that an alert is already on', async () => {
+    vi.mocked(escalateGroup).mockResolvedValue({
+      escalated: 0,
+      failed: 0,
+      total: 1,
+      capped: false,
+      already_escalated: 1,
+      existing_cases: [{ id: 'case-3c9', url: 'https://so.example/#/case/case-3c9' }],
+    });
+    mountDrawer();
+    press();
+    const msg = await screen.findByTestId('settled-msg');
+    expect(msg).toHaveTextContent('The alert of GPL ICMP Large ICMP Packet is already on case case-3c9.');
+    expect(within(msg).getByRole('link', { name: 'case-3c9' })).toHaveAttribute('href', 'https://so.example/#/case/case-3c9');
+  });
+
+  it('NEGATIVE CONTROL: a case with no page reads as its id, and an ack names no link', async () => {
+    vi.mocked(escalateGroup).mockResolvedValue({
+      escalated: 1,
+      failed: 0,
+      total: 1,
+      capped: false,
+      cases: [{ id: 'case-7a1', url: null }],
+    });
+    mountDrawer();
+    press();
+    const msg = await screen.findByTestId('settled-msg');
+    expect(msg.textContent).toBe('Opened 1 case for GPL ICMP Large ICMP Packet: case-7a1');
+    expect(within(msg).queryByRole('link')).toBeNull();
   });
 });

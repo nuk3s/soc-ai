@@ -12,7 +12,7 @@ export function upstreamState(c: { ok: boolean; kind?: string }): UpstreamState 
 }
 
 export const UPSTREAM_COLOR: Record<UpstreamState, string> = {
-  ok: '#3fb950',
-  degraded: '#f5a623',
-  down: '#f04438',
+  ok: 'rgb(var(--success))',
+  degraded: 'rgb(var(--warn))',
+  down: 'rgb(var(--danger))',
 };

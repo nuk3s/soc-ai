@@ -23,6 +23,30 @@ describe('plainHeadline', () => {
     expect(plainHeadline('See t_custom_probe.').text).toBe('See the custom probe check.');
   });
 
+  // triage-x7 (review 2026-12-06): the answer read "confirm command
+  // execution (X5-PX6ABvPAn45WM9juR, Rp-cX6ABvPAn45WMoUt2)". The Cited
+  // evidence block holds the ids.
+  it('drops a parenthesis of cited document ids and of known tool names', () => {
+    const cited = ['X5-PX6ABvPAn45WM9juR', 'Rp-cX6ABvPAn45WMoUt2'];
+    expect(
+      plainHeadline('Two documents confirm command execution (X5-PX6ABvPAn45WM9juR, Rp-cX6ABvPAn45WMoUt2).', cited).text,
+    ).toBe('Two documents confirm command execution.');
+    expect(plainHeadline('The host is quiet (host_dossier).').text).toBe('The host is quiet.');
+    expect(plainHeadline('The rule matched (cites X5-PX6ABvPAn45WM9juR).', cited).text).toBe('The rule matched.');
+    expect(plainHeadline('The host shows a pattern (host_alert_profile).').text).toBe('The host shows a pattern.');
+  });
+
+  it('NEGATIVE CONTROL: keeps a CVE, an id that the record does not cite and an unknown word', () => {
+    const cited = ['X5-PX6ABvPAn45WM9juR'];
+    for (const text of [
+      'An exploit attempt (CVE-2023-46604).',
+      'Two documents confirm it (Rp-cX6ABvPAn45WMoUt2).',
+      'A login (svc_backup).',
+    ]) {
+      expect(plainHeadline(text, cited).text).toBe(text);
+    }
+  });
+
   it('keeps a parenthesis of words, an address and a domain', () => {
     const text = 'A login from 10.0.0.5 (a known scanner) to example.com (example.com).';
     expect(plainHeadline(text)).toEqual({ text, paths: [] });

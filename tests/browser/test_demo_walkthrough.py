@@ -53,7 +53,6 @@ _VERDICT_LABEL = {
     "needs_more_info": "Needs info",
 }
 
-
 # --- fixture-derived selectors ------------------------------------------------
 
 
@@ -342,17 +341,22 @@ def test_hunt_console_lists_hunts_and_detail_renders(page: Page, demo_mode_stack
     hunts = fixtures.get("hunts") or []
     assert len(hunts) >= 2, f"expected >=2 seeded hunts, got {len(hunts)}"
 
-    # The Hunt Console lists every seeded hunt by its objective (the row renders
-    # the full objective under CSS truncation, so the text stays in the DOM). A
-    # lead hunt's objective is the long brief the lead writes, so its row names
-    # the lead instead: "Lead 4 hunt: ...".
-    page.goto(f"{base}/app/hunts", wait_until="networkidle")
+    # The Hunt Console lists every seeded hunt. A lead hunt's objective is the
+    # long brief the lead writes, so its row names the lead: "Lead 4 hunt: ...".
+    # Any other row shows the first sentence of the objective with no leading
+    # verb, as the hunt page heading does, and its hover holds the whole
+    # objective (review 2026-12-05, hunt-12).
+    page.goto(f"{base}/app/hunts?tab=hunts", wait_until="networkidle")
     expect(page.get_by_text(_BANNER, exact=False).first).to_be_visible(timeout=_WAIT_MS)
+    rows = page.get_by_test_id("hunt-row-objective")
     for hunt in hunts:
         objective = (hunt.get("objective") or "").strip()
         assert objective, f"seeded hunt {hunt.get('id')} has no objective"
-        label = f"Lead {hunt['lead_id']} hunt" if hunt.get("kind") == "lead" else objective
-        expect(page.get_by_text(label, exact=False).first).to_be_visible(timeout=_WAIT_MS)
+        if hunt.get("kind") == "lead":
+            row = rows.filter(has_text=f"Lead {hunt['lead_id']} hunt")
+        else:
+            row = rows.and_(page.get_by_title(objective, exact=True))
+        expect(row.first).to_be_visible(timeout=_WAIT_MS)
 
     # Opening a hunt shows its recorded narrative and the execution timeline.
     hunt = _seeded_hunt(fixtures)

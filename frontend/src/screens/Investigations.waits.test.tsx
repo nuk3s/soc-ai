@@ -99,18 +99,45 @@ describe('Investigations: the true positives that wait', () => {
     mount('/investigations?range=7d&verdict=true_positive');
     await waitFor(() => expect(lastQuery().tpParts).toBe(true));
     const line = await screen.findByTestId('inv-tp-parts');
-    expect(line.textContent).toBe('14 true positives. 0 wait. 12 are in a decided campaign. 2 are superseded.');
-    expect(line.textContent).toBe(partsSentence(PARTS));
+    // The count line states the total, so the parts line does not repeat it.
+    expect(line.textContent).toBe('0 wait. 12 are in a decided campaign. 2 are superseded.');
+    expect(partsSentence(PARTS)).toBe(`14 true positives. ${line.textContent}`);
     // Nothing waits, so no part wears the danger color.
     expect(line.querySelector('.text-danger')).toBeNull();
   });
 
-  it('states the part that waits in the danger color', async () => {
+  it('states the part that waits in the wait color, never red', async () => {
     listInvestigations.mockResolvedValue(list([row()], { ...PARTS, waiting: 1, total: 15 }));
     mount('/investigations?range=7d&verdict=true_positive');
     const line = await screen.findByTestId('inv-tp-parts');
-    await waitFor(() => expect(line.querySelector('[data-part="waiting"]')?.className).toContain('text-danger'));
+    await waitFor(() => expect(line.querySelector('[data-part="waiting"]')?.className).toContain('text-warn'));
+    expect(line.querySelector('.text-danger')).toBeNull();
     expect(line.querySelector('[data-part="waiting"]')?.textContent).toBe('1 waits.');
+    // An older server sends no split: the part has no link.
+    expect(screen.queryByTestId('inv-tp-waiting-link')).toBeNull();
+  });
+
+  // triage-x3 (review 2026-12-06): "12 wait." in red beside "Needs you 5".
+  // 7 of the 12 waited on the decision of a campaign.
+  it('splits the part that waits by who decides, and opens Needs you from the own part', async () => {
+    listInvestigations.mockResolvedValue(
+      list([row()], {
+        ...PARTS,
+        waiting: 12,
+        total: 26,
+        waitingInCampaign: 7,
+        waitingCampaigns: [{ id: 1, title: 'Campaign 1', investigations: 7 }],
+      }),
+    );
+    mount('/investigations?range=7d&verdict=true_positive');
+    const line = await screen.findByTestId('inv-tp-parts');
+    await waitFor(() => expect(line.textContent).toContain('5 wait on you.'));
+    expect(line.textContent).toContain('7 wait on the decision of campaign 1.');
+    expect(line.textContent).not.toContain('12 wait');
+    expect(screen.getByTestId('inv-tp-waiting-link').getAttribute('href')).toBe(
+      '/investigations?view=needs_you&verdict=true_positive',
+    );
+    expect(line.querySelector('[data-part="waitingCampaign"]')?.className).toContain('text-warn');
   });
 
   it('asks for no parts outside the true positives view', async () => {

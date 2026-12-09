@@ -92,6 +92,11 @@ def _hit(client: TestClient, **fields: Any) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _window(body: dict[str, Any]) -> dict[str, Any]:
+    """The three count keys of the window. ``since`` moves with the clock."""
+    return {k: body["window"][k] for k in ("days", "in_window", "older_unread")}
+
+
 def _seed_window(client: TestClient) -> dict[str, int]:
     """Hits inside the 7 day window, and older ones, read and unread."""
     _shadow_analytic(client)
@@ -112,7 +117,7 @@ def test_the_hit_list_states_the_window_count_and_the_older_unread_count(
 ) -> None:
     _seed_window(client)
     body = client.get("/api/v1/hunts/hits").json()
-    assert body["window"] == {"days": 7, "in_window": 3, "older_unread": 2}
+    assert _window(body) == {"days": 7, "in_window": 3, "older_unread": 2}
     # The list still holds every unread shadow hit at any age. The two counts
     # are the parts of the one total the All chip states.
     assert body["counts"]["all"] == 5
@@ -125,7 +130,7 @@ def test_the_two_counts_follow_the_days_parameter(client: TestClient) -> None:
     body = client.get("/api/v1/hunts/hits?days=30").json()
     # 9 days back: one unread shadow hit, one read shadow hit and one live hit
     # join the window. The hit 40 days back stays outside it.
-    assert body["window"] == {"days": 30, "in_window": 6, "older_unread": 1}
+    assert _window(body) == {"days": 30, "in_window": 6, "older_unread": 1}
     assert body["window"]["in_window"] + body["window"]["older_unread"] == body["counts"]["all"]
 
 
@@ -135,7 +140,7 @@ def test_an_old_read_hit_and_an_old_live_hit_are_in_neither_count(client: TestCl
     _hit(client, born_at=_ago(24 * 9), read_at=_ago(24 * 8))
     _hit(client, spec_id=_SHIPPED, shadow=False, born_at=_ago(24 * 9))
     body = client.get("/api/v1/hunts/hits").json()
-    assert body["window"] == {"days": 7, "in_window": 0, "older_unread": 0}
+    assert _window(body) == {"days": 7, "in_window": 0, "older_unread": 0}
     assert body["counts"]["all"] == 0
 
 
@@ -144,13 +149,13 @@ def test_a_retired_analytic_is_in_neither_count(client: TestClient) -> None:
     _shadow_analytic(client)
     _hit(client, born_at=_ago(2))
     _hit(client, born_at=_ago(24 * 20))
-    assert client.get("/api/v1/hunts/hits").json()["window"] == {
+    assert _window(client.get("/api/v1/hunts/hits").json()) == {
         "days": 7,
         "in_window": 1,
         "older_unread": 1,
     }
     client.post(f"/api/v1/analytics/{_LOCAL}/status", json={"to": "retired", "why": "too noisy"})
-    assert client.get("/api/v1/hunts/hits").json()["window"] == {
+    assert _window(client.get("/api/v1/hunts/hits").json()) == {
         "days": 7,
         "in_window": 0,
         "older_unread": 0,
@@ -160,9 +165,9 @@ def test_a_retired_analytic_is_in_neither_count(client: TestClient) -> None:
 def test_the_window_counts_do_not_follow_the_filter_or_the_page(client: TestClient) -> None:
     """The label is about the block. A chip or a page does not change it."""
     _seed_window(client)
-    full = client.get("/api/v1/hunts/hits").json()["window"]
+    full = _window(client.get("/api/v1/hunts/hits").json())
     for query in ("filter=live", "filter=unread", "filter=shadow", "limit=1", "limit=1&offset=3"):
-        assert client.get(f"/api/v1/hunts/hits?{query}").json()["window"] == full, query
+        assert _window(client.get(f"/api/v1/hunts/hits?{query}").json()) == full, query
 
 
 # ---------------------------------------------------------------------------

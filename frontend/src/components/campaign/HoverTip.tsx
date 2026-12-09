@@ -66,7 +66,7 @@ export function HoverTip({
       ref={tip}
       data-testid={testId}
       role="status"
-      className="pointer-events-none fixed z-[35] rounded-card border border-border-strong bg-surface-3 px-3 py-2 text-[11.5px] shadow-lg"
+      className="pointer-events-none fixed z-[35] rounded-panel border border-border-strong bg-surface-3 px-3 py-2 text-meta shadow-lg"
       style={{ width, left: at?.left ?? 0, top: at?.top ?? 0, visibility: at ? 'visible' : 'hidden' }}
     >
       {children}

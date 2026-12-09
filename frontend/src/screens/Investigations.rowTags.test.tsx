@@ -149,9 +149,9 @@ describe('the group header count', () => {
     expect(header.getAttribute('title')).toBe(
       'This detection has 3 investigations in the list. The count includes the earlier investigations under each row.',
     );
-    expect(screen.getByTestId('group-count-ET SCAN Potential SSH Scan').textContent).toBe(
-      '1 investigation',
-    );
+    // A group of one investigation prints no group line: the line and the
+    // row named the detection two times (triage-x10).
+    expect(screen.queryByTestId('group-count-ET SCAN Potential SSH Scan')).toBeNull();
   });
 
   it('says the count covers the page when the list has more pages', async () => {
@@ -218,8 +218,10 @@ describe('the campaign tag', () => {
     expect(decided.textContent).toContain('True positive');
     expect(decided.textContent).not.toContain('Campaign 7 · Open');
     expect(decided.textContent).not.toMatch(/\bwaits?\b|Waits on you/);
-    // NEGATIVE CONTROL: a campaign with no decision states Open as work.
-    expect(screen.getByTestId('inv-campaign-B').textContent).toBe('Campaign 7 · Open');
+    // NEGATIVE CONTROL: a campaign with no decision states the wait as work.
+    // Amber marks the wait word only, and the name keeps the state Open.
+    expect(screen.getByTestId('inv-campaign-B').textContent).toBe('Campaign 7 · Waits');
+    expect(screen.getByTestId('inv-campaign-B')).toHaveAccessibleName(/^Campaign 7 · Waits: actor-a against web-1\. State: Open\./);
     expect(screen.getByTestId('inv-campaign-B-state').className).toContain('text-warn');
   });
 });

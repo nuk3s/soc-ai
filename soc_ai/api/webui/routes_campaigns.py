@@ -32,7 +32,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from soc_ai.agent import authorized_activity as authorized_decision
 from soc_ai.api.deps import get_elastic, get_settings_dep
 from soc_ai.api.security import identify_caller
-from soc_ai.api.webui._campaign_link import CampaignLinkOut, link_out
+from soc_ai.api.webui import action_rules
+from soc_ai.api.webui import needs_you_facts as ny_facts
+from soc_ai.api.webui._campaign_link import (
+    BeyondMachineOut,
+    CampaignLinkOut,
+    beyond_machine_out,
+    link_out,
+)
 from soc_ai.api.webui._decision_commit import (
     commit_after_record,
     fail_after_record,
@@ -57,7 +64,13 @@ from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.store import authorized_activity as authorized_svc
 from soc_ai.store import leads as leads_store
 from soc_ai.store.auth import utcnow
-from soc_ai.store.models import Campaign, CampaignMember, CampaignRunOverride, Investigation
+from soc_ai.store.models import (
+    Campaign,
+    CampaignMember,
+    CampaignRunOverride,
+    Hunt,
+    Investigation,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -72,6 +85,17 @@ class PartyBriefOut(BaseModel):
     machineKey: str
     name: str | None = None
     address: str | None = None
+
+
+class RowDecisionOut(BaseModel):
+    """The decision in force on a list row: who made it, when, and the
+    reason of a close. The decided row states it as its receipt (walk 3,
+    objects-x8). ``type`` is ``closed``, ``authorized`` or ``case``."""
+
+    type: str
+    reason: str | None = None
+    by: str | None = None
+    at: str | None = None
 
 
 class RowAuthorizationOut(BaseModel):
@@ -268,6 +292,9 @@ class CampaignRowOut(BaseModel):
     lastEvent: str
     members: int
     alerts: int | None = None
+    # The part of ``alerts`` on the pairs whose two ends are parties. The
+    # rest goes to a machine that is no party (objects-w3).
+    partyAlerts: int | None = None
     # ``closed``, ``authorized``, ``case`` or null. ``waitsSince`` is null
     # when the campaign holds a decision.
     decision: str | None = None
@@ -293,6 +320,12 @@ class CampaignRowOut(BaseModel):
     # surface states the span of the campaign to it.
     lastAlertAt: str | None = None
     lastActivity: str | None = None
+    # One horizon after ``lastActivity``: an ``open`` campaign ends after it
+    # with no new activity, and an ``ended`` campaign ended at it. A decision
+    # does not change it (``campaign_svc.ends_at``).
+    endsAt: str | None = None
+    # The decision in force with its analyst, time and reason, else null.
+    decided: RowDecisionOut | None = None
 
 
 class CampaignsOut(BaseModel):
@@ -577,7 +610,7 @@ class CampaignEventsOut(BaseModel):
 class CampaignDecisionOut(BaseModel):
     """The decision of the analyst. ``type`` is ``closed``, ``authorized`` or
     ``case``. ``reason`` is the reason of a close: ``handled_outside``,
-    ``accepted_risk`` or ``test_over``."""
+    ``accepted_risk``, ``test_over`` or ``false_positive``."""
 
     type: str
     reason: str | None = None
@@ -651,7 +684,14 @@ class CampaignRecordOut(BaseModel):
 
 class BeyondOut(BaseModel):
     """One true positive investigation beyond the authorization. ``why`` is
-    ``source``, ``target``, ``expired`` or ``machine``."""
+    ``source``, ``target``, ``expired`` or ``machine``. ``machine`` is the
+    machine behind a ``source``, ``target`` or ``machine`` reason, or null
+    when the reason names none.
+
+    ``waits`` is true when the investigation waits on the analyst by the rule
+    of Needs you. ``actions`` counts its waiting actions. ``action`` is the
+    action that its Needs you row states, with what the action writes, or
+    null when nothing waits."""
 
     runId: str
     label: str
@@ -659,6 +699,10 @@ class BeyondOut(BaseModel):
     sourceKey: str | None = None
     targetKey: str | None = None
     why: str
+    machine: BeyondMachineOut | None = None
+    waits: bool = False
+    actions: int = 0
+    action: ny_facts.NeedsYouActionOut | None = None
 
 
 class ExcludedOut(BaseModel):
@@ -711,7 +755,15 @@ class HuntAnswerOut(BaseModel):
     ``outcome`` is ``new_activity``: a threat finding names a machine of the
     campaign, ``continues``: a finding repeats the known activity of the
     campaign, or ``no_new_event``. ``findingTitle`` names the finding behind
-    the first two. ``huntAt`` is the time that the hunt started."""
+    the first two. ``huntAt`` is the time that the hunt started.
+
+    For ``new_activity``, ``findingRunId`` names the investigation of the
+    finding, as the hunt page shows it, read at request time.
+    ``findingVerdict`` and ``findingConfidence`` are its verdict once it
+    completed, else null. ``findingWaits`` is true for a true positive that
+    waits on the analyst by the rule of Needs you. The answer row stores no
+    verdict: a Re-run or an override of the investigation moves these at once.
+    """
 
     huntId: str
     huntAt: str | None = None
@@ -719,10 +771,16 @@ class HuntAnswerOut(BaseModel):
     outcome: str
     findingOrdinal: int | None = None
     findingTitle: str | None = None
+    findingRunId: str | None = None
+    findingVerdict: str | None = None
+    findingConfidence: float | None = None
+    findingWaits: bool = False
 
 
 class CampaignOut(BaseModel):
-    """One campaign. A merged or withdrawn campaign has empty sections.
+    """One campaign. A merged or withdrawn campaign has empty sections. A
+    withdrawn campaign keeps ``excluded`` as the record of its exclusions.
+    The route refuses an Include on a withdrawn campaign.
 
     ``decision`` is null while the campaign waits on the analyst. ``state``
     is the one state that the console shows: the decision in force, else the
@@ -773,6 +831,13 @@ class CampaignOut(BaseModel):
     # The later of ``lastEvent`` and ``events.lastAlertAt``: each surface
     # states the span of the campaign to it.
     lastActivity: str | None = None
+    # One horizon after ``lastActivity`` for an ``open`` or an ``ended``
+    # campaign, else null (``campaign_svc.ends_at``).
+    endsAt: str | None = None
+    # True when the next wake of the campaign hunt loop starts a hunt for the
+    # campaign (``campaign_hunt.hunt_due``). The answer of a decision states
+    # the hunt that the decision starts (w15). False with the loop off.
+    huntDue: bool = False
 
 
 def _iso(at: datetime | None) -> str | None:
@@ -796,6 +861,7 @@ def _row_out(row: campaign_svc.CampaignRow) -> CampaignRowOut:
         lastEvent=_iso_utc(row.last_event),
         members=row.members,
         alerts=row.alerts,
+        partyAlerts=row.party_alerts,
         decision=row.decision,
         state=row.state,
         waitsSince=_iso(row.waits_since),
@@ -818,6 +884,17 @@ def _row_out(row: campaign_svc.CampaignRow) -> CampaignRowOut:
         alertsBehind=row.alerts_behind,
         lastAlertAt=_iso(row.last_alert_at),
         lastActivity=_iso_utc(row.last_activity),
+        endsAt=_iso(campaign_svc.ends_at(row.status, row.last_activity)),
+        decided=(
+            RowDecisionOut(
+                type=row.decided.type,
+                reason=row.decided.reason,
+                by=row.decided.by,
+                at=_iso(row.decided.at),
+            )
+            if row.decided is not None
+            else None
+        ),
     )
 
 
@@ -1165,6 +1242,7 @@ def _campaign_out(
                 sourceKey=b.source_key,
                 targetKey=b.target_key,
                 why=b.why,
+                machine=beyond_machine_out(b.machine),
             )
             for b in view.beyond
         ],
@@ -1191,6 +1269,7 @@ def _campaign_out(
         hunts=[_hunt_out(h) for h in hunts],
         sinceDecision=since_out(view.since_decision),
         lastActivity=_iso_utc(view.last_activity),
+        endsAt=_iso(campaign_svc.ends_at(view.status, view.last_activity)),
     )
 
 
@@ -1226,7 +1305,7 @@ async def get_campaign(
     async with request.app.state.db_sessionmaker() as db:
         fresh = await campaign_svc.ensure_fresh(db, audit=getattr(request.app.state, "audit", None))
         await campaign_svc.refresh_events(db, campaign_id, elastic, settings)
-        return await _read_out(db, campaign_id, fresh=fresh)
+        return await _read_out(db, campaign_id, fresh=fresh, state=request.app.state)
 
 
 async def _reopen_hunt(
@@ -1273,12 +1352,107 @@ async def _reopen_hunt(
     )
 
 
+def _hunt_loop_on(state: Any) -> bool:
+    """Whether the campaign hunt loop runs: ``lead_auto_hunt`` on, and no demo (main.py)."""
+    settings = getattr(state, "settings", None)
+    return (
+        getattr(settings, "lead_auto_hunt", False) is True
+        and getattr(settings, "soc_ai_demo", False) is not True
+    )
+
+
 def _not_found() -> Exception:
     return api_error(404, "campaign_not_found", "No campaign has this id. Open the campaign list.")
 
 
-async def _read_out(db: AsyncSession, campaign_id: int, *, fresh: bool) -> CampaignOut:
-    """The API form of one campaign as the store holds it, or 404."""
+async def _answer_findings(db: AsyncSession, answers: list[HuntAnswerOut], *, state: Any) -> None:
+    """Set the investigation of the finding on each answer of new activity (CB3).
+
+    The investigation is the one that the hunt page shows for the finding
+    (``routes_hunts._finding_runs``). A finding of a false positive raised the
+    alarm of new activity on the campaign page (dogfood 2026-11-22, C10).
+    ``state`` is the app state: the rule of Needs you asks the grid through it
+    whether the anchor of an alert is a Security Onion alert.
+    """
+    wanted = [
+        a
+        for a in answers
+        if a.outcome == hunt_answers.NEW_ACTIVITY and a.findingOrdinal is not None
+    ]
+    if not wanted:
+        return
+    from soc_ai.api.webui.routes_hunts import (  # noqa: PLC0415 - routes_hunts reads this module
+        _finding_runs,
+    )
+    from soc_ai.api.webui.routes_meta import waiting_of  # noqa: PLC0415 - cycle
+
+    hunts = {
+        str(h.id): h
+        for h in (
+            await db.scalars(select(Hunt).where(Hunt.id.in_(sorted({a.huntId for a in wanted}))))
+        ).all()
+    }
+    runs: dict[str, dict[int, Any]] = {}
+    chosen: dict[str, Investigation] = {}
+    for answer in wanted:
+        hunt = hunts.get(answer.huntId)
+        if hunt is None:
+            continue
+        if answer.huntId not in runs:
+            runs[answer.huntId] = await _finding_runs(db, hunt, state=state)
+        found = runs[answer.huntId].get(int(answer.findingOrdinal or 0))
+        inv = found.inv if found is not None else None
+        if inv is None:
+            continue
+        answer.findingRunId = str(inv.id)
+        chosen[str(inv.id)] = inv
+        if inv.status == "complete" and inv.is_fallback is not True and inv.verdict:
+            answer.findingVerdict = str(inv.verdict)
+            answer.findingConfidence = inv.confidence
+    standing = [inv for inv in chosen.values() if action_rules.run_requests(inv)]
+    waits = await waiting_of(db, standing, state=state) if standing else {}
+    for answer in wanted:
+        answer.findingWaits = answer.findingRunId in waits
+
+
+async def _beyond_waits(db: AsyncSession, beyond: list[BeyondOut], *, state: Any) -> None:
+    """Set the action that waits on each investigation beyond the authorization (CB4).
+
+    The facts are those of its Needs you row (``routes_meta._investigation_items``):
+    the action with the largest effect, else the step that the investigation
+    page offers for a true positive that waits with no action that the console
+    can execute (:func:`ny_facts.no_action_action`).
+    The header stated that an investigation waits, and the action was only on
+    the investigation page (dogfood 2026-11-22, C11).
+    """
+    if not beyond:
+        return
+    from soc_ai.api.webui.routes_meta import waiting_of  # noqa: PLC0415 - cycle
+
+    runs = (
+        await db.scalars(
+            select(Investigation).where(Investigation.id.in_(sorted({b.runId for b in beyond})))
+        )
+    ).all()
+    standing = [inv for inv in runs if action_rules.run_requests(inv)]
+    waiting = await waiting_of(db, standing, state=state) if standing else {}
+    for row in beyond:
+        if row.runId not in waiting:
+            continue
+        acts = waiting[row.runId]
+        row.waits = True
+        row.actions = len(acts)
+        run = next(inv for inv in standing if inv.id == row.runId)
+        row.action = ny_facts.waiting_action(acts) if acts else ny_facts.no_action_action(run)
+
+
+async def _read_out(
+    db: AsyncSession, campaign_id: int, *, fresh: bool, state: Any = None
+) -> CampaignOut:
+    """The API form of one campaign as the store holds it, or 404.
+
+    ``state`` is the app state, for the rule of Needs you on the page.
+    """
     view = await campaign_svc.get_campaign(db, campaign_id)
     if view is None:
         raise _not_found()
@@ -1294,11 +1468,17 @@ async def _read_out(db: AsyncSession, campaign_id: int, *, fresh: bool) -> Campa
     if out.sinceDecision is not None and view.since_decision is not None:
         out.sinceDecision.reopenHunt = await _reopen_hunt(db, view.since_decision, hunt_rows)
     out.case = await _case_out(db, campaign_id)
+    await _beyond_waits(db, out.beyond, state=state)
     # A merged or a withdrawn campaign has empty sections.
     if view.status not in (campaign_svc.STATUS_MERGED, campaign_svc.STATUS_WITHDRAWN):
+        # The cap is the cap of the loop: a hunt behind a full cap is not due (X15).
+        out.huntDue = _hunt_loop_on(state) and await campaign_hunt.hunt_due(
+            db, campaign_id, cap=campaign_hunt.loop_cap(getattr(state, "settings", None))
+        )
         family = await campaign_hunt.family(db, campaign_id)
         views = await hunt_answers.answers_of(db, hunt_answers.SUBJECT_CAMPAIGN, family)
         out.answers = [_answer_out(v) for v in views]
+        await _answer_findings(db, out.answers, state=state)
         outcomes = {a.huntId: a.outcome for a in out.answers}
         for hunt in out.hunts:
             hunt.answer = outcomes.get(hunt.id)
@@ -1399,7 +1579,7 @@ class CloseIn(BaseModel):
     """A close of a campaign. ``acknowledge`` acknowledges the alerts of the
     close scope in Security Onion after the close."""
 
-    reason: Literal["handled_outside", "accepted_risk", "test_over"]
+    reason: Literal["handled_outside", "accepted_risk", "test_over", "false_positive"]
     note: str = Field(default="", max_length=2000)
     acknowledge: bool = False
 
@@ -1603,7 +1783,7 @@ async def close_campaign(
             request, db, AUDIT_SESSION, "campaign_closed", closed, by=by, action="close"
         )
         await _close_campaign_leads(db, campaign_id, leads_store.CAMPAIGN_CLOSED_REASON)
-        out = await _read_out(db, campaign_id, fresh=fresh)
+        out = await _read_out(db, campaign_id, fresh=fresh, state=request.app.state)
     if body.acknowledge:
         background.add_task(_acknowledge_after_close, request, campaign_id, elastic, settings, by)
     return out
@@ -1652,7 +1832,7 @@ async def acknowledge_campaign(
     async with request.app.state.db_sessionmaker() as db:
         db.add(decisions.change(campaign_id, decisions.CHANGE_ACKNOWLEDGED, detail, utcnow()))
         await db.commit()
-        return await _read_out(db, campaign_id, fresh=fresh)
+        return await _read_out(db, campaign_id, fresh=fresh, state=request.app.state)
 
 
 def _refuse_closed(row: Campaign) -> None:
@@ -1714,7 +1894,7 @@ async def reopen_campaign(request: Request, campaign_id: int, body: ReopenIn) ->
             {"campaign_id": campaign_id, "title": row.title, "note": note, **held},
             by,
         )
-        return await _read_out(db, campaign_id, fresh=fresh)
+        return await _read_out(db, campaign_id, fresh=fresh, state=request.app.state)
 
 
 # ── The authorization of a campaign ────────────────────────────────────────
@@ -2005,7 +2185,7 @@ async def authorize_campaign(request: Request, campaign_id: int, body: Authorize
         )
         await campaign_auth.mark_inside(db, audit, scope, invs, now=now)
         await _close_campaign_leads(db, campaign_id, leads_store.CAMPAIGN_AUTHORIZED_REASON)
-        return await _read_out(db, campaign_id, fresh=fresh)
+        return await _read_out(db, campaign_id, fresh=fresh, state=request.app.state)
 
 
 @router.post("/campaigns/{campaign_id}/revoke-authorization", response_model=CampaignOut)
@@ -2049,7 +2229,7 @@ async def revoke_campaign_authorization(
                 409, "no_authorization", "This campaign holds no authorization to revoke."
             )
         await revoke_campaign_record(request, db, record.id, reason=reason, by=by, now=now)
-        return await _read_out(db, campaign_id, fresh=fresh)
+        return await _read_out(db, campaign_id, fresh=fresh, state=request.app.state)
 
 
 # ── Exclude and include ────────────────────────────────────────────────────
@@ -2113,7 +2293,40 @@ async def _refuse_overridden(db: AsyncSession, run_id: str) -> None:
 
 async def _fresh_out(request: Request, db: AsyncSession, campaign_id: int) -> CampaignOut:
     fresh = await campaign_svc.ensure_fresh(db, audit=getattr(request.app.state, "audit", None))
-    return await _read_out(db, campaign_id, fresh=fresh)
+    return await _read_out(db, campaign_id, fresh=fresh, state=request.app.state)
+
+
+class ExcludeScopeOut(BaseModel):
+    """What an exclusion does to the campaign. ``withdraws`` is true when the
+    campaign is then withdrawn. ``only`` is true when the investigation is the
+    only investigation that the campaign holds. ``decided`` is true when the
+    campaign holds a decision: a withdrawal leaves that decision on no
+    investigation, and soc-ai has no undo for a withdrawal (Y1)."""
+
+    withdraws: bool
+    only: bool
+    decided: bool = False
+
+
+@router.get("/campaigns/{campaign_id}/exclude-scope", response_model=ExcludeScopeOut)
+async def campaign_exclude_scope(request: Request, campaign_id: int, runId: str) -> ExcludeScopeOut:
+    """What an exclusion of ``runId`` does to the campaign, for the confirm.
+
+    A dry run of the rebuild with the investigation excluded: the rule that
+    decides a withdrawal after the press decides here. It writes nothing.
+
+    Refusals: 404 ``campaign_not_found`` and ``not_in_campaign``.
+    """
+    async with request.app.state.db_sessionmaker() as db:
+        await campaign_svc.ensure_fresh(db, audit=getattr(request.app.state, "audit", None))
+        row = await db.get(Campaign, campaign_id)
+        if row is None:
+            raise _not_found()
+        decided = row.decision is not None
+        scope = await campaign_svc.exclude_scope(db, campaign_id, runId.strip())
+    if scope is None:
+        raise api_error(404, "not_in_campaign", "This investigation is not in this campaign.")
+    return ExcludeScopeOut(withdraws=scope.withdraws, only=scope.only, decided=decided)
 
 
 @router.post("/campaigns/{campaign_id}/exclude", response_model=CampaignOut)
@@ -2278,8 +2491,15 @@ async def undo_override(request: Request, campaign_id: int, run_id: str) -> Camp
     links place it. The audit record ``campaign_override_undone`` is written
     before the commit.
 
-    Refusals: 404 ``campaign_not_found`` and ``no_override``; 503
-    ``audit_unavailable``.
+    The undo of an exclusion on a withdrawn campaign is refused, and it
+    changes nothing. The rebuild takes a withdrawn campaign again only for
+    the draft that holds its seed. A seed write from this press could bring
+    back another withdrawn campaign with its authorization (lab round, Y1).
+    soc-ai handles each excluded investigation of a withdrawn campaign as an
+    investigation of its own.
+
+    Refusals: 404 ``campaign_not_found`` and ``no_override``; 409
+    ``campaign_withdrawn``; 503 ``audit_unavailable``.
     """
     by = await identify_caller(request)
     async with request.app.state.db_sessionmaker() as db:
@@ -2295,6 +2515,16 @@ async def undo_override(request: Request, campaign_id: int, run_id: str) -> Camp
         if held is None:
             raise api_error(
                 404, "no_override", "This campaign holds no exclusion or inclusion of it."
+            )
+        if (
+            held.type == campaign_svc.OVERRIDE_EXCLUDED
+            and row.status == campaign_svc.STATUS_WITHDRAWN
+        ):
+            raise api_error(
+                409,
+                "campaign_withdrawn",
+                "The campaign is withdrawn. soc-ai handles the investigation as an "
+                "investigation of its own.",
             )
         payload = {
             "campaign_id": campaign_id,
@@ -2330,6 +2560,7 @@ __all__ = [
     "CampaignsOut",
     "CloseIn",
     "CloseScopeOut",
+    "ExcludeScopeOut",
     "OverrideIn",
     "PartyBriefOut",
     "ReopenIn",
@@ -2338,6 +2569,7 @@ __all__ = [
     "authorize_campaign",
     "campaign_authorize_draft",
     "campaign_close_scope",
+    "campaign_exclude_scope",
     "close_campaign",
     "exclude_from_campaign",
     "get_campaign",

@@ -108,3 +108,51 @@ describe('Needs you: the standing rule decisions', () => {
     expect(forbiddenWords(container)).toEqual([]);
   });
 });
+
+// RU1: a rule that an analyst left open is in no row of Needs you. A second
+// fold is the path to its page.
+describe('Needs you: the rules left open', () => {
+  const LEFT = 'ET GAMES Example client update';
+  const WITH_LEFT: RuleDecisionList = {
+    standing: [],
+    ended: [],
+    leftOpen: [
+      {
+        id: 12,
+        ruleKey: ruleKeyOf(LEFT),
+        ruleName: LEFT,
+        decision: 'leave_open',
+        by: 'ana',
+        at: '2026-11-14T12:00:00Z',
+        endsAt: '2026-12-14T12:00:00Z',
+      },
+    ],
+  };
+
+  it('lists each rule with its end date and the link of its page', async () => {
+    vi.mocked(getRuleDecisions).mockResolvedValue(WITH_LEFT);
+    mount();
+    const fold = await screen.findByTestId('needs-you-left-open');
+    expect(fold).toHaveAttribute('data-open', 'false');
+    expect(fold).toHaveTextContent('Rules left open');
+    // NEGATIVE CONTROL: a rule left open is no standing decision.
+    expect(screen.queryByTestId('needs-you-standing')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Rules left open' }));
+    const rows = await screen.findAllByTestId('needs-you-left-open-row');
+    expect(rows).toHaveLength(1);
+    expect(within(rows[0]).getByTestId('needs-you-left-open-facts')).toHaveTextContent(
+      'Out of Needs you until 2026-12-14 12:00 UTC. ana left it open at 2026-11-14 12:00 UTC.',
+    );
+    expect(within(rows[0]).getByRole('link', { name: /Open the rule/ })).toHaveAttribute(
+      'href',
+      `/needs-you/rule/${ruleKeyOf(LEFT)}`,
+    );
+  });
+
+  // NEGATIVE CONTROL: an older server sends no list, and the fold is absent.
+  it('is absent when the server sends no list', async () => {
+    mount();
+    await screen.findByTestId('needs-you-standing');
+    expect(screen.queryByTestId('needs-you-left-open')).toBeNull();
+  });
+});

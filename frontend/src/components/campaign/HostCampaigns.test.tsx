@@ -38,6 +38,13 @@ describe('HostCampaigns', () => {
     expect(forbiddenWords(strip)).toEqual([]);
   });
 
+  // Walk 3, objects-x4: the list row read "0 alerts" and this line read
+  // "903 alerts" for one campaign. Both now state the one phrase.
+  it('states the alerts between the parties as the list row does', () => {
+    mount(<HostCampaigns campaigns={[{ ...HOST_CAMPAIGNS[0], alerts: 903, partyAlerts: 0 }]} />);
+    expect(screen.getByTestId('host-campaign-alerts').textContent).toBe('903 alerts, all outside the parties');
+  });
+
   it('names each role in words', () => {
     const roles: [HostCampaignRole, string][] = [
       ['actor', 'Actor'],
@@ -75,7 +82,10 @@ describe('HostCampaigns', () => {
     );
     const [waits, closed] = screen.getAllByTestId('host-campaign');
     const chip = within(waits).getByTestId('campaign-state');
-    expect(chip.textContent).toBe('Open');
+    // The block states the activity by its period, so a campaign that waits
+    // reads "Waits" in the warning tone (review 2026-12-06, objects-r3).
+    expect(chip.textContent).toBe('Waits');
+    expect(chip).toHaveAttribute('data-tone', 'waits');
     expect(chip).toHaveAttribute('data-waits', 'true');
     expect(within(closed).getAllByTestId('campaign-state').map((c) => c.textContent)).toEqual(['Closed']);
     expect(within(closed).queryByText('Ended')).toBeNull();
@@ -98,5 +108,36 @@ describe('HostCampaigns', () => {
       expect(container).toBeEmptyDOMElement();
       unmount();
     }
+  });
+});
+
+describe('the window of the campaigns block', () => {
+  // WI6: the block states its fixed window. The walk of production
+  // 2026-11-23 (P12) found "every active campaign" above a campaign marked
+  // Closed. The server lists each campaign of the machine that is not
+  // withdrawn or merged, with any decision (soc_ai/campaigns/service.py,
+  // campaigns_of_machine). The window is the word "all time" beside the
+  // title, with the rule in its hover: the sentence repeated the fixed-window
+  // rule of the facts line of the header (review 2026-12-06, objects-r5).
+  const RULE =
+    'Every campaign of this host that is not withdrawn or merged. The 24h and 7d buttons do not change this list.';
+
+  it('states its fixed window in visible text, with the rule in the hover', () => {
+    mount(<HostCampaigns campaigns={HOST_CAMPAIGNS} />);
+    const scope = screen.getByTestId('host-campaigns-window');
+    expect(scope.textContent).toBe('All time');
+    expect(scope).toHaveAttribute('title', RULE);
+    expect(screen.queryByText(/^Fixed window:/)).toBeNull();
+  });
+
+  it('states a window that holds a closed campaign', () => {
+    const closed = { ...HOST_CAMPAIGNS[1], id: 9, title: 'actor-c against web-1', state: 'closed' as const };
+    mount(<HostCampaigns campaigns={[HOST_CAMPAIGNS[0], closed]} />);
+    const [, row] = screen.getAllByTestId('host-campaign');
+    expect(within(row).getByTestId('campaign-state').textContent).toBe('Closed');
+    const note = screen.getByTestId('host-campaigns-window').getAttribute('title') ?? '';
+    expect(note).toBe(RULE);
+    // NEGATIVE CONTROL: no word of the note claims that each campaign is active.
+    expect(note).not.toMatch(/\bactive\b/);
   });
 });

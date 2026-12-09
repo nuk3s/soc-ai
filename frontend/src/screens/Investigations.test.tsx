@@ -253,6 +253,42 @@ describe('Investigations pipeline_error deep link', () => {
     ).toBeTruthy();
   });
 
+  // Walk 2026-11-23, Q14: "Investigate again" on an old alert put one
+  // investigation in progress in the last 24 hours. The screen landed on 24
+  // hours and hid the 38 other investigations until the new one finished.
+  it('does not let an investigation in progress narrow the landing window', async () => {
+    const now = new Date().toISOString();
+    const nineDaysAgo = new Date(Date.now() - 9 * 86_400_000).toISOString();
+    const running = row({ id: 'RUN', alertId: 'ev-run', status: 'running', ts: now });
+    listInvestigations
+      .mockResolvedValueOnce(list([running], { total: 1, running: 1, totalAll: 39 })) // the 24h default
+      .mockResolvedValueOnce(list([row({ ts: nineDaysAgo })], { total: 38, totalAll: 39 })) // the probe
+      .mockResolvedValue(list([running, row({ ts: nineDaysAgo })], { total: 39, running: 1, totalAll: 39 }));
+    mount('/investigations');
+    expect(await screen.findByText(/39 investigations in the last 30 days · 1 in progress/)).toBeTruthy();
+    // The probe reads the newest investigation that is not in progress.
+    const probe = listInvestigations.mock.calls[1][0];
+    expect(probe.limit).toBe(1);
+    expect(probe.status).toEqual(['complete', 'error', 'interrupted', 'cancelled']);
+  });
+
+  it('NEGATIVE CONTROL: a finished investigation in the default window keeps the window', async () => {
+    const running = row({ id: 'RUN', alertId: 'ev-run', status: 'running' });
+    listInvestigations.mockResolvedValue(list([running, row({})], { total: 2, running: 1, totalAll: 39 }));
+    mount('/investigations');
+    expect(await screen.findByText(/2 investigations in the last 24 hours · 1 in progress/)).toBeTruthy();
+    expect(listInvestigations).toHaveBeenCalledTimes(1);
+  });
+
+  it('NEGATIVE CONTROL: an investigation in progress that is every investigation keeps the window', async () => {
+    listInvestigations.mockResolvedValue(
+      list([row({ id: 'RUN', status: 'running' })], { total: 1, running: 1, totalAll: 1 }),
+    );
+    mount('/investigations');
+    expect(await screen.findByText(/1 investigation in the last 24 hours · 1 in progress/)).toBeTruthy();
+    expect(listInvestigations).toHaveBeenCalledTimes(1);
+  });
+
   it('stays on the default window when the default window holds runs', async () => {
     listInvestigations.mockResolvedValue(list([row({})], { total: 1, totalAll: 4 }));
     mount('/investigations');
@@ -335,6 +371,12 @@ describe('Investigations selection does not cost the filters', () => {
     await screen.findByText('GPL ICMP Large ICMP Packet');
     fireEvent.change(screen.getByLabelText('Search investigations'), { target: { value: 'icmp' } });
     await waitFor(() => expect(lastQuery().q).toBe('icmp'));
+    // The rows of the old search give their place to the dim rows until the
+    // read of the new search lands (round 8, old-rows).
+    await waitFor(() => {
+      expect(screen.queryByTestId('skeleton-rows')).toBeNull();
+      expect(screen.getByText('GPL ICMP Large ICMP Packet')).toBeTruthy();
+    });
 
     fireEvent.click(screen.getAllByRole('checkbox')[1]);
     expect(await screen.findByText(/selected/i)).toBeTruthy();

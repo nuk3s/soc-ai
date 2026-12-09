@@ -66,10 +66,10 @@ RUN_TIME = datetime(2026, 8, 26, 14, 0, 0, tzinfo=UTC)
 # Expected catalogue shape. Bump these deliberately when scenarios are added —
 # an accidental drop (a file that stopped parsing, a scenario deleted in a
 # merge) otherwise shows up as a silent recall change with no code behind it.
-EXPECTED_TOTAL = 25
-EXPECTED_ATTACKS = 17
-EXPECTED_BENIGN = 8
-EXPECTED_BY_TIER = {"easy": 6, "medium": 10, "hard": 9}
+EXPECTED_TOTAL = 30
+EXPECTED_ATTACKS = 23
+EXPECTED_BENIGN = 7
+EXPECTED_BY_TIER = {"easy": 6, "medium": 15, "hard": 9}
 
 # The catalogue's internal-host convention.
 INTERNAL_NET = ipaddress.ip_network("10.0.0.0/8")

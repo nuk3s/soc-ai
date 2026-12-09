@@ -1,5 +1,6 @@
+import { usePageScroll } from '../lib/pageScroll';
+import { useBackLinkClick } from '../lib/backLink';
 import {
-  AlertTriangle,
   ChevronDown,
   ChevronLeft,
   Crosshair,
@@ -14,25 +15,24 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { type ReactNode, Suspense, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
-import { HuntKindBadge, RecordedRunChip, SyntheticEvalBadge } from '../components/Badges';
+import { type ReactNode, Suspense, useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { RecordedRunChip, SyntheticEvalBadge } from '../components/Badges';
 import { CampaignChip } from '../components/campaign/CampaignChip';
-import { ConfidenceRing } from '../components/ConfidenceRing';
 import { Definition } from '../components/Definition';
 import { DocumentChip } from '../components/DocumentDrawer';
 import { DraftDetectionPane } from '../components/DraftDetectionPane';
 import { EventTimelinePanel, eventTimelineMeta } from '../components/EventTimeline';
-import { DEGRADED_FALLBACK_NOTE, HuntDegradedChip } from '../components/HuntDegradedChip';
+import { HuntDegradedChip } from '../components/HuntDegradedChip';
+import { HuntBrief, briefAsksHuntAgain, leadIsClosed } from '../components/hunt/HuntBrief';
 import { LeadTimeline } from '../components/LeadTimeline';
 import { Markdown } from '../components/Markdown';
 import { Panel, PanelHeader } from '../components/Panel';
 import {
   ErrorState,
   Freshness,
-  LoadingState,
   NotFoundState,
-  Spinner,
+  ObjectSkeleton,
   StaleNotice,
 } from '../components/States';
 import { AnalyticPins, entityLine } from '../components/AnalyticPins';
@@ -51,19 +51,17 @@ import {
   getHunts,
   getLead,
   isNotFound,
+  huntLead,
   promoteFinding,
   startHuntConsole,
 } from '../lib/api';
 import { DISMISS_REASONS, DismissLeadForm, heldByCampaign, openThreatTitles } from '../components/LeadsStrip';
-import { campaignLeadSentence } from '../lib/leadWords';
-import {
-  HELD_FINDING_OPEN_TITLE,
-  HUNT_IN_CAMPAIGN,
-  HUNT_ON_CHANGE,
-  heldFindingSentence,
-} from '../lib/campaignWords';
-import { FlowStrip } from '../components/FlowStrip';
+import { campaignLeadSentence, huntAgainClose, huntAgainWords, leadPrimary, verdictToDecide } from '../lib/leadWords';
+import { LeadVerdictAsk } from '../components/LeadVerdictAsk';
+import type { LeadDecisionFields } from '../lib/leadDecisions';
+import { HELD_FINDING_OPEN_TITLE, heldFindingSentence } from '../lib/campaignWords';
 import { useTabTitle } from '../lib/useTabTitle';
+import { useOptionalShell } from '../shell/ShellContext';
 import { type FlowFinding, type FlowHunt, findingInvestigation, huntFlow } from '../lib/flowSteps';
 import { useDemo } from '../lib/demo';
 import { entityPath } from '../lib/entityPath';
@@ -71,22 +69,32 @@ import { huntHosts } from '../lib/huntGraph';
 import { HUNT_STATUS } from '../lib/statusMeta';
 import {
   type HuntOutcomeKey,
-  chipProps,
   confidenceText,
   confidenceWord,
   huntOutcome,
-  huntStopLabel,
   outcomeLabel,
   outcomeMeta,
-  threatCountSentence,
   verdictLabel,
   verdictMeta,
 } from '../lib/labels';
-import { firstSentence, objectiveHeadline } from '../lib/text';
-import { HUNT_KIND, SEVERITY, TIMELINE_GROUP_COLOR, tint } from '../lib/tokens';
+import {
+  CATALOG_ACTOR,
+  answerSplit,
+  briefTitle,
+  flagWords,
+  findingCardId,
+  huntPageName,
+  isRunFailure,
+  leadBarSentence,
+  narrativeHasMore,
+  pageOutcome,
+  stopSentence,
+  TOPBAR_NAME_CHARS,
+} from '../lib/huntBrief';
+import { objectiveHeadline } from '../lib/text';
+import { SEVERITY, TIMELINE_GROUP_COLOR, tint } from '../lib/tokens';
 import {
   ACTION_OPEN_INVESTIGATION,
-  CHIP_LEAD,
   CHIP_MITRE,
   CHIP_SEVERITY,
   COUNT_AFFECTED_HOSTS,
@@ -97,7 +105,6 @@ import {
   DIFF_PERSISTING,
   DIFF_NOT_REPORTED,
   DIFF_STRIP,
-  DISPOSITION,
   STEP_DETAIL,
   huntStatusTitle,
 } from '../lib/tooltips';
@@ -107,6 +114,12 @@ import { useChatScope } from '../lib/chatScope';
 import { stepTimeUtc, utcTimesInText } from '../lib/timeRange';
 import { plainText } from '../lib/headline';
 import { ToolText } from '../components/ToolText';
+import { huntShortName, newestHuntBarLine, stripHuntVerb } from '../lib/huntBrief';
+import { Button, ButtonLink } from '../components/ui/Button';
+import { CountBadge, DataToken, StateChip, stateTone } from '../components/ui/Chip';
+import { INLINE_LINK, NavArrow } from '../components/ui/NavArrow';
+import { pageFrame } from '../components/ui/PageFrame';
+import { SectionHead } from '../components/ui/SectionHead';
 import type {
   FindingInvestigationStatus,
   HuntDetailData,
@@ -139,8 +152,8 @@ function VisualsSkeleton() {
   return (
     <Panel className="animate-pulse">
       <div className="h-[220px] p-4">
-        <div className="mb-3 h-3 w-40 rounded bg-surface-3" />
-        <div className="h-[168px] rounded bg-surface-2" />
+        <div className="mb-3 h-3 w-40 rounded-chip bg-surface-3" />
+        <div className="h-[168px] rounded-chip bg-surface-2" />
       </div>
     </Panel>
   );
@@ -151,7 +164,7 @@ function StatusPill({ status }: { status: HuntStatus }) {
   return (
     <span
       title={huntStatusTitle(status)}
-      className="flex items-center gap-1.5 rounded-chip border px-2 py-0.5 text-[11.5px] font-semibold"
+      className="flex items-center gap-1.5 rounded-chip border px-2 py-0.5 text-meta font-semibold"
       style={{ color: m.color, borderColor: `${m.color}55`, background: `${m.color}14` }}
     >
       <span
@@ -171,50 +184,26 @@ function StatusPill({ status }: { status: HuntStatus }) {
 // with an ellipsis, and the owner could not read the hunt's own name on its
 // own page. The header has room, so the text wraps. A lead objective is a head
 // sentence over a list of observations, and the list opens on a click.
-const HUNT_TITLE_STRIP =
-  /^(please\s+)?(look\s+for|look\s+into|hunt\s+for|hunt|search\s+for|search|find|check\s+for|check|investigate|show\s+me|scan\s+for|scan)\s+/i;
 function huntTitle(objective: string): string {
   const raw = objectiveHeadline(objective);
   if (!raw) return 'Hunt';
-  const s = raw.replace(HUNT_TITLE_STRIP, '').replace(/^(for|into|at|the)\s+/i, '').trim() || raw;
+  const s = stripHuntVerb(raw);
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-// A long title steps down a size, so a paragraph-length objective reads as
-// text and not as a wall of headline type.
-const LONG_TITLE_CHARS = 140;
-
-// The actor the catalog sweep loop stamps on every hunt it records
-// (`SWEEP_ACTOR` in soc_ai/hunting/sweep.py). A hunt carrying it was produced
-// by a declarative spec: one Elasticsearch query, no model call at any point,
-// and every word of its findings lifted from the spec's own reviewed YAML.
-//
-// What it decides: the rendering that is specific to a SPEC-authored hunt.
-// The finding detail is split at the seam findings.py composes (a model's
-// prose has no such seam, so the split must never run on it), the timeline
-// says "no steps by construction" rather than "no steps yet", and the hero
-// explains why there is no confidence to score. `kind` cannot carry any of
-// that: a catalog hunt is 'triggered', and so is every scheduled hunt the
-// model runs. Every other hunt-creating path stamps `identify_caller()`,
-// which returns a username, `token:<name>`, or 'anonymous', never this literal.
-//
-// What it does NOT decide: whether the confidence dial renders. That reads
-// `confidence === null` off the field itself; the API preserves the absence
-// (spec_report() omits the key, and the detail no longer coerces it to 0.0),
-// so a model that genuinely scored zero keeps its 0.00 and a hunt nothing
-// scored shows no number at all, whoever started it.
-const CATALOG_ACTOR = 'hunt-catalog';
-/** The actor of a hunt that soc-ai started on a change of a campaign. */
-const CAMPAIGN_ACTOR = 'campaign-hunt';
-
-/** The hand that started a hunt, in screen words. The meta strip printed the
- *  raw actor "hunt-catalog". A system actor reads as soc-ai. */
-export function starterWords(startedBy: string): string {
-  if (startedBy === CATALOG_ACTOR) return 'the catalog sweep';
-  if (startedBy === CAMPAIGN_ACTOR) return 'soc-ai';
-  if (startedBy.startsWith('system:')) return 'soc-ai';
-  return startedBy;
-}
+// The words of the brief live in lib/huntBrief.ts. The page re-exports the
+// helpers its tests and callers read from here.
+export {
+  briefTitle,
+  huntPageName,
+  isRunFailure,
+  narrativeHasMore,
+  narrativeLead,
+  narrativeOpening,
+  pageOutcome,
+  runningLine,
+  starterWords,
+} from '../lib/huntBrief';
 
 // A catalog finding's detail arrives as ONE string: the spec's own prose,
 // written and reviewed when the detection was authored, and then this run's
@@ -268,135 +257,6 @@ function splitCatalogDetail(f: HuntFinding): CatalogDetail | null {
   return { rationale: m[1], run: m[2], matched: Number(m[3]) };
 }
 
-// A hunt has no true/false-positive verdict. It has one outcome, and the
-// backend names it (soc_ai/hunting/outcome.py) so the list, this page and the
-// bell print the same word. A hunt that could not run read "No threat
-// observed" with a green Complete chip, and a hunt that could not answer read
-// the same with a 0.75 confidence ring (dogfood 2026-10-06 S1). The label and
-// the colour come from lib/labels.ts, the one map every surface reads.
-
-/** The finding that records a failed query and nothing else. The catalog
- *  composer titles it "<analytic>: could not run". It has no severity to act
- *  on, no evidence to promote and no behaviour to draft from. */
-export function isRunFailure(f: Pick<HuntFinding, 'title' | 'category'>): boolean {
-  return f.category === 'visibility_gap' && /: could not run$/.test(f.title);
-}
-
-/** The outcome the server sent (lib/labels.ts huntOutcome), or the same rule
- *  over the report when an older server sent none. */
-export function pageOutcome(
-  data: Pick<HuntDetailData, 'status' | 'findings' | 'outcome'>,
-): HuntOutcomeKey {
-  const sent = huntOutcome(data);
-  if (sent) return sent;
-  const findings = data.findings;
-  if (findings.some((f) => (f.category ?? 'threat') === 'threat')) return 'threat_found';
-  if (findings.length > 0 && findings.every(isRunFailure)) return 'could_not_run';
-  if (findings.length > 0 && findings.every((f) => f.category === 'visibility_gap')) {
-    return 'no_answer';
-  }
-  return 'no_threat';
-}
-
-function huntDisposition(
-  outcome: HuntOutcomeKey,
-  serverLabel?: string | null,
-  stopped?: { status?: string | null; steps?: number | null } | null,
-): { label: string; color: string } {
-  const meta = outcomeMeta(outcome);
-  // A hunt that stopped reads the words of the list, the lead page and the
-  // campaign fold: "Stopped with an error after 14 steps" (F5).
-  const stop = stopped ? huntStopLabel(stopped) : null;
-  // The server label carries the count sentence, "3 confirmed · 1 not judged · of 4 threat findings".
-  return { label: stop ?? (serverLabel || outcomeLabel(outcome)), color: meta.color };
-}
-
-/** The outcomes whose bottom line counts the threat findings. */
-const COUNTED: ReadonlySet<HuntOutcomeKey> = new Set<HuntOutcomeKey>([
-  'threat_found',
-  'threats_confirmed',
-  'no_threat_confirmed',
-]);
-
-/** The count sentence of the bottom line: "3 confirmed · 1 not judged · of 4
- *  threat findings", the words of every surface (lib/labels.ts). A hunt with
- *  no threat finding reads its outcome label. */
-export function bottomLineCount(
-  data: Pick<
-    HuntDetailData,
-    | 'status'
-    | 'findings'
-    | 'outcome'
-    | 'outcome_label'
-    | 'findingsTotal'
-    | 'findingsConfirmed'
-    | 'findingsFalsePositive'
-    | 'threatFindingCount'
-    | 'steps'
-  >,
-): string {
-  const outcome = pageOutcome(data);
-  const threats =
-    data.threatFindingCount ??
-    data.findings.filter((f) => (f.category ?? 'threat') === 'threat' && !isRunFailure(f)).length;
-  const total = Math.max(threats, data.findingsTotal ?? 0);
-  if (total > 0 && COUNTED.has(outcome)) {
-    return threatCountSentence({
-      confirmed: data.findingsConfirmed ?? 0,
-      falsePositives: data.findingsFalsePositive ?? 0,
-      threatFindings: total,
-    });
-  }
-  return huntDisposition(outcome, data.outcome_label, data).label;
-}
-
-/** The first sentence of the narrative, as plain text. The narrative of a
- *  model hunt is Markdown, and a mark such as "**" or "#" is no word. */
-export function narrativeLead(narrative: string | null | undefined): string {
-  const plain = (narrative ?? '')
-    .replace(/^\s*#{1,6}\s+.*$/gm, '')
-    .replace(/^\s*(?:[-*+]|\d+\.|>)\s+/gm, '')
-    .replace(/\*\*|__|`/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return firstSentence(plain);
-}
-
-/** The outcomes where the hunt tested its objective. Only these carry a
- *  confidence. A run that did not test it has nothing to be confident in. */
-const TESTED: ReadonlySet<HuntOutcomeKey> = new Set<HuntOutcomeKey>([
-  'threat_found',
-  'no_threat',
-  'threats_confirmed',
-  'no_threat_confirmed',
-]);
-
-// The one sentence a stopped hunt shows. An error carries the stored reason.
-// A cancel and a restart are their own reason, so the stored text is not
-// needed to say them.
-function stopSentence(status: HuntStatus | undefined, narrative?: string | null): string {
-  if (status === 'cancelled') return 'A cancel request stopped this hunt before it finished.';
-  if (status === 'interrupted') return 'A service restart stopped this hunt before it finished.';
-  return narrative?.trim() || 'The hunt ended in an error. The server recorded no reason.';
-}
-
-function DispositionBadge({ label, color }: { label: string; color: string }) {
-  return (
-    <span
-      data-testid="hunt-disposition"
-      title={DISPOSITION}
-      className="inline-flex items-center gap-2 rounded-pill border px-3 py-1 text-[13px] font-bold uppercase tracking-[.02em]"
-      style={{ color, borderColor: `${color}66`, background: `${color}1a` }}
-    >
-      <span
-        className="h-2 w-2 rounded-full"
-        style={{ background: color, boxShadow: `0 0 8px ${color}` }}
-      />
-      {label}
-    </span>
-  );
-}
-
 // Per-group timeline icon — matches the investigation timeline's icon-per-group
 // treatment (was a single GitBranch for every hunt step).
 const STEP_ICON: Record<string, ReactNode> = {
@@ -430,10 +290,10 @@ function DiffCount({
 }) {
   return (
     <span className="inline-flex items-baseline gap-1" title={title}>
-      <span className="font-mono text-[13px] font-bold" style={{ color }}>
+      <span className="font-mono text-body font-semibold" style={{ color }}>
         {n}
       </span>
-      <span className="text-[11.5px] text-dim">{label}</span>
+      <span className="text-meta text-dim">{label}</span>
     </span>
   );
 }
@@ -442,24 +302,17 @@ function DiffList({ title, entries, color }: { title: string; entries: HuntDiff[
   if (entries.length === 0) return null;
   return (
     <div>
-      <div
-        className="mb-1 text-[10px] font-semibold uppercase tracking-[.05em]"
-        style={{ color }}
-      >
-        {title}
-      </div>
+      <div className="mb-1 text-meta font-medium text-text-2">{title}</div>
       <ul className="flex flex-col gap-1">
         {entries.map((e, i) => (
-          <li key={i} className="flex items-center gap-2 text-[12px] text-text-2">
+          <li key={i} className="flex items-center gap-2 text-meta text-text-2">
             <span className="h-1.5 w-1.5 flex-none rounded-full" style={{ background: color }} />
             {/* Machine-generated finding titles run long — give them two lines
                 before the ellipsis; the tooltip carries the full text. */}
             <span className="break-words min-w-0" style={{ textWrap: 'pretty' }} title={e.title}>
               {e.title}
             </span>
-            <span className="ml-auto flex-none font-mono text-[10px] uppercase text-faint">
-              {e.severity}
-            </span>
+            <span className="ml-auto flex-none text-meta text-faint">{e.severity}</span>
           </li>
         ))}
       </ul>
@@ -471,21 +324,18 @@ function HuntDiffStrip({ diff }: { diff: HuntDiff }) {
   const [open, setOpen] = useState(false);
   const expandable = diff.new.length > 0 || diff.notReported.length > 0;
   return (
-    <div data-testid="hunt-diff-strip" className="rounded-card border border-border-2 bg-surface-2">
+    <div data-testid="hunt-diff-strip" className="rounded-panel border border-border-2 bg-surface-2">
       <button
         onClick={() => expandable && setOpen((o) => !o)}
-        className="flex w-full items-center gap-2.5 px-[15px] py-2.5 text-left"
+        className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left"
         aria-expanded={open}
       >
         <GitBranch size={14} className="flex-none text-dim" />
-        <span
-          className="text-[11px] font-semibold uppercase tracking-[.05em] text-text-2"
-          title={DIFF_STRIP}
-        >
-          vs last run
+        <span className="text-meta font-medium text-text-2" title={DIFF_STRIP}>
+          Compared with the last run
         </span>
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <DiffCount n={diff.new.length} label="new" color="#f0883e" title={DIFF_NEW} />
+          <DiffCount n={diff.new.length} label="new" color="rgb(var(--text))" title={DIFF_NEW} />
           <span className="text-ghost">·</span>
           <DiffCount
             n={diff.persisting.length}
@@ -503,7 +353,7 @@ function HuntDiffStrip({ diff }: { diff: HuntDiff }) {
         </div>
         <div className="flex-1" />
         {diff.previousWhen && (
-          <span className="flex-none font-mono text-[11px] text-faint">{diff.previousWhen}</span>
+          <span className="flex-none font-mono text-micro text-faint">{diff.previousWhen}</span>
         )}
         {expandable && (
           <span
@@ -515,8 +365,8 @@ function HuntDiffStrip({ diff }: { diff: HuntDiff }) {
         )}
       </button>
       {open && expandable && (
-        <div className="grid grid-cols-1 gap-4 border-t border-border-faint px-[15px] py-3 sm:grid-cols-2">
-          <DiffList title="New this run" entries={diff.new} color="#f0883e" />
+        <div className="grid grid-cols-1 gap-4 border-t border-border-faint px-4 py-3 sm:grid-cols-2">
+          <DiffList title="New this run" entries={diff.new} color="rgb(var(--text))" />
           <DiffList title="Not reported this run" entries={diff.notReported} color={DIFF_NEUTRAL} />
         </div>
       )}
@@ -552,18 +402,13 @@ function DraftReviewBlock({ review, yaml }: { review: AnalyticDraftReview; yaml:
         </div>
       )}
       <div>
-        <button
-          type="button"
-          onClick={() => setYamlOpen((v) => !v)}
-          aria-expanded={yamlOpen}
-          className="text-[11.5px] font-semibold text-accent hover:underline"
-        >
+        <Button variant="quiet" onClick={() => setYamlOpen((v) => !v)} aria-expanded={yamlOpen} className="-ml-2">
           {yamlOpen ? 'Hide the YAML' : 'Show the YAML'}
-        </button>
+        </Button>
         {yamlOpen && (
           <pre
             data-testid="draft-analytic-yaml"
-            className="mt-1 max-h-[240px] overflow-auto rounded-control border border-border bg-bg p-2 font-mono text-[11px] leading-[1.5] text-text-2"
+            className="mt-1 max-h-[240px] overflow-auto rounded-control border border-border bg-bg p-2 font-mono text-micro leading-[1.5] text-text-2"
           >
             {yaml}
           </pre>
@@ -730,7 +575,7 @@ function FindingInvestigationLine({
       <div
         data-testid="finding-held"
         data-status="campaign"
-        className="mb-1.5 flex flex-wrap items-center gap-2 font-sans text-[11.5px] text-dim"
+        className="mb-1.5 flex flex-wrap items-center gap-2 font-sans text-meta text-dim"
       >
         <CampaignChip campaign={held} testId="finding-campaign" />
         <span className="min-w-0 break-words text-text-2">{heldFindingSentence(held.title)}</span>
@@ -746,7 +591,7 @@ function FindingInvestigationLine({
     return (
       <div
         data-testid="finding-restates-stale"
-        className="mb-1.5 flex flex-wrap items-center gap-2 font-sans text-[11.5px] text-dim"
+        className="mb-1.5 flex flex-wrap items-center gap-2 font-sans text-meta text-dim"
       >
         <RestatesNote f={f} />
         <span className="font-semibold text-warn">
@@ -760,14 +605,13 @@ function FindingInvestigationLine({
   const verdict = f.verdict ?? f.investigation?.verdict ?? null;
   const conf = f.confidence ?? f.investigation?.conf ?? null;
   const link = invId ? (
-    <Link
+    <NavArrow
       to={`/investigation/${invId}`}
       state={{ from: `/hunts/${huntId}` }}
       data-testid="finding-investigation-link"
-      className="font-semibold text-accent hover:underline"
     >
       Open the investigation
-    </Link>
+    </NavArrow>
   ) : null;
   // The campaign of the investigation leads the line of a finding with a
   // verdict: the campaign is the unit of work, and the finding is one part.
@@ -778,16 +622,19 @@ function FindingInvestigationLine({
       <div
         data-testid="finding-investigation"
         data-status={status}
-        className="mb-1.5 flex flex-wrap items-center gap-2 font-sans text-[11.5px] text-dim"
+        className="mb-1.5 flex flex-wrap items-center gap-2 font-sans text-meta text-dim"
       >
         {campaign}
-        <span
-          data-testid="finding-verdict"
-          {...chipProps(verdictMeta(verdict), { title: 'The verdict of the investigation.' })}
+        {/* The state chip of the console. The bordered chip was a third
+            style for a verdict (review 2026-12-06, hunt-x10). */}
+        <StateChip
+          testId="finding-verdict"
+          tone={stateTone(verdictMeta(verdict).tone)}
+          title="The verdict of the investigation."
         >
           {verdictLabel(verdict)}
-          {conf != null && <span className="font-mono opacity-80">{confidenceText(conf)}</span>}
-        </span>
+          {conf != null && <span className="ml-1 font-mono">{confidenceText(conf)}</span>}
+        </StateChip>
         {conf != null && (
           <span data-testid="finding-confidence">{`${confidenceWord(conf)} confidence`}</span>
         )}
@@ -809,7 +656,7 @@ function FindingInvestigationLine({
     <div
       data-testid="finding-investigation"
       data-status={status}
-      className="mb-1.5 flex flex-wrap items-center gap-2 font-sans text-[11.5px] text-dim"
+      className="mb-1.5 flex flex-wrap items-center gap-2 font-sans text-meta text-dim"
     >
       {status === 'running' && campaign}
       <span className={failed ? 'font-semibold text-warn' : undefined}>{line}</span>
@@ -822,6 +669,25 @@ function FindingInvestigationLine({
 
 // Rich finding card — mirrors the investigation timeline rows: a severity dot,
 // the title, prose detail, and mono host/citation chips.
+/** A list of words with the serial comma: "F2, F3, and F4". */
+function listWords(items: string[]): string {
+  if (items.length <= 1) return items.join('');
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`;
+}
+
+/** Where the validator note of card `i` shows. The first card with a note
+ *  states it and lists the later cards with the same words. A later card
+ *  states nothing (null). Card F2 to F5 of one hunt each repeated "The
+ *  citations name no gathered evidence" (review 2026-12-06, hunt-11). */
+export function sharedNotes(findings: readonly { validatorNote?: string | null }[], i: number): number[] | null {
+  const note = findings[i]?.validatorNote;
+  if (!note) return [];
+  const same = findings.flatMap((f, k) => (f.validatorNote === note ? [k] : []));
+  if (same[0] !== i) return null;
+  return same.slice(1);
+}
+
 function FindingCard({
   f,
   huntId,
@@ -829,11 +695,16 @@ function FindingCard({
   catalog,
   sigmaOn,
   sigmaOff,
+  targeted = false,
   onChanged,
+  noteAlso = [],
 }: {
   f: HuntFinding;
   huntId: string;
   ordinal: number;
+  /** The validator note of this card holds for these other cards too, by
+   *  0-based ordinal. Null hides the note: an earlier card states it. */
+  noteAlso?: number[] | null;
   /** Read the hunt again. A draft that finds an analytic already on the
    *  finding asks for it, so the card links the analytic the server names. */
   onChanged?: () => void;
@@ -849,6 +720,8 @@ function FindingCard({
    *  quiet "authoring is off" pointer on a confirmed-TP card; an unsettled
    *  probe shows neither the button nor the pointer. */
   sigmaOff: boolean;
+  /** The map or the brief linked to this card. */
+  targeted?: boolean;
 }) {
   // A failed query is the record that the run did not run. It has no severity
   // to act on and no evidence to promote, so the card shows neither: the
@@ -910,55 +783,72 @@ function FindingCard({
   // Investigate/Open flow is how the analyst confirms first.
   const confirmedTP = invComplete && inv?.verdict === 'true_positive';
   const heldBy = findingHeldByCampaign(f);
+  // The verdict line holds the one link to the investigation when it shows
+  // one. The header link then stays out: the card read "View investigation"
+  // and "Open the investigation" to one page (review 2026-12-05, hunt-11).
+  const lineStatus = runFailure || restatesIsStale(f) ? null : findingInvestigationStatus(f);
+  const lineLink =
+    Boolean(f.investigationId ?? f.investigation?.id) &&
+    ((lineStatus === 'complete' && Boolean(f.verdict ?? f.investigation?.verdict)) || lineStatus === 'running');
 
   return (
     <div
-      className="relative overflow-hidden rounded-card border bg-surface-2 p-[14px_15px]"
-      style={{ borderColor: tint(color, 0.28) }}
+      // The map and "What waits on you" link to the card, and the focus moves here.
+      id={findingCardId(ordinal)}
+      tabIndex={-1}
+      data-targeted={targeted ? 'true' : undefined}
+      // One border depth: a neutral card, with the severity as a square
+      // beside its word (design system, 2026-12-05).
+      className={`relative scroll-mt-4 rounded-panel border border-border-2 bg-surface-2 p-4 outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+        targeted ? 'ring-2 ring-accent/50' : ''
+      }`}
     >
-      <div className="absolute left-0 top-0 h-full w-[3px]" style={{ background: color }} />
-      <div className="mb-1.5 flex items-center gap-2">
-        <span className="h-2 w-2 flex-none rounded-full" style={{ background: color }} />
+      <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
         {/* The finding's number, the one the analytic's version note and the
             promoted investigation print. The note read "finding 1" for the
             second card. */}
         <span
           data-testid="finding-number"
-          className="flex-none font-mono text-[11px] font-semibold text-faint"
+          className="flex-none font-mono text-micro font-semibold text-faint"
           title="The number of this finding in the hunt report."
         >
           F{ordinal + 1}
         </span>
-        <span className="text-[13.5px] font-semibold text-text" style={{ textWrap: 'pretty' }}>
+        <span className="text-body font-semibold text-text" style={{ textWrap: 'pretty' }}>
           {f.title}
         </span>
         {runFailure ? (
+          // The title of a run failure ends in "could not run". The label
+          // beside it said it again on one line, so it is for a screen
+          // reader only then (review 2026-12-06, hunt-w9, extra).
           <span
             data-testid="finding-could-not-run"
-            className="flex-none rounded-chip border border-border-2 bg-surface-3 px-1.5 py-px text-[10px] font-semibold uppercase tracking-[.04em] text-dim"
+            className={
+              /could not run\.?$/i.test(f.title.trim()) ? 'sr-only' : 'flex-none whitespace-nowrap text-meta text-dim'
+            }
             title="A query of this run failed. The result is unknown. Hunt again when the grid is healthy."
           >
-            could not run
+            Could not run
           </span>
         ) : (
           f.category === 'visibility_gap' && (
             <span
-              className="flex-none rounded-chip border border-border-2 bg-surface-3 px-1.5 py-px text-[10px] font-semibold uppercase tracking-[.04em] text-dim"
+              className="flex-none whitespace-nowrap text-meta text-dim"
               title="A visibility gap names a type of telemetry that this grid or this host does not ship. The finding title names the type. The hunt observed no malicious activity here."
             >
-              visibility gap
+              Visibility gap
             </span>
           )
         )}
         {f.category === 'observation' && (
           <span
-            className="flex-none rounded-chip border border-border-2 bg-surface-3 px-1.5 py-px text-[10px] font-semibold uppercase tracking-[.04em] text-dim"
+            className="flex-none whitespace-nowrap text-meta text-dim"
             title="An observation records benign context. The hunt does not report it as a threat."
           >
-            observation
+            Observation
           </span>
         )}
-        {runFailure ? null : (invRunning || invComplete) && inv ? (
+        {runFailure ? null : lineLink ? null : (invRunning || invComplete) && inv ? (
           // Already promoted. The investigation is a page, so this is a link:
           // it never re-promotes, and the address can be read before the click.
           <Link
@@ -969,9 +859,8 @@ function FindingCard({
                 ? 'An investigation of this finding runs now. View it to follow the progress.'
                 : 'This finding has an investigation. View it to read the verdict.'
             }
-            className="ml-auto inline-flex items-center gap-1.5 font-sans text-[11px] font-semibold text-accent hover:underline"
+            className="ml-auto inline-flex items-center gap-1.5 text-meta font-medium text-accent hover:underline"
           >
-            <Sparkles size={12} />
             {invRunning ? 'Investigation running' : 'View investigation'}
           </Link>
         ) : (
@@ -984,8 +873,9 @@ function FindingCard({
           // finding has no citations left to investigate (the post-hunt
           // citation gate can strip every one), since that request can only
           // ever 422. The route keeps its name, /findings/{n}/investigate.
-          <button
-            type="button"
+          <Button
+            variant={heldBy ? 'quiet' : 'secondary'}
+            icon={<Sparkles size={12} />}
             onClick={(e) => {
               e.stopPropagation();
               if (busy) return;
@@ -1007,14 +897,10 @@ function FindingCard({
             // A finding that a campaign holds asks for no act. The control
             // stays for a check by hand, in the neutral tone.
             data-quiet={heldBy ? 'true' : undefined}
-            className={`ml-auto inline-flex items-center gap-1.5 rounded-badge border px-[9px] py-[3px] font-sans text-[11px] font-semibold disabled:opacity-50 ${
-              heldBy ? 'border-border-strong text-dim hover:text-text' : 'text-accent'
-            }`}
-            style={heldBy ? undefined : { borderColor: 'rgba(75,139,245,.3)', background: 'rgba(75,139,245,.07)' }}
+            className="ml-auto whitespace-nowrap"
           >
-            <Sparkles size={12} />
             {busy ? 'Starting the investigation' : 'Open an investigation'}
-          </button>
+          </Button>
         )}
         {sigmaOn && confirmedTP && !draftOpen && (
           // Draft detection (1.3 slice 3): export-only, flag-gated — see
@@ -1023,27 +909,27 @@ function FindingCard({
           // the same gate the Investigation pane and both backend routes
           // enforce. One-way open (no collapse) so a re-click never re-fires
           // the draft call.
-          <button
-            type="button"
+          <Button
+            variant="quiet"
+            icon={<FileCode2 size={12} />}
             onClick={(e) => {
               e.stopPropagation();
               setDraftOpen(true);
             }}
             title="Draft a Sigma detection rule from the evidence of this confirmed finding. Review the rule, edit it, and export it."
-            className="inline-flex items-center gap-1.5 rounded-badge border px-[9px] py-[3px] font-sans text-[11px] font-semibold text-accent"
-            style={{ borderColor: 'rgba(75,139,245,.3)', background: 'rgba(75,139,245,.07)' }}
+            className="whitespace-nowrap"
           >
-            <FileCode2 size={12} />
             Draft detection
-          </button>
+          </Button>
         )}
         {isThreat && savedAnalytic == null && analyticPreview == null && (
           // Draft an analytic (merge 5). The confirm-first rule of Draft
           // detection does not apply: the server drafts from any threat
           // finding, and a candidate never runs until an analyst moves it to
           // shadow. The click stores nothing. The confirm below stores it.
-          <button
-            type="button"
+          <Button
+            variant="quiet"
+            icon={<Crosshair size={12} />}
             data-testid="draft-analytic"
             onClick={(e) => {
               e.stopPropagation();
@@ -1057,36 +943,19 @@ function FindingCard({
             }}
             disabled={analyticBusy}
             title="Draft a catalog analytic from this threat finding. You read the draft and confirm before soc-ai stores it. A draft does not run."
-            className="inline-flex items-center gap-1.5 rounded-badge border px-[9px] py-[3px] font-sans text-[11px] font-semibold text-accent disabled:opacity-50"
-            style={{ borderColor: 'rgba(75,139,245,.3)', background: 'rgba(75,139,245,.07)' }}
+            className="whitespace-nowrap"
           >
-            <Crosshair size={12} />
             {analyticBusy ? 'Drafting' : 'Draft an analytic'}
-          </button>
-        )}
-        {sigmaOff && confirmedTP && (
-          // The one card that COULD draft a detection, with the flag off:
-          // point at the switch instead of rendering nothing — the flag is
-          // hot-editable, so this is a live path, not a dead end.
-          <span className="flex-none font-sans text-[10.5px] text-faint">
-            Sigma export is off.{' '}
-            <Link
-              to="/config#triage-automation"
-              state={{ highlightKey: 'sigma_authoring_enabled' }}
-              className="underline hover:text-dim"
-            >
-              Turn it on in Settings
-            </Link>
-          </span>
+          </Button>
         )}
         {!runFailure && (
           <span
             data-testid="finding-severity"
             title={CHIP_SEVERITY}
-            className="flex-none rounded-chip border px-1.5 py-px text-[10px] font-semibold uppercase tracking-[.04em]"
-            style={{ color, borderColor: `${color}55`, background: `${color}14` }}
+            className="inline-flex flex-none items-center gap-1.5 text-meta text-text-2"
           >
-            {f.severity}
+            <span aria-hidden className="h-1.5 w-1.5 flex-none" style={{ background: color }} />
+            {f.severity.charAt(0).toUpperCase() + f.severity.slice(1)}
           </span>
         )}
       </div>
@@ -1094,10 +963,10 @@ function FindingCard({
           confidence word, the actions that wait and the link. */}
       {!runFailure && <FindingInvestigationLine f={f} huntId={huntId} ordinal={ordinal} />}
       {promoteErr && (
-        <div className="mb-1.5 font-mono text-[11px] text-danger">{promoteErr}</div>
+        <div className="mb-1.5 text-meta text-danger">{promoteErr}</div>
       )}
       {analyticErr && (
-        <div className="mb-1.5 font-mono text-[11px] text-danger">{analyticErr}</div>
+        <div className="mb-1.5 text-meta text-danger">{analyticErr}</div>
       )}
       {analyticPreview && (
         // The confirm. It names the id, states that a candidate does not
@@ -1107,7 +976,7 @@ function FindingCard({
           role="dialog"
           aria-label={`Save the analytic ${analyticPreview.analytic_id}`}
           data-testid="draft-analytic-confirm"
-          className="mb-2 rounded-card border border-border-2 bg-surface-3 px-3 py-2.5 font-sans text-[12px] text-text-2"
+          className="mb-2 rounded-panel border border-border-2 bg-surface-3 px-3 py-2.5 font-sans text-meta text-text-2"
         >
           <div className="font-semibold">
             Save the analytic <span className="font-mono">{analyticPreview.analytic_id}</span> as a
@@ -1133,7 +1002,7 @@ function FindingCard({
               : 'The dry run did not run. The result is unknown.'}
           </div>
           {!analyticPreview.dry_run.ran && analyticPreview.dry_run.error && (
-            <div className="mt-1 font-mono text-[11px] text-faint">
+            <div className="mt-1 font-mono text-micro text-faint">
               {analyticPreview.dry_run.error}
             </div>
           )}
@@ -1143,8 +1012,8 @@ function FindingCard({
             </div>
           ))}
           <div className="mt-2 flex items-center gap-2">
-            <button
-              type="button"
+            <Button
+              variant="primary"
               data-testid="draft-analytic-save"
               disabled={analyticBusy}
               onClick={() => {
@@ -1162,32 +1031,26 @@ function FindingCard({
                   .catch(analyticFailed)
                   .finally(() => setAnalyticBusy(false));
               }}
-              className="rounded-control border border-accent bg-[rgba(75,139,245,.14)] px-[10px] py-1 text-[11.5px] font-semibold text-[#cfe0ff] disabled:opacity-60"
             >
               {analyticBusy
                 ? 'Saving'
                 : analyticPreview.generalization?.pinned.length
                   ? 'Save anyway'
                   : 'Save draft'}
-            </button>
-            <button
-              type="button"
-              disabled={analyticBusy}
-              onClick={() => setAnalyticPreview(null)}
-              className="rounded-control border border-border-strong bg-surface-2 px-[10px] py-1 text-[11.5px] font-semibold text-dim disabled:opacity-60"
-            >
+            </Button>
+            <Button disabled={analyticBusy} onClick={() => setAnalyticPreview(null)}>
               Discard
-            </button>
+            </Button>
           </div>
         </div>
       )}
       {savedAnalytic && (
         // One line, and the link to the candidate itself.
-        <div data-testid="draft-analytic-saved" className="mb-1.5 font-sans text-[11.5px] text-dim">
+        <div data-testid="draft-analytic-saved" className="mb-1.5 font-sans text-meta text-dim">
           {analyticDraft ? 'Draft ' : 'Analytic '}
           <Link
             to={`/hunts?tab=analytics&open=${encodeURIComponent(savedAnalytic)}`}
-            className="font-mono underline hover:text-text-2"
+            className={`font-mono ${INLINE_LINK}`}
           >
             {savedAnalytic}
           </Link>
@@ -1201,18 +1064,18 @@ function FindingCard({
       {spec ? (
         <>
           {/* What this run actually matched. */}
-          <div className="text-[12.5px] leading-[1.6] text-text-2" style={{ textWrap: 'pretty' }}>
+          <div className="text-body leading-[1.6] text-text-2" style={{ textWrap: 'pretty' }}>
             {spec.run}
           </div>
           {/* Why the analytic exists, in the author's words. Set apart and
               dated to its authoring, so its measurements are never read as this
               run's. The noun is the taxonomy's: "spec" is the older word. */}
-          <div className="mt-2 rounded-card border border-border-2 bg-surface-3 px-3 py-2">
-            <div className="text-[10px] font-semibold uppercase tracking-[.05em] text-faint">
-              Why this analytic exists · the author wrote this text before this run
+          <div className="mt-2 border-l-2 border-border-2 pl-3">
+            <div className="text-meta font-medium text-dim">
+              Why this analytic exists. The author wrote this text before this run.
             </div>
             <div
-              className="mt-1 text-[11.5px] leading-[1.55] text-dim"
+              className="mt-1 text-meta leading-[1.55] text-dim"
               style={{ textWrap: 'pretty' }}
             >
               {spec.rationale}
@@ -1220,22 +1083,24 @@ function FindingCard({
           </div>
         </>
       ) : (
-        <div className="text-[12.5px] leading-[1.6] text-text-2" style={{ textWrap: 'pretty' }}>
-          <ToolText text={utcTimesInText(plainText(f.detail, { tools: false }))} />
+        <div className="max-w-[80ch] text-body leading-[1.6] text-text-2" style={{ textWrap: 'pretty' }}>
+          <ToolText text={flagWords(utcTimesInText(plainText(f.detail, { tools: false })))} />
         </div>
       )}
-      {f.validatorNote && (
-        <div
-          className="mt-2 rounded-card border px-3 py-2 text-[11.5px] leading-[1.5] text-dim"
-          style={{ borderColor: 'rgba(107,135,168,.3)', background: 'rgba(107,135,168,.05)' }}
-        >
+      {f.validatorNote && noteAlso !== null && (
+        // One dim line, with no box (review 2026-12-05, hunt-11). The words
+        // are the server's (soc_ai/hunting/hunt_words.py). A note that holds
+        // for several cards shows once, on the first, and names the others
+        // (review 2026-12-06, hunt-11).
+        <p data-testid="finding-validator-note" className="mt-2 max-w-[80ch] text-meta text-dim">
           {f.validatorNote}
-        </div>
+          {noteAlso.length > 0 && ` The same note holds for ${listWords(noteAlso.map((o) => `F${o + 1}`))}.`}
+        </p>
       )}
       {(f.hosts.length > 0 || f.citations.length > 0) && (
         <div
           data-tour="hunt-evidence"
-          className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10.5px]"
+          className="mt-2 flex flex-wrap gap-1.5 font-mono text-micro"
         >
           {f.hosts.map((h) => (
             // Host chip → the page that holds what this grid knows about the
@@ -1246,7 +1111,9 @@ function FindingCard({
               key={h}
               to={entityPath('host', h)}
               title={`Pivot to ${h}`}
-              className="rounded-chip bg-surface-3 px-1.5 py-px text-mono-amber hover:brightness-125"
+              // A host is data, not a wait: neutral text on the data token
+              // surface (design system, color roles).
+              className="rounded-chip bg-surface-3 px-1.5 py-px text-text-2 hover:text-text hover:underline"
             >
               {h}
             </Link>
@@ -1268,7 +1135,7 @@ function FindingCard({
               documents always cites a sample. Say which. */}
           {spec?.matched != null && spec.matched > f.citations.length && (
             <span
-              className="px-0.5 py-px font-sans text-[11px] text-faint"
+              className="px-0.5 py-px font-sans text-micro text-faint"
               title="A spec cites 3 sample documents for each match at most. These ids are a sample of the matching documents."
             >
               {`${f.citations.length} of ${spec.matched} matching documents`}
@@ -1279,6 +1146,23 @@ function FindingCard({
       {draftOpen && (
         <div className="mt-2.5">
           <DraftDetectionPane autoRun onDraft={() => draftFindingDetection(huntId, ordinal)} />
+        </div>
+      )}
+      {sigmaOff && confirmedTP && (
+        // The one card that COULD draft a detection, with the flag off:
+        // point at the switch, because the flag is hot-editable. The hint
+        // stood in the header of the card and wrapped it to four lines at
+        // 1100 px. It is a dim line at the end of the card body now (review
+        // 2026-12-06, hunt-x10).
+        <div data-testid="finding-sigma-off" className="mt-2 text-meta text-faint">
+          Sigma export is off.{' '}
+          <Link
+            to="/config#triage-automation"
+            state={{ highlightKey: 'sigma_authoring_enabled' }}
+            className={INLINE_LINK}
+          >
+            Turn it on in Settings
+          </Link>
         </div>
       )}
     </div>
@@ -1301,25 +1185,6 @@ export function findingsHelp(detectionAuthoring: boolean): string {
     .join(' ');
 }
 
-/** "Step 8 · hunts on this grid take 5 to 8 minutes · now: the model reads
- *  the results". A part the server did not send is left out. */
-export function runningLine(
-  data: Pick<HuntDetailData, 'timeline' | 'currentStep' | 'typicalRun'>,
-): string {
-  const steps = data.timeline.filter((s) => s.group === 'Tool calls').length;
-  const parts = [`Step ${Math.max(1, steps)}`];
-  const t = data.typicalRun;
-  if (t) {
-    parts.push(
-      t.lowMin === t.highMin
-        ? `hunts on this grid take about ${t.lowMin} minute${t.lowMin === 1 ? '' : 's'}`
-        : `hunts on this grid take ${t.lowMin} to ${t.highMin} minutes`,
-    );
-  }
-  if (data.currentStep) parts.push(`now: ${data.currentStep}`);
-  return parts.join(' · ');
-}
-
 // The decision a lead hunt exists for. The hunt page offered Re-hunt and
 // Delete, and the analyst went back to the lead to dismiss it (dogfood
 // 2026-10-06 W4). The bar calls the lead route the lead page calls. It shows
@@ -1333,19 +1198,44 @@ export function LeadDecisionBar({
   lead,
   onChanged,
   threatTitles = [],
+  outcome = null,
+  huntAgain = null,
+  read = null,
+  huntId,
+  newest = null,
 }: {
-  lead: Pick<LeadDetail, 'id' | 'status' | 'dismiss_reasons' | 'campaign'>;
+  lead: Pick<LeadDetail, 'id' | 'status' | 'dismiss_reasons' | 'campaign'> &
+    Partial<Pick<LeadDetail, 'promoted_findings' | 'verdict_to_decide'>> &
+    LeadDecisionFields;
   onChanged: () => void;
   /** The open threat findings of this hunt. The Dismiss form names them. */
   threatTitles?: string[];
+  /** The outcome of the hunt. The sentence of the bar follows it (hunt-f3). */
+  outcome?: HuntOutcomeKey | null;
+  /** The Hunt again button, when the sentence asks for it. */
+  huntAgain?: ReactNode;
+  /** The primary that opens the part of this page that the sentence asks
+   *  the analyst to read, when the primary of the lead is Read hunt
+   *  (review 2026-12-06, hunt-w14). */
+  read?: ReactNode;
+  /** The hunt of the page, for the way back from the investigation. */
+  huntId?: string;
+  /** The newest hunt of the lead, when this hunt is an older one. The bar
+   *  names it and links it, and gives no advice from an answer that is not
+   *  the answer of the page (review 2026-12-07, hunt-y1). */
+  newest?: { id: string; text: string } | null;
 }) {
   const [dismissing, setDismissing] = useState(false);
   if (lead.status !== 'open' && lead.status !== 'hunting') return null;
   // A campaign holds the lead: the analyst decides on the campaign, so the bar
   // is calm and names the campaign. It does not say that the lead waits.
   const campaign = heldByCampaign(lead) ? (lead.campaign ?? null) : null;
-  const btn =
-    'flex items-center gap-1.5 rounded-control border px-[11px] py-1.5 text-[12px] font-semibold disabled:opacity-60';
+  // The verdict of an investigation that the lead waits on. The lead page asks
+  // it with Close the lead as the primary, and the bar asks the same question
+  // in the same block (review 2026-12-05, hunt-f2).
+  const ask = campaign ? null : verdictToDecide(lead);
+  // The bar is the first line of "What waits on you" in the brief, so it
+  // wears no frame of its own: a card in a card read as two decisions.
   return (
     <div
       data-testid="hunt-lead-decision"
@@ -1353,37 +1243,74 @@ export function LeadDecisionBar({
       role="region"
       aria-label={`Lead ${lead.id} decision`}
       data-held={campaign ? 'true' : undefined}
-      className={`mt-[18px] flex flex-col gap-2 rounded-panel-lg border px-[18px] py-3 ${
-        campaign ? 'border-border-strong bg-surface-2' : ''
-      }`}
-      style={campaign ? undefined : { borderColor: 'rgba(75,139,245,.35)', background: 'rgba(75,139,245,.06)' }}
+      className="flex flex-col gap-1.5"
     >
-      <div className="flex flex-wrap items-center gap-2.5">
-        {campaign ? (
-          <>
-            <span className="text-[13px] font-semibold text-text">Lead {lead.id}</span>
-            <CampaignChip campaign={campaign} testId="hunt-lead-campaign" />
-            <span className="min-w-0 break-words text-[12px] text-text-2">{campaignLeadSentence(campaign.title)}</span>
-          </>
-        ) : (
-          <>
-            <span className="text-[13px] font-semibold text-text">Lead {lead.id} waits on you.</span>
-            <span className="text-[12px] text-dim">
-              Read each finding and the verdict of its investigation. Dismiss the lead if it is noise.
+      {campaign ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-body font-semibold text-text">Lead {lead.id}</span>
+          <CampaignChip campaign={campaign} testId="hunt-lead-campaign" />
+          <span className="min-w-0 break-words text-meta text-text-2">{campaignLeadSentence(campaign.title)}</span>
+        </div>
+      ) : (
+        <>
+          <span className="text-body font-semibold text-text">Lead {lead.id} waits on you.</span>
+          {newest ? (
+            <span data-testid="hunt-lead-sentence" data-newest="true" className="text-meta leading-[1.5] text-dim">
+              {newest.text}
             </span>
-          </>
-        )}
-        <div className="flex-1" />
-        <button
-          type="button"
-          data-testid="hunt-lead-dismiss"
-          onClick={() => setDismissing((v) => !v)}
-          aria-expanded={dismissing}
-          className={`${btn} border-border-strong bg-surface-3 text-dim hover:text-text`}
+          ) : (
+            !ask && (
+              <span data-testid="hunt-lead-sentence" className="text-meta leading-[1.5] text-dim">
+                {leadBarSentence(outcome)}
+              </span>
+            )
+          )}
+        </>
+      )}
+      {ask && !dismissing ? (
+        <LeadVerdictAsk
+          leadId={lead.id}
+          ask={ask}
+          onChanged={onChanged}
+          from={huntId ? `/hunts/${huntId}` : undefined}
+          testId="hunt-lead-verdict"
+          effectsTestId="hunt-lead-verdict-effects"
         >
-          Dismiss lead
-        </button>
-      </div>
+          <Button
+            data-testid="hunt-lead-dismiss"
+            variant="quiet"
+            size="sm"
+            onClick={() => setDismissing(true)}
+            aria-expanded={dismissing}
+          >
+            Dismiss lead
+          </Button>
+        </LeadVerdictAsk>
+      ) : (
+        !ask && (
+          <div className="mt-0.5 flex flex-wrap items-center gap-2">
+            {!campaign &&
+              (newest ? (
+                <ButtonLink data-testid="hunt-lead-read-newest" variant="primary" to={`/hunts/${newest.id}`}>
+                  Read the newest hunt
+                </ButtonLink>
+              ) : (
+                (huntAgain ?? read)
+              ))}
+            {/* Dismiss lead is quiet on every hunt page. It was bordered
+                here and quiet beside the verdict question (review
+                2026-12-06, hunt-w14). */}
+            <Button
+              data-testid="hunt-lead-dismiss"
+              variant="quiet"
+              onClick={() => setDismissing((v) => !v)}
+              aria-expanded={dismissing}
+            >
+              Dismiss lead
+            </Button>
+          </div>
+        )
+      )}
       {dismissing && (
         <DismissLeadForm
           leadId={lead.id}
@@ -1401,12 +1328,129 @@ export function LeadDecisionBar({
   );
 }
 
+/** Hunt again for the lead of the page. The hunt page started a console hunt
+ *  of the objective, with no link to the lead, so the lead kept its old
+ *  outcome and stayed in Needs you (review hunt-r2). This control starts the
+ *  hunt of the lead, as the lead page and the lead row do, after the confirm
+ *  that the lead page shows. */
+export function LeadHuntAgain({
+  lead,
+  variant,
+  floating = false,
+}: {
+  lead: Pick<LeadDetail, 'id' | 'hunt_id' | 'hunts' | 'analyst_decides'>;
+  variant: 'primary' | 'secondary';
+  /** The confirm opens as a popover under the button, so the brief does
+   *  not move. The toolbar of the brief uses it (review 2026-12-06,
+   *  hunt-x12: the inline confirm moved the brief 26 px). */
+  floating?: boolean;
+}) {
+  const navigate = useNavigate();
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Cancel and Escape put the focus back on Hunt again, as the lead page
+  // does. The focus fell to the body (skeptic round 4).
+  const trigger = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (confirm || !refocus.current) return;
+    refocus.current = false;
+    trigger.current?.focus();
+  }, [confirm]);
+  const closeConfirm = () => {
+    refocus.current = true;
+    setConfirm(false);
+  };
+  // A press outside the popover closes it, as every popover of the console.
+  const boxRef = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!floating || !confirm) return;
+    const onPointer = (e: MouseEvent | PointerEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) setConfirm(false);
+    };
+    document.addEventListener('mousedown', onPointer, true);
+    return () => document.removeEventListener('mousedown', onPointer, true);
+  }, [floating, confirm]);
+  const onRecord = lead.hunts?.find((h) => h.id === lead.hunt_id) ?? lead.hunts?.[0] ?? null;
+  const words = huntAgainWords(onRecord);
+  const start = () => {
+    if (busy) return;
+    const leadId = lead.id;
+    setBusy(true);
+    setError(null);
+    huntLead(leadId)
+      .then((r) => navigate(`/hunts/${r.hunt_id}`))
+      .catch((e: unknown) => {
+        setError(e instanceof ApiError && e.reason ? e.message : 'The new hunt did not start. Try again.');
+        setBusy(false);
+      });
+  };
+  const triggerButton = (
+    <Button
+      ref={trigger}
+      data-tour="hunt-rehunt"
+      data-testid="hunt-lead-hunt-again"
+      variant={variant}
+      onClick={() => setConfirm(true)}
+      aria-expanded={floating ? confirm : undefined}
+      disabled={floating && confirm}
+      icon={<RotateCw size={13} />}
+      title={`Hunt again: start a new hunt of lead ${lead.id}.`}
+    >
+      Hunt again
+    </Button>
+  );
+  if (!confirm) return triggerButton;
+  const panel = (
+    <div
+      data-testid="hunt-lead-again-confirm"
+      data-floating={floating || undefined}
+      className={
+        floating
+          ? 'absolute right-0 top-full z-30 mt-2 flex w-[360px] max-w-[80vw] animate-fadeUp flex-col gap-2 rounded-panel border border-border-strong bg-surface-3 p-3 text-left shadow-dropdown'
+          : 'flex flex-col gap-2'
+      }
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return;
+        e.stopPropagation();
+        closeConfirm();
+      }}
+    >
+      <p className="max-w-[80ch] text-body text-text">
+        {words.head}
+        {words.run ? ` ${words.run}` : ''} {huntAgainClose(lead)}
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="primary" size="sm" loading={busy} onClick={start}>
+          Start another hunt
+        </Button>
+        {/* The keyboard lands on Cancel, so Enter starts nothing. */}
+        <Button variant="quiet" size="sm" autoFocus onClick={closeConfirm}>
+          Cancel
+        </Button>
+      </div>
+      {error && <p className="text-meta text-danger">{error}</p>}
+    </div>
+  );
+  if (!floating) return panel;
+  return (
+    <span ref={boxRef} className="relative inline-flex">
+      {triggerButton}
+      {panel}
+    </span>
+  );
+}
+
 function ActionRow({ title, rationale }: { title: string; rationale: string }) {
   return (
     <div className="border-l-2 border-border-2 pl-3">
-      <div className="text-[12.5px] font-semibold text-text">{title}</div>
-      <div className="mt-0.5 text-[11.5px] leading-[1.5] text-dim" style={{ textWrap: 'pretty' }}>
-        {rationale}
+      <div className="text-body font-semibold text-text">{title}</div>
+      <div className="mt-0.5 text-meta leading-[1.5] text-dim" style={{ textWrap: 'pretty' }}>
+        {/* A tool id that the model named reads in words, as on a finding
+            card: "t_enrich_ip reported" stood raw (review 2026-12-05,
+            hunt-f11). */}
+        <ToolText text={rationale} />
       </div>
     </div>
   );
@@ -1419,17 +1463,12 @@ function OperatorSteps({ steps }: { steps: { title: string; rationale: string }[
   const n = steps.length;
   return (
     <div data-testid="hunt-operator-steps">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="text-[11.5px] font-semibold text-accent hover:underline"
-      >
+      <Button variant="quiet" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="-ml-2">
         {n === 1 ? '1 step needs the operator' : `${n} steps need the operator`}
-      </button>
+      </Button>
       {open && (
         <div className="mt-2 flex flex-col gap-3">
-          <div className="text-[11.5px] text-dim">
+          <div className="text-meta text-dim">
             The console cannot take these steps. They need the grid, the sensors or the data
             pipeline.
           </div>
@@ -1446,19 +1485,43 @@ function OperatorSteps({ steps }: { steps: { title: string; rationale: string }[
 // Re-hunt at the same weight on every hunt page (dogfood 2026-10-06 W4).
 function OverflowMenu({ onDelete }: { onDelete: () => void }) {
   const [open, setOpen] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  // Escape and a press outside close the menu, as every other popover of the
+  // console. The menu stayed open until a second press of its button (review
+  // 2026-12-06, hunt-x8). Escape stops there, so a drawer under the page
+  // stays open, and the focus goes back to the button.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
+    const onPointer = (e: PointerEvent | MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener('keydown', onKey, true);
+    document.addEventListener('pointerdown', onPointer, true);
+    document.addEventListener('mousedown', onPointer, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('pointerdown', onPointer, true);
+      document.removeEventListener('mousedown', onPointer, true);
+    };
+  }, [open]);
   return (
-    <div className="relative">
-      <button
-        type="button"
+    <div className="relative" ref={boxRef}>
+      <Button
+        ref={triggerRef}
         data-testid="hunt-more"
         aria-label="More actions"
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex items-center rounded-control border border-border-strong bg-surface-3 px-[9px] py-1.5 text-dim hover:text-text"
-      >
-        <MoreHorizontal size={14} />
-      </button>
+        icon={<MoreHorizontal size={14} />}
+      />
       {open && (
         <div
           role="menu"
@@ -1471,7 +1534,7 @@ function OverflowMenu({ onDelete }: { onDelete: () => void }) {
               setOpen(false);
               onDelete();
             }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] text-dim hover:bg-surface-hover hover:text-danger"
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-meta text-dim hover:bg-surface-hover hover:text-danger"
           >
             <Trash2 size={13} />
             Delete hunt
@@ -1484,7 +1547,7 @@ function OverflowMenu({ onDelete }: { onDelete: () => void }) {
 
 // Execution-timeline row — styled to match the investigation timeline (icon
 // puck in the group color, connector line, mono timestamp, expandable detail).
-function TimelineRow({ step, last }: { step: TimelineStep; last: boolean }) {
+function TimelineRow({ step, last, showGroup = true }: { step: TimelineStep; last: boolean; showGroup?: boolean }) {
   const [open, setOpen] = useState(false);
   const color = TIMELINE_GROUP_COLOR[step.group] ?? '#4b8bf5';
   return (
@@ -1492,33 +1555,38 @@ function TimelineRow({ step, last }: { step: TimelineStep; last: boolean }) {
       onClick={() => step.detail && setOpen((o) => !o)}
       aria-expanded={step.detail ? open : undefined}
       title={step.detail ? STEP_DETAIL : undefined}
-      className="flex w-full gap-3 border-b border-border-faint px-[15px] py-3 text-left transition-colors last:border-0 hover:bg-surface-hover"
+      className="flex w-full gap-3 border-b border-border-faint px-4 py-3 text-left transition-colors last:border-0 hover:bg-surface-hover"
     >
       <div className="flex flex-none flex-col items-center">
         <span
-          className="flex h-[26px] w-[26px] items-center justify-center rounded-[7px] border"
+          className="flex h-[26px] w-[26px] items-center justify-center rounded-control border"
           style={{ color, background: tint(color), borderColor: tint(color, 0.3) }}
         >
           {STEP_ICON[step.group] ?? <GitBranch size={14} />}
         </span>
-        {!last && <div className="mt-[5px] min-h-[8px] w-[1.5px] flex-1 bg-border-2" />}
+        {!last && <div className="mt-1 min-h-[8px] w-[1.5px] flex-1 bg-border-2" />}
       </div>
-      <div className="min-w-0 flex-1 pt-[3px]">
-        <div className="flex items-center gap-[9px]">
-          <span
-            className="text-[10px] font-semibold uppercase tracking-[.05em]"
-            style={{ color }}
-          >
-            {step.group}
-          </span>
+      <div className="min-w-0 flex-1 pt-1">
+        <div className="flex items-center gap-2">
+          {/* The group label once for each run of rows of one group, in the
+              faint caps recipe. Each of 23 to 34 rows repeated it in the
+              colour of its group (review 2026-12-06, hunt-x13). The icon
+              keeps the colour of the group. */}
+          {showGroup ? (
+            <span data-testid="hunt-step-group" className="label-caps">
+              {step.group}
+            </span>
+          ) : (
+            <span className="sr-only">{step.group}</span>
+          )}
           <div className="flex-1" />
-          <span className="font-mono text-[11px] text-faint">{stepTimeUtc(step.time)}</span>
+          <span className="font-mono text-micro text-faint">{stepTimeUtc(step.time)}</span>
         </div>
-        <div className="mt-[3px] text-[13.5px] font-medium" style={{ textWrap: 'pretty' }}>
+        <div className="mt-1 text-body font-medium" style={{ textWrap: 'pretty' }}>
           {step.title}
         </div>
         {open && step.detail && (
-          <pre className="mt-[9px] animate-fadeUp-slow whitespace-pre-wrap break-words rounded-control border border-border bg-bg px-3 py-2.5 font-mono text-[11.5px] leading-[1.6] text-dim">
+          <pre className="mt-2 animate-fadeUp-slow whitespace-pre-wrap break-words rounded-control border border-border bg-bg px-3 py-2.5 font-mono text-meta leading-[1.6] text-dim">
             {step.detail}
           </pre>
         )}
@@ -1535,42 +1603,40 @@ function TimelineRow({ step, last }: { step: TimelineStep; last: boolean }) {
   );
 }
 
-// Section block (uppercase title + mono meta) with a collapse toggle. Mirrors
-// the investigation page's CollapsibleSection for visual parity.
+// A section under the brief with a collapse toggle: the SectionHead with a
+// fold, as on the investigation page (review 2026-12-06, round 4, fC).
 function CollapsibleSection({
   title,
   meta,
   defaultOpen = true,
   tour,
+  testId,
+  openKey = 0,
   children,
 }: {
   title: string;
+  /** The window or the scope of the section, a short phrase in sans. */
   meta?: ReactNode;
   defaultOpen?: boolean;
   /** The `data-tour` anchor of the section, for the page tour. */
   tour?: string;
+  testId?: string;
+  /** A control of the page opens the section and scrolls to it: each new
+   *  value above 0 opens it once (review 2026-12-06, hunt-w14). */
+  openKey?: number;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  const rootRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (openKey <= 0) return;
+    setOpen(true);
+    const root = rootRef.current;
+    if (root && typeof root.scrollIntoView === 'function') root.scrollIntoView({ block: 'start' });
+  }, [openKey]);
   return (
-    <div data-tour={tour}>
-      <button
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        className="mb-[11px] flex w-full items-center gap-2 text-left"
-      >
-        <div className="text-[13px] font-semibold uppercase tracking-[.05em] text-text-2">
-          {title}
-        </div>
-        {meta != null && <div className="font-mono text-[11.5px] text-faint">{meta}</div>}
-        <div className="flex-1" />
-        <span
-          className="flex text-ghost transition-transform"
-          style={{ transform: open ? 'rotate(180deg)' : 'rotate(0deg)' }}
-        >
-          <ChevronDown size={15} />
-        </span>
-      </button>
+    <div ref={rootRef} data-tour={tour} data-testid={testId} data-open={open}>
+      <SectionHead title={title} note={meta} open={open} onToggle={() => setOpen((o) => !o)} />
       {open && children}
     </div>
   );
@@ -1583,13 +1649,15 @@ export function HuntDetail() {
   const [reloadKey, setReloadKey] = useState(0);
   const [cancelling, setCancelling] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [objectiveOpen, setObjectiveOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [rehunting, setRehunting] = useState(false);
   const [rehuntError, setRehuntError] = useState<string | null>(null);
   // The raw error of a failed hunt opens on a click.
   const [errorDetailOpen, setErrorDetailOpen] = useState(false);
+  // The read primary of the lead decision opens a fold of the page.
+  const [narrativeKey, setNarrativeKey] = useState(0);
+  const [findingsKey, setFindingsKey] = useState(0);
 
   // Draft-detection's kill switch — same one-mount-GET pattern the
   // Investigation screen reads it with (Investigation.tsx `about`). Defaults
@@ -1640,7 +1708,7 @@ export function HuntDetail() {
     setDeleting(true);
     setDeleteError(null);
     deleteHunt(id)
-      .then(() => navigate('/hunts'))
+      .then(() => navigate('/hunts?tab=hunts'))
       .catch((e: unknown) => {
         setDeleteError(e instanceof Error ? e.message : 'The delete request failed. Try again.');
         setDeleting(false);
@@ -1687,7 +1755,6 @@ export function HuntDetail() {
   // and support the read-only follow-up chat.
   const terminal = complete || failed;
   const outcome: HuntOutcomeKey | null = data ? pageOutcome(data) : null;
-  const disp = outcome ? huntDisposition(outcome, data?.outcome_label, data) : null;
   // The hero wears the outcome's colour once the hunt ended. A run that could
   // not reach the grid wore the green of "Complete".
   const statusColor =
@@ -1708,6 +1775,27 @@ export function HuntDetail() {
   // The findings the charts may count. A failed query is no finding of the
   // hunt: the breakdown counted one as "medium 1" on a run that never ran.
   const charted = data ? data.findings.filter((f) => !isRunFailure(f)) : [];
+  // The pictures show only once the hunt has concluded with findings.
+  const visualsShown = complete && charted.length > 0;
+  // Every finding is a failed query of a hunt that could not run. The brief
+  // states the stop and its reason.
+  const onlyRunFailures =
+    !!data && data.findings.length > 0 && charted.length === 0 && huntOutcome(data) === 'could_not_run';
+  // A hunt that could not run stated it three times: the chip, the Hunt
+  // step of the flow strip and the opening of the narrative, "the run
+  // failed. The result is unknown." (review 2026-12-06, hunt-w9). The chip
+  // states it, and the sentence of the server under the chip states the
+  // cause. So the brief drops the opening when the cause sentence shows. The
+  // flow step keeps its note: the next step of the brief reads it. The
+  // server text does not change.
+  const noRunPage = !!data && huntOutcome(data) === 'could_not_run';
+  const briefData = data && noRunPage && outcomeHeadline ? { ...data, narrative: '' } : data;
+  // The card number of each charted finding, so the map reads the F number
+  // of the card. The map numbered the charted list, and a failed query
+  // before a finding shifted every number after it.
+  const chartedOrdinals = data
+    ? data.findings.flatMap((f, i) => (isRunFailure(f) ? [] : [i]))
+    : [];
   // The one host list of the page: the host panel and the map read it.
   const hostList = data ? huntHosts(charted, data.affectedHosts) : [];
   // A host is affected only beside a threat: a threat finding names it, or
@@ -1716,10 +1804,19 @@ export function HuntDetail() {
     !!data &&
     (charted.some((f) => (f.category ?? 'threat') === 'threat') ||
       ['threat_found', 'threats_confirmed'].includes(pageOutcome(data)));
-  const affected = new Set([
-    ...hostList.filter((h) => h.threats > 0).map((h) => h.host),
-    ...(threatHunt && data ? data.affectedHosts : []),
-  ]);
+  // A hunt whose answer the verdicts oppose marks no host affected: the
+  // brief states "No malicious indication", and three red hosts under it,
+  // one of them the grid node that logged the attempt, said the opposite
+  // (review 2026-12-06, N4). The brief names the confirmed finding.
+  const hostsSplit = !!data && data.status === 'complete' && answerSplit(data, pageOutcome(data)) !== null;
+  const affected = new Set(
+    hostsSplit
+      ? []
+      : [
+          ...hostList.filter((h) => h.threats > 0).map((h) => h.host),
+          ...(threatHunt && data ? data.affectedHosts : []),
+        ],
+  );
   // Declarative-spec run: no model touched this hunt at any point.
   const catalog = data?.startedBy === CATALOG_ACTOR;
   // The Ask soc-ai panel's hunt scope. The hunt chat answers from the report,
@@ -1728,53 +1825,254 @@ export function HuntDetail() {
   useChatScope(
     data && terminal ? { scope: { kind: 'hunt', id: data.id, name: title || data.objective } } : null,
   );
-  // The tab names the hunt. Every tab read "soc·ai: SOC alert triage".
-  useTabTitle(data ? `Hunt: ${title || data.objective}` : 'Hunt');
+  // The tab names the hunt. Every tab read "soc·ai: SOC alert triage". The
+  // top bar, the breadcrumb and the tab read one name (O13).
+  // The hover text of the top bar and the breadcrumb holds the whole objective.
+  const pageName = data ? huntPageName(title || data.objective) : null;
+  const wholeName = data?.objective;
+  useTabTitle(pageName ?? 'Hunt');
+  const shell = useOptionalShell();
+  const setCrumbName = shell?.setCrumbName;
+  const prev = shell?.previousPage ?? null;
+  // A previous page that is this hunt (a change of the hash) is no way back.
+  const back =
+    prev && !prev.path.split(/[?#]/, 1)[0].endsWith(`/hunts/${id}`) ? prev : { path: '/hunts?tab=hunts', label: 'Hunts' };
+  // The link goes one step back in the history when it names the page the
+  // analyst came from, so the list opens at its place (hunt-x12).
+  const onBack = useBackLinkClick(back === prev);
+  // The top bar holds two lines beside the search field. A longer name
+  // would leave the bar, so the bar names the type and the start of that
+  // hunt. It showed the raw id (review 2026-12-07, hunt-y9).
+  const crumbName =
+    pageName && data ? (pageName.length > TOPBAR_NAME_CHARS ? huntShortName(data) : pageName) : null;
+  useEffect(() => {
+    if (!setCrumbName || !crumbName) return;
+    setCrumbName({ key: id, name: crumbName, title: wholeName });
+    return () => setCrumbName(null);
+  }, [setCrumbName, id, crumbName, wholeName]);
 
+  // A link to a finding card: a finding node of the map, or the next step
+  // of the brief. The page scrolls to the card and moves the focus there.
+  // The key changes on each press, so a second press on the same finding
+  // scrolls again.
+  const location = useLocation();
+  const loaded = data != null;
+  // The card the address names wears a ring, so the eye finds it.
+  const [targetCard, setTargetCard] = useState<string | null>(null);
+  useEffect(() => {
+    if (!loaded || !/^#hunt-finding-\d+$/.test(location.hash)) return;
+    const card = document.getElementById(location.hash.slice(1));
+    if (!card) return;
+    setTargetCard(card.id);
+    if (typeof card.scrollIntoView === 'function') card.scrollIntoView({ block: 'start' });
+    card.focus({ preventScroll: true });
+  }, [location.key, location.hash, loaded]);
+
+  // The toolbar of the brief: Hunt again on an ended hunt, Cancel hunt on a
+  // running one, and the menu with Delete. Hunt again is prominent on a hunt
+  // that stopped and a quiet secondary action on a complete one.
+  // The lead decision of the brief, when the lead waits on one here.
+  const leadOpen = !!data && terminal && !!lead.data && (lead.data.status === 'open' || lead.data.status === 'hunting');
+  // When "What waits on you" asks for Hunt again, the aside holds the one
+  // Hunt again button as its primary, and the toolbar holds none (review
+  // 2026-12-06, N10: the aside asked for it and held no control).
+  const huntAgainInAside =
+    !!data &&
+    terminal &&
+    briefAsksHuntAgain({
+      data,
+      flow: huntFlow(data as FlowHunt, leadId, { leadClosed: leadIsClosed(lead.data) }),
+      lead: lead.data ?? null,
+      outcome,
+      hasLeadDecision: leadOpen,
+    });
+  const huntAgainButton = (variant: 'primary' | 'secondary') => (
+    <Button
+      data-tour="hunt-rehunt"
+      variant={variant}
+      onClick={doRehunt}
+      loading={rehunting}
+      icon={<RotateCw size={13} />}
+      title="Hunt again: start a new hunt with this objective."
+    >
+      {rehunting ? 'Starting' : 'Hunt again'}
+    </Button>
+  );
+  // Hunt again for an open lead starts the hunt of the lead, so the new
+  // answer reaches the lead (review hunt-r2). A hunt with no open lead keeps
+  // the console hunt of its objective.
+  // While the read of the lead is pending, or after it failed, the page
+  // knows the lead and not its state. The console button then started an
+  // unlinked hunt (skeptic round 4, hunt-r2). The hunt of the lead starts
+  // instead, and the server refuses a closed lead with lead_is_closed. A
+  // lead hunt whose lead id still waits on the list read holds a disabled
+  // button.
+  // The lead is unread until the page holds the read of this lead id. In the
+  // render that first knows the lead id, the read has not started: the state
+  // still held the empty answer of "no lead", with no loading flag. A click
+  // in that render started the console hunt (the loaded runner, gate run 5).
+  const leadUnread = leadId != null && lead.data?.id !== leadId;
+  const leadIdPending = leadHunt && leadId == null && leadRows.loading;
+  const leadHuntAgainButton = (variant: 'primary' | 'secondary', floating = false) =>
+    leadOpen && lead.data ? (
+      <LeadHuntAgain lead={lead.data} variant={variant} floating={floating} />
+    ) : leadUnread && leadId != null ? (
+      <LeadHuntAgain
+        lead={{ id: leadId, hunt_id: null, hunts: [], analyst_decides: undefined }}
+        variant={variant}
+        floating={floating}
+      />
+    ) : leadIdPending ? (
+      <Button variant={variant} disabled icon={<RotateCw size={13} />} title="soc-ai reads the lead of this hunt.">
+        Hunt again
+      </Button>
+    ) : (
+      huntAgainButton(variant)
+    );
+  // The lead decision of a hunt with no answer asks for Hunt again, so the bar
+  // holds the button and the toolbar holds none (hunt-f3). The primary of the
+  // lead comes from the one function that the Leads row and the lead page
+  // call, on the newest hunt of the lead (round 3, H5).
+  const leadNewest = lead.data ? huntOutcome({ status: lead.data.hunt_status, outcome: lead.data.hunt_outcome }) : null;
+  // This hunt is an older hunt of its lead: the bar links the newest hunt and
+  // holds no Hunt again, so the toolbar keeps it (hunt-y1).
+  const newestInBar = data && lead.data ? newestHuntBarLine(data.id, lead.data) : null;
+  const huntAgainInBar =
+    leadOpen &&
+    !newestInBar &&
+    !huntAgainInAside &&
+    !!lead.data &&
+    leadPrimary({
+      // The bar shows on an open lead whose hunt ended: a hunted lead. A
+      // lead record can lag the hunt by one poll.
+      state: 'hunted',
+      held: heldByCampaign(lead.data),
+      verdictToDecide: Boolean(verdictToDecide(lead.data)),
+      huntOutcome: leadNewest ?? outcome,
+    }) === 'hunt-again';
+  // The primary of the lead is Read hunt, and the analyst is on the hunt.
+  // The bar asks to read a part of this page, so its primary opens that
+  // part and scrolls to it: the narrative of a suspicion, or else the
+  // findings. The bar held only Dismiss lead (review 2026-12-06, hunt-w14,
+  // round 3 H5).
+  const narrativeFold = !!data && !!data.narrative && !failed && narrativeHasMore(data.narrative);
+  const readTarget: 'narrative' | 'findings' | null =
+    leadOpen &&
+    !huntAgainInBar &&
+    !huntAgainInAside &&
+    !!lead.data &&
+    !heldByCampaign(lead.data) &&
+    !verdictToDecide(lead.data) &&
+    leadPrimary({
+      state: 'hunted',
+      held: false,
+      verdictToDecide: false,
+      huntOutcome: leadNewest ?? outcome,
+    }) === 'read-hunt'
+      ? (leadNewest ?? outcome) === 'suspicious' && narrativeFold
+        ? 'narrative'
+        : (data?.findings.length ?? 0) > 0
+          ? 'findings'
+          : null
+      : null;
+  const readControl = readTarget ? (
+    <Button
+      variant="primary"
+      data-testid="hunt-lead-read"
+      onClick={() => (readTarget === 'narrative' ? setNarrativeKey((k) => k + 1) : setFindingsKey((k) => k + 1))}
+    >
+      {readTarget === 'narrative' ? 'Read the narrative' : 'Read the findings'}
+    </Button>
+  ) : null;
+  // The lead decision of the brief, when the lead waits on one here.
+  const leadDecision =
+    leadOpen && data && lead.data ? (
+      <LeadDecisionBar
+        lead={lead.data}
+        onChanged={lead.refetch}
+        threatTitles={openThreatTitles(data.findings)}
+        // The sentence follows the newest hunt of the lead. An older hunt
+        // advised from its own result (recheck 2026-12-06, hunt-f4).
+        outcome={leadNewest ?? outcome}
+        huntAgain={huntAgainInBar ? leadHuntAgainButton('primary') : null}
+        read={readControl}
+        huntId={data.id}
+        newest={newestInBar}
+      />
+    ) : null;
+  const toolbar = (
+    <>
+      {terminal && !huntAgainInAside && !huntAgainInBar && leadHuntAgainButton(failed ? 'primary' : 'secondary', true)}
+      {rehuntError && <span className="text-meta text-danger">{rehuntError}</span>}
+      {/* Demo: the server refuses the cancel POST (403), so the page offers
+          no button whose only outcome is a refusal. */}
+      {running && !demo && (
+        <Button onClick={doCancel} loading={cancelling} icon={<X size={13} />}>
+          {cancelling ? 'Cancelling' : 'Cancel hunt'}
+        </Button>
+      )}
+      {terminal &&
+        (confirmDelete ? (
+          <div className="flex flex-wrap items-center gap-2.5">
+            {deleteError && <span className="text-meta text-danger">{deleteError}</span>}
+            <span className="text-meta text-dim">Delete this hunt?</span>
+            <Button variant="danger" onClick={doDelete} loading={deleting} icon={<Trash2 size={13} />}>
+              {deleting ? 'Deleting' : 'Confirm delete'}
+            </Button>
+            <Button
+              onClick={() => {
+                setConfirmDelete(false);
+                setDeleteError(null);
+              }}
+              disabled={deleting}
+            >
+              Cancel
+            </Button>
+          </div>
+        ) : (
+          <OverflowMenu onDelete={() => setConfirmDelete(true)} />
+        ))}
+    </>
+  );
+
+  // The place of the page on Back (lib/pageScroll.ts).
+  const pageScrollRef = usePageScroll(!!data);
   return (
-    <div className="px-[22px] pb-[60px] pt-[18px] font-sans text-text">
-      {/* breadcrumb row */}
-      <div className="mb-3.5 flex flex-wrap items-center gap-3">
+    <div ref={pageScrollRef} className={pageFrame('object', 'font-sans text-text')}>
+      {/* breadcrumb row. One line of text tall, 12 px above the brief, as
+          on every object page and on the skeleton of the page: the h1
+          stands at one y before and after the load (review 2026-12-06,
+          shell-w2). */}
+      <div className="mb-3 flex min-h-5 flex-wrap items-center gap-3">
+        {/* The way back is the page the analyst came from: Needs you, a
+            lead, a campaign. The top bar crumb is no link (review
+            2026-12-05, hunt-18). */}
         <Link
-          to="/hunts"
-          className="flex items-center gap-1.5 text-[12.5px] text-dim hover:text-text"
+          to={back.path}
+          onClick={onBack}
+          // The link means Back: the list opens at the place that the
+          // analyst left (lib/pageScroll.ts, triage-x4).
+          state={{ back: true }}
+          data-testid="hunt-back"
+          className="flex items-center gap-1.5 text-body text-dim hover:text-text"
         >
-          <ChevronLeft size={13} /> Hunt Console
+          <ChevronLeft size={13} /> {back.label}
         </Link>
-        <span className="text-ghost">/</span>
-        <div className="text-[15px] font-semibold">Hunt detail</div>
+        {/* The name of the page, quiet: the brief below holds the one
+            heading of the page. When the top bar holds the same name, the
+            row names it for a screen reader only: two breadcrumbs read one
+            name twice (review 2026-12-06, hunt-18). A name too long for the
+            top bar shows here. */}
+        {/* The h1 of the brief states the name, so the row names it for a
+            screen reader only. A name too long for the top bar read twice,
+            in this row and in the h1 below it (review 2026-12-06, hunt-w5). */}
+        <div data-testid="hunt-page-name" title={wholeName} className="sr-only">
+          {pageName ?? 'Hunt'}
+        </div>
       </div>
 
-      {/* The bottom line, first on the page: the count sentence and the first
-          sentence of the narrative. The findings started about 2,000 px down
-          under the narrative and the charts (review 2026-11-12). */}
-      {data && data.status !== 'running' && (
-        <div
-          data-testid="hunt-bottom-line"
-          className="mx-auto mb-3.5 max-w-workstation text-[14px] leading-[1.55]"
-          style={{ textWrap: 'pretty' }}
-        >
-          <span
-            data-testid="hunt-bottom-line-count"
-            className="font-semibold"
-            style={{ color: statusColor }}
-          >
-            {bottomLineCount(data)}
-          </span>
-          {!failed && narrativeLead(data.narrative) && (
-            <span data-testid="hunt-bottom-line-narrative" className="text-text-2">
-              {` ${narrativeLead(data.narrative)}`}
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* What a hunt is, under the title. An analyst who lands here from a link
-          never saw the line the Hunt Console carries. */}
-      <Definition of="hunt" className="mb-3.5" />
-
       {loading && !data ? (
-        <LoadingState label="Loading hunt" />
+        <ObjectSkeleton label="Loading hunt" back={false} />
       ) : /* A 404 is an answer, not an incident — and retrying one just fails
              again. Only a real failure keeps the alarm card and its Retry.
 
@@ -1785,13 +2083,60 @@ export function HuntDetail() {
              in with a not-found card. These states answer "the first load
              failed", and only that. */
       error && !data && isNotFound(error) ? (
-        <NotFoundState what="hunt" id={id} backTo="/hunts" backLabel="Back to Hunt Console" />
+        <NotFoundState what="hunt" id={id} backTo="/hunts" backLabel="Back to Hunts" />
       ) : error && !data ? (
         <ErrorState error={error} onRetry={() => setReloadKey((k) => k + 1)} />
       ) : !data ? (
-        <NotFoundState what="hunt" id={id} backTo="/hunts" backLabel="Back to Hunt Console" />
+        <NotFoundState what="hunt" id={id} backTo="/hunts" backLabel="Back to Hunts" />
       ) : (
         <div className="mx-auto max-w-workstation">
+          {/* The brief: the question, the answer and what waits on the
+              analyst, in one framed block, with the flow strip at its foot
+              (design of 2026-11-24). It replaces the bottom line paragraph,
+              the definition and the hero card. */}
+          <HuntBrief
+            data={briefData ?? data}
+            // The heading is the first sentence of the title, whole. The
+            // whole objective is in the Why section and in the hover
+            // (review 2026-12-05, hunt-12).
+            title={briefTitle(title)}
+            outcome={outcome}
+            statusColor={statusColor}
+            flow={huntFlow(data as FlowHunt, leadId, { leadClosed: leadIsClosed(lead.data) })}
+            leadId={leadId}
+            lead={lead.data ?? null}
+            catalog={catalog}
+            outcomeHeadline={outcomeHeadline}
+            chips={
+              <>
+                {/* The status chip states a state of this page: a hunt that
+                    runs or stopped. "Complete" beside an outcome adds
+                    nothing, and an investigating hunt states it on the
+                    outcome chip. */}
+                {/* A stopped hunt states its stop in the chip of the brief,
+                    "Cancelled after 1 step". The pill beside the title said
+                    it a second time (review 2026-12-06, hunt-w5, extra). */}
+                {running && <StatusPill status={data.status} />}
+                {/* A hunt run against planted synthetic scenarios must never
+                    read as a real one. */}
+                {data.isSynthEval && <SyntheticEvalBadge />}
+                {/* A hunt that completed in a degraded state. The run of
+                    2026-11-03 returned no reasoning trace and wrote three
+                    false threat findings under a plain "Complete". */}
+                {data.degraded && <HuntDegradedChip note={data.degradedNote} />}
+                {demo && <RecordedRunChip />}
+                {/* The page polls a live hunt, and the mark says when it read it last. */}
+                {(running || data.status === 'investigating') && <Freshness at={lastUpdated} />}
+              </>
+            }
+            toolbar={toolbar}
+            leadDecision={leadDecision}
+            // Hunt again is the primary only when an open lead waits on the
+            // hunt. On a hunt that waits on no person it is a secondary
+            // (review 2026-12-06, hunt-x11).
+            huntAgain={huntAgainInAside ? leadHuntAgainButton(leadOpen ? 'primary' : 'secondary') : null}
+          />
+
           {/* Two ways this report can be older than it looks, and until now
               only one of them said so. StaleNotice counted BACKGROUND poll
               failures; a FOREGROUND refresh that failed left `error` set and
@@ -1809,311 +2154,28 @@ export function HuntDetail() {
               onRefresh={() => setReloadKey((k) => k + 1)}
               reason="refresh-failed"
               retrying={running}
-              className="mb-3"
+              className="mt-3"
             />
           ) : failCount >= 2 ? (
             <StaleNotice
               since={lastUpdated}
               onRefresh={() => setReloadKey((k) => k + 1)}
-              className="mb-3"
+              className="mt-3"
             />
           ) : null}
-          {/* The flow, under the header (owner, 2026-10-07). The hunt is the
-              current step. A lead hunt reads Hit, Lead, Hunt, Investigations,
-              Verdicts, Actions. A manual hunt starts at its objective. */}
-          <FlowStrip steps={huntFlow(data as FlowHunt, leadId)} className="mb-3" />
-          {/* ── hero: objective headline, meta strip, confidence ring ────── */}
-          <div
-            data-tour="hunt-hero"
-            className="relative overflow-hidden rounded-panel-lg border p-5"
-            style={{
-              borderColor: tint(statusColor, 0.32),
-              background: `linear-gradient(180deg,${tint(statusColor, 0.08)},rgba(11,14,19,0) 70%),#0b0e13`,
-            }}
-          >
-            <div className="absolute left-0 top-0 h-full w-[3px]" style={{ background: statusColor }} />
-            {running && (
-              <div className="absolute left-0 right-0 top-0 h-0.5 overflow-hidden">
-                <div
-                  className="h-full w-[35%] animate-scanline-slow"
-                  style={{ background: 'linear-gradient(90deg,transparent,#4b8bf5,transparent)' }}
-                />
-              </div>
-            )}
-            <div className="flex items-start gap-4">
-              <div className="min-w-0 flex-1">
-                {/* verdict-style disposition badge + status — up top, like alerts */}
-                <div className="mb-2.5 flex flex-wrap items-center gap-2.5">
-                  {/* A running hunt has no outcome yet. The badge read
-                      "RUNNING" beside the status chip "Running" (R3-D15), so
-                      the status chip alone states it. An investigating hunt
-                      states its counts on the badge, and the chip would
-                      repeat the word. */}
-                  {disp && outcome !== 'running' && (
-                    <DispositionBadge label={disp.label} color={disp.color} />
-                  )}
-                  {/* A run whose every query failed is not "Complete". The
-                      green chip beside it was the false all-clear. */}
-                  {!(complete && outcome === 'could_not_run') && outcome !== 'investigating' && (
-                    <StatusPill status={data.status} />
-                  )}
-                  <HuntKindBadge kind={data.kind} />
-                  {/* The lead that asked for this hunt. The page named the
-                      kind and not the lead, so the hunt and the lead were two
-                      pages with nothing between them. */}
-                  {leadId != null && (
-                    <Link
-                      data-testid="hunt-lead-chip"
-                      to={`/leads/${leadId}`}
-                      title={CHIP_LEAD}
-                      className="rounded-chip border border-border-strong bg-surface-3 px-1.5 py-px text-[10.5px] font-semibold text-accent hover:underline"
-                    >
-                      Lead {leadId}
-                    </Link>
-                  )}
-                  {/* The campaign of the hunt: the one a campaign hunt answers,
-                      or the one that holds the lead of the hunt. */}
-                  <CampaignChip campaign={data.campaign} testId="hunt-campaign-chip" />
-                  {/* A hunt run against planted synthetic scenarios must never
-                      read as a real one — badged right beside the disposition. */}
-                  {data.isSynthEval && <SyntheticEvalBadge />}
-                  {/* A hunt that completed in a degraded state. The run of
-                      2026-11-03 returned no reasoning trace and wrote three
-                      false threat findings under a plain "Complete". */}
-                  {data.degraded && <HuntDegradedChip note={data.degradedNote} />}
-                  {demo && <RecordedRunChip />}
-                  <Freshness at={lastUpdated} className="ml-auto" />
-                </div>
-                {/* The verdict said INCONCLUSIVE and the reason sat below the
-                    objective in a banner that named no cause. The backend
-                    stores the sentence that names the failure, so it goes
-                    directly under the word it explains. */}
-                {outcomeHeadline && (
-                  <div
-                    data-testid={failed ? 'hunt-failure-reason' : 'hunt-outcome-headline'}
-                    className="mb-2.5 text-[13px] leading-[1.55] text-warn"
-                    style={{ textWrap: 'pretty' }}
-                  >
-                    {outcomeHeadline}
-                  </div>
-                )}
-                {/* What the degraded mark means, in the sentence the server
-                    writes. The chip alone is one word. */}
-                {data.degraded && (
-                  <div
-                    data-testid="hunt-degraded-note"
-                    className="mb-2.5 text-[13px] leading-[1.55] text-warn"
-                    style={{ textWrap: 'pretty' }}
-                  >
-                    {data.degradedNote || DEGRADED_FALLBACK_NOTE}
-                  </div>
-                )}
-                {/* generated title (from the objective) as the hero headline.
-                    It wraps and never cuts. */}
-                <div
-                  data-testid="hunt-title"
-                  className={`break-words font-semibold tracking-[-.015em] ${
-                    title.length > LONG_TITLE_CHARS
-                      ? 'text-[17px] leading-[1.4]'
-                      : 'text-[21px] leading-[1.32]'
-                  }`}
-                  style={{ textWrap: 'pretty' }}
-                  title={data.objective}
-                >
-                  {title}
-                </div>
-                {/* The campaign by name. A campaign hunt answers a change of
-                    the campaign, and the chip alone names no campaign. */}
-                {data.campaign && (
-                  <div data-testid="hunt-campaign" className="mt-1.5 break-words text-[12.5px] text-text-2">
-                    {(data.starter === 'campaign' ? HUNT_ON_CHANGE : HUNT_IN_CAMPAIGN).before}
-                    <Link to={`/campaigns/${data.campaign.id}`} className="font-semibold text-accent hover:underline">
-                      {data.campaign.title.trim()}
-                    </Link>
-                    {(data.starter === 'campaign' ? HUNT_ON_CHANGE : HUNT_IN_CAMPAIGN).after}
-                  </div>
-                )}
-                {/* The objective a lead hunt carries is a paragraph of
-                    generated prose. It pushed the findings below the fold on
-                    every lead hunt, so it opens on a click. */}
-                <div className="mt-1.5 text-[12.5px] text-dim" style={{ textWrap: 'pretty' }}>
-                  <button
-                    type="button"
-                    data-testid="hunt-objective-toggle"
-                    onClick={() => setObjectiveOpen((v) => !v)}
-                    className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-dim hover:text-text"
-                  >
-                    <Crosshair size={13} className="flex-none text-faint" />
-                    {objectiveOpen ? 'Hide objective' : 'Show objective'}
-                  </button>
-                  {objectiveOpen && (
-                    <div data-testid="hunt-objective" className="mt-1.5">
-                      {data.objective}
-                    </div>
-                  )}
-                </div>
-                {/* meta strip */}
-                <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[12px] text-dim">
-                  <span className="text-faint">started by</span>
-                  <span className="text-text-2">{starterWords(data.startedBy)}</span>
-                  <span className="text-ghost">·</span>
-                  <span className="text-faint">elapsed</span>
-                  <span className="text-text-2">{data.elapsedLabel}</span>
-                  <span className="text-ghost">·</span>
-                  <span className="text-faint">type</span>
-                  <span className="text-text-2">{/* the analyst-facing name for the storage kind ('chat' → manual, 'triggered' → catalog), the same one the badge above wears */}{HUNT_KIND[data.kind]?.label ?? data.kind}</span>
-                </div>
-              </div>
-              {/* Confidence ring — only meaningful once the hunt concludes,
-                  and only when something actually scored it. A null
-                  confidence is a report that carries none (the catalog path:
-                  one query from a written spec, nothing to score), and the
-                  dial used to render that absence as 0.00 in 18px type beside
-                  the disposition, which reads as "the system has zero
-                  confidence in this" rather than "nothing scored this". A
-                  zero is a measurement and keeps its dial. A hunt that did
-                  not test its objective (no answer, could not run) shows no
-                  dial: a 0.75 beside "cannot be confirmed or ruled out" read
-                  as an answer. */}
-              {complete && data.confidence !== null && outcome && TESTED.has(outcome) && (
-                <div className="flex flex-none items-center gap-[9px]">
-                  <ConfidenceRing conf={data.confidence} color={statusColor} />
-                  <div>
-                    <div className="font-mono text-[18px] font-bold leading-none">
-                      {data.confidence.toFixed(2)}
-                    </div>
-                    <div className="text-[10.5px] uppercase tracking-[.05em] text-faint">
-                      confidence
-                    </div>
-                  </div>
-                </div>
-              )}
-              {/* The explanation is the catalog's, so it keys on the actor:
-                  "ran one query from a written spec" is only true of a
-                  spec-authored hunt, and a model hunt whose report somehow
-                  lost its confidence should show a gap, not this sentence. */}
-              {complete && data.confidence === null && catalog && (
-                <div className="max-w-[190px] flex-none text-right">
-                  <div className="text-[10.5px] font-semibold uppercase tracking-[.05em] text-text-2">
-                    no model call
-                  </div>
-                  <div
-                    className="mt-1 text-[11px] leading-[1.45] text-faint"
-                    style={{ textWrap: 'pretty' }}
-                  >
-                    This hunt ran one query from a written analytic. No model scored it.
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* toolbar: re-hunt (terminal) / cancel (running) / delete (terminal) */}
-            <div className="mt-4 flex items-center gap-2.5 border-t border-border-faint pt-3.5">
-              <div className="flex-1" />
-              {/* Re-hunt: a clean re-run of this objective as a fresh hunt. Prominent
-                  on a failed/interrupted hunt (the ones that need re-running);
-                  a quiet secondary action on a completed one. Never while running. */}
-              {terminal && (
-                <button
-                  data-tour="hunt-rehunt"
-                  onClick={doRehunt}
-                  disabled={rehunting}
-                  title="Hunt again: start a new hunt with this objective."
-                  className={
-                    failed
-                      ? 'flex items-center gap-1.5 rounded-control border border-accent bg-[rgba(75,139,245,.14)] px-[11px] py-1.5 text-[12px] font-semibold text-[#cfe0ff] hover:bg-[rgba(75,139,245,.22)] disabled:opacity-60'
-                      : 'flex items-center gap-1.5 rounded-control border border-border-strong bg-surface-3 px-[11px] py-1.5 text-[12px] font-semibold text-dim hover:border-accent hover:text-accent disabled:opacity-60'
-                  }
-                >
-                  {rehunting ? <Spinner size={13} /> : <RotateCw size={13} />}
-                  {rehunting ? 'Starting' : 'Hunt again'}
-                </button>
-              )}
-              {rehuntError && (
-                <span className="font-mono text-[11.5px] text-danger">{rehuntError}</span>
-              )}
-              {/* Demo: the cancel POST is demo-blocked (403) — don't offer a
-                  button whose only outcome is a refusal. */}
-              {running && !demo && (
-                <button
-                  onClick={doCancel}
-                  disabled={cancelling}
-                  className="flex items-center gap-1.5 rounded-control border border-border-strong bg-surface-3 px-[11px] py-1.5 text-[12px] font-semibold text-dim hover:border-danger hover:text-danger disabled:opacity-60"
-                >
-                  {cancelling ? <Spinner size={13} /> : <X size={13} />}
-                  {cancelling ? 'Cancelling' : 'Cancel hunt'}
-                </button>
-              )}
-              {terminal &&
-                (confirmDelete ? (
-                  <div className="flex items-center gap-2.5">
-                    {deleteError && (
-                      <span className="font-mono text-[11.5px] text-danger">{deleteError}</span>
-                    )}
-                    <span className="text-[12px] text-dim">Delete this hunt?</span>
-                    <button
-                      onClick={doDelete}
-                      disabled={deleting}
-                      className="flex items-center gap-1.5 rounded-control border border-danger bg-[rgba(240,68,56,.1)] px-[11px] py-1.5 text-[12px] font-semibold text-[#fca5a5] hover:bg-[rgba(240,68,56,.18)] disabled:opacity-60"
-                    >
-                      {deleting ? <Spinner size={13} color="#fca5a5" /> : <Trash2 size={13} />}
-                      {deleting ? 'Deleting' : 'Confirm delete'}
-                    </button>
-                    <button
-                      onClick={() => {
-                        setConfirmDelete(false);
-                        setDeleteError(null);
-                      }}
-                      disabled={deleting}
-                      className="rounded-control border border-border-strong bg-surface-3 px-[11px] py-1.5 text-[12px] font-semibold text-text-2 hover:text-text disabled:opacity-60"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <OverflowMenu onDelete={() => setConfirmDelete(true)} />
-                ))}
-            </div>
-          </div>
-
-          {/* The lead decision, on the page that holds the hunt's answer. */}
-          {terminal && lead.data && (
-            <LeadDecisionBar
-              lead={lead.data}
-              onChanged={lead.refetch}
-              threatTitles={openThreatTitles(data.findings)}
-            />
-          )}
-
-          {/* running banner */}
-          {/* W10: the step, the time a hunt takes on this grid, and what the
-              hunt does now. The banner said one fixed sentence, and the
-              newest step sat at the bottom of the timeline. */}
-          {running && (
-            <div
-              data-testid="hunt-running-line"
-              className="mt-[18px] flex items-center gap-2 overflow-hidden rounded-panel border border-border bg-surface-1 px-4 py-3 text-[13px] text-dim"
-            >
-              <Loader2 size={15} className="flex-none animate-spin text-accent" />
-              {runningLine(data)}
-            </div>
-          )}
 
           {/* What a stopped hunt left behind. The reason sits under the
-              status pill, once. This line names only what the page holds. */}
+              status pill, once. This line names only what the page holds.
+              The line is plain and dim for each stopped hunt, with no frame
+              and no icon. Red is for a threat and a failed write, and the
+              sentence holds no error (review 2026-12-06, hunt-w5, hunt-x11). */}
           {failed && (
             <div
               data-testid="hunt-stopped-banner"
-              className="mt-[18px] flex items-start gap-2.5 rounded-panel-lg border px-[18px] py-3.5"
-              style={{
-                borderColor: 'rgba(240,68,56,.32)',
-                background: 'linear-gradient(180deg,rgba(240,68,56,.07),rgba(240,68,56,.02))',
-              }}
+              data-tone="neutral"
+              className="mt-4 flex items-start"
             >
-              <span className="mt-px flex text-danger">
-                <AlertTriangle size={16} />
-              </span>
-              <div className="min-w-0 text-[13px] leading-[1.55] text-dim" style={{ textWrap: 'pretty' }}>
+              <div className="min-w-0 text-body leading-[1.55] text-dim" style={{ textWrap: 'pretty' }}>
                 {data.findings.length > 0
                   ? 'The findings and the trace below are partial.'
                   : 'The trace below shows how far the hunt got.'}
@@ -2123,19 +2185,19 @@ export function HuntDetail() {
                     tool_calls_limit of 0" in its first line (2026-10-31). */}
                 {data.errorDetail && (
                   <div className="mt-1.5">
-                    <button
-                      type="button"
+                    <Button
+                      variant="quiet"
                       data-testid="hunt-error-detail-toggle"
                       aria-expanded={errorDetailOpen}
                       onClick={() => setErrorDetailOpen((v) => !v)}
-                      className="text-[12px] font-semibold text-dim hover:text-text"
+                      className="-ml-2"
                     >
                       {errorDetailOpen ? 'Hide the technical detail' : 'Show the technical detail'}
-                    </button>
+                    </Button>
                     {errorDetailOpen && (
                       <pre
                         data-testid="hunt-error-detail"
-                        className="mt-1.5 whitespace-pre-wrap break-words rounded-chip border border-border-faint bg-surface-2 p-2 font-mono text-[11.5px] leading-[1.5] text-text-2"
+                        className="mt-1.5 whitespace-pre-wrap break-words rounded-chip border border-border-faint bg-surface-2 p-2 font-mono text-meta leading-[1.5] text-text-2"
                       >
                         {data.errorDetail}
                       </pre>
@@ -2146,35 +2208,140 @@ export function HuntDetail() {
             </div>
           )}
 
-          {/* ── two-column workstation layout ────────────────────────────── */}
-          <div className="mt-[18px] grid grid-cols-1 items-start gap-[18px] lg:grid-cols-[minmax(0,1fr)_360px]">
-            {/* main column: narrative, findings, timeline */}
-            <div className="flex min-w-0 flex-col gap-[18px]">
+          {/* One column at every width (review 2026-12-07, hunt-y5). At 1280
+              px and wider the rail ended 1,140 px down, and the findings ran
+              2,300 px more in a column of 796 px beside an empty column of
+              384 px. The pictures lead, then the rail as one band (three
+              cards side by side from the xl width), then the findings and
+              the timelines at the full width with prose held to 80ch. */}
+          {/* Two columns from the xl width. Under it the map held 460 px at
+              1100 px and its labels fell to 8 px, and the main column ran
+              2,000 px beside an empty rail (review 2026-12-06, hunt-x10,
+              hunt-x14). Under xl the page is one column: the pictures, then
+              the rail as one band, then the findings. The pictures still
+              lead the page. The gap between panels is 24 px (shell-x10). */}
+          <div
+            data-testid="hunt-columns"
+            className="mt-6 grid grid-cols-1 items-start gap-6"
+          >
+            {/* main column, part one: the pictures */}
+            {visualsShown && (
+            <div data-testid="hunt-visuals-band" className="order-1 flex min-w-0 flex-col gap-6">
               {/* The pictures lead: the map and the charts come before the
                   narrative and the findings (dogfood 2026-11-17, AB3). They
                   show only once the hunt has concluded WITH findings: a
                   running or empty hunt has nothing to plot, and a chart must
                   never render from nothing. */}
-              {complete && charted.length > 0 && (
+              {visualsShown && (
                 <CollapsibleSection title="Visual summary">
                   <Suspense fallback={<VisualsSkeleton />}>
                     <HuntVisuals
                       findings={charted}
+                      ordinals={chartedOrdinals}
                       affectedHosts={data.affectedHosts}
                       charts={data.charts}
                     />
                   </Suspense>
                 </CollapsibleSection>
               )}
+            </div>
+            )}
+
+            {/* main column, part two: findings, narrative, timelines */}
+            <div
+              data-testid="hunt-main-band"
+              className="order-3 flex min-w-0 flex-col gap-6"
+            >
+              {/* A hunt that could not run holds one finding: the failed query.
+                  The brief states the stop and its reason, so the card said
+                  it a fourth time (review 2026-12-06, hunt-w9, hunt-x11). */}
+              {/* A stopped hunt with no finding shows no Findings section.
+                  The brief states that the hunt reported no findings, and
+                  the head "0 findings" and a card said it a second and a
+                  third time (review 2026-12-07, hunt-y8). */}
+              {!onlyRunFailures && !(failed && data.findings.length === 0) && (
+              <CollapsibleSection
+                title="Findings"
+                tour="hunt-findings"
+                testId="hunt-findings-section"
+                openKey={findingsKey}
+                meta={
+                  <span title={COUNT_FINDINGS}>
+                    {`${data.findings.length} finding${data.findings.length === 1 ? '' : 's'}`}
+                  </span>
+                }
+              >
+                {data.findings.length === 0 ? (
+                  <Panel className="px-4 py-3.5 text-body text-dim">
+                    {complete
+                      ? 'No findings. The hunt found nothing notable for this objective.'
+                      : failed
+                        ? 'The hunt stopped before it recorded a finding.'
+                        : 'No findings yet.'}
+                  </Panel>
+                ) : (
+                  <div className="flex flex-col gap-2.5">
+                    {/* The hunt investigates its findings as part of the hunt.
+                        While the investigations run, one line counts them. */}
+                    {data.status === 'investigating' && (
+                      <div
+                        data-testid="findings-progress"
+                        className="flex items-center gap-2 rounded-panel border border-border bg-surface-1 px-3.5 py-2.5 text-body text-dim"
+                      >
+                        <Loader2 size={14} className="flex-none animate-spin text-accent" />
+                        {findingsProgressLine(data)}
+                      </div>
+                    )}
+                    {/* Journey wayfinding: what these cards are FOR. One quiet
+                        line, only once the hunt has concluded with findings. */}
+                    {/* The detection sentence names a button that shows only
+                        while detection authoring is on (C1). */}
+                    {/* The help names the controls of a threat finding. A
+                        hunt with no threat finding, such as a query that
+                        could not run, shows none of them (review
+                        2026-12-06, hunt-w9). */}
+                    {complete && data.findings.some((f) => (f.category ?? 'threat') === 'threat') && (
+                      <div
+                        data-testid="findings-help"
+                        className="text-meta leading-[1.5] text-faint"
+                        style={{ textWrap: 'pretty' }}
+                      >
+                        {findingsHelp(sigmaOn)}
+                      </div>
+                    )}
+                    {data.findings.map((f, i) => (
+                      <FindingCard
+                        key={i}
+                        f={f}
+                        huntId={data.id}
+                        ordinal={i}
+                        noteAlso={sharedNotes(data.findings, i)}
+                        catalog={catalog}
+                        sigmaOn={sigmaOn}
+                        sigmaOff={sigmaOff}
+                        targeted={targetCard === findingCardId(i)}
+                        onChanged={() => setReloadKey((k) => k + 1)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </CollapsibleSection>
+              )}
 
               {/* An errored hunt's narrative IS the failure sentence, and it
                   already sits under the verdict. One sentence twice on one
                   page reads as two facts. */}
-              {data.narrative && !failed && (
-                <CollapsibleSection title="Narrative">
+              {/* The bottom line states the first two sentences. The whole
+                  text follows the findings, and it shows only when it holds
+                  more than those two sentences. */}
+              {data.narrative && !failed && narrativeHasMore(data.narrative) && (
+                // The brief states the opening of the narrative, so the
+                // whole text waits behind a closed fold (review 2026-12-05,
+                // hunt-11).
+                <CollapsibleSection title="Narrative" defaultOpen={false} testId="hunt-narrative" openKey={narrativeKey}>
                   <Panel>
                     <div
-                      className="p-4 text-[13.5px] leading-[1.6] text-text-2"
+                      className="max-w-[80ch] p-4 text-body leading-[1.6] text-text-2"
                       style={{ textWrap: 'pretty' }}
                     >
                       {/* The catalog composer writes plain text, and an index
@@ -2192,65 +2359,6 @@ export function HuntDetail() {
                 </CollapsibleSection>
               )}
 
-              <CollapsibleSection
-                title="Findings"
-                tour="hunt-findings"
-                meta={
-                  <span title={COUNT_FINDINGS}>
-                    {`${data.findings.length} finding${data.findings.length === 1 ? '' : 's'}`}
-                  </span>
-                }
-              >
-                {data.findings.length === 0 ? (
-                  <Panel className="px-4 py-3.5 text-[13px] text-dim">
-                    {complete
-                      ? 'No findings. The hunt found nothing notable for this objective.'
-                      : failed
-                        ? 'The hunt stopped before it recorded a finding.'
-                        : 'No findings yet.'}
-                  </Panel>
-                ) : (
-                  <div className="flex flex-col gap-2.5">
-                    {/* The hunt investigates its findings as part of the hunt.
-                        While the investigations run, one line counts them. */}
-                    {data.status === 'investigating' && (
-                      <div
-                        data-testid="findings-progress"
-                        className="flex items-center gap-2 rounded-panel border border-border bg-surface-1 px-3.5 py-2.5 text-[12.5px] text-dim"
-                      >
-                        <Loader2 size={14} className="flex-none animate-spin text-accent" />
-                        {findingsProgressLine(data)}
-                      </div>
-                    )}
-                    {/* Journey wayfinding: what these cards are FOR. One quiet
-                        line, only once the hunt has concluded with findings. */}
-                    {/* The detection sentence names a button that shows only
-                        while detection authoring is on (C1). */}
-                    {complete && (
-                      <div
-                        data-testid="findings-help"
-                        className="text-[12px] leading-[1.5] text-faint"
-                        style={{ textWrap: 'pretty' }}
-                      >
-                        {findingsHelp(sigmaOn)}
-                      </div>
-                    )}
-                    {data.findings.map((f, i) => (
-                      <FindingCard
-                        key={i}
-                        f={f}
-                        huntId={data.id}
-                        ordinal={i}
-                        catalog={catalog}
-                        sigmaOn={sigmaOn}
-                        sigmaOff={sigmaOff}
-                        onChanged={() => setReloadKey((k) => k + 1)}
-                      />
-                    ))}
-                  </div>
-                )}
-              </CollapsibleSection>
-
               {/* The documents the findings cite, in event time, in UTC, with
                   the waves (change D). The step timeline below keeps the
                   order of the tool calls. */}
@@ -2264,24 +2372,22 @@ export function HuntDetail() {
                 </CollapsibleSection>
               ) : null}
 
-              {/* The order is the pictures, the narrative, the findings, the
-                  event timeline, then the lead, the diff and the steps. The
-                  findings sat under the lead timeline, two charts, a node map
-                  and the diff (review 2026-11-12, L1). The pictures then came
-                  last (dogfood 2026-11-17, AB3). */}
-              {/* What the lead is made of. The hunt page named the lead and
-                  showed nothing of it, so an analyst reading the hunt had to
-                  leave it to learn what the hunt was about. */}
+              {/* The order is the pictures, the findings, the narrative, the
+                  event timeline, then three folds: the history of the lead,
+                  the diff and the steps. The findings sat under the lead
+                  timeline, two charts, a node map and the diff (review
+                  2026-11-12, L1). The brief states the observations that
+                  formed the lead, so the whole history waits for a click
+                  (design of 2026-11-24). */}
               {lead.data && (
-                <div data-testid="hunt-lead-timeline">
-                  <LeadTimeline
-                    lead={lead.data}
-                    title={`Lead timeline · ${lead.data.observations.length} observation${
-                      lead.data.observations.length === 1 ? '' : 's'
-                    }`}
-                    className=""
-                  />
-                </div>
+                <CollapsibleSection
+                  title={`History of lead ${lead.data.id}`}
+                  testId="hunt-lead-timeline"
+                  meta={`${lead.data.observations.length} observation${lead.data.observations.length === 1 ? '' : 's'}`}
+                  defaultOpen={false}
+                >
+                  <LeadTimeline lead={lead.data} title="Lead timeline" className="" />
+                </CollapsibleSection>
               )}
 
               {/* "vs last run" diff — only when a prior COMPLETE run of this
@@ -2297,6 +2403,7 @@ export function HuntDetail() {
               <CollapsibleSection
                 title="Hunt timeline"
                 tour="hunt-timeline"
+                testId="hunt-timeline"
                 meta={
                   <span title={COUNT_STEPS}>
                     {catalog && data.timeline.length === 0
@@ -2306,11 +2413,15 @@ export function HuntDetail() {
                         }`}
                   </span>
                 }
-                defaultOpen
+                // Open while the hunt runs or investigates: the newest step is
+                // the news. A finished hunt states its answer in the brief.
+                // The line of a stopped hunt points to the trace, so the
+                // trace is open (review 2026-12-06, hunt-w5).
+                defaultOpen={running || data.status === 'investigating' || failed}
               >
                 <Panel>
                   {data.timeline.length === 0 ? (
-                    <div className="px-[15px] py-3.5 text-[12.5px] text-dim">
+                    <div className="px-4 py-3.5 text-body text-dim">
                       {catalog
                         ? 'This hunt has no steps. A catalog hunt runs its analytic as one grid query.'
                         : 'No steps yet.'}
@@ -2318,6 +2429,7 @@ export function HuntDetail() {
                   ) : (
                     data.timeline.map((step, i) => (
                       <TimelineRow
+                        showGroup={i === 0 || data.timeline[i - 1].group !== step.group}
                         key={step.id}
                         step={step}
                         last={i === data.timeline.length - 1}
@@ -2329,83 +2441,13 @@ export function HuntDetail() {
 
             </div>
 
-            {/* right rail: hosts / MITRE / recommended actions */}
-            <div className="flex flex-col gap-[18px]">
-              {hostList.length > 0 && (
-                <Panel>
-                  <PanelHeader
-                    icon={<Crosshair size={15} />}
-                    // One list with the map: the hosts the findings name,
-                    // then the hosts the report marked affected. The panel
-                    // read 12 hosts from the report beside a map of 18
-                    // (dogfood 2026-11-17, AB3). A hunt that found no threat
-                    // affected no host (C5), so the title names hosts.
-                    title="Hosts named"
-                    right={
-                      <span
-                        data-testid="hunt-hosts-count"
-                        className="font-mono text-[11px] text-accent"
-                        title={COUNT_AFFECTED_HOSTS}
-                      >
-                        {hostList.length}
-                      </span>
-                    }
-                  />
-                  {affected.size > 0 && (
-                    <div data-testid="hunt-hosts-affected" className="px-4 pt-3 text-[12px] font-semibold text-danger">
-                      {`${affected.size} affected: a threat finding or the report names ${affected.size === 1 ? 'it' : 'them'}.`}
-                    </div>
-                  )}
-                  <div className="flex flex-wrap gap-1.5 p-4">
-                    {hostList.map(({ host: h }) => (
-                      // Host chip → the page that holds what this grid knows about the
-                      // entity. `entityPath` picks it: an address has a host page, a name
-                      // has the entity page. The chip linked every host to /entity/, so
-                      // one address had two pages and neither knew about the other.
-                      <Link
-                        key={h}
-                        to={entityPath('host', h)}
-                        data-affected={affected.has(h) ? 'true' : undefined}
-                        title={affected.has(h) ? `${h} is affected. Open its page.` : `Pivot to ${h}`}
-                        className={`rounded-chip px-2 py-0.5 font-mono text-[11.5px] hover:brightness-125 ${
-                          affected.has(h) ? 'border border-danger/50 bg-danger/10 text-danger' : 'bg-surface-3 text-mono-amber'
-                        }`}
-                      >
-                        {h}
-                      </Link>
-                    ))}
-                  </div>
-                </Panel>
-              )}
-
-              {/* A technique shows only beside a threat finding (C5). The
-                  server sends none without one. An older server sent the
-                  analytic's techniques whatever the run found. */}
-              {outcome === 'threat_found' && data.mitreTechniques.length > 0 && (
-                <Panel>
-                  <PanelHeader
-                    icon={<ShieldAlert size={15} />}
-                    title="MITRE ATT&CK"
-                    right={
-                      <span className="font-mono text-[11px] text-accent" title={COUNT_MITRE}>
-                        {data.mitreTechniques.length}
-                      </span>
-                    }
-                  />
-                  <div className="flex flex-wrap gap-1.5 p-4">
-                    {data.mitreTechniques.map((m) => (
-                      <span
-                        key={m}
-                        title={CHIP_MITRE}
-                        className="rounded-chip border border-accent/40 bg-accent/10 px-2 py-0.5 font-mono text-[11.5px] text-accent"
-                      >
-                        {m}
-                      </span>
-                    ))}
-                  </div>
-                </Panel>
-              )}
-
+            {/* right rail: the recommended actions first, because they are
+                what the analyst does next, then the hosts and MITRE. Under
+                xl it is one band after the pictures. */}
+            <div
+              data-testid="hunt-rail"
+              className="order-2 flex min-w-0 flex-col gap-6 xl:grid xl:grid-cols-[repeat(auto-fit,minmax(280px,1fr))] xl:items-start"
+            >
               {/* The panel lists what the analyst can do from the console
                   (C5). A step that needs the grid or the sensors sits apart,
                   behind a toggle. */}
@@ -2423,11 +2465,92 @@ export function HuntDetail() {
                   </div>
                 </Panel>
               )}
+              {hostList.length > 0 && (
+                <Panel>
+                  <PanelHeader
+                    // One list with the map: the hosts the findings name,
+                    // then the hosts the report marked affected. The panel
+                    // read 12 hosts from the report beside a map of 18
+                    // (dogfood 2026-11-17, AB3). A hunt that found no threat
+                    // affected no host (C5), so the title names hosts.
+                    title="Hosts named"
+                    right={
+                      // A count is no thing to press, so it is no accent
+                      // (review 2026-12-06, hunt-x10).
+                      <CountBadge testId="hunt-hosts-count" count={hostList.length} title={COUNT_AFFECTED_HOSTS} />
+                    }
+                  />
+                  {affected.size > 0 && (
+                    <div data-testid="hunt-hosts-affected" className="px-4 pt-3 text-meta text-text-2">
+                      {`${affected.size} affected: a threat finding or the report names ${affected.size === 1 ? 'it' : 'them'}.`}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-1.5 p-4">
+                    {hostList.map(({ host: h }) => (
+                      // Host chip → the page that holds what this grid knows about the
+                      // entity. `entityPath` picks it: an address has a host page, a name
+                      // has the entity page. The chip linked every host to /entity/, so
+                      // one address had two pages and neither knew about the other.
+                      // Each host is a neutral data token. An affected host
+                      // carries a 6 px red marker, not a red box (N4).
+                      <Link
+                        key={h}
+                        to={entityPath('host', h)}
+                        data-affected={affected.has(h) ? 'true' : undefined}
+                        title={affected.has(h) ? `${h} is affected. Open its page.` : `Pivot to ${h}`}
+                        className="inline-flex items-center gap-1.5 rounded-chip bg-surface-3 px-1.5 font-mono text-meta text-text-2 transition-colors duration-120 ease-out hover:text-text hover:underline"
+                      >
+                        {affected.has(h) && (
+                          <span aria-hidden className="h-1.5 w-1.5 flex-none rounded-none bg-danger" />
+                        )}
+                        {h}
+                      </Link>
+                    ))}
+                  </div>
+                </Panel>
+              )}
+
+              {/* A technique shows only beside a threat finding (C5). The
+                  server sends none without one. An older server sent the
+                  analytic's techniques whatever the run found. */}
+              {outcome === 'threat_found' && data.mitreTechniques.length > 0 && (
+                <Panel>
+                  <PanelHeader
+                    title="MITRE ATT&CK"
+                    right={
+                      <CountBadge count={data.mitreTechniques.length} title={COUNT_MITRE} />
+                    }
+                  />
+                  <div className="flex flex-wrap gap-1.5 p-4">
+                    {/* A technique is a datum, not a control (review
+                        2026-12-06, hunt-x10). */}
+                    {data.mitreTechniques.map((m) => (
+                      <DataToken key={m} title={CHIP_MITRE}>
+                        {m}
+                      </DataToken>
+                    ))}
+                  </div>
+                </Panel>
+              )}
+
             </div>
           </div>
-
         </div>
       )}
+
+      {/* What a hunt is, in a closed fold at the end of the page. An
+          analyst who lands here from a link never saw the line the Hunt
+          Console carries. The plain paragraph stood in the first screen of a
+          short page (review 2026-12-06, hunt-w9), so it folds, as the fold
+          of the lead list does. */}
+      <div className="mx-auto mt-8 max-w-workstation">
+        <details data-testid="hunt-what-is" className="text-meta leading-[1.6] text-dim">
+          <summary className="cursor-pointer select-none font-semibold text-text-2 hover:text-text">
+            What a hunt is
+          </summary>
+          <Definition of="hunt" className="mt-1 max-w-[80ch]" />
+        </details>
+      </div>
     </div>
   );
 }

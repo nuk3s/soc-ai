@@ -1,6 +1,6 @@
 // The dialog "Record authorized activity" of a campaign. It leads with the
 // machines as a picture, then the numbers, then the form, and it states what
-// the press writes before the press. What stays loud is as plain as what goes
+// the press writes before the press. What still waits is as plain as what goes
 // quiet.
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -77,7 +77,7 @@ describe('the dialog Record authorized activity', () => {
     expect(inside.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     expect(inside).toHaveTextContent('4 investigations are inside. 3 of them wait on a decision today.');
-    expect(screen.getByTestId('authorize-outside')).toHaveTextContent('1 is outside and stays loud.');
+    expect(screen.getByTestId('authorize-outside')).toHaveTextContent('1 is outside.');
     expect(screen.getByTestId('authorize-period')).toHaveTextContent(
       `The period: ${utcStamp(CAMPAIGN.firstEvent)} to ${utcStamp(draft().expiresAt)}.`,
     );
@@ -88,6 +88,12 @@ describe('the dialog Record authorized activity', () => {
     expect(screen.getByTestId('authorize-writes')).toHaveTextContent(
       'soc-ai stores the authorization on the campaign and an audit record.',
     );
+    // Walk 3, objects-x12: the write note is plain dim text, as in the close
+    // dialog. Amber is for what waits on the analyst.
+    expect(screen.getByTestId('authorize-writes').className).toContain('text-dim');
+    expect(screen.getByTestId('authorize-writes').closest('[class*="bg-warn"]')).toBeNull();
+    // NEGATIVE CONTROL: the block of the investigations outside keeps its amber.
+    expect(screen.getByTestId('authorize-outside').className).toContain('bg-warn');
     expect(label).toHaveValue('Red team test');
     expect(screen.queryByTestId('authorize-unlisted')).toBeNull();
     expect(forbiddenWords(dialog)).toEqual([]);
@@ -119,13 +125,13 @@ describe('the dialog Record authorized activity', () => {
     fireEvent.click(party(/192\.0\.2\.30/));
     const row = party(/192\.0\.2\.30/).closest('[data-testid="authorize-party"]');
     expect(row).toHaveAttribute('data-listed', 'false');
-    expect(row).toHaveTextContent('Not listed. Its investigations stay loud.');
+    expect(row).toHaveTextContent('Not listed. Its investigations still wait on you and raise alerts.');
     expect(screen.getByTestId('authorize-counts-scope')).toHaveTextContent(
       'The counts are for the scope with every machine listed.',
     );
     // web-1 against 192.0.2.30 is one investigation of the campaign.
     expect(screen.getByTestId('authorize-unlisted')).toHaveTextContent(
-      '1 investigation has an unlisted machine as the source or the target. It is outside and stays loud.',
+      '1 investigation has an unlisted machine as the source or the target. It is outside. It still waits on you and raises alerts.',
     );
     fireEvent.click(press());
     await waitFor(() => expect(authorizeCampaign).toHaveBeenCalled());

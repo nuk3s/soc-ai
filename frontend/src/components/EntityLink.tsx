@@ -53,7 +53,13 @@ export function entityLinkTitle(value: string, type: EntityType, hostKey?: strin
   return `Open the page for the ${TYPE_WORD[type]} ${value}. The page lists the investigations, leads and observations that name it.`;
 }
 
-/** One entity, linked. A blank value renders nothing. */
+/** True for a value that names no entity: a dash, the placeholder of a
+ *  server cell with no value. */
+const NO_VALUE = /^[-\u2013\u2014]+$/;
+
+/** One entity, linked. A blank value renders nothing, or its `children` in
+ *  dim text. A dash renders as dim text with no link: the investigation page
+ *  linked a dash to /entity/%E2%80%94 from a row with no address (seams Y5). */
 export function EntityLink({
   value,
   type,
@@ -64,7 +70,15 @@ export function EntityLink({
   stopPropagation = false,
 }: EntityLinkProps) {
   const v = (value ?? '').trim();
-  if (!v) return null;
+  if (!v || NO_VALUE.test(v)) {
+    const shown = children ?? (v || null);
+    if (shown == null) return null;
+    return (
+      <span data-testid="entity-no-value" className={cn('text-dim', className)}>
+        {shown}
+      </span>
+    );
+  }
   const known = (type && type in TYPE_WORD ? type : guessEntityType(v)) as EntityType;
   const to = entityHref(v, known, hostKey);
   return (

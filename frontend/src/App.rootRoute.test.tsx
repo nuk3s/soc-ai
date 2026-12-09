@@ -1,5 +1,5 @@
 /**
- * The bare root lands on the dashboard when no login is required, and on the
+ * The bare root lands on the queue when no login is required, and on the
  * login screen when one is. Pinned because the range tester's first screen was
  * a password prompt on an instance with no passwords.
  */
@@ -15,7 +15,7 @@ vi.mock('./lib/api', async () => {
 });
 import { getMe } from './lib/api';
 
-vi.mock('./screens/Dashboard', () => ({ Dashboard: () => <div data-testid="dashboard-screen" /> }));
+vi.mock('./screens/NeedsYou', () => ({ NeedsYou: () => <div data-testid="queue-screen" /> }));
 vi.mock('./screens/Login', () => ({ Login: () => <div data-testid="login-screen" /> }));
 
 function mount() {
@@ -40,10 +40,10 @@ describe('the bare root', () => {
     vi.restoreAllMocks();
   });
 
-  it('lands on the dashboard when the server answers /me without a session', async () => {
+  it('lands on the queue when the server answers /me without a session', async () => {
     vi.mocked(getMe).mockResolvedValue({ username: 'anonymous', role: 'admin', status: '', signed_in: false });
     mount();
-    await waitFor(() => expect(screen.getByTestId('dashboard-screen')).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('queue-screen')).toBeTruthy());
     expect(screen.queryByTestId('login-screen')).toBeNull();
   });
 

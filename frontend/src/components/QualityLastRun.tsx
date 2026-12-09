@@ -86,10 +86,10 @@ export function QualityLastRun() {
   return (
     <div
       data-testid="quality-last-run"
-      className="mb-2.5 rounded-card border border-border bg-surface-1 px-[15px] py-3 text-[12.5px] leading-[1.55] text-text-2"
+      className="mb-2.5 rounded-panel border border-border bg-surface-1 px-4 py-3 text-body leading-[1.55] text-text-2"
       style={{ textWrap: 'pretty' }}
     >
-      <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-faint">Last evaluation</div>
+      <div className="mb-1 text-meta text-dim">Last evaluation</div>
       {loading && !data ? (
         <LoadingInline>Reading the last evaluation</LoadingInline>
       ) : error && !data ? (

@@ -6,10 +6,11 @@ import { CollapseChevron } from "../components/Panel";
 import { ErrorState, LoadingState } from "../components/States";
 import { useAsync } from "../lib/useAsync";
 import { UtcTime } from "../components/UtcTime";
+import { Button } from "../components/ui/Button";
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex gap-3 border-t border-border-faint px-4 py-2 text-[12.5px]">
+    <div className="flex gap-3 border-t border-border-faint px-4 py-2 text-body">
       <dt className="w-32 flex-none text-faint">{label}</dt>
       <dd className="min-w-0 flex-1 break-all">{children}</dd>
     </div>
@@ -75,9 +76,9 @@ export function TlsPanel({
   });
   const [checkedAt, setCheckedAt] = useState<string | null>(null);
   return (
-    <div id="tls" className="mb-[22px] scroll-mt-6">
+    <div id="tls" className="mb-6 scroll-mt-6">
       <div className="mb-2 flex items-center gap-2">
-        <h2 className="text-[15px] font-semibold">TLS</h2>
+        <h2 className="text-lead font-semibold">TLS</h2>
         {onToggleCollapse && (
           <CollapseChevron
             collapsed={collapsed}
@@ -87,7 +88,7 @@ export function TlsPanel({
         )}
       </div>
       {!collapsed && (
-        <div className="rounded-card border border-border bg-surface-1">
+        <div className="rounded-panel border border-border bg-surface-1">
           {loading && !data && <LoadingState label="Reading the certificate" />}
           {error && !data && (
             <ErrorState
@@ -97,7 +98,7 @@ export function TlsPanel({
             />
           )}
           {data && data.mode === "off" && (
-            <div className="px-4 py-3 text-[12.5px]">
+            <div className="px-4 py-3 text-body">
               {data.proxy_trusted_ips.length > 0
                 ? `TLS terminates at the proxy. soc-ai serves plain HTTP and trusts forwarded headers from ${data.proxy_trusted_ips.join(', ')}.`
                 : 'TLS is off. soc-ai serves plain HTTP. Put a proxy in front of it, or set the certificate paths. See docs/DOCKER.md, TLS.'}
@@ -105,14 +106,14 @@ export function TlsPanel({
           )}
           {data && data.mode === "direct" && (
             <>
-              <div className="px-4 py-3 text-[12.5px]">
+              <div className="px-4 py-3 text-body">
                 <span className="font-semibold">{headline(data)}</span>
                 {issuerSuffix(data)}
               </div>
               {data.errors.map((e) => (
                 <div
                   key={e}
-                  className="border-t border-border-faint px-4 py-2 text-[12.5px] text-danger"
+                  className="border-t border-border-faint px-4 py-2 text-body text-danger"
                 >
                   <strong>Error: </strong>
                   {e}
@@ -121,14 +122,14 @@ export function TlsPanel({
               {data.warnings.map((w) => (
                 <div
                   key={w}
-                  className="border-t border-border-faint px-4 py-2 text-[12.5px] text-warn"
+                  className="border-t border-border-faint px-4 py-2 text-body text-warn"
                 >
                   <strong>Warning: </strong>
                   {w}
                 </div>
               ))}
               {data.restart_required && (
-                <div className="border-t border-border-faint px-4 py-2 text-[12.5px] text-warn">
+                <div className="border-t border-border-faint px-4 py-2 text-body text-warn">
                   The files on disk differ from the files loaded at start.
                   Restart soc-ai to load them. Docker:{" "}
                   <code>docker compose restart soc-ai</code>. systemd:{" "}
@@ -159,9 +160,7 @@ export function TlsPanel({
             </>
           )}
           <div className="flex items-center gap-2 border-t border-border-faint px-4 py-3">
-            <button
-              type="button"
-              className="rounded border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-medium hover:bg-surface-3 transition-colors"
+            <Button
               onClick={() => {
                 void Promise.resolve(refetch()).then(() =>
                   setCheckedAt(new Date().toISOString()),
@@ -169,8 +168,8 @@ export function TlsPanel({
               }}
             >
               Check again
-            </button>
-            <span className="text-[11px] text-faint">
+            </Button>
+            <span className="text-micro text-faint">
               Reads the files on disk now.
               {checkedAt ? ` Checked at ${clockText(checkedAt)}.` : ""}
             </span>

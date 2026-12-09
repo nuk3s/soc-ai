@@ -60,8 +60,12 @@ def _seed_hunt(
     status: str = "complete",
     hours_ago: float = 2,
     attach: bool = True,
+    assessment: str | None = None,
 ) -> str:
     """One lead hunt. ``attach`` names it on the lead, as a hunt start does."""
+    report: dict[str, Any] = {"findings": findings, "narrative": narrative}
+    if assessment is not None:
+        report["assessment"] = assessment
 
     async def go() -> str:
         async with client.app.state.db_sessionmaker() as db:
@@ -79,7 +83,7 @@ def _seed_hunt(
                     hunt.id,
                     status=status,
                     narrative=narrative,
-                    report={"findings": findings, "narrative": narrative},
+                    report=report,
                 )
             row = await db.get(Hunt, hunt.id)
             assert row is not None
@@ -247,3 +251,118 @@ def test_the_row_the_page_and_the_record_read_one_outcome_after_the_verdicts(
     assert (row["hunt_outcome"], row["hunt_threat_count"]) == (outcome, threats)
     assert (detail["hunt_outcome"], detail["hunt_threat_count"]) == (outcome, threats)
     assert detail["hunts"][0]["outcome"] == outcome
+
+
+# The first sentence of range hunt O4 (owner decision 2026-11-23).
+_CANNOT_DETERMINE = (
+    "I cannot determine whether 10.20.30.5 is malicious, because the network capture plane "
+    "carries no external traffic in the week. This hunt found no threat activity."
+)
+
+
+def test_the_lead_reads_no_answer_for_a_hunt_that_cannot_determine(client: TestClient) -> None:
+    """The row read "Hunted · No threat found" over this hunt, and the hunt
+    page read "No answer". The row, the page and the record read one code."""
+    lead_id = _seed_lead(client)
+    _seed_hunt(client, lead_id, findings=[_NOTE, _GAP], narrative=_CANNOT_DETERMINE)
+    row = _row(client, lead_id)
+    assert (row["hunt_outcome"], row["hunt_outcome_label"]) == ("no_answer", "No answer")
+    detail = client.get(f"/api/v1/hunts/leads/{lead_id}").json()
+    assert detail["hunt_outcome"] == "no_answer"
+    assert detail["hunts"][0]["outcome"] == "no_answer"
+    assert detail["hunts"][0]["outcome_label"] == "No answer"
+    # A gap-only lead hunt sent "gap", and the row read "No threat found,
+    # visibility gap" beside a hunt page that read "No answer".
+    gap_only = _seed_lead(client)
+    _seed_hunt(client, gap_only, findings=[_GAP], narrative="The host has no agent.")
+    assert (
+        _row(client, gap_only)["hunt_outcome"],
+        _row(client, gap_only)["hunt_outcome_label"],
+    ) == (
+        "no_answer",
+        "No answer",
+    )
+
+
+def test_an_answer_a_threat_and_a_failed_query_keep_their_lead_codes(client: TestClient) -> None:
+    """NEGATIVE CONTROL. Only a hunt that gave no answer changes its code."""
+    answered = _seed_lead(client)
+    _seed_hunt(
+        client,
+        answered,
+        findings=[_NOTE, _GAP],
+        narrative="No malicious indication. I cannot determine whether SMB was used.",
+    )
+    threat = _seed_lead(client)
+    _seed_hunt(client, threat, findings=[_THREAT], narrative=_CANNOT_DETERMINE)
+    failed = _seed_lead(client)
+    run_failure = {"title": "net-rare-served-port: could not run", "category": "visibility_gap"}
+    _seed_hunt(client, failed, findings=[_GAP, run_failure], narrative=_CANNOT_DETERMINE)
+    assert _row(client, answered)["hunt_outcome"] == "clean"
+    assert _row(client, threat)["hunt_outcome"] == "threats"
+    # A failed query returns the lead to open, and the loop hunts it once more.
+    assert _row(client, failed)["hunt_outcome"] == "failed"
+
+
+def test_the_lead_reads_suspicious_for_a_hunt_that_states_a_suspicion(
+    client: TestClient,
+) -> None:
+    """The row, the lead page and the hunt page read one code (design 2026-11-24)."""
+    lead_id = _seed_lead(client)
+    hunt_id = _seed_hunt(
+        client,
+        lead_id,
+        findings=[_NOTE, _GAP],
+        narrative="Suspicious. Two 4662 writes from an account that its profile does not hold.",
+        assessment="suspicious",
+    )
+    row = _row(client, lead_id)
+    assert (row["hunt_outcome"], row["hunt_outcome_label"]) == ("suspicious", "Suspicious")
+    detail = client.get(f"/api/v1/hunts/leads/{lead_id}").json()
+    assert detail["hunt_outcome"] == "suspicious"
+    assert (detail["hunts"][0]["outcome"], detail["hunts"][0]["outcome_label"]) == (
+        "suspicious",
+        "Suspicious",
+    )
+    assert client.get(f"/api/v1/hunts/{hunt_id}").json()["outcome"] == "suspicious"
+    # A gap-only hunt that states a suspicion reads the same.
+    gap_only = _seed_lead(client)
+    _seed_hunt(client, gap_only, findings=[_GAP], narrative="Suspicious.", assessment="suspicious")
+    assert _row(client, gap_only)["hunt_outcome"] == "suspicious"
+    # NEGATIVE CONTROLS: a threat finding and a failed query keep their lead codes.
+    threat = _seed_lead(client)
+    _seed_hunt(client, threat, findings=[_THREAT], narrative="x", assessment="suspicious")
+    assert _row(client, threat)["hunt_outcome"] == "threats"
+    failed = _seed_lead(client)
+    run_failure = {"title": "net-rare-served-port: could not run", "category": "visibility_gap"}
+    _seed_hunt(
+        client, failed, findings=[_NOTE, run_failure], narrative="x", assessment="suspicious"
+    )
+    assert _row(client, failed)["hunt_outcome"] == "failed"
+    # The field no malicious indication with an answer keeps the code clean.
+    answered = _seed_lead(client)
+    _seed_hunt(
+        client,
+        answered,
+        findings=[_NOTE],
+        narrative="No malicious indication.",
+        assessment="no_malicious_indication",
+    )
+    assert _row(client, answered)["hunt_outcome"] == "clean"
+
+
+def test_two_gaps_with_one_sentence_read_once() -> None:
+    """Review 2026-12-05, hunt-20: the Lead 20 row printed one gap twice."""
+    from soc_ai.api.webui.routes_hunts import _gap_sentences
+
+    gap = {
+        "category": "visibility_gap",
+        "title": "No process telemetry on host-a",
+        "detail": "The grid ships no endpoint events for host-a.",
+    }
+    other = {**gap, "title": "No DNS logs on host-a"}
+    hunt = Hunt(id="H-GAPS", objective="x", report={"findings": [gap, dict(gap), other]})
+    assert _gap_sentences(hunt) == [
+        "No process telemetry on host-a. The grid ships no endpoint events for host-a.",
+        "No DNS logs on host-a. The grid ships no endpoint events for host-a.",
+    ]

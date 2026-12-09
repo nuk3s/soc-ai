@@ -84,3 +84,6 @@ data/
 # and shipped via frontend/public -> dist; it carries lab addresses and is
 # never committed.
 frontend/public/guide/
+
+# A browser state file holds a session cookie. Two such files were tracked until 2026-11-22.
+dogfood-*/**/state.json

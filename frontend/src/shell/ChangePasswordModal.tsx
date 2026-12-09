@@ -1,4 +1,5 @@
 import { KeyRound, X } from 'lucide-react';
+import { Button } from '../components/ui/Button';
 import { useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import type { ApiError } from '../lib/api';
@@ -146,7 +147,7 @@ export function ChangePasswordModal({ open, onClose, returnFocusRef }: Props) {
     <>
       <div
         onClick={onClose}
-        className="fixed inset-0 z-[60] bg-[rgba(4,6,9,.55)] backdrop-blur-[2px]"
+        className="fixed inset-0 z-[60] bg-bg/[0.55] backdrop-blur-[2px]"
       />
       <div
         ref={dialogRef}
@@ -154,11 +155,11 @@ export function ChangePasswordModal({ open, onClose, returnFocusRef }: Props) {
         aria-modal="true"
         aria-label="Change password"
         tabIndex={-1}
-        className="fixed left-1/2 top-1/2 z-[61] max-h-[calc(100vh-32px)] -translate-x-1/2 -translate-y-1/2 animate-fadeUp overflow-y-auto rounded-panel-lg border border-border-input bg-surface-card shadow-palette outline-none"
+        className="fixed left-1/2 top-1/2 z-[61] max-h-[calc(100vh-32px)] -translate-x-1/2 -translate-y-1/2 animate-fadeUp overflow-y-auto rounded-panel border border-border-input bg-surface-card shadow-palette outline-none"
         style={{ width: 'min(400px,92vw)' }}
       >
-        <div className="flex items-center justify-between border-b border-border-2 px-4 py-[13px]">
-          <span className="flex items-center gap-2 text-[14px] font-semibold text-text">
+        <div className="flex items-center justify-between border-b border-border-2 px-4 py-3">
+          <span className="flex items-center gap-2 text-body font-semibold text-text">
             <KeyRound size={15} className="text-faint" />
             Change password
           </span>
@@ -201,7 +202,7 @@ export function ChangePasswordModal({ open, onClose, returnFocusRef }: Props) {
           />
 
           {fieldErr('form') && (
-            <div role="alert" className="text-[11.5px] leading-[1.5] text-danger">
+            <div role="alert" className="text-meta leading-[1.5] text-danger">
               {fieldErr('form')}
             </div>
           )}
@@ -210,17 +211,18 @@ export function ChangePasswordModal({ open, onClose, returnFocusRef }: Props) {
             <button
               type="button"
               onClick={onClose}
-              className="rounded-control border border-border-input px-3 py-[7px] text-[12.5px] font-semibold text-dim hover:border-border-strong hover:text-text outline-none focus-visible:ring-1 focus-visible:ring-accent"
+              className="rounded-control border border-border-input px-3 py-2 text-body font-semibold text-dim hover:border-border-strong hover:text-text outline-none focus-visible:ring-1 focus-visible:ring-accent"
             >
               Cancel
             </button>
-            <button
+            <Button
+              variant="primary"
+              size="md"
               type="submit"
               disabled={saving}
-              className="rounded-control bg-accent px-3 py-[7px] text-[12.5px] font-semibold text-white outline-none hover:bg-accent-deep disabled:cursor-not-allowed disabled:opacity-60 focus-visible:ring-1 focus-visible:ring-accent"
             >
               {saving ? 'Changing' : 'Change password'}
-            </button>
+            </Button>
           </div>
         </form>
       </div>
@@ -249,7 +251,7 @@ function Field({
 }) {
   return (
     <div>
-      <label htmlFor={id} className="mb-1 block text-[11.5px] font-semibold text-dim">
+      <label htmlFor={id} className="mb-1 block text-meta font-semibold text-dim">
         {label}
       </label>
       <input
@@ -260,15 +262,15 @@ function Field({
         autoComplete={autoComplete}
         aria-invalid={error ? true : undefined}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded-control border border-border-input bg-bg px-3 py-2 text-[13px] text-text outline-none focus:border-accent"
-        style={error ? { borderColor: '#f04438' } : undefined}
+        className="w-full rounded-control border border-border-input bg-bg px-3 py-2 text-body text-text outline-none focus:border-accent"
+        style={error ? { borderColor: 'rgb(var(--danger))' } : undefined}
       />
       {error ? (
-        <div role="alert" className="mt-1 text-[11.5px] leading-[1.45] text-danger">
+        <div role="alert" className="mt-1 text-meta leading-[1.45] text-danger">
           {error}
         </div>
       ) : hint ? (
-        <div className="mt-1 text-[11px] leading-[1.45] text-faint">{hint}</div>
+        <div className="mt-1 text-micro leading-[1.45] text-faint">{hint}</div>
       ) : null}
     </div>
   );

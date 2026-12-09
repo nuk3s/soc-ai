@@ -9,10 +9,14 @@ import {
   authorizedSentence,
   machineWords,
   markHolds,
+  isCampaignRecord,
   recordTimeSentence,
+  revokeControl,
   ruleClassWords,
   ruleCountWords,
   runCountWords,
+  scopeTitle,
+  scopeWords,
   targetWords,
 } from './authorizedActivity';
 import type { AuthorizationRef } from './types';
@@ -136,5 +140,71 @@ describe('the words of authorized activity', () => {
     expect(ruleClassWords('post_compromise')).toBe('post compromise');
     expect(ruleCountWords(record())).toBe('1 rule, class exploit attempt');
     expect(ruleCountWords(record({ rule_names: ['a', 'b'] }))).toBe('2 rules, class exploit attempt');
+  });
+
+  // Usability study 2026-11-22 (A18, B28, D18): the card of a campaign
+  // record read "to" with two empty sides.
+  const campaignRecord = (over: Partial<AuthorizedActivity> = {}) =>
+    record({
+      sources: [],
+      target: { address: '', name: null, machine_key: null, identity: 'address' },
+      rule_names: [],
+      rule_class: '',
+      campaign_id: 2,
+      parties: [
+        { machine_key: 'agent:a-1', role: 'actor', name: 'agent-a', addresses: ['10.20.30.5'] },
+        { machine_key: 'agent:a-2', role: 'actor', name: null, addresses: ['10.20.30.6'] },
+        { machine_key: 'ip:10.40.50.7', role: 'target', name: 'mainsrv', addresses: ['10.40.50.7'] },
+      ],
+      ...over,
+    });
+
+  it('states the actors and the targets of a campaign record', () => {
+    expect(isCampaignRecord(campaignRecord())).toBe(true);
+    expect(scopeWords(campaignRecord())).toBe('agent-a, 10.20.30.6 to mainsrv');
+    expect(scopeTitle(campaignRecord())).toBe(
+      'Actors: agent-a at 10.20.30.5, 10.20.30.6. Targets: mainsrv at 10.40.50.7.',
+    );
+  });
+
+  it('states no scope with an empty side, and keeps the scope of a record with a rule list', () => {
+    // NEGATIVE CONTROLS. An earlier server sends a campaign record with no
+    // party: the line states nothing. It never reads "to" with an empty side.
+    const bare = campaignRecord({ campaign_id: undefined, parties: undefined });
+    expect(scopeWords(bare)).toBe('');
+    expect(scopeTitle(bare)).toBe('');
+    expect(scopeWords(campaignRecord({ parties: [] }))).toBe('');
+    expect(isCampaignRecord(record())).toBe(false);
+    expect(scopeWords(record())).toBe('agent-a to 10.40.0.164');
+    expect(scopeTitle(record())).toBe('Sources: agent-a at 10.50.0.26. Target: 10.40.0.164.');
+  });
+
+  it('states what a revoke ends for each state of a record', () => {
+    expect(revokeControl(record())).toEqual({
+      label: 'Revoke',
+      note: 'A revoke ends the record now. Its investigations get normal handling again: each case request waits for you.',
+    });
+    expect(revokeControl(campaignRecord())).toEqual({
+      label: 'Revoke',
+      note: 'A revoke ends the record now and clears the mark of each investigation inside. The campaign then waits on your decision as one item.',
+    });
+    // A mark holds after the expiry, so the control states the marks.
+    expect(revokeControl(record({ state: 'expired', runs_total: 24 }))).toEqual({
+      label: 'Revoke the mark of 24 investigations',
+      note:
+        'The record expired on 2026-11-20 10:00 UTC, so it covers no new investigation. ' +
+        'A revoke ends the mark of 24 investigations. Each one gets normal handling again, and each case request waits for you.',
+    });
+    expect(revokeControl(campaignRecord({ state: 'expired', runs_total: 1 }))?.label).toBe(
+      'Revoke the mark of 1 investigation',
+    );
+  });
+
+  it('shows no revoke control when no mark holds', () => {
+    // NEGATIVE CONTROLS: a revoke of these records ends nothing.
+    expect(revokeControl(record({ state: 'expired', runs_total: 0 }))).toBeNull();
+    expect(revokeControl(record({ state: 'revoked', runs_total: 6 }))).toBeNull();
+    // An active record with no mark still covers new investigations.
+    expect(revokeControl(record({ runs_total: 0 }))?.label).toBe('Revoke');
   });
 });

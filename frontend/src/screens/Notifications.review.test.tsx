@@ -73,7 +73,7 @@ describe('Notifications: Dismiss all', () => {
     });
     // The screen reads the list again after a Dismiss all, then shows the
     // empty state.
-    expect(await screen.findByText('No active notifications.')).toBeTruthy();
+    expect(await screen.findByTestId('notifications-empty-read')).toHaveTextContent(/^Read at .* UTC\.$/);
     // No shadow hit was unread, so the server was not asked to read any.
     expect(markAllShadowHitsRead).not.toHaveBeenCalled();
   });

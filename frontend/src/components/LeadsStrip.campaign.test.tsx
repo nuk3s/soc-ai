@@ -70,10 +70,10 @@ describe('a lead of a campaign on the leads strip', () => {
     mount();
     const row = await screen.findByTestId('lead-7');
     const pill = within(row).getByTestId('lead-status');
-    expect(pill.textContent).toBe('New');
+    expect(pill.getAttribute('data-label')).toBe('New');
     expect(pill).toHaveAttribute('data-campaign', 'true');
     expect(pill.getAttribute('title')).toBe(LEAD_OF_CAMPAIGN_TITLE);
-    expect(pill.style.color).not.toBe('rgb(75, 139, 245)');
+    expect(pill).toHaveAttribute('data-tone', 'neutral');
     expect(within(row).queryByTestId('lead-left-to-you-7')).toBeNull();
     expect(row.textContent).not.toMatch(/hunt queued|left to you|waits on/i);
     // The hunt stays on offer, and it is no primary act: the decision is on the campaign.
@@ -94,7 +94,7 @@ describe('a lead of a campaign on the leads strip', () => {
     mount();
     const row = await screen.findByTestId('lead-7');
     const pill = within(row).getByTestId('lead-status');
-    expect(pill.textContent).toBe('New · hunt queued');
+    expect(pill.getAttribute('data-label')).toBe('New · hunt queued');
     expect(pill.getAttribute('title')).toBe(PILL_HUNT_QUEUED);
     expect(within(row).queryByTestId('lead-campaign-chip-7')).toBeNull();
     expect(within(row).queryByTestId('lead-campaign-7')).toBeNull();

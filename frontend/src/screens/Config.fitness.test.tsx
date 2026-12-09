@@ -365,13 +365,13 @@ describe('a staged, unapplied model pick is not graded', () => {
       // …and no grade is shown beside a model it does not belong to.
       expect(screen.queryByTestId('fitness-chip')).toBeNull();
       expect(screen.getByText('Apply the change to check fitness')).toBeTruthy();
-      expect((screen.getByText('Check fitness') as HTMLButtonElement).disabled).toBe(true);
+      expect((screen.getByText('Check fitness').closest('button') as HTMLButtonElement).disabled).toBe(true);
 
       // Back on the applied model, the chip works again without Apply.
       fireEvent.change(sel, { target: { value: MODEL } });
       await act(() => vi.advanceTimersByTimeAsync(700));
       expect((await screen.findByTestId('fitness-chip')).textContent).toBe('fit');
-      expect((screen.getByText('Check fitness') as HTMLButtonElement).disabled).toBe(false);
+      expect((screen.getByText('Check fitness').closest('button') as HTMLButtonElement).disabled).toBe(false);
     } finally {
       vi.useRealTimers();
     }

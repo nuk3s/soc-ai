@@ -93,3 +93,71 @@ async def test_query_cases_maps_a_malformed_doc_to_an_error_entry(
     assert out[2].title == "Flat"
     # The MCP tool and t_query_cases serialise every entry the same way.
     assert all(isinstance(c.model_dump(mode="json"), dict) for c in out)
+
+
+# The types of one case document on a Security Onion 3 grid (range grid, read
+# 2026-11-20). ``priority`` is an integer, ``tags`` is null and two time fields
+# are null. The first fixture of this file had no ``priority``, and the tests
+# passed while the tool read 0 of 59 real cases.
+GRID_CASE_SOURCE: dict[str, Any] = {
+    "@timestamp": "2026-11-18T09:30:00.000Z",
+    "so_kind": "case",
+    "so_case": {
+        "title": "Kerberos service ticket requests from one workstation",
+        "description": "Escalated by an investigation.",
+        "status": "new",
+        "severity": "high",
+        "priority": 0,
+        "category": "general",
+        "template": "default",
+        "tlp": "amber",
+        "pap": "amber",
+        "assigneeId": "user-1",
+        "userId": "user-1",
+        "createTime": "2026-11-18T09:30:00Z",
+        "startTime": None,
+        "completeTime": None,
+        "tags": None,
+    },
+}
+
+
+def test_a_grid_case_with_an_integer_priority_reads() -> None:
+    case = SoCase.from_so_doc(GRID_CASE_SOURCE, doc_id="hit-grid-1")
+    assert case.title == "Kerberos service ticket requests from one workstation"
+    assert case.status == "new"
+    assert case.severity == "high"
+    assert case.priority == "0"
+    assert case.tags == []
+    assert case.created == datetime(2026, 11, 18, 9, 30, 0, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_query_cases_returns_the_cases_and_no_other_document_type(
+    settings_kratos: Settings,
+) -> None:
+    fake_es = AsyncMock()
+    fake_es.search.return_value = {
+        "took": 1,
+        "hits": {
+            "total": {"value": 6},
+            "hits": [
+                {"_id": "case-1", "_source": GRID_CASE_SOURCE},
+                {"_id": "art-1", "_source": {"so_kind": "artifact", "so_artifact": {"value": "x"}}},
+                {"_id": "rel-1", "_source": {"so_kind": "related", "so_related": {"fields": {}}}},
+                {
+                    "_id": "com-1",
+                    "_source": {"so_kind": "comment", "so_comment": {"description": "x"}},
+                },
+                # The placeholder document of the index: a time and nothing else.
+                {"_id": "empty-1", "_source": {"@timestamp": "2026-01-01T00:00:00.000Z"}},
+                {"_id": "case-2", "_source": {"id": "case-2", "title": "Flat", "status": "closed"}},
+            ],
+        },
+    }
+    with patch("soc_ai.so_client.elastic.AsyncElasticsearch", return_value=fake_es):
+        elastic = ElasticClient(settings_kratos)
+    out = await query_cases("*", elastic=elastic, settings=settings_kratos)
+    assert [type(c) for c in out] == [SoCase, SoCase]
+    assert [c.id for c in out] == ["case-1", "case-2"]
+    assert all(isinstance(c, SoCase) and c.title for c in out)

@@ -14,7 +14,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getAbout: vi.fn().mockResolvedValue({}),
 }));
 
-import { Investigation } from './Investigation';
+import { ANALYST_CLOSE_EFFECT, Investigation } from './Investigation';
 
 const inv = (over: Partial<Inv>): Inv =>
   ({
@@ -58,5 +58,69 @@ describe('the open questions block', () => {
     mount(inv({ openQuestions: ['Was the ticket RC4?'] }));
     expect(screen.getByText('Was the ticket RC4?')).toBeTruthy();
     expect(screen.queryByTestId('open-question-gap')).toBeNull();
+  });
+});
+
+// Walk 2026-11-23, Q13. An analyst overrode a false positive to needs more
+// info. The block read "The model needs more evidence to settle this verdict"
+// and offered "Investigate again with these questions", with no question.
+describe('the open questions block of an analyst verdict (walk Q13)', () => {
+  const analyst = (over: Partial<Inv> = {}) =>
+    inv({
+      openQuestions: [],
+      rationale: 'Verdict set by anonymous: Range design walk 2026-11-23: a test of Close with no verdict.',
+      resolution: {
+        resolved_via: 'manual',
+        resolved_by: 'anonymous',
+        resolved_at: '2026-11-23T07:05:00Z',
+        original_verdict: 'false_positive',
+      },
+      ...over,
+    });
+
+  // An analyst verdict with no question shows no block: the block said
+  // "anonymous set this verdict" a third time on the page, and offered to
+  // resolve a question that does not exist (triage-4). The right column of
+  // the brief states who set the verdict once.
+  it('shows no block for an analyst verdict with no question, and names the analyst once', () => {
+    const { container } = mount(analyst());
+    expect(screen.queryByTestId('open-questions')).toBeNull();
+    expect(screen.queryByTestId('open-question-analyst')).toBeNull();
+    expect(container.textContent).not.toContain('The model needs more evidence');
+    expect(container.textContent).not.toContain('with these questions');
+    expect(screen.queryByRole('button', { name: /Resolve in chat/ })).toBeNull();
+    expect(screen.getByTestId('override-receipt').textContent).toContain('anonymous');
+    expect(container.textContent?.match(/anonymous/g)).toHaveLength(1);
+  });
+
+  // triage-w13 (review 2026-12-06). The amber frame held a lone Close with
+  // no verdict. The block now states the wait and the effect of the button.
+  it('states the wait and the effect beside the close', () => {
+    mount(analyst({ canCloseNoVerdict: true }));
+    const block = screen.getByTestId('analyst-close');
+    expect(block.textContent).toContain('This needs more info verdict keeps the investigation in Needs you.');
+    expect(block.textContent).toContain(ANALYST_CLOSE_EFFECT);
+    expect(screen.getByRole('button', { name: 'Close with no verdict' })).toBeTruthy();
+  });
+
+  it('NEGATIVE CONTROL: no close and no wait line when the server offers no close', () => {
+    mount(analyst({ canCloseNoVerdict: false }));
+    expect(screen.queryByTestId('analyst-close')).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: a question on an analyst verdict still shows with its button', () => {
+    mount(analyst({ openQuestions: ['Was the login from the jump host?'] }));
+    expect(screen.getByText('Was the login from the jump host?')).toBeTruthy();
+    expect(screen.queryByTestId('open-question-analyst')).toBeNull();
+    expect(screen.getByRole('button', { name: /Investigate again with these questions/ })).toBeTruthy();
+  });
+
+  it('NEGATIVE CONTROL: a verdict of the model with no question keeps its sentence and its button', () => {
+    mount(inv({ openQuestions: [], rationale: 'A TGS request for a service account.' }));
+    expect(screen.getByTestId('open-question-gap')).toHaveTextContent(
+      'The model needs more evidence to settle this verdict.',
+    );
+    expect(screen.queryByTestId('open-question-analyst')).toBeNull();
+    expect(screen.getByRole('button', { name: /Investigate again with these questions/ })).toBeTruthy();
   });
 });

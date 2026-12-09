@@ -134,14 +134,36 @@ describe('each event chip names its verdict', () => {
         inheritedReason: 'Inherited from the same detection, investigated 4d ago.',
         investigatedAt: '4d',
       },
+      {
+        id: 'ev-noinv',
+        ts: '2026-10-02T09:17:00Z',
+        ago: '3d',
+        sev: 'medium',
+        src: '192.0.2.27',
+        dst: '192.0.2.1',
+        host: '—',
+        investigated: false,
+        inheritedReason: 'Inherited from the same detection, investigated 3d ago.',
+        investigatedAt: '3d',
+        verdict: 'false_positive',
+        conf: 0.81,
+      },
     ];
     vi.mocked(getAlertGroupEvents).mockResolvedValue(events);
     mount();
     fireEvent.click(await screen.findByText(GROUP.name));
-    await waitFor(() => expect(screen.getByText('True positive 0.62, 4d ago')).toBeTruthy());
+    // The verdict is the StateChip and the confidence and the age follow as
+    // faint text. The button keeps the one sentence as its name.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'True positive 0.62, 4d ago' })).toBeTruthy());
     // NEGATIVE CONTROL. An older server sends no verdict, and the chip keeps
     // its old words.
     expect(screen.getByText('inherited 4d ago')).toBeTruthy();
+    // An event with no investigation is a plain span. ARIA does not name a
+    // span, so its confidence and age stay readable text (review 2026-12-05,
+    // F5).
+    const tail = screen.getByText((_, el) => el?.tagName === 'SPAN' && el.textContent === '· 0.81 · 3d ago' && !el.parentElement?.textContent?.startsWith('·'));
+    expect(tail.closest('[aria-hidden="true"]')).toBeNull();
+    expect(tail.closest('[aria-label]')).toBeNull();
   });
 });
 

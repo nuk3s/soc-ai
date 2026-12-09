@@ -7,10 +7,14 @@
 // a missing one says "we could not ask". Those must never look alike, because
 // the first is a finding and the second is an outage.
 
-import { Activity as ActivityIcon, AlertTriangle, RotateCw, Share2, Users } from 'lucide-react';
+import { AlertTriangle, RotateCw } from 'lucide-react';
+import { Button } from './ui/Button';
+import { SectionHead } from './ui/SectionHead';
 import { cn } from '../lib/cn';
 import type { ActivityState } from '../lib/hostActivity';
 import { UtcTime } from './UtcTime';
+import type { Departure } from '../lib/hostSituation';
+import { utcStamp } from '../lib/timeRange';
 import type { HostActivity, HostActivityRange, VolumePoint } from '../lib/types';
 import { PeerGraph } from './PeerGraph';
 import { Panel, PanelHeader } from './Panel';
@@ -33,14 +37,21 @@ import { LoadingInline } from './States';
  * bucket count. The right label is the END of the newest bucket: a one-bucket
  * series read the same instant at both ends (dogfood 2026-10-19, R4-D8).
  */
-function VolumeChart({
+export function VolumeChart({
   volume,
   range,
   datasets,
+  departures = [],
+  noun = 'host',
 }: {
   volume: VolumePoint[];
   range: HostActivityRange;
   datasets?: string[];
+  /** What the chart counts for: a host, or an address that no machine holds. */
+  noun?: 'host' | 'address';
+  /** The departures from the baseline in the window. Each one with a time
+   *  inside the chart is a mark on it. */
+  departures?: readonly Departure[];
 }) {
   const W = 260;
   const H = 54;
@@ -49,10 +60,12 @@ function VolumeChart({
 
   if (points === '') {
     return (
-      <div className="px-[15px] py-3.5 text-[12.5px] leading-[1.6] text-dim">
-        No connection records for this host in the last {range}.{' '}
+      <div className="px-4 py-3.5 text-body leading-[1.6] text-dim">
+        No connection records for this {noun} in the last {range}.{' '}
         <span className="text-faint">
-          The host was quiet, or its traffic is not in the events index.
+          {noun === 'host'
+            ? 'The host was quiet, or its traffic is not in the events index.'
+            : 'No machine talked with the address, or the traffic is not in the events index.'}
         </span>
       </div>
     );
@@ -66,12 +79,47 @@ function VolumeChart({
   const bucketMs = range === '7d' ? 86_400_000 : 3_600_000;
   // The newest bucket may still be open. Its end is then now.
   const end = new Date(Math.min(new Date(newest.ts).getTime() + bucketMs, Date.now())).toISOString();
+  // A departure is a mark at its time: a dashed line in the warning color.
+  // The chart shows no baseline band. The activity route sends the count of
+  // the connection records, and the profile holds the median of the started
+  // connections: the two numbers have different units.
+  const t0 = new Date(first.ts).getTime();
+  const t1 = new Date(end).getTime();
+  // A mark sits on the point of the bucket that holds its time, on the scale
+  // of the polyline: sparklinePoints spaces the points by index, pad 2. The
+  // marks used a time scale from the first bucket to the end of the newest
+  // one, so a departure of the newest day sat beside the point of the day
+  // before (review R39). One bucket is a flat line across the chart, and its
+  // marks keep the time scale of that bucket.
+  const starts = volume.map((p) => new Date(p.ts).getTime());
+  const PAD = 2;
+  const markX = (t: number): number => {
+    if (starts.length <= 1) return PAD + ((t - t0) / (t1 - t0)) * (W - 2 * PAD);
+    let i = 0;
+    for (let k = 0; k < starts.length; k += 1) if (starts[k] <= t) i = k;
+    return PAD + (i * (W - 2 * PAD)) / (starts.length - 1);
+  };
+  const marks = departures
+    .map((d) => ({ ...d, t: d.at ? new Date(d.at).getTime() : Number.NaN }))
+    .filter((d) => Number.isFinite(d.t) && d.t >= t0 && d.t <= t1 && t1 > t0)
+    .map((d) => ({ ...d, x: markX(d.t) }));
+  // The departures of one bucket share one x. Their lines lay on top of each
+  // other: the key counted two, the chart showed one, and only the top line
+  // had a title to hover (review V3). One line stands for each x, and its
+  // title lists each departure of the bucket, the oldest first.
+  const groups: { x: number; items: typeof marks }[] = [];
+  for (const m of marks) {
+    const same = groups.find((g) => g.x === m.x);
+    if (same) same.items.push(m);
+    else groups.push({ x: m.x, items: [m] });
+  }
+  for (const g of groups) g.items.sort((a, b) => a.t - b.t);
 
   return (
-    <div className="px-[15px] py-3.5">
+    <div className="px-4 py-3.5">
       <svg
         viewBox={`0 0 ${W} ${H}`}
-        className="h-[54px] w-full text-mono-green"
+        className="h-[72px] w-full text-mono-green"
         preserveAspectRatio="none"
         role="img"
         aria-label={`connection volume over the last ${range}`}
@@ -80,6 +128,23 @@ function VolumeChart({
             turned a round endpoint marker into a visible ellipse and made the
             line weight vary with the column width. A vertical tick survives the
             stretch, and non-scaling-stroke pins both to real pixels. */}
+        {groups.map((g) => (
+          <line
+            key={g.items[0].id}
+            data-testid="volume-departure"
+            data-count={g.items.length}
+            x1={g.x}
+            x2={g.x}
+            y1={0}
+            y2={H}
+            stroke="rgb(var(--warn))"
+            strokeWidth={1.5}
+            strokeDasharray="3 2"
+            vectorEffect="non-scaling-stroke"
+          >
+            <title>{g.items.map((d) => `${utcStamp(d.at as string)}: ${d.summary}`).join('\n')}</title>
+          </line>
+        ))}
         <polyline
           points={points}
           fill="none"
@@ -97,17 +162,25 @@ function VolumeChart({
           vectorEffect="non-scaling-stroke"
         />
       </svg>
-      <div className="mt-2 flex items-baseline justify-between gap-2 font-mono text-[11px] text-faint">
+      <div className="mt-2 flex items-baseline justify-between gap-2 font-mono text-micro text-faint">
         <UtcTime testId="volume-start" iso={first.ts} />
         <span title="The bottom of the chart is zero. The top is the busiest interval.">
           peak {peak.toLocaleString()}
         </span>
         <UtcTime testId="volume-end" iso={end} />
       </div>
+      {/* The key of the departure marks, only when the chart draws one. */}
+      {marks.length > 0 && (
+        <div data-testid="volume-departure-key" className="mt-1.5 flex items-center gap-1.5 text-micro text-dim">
+          <span aria-hidden className="h-3 w-0 flex-none border-l border-dashed border-warn" />
+          {marks.length === 1 ? '1 departure from the baseline' : `${marks.length} departures from the baseline`}
+          {groups.length < marks.length && `. Each mark holds the departures of one ${range === '7d' ? 'day' : 'hour'}.`}
+        </div>
+      )}
       {/* The flow datasets behind the counts. The page never named them
           (dogfood 2026-10-19, R4-D21). */}
       {datasets && datasets.length > 0 && (
-        <div data-testid="volume-datasets" className="mt-1 text-[11px] text-faint">
+        <div data-testid="volume-datasets" className="mt-1 text-micro text-faint">
           The counts come from {joinWords(datasets)}.
         </div>
       )}
@@ -137,8 +210,11 @@ function UsersCard({
   truncated,
   range,
   datasets,
+  noAgent = false,
 }: {
   users: HostActivity['users'];
+  /** The machine has no agent: the empty card states it in one line. */
+  noAgent?: boolean;
   /** The server cut the ranked list — the wire's own flag, never re-inferred. */
   truncated: boolean;
   range: HostActivityRange;
@@ -149,10 +225,20 @@ function UsersCard({
   // "no host logs" on a Windows domain controller (dogfood 2026-10-19, R4-D5).
   const named = datasets && datasets.length > 0 ? joinWords(datasets) : null;
   if (users === null) {
+    // A machine with no agent ships no host logs, and the header chip "No
+    // agent" states it. The card then states the empty window in one line,
+    // with no explainer (review 2026-12-05, objects-14).
+    if (noAgent) {
+      return (
+        <div data-testid="host-users-no-agent" className="px-4 py-3 text-body text-dim">
+          No logon in this window.
+        </div>
+      );
+    }
     return (
-      <div className="px-[15px] py-3.5">
-        <div className="text-[12.5px] text-dim">No logon in this window.</div>
-        <div className="mt-1 text-[11.5px] leading-[1.5] text-faint">
+      <div className="px-4 py-3.5">
+        <div className="text-body text-dim">No logon in this window.</div>
+        <div className="mt-1 text-meta leading-[1.5] text-faint">
           {named
             ? `This card reads ${named}. ${datasets!.length === 1 ? 'This dataset holds' : 'These datasets hold'} no logon for this address in the last ${range}.`
             : `The host logs hold no logon for this address in the last ${range}.`}{' '}
@@ -163,7 +249,7 @@ function UsersCard({
   }
   if (users.length === 0) {
     return (
-      <div className="px-[15px] py-3.5 text-[12.5px] leading-[1.6] text-dim">
+      <div className="px-4 py-3.5 text-body leading-[1.6] text-dim">
         Host logs reached the grid for this address. Nobody authenticated in the last {range}.
       </div>
     );
@@ -171,14 +257,18 @@ function UsersCard({
   return (
     <div className="flex flex-col divide-y divide-border">
       {users.map((user) => (
-        <div key={user.name} className="flex items-baseline gap-2 px-[15px] py-2">
-          <span className="min-w-0 flex-1 break-all font-mono text-[12.5px] text-text-2">
+        <div key={user.name} className="flex items-baseline gap-2 px-4 py-2">
+          <span className="min-w-0 flex-1 break-all font-mono text-body text-text-2">
             {user.name}
           </span>
-          <span className="flex-none font-mono text-[11px] text-faint" title="Authentication events">
-            {user.events.toLocaleString()}
+          {/* The count has its word. "24 2026-12-06 14:17:01 UTC" ran a
+              count and a time together with no label (walk 2026-12-06,
+              shell-w10). */}
+          <span data-testid="host-user-logons" className="flex-none text-meta text-faint">
+            <span className="font-mono tabular-nums">{user.events.toLocaleString()}</span>{' '}
+            {user.events === 1 ? 'logon' : 'logons'} · last{' '}
+            <UtcTime className="font-mono" iso={user.last_seen} seconds={false} />
           </span>
-          <UtcTime className="flex-none font-mono text-[11px] text-faint" iso={user.last_seen} />
         </div>
       ))}
       {/* The server ranks by event count and cuts the list, and SAYS SO on the
@@ -186,12 +276,12 @@ function UsersCard({
           guessing one from the length. Reading a cut list as "the accounts on
           this host" would be a stronger claim than the query made. */}
       {truncated && (
-        <div className="px-[15px] py-2 text-[11px] text-faint">
+        <div className="px-4 py-2 text-micro text-faint">
           The {users.length} busiest accounts in this window.
         </div>
       )}
       {named && (
-        <div data-testid="users-datasets" className="px-[15px] py-2 text-[11px] text-faint">
+        <div data-testid="users-datasets" className="px-4 py-2 text-micro text-faint">
           From {named}.
         </div>
       )}
@@ -213,6 +303,10 @@ export interface HostActivityRowProps {
   loading: boolean;
   range: HostActivityRange;
   onRetry: () => void;
+  /** The departures from the baseline in the window: marks on the volume chart. */
+  departures?: readonly Departure[];
+  /** The machine has no agent. The users card then states it in one line. */
+  noAgent?: boolean;
 }
 
 export function HostActivityRow({
@@ -223,6 +317,8 @@ export function HostActivityRow({
   loading,
   range,
   onRetry,
+  departures,
+  noAgent = false,
 }: HostActivityRowProps) {
   // A read that failed with nothing to fall back on. The grid's own words, and
   // NOT the page-level ErrorState: the dossier answered, and the twelve cards
@@ -233,28 +329,26 @@ export function HostActivityRow({
       <div
         data-testid="activity-degraded"
         role="status"
-        className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-warn/35 bg-warn/[0.06] px-4 py-3"
+        className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-border-2 bg-surface-1 px-4 py-3"
       >
-        <AlertTriangle size={15} className="flex-none text-warn" />
+        {/* A failed read waits on nobody, so it is neutral. Amber is for
+            what waits on the analyst (walk 3, objects-x12). */}
+        <AlertTriangle size={15} className="flex-none text-dim" />
         <div className="min-w-0 flex-1">
-          <div className="text-[12.5px] font-semibold text-warn">
+          <div className="text-body font-semibold text-text">
             soc-ai could not read this host's live activity
           </div>
           {/* Two sentences, two elements: the grid's message is not guaranteed
               to end in punctuation, and concatenating produced "grid down
               Everything below…". */}
-          <div className="mt-0.5 text-[11.5px] leading-[1.5] text-dim">{error?.message}</div>
-          <div className="mt-0.5 text-[11.5px] leading-[1.5] text-faint">
+          <div className="mt-0.5 text-meta leading-[1.5] text-dim">{error?.message}</div>
+          <div className="mt-0.5 text-meta leading-[1.5] text-faint">
             Everything below comes from the network sweep. This failure does not affect it.
           </div>
         </div>
-        <button
-          onClick={onRetry}
-          disabled={loading}
-          className="flex flex-none items-center gap-1.5 rounded-control border border-warn/40 px-2.5 py-1 text-[11.5px] font-semibold text-warn hover:bg-warn/15 disabled:opacity-60"
-        >
-          <RotateCw size={11} /> Retry
-        </button>
+        <Button onClick={onRetry} loading={loading} icon={<RotateCw size={11} aria-hidden />}>
+          Retry
+        </Button>
       </div>
     );
   }
@@ -264,12 +358,13 @@ export function HostActivityRow({
   // its own height, and this is the surface that did not.
   if (state === 'loading' || !activity) {
     return (
-      <div className="mb-3 flex min-h-[300px] items-center justify-center rounded-panel border border-border bg-surface-1 px-4 text-[12.5px] text-faint">
+      <div className="mb-3 flex min-h-[300px] items-center justify-center rounded-panel border border-border bg-surface-1 px-4 text-body text-faint">
         <LoadingInline>Reading this host's activity from the grid</LoadingInline>
       </div>
     );
   }
 
+  const peersEmpty = activity.peers.length === 0;
   return (
     <>
       {/* A refresh that failed on top of a good read. The panels below are still
@@ -280,38 +375,43 @@ export function HostActivityRow({
         <div
           data-testid="activity-stale"
           role="status"
-          className="mb-3 flex items-center gap-2 rounded-control border-l-2 border-warn bg-warn/[0.08] px-3 py-1.5 text-[12px] text-warn"
+          className="mb-3 flex items-center gap-2 rounded-control border-l-2 border-warn bg-warn/[0.08] px-3 py-1.5 text-meta text-warn"
         >
           <AlertTriangle size={13} className="flex-none" />
           <span className="min-w-0 flex-1">
             Could not re-read the grid. The activity below is the last good read.
             {error?.message && <span className="text-dim"> · {error.message}</span>}
           </span>
-          <button
-            onClick={onRetry}
-            disabled={loading}
-            className="flex flex-none items-center gap-1 rounded-control border border-warn/40 px-2 py-0.5 text-[11px] font-semibold hover:bg-warn/15 disabled:opacity-60"
-          >
-            <RotateCw size={11} /> Retry
-          </button>
+          <Button onClick={onRetry} loading={loading} icon={<RotateCw size={11} aria-hidden />}>
+            Retry
+          </Button>
         </div>
       )}
 
-      <div data-tour="host-activity" className="mb-3 grid grid-cols-1 gap-3 lg:grid-cols-3">
-        <Panel className={cn('lg:col-span-2', loading && 'opacity-60')}>
-          {/* No verdict chip here. A "latest False positive" chip on the
-              peer graph read as the verdict on the host, beside an Alerts
-              card that said nothing fired (dogfood 2026-10-06, S3). The
-              first lines of the page carry the leads and the verdicts. */}
-          <PanelHeader icon={<Share2 size={15} />} title={`Peers · ${range}`} />
-          {activity.peers.length === 0 ? (
-            <div className="px-[15px] py-8 text-center text-[12.5px] leading-[1.6] text-dim">
-              No peer traffic for this host in the last {range}.
-              <div className="mt-1 text-[11.5px] text-faint">
-                The grid answered. This host exchanged nothing that the grid can see.
-              </div>
-            </div>
-          ) : (
+      {/* A window with no peer is one line over the row: the title and the
+          sentence, as the empty Investigations strip. The Volume and the
+          Users panels then share the row. The Peers panel spanned two thirds
+          with one line, and left a hole beside the two stacked panels
+          (review 2026-12-06, round 3, O8). */}
+      <div
+        data-tour="host-activity"
+        data-peers={peersEmpty ? 'none' : 'some'}
+        className={cn('mb-3 grid grid-cols-1 gap-3', peersEmpty ? 'lg:grid-cols-2' : 'lg:grid-cols-3')}
+      >
+        {peersEmpty ? (
+          <Panel className={cn('lg:col-span-2', loading && 'opacity-60')}>
+            <SectionHead framed divider={false} title="Peers" titleTestId="host-peers-title" note={`Last ${range}`} />
+            <p data-testid="host-peers-empty" className="-mt-1 break-words px-4 pb-3 text-body text-dim">
+              No peer traffic for this host in the last {range}. The grid answered.
+            </p>
+          </Panel>
+        ) : (
+          <Panel className={cn('lg:col-span-2', loading && 'opacity-60')}>
+            {/* No verdict chip here. A "latest False positive" chip on the
+                peer graph read as the verdict on the host, beside an Alerts
+                card that said nothing fired (dogfood 2026-10-06, S3). The
+                first lines of the page carry the leads and the verdicts. */}
+            <PanelHeader title="Peers" note={`Last ${range}`} />
             <div data-testid="host-peer-graph">
               {/* Who this host talks to, how much, and which peers an alert
                   names. lib/peerGraph.ts shapes the diagram. */}
@@ -321,29 +421,35 @@ export function HostActivityRow({
                   peers fell off the end, not whenever the list happens to be
                   full. */}
               {activity.peers_truncated && (
-                <div className="border-t border-border px-3.5 py-2 text-[11px] text-faint">
+                <div className="border-t border-border px-3.5 py-2 text-micro text-faint">
                   The {activity.peers.length} busiest peers in this window.
                 </div>
               )}
             </div>
-          )}
-        </Panel>
+          </Panel>
+        )}
 
-        <div className="flex flex-col gap-3">
+        <div className={peersEmpty ? 'contents' : 'flex flex-col gap-3'}>
           <Panel className={cn(loading && 'opacity-60')}>
-            <PanelHeader icon={<ActivityIcon size={15} />} title={`Volume · ${range}`} />
+            <PanelHeader title="Volume" note={`Last ${range}`} />
             <div data-testid="host-volume">
-              <VolumeChart volume={activity.volume} range={range} datasets={activity.conn_datasets} />
+              <VolumeChart
+                volume={activity.volume}
+                range={range}
+                datasets={activity.conn_datasets}
+                departures={departures}
+              />
             </div>
           </Panel>
           <Panel className={cn(loading && 'opacity-60')}>
-            <PanelHeader icon={<Users size={15} />} title={`Users · ${range}`} />
+            <PanelHeader title="Users" note={`Last ${range}`} />
             <div data-testid="host-users">
               <UsersCard
                 users={activity.users}
                 truncated={activity.users_truncated}
                 range={range}
                 datasets={activity.auth_datasets}
+                noAgent={noAgent}
               />
             </div>
           </Panel>

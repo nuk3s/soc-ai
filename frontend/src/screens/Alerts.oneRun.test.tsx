@@ -64,6 +64,30 @@ describe('the run behind the pill', () => {
     expect(laterRun(mixed({ verdict: 'true_positive' }))).toBeNull();
   });
 
+  // WI5: the host link of a host page keeps its filter, and the row showed
+  // the ends of a run that the server picked by rule name only.
+  it('shows the newest event of the filtered group when a query filter is on', () => {
+    const g = mixed({ src: '192.0.2.50', dst: '203.0.113.7' });
+    expect(rowFlow(g, { filtered: true })).toEqual({ src: '192.0.2.50', dst: '203.0.113.7' });
+    // NEGATIVE CONTROL: with no filter the row keeps the run behind the pill.
+    expect(rowFlow(g)).toEqual({ src: '203.0.113.44', dst: '192.0.2.119' });
+  });
+
+  it('shows the filtered host on the row under a host filter', async () => {
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([mixed({ src: '192.0.2.50', dst: '203.0.113.7' })]));
+    const q = encodeURIComponent('(source.ip:192.0.2.50 OR destination.ip:192.0.2.50)');
+    render(
+      <MemoryRouter initialEntries={[`/alerts?range=24h&hide_acked=false&q=${q}`]}>
+        <ShellProvider>
+          <Alerts />
+        </ShellProvider>
+      </MemoryRouter>,
+    );
+    const row = (await screen.findByText('GPL SHELLCODE x86 setgid 0')).closest('[data-group-key]') as HTMLElement;
+    expect(within(row).getByTestId('group-who').textContent).toContain('192.0.2.50');
+    expect(within(row).getByTestId('group-who').textContent).not.toContain('203.0.113.44');
+  });
+
   it('keeps the flow of the newest alert on an older server', () => {
     const g = mixed({ verdictSrc: undefined, verdictDst: undefined, windowSrc: undefined, windowDst: undefined });
     expect(rowFlow(g)).toEqual({ src: '198.51.100.149', dst: '192.0.2.119' });

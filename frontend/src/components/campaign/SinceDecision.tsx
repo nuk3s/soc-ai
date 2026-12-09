@@ -1,4 +1,4 @@
-import { Radar, RotateCcw } from 'lucide-react';
+import { Radar } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { CampaignHuntAnswer, CampaignSinceDecision } from '../../lib/api';
 import {
@@ -14,6 +14,8 @@ import {
   sinceReopenSentence,
   sinceStageSentence,
 } from '../../lib/campaignWords';
+import { Button } from '../ui/Button';
+import { StateChip } from '../ui/Chip';
 import { HuntAnswerLine } from './HuntAnswerLine';
 
 /** What is new since the earlier decision, at the top of the bar of a
@@ -33,35 +35,41 @@ export function SinceDecisionLines({
   since,
   onShowNew,
   answer,
+  answerLinkText,
+  framed = true,
 }: {
   since: CampaignSinceDecision;
   /** Opens the investigations of the campaign with only the new ones. */
   onShowNew?: () => void;
   /** The newest answer of a hunt that read the campaign. */
-  answer?: CampaignHuntAnswer | null;
+  answer?: (CampaignHuntAnswer & { findingStatus?: string | null }) | null;
+  /** The words of the link of the answer: the link of a stuck finding
+   *  names the work (objects-1). */
+  answerLinkText?: string;
+  /** False in the part "Decision in force" of the campaign header: the lines
+   *  follow the words of the part with no divider. */
+  framed?: boolean;
 }) {
   const hunt = since.reopenHunt ?? null;
   const note = sinceNoteSentence(since);
   const machines = sinceMachinesSentence(since);
   const later = sinceLaterSentence(since);
   return (
-    <div data-testid="campaign-since" className="mb-2 border-b border-warn/25 pb-2">
+    <div data-testid="campaign-since" className={framed ? 'mt-3 border-t border-border-2 pt-3' : 'mt-2'}>
       <div className="flex flex-wrap items-start gap-x-2.5 gap-y-1">
-        <span
-          data-testid="campaign-since-chip"
-          title={SINCE_CHIP_TITLE}
-          className="inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-pill border border-warn/50 bg-warn/15 px-2 py-px text-[11.5px] font-semibold text-warn"
-        >
-          <RotateCcw size={12} aria-hidden />
+        {/* The chip states the cause of the wait in the neutral tone: the
+            rail and the aside of the header carry the wait (review
+            2026-12-06, objects-r3). */}
+        <StateChip tone="neutral" testId="campaign-since-chip" title={SINCE_CHIP_TITLE} className="flex-none whitespace-nowrap">
           {SINCE_CHIP}
-        </span>
-        <span data-testid="campaign-since-earlier" className="min-w-0 flex-[1_1_20rem] break-words text-[13px] text-text">
+        </StateChip>
+        <span data-testid="campaign-since-earlier" className="min-w-0 flex-[1_1_20rem] break-words text-body text-text">
           {sinceReopenSentence(since)} {sinceEarlierSentence(since)}
           {note && <span className="text-text-2"> {note}</span>}
         </span>
       </div>
-      <div className="mt-1 flex flex-wrap items-start gap-x-3 gap-y-1.5 pl-[2px]">
-        <span className="min-w-0 flex-[1_1_20rem] break-words text-[12.5px] leading-snug text-text-2">
+      <div className="mt-1 flex flex-wrap items-start gap-x-3 gap-y-1.5">
+        <span className="min-w-0 flex-[1_1_20rem] break-words text-body text-text-2">
           <span data-testid="campaign-since-new">{sinceNewSentence(since)}</span>{' '}
           <span data-testid="campaign-since-stage">{sinceStageSentence(since)}</span>
           {machines && (
@@ -78,20 +86,15 @@ export function SinceDecisionLines({
           )}
         </span>
         {onShowNew && since.investigations > 0 && (
-          <button
-            type="button"
-            data-testid="campaign-show-new"
-            onClick={onShowNew}
-            className="flex-none rounded-control border border-border-strong bg-surface-2 px-2.5 py-1 text-[12px] font-semibold text-text-2 hover:border-accent hover:text-accent"
-          >
+          <Button variant="quiet" data-testid="campaign-show-new" onClick={onShowNew} className="flex-none">
             {SHOW_NEW_ACTION}
-          </button>
+          </Button>
         )}
       </div>
       {(hunt || answer) && (
-        <div data-testid="campaign-since-hunts" className="mt-1 flex flex-col gap-1 pl-[2px]">
+        <div data-testid="campaign-since-hunts" className="mt-1.5 flex flex-col gap-1">
           {hunt && (
-            <div data-testid="campaign-since-reopen-hunt" className="flex items-start gap-2 text-[12.5px] leading-snug text-text-2">
+            <div data-testid="campaign-since-reopen-hunt" className="flex items-start gap-2 text-body text-text-2">
               <Radar size={14} aria-hidden className="mt-px flex-none text-dim" />
               <span className="min-w-0 break-words">
                 {sinceReopenHuntSentence(hunt)}{' '}
@@ -102,7 +105,7 @@ export function SinceDecisionLines({
             </div>
           )}
           {answer && answer.huntId !== hunt?.id && (
-            <HuntAnswerLine subject="campaign" answer={answer} testId="campaign-hunt-answer" />
+            <HuntAnswerLine subject="campaign" answer={answer} testId="campaign-hunt-answer" linkText={answerLinkText} />
           )}
         </div>
       )}

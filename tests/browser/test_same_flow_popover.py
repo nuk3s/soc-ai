@@ -53,7 +53,7 @@ def test_the_popover_of_sixteen_siblings_fits_the_screen(page: Page, demo_stack:
     page.fill("#username", manifest["admin_user"])
     page.fill("#password", manifest["admin_password"])
     page.click('button:has-text("Sign in")')
-    page.wait_for_url(re.compile(r"/app/(dashboard|alerts)"), timeout=20000)
+    page.wait_for_url(re.compile(r"/app/(needs-you|alerts)"), timeout=20000)
 
     page.route(re.compile(r".*/api/v1/alerts\?.*"), _with_siblings)
     page.goto(f"{base}/app/alerts", wait_until="networkidle")

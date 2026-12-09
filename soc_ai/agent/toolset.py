@@ -316,12 +316,13 @@ _TOOL_RESULT_BUDGET_BYTES = 12 * 1024
 # still sees everything. UNCONDITIONALLY — there is no legitimate reason for
 # the model to see the marker, so no flag can turn the strip off.
 #
-# The strip covers the MARKER ONLY. Scenarios author their discriminating
-# evidence in the same namespace (h1's ``synth.kerberos_profile``, b3's
-# ``synth.smb_files_signer``, b5/h6's ``synth.wmi_class``/``wmi_method``,
-# e4's ``synth.auth_attempt_profile``, and the ``synth.beacon_profile`` /
-# ``synth.dns_profile`` candidate paths in so_client.fields) — that is
-# exactly what the model is graded on reasoning over. An earlier revision
+# The strip covers the MARKER ONLY. Scenario versions before 2026-11-21
+# authored discriminating evidence in the same namespace (for example
+# ``synth.kerberos_profile`` and ``synth.wmi_class``). The catalogue now
+# holds raw records only (tests/test_synth_render.py pins that), but the
+# ``synth.beacon_profile`` / ``synth.dns_profile`` candidate paths in
+# so_client.fields stay readable and a local scenario can still plant such
+# a field — the model is graded on reasoning over that. An earlier revision
 # stripped the whole ``synth.*`` namespace and thereby amputated every
 # scenario's evidence; two 26-run batches (2026-08-27) measured the strip,
 # not the model. Only ``synth.scenario_id`` / ``synth.scenario_version`` —
@@ -401,11 +402,12 @@ def strip_synth_markers[T](value: T) -> T:
     - the ``logs-synth`` index-namespace spelling inside string values
       (aggregation bucket keys, ES error text).
 
-    Deliberately PRESERVED: every other ``synth.*`` field. Scenarios plant
-    their discriminating evidence there (``synth.kerberos_profile``,
-    ``synth.smb_files_signer``, ``synth.wmi_class``, …) — stripping it
-    makes the eval measure the strip instead of the model, which is exactly
-    what happened before this function was narrowed. All non-``synth``
+    Deliberately PRESERVED: every other ``synth.*`` field. Scenario versions
+    before 2026-11-21 planted discriminating evidence there
+    (``synth.kerberos_profile``, ``synth.wmi_class``, …) and a local
+    scenario still can — stripping it makes the eval measure the strip
+    instead of the model, which is exactly what happened before this
+    function was narrowed. All non-``synth``
     evidence fields are untouched. See the block comment above for why the
     strip exists and why it is unconditional.
     """

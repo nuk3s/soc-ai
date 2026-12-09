@@ -618,15 +618,60 @@ def test_muted_rule_excluded_from_alerts_feed(client: TestClient) -> None:
         ),
         patch("soc_ai.api.webui_api.inv_svc.latest_for_rules", AsyncMock(return_value={})),
     ):
-        default = client.get("/api/v1/alerts").json()["groups"]
-        with_muted = client.get("/api/v1/alerts?include_muted=true").json()["groups"]
+        default_page = client.get("/api/v1/alerts").json()
+        with_muted_page = client.get("/api/v1/alerts?include_muted=true").json()
+    default = default_page["groups"]
+    with_muted = with_muted_page["groups"]
 
     # default feed: ET NOISE suppressed
     assert {g["name"] for g in default} == {"ET REAL"}
+    # The page states the count of the muted rules that the feed hides (w9).
+    # NEGATIVE CONTROL: a feed that includes the muted rules hides none.
+    assert (default_page["mutedHidden"], with_muted_page["mutedHidden"]) == (1, 0)
     # include_muted: ET NOISE present and flagged
     by_name = {g["name"]: g for g in with_muted}
     assert by_name["ET NOISE"]["muted"] is True
     assert by_name["ET REAL"]["muted"] is False
+
+
+def test_the_feed_returns_the_rows_of_the_hidden_muted_rules(client: TestClient) -> None:
+    """The console counts the hidden muted rules under its facets and its tab.
+
+    The server counts the muted rules of the whole window, and the browser
+    applies the severity facet, the verdict facet and the tab. The count needs
+    the row of each hidden rule (review of the lane, X10).
+    """
+    for name in ("ET NOISE", "ET LOUD"):
+        client.post("/api/v1/detection-tuning/override", json={"rule_name": name, "action": "mute"})
+    groups = [
+        AlertGroup(rule_name="ET NOISE", count=412, severity="low", latest_ts="", latest_id="x"),
+        AlertGroup(rule_name="ET LOUD", count=9, severity="critical", latest_ts="", latest_id="z"),
+        AlertGroup(rule_name="ET REAL", count=3, severity="high", latest_ts="", latest_id="y"),
+    ]
+    with (
+        patch(
+            "soc_ai.api.webui_api.aq.fetch_groups", AsyncMock(return_value=GroupPage(groups, 424))
+        ),
+        patch(
+            "soc_ai.api.webui_api.inv_svc.latest_complete_for_rules",
+            AsyncMock(return_value={}),
+        ),
+        patch("soc_ai.api.webui_api.inv_svc.latest_for_rules", AsyncMock(return_value={})),
+    ):
+        default_page = client.get("/api/v1/alerts").json()
+        with_muted_page = client.get("/api/v1/alerts?include_muted=true").json()
+
+    hidden = {g["name"]: g for g in default_page["mutedGroups"]}
+    assert {name: (g["sev"], g["verdict"], g["muted"]) for name, g in hidden.items()} == {
+        "ET NOISE": ("low", "untriaged", True),
+        "ET LOUD": ("critical", "untriaged", True),
+    }
+    assert default_page["mutedHidden"] == 2
+    # NEGATIVE CONTROL: the list still leaves out each muted rule.
+    assert [g["name"] for g in default_page["groups"]] == ["ET REAL"]
+    # NEGATIVE CONTROL: a feed that includes the muted rules holds none back.
+    assert with_muted_page["mutedGroups"] == [] and with_muted_page["mutedHidden"] == 0
+    assert {g["name"] for g in with_muted_page["groups"]} == {"ET NOISE", "ET LOUD", "ET REAL"}
 
 
 async def test_nominate_page_counts_every_alert_event_of_the_window(

@@ -1,7 +1,13 @@
 import { Radar } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { CAMPAIGN_HUNTS_CAP, type CampaignChange, type CampaignHunt, type CampaignLead } from '../../lib/api';
+import {
+  CAMPAIGN_HUNTS_CAP,
+  type CampaignChange,
+  type CampaignHunt,
+  type CampaignHuntAnswer,
+  type CampaignLead,
+} from '../../lib/api';
 import {
   CHANGES_LANE,
   HUNTS_HEADING,
@@ -50,8 +56,8 @@ function huntStatusWords(h: CampaignHunt): string {
   return huntStopLabel(h) ?? statusLabel(h.status);
 }
 
-const ROW = 'px-[15px] py-2.5 text-[12.5px]';
-const HEADING = 'px-[15px] pt-3 text-[11.5px] font-semibold text-dim';
+const ROW = 'px-4 py-2.5 text-body';
+const HEADING = 'px-4 pt-3 text-meta font-semibold text-dim';
 const LANE = 34;
 const AXIS = 26;
 const MARK = 14;
@@ -82,14 +88,19 @@ export function CampaignLeadsHunts({
   changes,
   firstEvent,
   lastEvent,
+  answers = [],
 }: {
   leads: readonly CampaignLead[];
   hunts: readonly CampaignHunt[];
   changes: readonly CampaignChange[];
   firstEvent: string;
   lastEvent: string;
+  /** The answers of the hunts with the facts of their finding: the tone of a
+   *  hunt reads them (CB3). A hunt with no answer here reads its outcome. */
+  answers?: readonly CampaignHuntAnswer[];
 }) {
   const own = leads.filter((l) => !l.related);
+  const answerOf = new Map(answers.map((a) => [a.huntId, a]));
   return (
     <div data-testid="campaign-leads-hunts">
       {hunts.length > 0 && (
@@ -104,7 +115,7 @@ export function CampaignLeadsHunts({
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                   <span
                     title={LEAD_OF_CAMPAIGN_TITLE}
-                    className="flex-none rounded-chip border border-border-strong bg-surface-2 px-1.5 py-px text-[10.5px] font-semibold text-text-2"
+                    className="flex-none rounded-chip border border-border-strong bg-surface-2 px-1.5 py-px text-micro font-semibold text-text-2"
                   >
                     {LEAD_OF_CAMPAIGN}
                   </span>
@@ -132,7 +143,7 @@ export function CampaignLeadsHunts({
                   <Link to={`/hunts/${h.id}`} className="font-semibold text-accent hover:underline">
                     {huntStarterLabel(h.starter)}
                   </Link>
-                  <UtcTime className="font-mono text-[11.5px] text-faint" iso={h.startedAt} seconds={false} />
+                  <UtcTime className="font-mono text-meta text-faint" iso={h.startedAt} seconds={false} />
                   <span className="text-text-2">{huntStatusWords(h)}</span>
                   <span className="text-dim">{huntFindingsWords(h.findings, h.threatFindings)}</span>
                   {/* A hunt that read the campaign states what it found. */}
@@ -141,7 +152,7 @@ export function CampaignLeadsHunts({
                       data-testid={`campaign-hunt-answer-${h.id}`}
                       title={HUNT_ANSWER_TITLE}
                       className="inline-flex items-center gap-1 font-semibold"
-                      style={{ color: huntAnswerTone(h.answer) }}
+                      style={{ color: huntAnswerTone(answerOf.get(h.id) ?? h.answer) }}
                     >
                       <Radar size={12} aria-hidden />
                       {huntAnswerWord('campaign', h.answer)}
@@ -227,7 +238,7 @@ function HuntMarks({
   const huntWords = (h: CampaignHunt) => huntMarkWords(h, huntStatusWords(h));
 
   return (
-    <div className="px-[15px] pb-2 pt-3">
+    <div className="px-4 pb-2 pt-3">
       <div
         ref={ref}
         data-testid="campaign-hunt-marks"
@@ -265,7 +276,7 @@ function HuntMarks({
               x={scale(t)}
               y={2 * LANE + 16}
               textAnchor="middle"
-              className="fill-faint font-mono text-[10.5px]"
+              className="fill-faint font-mono text-micro"
             >
               {tickLabel(t, step)}
             </text>
@@ -352,7 +363,7 @@ function HuntMarks({
                     textAnchor="middle"
                     pointerEvents="none"
                     fill="#0b0e13"
-                    className="font-mono text-[10px] font-semibold"
+                    className="font-mono text-micro font-semibold"
                   >
                     {list.length.toLocaleString()}
                   </text>
@@ -386,7 +397,7 @@ function HuntMarks({
         {[CHANGES_LANE, HUNTS_LANE].map((name, i) => (
           <div
             key={name}
-            className="absolute left-0 flex items-center pr-3 text-[12px] font-semibold leading-tight text-text-2"
+            className="absolute left-0 flex items-center pr-3 text-meta font-semibold leading-tight text-text-2"
             style={{ top: i * LANE, height: LANE, width: TIMELINE_GUTTER }}
           >
             <span className="break-words">{name}</span>
@@ -425,7 +436,7 @@ function HuntsTip({ hunts }: { hunts: CampaignHunt[] }) {
     <>
       {hunts.slice(0, MAX_IN_TIP).map((h, i) => (
         <div key={h.id} className={i > 0 ? 'mt-1.5' : undefined}>
-          <div className="font-mono text-[10.5px] text-faint">{utcStamp(h.startedAt)}</div>
+          <div className="font-mono text-micro text-faint">{utcStamp(h.startedAt)}</div>
           <div className="text-text-2">
             <span className="font-semibold text-text">{huntStarterLabel(h.starter)}</span>
             {`. ${huntStatusWords(h)}.`}
@@ -446,7 +457,7 @@ function ChangesTip({ changes, starts }: { changes: CampaignChange[]; starts: Re
     <>
       {changes.slice(0, MAX_IN_TIP).map((c, i) => (
         <div key={c.id} className={i > 0 ? 'mt-1.5' : undefined}>
-          <div className="font-mono text-[10.5px] text-faint">{utcStamp(c.at)}</div>
+          <div className="font-mono text-micro text-faint">{utcStamp(c.at)}</div>
           <div className="break-words text-text-2">{changeSentence(c)}</div>
           {!starts.has(c.id) && <div className="text-faint">{CHANGE_STARTS_NO_HUNT}</div>}
         </div>

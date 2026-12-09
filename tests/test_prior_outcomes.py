@@ -395,6 +395,8 @@ def test_memory_settings_visible_and_settable_via_config(settings_kratos: Settin
             "memory_max_items",
             # chat-transcript memory sub-switch (context only, never evidence)
             "memory_include_chat",
+            # earlier verdicts on the same rule and pair, a switch of its own
+            "earlier_verdicts_enabled",
         }
 
         # All three are hot-apply (the orchestrator reads settings per run).

@@ -20,6 +20,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 }));
 
 import { getAbout, getHunt } from '../lib/api';
+import { DISPOSITION, DISPOSITION_TITLE } from '../lib/tooltips';
 import { HuntDetail, isRunFailure, pageOutcome as huntOutcome } from './HuntDetail';
 
 const about: AboutInfo = {
@@ -111,10 +112,28 @@ describe('HuntDetail outcome', () => {
     // No green Complete chip, no severity chip, no promotion, no chart.
     expect(screen.queryByText('Complete')).toBeNull();
     expect(screen.queryByTestId('finding-severity')).toBeNull();
-    expect(screen.getByTestId('finding-could-not-run')).toBeInTheDocument();
+    // The one finding is the failed query that the brief states, so the page
+    // holds no card of it (review 2026-12-06, hunt-w9, hunt-x11).
+    expect(screen.queryByTestId('hunt-findings-section')).toBeNull();
+    expect(screen.queryByTestId('finding-could-not-run')).toBeNull();
     expect(screen.queryByRole('button', { name: /Investigate|Promote/ })).toBeNull();
     expect(screen.queryByText('Visual summary')).toBeNull();
     expect(screen.queryByText(/No threat observed/i)).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: a hunt with a failed query and a finding keeps its findings', async () => {
+    vi.mocked(getHunt).mockResolvedValue(
+      hunt({
+        findings: [
+          RUN_FAILURE,
+          { title: 'Beacon to 203.0.113.9', detail: 'd', severity: 'medium', category: 'threat', hosts: ['10.1.10.5'], citations: [] },
+        ],
+        outcome: 'threat_found',
+      }),
+    );
+    mount();
+    expect(await screen.findByTestId('hunt-findings-section')).toBeInTheDocument();
+    expect(screen.getByTestId('finding-could-not-run')).toBeInTheDocument();
   });
 
   it('reads No answer and shows no confidence ring on a hunt that could not answer', async () => {
@@ -136,8 +155,9 @@ describe('HuntDetail outcome', () => {
     expect(screen.queryByText('0.75')).toBeNull();
   });
 
-  it('keeps the ring and the Complete chip on a clean hunt', async () => {
-    // Negative control: a hunt that tested its objective keeps both.
+  it('keeps the ring on a clean hunt, and shows no Complete chip beside the outcome', async () => {
+    // Negative control: a hunt that tested its objective keeps its ring. The
+    // brief shows no status chip on a complete hunt (design of 2026-11-24).
     vi.mocked(getHunt).mockResolvedValue(
       hunt({
         objective: 'look for beaconing',
@@ -151,8 +171,58 @@ describe('HuntDetail outcome', () => {
     mount();
     expect((await screen.findByTestId('hunt-disposition')).textContent).toBe('No threat found');
     expect(screen.getByText('0.75')).toBeInTheDocument();
-    expect(screen.getByText('Complete')).toBeInTheDocument();
+    expect(screen.queryByText('Complete')).toBeNull();
     expect(screen.queryByTestId('hunt-outcome-headline')).toBeNull();
+  });
+
+  // Walk of the range 2026-11-23, F5: the chip "No answer" read "What the
+  // hunt concluded, from the worst threat finding it reported." No answer
+  // comes from the narrative or from the visibility gaps, and from no threat
+  // finding.
+  it('gives each outcome chip a hover text of its own source', async () => {
+    vi.mocked(getHunt).mockResolvedValue(
+      hunt({ narrative: 'I cannot determine whether 10.99.0.30 is malicious.', outcome: 'no_answer' }),
+    );
+    const view = mount();
+    const answer = await screen.findByTestId('hunt-disposition');
+    expect(answer.getAttribute('title')).toBe(DISPOSITION_TITLE.no_answer);
+    expect(DISPOSITION_TITLE.no_answer).toBe(
+      'The hunt ran and did not test its objective. Every finding is a visibility gap, a query ' +
+        'failed, or the hunt states that it cannot determine an answer.',
+    );
+    view.unmount();
+
+    vi.mocked(getHunt).mockResolvedValue(hunt({ findings: [RUN_FAILURE], outcome: 'could_not_run' }));
+    const stopped = mount();
+    expect((await screen.findByTestId('hunt-disposition')).getAttribute('title')).toBe(
+      'The hunt stopped before it finished, or every finding of the hunt records a failed query. ' +
+        'The hunt holds no answer.',
+    );
+    stopped.unmount();
+
+    vi.mocked(getHunt).mockResolvedValue(hunt({ outcome: 'no_threat' }));
+    const clean = mount();
+    expect((await screen.findByTestId('hunt-disposition')).getAttribute('title')).toBe(
+      'What the hunt concluded. No finding of the hunt claims a threat. ' +
+        'A visibility gap among the findings names data that the hunt did not read.',
+    );
+    clean.unmount();
+
+    // Negative control: a hunt with a threat finding keeps the sentence of
+    // the threat finding.
+    vi.mocked(getHunt).mockResolvedValue(
+      hunt({ findings: [{ ...RUN_FAILURE, category: 'threat', title: 'beacon' }], outcome: 'threat_found' }),
+    );
+    mount();
+    expect((await screen.findByTestId('hunt-disposition')).getAttribute('title')).toBe(DISPOSITION);
+  });
+
+  it('names a threat finding only in the hover text of an outcome that one sets', () => {
+    for (const [key, text] of Object.entries(DISPOSITION_TITLE)) {
+      if (key === 'threat_found') continue;
+      expect(text, key).not.toContain('worst threat finding');
+    }
+    expect(DISPOSITION_TITLE.threat_found).toBe(DISPOSITION);
   });
 
   it('derives the outcome from the report when an older server sends none', () => {

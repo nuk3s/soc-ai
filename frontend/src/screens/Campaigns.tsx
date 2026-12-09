@@ -1,4 +1,5 @@
-import { Link, useSearchParams } from 'react-router-dom';
+import { usePageScroll } from '../lib/pageScroll';
+import { useSearchParams } from 'react-router-dom';
 import {
   CampaignBeyondChip,
   CampaignStageChip,
@@ -8,11 +9,15 @@ import {
 import { StageMeter } from '../components/campaign/StageMeter';
 import { UNKNOWN, UNKNOWN_TONE } from '../components/Kpi';
 import { Panel } from '../components/Panel';
+import { PageHeader } from '../components/ui/PageHeader';
+import { Row } from '../components/ui/Row';
+import { ButtonLink } from '../components/ui/Button';
 import { UtcTime } from '../components/UtcTime';
-import { EmptyState, ErrorState, LoadingState, StaleNotice } from '../components/States';
+import { EmptyState, ErrorState, ListSkeleton, StaleNotice } from '../components/States';
 import { getCampaigns, type CampaignList, type CampaignRow } from '../lib/api';
-import { type DecisionState, decisionState } from '../lib/campaignDecision';
+import { type DecisionState, decisionState, rowWaits } from '../lib/campaignDecision';
 import {
+  activityWords,
   lastActivityOf,
   CAMPAIGNS_EMPTY,
   CAMPAIGNS_DECIDED_ALL,
@@ -22,10 +27,20 @@ import {
   FILTER_DECIDED,
   FILTER_DECIDED_TITLE,
   FILTER_WAITS,
+  FILTER_WAITS_TITLE,
+  DECIDE_CAMPAIGN,
+  DECIDE_CAMPAIGN_WRITES,
+  campaignsSentence,
   moreWords,
+  campaignAlertsWords,
+  decisionSentence,
+  rowAlertsTitle,
 } from '../lib/campaignWords';
+import { waitAge } from '../lib/needsYouItems';
 import { useAsync } from '../lib/useAsync';
 import { useTabTitle } from '../lib/useTabTitle';
+import { filterChipClass } from '../components/ListToolbar';
+import { pageFrame } from '../components/ui/PageFrame';
 
 // ---------------------------------------------------------------------------
 // Campaigns: one row for each active campaign, newest last event first. The
@@ -38,7 +53,8 @@ import { useTabTitle } from '../lib/useTabTitle';
 //
 // Each row states one state: the decision in force, else Open or Ended in
 // the warning tone. The filter "Waits on you" (`?decision=waits`) holds the
-// campaigns with no decision, the ones the Campaigns badge counts. The filter
+// campaigns with no decision, the ones the Campaigns badge counts, and the
+// campaigns with an investigation beyond the authorization. The filter
 // "Decided" (`?decision=decided`) holds the campaigns with a decision in
 // force; the Confirmed threats panel links to it. A server with no decision
 // field shows no filter.
@@ -49,12 +65,9 @@ const REFETCH_MS = 60_000;
 /** True for a decision in force: closed, authorized or case. */
 const isDecision = (s: DecisionState) => s === 'closed' || s === 'authorized' || s === 'case';
 
-const TH = 'px-2.5 py-2 text-left font-semibold';
-
-const FILTER_BUTTON =
-  'flex items-center gap-1.5 rounded-control border px-2.5 py-1 text-[12px] font-semibold';
-const FILTER_ON = 'border-accent bg-accent/10 text-accent';
-const FILTER_OFF = 'border-border-strong bg-surface-2 text-text-2 hover:text-text';
+// The filter chips are the filter chips of ListToolbar: 28 px, quiet when
+// not selected, surface-3 with the control border when selected. Accent is
+// for the focus ring only (seams 2026-12-06, S6).
 
 export function Campaigns() {
   useTabTitle('Campaigns');
@@ -72,16 +85,27 @@ export function Campaigns() {
       },
       { replace: true },
     );
+  // The place of the page on Back (lib/pageScroll.ts).
+  const pageScrollRef = usePageScroll(!!list.data);
 
-  if (list.loading && !list.data) return <LoadingState label="Reading the campaigns" />;
+  // The skeleton of the page holds the header at its place while the first
+  // read runs (review 2026-12-06, shell-w2). The error card keeps the page
+  // gutter: it ran edge to edge.
+  if (list.loading && !list.data) return <ListSkeleton title="Campaigns" label="Reading the campaigns" />;
   if (list.error && !list.data) {
-    return <ErrorState error={list.error} onRetry={list.refetch} label="the campaigns" />;
+    return (
+      <div className={pageFrame('list')}>
+        <ErrorState error={list.error} onRetry={list.refetch} label="the campaigns" />
+      </div>
+    );
   }
   if (!list.data) return null;
   const { rows: all, stale } = list.data;
   // An older server sends no decision on any row: no filter then.
   const decided = all.some((r) => r.decision !== undefined);
-  const waiting = all.filter((r) => decisionState(r) === 'waits');
+  // A campaign waits with no decision, and with an investigation beyond its
+  // authorization: the chip of the row and this count then agree.
+  const waiting = all.filter(rowWaits);
   // The decided campaigns: a decision in force. The Confirmed threats panel
   // links here with `?decision=decided`.
   const decidedRows = all.filter((r) => isDecision(decisionState(r)));
@@ -89,7 +113,7 @@ export function Campaigns() {
   const rows = !filtered ? all : filter === 'waits' ? waiting : decidedRows;
 
   return (
-    <div className="p-5">
+    <div ref={pageScrollRef} className={pageFrame('list')}>
       {list.error ? (
         <StaleNotice
           since={list.lastUpdated}
@@ -103,15 +127,18 @@ export function Campaigns() {
         // The list carries no build time, so the notice states none.
         stale && <StaleNotice since={null} onRefresh={list.refetch} className="mb-3" />
       )}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <h1 className="text-[19px] font-semibold">Campaigns</h1>
+      <PageHeader
+        title="Campaigns"
+        testId="campaigns-header"
+        sentence={campaignsSentence(all.length, waiting.length)}
+      >
         {decided && (
           <div data-testid="campaigns-filter" role="group" aria-label="Filter" className="flex flex-wrap gap-1.5">
             <button
               type="button"
               aria-pressed={!filtered}
               onClick={() => setFilter(null)}
-              className={`${FILTER_BUTTON} ${filtered ? FILTER_OFF : FILTER_ON}`}
+              className={filterChipClass(!filtered)}
             >
               {FILTER_ALL}
               <span className="font-mono tabular-nums">{all.length.toLocaleString()}</span>
@@ -120,7 +147,8 @@ export function Campaigns() {
               type="button"
               aria-pressed={filter === 'waits'}
               onClick={() => setFilter('waits')}
-              className={`${FILTER_BUTTON} ${filter === 'waits' ? FILTER_ON : FILTER_OFF}`}
+              title={FILTER_WAITS_TITLE}
+              className={filterChipClass(filter === 'waits')}
             >
               {FILTER_WAITS}
               <span className="font-mono tabular-nums">{waiting.length.toLocaleString()}</span>
@@ -130,120 +158,136 @@ export function Campaigns() {
               aria-pressed={filter === 'decided'}
               onClick={() => setFilter('decided')}
               title={FILTER_DECIDED_TITLE}
-              className={`${FILTER_BUTTON} ${filter === 'decided' ? FILTER_ON : FILTER_OFF}`}
+              className={filterChipClass(filter === 'decided')}
             >
               {FILTER_DECIDED}
               <span className="font-mono tabular-nums">{decidedRows.length.toLocaleString()}</span>
             </button>
           </div>
         )}
-      </div>
-      {filtered && filter === 'decided' && (
-        <p data-testid="campaigns-decided-all" className="mt-2 text-[12px] text-dim">
+      </PageHeader>
+      {/* The window of the decided list. An empty list states it in its own
+          sentence, so the line above the panel shows with rows only (review
+          2026-12-05, shell-f11). */}
+      {filtered && filter === 'decided' && rows.length > 0 && (
+        <p data-testid="campaigns-decided-all" className="-mt-3 mb-3 text-meta text-dim">
           {CAMPAIGNS_DECIDED_ALL}
         </p>
       )}
-      <Panel className="mt-3">
+      <Panel>
         {rows.length === 0 ? (
           <div data-testid="campaigns-empty">
             <EmptyState>
               {filtered && all.length > 0
                 ? filter === 'decided'
-                  ? CAMPAIGNS_NONE_DECIDED
+                  ? `${CAMPAIGNS_NONE_DECIDED} ${CAMPAIGNS_DECIDED_ALL}`
                   : CAMPAIGNS_NONE_WAIT
                 : CAMPAIGNS_EMPTY}
             </EmptyState>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table data-testid="campaigns-table" className="w-full text-[12.5px]">
-              <thead className="border-b border-border bg-surface-2 text-[10.5px] uppercase tracking-[.06em] text-faint">
-                <tr>
-                  <th scope="col" className="px-[15px] py-2 text-left font-semibold">
-                    Campaign
-                  </th>
-                  <th scope="col" className={TH}>
-                    State
-                  </th>
-                  <th scope="col" className={TH}>
-                    Stage
-                  </th>
-                  <th scope="col" className={TH}>
-                    Actors
-                  </th>
-                  <th scope="col" className={TH}>
-                    Targets
-                  </th>
-                  <th scope="col" className={TH}>
-                    Period
-                  </th>
-                  <th scope="col" className="px-[15px] py-2 text-right font-semibold">
-                    Alerts
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row) => (
-                  <CampaignListRow key={row.id} row={row} />
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <ul data-testid="campaigns-table" aria-label="Campaigns">
+            {rows.map((row) => (
+              <CampaignListRow key={row.id} row={row} />
+            ))}
+          </ul>
         )}
       </Panel>
     </div>
   );
 }
 
+/** One campaign as the one row of a list (design system, 2026-12-05): the
+ *  state chip, the title as the link, the stage and the machines as data,
+ *  the activity in one dim sentence, and at the right the wait age and the
+ *  count of alert events. A campaign that waits on a decision has line 3:
+ *  the link to the campaign page with the words of Needs you (walk
+ *  2026-12-06, objects-w15). The decisions stay on the campaign page, where
+ *  their dialogs are. */
 function CampaignListRow({ row }: { row: CampaignRow }) {
   const more = moreWords(row.targetsMore);
+  const activity = activityWords(row);
+  const waits = rowWaits(row);
+  const age = waits && row.waitsSince ? waitAge(row.waitsSince) : null;
+  // The count of the parties. A grid read of an earlier set of parties can
+  // put alerts on a machine that is no party, and the row said "903 alerts"
+  // for alerts that went to such a machine (walk 2026-12-06, objects-w3). An
+  // earlier server sends no party count, and the row keeps the whole count.
+  const alerts = typeof row.alerts === 'number' ? row.alerts : null;
+  // The time of a read that can be behind goes into the hover (SD5). The
+  // count is one phrase on line 2, so the right column holds the wait age
+  // only: the count wrapped on four lines in 140 px (walk 3, objects-x4).
+  const readAt = row.alertsBehind ? row.alertsReadAt : null;
   return (
-    <tr data-testid={`campaign-row-${row.id}`} className="border-b border-border-faint align-top last:border-b-0">
-      <td className="px-[15px] py-2.5">
-        <Link
-          to={`/campaigns/${row.id}`}
-          className="break-words font-semibold text-accent hover:underline"
-        >
-          {row.title}
-        </Link>
-      </td>
-      <td className="px-2.5 py-2.5">
-        <span className="flex flex-wrap items-center gap-1.5">
-          <CampaignStateChip campaign={row} />
+    <Row
+      data-testid={`campaign-row-${row.id}`}
+      state={
+        <>
+          <CampaignStateChip campaign={row} waitWord />
           <CampaignBeyondChip beyond={row.beyond} />
-        </span>
-      </td>
-      <td data-testid="campaign-row-stage" className="px-2.5 py-2.5">
-        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <StageMeter stage={row.stage} />
-          <CampaignStageChip stage={row.stage} />
-        </span>
-      </td>
-      <td data-testid="campaign-actors" className="break-words px-2.5 py-2.5">
-        <PartyLinks parties={row.actors} />
-      </td>
-      <td data-testid="campaign-targets" className="break-words px-2.5 py-2.5">
-        <PartyLinks parties={row.targets} />
-        {more && <span className="text-dim">{` ${more}`}</span>}
-      </td>
-      <td className="px-2.5 py-2.5 font-mono text-[11.5px] text-text-2">
-        <UtcTime testId="campaign-row-range" iso={row.firstEvent} to={lastActivityOf(row)} seconds={false} />
-      </td>
-      <td data-testid="campaign-row-alerts" className="px-[15px] py-2.5 text-right font-mono">
-        {typeof row.alerts === 'number' ? (
-          <>
-            {row.alerts.toLocaleString()}
-            {/* A count that can be behind its campaign states its read (SD5). */}
-            {row.alertsBehind && row.alertsReadAt && (
-              <span data-testid="campaign-row-alerts-read" className="block font-sans text-[11px] text-faint">
-                Grid read <UtcTime iso={row.alertsReadAt} seconds={false} />
-              </span>
+        </>
+      }
+      headline={row.title}
+      to={`/campaigns/${row.id}`}
+      data={
+        <>
+          <span data-testid="campaign-row-stage" className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+            <StageMeter stage={row.stage} />
+            <CampaignStageChip stage={row.stage} />
+          </span>
+          <span className="font-mono text-meta text-dim">
+            <UtcTime testId="campaign-row-range" iso={row.firstEvent} to={lastActivityOf(row)} seconds={false} />
+          </span>
+          <span className="text-meta text-dim">
+            Actors{' '}
+            <span data-testid="campaign-actors" className="break-words">
+              <PartyLinks parties={row.actors} />
+            </span>
+          </span>
+          <span className="text-meta text-dim">
+            Targets{' '}
+            <span data-testid="campaign-targets" className="break-words">
+              <PartyLinks parties={row.targets} />
+              {more && <span className="text-dim">{` ${more}`}</span>}
+            </span>
+          </span>
+        </>
+      }
+      sentence={
+        <>
+          {/* The receipt of the decision in force: who, when and the
+              reason of a close. The closed row showed the chip "Closed"
+              and no more (walk 3, objects-x8). The undo stays on the
+              campaign page, where "Open again" states what it writes. */}
+          {row.decided && (
+            <span data-testid="campaign-row-receipt" className="text-text-2">
+              {`${decisionSentence(row.decided)} `}
+            </span>
+          )}
+          {activity && <span data-testid="campaign-row-activity">{activity} </span>}
+          <span
+            data-testid="campaign-row-alerts"
+            title={alerts !== null ? rowAlertsTitle(readAt) : undefined}
+            data-read-at={readAt ?? undefined}
+          >
+            {alerts !== null ? (
+              `${campaignAlertsWords(alerts, row.partyAlerts)}.`
+            ) : (
+              <span className={UNKNOWN_TONE}>{UNKNOWN}</span>
             )}
-          </>
-        ) : (
-          <span className={UNKNOWN_TONE}>{UNKNOWN}</span>
-        )}
-      </td>
-    </tr>
+          </span>
+        </>
+      }
+      decision={
+        waits ? (
+          <ButtonLink to={`/campaigns/${row.id}`} variant="primary" data-testid="campaign-row-decide">
+            {DECIDE_CAMPAIGN}
+          </ButtonLink>
+        ) : undefined
+      }
+      decisionLabel={waits ? `Actions for ${row.title}` : undefined}
+      consequence={waits ? DECIDE_CAMPAIGN_WRITES : undefined}
+      waitAge={age?.text}
+    />
   );
 }

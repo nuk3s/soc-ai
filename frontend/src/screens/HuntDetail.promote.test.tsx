@@ -228,9 +228,16 @@ describe('HuntDetail — Investigate a finding', () => {
   // navigated, and the address could not be read before the click.
   it('shows Open + a verdict chip for an already-promoted, complete finding, and does not re-promote on click', async () => {
     mount();
-    const openLink = await screen.findByRole('link', { name: /^view investigation$/i });
+    // The verdict line holds the one link (review 2026-12-05, hunt-11).
+    const openLink = (await screen.findAllByRole('link', { name: /^open the investigation$/i })).find(
+      (a) => a.getAttribute('href') === '/investigation/inv-9',
+    )!;
     expect(openLink.getAttribute('href')).toBe('/investigation/inv-9');
-    expect(screen.getByText(/false positive/i)).toBeInTheDocument();
+    // The card states the verdict, and the brief counts it: a hunt the
+    // server did not plan counts the verdicts on its cards (hunt-f1).
+    const fp = screen.getAllByText(/false positive/i);
+    expect(fp.length).toBe(2);
+    expect(fp.some((el) => /1 false positive/.test(el.textContent ?? ''))).toBe(true);
     expect(screen.getByText('0.81')).toBeInTheDocument();
     // A link never re-promotes. The button under it did that on a double
     // click, and the server answered with the same investigation.
@@ -240,7 +247,9 @@ describe('HuntDetail — Investigate a finding', () => {
 
   it('shows "Investigating…" for an already-promoted, running finding, and links to it', async () => {
     mount();
-    const investigatingLink = await screen.findByRole('link', { name: /^investigation running$/i });
+    const investigatingLink = (await screen.findAllByRole('link', { name: /^open the investigation$/i })).find(
+      (a) => a.getAttribute('href') === '/investigation/inv-10',
+    )!;
     expect(investigatingLink.getAttribute('href')).toBe('/investigation/inv-10');
     fireEvent.click(investigatingLink);
     expect(promoteFinding).not.toHaveBeenCalled();
@@ -458,18 +467,33 @@ describe('HuntDetail — a hunt started from a lead', () => {
 
   it('names the lead at the top and links to it', async () => {
     mount();
-    const chip = await screen.findByTestId('hunt-lead-chip');
-    expect(chip.textContent).toBe('Lead 12');
+    // "Why soc-ai hunted" names the lead and its entity once the lead read returns.
+    const chip = await screen.findByText('Lead 12 on 10.1.2.3.');
+    expect(chip.dataset.testid).toBe('hunt-lead-chip');
     expect(chip.getAttribute('href')).toBe('/leads/12');
     expect(chip.getAttribute('title')).toBe(CHIP_LEAD);
+    // The observations open from a closed fold (review 2026-12-05, hunt-10).
+    fireEvent.click(within(screen.getByTestId('hunt-why')).getByTestId('hunt-observations-toggle'));
+    expect(within(screen.getByTestId('hunt-why')).getByText(/Directory replication requested by localuser/)).toBeTruthy();
+  });
+
+  it('names the lead from the objective while the lead read is in work', async () => {
+    vi.mocked(getLead).mockReturnValue(new Promise(() => {}) as never);
+    mount();
+    const chip = await screen.findByTestId('hunt-lead-chip');
+    expect(chip.textContent).toBe('Lead 12.');
+    expect(screen.getByTestId('hunt-why').textContent).toContain(
+      'Investigate 10.1.2.3. The lead formed from a finding and off hours.',
+    );
   });
 
   // The status word and the disposition were the two loudest words on the
-  // page, and neither said what it meant.
-  it('states the status word and the disposition', async () => {
+  // page, and neither said what it meant. The brief shows no status chip on a
+  // complete hunt: "Complete" beside an outcome adds nothing.
+  it('states the disposition and no status chip on a complete hunt', async () => {
     mount();
     await screen.findByTestId('hunt-lead-chip');
-    expect(screen.getByText('Complete').getAttribute('title')).toBe(STATUS_COMPLETE);
+    expect(screen.queryByTitle(STATUS_COMPLETE)).toBeNull();
     expect(screen.getByTestId('hunt-disposition').getAttribute('title')).toBe(DISPOSITION);
   });
 
@@ -482,10 +506,20 @@ describe('HuntDetail — a hunt started from a lead', () => {
     expect(getHunts).not.toHaveBeenCalled();
   });
 
+  // The history of the lead is a fold, closed at first. Its header states
+  // the lead and the count, and the brief states the observations.
+  const openHistory = async () => {
+    const panel = await screen.findByTestId('hunt-lead-timeline');
+    expect(panel.dataset.open).toBe('false');
+    fireEvent.click(within(panel).getByRole('button', { name: /History of lead 12/ }));
+    return panel;
+  };
+
   it('shows the observations the lead is made of', async () => {
     mount();
-    const panel = await screen.findByTestId('hunt-lead-timeline');
-    expect(within(panel).getByText('Lead timeline · 1 observation')).toBeTruthy();
+    const panel = await openHistory();
+    expect(within(panel).getByText('History of lead 12')).toBeTruthy();
+    expect(within(panel).getByText('1 observation')).toBeTruthy();
     expect(
       within(panel).getByText('Directory replication requested by localuser, not a machine account'),
     ).toBeTruthy();
@@ -504,7 +538,7 @@ describe('HuntDetail — a hunt started from a lead', () => {
       dismissed_at: '2026-09-18T12:00:00Z',
     } as never);
     mount();
-    const panel = await screen.findByTestId('hunt-lead-timeline');
+    const panel = await openHistory();
     expect(within(panel).getByTestId('lead-dismissal').textContent).toContain('Reopened.');
   });
 
@@ -518,24 +552,24 @@ describe('HuntDetail — a hunt started from a lead', () => {
       dismissed_at: '2026-09-18T12:00:00Z',
     } as never);
     mount();
-    const panel = await screen.findByTestId('hunt-lead-timeline');
+    const panel = await openHistory();
     expect(within(panel).getByTestId('lead-dismissal').textContent).not.toContain('Reopened.');
   });
 
   it('puts the raw objective behind a toggle', async () => {
     mount();
     const toggle = await screen.findByTestId('hunt-objective-toggle');
-    expect(toggle.textContent).toBe('Show objective');
+    expect(toggle.textContent).toBe('Show the objective');
     expect(screen.queryByTestId('hunt-objective')).toBeNull();
     fireEvent.click(toggle);
     expect(screen.getByTestId('hunt-objective').textContent).toBe(LEAD_HUNT.objective);
-    expect(screen.getByTestId('hunt-objective-toggle').textContent).toBe('Hide objective');
+    expect(screen.getByTestId('hunt-objective-toggle').textContent).toBe('Hide the objective');
   });
 
   it('names no lead on a hunt an analyst typed', async () => {
     vi.mocked(getHunt).mockResolvedValue(huntFixture([f0]));
     mount();
-    await screen.findByTestId('hunt-objective-toggle');
+    await screen.findByTestId('hunt-why');
     expect(screen.queryByTestId('hunt-lead-chip')).toBeNull();
     expect(screen.queryByTestId('hunt-lead-timeline')).toBeNull();
     expect(getLead).not.toHaveBeenCalled();
@@ -563,12 +597,14 @@ describe('HuntDetail — the labels on a finding', () => {
 
   it('names a link to an investigation that exists, with no ellipsis', async () => {
     mount();
-    expect((await screen.findByRole('link', { name: 'View investigation' })).getAttribute('href')).toBe(
-      '/investigation/inv-9',
+    // Each card holds one link to its investigation: the verdict line names
+    // it (review 2026-12-05, hunt-11).
+    const links = await screen.findAllByRole('link', { name: 'Open the investigation' });
+    expect(links.map((a) => a.getAttribute('href'))).toEqual(
+      expect.arrayContaining(['/investigation/inv-9', '/investigation/inv-10']),
     );
-    expect(screen.getByRole('link', { name: 'Investigation running' }).getAttribute('href')).toBe(
-      '/investigation/inv-10',
-    );
+    expect(screen.queryByRole('link', { name: 'View investigation' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Investigation running' })).toBeNull();
   });
 
   it('reads "Starting the investigation" while the request runs, with no ellipsis', async () => {

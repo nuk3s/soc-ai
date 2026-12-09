@@ -56,6 +56,8 @@ const listSavedViews = vi.hoisted(() => vi.fn());
 const executeAction = vi.hoisted(() => vi.fn());
 const dismissAction = vi.hoisted(() => vi.fn());
 const restoreAction = vi.hoisted(() => vi.fn());
+// The read of the Dismiss scope. The row confirm holds the press until it answers.
+const getDismissScope = vi.hoisted(() => vi.fn());
 
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
@@ -64,6 +66,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   executeAction,
   dismissAction,
   restoreAction,
+  getDismissScope,
 }));
 
 import { Investigations } from './Investigations';
@@ -87,7 +90,16 @@ beforeEach(() => {
   executeAction.mockReset();
   dismissAction.mockReset();
   restoreAction.mockReset();
+  getDismissScope.mockReset();
+  getDismissScope.mockResolvedValue({ leaves: [] });
 });
+
+/** Press "Confirm dismiss" of an open row confirm, once the read of the scope answered. */
+async function confirmDismiss(scope: HTMLElement) {
+  const button = within(scope).getByRole('button', { name: 'Confirm dismiss' }) as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
+}
 
 describe('the waiting actions on the pending-action list', () => {
   it('asks the server for the pending rows and offers the action on each', async () => {
@@ -135,7 +147,7 @@ describe('the waiting actions on the pending-action list', () => {
     mount('/investigations?range=30d&actions=pending');
     const actions = await screen.findByTestId('waiting-actions-INV-A');
     fireEvent.click(within(actions).getByRole('button', { name: 'Dismiss' }));
-    fireEvent.click(within(actions).getByRole('button', { name: 'Confirm dismiss' }));
+    await confirmDismiss(actions);
     await waitFor(() => expect(screen.queryByTestId('inv-name-INV-A')).toBeNull());
     await act(async () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
@@ -152,15 +164,27 @@ describe('the waiting actions on the pending-action list', () => {
         { ...escalate('ET POLICY Two Actions'), id: 'a1', index: 1, rationale: 'A second case.' },
       ],
     });
-    listInvestigations.mockResolvedValue(list([two]));
+    // The read after the Dismiss lists the other action only. The first
+    // answer of a read that started after the write decides what waits
+    // (review 2026-11-23, Y2).
+    listInvestigations
+      .mockResolvedValueOnce(list([two]))
+      .mockResolvedValue(list([{ ...two, pendingActions: 1, waitingActions: [two.waitingActions![1]] }]));
     dismissAction.mockResolvedValue({ dismissed: true, by: 'ana', at: '2026-10-20T10:00:00Z' });
     mount('/investigations?range=30d&actions=pending');
     const first = await screen.findByTestId('waiting-action-INV-C-0');
     fireEvent.click(within(first).getByRole('button', { name: 'Dismiss' }));
-    fireEvent.click(within(first).getByRole('button', { name: 'Confirm dismiss' }));
+    await confirmDismiss(first);
     await waitFor(() => expect(screen.queryByTestId('waiting-action-INV-C-0')).toBeNull());
     expect(screen.getByTestId('waiting-action-INV-C-1')).toBeTruthy();
     expect(screen.getByTestId('inv-name-INV-C')).toBeTruthy();
+    // The answer of the read after the Dismiss lands.
+    await waitFor(() => expect(listInvestigations).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.queryByTestId('waiting-action-INV-C-0')).toBeNull();
+    expect(screen.getByTestId('waiting-action-INV-C-1')).toBeTruthy();
   });
 
   it('states that no action waits when the last row leaves', async () => {
@@ -169,7 +193,7 @@ describe('the waiting actions on the pending-action list', () => {
     mount('/investigations?range=30d&actions=pending');
     const actions = await screen.findByTestId('waiting-actions-INV-A');
     fireEvent.click(within(actions).getByRole('button', { name: 'Dismiss' }));
-    fireEvent.click(within(actions).getByRole('button', { name: 'Confirm dismiss' }));
+    await confirmDismiss(actions);
     expect(
       await screen.findByText('No recommended action waits for you in the last 30 days.'),
     ).toBeTruthy();

@@ -24,6 +24,13 @@ An evaluation hunt, a catalog run and a backtest replay write no answer. A
 lead hunt writes no answer for its own lead: the settle rule of the lead
 answers for it (:func:`soc_ai.store.leads.settle_after_hunt`).
 
+One test reads the assessment and the text of the model. A hunt with no
+threat finding that gives no clean answer writes no answer
+(:func:`soc_ai.hunting.outcome.answer_withheld`): the reading of the report
+field ``assessment`` is suspicious or cannot determine, or the report states
+that the hunt cannot determine its answer. The hunt page reads "Suspicious"
+or "No answer" for it, and a wrong match writes no answer and closes nothing.
+
 A hunt writes its answers when it ends (:func:`after_end`). The start step
 fills the answers of the hunts of the last :data:`FILL_DAYS` days that have
 none (:func:`fill`), so a hunt that ended before this release, or while the
@@ -48,7 +55,7 @@ from soc_ai.hunting.findings import (
     is_run_failure_finding,
     severity_rank,
 )
-from soc_ai.hunting.outcome import degraded_reason
+from soc_ai.hunting.outcome import answer_withheld, degraded_reason
 from soc_ai.store.hunts import LINK_CAMPAIGN, STATUS_COMPLETE, FindingLink, finding_links
 from soc_ai.store.models import Campaign, CampaignParty, Hunt, HuntAnswer, HuntEvent, Lead
 
@@ -145,9 +152,12 @@ def answerable(hunt: Hunt, done: Any) -> bool:
     """Whether the hunt gives answers: it ended complete, read real data and is not degraded.
 
     ``done`` is the payload of its ``done`` event, or None. A partial or a
-    degraded run, and a run whose findings are all failed queries, read too
-    little to state that nothing is new (the rule of
-    :func:`soc_ai.store.hunts.earlier_runs`).
+    degraded run, and a run whose findings are all visibility gaps or failed
+    queries, read too little to state that nothing is new (the rule of
+    :func:`soc_ai.store.hunts.earlier_runs`). A hunt with no threat finding
+    that gives no clean answer gives none: its assessment reads suspicious or
+    cannot determine, or its report states that it cannot determine its
+    answer.
     """
     if hunt.status != STATUS_COMPLETE or hunt.is_synth_eval:
         return False
@@ -160,7 +170,16 @@ def answerable(hunt: Hunt, done: Any) -> bool:
         return False
     raw = report.get("findings")
     findings = [f for f in raw if isinstance(f, dict)] if isinstance(raw, list) else []
-    return not (findings and all(is_run_failure_finding(f) for f in findings))
+    # Every finding a visibility gap, a failed query included: the hunt page
+    # reads "No answer" or "Could not run", with or without the field. Such a
+    # hunt recorded "no new event" before (owner rule 2026-11-24: one fact
+    # reads the same on every surface).
+    if findings and all(finding_category(f) == "visibility_gap" for f in findings):
+        return False
+    # The hunt page reads "Suspicious" or "No answer" for such a hunt (owner
+    # decisions 2026-11-23 and 2026-11-24). A threat finding outranks both.
+    narrative = hunt.narrative or str(report.get("narrative") or "")
+    return not answer_withheld(findings, narrative, report.get("assessment"))
 
 
 def _fold(value: Any) -> str:

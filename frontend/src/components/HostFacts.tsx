@@ -8,7 +8,7 @@
 // suppressed lane under an override) lives behind each row's "Why?" drawer:
 // available to whoever asks "says who?", ambient for nobody.
 
-import { Check, ListChecks, Pencil } from 'lucide-react';
+import { Check, Pencil } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   clearDossierOverride,
@@ -28,6 +28,7 @@ import {
   partitionFields,
   removeOutcome,
   valueText,
+  withheldFacts,
   withheldGuess,
   withheldPhrase,
   portString,
@@ -39,13 +40,14 @@ import {
   roleLabel,
   sweepWindowWords,
 } from '../lib/hostDossier';
-import { timeTitle, utcTimesInText } from '../lib/timeRange';
+import { timeTitle, utcStamp, utcTimesInText } from '../lib/timeRange';
 import { UtcTime } from './UtcTime';
 import type { Dossier, DossierField, DossierFieldName } from '../lib/types';
 import { useDossierWrite } from '../lib/useDossierWrite';
+import { Button } from './ui/Button';
+import { FIXED_WINDOW_SENTENCE } from './FixedWindowNote';
 import { Panel, PanelHeader } from './Panel';
 import { RoleChoice } from './RoleChoice';
-import { Spinner } from './States';
 
 /** The two why-care fields the briefing strip carries. They lead the page up
  *  there; a second row down here would state the same fact twice on one
@@ -60,7 +62,7 @@ function Chip({ children, title }: { children: ReactNode; title?: string }) {
   return (
     <span
       title={title}
-      className="rounded-chip border border-border-input bg-surface-3 px-1.5 py-px font-mono text-[11px] text-text-2"
+      className="rounded-chip border border-border-input bg-surface-3 px-1.5 py-px font-mono text-micro text-text-2"
     >
       {children}
     </span>
@@ -140,8 +142,8 @@ export function DeclareEditor({
   };
 
   return (
-    <div className="mt-2 flex flex-col gap-2 rounded-card border border-border-input bg-surface-2 px-3 py-2.5">
-      <label className="text-[11.5px] font-semibold text-dim" htmlFor={`declare-${f.field}`}>
+    <div className="mt-2 flex flex-col gap-2 rounded-panel border border-border-input bg-surface-2 px-3 py-2.5">
+      <label className="text-meta font-semibold text-dim" htmlFor={`declare-${f.field}`}>
         Value{jsonField ? ' (JSON)' : ''}
       </label>
       {jsonField ? (
@@ -151,7 +153,7 @@ export function DeclareEditor({
           value={draft}
           rows={6}
           onChange={(e) => setDraft(e.target.value)}
-          className="w-full rounded-control border border-border-input bg-bg px-3 py-2 font-mono text-[12px] text-text outline-none focus:border-accent"
+          className="w-full rounded-control border border-border-input bg-bg px-3 py-2 font-mono text-meta text-text outline-none focus:border-accent"
         />
       ) : f.field === 'role' ? (
         // The role list the Hosts bulk bar uses, plus Other for a role the
@@ -170,14 +172,14 @@ export function DeclareEditor({
           aria-label={`Value for ${label}`}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          className="w-full rounded-control border border-border-input bg-bg px-3 py-2 text-[13px] text-text outline-none focus:border-accent"
+          className="w-full rounded-control border border-border-input bg-bg px-3 py-2 text-body text-text outline-none focus:border-accent"
         />
       )}
       {/* The Operator note fact is a note. A second Note box under its value
           read as a duplicate (dogfood 2026-10-06), so that form has one box. */}
       {f.field !== 'policy_notes' && (
         <>
-          <label className="text-[11.5px] font-semibold text-dim" htmlFor={`declare-note-${f.field}`}>
+          <label className="text-meta font-semibold text-dim" htmlFor={`declare-note-${f.field}`}>
             Note <span className="font-normal text-faint">· optional · recorded with your name</span>
           </label>
           <input
@@ -186,36 +188,21 @@ export function DeclareEditor({
             value={note}
             onChange={(e) => setNote(e.target.value)}
             placeholder="Optional. How you know this."
-            className="w-full rounded-control border border-border-input bg-bg px-3 py-2 text-[13px] text-text outline-none focus:border-accent"
+            className="w-full rounded-control border border-border-input bg-bg px-3 py-2 text-body text-text outline-none focus:border-accent"
           />
         </>
       )}
       <div className="flex items-center gap-2">
-        <button
-          disabled={busy}
-          onClick={save}
-          className="flex items-center gap-1.5 rounded-control border border-accent bg-accent/10 px-3 py-1.5 text-[12px] font-semibold text-accent hover:bg-accent/20 disabled:opacity-60"
-        >
-          {busy ? <Spinner size={12} /> : <Check size={12} />}
+        <Button variant="primary" loading={busy} onClick={save} icon={<Check size={12} aria-hidden />}>
           Save
-        </button>
-        <button
-          onClick={onCancel}
-          className="rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-[12px] text-text-2 hover:text-text"
-        >
-          Cancel
-        </button>
+        </Button>
+        <Button onClick={onCancel}>Cancel</Button>
       </div>
       {onRemove && (
         <div>
-          <button
-            data-testid={`declare-remove-${f.field}`}
-            disabled={busy}
-            onClick={onRemove}
-            className="rounded-control border border-border-strong bg-surface-3 px-2.5 py-1 text-[11.5px] text-dim hover:text-text disabled:opacity-60"
-          >
+          <Button variant="quiet" data-testid={`declare-remove-${f.field}`} disabled={busy} onClick={onRemove}>
             {removeOutcome(f)}
-          </button>
+          </Button>
         </div>
       )}
     </div>
@@ -244,7 +231,7 @@ function PayloadRows({
     if (view) {
       const active = view.hours.filter((v) => v > 0).length;
       return (
-        <ul data-testid="why-payload" className="ml-1 flex flex-col gap-0.5 text-[12px] text-dim">
+        <ul data-testid="why-payload" className="ml-1 flex flex-col gap-0.5 text-meta text-dim">
           <li>· active in {active} of 24 hours of the day</li>
           {view.lines.map((line) => (
             <li key={line}>· {line}</li>
@@ -260,10 +247,10 @@ function PayloadRows({
         !!entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>).count === 'number',
     );
     return (
-      <ul data-testid="why-payload" className="ml-1 flex flex-col gap-0.5 text-[12px] text-dim">
+      <ul data-testid="why-payload" className="ml-1 flex flex-col gap-0.5 text-meta text-dim">
         {counted && (
           <li data-testid="why-payload-window" className="text-faint">
-            The connection counts cover the {sweepWindowWords(windowDays)}.
+            The connection counts cover the {sweepWindowWords(windowDays)}. {FIXED_WINDOW_SENTENCE}
           </li>
         )}
         {entries.map((entry, i) => {
@@ -283,7 +270,7 @@ function PayloadRows({
   }
   if (payload && typeof payload === 'object') {
     return (
-      <ul data-testid="why-payload" className="ml-1 flex flex-col gap-0.5 text-[12px] text-dim">
+      <ul data-testid="why-payload" className="ml-1 flex flex-col gap-0.5 text-meta text-dim">
         {Object.entries(payload as Record<string, unknown>).map(([key, value]) => (
           <li key={key}>
             · {key.replace(/_/g, ' ')}:{' '}
@@ -330,7 +317,7 @@ function HourBars({ hours }: { hours: number[] }) {
 /** A port payload as chips — one chip per port, never a comma-string split
  *  apart, with the connection count in the hover. */
 function PortChips({ payload }: { payload: unknown[] }) {
-  if (payload.length === 0) return <span className="text-[12.5px] text-faint">none seen</span>;
+  if (payload.length === 0) return <span className="text-body text-faint">none seen</span>;
   return (
     <span className="flex flex-wrap gap-1.5">
       {payload.map((entry, i) => {
@@ -356,19 +343,19 @@ function FactValue({ f }: { f: DossierField }) {
     const view = activityProfileView(f.value_json, f.value);
     return (
       <div className="min-w-0">
-        {f.value && <div className="text-[13px] text-text">{f.value}</div>}
+        {f.value && <div className="text-body text-text">{f.value}</div>}
         {view && (
           <>
             <HourBars hours={view.hours} />
             {view.lines.length > 0 && (
-              <div className="mt-1 text-[11.5px] leading-[1.5] text-dim">
+              <div className="mt-1 text-meta leading-[1.5] text-dim">
                 {view.lines.join(' · ')}
               </div>
             )}
           </>
         )}
         {!view && f.value_json != null && (
-          <div className="break-words font-mono text-[11.5px] text-dim">
+          <div className="break-words font-mono text-meta text-dim">
             {JSON.stringify(f.value_json)}
           </div>
         )}
@@ -383,11 +370,11 @@ function FactValue({ f }: { f: DossierField }) {
     if (view) {
       const denied = view.answers === false || (f.value ?? '').trim().toLowerCase() === 'no';
       if (denied || view.ports.length === 0) {
-        return <span className="text-[12.5px] text-dim">no admin interface answers</span>;
+        return <span className="text-body text-dim">no admin interface answers</span>;
       }
       return (
         <span className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[12.5px] text-text">answers on</span>
+          <span className="text-body text-text">answers on</span>
           <PortChips payload={view.ports} />
         </span>
       );
@@ -402,8 +389,8 @@ function FactValue({ f }: { f: DossierField }) {
   }
   if (f.field === 'is_static_addressed') {
     const v = (f.value ?? '').trim().toLowerCase();
-    if (v === 'yes') return <span className="text-[13px] text-text">static</span>;
-    if (v === 'no') return <span className="text-[13px] text-text">DHCP</span>;
+    if (v === 'yes') return <span className="text-body text-text">static</span>;
+    if (v === 'no') return <span className="text-body text-text">DHCP</span>;
   }
   if (f.field === 'criticality' && f.value) {
     // The one value on the page whose whole job is to be seen first.
@@ -411,7 +398,7 @@ function FactValue({ f }: { f: DossierField }) {
       <span
         title="How much this machine matters"
         className={cn(
-          'inline-flex rounded-pill border px-2.5 py-[3px] font-mono text-[11.5px] font-semibold',
+          'inline-flex rounded-chip border px-2.5 py-1 font-mono text-meta font-semibold',
           criticalityAccent(f.value),
         )}
       >
@@ -423,14 +410,14 @@ function FactValue({ f }: { f: DossierField }) {
     // A role reads as its label. The declared role printed the slug
     // "domain_controller" one row from "domain controller".
     return (
-      <span className="break-words text-[13px] text-text" title={f.field === 'role' ? f.value : undefined}>
+      <span className="break-words text-body text-text" title={f.field === 'role' ? f.value : undefined}>
         {f.field === 'role' ? roleLabel(f.value) : f.value}
       </span>
     );
   }
   if (f.value_json != null) {
     return (
-      <span className="break-words font-mono text-[12px] text-text-2">
+      <span className="break-words font-mono text-meta text-text-2">
         {JSON.stringify(f.value_json)}
       </span>
     );
@@ -465,12 +452,12 @@ function WhyDrawer({
 
   return (
     <details className="mt-1.5">
-      <summary className="cursor-pointer select-none text-[11.5px] text-faint hover:text-dim">
+      <summary className="cursor-pointer select-none text-meta text-faint hover:text-dim">
         Why?{sources.length > 0 ? ` · ${sources.length} source${sources.length === 1 ? '' : 's'}` : ''}
       </summary>
-      <div className="mt-2 flex flex-col gap-2.5 rounded-card border border-border bg-surface-2 px-3 py-2.5">
+      <div className="mt-2 flex flex-col gap-2.5 rounded-panel border border-border bg-surface-2 px-3 py-2.5">
         {f.overridden && (
-          <div className="flex flex-col gap-1 text-[12px] text-dim">
+          <div className="flex flex-col gap-1 text-meta text-dim">
             <div>
               Declared by{' '}
               <span className="font-semibold text-text-2">{f.operator_actor ?? 'an operator'}</span>
@@ -507,38 +494,38 @@ function WhyDrawer({
               <div className="mb-1 flex flex-wrap items-center gap-2">
                 <Chip>{source}</Chip>
                 {entry.value != null && (
-                  <span className="text-[12px] text-text-2">
+                  <span className="text-meta text-text-2">
                     {f.field === 'role' ? roleLabel(String(entry.value)) : String(entry.value)}
                   </span>
                 )}
                 {typeof entry.strength === 'string' && (
-                  <span className="text-[11px] text-faint">{entry.strength}</span>
+                  <span className="text-micro text-faint">{entry.strength}</span>
                 )}
-                {conf && <span className="font-mono text-[11px] text-faint">{conf}</span>}
+                {conf && <span className="font-mono text-micro text-faint">{conf}</span>}
                 {typeof entry.last_seen === 'string' && (
-                  <UtcTime className="font-mono text-[11px] text-faint" iso={entry.last_seen} />
+                  <UtcTime className="font-mono text-micro text-faint" iso={entry.last_seen} />
                 )}
               </div>
               {strings.length > 0 && (
                 <ul className="ml-1 flex flex-col gap-0.5">
                   {strings.map((line, i) => (
-                    <li key={i} className="text-[12px] leading-[1.5] text-dim" title={utcTimesInText(String(line))}>
+                    <li key={i} className="text-meta leading-[1.5] text-dim" title={utcTimesInText(String(line))}>
                       · {plainEvidence(String(line))}
                     </li>
                   ))}
                 </ul>
               )}
               {typeof entry.conflict === 'string' && (
-                <div className="mt-1 text-[12px] text-warn">sources disagree: {entry.conflict}</div>
+                <div className="mt-1 text-meta text-warn">sources disagree: {entry.conflict}</div>
               )}
             </div>
           );
         })}
 
         {(f.observed_at || f.last_run_at) && (
-          <div className="flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-[11px] text-faint">
-            {f.observed_at && <span>evidence <UtcTime iso={f.observed_at} /></span>}
-            {f.last_run_at && <span>checked <UtcTime iso={f.last_run_at} /></span>}
+          <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-micro text-faint">
+            {f.observed_at && <span>evidence <UtcTime className="font-mono" iso={f.observed_at} /></span>}
+            {f.last_run_at && <span>checked <UtcTime className="font-mono" iso={f.last_run_at} /></span>}
           </div>
         )}
 
@@ -554,13 +541,9 @@ function WhyDrawer({
             disagreement moves this decision to the why-care strip instead. */}
         {canDeclare && f.overridden && !f.conflict && (
           <div>
-            <button
-              disabled={busy}
-              onClick={onRemove}
-              className="rounded-control border border-border-strong bg-surface-3 px-2.5 py-1 text-[11.5px] text-dim hover:text-text disabled:opacity-60"
-            >
+            <Button variant="quiet" disabled={busy} onClick={onRemove}>
               {removeOutcome(f)}
-            </button>
+            </Button>
           </div>
         )}
       </div>
@@ -628,7 +611,7 @@ export function FactRow({
       )}
     >
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span className="w-[130px] flex-none text-[10.5px] font-semibold uppercase tracking-[.05em] text-faint">
+        <span className="w-[130px] flex-none text-meta text-dim">
           {label}
         </span>
         <div className={cn('min-w-0', variant === 'strip' ? 'flex-1 basis-[280px]' : 'flex-1')}>
@@ -636,31 +619,32 @@ export function FactRow({
         </div>
         {meta && (
           <span
-            className="flex-none text-[11.5px] text-faint"
+            className="flex-none text-meta text-faint"
             title={freshnessAt ? timeTitle(freshnessAt) : undefined}
           >
             {meta}
           </span>
         )}
         {canDeclare && !editing && (
-          <button
+          <Button
+            variant="quiet"
+            className="flex-none"
+            icon={<Pencil size={11} aria-hidden />}
             onClick={() => {
               setErr(null);
               setEditing(true);
             }}
             aria-label={`Edit ${label}`}
-            className="flex flex-none items-center gap-1 rounded-control border border-border-strong bg-surface-3 px-2 py-0.5 text-[11px] font-semibold text-dim hover:border-accent hover:text-text"
           >
-            <Pencil size={10} />
             Edit
-          </button>
+          </Button>
         )}
       </div>
 
       {/* The note travels with the fact, verbatim — it is usually the whole
           reason the declaration exists. */}
       {f.overridden && f.operator_note && f.field !== 'policy_notes' && (
-        <div className="mt-1 text-[12px] italic leading-[1.5] text-dim">"{f.operator_note}"</div>
+        <div className="mt-1 text-meta italic leading-[1.5] text-dim">"{f.operator_note}"</div>
       )}
 
       <WhyDrawer
@@ -691,7 +675,7 @@ export function FactRow({
       )}
 
       {err && (
-        <div className="mt-2 rounded-control border border-danger/35 bg-danger/[0.07] px-3 py-2 text-[12px] text-danger">
+        <div className="mt-2 rounded-control border border-danger/35 bg-danger/[0.07] px-3 py-2 text-meta text-danger">
           {err}
         </div>
       )}
@@ -727,6 +711,21 @@ export function withheldFields(fields: DossierField[]): DossierField[] {
   return fields.filter((f) => !BRIEFING_FIELDS.has(f.field) && isWithheldGuess(f));
 }
 
+/** The one UTC day of the last check of each withheld fact, when they are
+ *  two or more, each stale, and all from one day. Each of the 8 rows of
+ *  sr-dc01 read "stale since 2026-10-02" under a head that counted them
+ *  (walk 4, objects-y7). The head then states the day once. */
+function sharedStaleDay(fields: DossierField[]): string | null {
+  const withheld = withheldFacts(fields);
+  if (withheld.length < 2) return null;
+  const days = new Set<string>();
+  for (const f of withheld) {
+    if (withheldGuess(f)?.state !== 'stale' || !f.last_run_at) return null;
+    days.add(utcStamp(f.last_run_at).slice(0, 10));
+  }
+  return days.size === 1 ? [...days][0] : null;
+}
+
 /** A withheld guess in reading form: a role label, a port list or the stored text. */
 function guessText(f: DossierField, value: string): string {
   if (f.field === 'role') return roleLabel(value);
@@ -747,6 +746,7 @@ function WithheldRow({
   highlight,
   onApplied,
   roleVocabulary,
+  dayInHead = false,
 }: {
   ip: string;
   f: DossierField;
@@ -754,11 +754,25 @@ function WithheldRow({
   highlight: boolean;
   onApplied: (next: Dossier) => void;
   roleVocabulary?: readonly string[];
+  /** The head of the panel states the stale day of each row. */
+  dayInHead?: boolean;
 }) {
   const { busy, err, setErr, run } = useDossierWrite(onApplied);
   const [editing, setEditing] = useState(false);
   const label = fieldLabel(f.field);
-  const guess = withheldGuess(f);
+  const found = withheldGuess(f);
+  // A stale guess states the day of its last check in UTC. "stale 2mo ago"
+  // sat under a header chip that said "stale 65d" (walk 2026-12-06,
+  // objects-w9). The age stays in the hover.
+  const guess =
+    found && found.state === 'stale' && f.last_run_at
+      ? { ...found, age: `since ${utcStamp(f.last_run_at).slice(0, 10)}` }
+      : found;
+  // A high confidence is no news: each row of a quiet machine said
+  // "confidence 0.90 of 1.00, high" (walk 2026-12-06, objects-w13). The row
+  // states a confidence that is not high, and the hover keeps the number.
+  const confidence = f.inferred_confidence;
+  const confidenceShown = confidence != null && confidence < 0.85;
   return (
     <div
       data-testid={`field-${f.field}`}
@@ -771,47 +785,55 @@ function WithheldRow({
       )}
     >
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span className="w-[130px] flex-none text-[10.5px] font-semibold uppercase tracking-[.05em] text-faint">
+        <span className="w-[130px] flex-none text-meta text-dim">
           {label}
         </span>
         <div className="min-w-0 flex-1">
           <span
             className="inline-flex items-baseline gap-1.5"
             title={
-              guess?.state === 'stale'
-                ? `The sweep last checked this fact ${guess.age ?? 'long ago'}. The value is too old to use. Declare the value to settle it.`
-                : 'The sweep inferred this value below the confidence gate. Declare the value to settle it.'
+              [
+                found?.state === 'stale'
+                  ? `The sweep last checked this fact ${found.age ?? 'long ago'}. The value is too old to use. Declare the value to settle it.`
+                  : 'The sweep inferred this value below the confidence gate. Declare the value to settle it.',
+                confidence != null && !confidenceShown ? confidencePhrase(confidence) : '',
+              ]
+                .filter(Boolean)
+                .join(' ')
             }
           >
-            <span className="relative top-[-2px] h-2 w-2 flex-none rounded-full bg-warn" />
-            <span data-testid={`withheld-${f.field}`} className="break-words text-[13px] text-dim">
-              {guess
+            {/* No amber dot: a stale or a withheld fact waits on nobody,
+                and the dim phrase states the state (review 2026-12-06,
+                objects-f6 and shell-f10). */}
+            <span data-testid={`withheld-${f.field}`} className="break-words text-body text-dim">
+              {guess && !(dayInHead && guess.state === 'stale')
                 ? withheldPhrase(guess, (v) => guessText(f, v))
-                : guessText(f, f.inferred_value ?? '')}
+                : guessText(f, guess?.value ?? f.inferred_value ?? '')}
             </span>
           </span>
         </div>
-        {f.inferred_confidence != null && (
+        {confidence != null && confidenceShown && (
           <span
             data-testid="withheld-confidence"
-            className="flex-none font-mono text-[11.5px] text-faint"
+            className="flex-none font-mono text-meta text-faint"
             title="The confidence of the sweep in its guess, from 0.00 to 1.00. Below the gate the page does not assert the guess."
           >
-            {confidencePhrase(f.inferred_confidence)}
+            {confidencePhrase(confidence)}
           </span>
         )}
         {canDeclare && !editing && (
-          <button
+          <Button
+            variant="quiet"
+            className="flex-none"
+            icon={<Pencil size={11} aria-hidden />}
             onClick={() => {
               setErr(null);
               setEditing(true);
             }}
             aria-label={`Edit ${label}`}
-            className="flex flex-none items-center gap-1 rounded-control border border-border-strong bg-surface-3 px-2 py-0.5 text-[11px] font-semibold text-dim hover:border-accent hover:text-text"
           >
-            <Pencil size={10} />
             Edit
-          </button>
+          </Button>
         )}
       </div>
 
@@ -832,7 +854,7 @@ function WithheldRow({
       )}
 
       {err && (
-        <div className="mt-2 rounded-control border border-danger/35 bg-danger/[0.07] px-3 py-2 text-[12px] text-danger">
+        <div className="mt-2 rounded-control border border-danger/35 bg-danger/[0.07] px-3 py-2 text-meta text-danger">
           {err}
         </div>
       )}
@@ -871,25 +893,26 @@ export function HostFacts({
   // unknown line, each marked stale or low confidence. The header counts
   // them as facts from old or weak evidence.
   const guesses = withheldFields(dossier.fields);
+  const staleDay = sharedStaleDay(dossier.fields);
   return (
     <div data-testid="host-facts" data-tour="host-facts" className="mb-3">
       <Panel>
         <PanelHeader
-          icon={<ListChecks size={15} />}
           title="Facts"
           right={
-            <span className="font-mono text-[11px] text-faint">
+            <span className="text-meta text-faint">
               {address && (
                 <span data-testid="host-facts-address" title="The facts of the primary address. Each address in the Addresses panel holds its own facts.">
-                  {`primary address ${address} · `}
+                  primary address <span className="font-mono">{address}</span>
+                  {' · '}
                 </span>
               )}
-              <span data-testid="host-facts-count">{factsCounter(dossier.fields)}</span>
+              <span data-testid="host-facts-count">{factsCounter(dossier.fields, staleDay)}</span>
             </span>
           }
         />
         {rows.length === 0 && guesses.length === 0 ? (
-          <div className="px-4 py-4 text-[12.5px] text-faint">
+          <div className="px-4 py-3 text-body text-dim">
             Nothing confirmed about this machine yet.
           </div>
         ) : (
@@ -903,6 +926,7 @@ export function HostFacts({
                 highlight={focusField === guess.field}
                 onApplied={onApplied}
                 roleVocabulary={roleVocabulary}
+                dayInHead={staleDay !== null}
               />
             ))}
             {rows.map((f) => (
@@ -957,21 +981,22 @@ function UnknownEntry({
       )}
     >
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span className="w-[130px] flex-none text-[10.5px] font-semibold uppercase tracking-[.05em] text-faint">
+        <span className="w-[130px] flex-none text-meta text-dim">
           {fieldLabel(f.field)}
         </span>
-        <span className="min-w-0 flex-1 text-[12px] text-dim">{unresolvedPhrase(f)}</span>
+        <span className="min-w-0 flex-1 text-meta text-dim">{unresolvedPhrase(f)}</span>
         {canDeclare && !editing && (
-          <button
+          <Button
+            variant="quiet"
+            className="flex-none"
+            icon={<Pencil size={11} aria-hidden />}
             onClick={() => {
               setErr(null);
               setEditing(true);
             }}
-            className="flex flex-none items-center gap-1 rounded-control border border-border-strong bg-surface-3 px-2 py-0.5 text-[11px] font-semibold text-dim hover:border-accent hover:text-text"
           >
-            <Pencil size={10} />
             Declare a value
-          </button>
+          </Button>
         )}
       </div>
       {editing && (
@@ -988,7 +1013,7 @@ function UnknownEntry({
         />
       )}
       {err && (
-        <div className="mt-2 rounded-control border border-danger/35 bg-danger/[0.07] px-3 py-2 text-[12px] text-danger">
+        <div className="mt-2 rounded-control border border-danger/35 bg-danger/[0.07] px-3 py-2 text-meta text-danger">
           {err}
         </div>
       )}
@@ -1019,9 +1044,10 @@ export function HostUnknowns({
 
   if (unknown.length === 0) return null;
 
-  const labels = unknown.map((f) => fieldLabel(f.field));
-  const shown = labels.slice(0, 3).join(', ');
-  const rest = labels.length - 3;
+  // Each name, and the line wraps. The line read "Domain, Addressing,
+  // Criticality, +1 more", a cut label (walk 3, objects-x14). The list holds
+  // a few names at most.
+  const shown = unknown.map((f) => fieldLabel(f.field)).join(', ');
 
   return (
     <div data-testid="host-unknowns" className="mb-3">
@@ -1034,10 +1060,9 @@ export function HostUnknowns({
             e.preventDefault();
             setOpen((v) => !v);
           }}
-          className="cursor-pointer select-none px-4 py-2.5 text-[12.5px] text-dim hover:text-text"
+          className="cursor-pointer select-none px-4 py-2.5 text-body text-dim hover:text-text"
         >
           Unknown: {shown}
-          {rest > 0 ? `, +${rest} more` : ''}
         </summary>
         {open && (
           <div className="border-t border-border">
@@ -1056,5 +1081,55 @@ export function HostUnknowns({
         )}
       </details>
     </div>
+  );
+}
+
+/**
+ * The declare form of the role, opened from the role control of the header
+ * (review 2026-12-05, objects-15). The form of the role lived at the foot of
+ * the page, behind the fold of the unknown fields. This is the same editor and
+ * the same write, under the header. The Undo line of the page follows a save.
+ */
+export function RoleDeclare({
+  dossier,
+  onApplied,
+  onClose,
+  roleVocabulary,
+  hostLabel,
+}: {
+  dossier: Dossier;
+  onApplied: (next: Dossier) => void;
+  onClose: () => void;
+  roleVocabulary?: readonly string[];
+  /** The name of the host in the title, else its address. */
+  hostLabel?: string | null;
+}) {
+  const { busy, err, setErr, run } = useDossierWrite(onApplied);
+  const f = dossier.fields.find((x) => x.field === 'role');
+  if (!f) return null;
+  return (
+    <section data-testid="host-role-declare" aria-label="Declare the role" className="mb-3">
+      {/* The form opened under the brief with the labels Value and Note and
+          no title (walk 3, objects-x10). The title names the write. */}
+      <h2 data-testid="host-role-declare-title" className="mb-2 break-words text-body font-semibold text-text">
+        Declare the role of {hostLabel || dossier.ip}
+      </h2>
+      <DeclareEditor
+        f={f}
+        busy={busy}
+        roleVocabulary={roleVocabulary}
+        onInvalid={setErr}
+        onCancel={() => {
+          setErr(null);
+          onClose();
+        }}
+        onSave={(body) => run(() => setDossierOverride(dossier.ip, body), onClose)}
+      />
+      {err && (
+        <div role="alert" className="mt-2 break-words text-meta text-danger">
+          {err}
+        </div>
+      )}
+    </section>
   );
 }

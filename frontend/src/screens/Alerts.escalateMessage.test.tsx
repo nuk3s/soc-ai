@@ -287,6 +287,8 @@ describe('the escalate confirm', () => {
       `Open 18 Security Onion cases, one for each alert of ${GROUP.name}.`,
     );
     expect(within(dialog).getByRole('button', { name: 'Open 18 cases' })).toBeTruthy();
+    // RU3f: no route closes a case, and the form says so.
+    expect(dialog.textContent).toContain('soc-ai has no undo for this write. Change it in Security Onion.');
     expect(escalateGroup).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByTestId('escalate-confirm')).toBeNull();

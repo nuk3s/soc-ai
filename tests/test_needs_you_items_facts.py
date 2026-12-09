@@ -42,6 +42,9 @@ FIELDS = {
     "since",
     "href",
     "stage",
+    # The activity status of a campaign item (round 3, Q4). Null on every
+    # other item.
+    "campaignStatus",
     "verdict",
     "confidence",
     "impact",
@@ -51,6 +54,12 @@ FIELDS = {
     "eventAt",
     "why",
     "action",
+    # The bottom line and the actions of the row (lab round 2026-11-22, QU1).
+    "headline",
+    "actions",
+    # The part and the age group of the item (QU2).
+    "part",
+    "ageGroup",
     "machinesDirected",
     "newFacts",
     # The item of a rule with open false positives (round 3, RS3). Null on
@@ -58,6 +67,18 @@ FIELDS = {
     "count",
     "confident",
     "weak",
+    # The related objects of an investigation item (lab round 2026-11-22,
+    # AC2). Null on every other item.
+    "relatedCount",
+    "verdictsDiffer",
+    "differingVerdicts",
+    "relatedGroupId",
+    # The row offers "Close with no verdict" by this field (lab round
+    # 2026-11-22, EX4). False on every item that does not wait by its verdict.
+    "canCloseNoVerdict",
+    # The row offers "Mark as handled" by this field (owner decision
+    # 2026-11-23). False on every item with a step that the console writes.
+    "canMarkHandled",
 }
 
 
@@ -176,6 +197,8 @@ def test_a_verdict_that_needs_more_info_holds_no_impact_and_no_severity(
         "The verdict needs more info. The investigation states no open question."
     )
     assert item["action"] == ny_facts.VERDICT_ACTION.model_dump()
+    # The queue and the page button use one name for the step (RU3e).
+    assert item["action"]["label"] == "Override verdict"
 
 
 def test_a_verdict_that_needs_more_info_states_what_soc_ai_needs(client: TestClient) -> None:
@@ -299,6 +322,50 @@ def test_a_lead_states_its_machines_and_no_verdict(client: TestClient) -> None:
     assert item["action"]["label"] == "Decide on the lead"
 
 
+def test_a_lead_row_names_only_the_controls_of_its_state(client: TestClient) -> None:
+    """The step of a lead row names the controls that the lead page offers.
+
+    A hunted lead offers Read hunt, Dismiss and Hunt again. A new lead offers
+    Hunt this lead and Dismiss (frontend/src/components/LeadsStrip.tsx,
+    LEAD_STATE_ACTIONS). Each lead row read "Promote starts an investigation."
+    and no lead offers Promote since 2026-10-07 (walk of the range
+    2026-11-23, F4).
+    """
+    from soc_ai.store.models import Lead
+
+    from tests.test_needs_you_count import _seed_lead
+
+    client.app.state.settings = client.app.state.settings.model_copy(
+        update={"lead_auto_hunt": False}
+    )
+    hunted = str(_seed_lead(client))
+
+    async def new_lead(db: Any) -> int:
+        lead = Lead(status="open", entities_json=[["host", "10.1.2.4"]], kinds_json=["x"])
+        db.add(lead)
+        await db.commit()
+        return int(lead.id)
+
+    fresh = str(_do(client, new_lead))
+    items = _by_id(_items(client))
+    assert items[hunted]["action"] == {
+        "label": "Decide on the lead",
+        "writes": (
+            "Dismiss closes the lead in soc-ai. Hunt again starts one more hunt. "
+            "Nothing goes to Security Onion."
+        ),
+    }
+    # Negative control: a lead with no hunt offers no Hunt again, and its step
+    # names the hunt that it offers.
+    assert items[fresh]["action"] == {
+        "label": "Hunt the lead",
+        "writes": "soc-ai starts a hunt. Nothing goes to Security Onion.",
+    }
+    for item in (items[hunted], items[fresh]):
+        assert "Promote" not in item["action"]["writes"]
+    assert "Hunt again" not in items[fresh]["action"]["writes"]
+
+
 def test_the_alert_groups_name_no_machine(client: TestClient) -> None:
     item = _by_id(_items(client, groups=(4, True)))["alerts"]
     assert item["verdict"] == "untriaged"
@@ -406,11 +473,13 @@ def test_the_list_states_the_true_positive_before_the_older_verdicts(client: Tes
     lead = str(_seed_lead(client))
     body = _items(client, groups=(2, False))
     order = [i["id"] for i in body["items"]]
-    assert order == [runs["tp"], lead, runs["new"], runs["old"], "alerts"]
-    # The cap keeps the most important items, and the total counts every item.
+    # This week first (QU2). The lead holds no observation time, so it is of
+    # the older items. The alert groups count the last 7 days.
+    assert order == [runs["tp"], runs["new"], "alerts", lead, runs["old"]]
+    # The cap keeps the items of this week, and the total counts every item.
     with patch("soc_ai.api.webui.routes_meta.NEEDS_YOU_ITEMS_MAX", 2):
         capped = _items(client, groups=(2, False))
-    assert [i["id"] for i in capped["items"]] == [runs["tp"], lead]
+    assert [i["id"] for i in capped["items"]] == [runs["tp"], runs["new"]]
     # Three investigations, the lead and the two alert groups.
     assert capped["total"] == 6
 

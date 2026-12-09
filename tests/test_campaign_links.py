@@ -236,7 +236,15 @@ def test_the_investigation_page_names_its_campaign(client: TestClient) -> None:
     res = client.get(f"/api/v1/investigations/{member}")
     assert res.status_code == 200, res.text
     # The page also states the time of a decision in force (OW4): none here.
-    assert res.json()["campaign"] == {**expect, "decidedAt": None}
+    # It states the investigation beyond an authorization too. The campaign
+    # holds no authorization, so the three fields state none.
+    assert res.json()["campaign"] == {
+        **expect,
+        "decidedAt": None,
+        "beyondAuthorization": False,
+        "beyondWhy": None,
+        "beyondMachine": None,
+    }
     res = client.get(f"/api/v1/investigations/{other}")
     assert res.status_code == 200, res.text
     assert res.json()["campaign"] is None
@@ -341,6 +349,7 @@ HOST_KEYS = LINK_KEYS | {
     "alertsReadAt",
     "alertsBehind",
     "lastActivity",
+    "partyAlerts",
 }
 
 
@@ -435,8 +444,11 @@ async def test_the_campaigns_of_a_machine_state_its_role_newest_first(
         nothing = await campaign_svc.campaigns_of_machine(db, ["ip:none"])
     assert [c.id for c in on_t1] == [newer, older]
     assert gone not in {c.id for c in on_t1}
-    # web-1 is a target that acts as a source in the newer campaign.
-    assert [c.role for c in on_t1] == ["both", "target"]
+    # web-1 acts as a source in the newer campaign, but its party row is a
+    # target. The host page reads the party role, as the campaign page does,
+    # so it states "target" (review 2026-12-05, objects-11). The campaign page
+    # shows the pivot through the link "The target then acted".
+    assert [c.role for c in on_t1] == ["target", "target"]
     assert on_t1[0].alerts == 1104
     assert on_t1[0].status == "open"
     assert [c.role for c in on_a1] == ["actor"]
@@ -445,6 +457,37 @@ async def test_the_campaigns_of_a_machine_state_its_role_newest_first(
     assert on_t1[0].differs is False
     assert [c.id for c in merged_key] == [newer]
     assert nothing == []
+
+
+async def test_the_campaign_of_a_machine_counts_the_alerts_between_the_parties(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """Walk 3, objects-x4: the list row read "0 alerts" and the host page read
+    "903 alerts" for one campaign. The host read now sends the party count of
+    the list row."""
+    async with maker() as db:
+        cid = await _stored_campaign(
+            db,
+            title="actor-a against web-1",
+            hours_ago=2,
+            parties={"agent:a1": "actor", "ip:t1": "target"},
+            members=[("r1", "agent:a1", "ip:t1", False)],
+        )
+        row = await db.get(Campaign, cid)
+        assert row is not None
+        row.events = {
+            "source": "grid",
+            "alerts": 1104,
+            "pairs": [
+                {"source": "agent:a1", "target": "ip:t1", "alerts": 104},
+                # NEGATIVE CONTROL: a pair with an end that is no party.
+                {"source": "agent:a1", "target": "ip:other", "alerts": 1000},
+            ],
+        }
+        await db.commit()
+        (found,) = await campaign_svc.campaigns_of_machine(db, ["ip:t1"])
+    assert found.alerts == 1104
+    assert found.party_alerts == 104
 
 
 def test_the_host_page_lists_the_campaigns_of_the_machine(client: TestClient) -> None:

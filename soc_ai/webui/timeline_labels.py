@@ -80,6 +80,7 @@ _ICON: dict[str, str] = {
     "prior_outcomes": "📚",
     "chat_memory": "💬",
     "session_prior": "🔗",
+    "earlier_verdicts": "📚",
     "analyst_verdict": "👤",
     "session_verdict_conflict": "⚖️",
     "template_grounds_adopted": "🧩",
@@ -408,6 +409,28 @@ def _t_prior_outcomes(p: dict[str, Any]) -> str:
             chips = ", ".join(
                 f"{c}x {v}" for v, c in sorted(tally.items(), key=lambda kv: (-kv[1], kv[0]))
             )
+            return f"{base}: {chips}"
+    return base
+
+
+def _t_earlier_verdicts(p: dict[str, Any]) -> str:
+    """The earlier verdicts on this rule and pair: a count for each verdict."""
+    n = p.get("count")
+    base = (
+        f"Read {n} earlier verdicts on this rule and pair"
+        if isinstance(n, int) and n != 1
+        else "Read 1 earlier verdict on this rule and pair"
+        if n == 1
+        else "Read the earlier verdicts on this rule and pair"
+    )
+    counts = p.get("counts")
+    if isinstance(counts, dict) and counts:
+        chips = ", ".join(
+            f"{c}x {_humanize(str(v))}"
+            for v, c in sorted(counts.items(), key=lambda kv: (-int(kv[1] or 0), str(kv[0])))
+            if isinstance(c, int) and c > 0
+        )
+        if chips:
             return f"{base}: {chips}"
     return base
 
@@ -762,6 +785,7 @@ _DYNAMIC_TITLES: dict[str, Callable[[dict[str, Any]], str]] = {
     "prior_outcomes": _t_prior_outcomes,
     "chat_memory": _t_chat_memory,
     "session_prior": _t_session_prior,
+    "earlier_verdicts": _t_earlier_verdicts,
     "analyst_verdict": _t_analyst_verdict,
     "session_verdict_conflict": _t_session_verdict_conflict,
     "template_grounds_adopted": _t_template_grounds_adopted,

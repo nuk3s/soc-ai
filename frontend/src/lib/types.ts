@@ -5,6 +5,7 @@
 
 import type { CampaignStage, HostCampaign, InvestigationCampaign } from './api';
 import type { InvestigationRuleDecision, RuleDecisionReceipt } from './api';
+import type { RelatedActivity } from './api';
 
 export type Verdict =
   | 'true_positive'
@@ -89,6 +90,11 @@ export interface AlertEvent {
    *  the run is in flight, and on an event no investigation covers. */
   verdict?: string | null;
   conf?: number | null;
+  /** Security Onion stored the flag on this alert (read from `_source`).
+   *  False or absent means the grid states nothing: an index mapped without
+   *  the field reads false (review 2026-12-06, triage-w11). */
+  acknowledged?: boolean;
+  escalated?: boolean;
 }
 
 /** Another group of the window that shares a flow with a row (R2-I9).
@@ -157,6 +163,9 @@ export interface AlertGroup {
    * the badge renders a "pipeline error — retry" chip and the Dashboard excludes it
    * from the Needs-info KPI. */
   fallback?: boolean;
+  /** true for a group of a muted rule. Only a feed that includes the muted
+   *  rules sends one. */
+  muted?: boolean;
   /** a FAILED retry stacked on top of the standing verdict (E2.1): the newest run
    * crashed or fell back while an older genuine verdict still stands. Renders a
    * small red "· last retry failed {ago}" hint next to the verdict chip and a
@@ -358,6 +367,7 @@ export type TimelineGroup =
   | 'Indicator enrichment'
   | 'Tool calls'
   | 'Decision'
+  | 'Routing'
   | 'Validators'
   | 'Oracle'
   | 'Error';
@@ -408,6 +418,19 @@ export interface RecommendedAction {
    *  of a promotion, no alert, analyst verdict, comment with no case, demo.
    *  Dismiss stays on. Absent on an older server. */
   blockedReason?: string | null;
+  /** The code of the rule behind `blockedReason`. `no_campaign_case`: a
+   *  comment waits on the case of the campaign. `no_case_for_comment`: a
+   *  comment waits on the escalate of this page. Absent on an older server. */
+  blockedCode?: string | null;
+  /** The Security Onion case of the action, from the records of soc-ai. A
+   *  done escalate: the case that the press opened or found. A comment: the
+   *  case that the press writes to, or wrote to. Absent on an older server. */
+  case?: CaseLink | null;
+  /** Where the case of an open comment comes from: `escalate` for the case
+   *  that the escalate of this investigation recorded, `campaign` for the
+   *  case of the campaign that holds it. The escalate opened that case, or
+   *  it found the alert on the case and opened none. */
+  caseFrom?: 'escalate' | 'campaign' | null;
   /** A note on an action that stays executable and waits on no one.
    *  `campaign` for an investigation that a campaign holds. The card builds
    *  that sentence from the campaign link. It states the `note` of any other
@@ -563,6 +586,11 @@ export interface PromotedFinding {
   attacker: string | null;
   /** The host the finding names. */
   victim: string | null;
+  /** The two ends of the anchor flow, in the direction of the flow, by the
+   *  rule of the Investigations list (QU4). Both null when the run holds no
+   *  flow direction. Absent from an older server. */
+  source?: string | null;
+  target?: string | null;
   huntId: string;
   /** The plain title of the hunt, the one the bell and the list read. */
   huntTitle: string;
@@ -687,6 +715,25 @@ export interface Investigation {
   /** The one line of a clear from Needs you (`soc-ai needs-you clear`).
    *  Null when no clear stands. Absent from an older server. */
   needsYouCleared?: string | null;
+  /** True when the investigation waits in Needs you with a verdict that is
+   *  not settled, by the rule of the queue. The page then offers "Close with
+   *  no verdict". Absent from an older server. */
+  canCloseNoVerdict?: boolean;
+  /** True when only a close with no verdict holds the investigation out of
+   *  Needs you, so it waits again when the close goes. The page then offers
+   *  "Put back in Needs you". Absent from an older server. */
+  canPutBack?: boolean;
+  /** The one line of a mark of "Mark as handled" that stands: who marked
+   *  the investigation and when. Null when no mark stands. Absent from an
+   *  older server. */
+  needsYouHandled?: string | null;
+  /** True when the investigation is a true positive that waits in Needs you
+   *  with no step that the console can write. The page then offers "Mark as
+   *  handled". Absent from an older server. */
+  canMarkHandled?: boolean;
+  /** True when only the mark holds the investigation out of Needs you. The
+   *  page then offers "Put back in Needs you". Absent from an older server. */
+  canUndoHandled?: boolean;
   name: string;
   kind: DetectionKind;
   /** The source address of the alert as a display string. */
@@ -799,8 +846,13 @@ export interface Investigation {
    * reaching a verdict (model truncation / gateway 5xx). Drives the drawer's
    * "failed before reaching a verdict" panel + Re-run, not the amber NMI block. */
   fallback?: FallbackProvenance | null;
-  /** Operator ack of a fallback run (dismiss-error) — renders the Dismiss button as done. */
+  /** Operator ack of a fallback run (dismiss-error, taken back by dismiss-error/undo) — renders the dismissed line and its Undo. */
   errorDismissed?: boolean;
+  /** The time (ISO, UTC) and the actor of that ack (migration 0077). The
+   *  dismissed line states both. null with no ack. A row dismissed before
+   *  0077 has the time and a null actor. Absent from an older server. */
+  errorDismissedAt?: string | null;
+  errorDismissedBy?: string | null;
   /** Live acked state of this investigation's alert in Security Onion (false on ES error). */
   alertAcked?: boolean;
   /** Promotion provenance (kind === 'hunt'): the source hunt and its objective
@@ -827,6 +879,10 @@ export interface Investigation {
    *  acknowledge. The card of the Acknowledge links the rule page. Null on
    *  every other investigation. Absent on an older server. */
   ruleDecision?: InvestigationRuleDecision | null;
+  /** The other objects of the activity of this investigation, each with an
+   *  exact relation. Null when the server could not read them. Absent on an
+   *  older server. */
+  related?: RelatedActivity | null;
 }
 
 /** One citation of the report. `kind` is 'id', 'run', 'path', 'tool' or 'unknown'. */
@@ -985,6 +1041,11 @@ export interface InvestigationRow {
   /** operator ack of a failed run (dismiss-error): the Dashboard's pipeline-error KPI
    * counts only `(fallback || noVerdict) && !errorDismissed`; the row itself is unchanged. */
   errorDismissed?: boolean;
+  /** The time (ISO, UTC) and the actor of that ack (migration 0077), for the
+   *  title of the "Dismissed" chip. null with no ack. A row dismissed before
+   *  0077 has the time and a null actor. */
+  errorDismissedAt?: string | null;
+  errorDismissedBy?: string | null;
   /** synthetic-evaluation marker (migration 0032): this run investigated PLANTED
    * synthetic attack scenarios — badged so it can never be read as real activity. */
   isSynthEval?: boolean;
@@ -1026,6 +1087,11 @@ export interface InvestigationRow {
    *  attempted. The report cites no record that proves success." Null when the
    *  stored report holds no change. Absent on an older server. */
   impactNote?: string | null;
+  /** The failed view only (QU5): the class of the cause, the cause in one
+   *  sentence, and the later verdict of the alert. Null on other rows. */
+  failureKind?: string | null;
+  failureCause?: string | null;
+  laterVerdict?: LaterVerdict | null;
 }
 
 /** One recommended action that waits for a person, as a list row carries it.
@@ -1082,6 +1148,32 @@ export interface InvestigationList {
   /** With `tpParts`, the parts of the true positives of the filter set. Null
    *  when the set outgrew one read. An older server sends none. */
   truePositiveParts?: TruePositiveParts | null;
+  /** The failed view only (QU5): the retry rule of a failed alert from the
+   *  settings in force. Null on another view. An older server sends none. */
+  retryRule?: RetryRule | null;
+}
+
+/** The retry rule of a failed alert (QU5). Only a scheduled sweep retries. */
+export interface RetryRule {
+  enabled: boolean;
+  sweepMinutes: number;
+  sweepWindow: string;
+  firstWaitMinutes: number;
+  slowWaitHours: number;
+  limit: number;
+  /** The rule in words. */
+  sentence: string;
+}
+
+/** A verdict that an investigation started after a failed one gave its
+ *  alert (QU5). `source` is `alert` for the same alert, `pair` for another
+ *  alert of the same rule, source and target, whose verdict it inherits. */
+export interface LaterVerdict {
+  investigationId: string;
+  verdict: string;
+  confidence: number | null;
+  source: 'alert' | 'pair';
+  at: string | null;
 }
 
 /** The true positives of a filter set, split by the rule of the True
@@ -1107,6 +1199,14 @@ export interface TruePositiveParts {
   /** The earlier decision of a reopened campaign covered it (W2). An older
    *  server sends none. */
   earlier?: number;
+  /** The part of `waiting` that a campaign with no decision in force holds:
+   *  the analyst decides on the campaign, so Needs you lists the campaign and
+   *  not these investigations. `waiting - waitingInCampaign` is the count of
+   *  Needs you, the count of the Hosts row (review 2026-12-05, objects-2).
+   *  An older server sends none. */
+  waitingInCampaign?: number;
+  /** The campaigns of `waitingInCampaign`, the most first. */
+  waitingCampaigns?: { id: number; title: string; investigations: number }[];
   /** The reopened campaigns of the part `earlier`, the most first. */
   earlierCampaigns?: {
     id: number;
@@ -1131,17 +1231,23 @@ export type HuntStatus =
   | 'error'
   | 'cancelled'
   | 'interrupted';
-/** The one outcome of a hunt. The last three come from the investigations of
+/** The assessment the model stated in the report of a hunt, folded by the
+ *  server (soc_ai/hunting/assessment.py). Null on a report with no valid
+ *  value and on a hunt from before the field. */
+export type HuntAssessment = 'no_malicious_indication' | 'suspicious' | 'malicious' | 'cannot_determine';
+/** The one outcome of a hunt. The last four come from the investigations of
  *  the hunt's subject findings (soc_ai/hunting/outcome.py). */
 export type HuntOutcome =
   | 'threat_found'
   | 'no_threat'
   | 'no_answer'
+  | 'suspicious'
   | 'could_not_run'
   | 'running'
   | 'investigating'
   | 'threats_confirmed'
-  | 'no_threat_confirmed';
+  | 'no_threat_confirmed'
+  | 'not_confirmed';
 /** Where the investigation of one finding is. `failed` covers an error, a
  *  restart, a pipeline fallback and a run that never started. `over_cap` is a
  *  finding past the hunt's cap, which the analyst opens by hand. */
@@ -1178,9 +1284,16 @@ export interface HuntRow {
   /** The words every surface prints for `outcome`. The backend's word wins.
    *  Absent on a row an older backend answered. */
   outcome_label?: string;
-  /** Why a hunt could not run, or the gap a hunt could not answer. Empty when
-   *  the label says it all. */
+  /** Why a hunt could not run, the gap a hunt could not answer, or the
+   *  assessment of the hunt when the label claims another one. Empty when the
+   *  label says it all. */
   outcome_headline?: string;
+  /** The assessment of the model. The outcome reads it. Absent from an older
+   *  server. */
+  assessment?: HuntAssessment | null;
+  /** The assessment the hunt states: `assessment`, else the opening words of
+   *  the narrative. A read for the list row; absent from an older server. */
+  stated_assessment?: HuntAssessment | null;
   /** The plain title of the hunt: a catalog run reads "<analytic>, last 24 h"
    *  and a lead hunt "Lead 6 hunt: domainadmin on SR-DC01". */
   title?: string;
@@ -1389,7 +1502,9 @@ export interface HuntDiff {
 export interface HuntDetailData {
   id: string;
   objective: string;
-  kind: HuntKind;
+  /** The stored kind. A campaign hunt is stored as `campaign`
+   *  (soc_ai/hunting/campaign_hunt.py KIND), a type the list filter names. */
+  kind: HuntKind | 'campaign';
   status: HuntStatus;
   narrative: string;
   findings: HuntFinding[];
@@ -1410,8 +1525,9 @@ export interface HuntDetailData {
   elapsedSec: number;
   ts: string;
   timeline: TimelineStep[];
-  /** The class that started the hunt. startedBy keeps the actor name. Absent
-   *  on a route that sends none, and `kind` answers instead. */
+  /** The class that started the hunt. startedBy keeps the actor name. The
+   *  detail route sends it since 2026-11-24. An older server sends none, and
+   *  `kind` answers instead. */
   starter?: HuntStarter;
   /** The campaign of the hunt. See HuntRow. */
   campaign?: InvestigationCampaign | null;
@@ -1423,11 +1539,12 @@ export interface HuntDetailData {
   /** synthetic-evaluation marker (migration 0032): this hunt ran against PLANTED
    * synthetic attack scenarios — badged so it can never be read as real activity. */
   isSynthEval?: boolean;
-  /** The outcome, its label and its sentence. The same three the list row
-   *  carries. Absent from an older backend. */
+  /** The outcome, its label, its sentence and the assessment. The same four
+   *  the list row carries. Absent from an older backend. */
   outcome?: HuntOutcome;
   outcome_label?: string;
   outcome_headline?: string;
+  assessment?: HuntAssessment | null;
   /** The plain title, the one the bell and the list read. */
   title?: string;
   /** The steps of a hunt that stopped, else null (lib/labels.ts huntStopLabel). */
@@ -1510,6 +1627,10 @@ export interface EntitySummary {
   openLeadCount?: number;
   /** Observations on the entity in the last 30 days, from every source. */
   observationCount?: number;
+  /** The true positive investigations that name the entity and wait on a
+   *  decision, by the rule of Needs you. Null when the server could not read
+   *  the rule. Absent from an older server. */
+  waitingCount?: number | null;
 }
 
 /** What an entity value is. `address` is inside the internal ranges and
@@ -2262,7 +2383,8 @@ export type MachineSortKey =
   | 'events'
   | 'first_seen'
   | 'last_seen'
-  | 'findings';
+  | 'findings'
+  | 'attention';
 
 export type SortDir = 'asc' | 'desc';
 
@@ -2331,6 +2453,36 @@ export interface MachineRow extends MachineBase {
    *  `days` days, and the open leads that name it. Absent from an older
    *  server. */
   findings?: MachineFindings;
+  /** Each count of the attention order with its window. `days` null means
+   *  at any age. Absent from an older server. */
+  true_positives?: MachineCount;
+  open_leads?: MachineCount;
+  waiting?: MachineCount;
+  /** The open leads that wait on a decision, by the rule of Needs you. A part
+   *  of `open_leads`. Absent from an older server. */
+  leads_waiting?: MachineCount;
+  departures?: MachineCount;
+  /** The active campaign where the machine is a party: one that waits on a
+   *  decision first, then the newest one. */
+  campaign?: MachineCampaign | null;
+  /** Where `last_seen` comes from: the grid read of the list, or the sweep. */
+  last_seen_from?: 'grid' | 'sweep';
+}
+
+export interface MachineCount {
+  count: number;
+  days: number | null;
+}
+
+export interface MachineCampaign {
+  id: number;
+  title: string;
+  href: string;
+  decision: string | null;
+  /** The party role of the machine in the campaign. An earlier server sends none.
+   *  `named` is a machine that is no party, but a true positive investigation
+   *  that names it waits on the decision of the campaign (walk 3, objects-x3). */
+  role?: 'actor' | 'target' | 'both' | 'named' | null;
 }
 
 export interface MachineFindings {
@@ -2354,6 +2506,10 @@ export interface MachineList {
   offset: number;
   sort: MachineSortKey;
   dir: SortDir;
+  /** The value the last seen sort read: the newest grid event, or the time
+   *  of the last sweep. Null under any other sort, absent from an older
+   *  server. */
+  last_seen_source?: 'grid' | 'sweep' | null;
 }
 
 /** The cards above the list. Each count equals the `total` of the list call
@@ -2384,6 +2540,9 @@ export interface MachineSummary {
   build_failed?: number;
   last_sweep_at: string | null;
   stale_hours: number | null;
+  /** The days of events each sweep counts: the window of the Events column.
+   *  Absent from an older server. */
+  lookback_days?: number | null;
 }
 
 export interface MachineResolve {
@@ -2448,6 +2607,9 @@ export interface HostPeer {
   /** An alert in the window names this peer — the one thing that makes a line on
    *  the peer graph worth following. */
   alerted: boolean;
+  /** The key of the machine that holds the address, when the Hosts data
+   *  holds it. Absent from an older server. */
+  machine_key?: string | null;
 }
 
 /** One histogram bucket. The server sets NO extended_bounds, so the series does

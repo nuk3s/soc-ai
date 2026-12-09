@@ -11,6 +11,7 @@ import {
   snapshotDismissals,
 } from '../lib/notifications';
 import { useToast } from '../lib/toast';
+import { Button } from './ui/Button';
 import type { Notification } from '../lib/types';
 
 /** The toast after a Dismiss all: what it hid and what the server read. */
@@ -99,8 +100,6 @@ export function DismissAllControl({
     }
   };
 
-  const small = compact ? 'px-2 py-1 text-[11.5px]' : 'px-3 py-1.5 text-[12px]';
-
   if (confirming) {
     return (
       <div
@@ -108,7 +107,7 @@ export function DismissAllControl({
         aria-label="Confirm dismiss all"
         className={`flex flex-wrap items-center gap-2 ${compact ? 'w-full pt-2' : 'mt-1 max-w-[440px] justify-end'}`}
       >
-        <span className="text-[12px] leading-[1.45] text-dim">
+        <span className="text-meta leading-[1.45] text-dim">
           {dismissAllPrompt({
             events: dismissible.length,
             more,
@@ -118,21 +117,14 @@ export function DismissAllControl({
           })}{' '}
           {dismissAllUndoNote({ events: dismissible.length, shadowHits })}
         </span>
-        <button
-          onClick={() => void confirm()}
-          disabled={busy}
-          autoFocus
-          className={`rounded-control border border-danger bg-surface-3 font-semibold text-danger hover:bg-[rgba(240,68,56,.08)] disabled:opacity-60 ${small}`}
-        >
+        {/* The dismissal has an undo in the toast, so it is no red
+            (finding queue-12). */}
+        <Button onClick={() => void confirm()} loading={busy} autoFocus>
           Dismiss all
-        </button>
-        <button
-          onClick={() => setConfirming(false)}
-          disabled={busy}
-          className={`rounded-control border border-border-strong font-semibold text-dim hover:border-accent hover:text-text ${small}`}
-        >
+        </Button>
+        <Button variant="quiet" onClick={() => setConfirming(false)} disabled={busy}>
           Cancel
-        </button>
+        </Button>
       </div>
     );
   }
@@ -140,19 +132,19 @@ export function DismissAllControl({
   return (
     <>
       {canAct && (
-        <button
+        <Button
           onClick={() => {
             setError(null);
             setConfirming(true);
           }}
           title="Hide every event up to now and mark every unread shadow hit read. Leads and other decisions stay."
-          className={`flex-none rounded-control border border-border-strong bg-surface-3 font-semibold text-dim hover:border-accent hover:text-text ${compact ? 'px-2 py-0.5 text-[11px]' : 'mt-1 px-3 py-1.5 text-[12px]'}`}
+          className={compact ? undefined : 'mt-1'}
         >
           Dismiss all
-        </button>
+        </Button>
       )}
       {error && (
-        <span role="alert" className={`text-[11.5px] text-warn ${compact ? 'w-full pt-1' : 'mt-1'}`}>
+        <span role="alert" className={`text-meta text-warn ${compact ? 'w-full pt-1' : 'mt-1'}`}>
           {error}
         </span>
       )}

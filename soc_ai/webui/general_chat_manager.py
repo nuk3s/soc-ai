@@ -97,7 +97,7 @@ MAX_PROPOSED_OBJECTIVE_CHARS = 4000
 # resolves its pending row from here instead of building a model, which the demo
 # egress guard refuses.
 DEMO_REPLY = (
-    "This is a recorded demo. The dashboard assistant does not answer here, "
+    "This is a recorded demo. Ask soc-ai does not answer here, "
     "because a live answer queries a real Security Onion grid and calls a model. "
     "In a real deployment I answer from the grid's own telemetry. The telemetry "
     "covers the datasets, the hosts and the recent verdicts. I propose a hunt if a "

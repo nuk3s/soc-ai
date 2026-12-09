@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 from soc_ai.campaigns import facts
+from soc_ai.campaigns.engine import build_campaigns
 from soc_ai.config import Settings
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store.auth import utcnow
@@ -638,8 +639,9 @@ async def test_load_stores_the_facts_and_reads_them_again_until_the_verdict_chan
             assert row is not None
             assert row.basis == facts.basis_of(inv)
             assert row.basis.endswith(f"|v{facts.FACTS_VERSION}")
-            # Version 2 adds the label of each document: every run is read again.
-            assert facts.FACTS_VERSION == 3
+            # Version 4 applies the relay rule of a name lookup: every run is
+            # read again, so an older run loses the DNS server as its target.
+            assert facts.FACTS_VERSION == 4
 
         statements.clear()
         async with maker() as db:
@@ -749,3 +751,187 @@ async def test_a_finding_run_holds_the_machines_that_its_finding_names(
         "agent:a1",
         "ip:t1",
     )
+
+
+# ── The relay of a name lookup ─────────────────────────────────────────────
+#
+# Production built the campaigns "<client> against <DNS server>" from name
+# lookups on port 53. The DNS server relays a lookup, so it is no target and
+# no attacker. The documentation ranges above are no internal address, so
+# these tests use private placeholders of the same shape.
+
+CLIENT = "10.40.60.129"  # agent machine client-1
+RESOLVER = "10.20.0.22"  # network record of resolver-1
+DNS_RULE = "ET DNS Query for .cc TLD"
+
+
+async def seed_lookup_hosts(db: AsyncSession) -> None:
+    """An agent-joined client and a network-joined internal DNS server."""
+    client = HostMachine(
+        machine_key="agent:c1",
+        agent_name="client-1",
+        agent_id="c1",
+        primary_ip=CLIENT,
+        address_count=1,
+    )
+    resolver = HostMachine(
+        machine_key="ip:r1", name="resolver-1", primary_ip=RESOLVER, address_count=1
+    )
+    db.add_all([client, resolver])
+    await db.flush()
+    db.add_all(
+        [
+            HostDossier(host_key=CLIENT, ip=CLIENT, machine_id=client.id, address_kind="agent"),
+            HostDossier(
+                host_key=RESOLVER, ip=RESOLVER, machine_id=resolver.id, address_kind="network"
+            ),
+        ]
+    )
+    await db.commit()
+
+
+def _lookup(doc_id: str, at: Any, port: int, classtype: str, n: int) -> dict[str, Any]:
+    return alert_doc(
+        doc_id,
+        at,
+        src=CLIENT,
+        dst=RESOLVER,
+        rule=DNS_RULE,
+        classtype=classtype,
+        port=port,
+        community_id=f"1:dns{n}",
+    )
+
+
+async def _production_campaign(db: AsyncSession, port: int) -> list[str]:
+    """The three true positives of the production campaign, as an older release stored them.
+
+    An alert run with the impact none. A finding run that names both ends,
+    with the impact none and the stage claim attempt. A finding run that
+    names the client only, with the impact attempted and its stored ends
+    reversed: the DNS server as the attacker of the client.
+    """
+    await seed_lookup_hosts(db)
+    at = utcnow() - timedelta(hours=2)
+    docs = [_lookup(f"dns-doc-000{n}", at, port, "Potentially Bad Traffic", n) for n in (1, 2, 3)]
+    findings = [
+        {"title": "Lookups of a parked domain", "hosts": [CLIENT, RESOLVER], "citations": []},
+        {"title": "Lookups of a new domain", "hosts": [CLIENT], "citations": []},
+    ]
+    findings[0]["citations"] = [docs[1]["id"]]
+    findings[1]["citations"] = [docs[2]["id"]]
+    await seed_hunt(db, kind="scheduled", report={"findings": findings})
+    stamp = {"event_time": at.isoformat()}
+    alert_run = await seed_run(
+        db,
+        docs[0]["id"],
+        src=CLIENT,
+        dst=RESOLVER,
+        rule=DNS_RULE,
+        context={"alert": docs[0]},
+        report={**stamp, "impact": "none", "ends": {"source": CLIENT, "target": RESOLVER}},
+    )
+    both = await seed_run(
+        db,
+        docs[1]["id"],
+        src=CLIENT,
+        dst=RESOLVER,
+        rule="Lookups of a parked domain",
+        finding=(HUNT_ID, 0),
+        subject_ids=[docs[1]["id"]],
+        context={"alert": docs[1], "subject_documents": [docs[1]]},
+        report={
+            **stamp,
+            "impact": "none",
+            "stage": "attempt",
+            "ends": {"source": CLIENT, "target": RESOLVER},
+        },
+    )
+    reversed_run = await seed_run(
+        db,
+        docs[2]["id"],
+        src=CLIENT,
+        dst=RESOLVER,
+        rule="Lookups of a new domain",
+        finding=(HUNT_ID, 1),
+        subject_ids=[docs[2]["id"]],
+        context={"alert": docs[2], "subject_documents": [docs[2]]},
+        report={**stamp, "impact": "attempted", "ends": {"source": RESOLVER, "target": CLIENT}},
+    )
+    return [alert_run, both, reversed_run]
+
+
+@pytest.mark.parametrize(("port", "campaigns"), [(53, 0), (445, 1)])
+async def test_the_lookups_of_the_production_campaign_build_no_campaign(
+    maker: async_sessionmaker[AsyncSession], port: int, campaigns: int
+) -> None:
+    """Port 445 is the negative control: the same facts on a port that is no
+    relay still build the campaign, so the fixture is sound."""
+    async with maker() as db:
+        run_ids = await _production_campaign(db, port)
+        got = await _extract(db, *run_ids)
+    assert len(build_campaigns(list(got.values()))) == campaigns
+    alert_run, both, reversed_run = (got[r] for r in run_ids)
+    if port != 53:
+        assert (reversed_run.source, reversed_run.target) == ("ip:r1", "agent:c1")
+        return
+    for fact in (alert_run, both, reversed_run):
+        assert (fact.source, fact.target) == ("agent:c1", None), fact.run_id
+        assert fact.source_address == CLIENT
+        assert fact.relay_address == RESOLVER
+        assert not fact.is_seed
+        # The relay is no end of a document either, so it is never a party.
+        assert all(doc.target is None for doc in fact.documents)
+    assert type(reversed_run).from_json(reversed_run.to_json()).relay_address == RESOLVER
+
+
+@pytest.mark.parametrize(
+    ("port", "classtype", "campaigns"),
+    [
+        (53, "A Network Trojan was detected", 0),
+        (445, "A Network Trojan was detected", 1),
+        # The detection names the DNS service as the object: the server stays
+        # the target.
+        (53, "attempted-admin", 1),
+    ],
+)
+async def test_a_trojan_lookup_starts_no_campaign_on_the_dns_server(
+    maker: async_sessionmaker[AsyncSession], port: int, classtype: str, campaigns: int
+) -> None:
+    at = utcnow() - timedelta(hours=2)
+    async with maker() as db:
+        await seed_lookup_hosts(db)
+        doc = _lookup("dns-doc-0009", at, port, classtype, 9)
+        run_id = await seed_run(
+            db,
+            doc["id"],
+            src=CLIENT,
+            dst=RESOLVER,
+            rule=DNS_RULE,
+            context={"alert": doc},
+            report={"impact": "attempted", "ends": {"source": CLIENT, "target": RESOLVER}},
+        )
+        got = await _extract(db, run_id)
+    assert got[run_id].is_attack
+    assert len(build_campaigns(list(got.values()))) == campaigns
+
+
+async def test_a_lookup_that_stores_its_relay_keeps_it_in_the_facts(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    at = utcnow() - timedelta(hours=2)
+    async with maker() as db:
+        await seed_lookup_hosts(db)
+        doc = _lookup("dns-doc-0010", at, 53, "A Network Trojan was detected", 10)
+        ends = {"source": CLIENT, "target": None, "via": RESOLVER, "name": "html-load.cc"}
+        run_id = await seed_run(
+            db,
+            doc["id"],
+            src=CLIENT,
+            dst=RESOLVER,
+            rule=DNS_RULE,
+            context={"alert": doc},
+            report={"impact": "attempted", "ends": ends},
+        )
+        got = (await _extract(db, run_id))[run_id]
+    assert (got.source, got.target, got.relay_address) == ("agent:c1", None, RESOLVER)

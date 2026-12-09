@@ -100,20 +100,31 @@ describe('hunt outcomes', () => {
       'Investigating 2 of 3 findings',
     );
     expect(outcomeLabel('threats_confirmed', { threats: 2, total: 3 })).toBe(
-      '2 confirmed · 1 not judged · of 3 threat findings',
+      '2 confirmed · 1 needs more info · of 3 threat findings',
     );
     expect(outcomeLabel('threats_confirmed', { threats: 1, total: 1 })).toBe(
-      '1 confirmed · 0 not judged · of 1 threat finding',
+      '1 confirmed · 0 need more info · of 1 threat finding',
     );
     // A false positive joins the sentence, so the parts add up.
     expect(
       outcomeLabel('threats_confirmed', { threats: 2, falsePositives: 1, total: 3, threatFindings: 4 }),
-    ).toBe('2 confirmed · 1 false positive · 1 not judged · of 4 threat findings');
+    ).toBe('2 confirmed · 1 false positive · 1 needs more info · of 4 threat findings');
     expect(outcomeLabel('no_threat_confirmed')).toBe('No threat confirmed');
-    // A failed run under "No threat confirmed" states the count sentence.
+    // A failed run under "No threat confirmed" is no clean answer: it reads
+    // the label of a hunt that did not confirm a threat.
     expect(outcomeLabel('no_threat_confirmed', { threats: 0, falsePositives: 1, total: 2 })).toBe(
-      '0 confirmed · 1 false positive · 1 not judged · of 2 threat findings',
+      'Did not confirm a threat · 1 false positive · 1 finding needs more info',
     );
+    // The code of the server for that hunt reads the same words.
+    expect(outcomeLabel('not_confirmed', { threats: 0, falsePositives: 0, total: 1 })).toBe(
+      'Did not confirm a threat · 1 finding needs more info',
+    );
+    expect(outcomeLabel('not_confirmed', { threats: 0, falsePositives: 0, total: 2 })).toBe(
+      'Did not confirm a threat · 2 findings need more info',
+    );
+    expect(outcomeLabel('not_confirmed')).toBe('Did not confirm a threat');
+    expect(outcomeMeta('not_confirmed').tone).toBe('warn');
+    expect(huntOutcome({ status: 'complete', outcome: 'not_confirmed' })).toBe('not_confirmed');
     // Control: every threat finding judged reads the plain label.
     expect(outcomeLabel('no_threat_confirmed', { threats: 0, falsePositives: 2, total: 2 })).toBe(
       'No threat confirmed',
@@ -141,9 +152,9 @@ describe('hunt outcomes', () => {
       huntOutcomeText({
         status: 'complete',
         outcome: 'threats_confirmed',
-        outcome_label: '2 confirmed · 1 not judged · of 3 threat findings',
+        outcome_label: '2 confirmed · 1 needs more info · of 3 threat findings',
       }),
-    ).toBe('2 confirmed · 1 not judged · of 3 threat findings');
+    ).toBe('2 confirmed · 1 needs more info · of 3 threat findings');
     // An older server sends no label. The row's counts write the progress.
     expect(
       huntOutcomeText({ status: 'investigating', findingsInvestigated: 1, findingsTotal: 4 }),

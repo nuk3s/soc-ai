@@ -25,27 +25,27 @@ export function RunbooksPanel({
   const count = data?.length;
 
   return (
-    <div id="runbooks" className="mb-[22px] scroll-mt-6">
+    <div id="runbooks" className="mb-6 scroll-mt-6">
       <div className="mb-1 flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <div className="text-[15px] font-semibold">Runbooks</div>
+          <div className="text-lead font-semibold">Runbooks</div>
           {onToggleCollapse && (
             <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} label="Toggle Runbooks" />
           )}
         </div>
       </div>
       {!collapsed && (
-        <div className="flex items-center gap-3.5 rounded-card border border-border bg-surface-1 px-[15px] py-[13px]">
+        <div className="flex items-center gap-3.5 rounded-panel border border-border bg-surface-1 px-4 py-3">
           <span className="flex-none text-faint">
             <BookOpen size={16} />
           </span>
-          <div className="min-w-0 flex-1 text-[12.5px] leading-[1.5] text-dim">
+          <div className="min-w-0 flex-1 text-body leading-[1.5] text-dim">
             A runbook holds your team's own triage guidance. During an investigation, the model
             searches the runbooks. Open the Runbooks page to add a runbook. Author one, import .md files, or load the starter pack.
           </div>
           <Link
             to="/runbooks"
-            className="inline-flex flex-none items-center gap-1.5 rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-text hover:border-accent"
+            className="inline-flex flex-none items-center gap-1.5 rounded-control border border-border-strong bg-surface-3 px-3 py-1 text-meta font-semibold text-text hover:border-accent"
           >
             {count === undefined ? 'Manage runbooks' : `${count} runbook${count === 1 ? '' : 's'} · manage`}
             <ArrowRight size={12} />

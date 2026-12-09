@@ -9,11 +9,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
   getLeads: vi.fn(),
-  getLeadCount: vi.fn(),
+  getLeadCounts: vi.fn(),
   getNeedsYou: vi.fn(),
 }));
 
-import { getLeadCount, getLeads, getNeedsYou, type Lead } from '../lib/api';
+import { getLeadCounts, getLeads, getNeedsYou, type Lead } from '../lib/api';
+import { leadCountsOf } from '../test/leadCounts';
 import { LeadsStrip } from './LeadsStrip';
 
 const iso = new Date(Date.now() - 3_600_000).toISOString();
@@ -44,9 +45,9 @@ const mountHunts = (path = '/hunts') =>
 
 beforeEach(() => {
   vi.mocked(getLeads).mockReset().mockResolvedValue([LEAD]);
-  vi.mocked(getLeadCount)
+  vi.mocked(getLeadCounts)
     .mockReset()
-    .mockImplementation(async (status = 'open') => ({ status, entity: null, total: 73 }));
+    .mockImplementation(async () => leadCountsOf(() => 73));
   vi.mocked(getNeedsYou).mockReset().mockRejectedValue(new Error('offline'));
 });
 
@@ -55,7 +56,7 @@ describe('the leads heading on the Hunts page', () => {
     mountHunts();
     const heading = await screen.findByTestId('leads-heading');
     await waitFor(() => expect(heading.textContent).toContain('73 need a decision'));
-    expect(getLeadCount).toHaveBeenCalledWith('needs_decision');
+    expect(getLeadCounts).toHaveBeenCalledWith();
     // The scope is visible text, not a hover.
     expect(screen.getByTestId('leads-scope').textContent).toBe('all open');
   });
@@ -75,7 +76,7 @@ describe('the leads heading on the Hunts page', () => {
 
   it('counts the rows when the server cannot count', async () => {
     // Negative control: no total, no claim of a larger set.
-    vi.mocked(getLeadCount).mockRejectedValue(new Error('offline'));
+    vi.mocked(getLeadCounts).mockRejectedValue(new Error('offline'));
     mountHunts();
     const heading = await screen.findByTestId('leads-heading');
     await waitFor(() => expect(heading.textContent).toContain('1 needs a decision'));
@@ -84,17 +85,17 @@ describe('the leads heading on the Hunts page', () => {
   });
 
   it('adds no note when every lead is on screen', async () => {
-    vi.mocked(getLeadCount).mockResolvedValue({ status: 'needs_decision', entity: null, total: 1 });
+    vi.mocked(getLeadCounts).mockResolvedValue(leadCountsOf(() => 1));
     mountHunts();
     await screen.findByTestId('lead-7');
-    await waitFor(() => expect(getLeadCount).toHaveBeenCalled());
+    await waitFor(() => expect(getLeadCounts).toHaveBeenCalled());
     expect(screen.queryByTestId('leads-capped')).toBeNull();
   });
 });
 
 describe('the leads heading on a host page', () => {
   it('reads the host total from the server and says all time on the All tab', async () => {
-    vi.mocked(getLeadCount).mockResolvedValue({ status: 'all', entity: '192.0.2.10', total: 4 });
+    vi.mocked(getLeadCounts).mockResolvedValue(leadCountsOf(() => 4, { entity: '192.0.2.10' }));
     render(
       <MemoryRouter>
         <LeadsStrip entityKey="192.0.2.10" status="all" />
@@ -103,7 +104,9 @@ describe('the leads heading on a host page', () => {
     const heading = await screen.findByTestId('leads-heading');
     await waitFor(() => expect(heading.textContent).toContain('4 leads'));
     expect(heading.textContent).toContain('Leads on this host');
-    expect(getLeadCount).toHaveBeenCalledWith('all', { entity: '192.0.2.10' });
+    // One read answers every tab of the host (host page speed, 2026-11-24).
+    expect(getLeadCounts).toHaveBeenCalledTimes(1);
+    expect(getLeadCounts).toHaveBeenCalledWith({ entity: '192.0.2.10' });
     expect(screen.getByTestId('leads-scope').textContent).toBe('all time');
   });
 });

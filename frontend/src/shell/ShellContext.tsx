@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
 const NAV_KEY = 'soc-ai:navCollapsed';
@@ -31,6 +31,13 @@ interface ShellState {
    *  machine name. */
   crumbName: CrumbName | null;
   setCrumbName: (value: CrumbName | null) => void;
+  /** True while an object page shows its skeleton (`useHoldCrumb`). The
+   *  top bar then shows a dim bar in place of the record, because the page
+   *  has not reported its name yet. The bar read the raw id and then the
+   *  name a moment later (review 2026-12-06, shell-w2). */
+  crumbHeld: boolean;
+  /** Add one hold (+1) or take one away (-1). */
+  holdCrumb: (delta: 1 | -1) => void;
   /** The in-shell page the analyst was on before this one, with its search,
    *  or null on the first page of a visit. A back link reads it: the
    *  investigation page said "Back to Alerts" to an analyst who came from
@@ -56,6 +63,12 @@ export interface PreviousPage {
 export interface CrumbName {
   key: string;
   name: string;
+  /** The name of the page, when the route alone does not tell it. The entity
+   *  route serves an external address, a user and a domain. */
+  page?: string;
+  /** The whole text of a name that the page cut, for the hover of the top
+   *  bar. The hunt page cuts a long title (O13). */
+  title?: string;
 }
 
 const Ctx = createContext<ShellState | null>(null);
@@ -67,6 +80,7 @@ export function ShellProvider({ children }: { children: ReactNode }) {
   const [ws, setWs] = useState('');
   const [triageNonce, setTriageNonce] = useState(0);
   const [crumbName, setCrumbName] = useState<CrumbName | null>(null);
+  const [crumbHolds, setCrumbHolds] = useState(0);
   const [previousPage, setPreviousPage] = useState<PreviousPage | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
@@ -98,6 +112,8 @@ export function ShellProvider({ children }: { children: ReactNode }) {
   const pushModal = useCallback(() => setModalCount((n) => n + 1), []);
   const popModal = useCallback(() => setModalCount((n) => Math.max(0, n - 1)), []);
   const openShortcuts = useCallback(() => setShortcutsOpen(true), []);
+  const holdCrumb = useCallback((delta: 1 | -1) => setCrumbHolds((n) => Math.max(0, n + delta)), []);
+  const crumbHeld = crumbHolds > 0;
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
   // Palette is tracked by its own flag; OR it in so an empty modal count with the
   // palette open still reads as "a modal is open".
@@ -121,6 +137,8 @@ export function ShellProvider({ children }: { children: ReactNode }) {
       requestTriage,
       crumbName,
       setCrumbName,
+      crumbHeld,
+      holdCrumb,
       previousPage,
       setPreviousPage,
       shortcutsOpen,
@@ -129,6 +147,8 @@ export function ShellProvider({ children }: { children: ReactNode }) {
     }),
     [
       crumbName,
+      crumbHeld,
+      holdCrumb,
       previousPage,
       shortcutsOpen,
       openShortcuts,
@@ -162,4 +182,26 @@ export function useShell(): ShellState {
  *  that tests mount without it, reads this one. */
 export function useOptionalShell(): ShellState | null {
   return useContext(Ctx);
+}
+
+/**
+ * Hold the record of the top bar crumb while `active`: the top bar shows a
+ * dim bar of fixed width until the page reports its name. The skeleton of
+ * an object page calls it, so the hold ends when the page shows its record,
+ * its not-found answer or its error.
+ *
+ * The hold starts before the paint, so the raw id never shows for a frame.
+ * It ends in a passive effect, the same flush as the `setCrumbName` of the
+ * page that replaces the skeleton, so the name and the end of the hold land
+ * in one render and the raw id does not show between them.
+ */
+export function useHoldCrumb(active = true): void {
+  const hold = useContext(Ctx)?.holdCrumb;
+  useLayoutEffect(() => {
+    if (hold && active) hold(1);
+  }, [hold, active]);
+  useEffect(() => {
+    if (!hold || !active) return;
+    return () => hold(-1);
+  }, [hold, active]);
 }

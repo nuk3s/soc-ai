@@ -30,7 +30,7 @@ describe('HighlightedText', () => {
     );
     expect(marks).toHaveLength(1);
     expect(marks[0]).toHaveTextContent('ws-07.corp.example');
-    expect(marks[0].className).toContain('#f5a623'); // MARK_VALUE amber
+    expect(marks[0].className).toContain('text-warn'); // MARK_VALUE amber
     expect(marks[0]).toHaveAttribute('title', 'soc-ai replaces this value with HOST_1.');
   });
 

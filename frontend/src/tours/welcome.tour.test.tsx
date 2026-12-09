@@ -28,7 +28,7 @@ import { missingAnchors } from './testing';
 describe('welcome tour anchors', () => {
   it('finds every anchor on the shell and a page with the time filter', async () => {
     render(
-      <MemoryRouter initialEntries={['/dashboard']}>
+      <MemoryRouter initialEntries={['/needs-you']}>
         <ShellProvider>
           <ChatProvider generalEnabled>
             <Sidebar />

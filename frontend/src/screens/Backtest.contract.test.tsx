@@ -18,6 +18,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   startBacktest: vi.fn(),
 }));
 
+import { MemoryRouter } from 'react-router-dom';
 import { Backtest } from './Backtest';
 
 const IDLE: BacktestData = {
@@ -85,7 +86,12 @@ const scored = (humanTp: number, humanFp: number): BacktestData => ({
 
 const mount = async (d: BacktestData) => {
   state.current = d;
-  render(<Backtest />);
+  // The page keeps its place on Back, so it reads the router (seams Y6).
+  render(
+    <MemoryRouter>
+      <Backtest />
+    </MemoryRouter>,
+  );
   await screen.findByText('New backtest');
 };
 
@@ -96,7 +102,7 @@ describe('Backtest result claims', () => {
     expect(
       screen.getByText('No escalated alert in the window. Agreement is not measurable.'),
     ).toBeTruthy();
-    expect(screen.queryByText(/none missed/)).toBeNull();
+    expect(screen.queryByText(/none missed/i)).toBeNull();
     // The one 100% left is the false-positive card, which did measure 3 rows.
     expect(screen.getAllByText('100%')).toHaveLength(1);
     expect(screen.queryByText(/every one of the 0/)).toBeNull();
@@ -105,11 +111,26 @@ describe('Backtest result claims', () => {
   it('keeps the score when an escalated alert was tested', async () => {
     // The control: the not-measurable branch must not swallow a real score.
     await mount(scored(2, 1));
-    expect(await screen.findByText(/none missed/)).toBeTruthy();
+    // Review shell-r4: a zero is the numeral and the sentence, with no
+    // "None missed" chip as a third statement of the same fact.
+    expect((await screen.findByTestId('missed-tp-count')).textContent).toBe('0');
+    expect(screen.queryByText(/none missed/i)).toBeNull();
+    expect(screen.queryByText('Threat missed')).toBeNull();
     expect(screen.queryByText('Not measurable')).toBeNull();
     expect(
       screen.getByText('soc-ai called none of the 2 escalated alerts a false positive.'),
     ).toBeTruthy();
+  });
+
+  it('names a missed true positive with one threat chip', async () => {
+    const d = scored(2, 1);
+    d.results!.metrics.missed_tp = 1;
+    await mount(d);
+    const count = await screen.findByTestId('missed-tp-count');
+    expect(count.textContent).toBe('1');
+    expect(count.className).toContain('text-danger');
+    const chip = screen.getByText('Threat missed').closest('[data-tone]');
+    expect(chip?.getAttribute('data-tone')).toBe('threat');
   });
 
   it('reads correctly for one escalated incident', async () => {

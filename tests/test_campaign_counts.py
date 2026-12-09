@@ -15,13 +15,14 @@ stored time is relative to now. The grid is a fake.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from soc_ai.api.webui.routes_campaigns import _events_out
-from soc_ai.api.webui.routes_meta import _campaign_items
+from soc_ai.api.webui.routes_meta import NeedsYouItemOut, _campaign_items
 from soc_ai.campaigns import refresh, service
 from soc_ai.config import Settings
 from soc_ai.so_client.elastic import EsSearchResult
@@ -161,3 +162,22 @@ async def test_the_refresh_loop_step_reads_nothing_in_the_demo_or_with_no_grid(
     state = SimpleNamespace(db_sessionmaker=maker, elastic=grid, settings=settings_kratos)
     await refresh._refresh_counts(SimpleNamespace(state=state), service)
     assert grid.calls == 1
+
+
+async def test_the_needs_you_item_states_the_activity_status_of_the_campaign(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """Round 3, Q4: the Needs you row wears the state chip of the Campaigns list.
+
+    The row wore "True positive" while the list read "Waits". The item names
+    the activity status, so the chip states the same state and hover.
+    """
+    campaign_id = await _built(maker)
+    row = await _row(maker, campaign_id)
+    (item,) = _campaign_items([row])
+    assert item.campaignStatus == row.status == "open"
+    (ended,) = _campaign_items([replace(row, status="ended")])
+    assert ended.campaignStatus == "ended"
+    # NEGATIVE CONTROL: an item of another type names no campaign status.
+    lead = NeedsYouItemOut(type="lead", id="1", title="Lead 1", detail="", href="/leads/1")
+    assert lead.campaignStatus is None

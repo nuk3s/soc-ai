@@ -171,6 +171,52 @@ def retry_wait(count: int, limit: int) -> timedelta:
     return min(RETRY_FIRST_WAIT * _doubled(count - 1), RETRY_SLOW_WAIT)
 
 
+def _count_words(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def _span_words(wait: timedelta) -> str:
+    minutes = int(wait.total_seconds() // 60)
+    if minutes % 60 == 0:
+        return _count_words(minutes // 60, "hour", "hours")
+    return _count_words(minutes, "minute", "minutes")
+
+
+def retry_rule_sentence(
+    *, enabled: bool, interval_minutes: int, limit: int, window_words: str
+) -> str:
+    """The retry rule of a failed alert in force, in the words of the failed list.
+
+    The rule of :class:`soc_ai.webui.autotriage._RetryBudget` and
+    :func:`retry_wait`: only a scheduled sweep retries a failed alert, and the
+    sweep reads the alerts of ``window_words``. No surface said whether
+    soc-ai retries the failed alerts by itself (usability study 2026-11-22,
+    B9). The words read the waits from the constants of this module, so the
+    sentence follows a change of the rule.
+    """
+    if not enabled:
+        return (
+            "Continuous Auto-Investigate is off. soc-ai does not investigate a failed alert "
+            "again by itself. Re-run an investigation to get a verdict."
+        )
+    head = (
+        "Continuous Auto-Investigate is on. A sweep starts every "
+        f"{_count_words(interval_minutes, 'minute', 'minutes')} and reads the alerts of "
+        f"{window_words}. The sweep investigates a failed alert of that window again."
+    )
+    slow = _span_words(RETRY_SLOW_WAIT)
+    if limit <= 0:
+        waits = f"Each retry waits {slow}."
+    else:
+        capped = f", up to {slow}" if retry_wait(limit, limit) >= RETRY_SLOW_WAIT else ""
+        waits = (
+            f"The first retry waits {_span_words(RETRY_FIRST_WAIT)}, and each next retry "
+            f"waits twice as long{capped}. After {_count_words(limit, 'retry', 'retries')}, "
+            f"the sweep retries the alert once every {slow}."
+        )
+    return f"{head} {waits} A verdict on the alert resets the count."
+
+
 def retry_hold(limit: int, failed: FailedRuns | None, *, now: datetime) -> str | None:
     """Why the sweep holds a failed alert back, or None when it may run.
 

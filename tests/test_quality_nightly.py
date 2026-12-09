@@ -647,6 +647,26 @@ def test_event_builder_labels_the_measurement_mode() -> None:
     assert "fallback jumped" in ev.body
 
 
+def test_the_permalink_opens_the_verdict_quality_panel() -> None:
+    """The Verdict quality panel is on Status. ``/app/`` opens the queue now,
+    and the queue has no quality surface."""
+    s = _notify_settings()
+    ev = notify.event_for_quality_regression(mode="graded", reasons=["x"], settings=s)
+    assert ev is not None
+    assert ev.url == "/app/operate"
+
+
+def test_repeated_nightly_alarms_still_collapse_to_one_ping_an_hour() -> None:
+    """Negative control: the permalink is the dedup entity. Two alarms with
+    other reasons in the same hour post once."""
+    s = _notify_settings()
+    first = notify.event_for_quality_regression(mode="graded", reasons=["a"], settings=s)
+    second = notify.event_for_quality_regression(mode="local", reasons=["b"], settings=s)
+    assert first is not None and second is not None
+    assert notify._dedup_should_send(first) is True
+    assert notify._dedup_should_send(second) is False
+
+
 async def test_quality_regression_fires_through_webhook() -> None:
     """End-to-end through fire(): the payload carries the new kind, and the
     per-trigger toggle + master switch gate it exactly like the other kinds."""

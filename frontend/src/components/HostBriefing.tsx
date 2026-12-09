@@ -9,12 +9,11 @@
 // BOTH resolutions inline (the old page scattered that decision across an
 // amber box, a grey box above it and a collapsed drawer below).
 
-import { AlertTriangle, Check, Clock, EyeOff, Undo2 } from 'lucide-react';
+import { AlertTriangle, Check, Undo2 } from 'lucide-react';
 import { useState } from 'react';
 import { clearDossierOverride, snoozeDossierConflict } from '../lib/api';
 import { cn } from '../lib/cn';
-import { ageInWords, fieldLabel, isResolved, relativeAge, selfReportedFields } from '../lib/hostDossier';
-import { timeTitle } from '../lib/timeRange';
+import { ageInWords, fieldLabel, isResolved, relativeAge } from '../lib/hostDossier';
 import { UtcTime } from './UtcTime';
 import type { Dossier, DossierField, MachineAgent } from '../lib/types';
 import { useDossierWrite } from '../lib/useDossierWrite';
@@ -69,13 +68,13 @@ function ConflictCard({
   return (
     <div
       data-testid={`conflict-${f.field}`}
-      className="rounded-card border border-warn/35 bg-warn/[0.06] px-3.5 py-2.5"
+      className="rounded-panel border border-warn/35 bg-warn/[0.06] px-3.5 py-2.5"
     >
-      <div className="flex items-start gap-2 text-[12.5px] leading-[1.5] text-warn">
+      <div className="flex items-start gap-2 text-body leading-[1.5] text-warn">
         <AlertTriangle size={13} className="mt-0.5 flex-none" />
         <span>{conflictLead(conflict.kind, label)}</span>
       </div>
-      <div className="mt-1.5 text-[12.5px] leading-[1.6] text-text-2">
+      <div className="mt-1.5 text-body leading-[1.6] text-text-2">
         Yours: <span className="font-semibold text-text">{yours}</span>
         {sweeps != null && (
           <>
@@ -95,10 +94,10 @@ function ConflictCard({
         </span>
       </div>
       {evidenceLine && (
-        <div className="mt-1 text-[12px] leading-[1.5] text-dim">"{evidenceLine}"</div>
+        <div className="mt-1 text-meta leading-[1.5] text-dim">"{evidenceLine}"</div>
       )}
       {conflict.snoozed_until && (
-        <div className="mt-1 text-[11.5px] text-faint">
+        <div className="mt-1 text-meta text-faint">
           Kept yours. The sweep asks again after <UtcTime iso={conflict.snoozed_until} />.
         </div>
       )}
@@ -109,14 +108,14 @@ function ConflictCard({
               <button
                 disabled={busy}
                 onClick={() => run(() => clearDossierOverride(ip, f.field), () => setConfirming(false))}
-                className="flex items-center gap-1.5 rounded-control border border-danger bg-danger/10 px-3 py-1.5 text-[12px] font-semibold text-danger hover:bg-danger/20 disabled:opacity-60"
+                className="flex items-center gap-1.5 rounded-control border border-danger bg-danger/10 px-3 py-1.5 text-meta font-semibold text-danger hover:bg-danger/20 disabled:opacity-60"
               >
                 {busy ? <Spinner size={12} color="#f04438" /> : <Undo2 size={12} />}
                 Replace my declaration
               </button>
               <button
                 onClick={() => setConfirming(false)}
-                className="rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-[12px] text-text-2 hover:text-text"
+                className="rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-meta text-text-2 hover:text-text"
               >
                 Cancel
               </button>
@@ -125,7 +124,7 @@ function ConflictCard({
             <>
               <button
                 onClick={() => setConfirming(true)}
-                className="rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-[12px] font-semibold text-text-2 hover:border-accent hover:text-text"
+                className="rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-meta font-semibold text-text-2 hover:border-accent hover:text-text"
               >
                 {sweeps != null ? `Use the sweep's answer: ${sweeps}` : 'Withdraw my declaration'}
               </button>
@@ -133,7 +132,7 @@ function ConflictCard({
                 disabled={busy}
                 onClick={() => run(() => snoozeDossierConflict(ip, f.field))}
                 title="Keep your declaration. The sweep asks again later, at an interval that doubles up to 90 days."
-                className="flex items-center gap-1.5 rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-[12px] font-semibold text-text-2 hover:border-accent hover:text-text disabled:opacity-60"
+                className="flex items-center gap-1.5 rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-meta font-semibold text-text-2 hover:border-accent hover:text-text disabled:opacity-60"
               >
                 {busy ? <Spinner size={12} /> : <Check size={12} />}
                 Keep mine: {yours}
@@ -143,7 +142,7 @@ function ConflictCard({
         </div>
       )}
       {err && (
-        <div className="mt-2 rounded-control border border-danger/35 bg-danger/[0.07] px-3 py-2 text-[12px] text-danger">
+        <div className="mt-2 rounded-control border border-danger/35 bg-danger/[0.07] px-3 py-2 text-meta text-danger">
           {err}
         </div>
       )}
@@ -156,8 +155,9 @@ export interface HostBriefingProps {
   canDeclare: boolean;
   onApplied: (next: Dossier) => void;
   focusField: string | null;
-  /** The agent of the machine, from the machine read. The header names it;
-   *  the banner must agree with the header. Null when no agent reported, and
+  /** The agent of the machine, from the machine read. The header names it
+   *  and states a late agent in its hover; the strip no longer reads it.
+   *  Null when no agent reported, and
    *  absent on the record page of one address. */
   agent?: MachineAgent | null;
 }
@@ -170,7 +170,7 @@ export function lateAgentText(lastReport: string | null | undefined, now = Date.
     : 'The agent has stopped reporting. The facts from the agent are as old as its last report.';
 }
 
-export function HostBriefing({ dossier, canDeclare, onApplied, focusField, agent }: HostBriefingProps) {
+export function HostBriefing({ dossier, canDeclare, onApplied, focusField }: HostBriefingProps) {
   const conflicts = dossier.fields.filter((f) => f.conflict != null);
   const criticality = dossier.fields.find((f) => f.field === 'criticality' && isResolved(f));
   const policy = dossier.fields.find((f) => f.field === 'policy_notes' && isResolved(f));
@@ -184,18 +184,21 @@ export function HostBriefing({ dossier, canDeclare, onApplied, focusField, agent
   // goes false when the agent is late, and a late agent is not an absent one.
   // The banner now reads the same agent the header reads: "no agent" only when
   // no agent ever reported, and the age of the last report otherwise.
-  const everReported = agent != null || selfReportedFields(dossier.fields).length > 0;
-  const lateAgent = !dossier.reporting && everReported;
-  const noAgent = !dossier.reporting && !everReported;
-
-  if (conflicts.length === 0 && !criticality && !policy && !noAgent && !lateAgent) return null;
+  //
+  // A machine that no agent ever reported states it once, in the header chip
+  // "No agent" with the sentence in its hover (review 2026-12-05,
+  // objects-14). A late agent states it in the hover of the agent fact of the
+  // header: the strip held an amber banner that repeated "last report 2mo
+  // ago" of the header (review 2026-12-06, objects-r3). The tour step of
+  // this strip anchors on that agent fact, which every host page shows.
+  if (conflicts.length === 0 && !criticality && !policy) return null;
 
   return (
-    <section data-testid="host-briefing" data-tour="host-briefing" className="mb-3 flex flex-col gap-2">
+    <section data-testid="host-briefing" className="mb-3 flex flex-col gap-2">
       {(criticality || policy) && (
         <div
           className={cn(
-            'overflow-hidden rounded-card border border-border bg-surface-1',
+            'overflow-hidden rounded-panel border border-border bg-surface-1',
             criticality && 'border-l-2 border-l-danger/60',
           )}
         >
@@ -226,29 +229,6 @@ export function HostBriefing({ dossier, canDeclare, onApplied, focusField, agent
         <ConflictCard key={f.field} ip={dossier.ip} f={f} canDeclare={canDeclare} onApplied={onApplied} />
       ))}
 
-      {lateAgent && (
-        <div
-          data-testid="host-agent-late"
-          className="flex items-start gap-2 rounded-card border border-warn/30 bg-warn/[0.05] px-3.5 py-2.5 text-[12.5px] leading-[1.5] text-text-2"
-          title={agent?.last_report ? timeTitle(agent.last_report) : undefined}
-        >
-          <Clock size={13} className="mt-0.5 flex-none text-warn" />
-          <span>{lateAgentText(agent?.last_report)}</span>
-        </div>
-      )}
-
-      {noAgent && (
-        <div
-          data-testid="host-no-agent"
-          className="flex items-start gap-2 rounded-card border border-border bg-surface-1 px-3.5 py-2.5 text-[12.5px] leading-[1.5] text-dim"
-        >
-          <EyeOff size={13} className="mt-0.5 flex-none text-faint" />
-          <span>
-            No agent reports from this machine. This page cannot show its processes, its users or
-            its local logs. Everything on this page comes from network traffic.
-          </span>
-        </div>
-      )}
     </section>
   );
 }

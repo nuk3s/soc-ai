@@ -1,20 +1,17 @@
 // The host page words an analyst could not read (dogfood 2026-10-06, hosts
 // tier 3 and 4): status words with no legend, dataset names, the decay
 // machinery, "shadow lead", numbers with no scale, a duplicate Note box, a
-// facts counter that ignored inferred facts, "alert" twice on one lead card,
-// a role chip with no sign of its tooltip, and three near-equal rates.
-import { render, screen, waitFor, within } from '@testing-library/react';
+// facts counter that ignored inferred facts, a role chip with no sign of its tooltip, and three near-equal rates.
+import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
-  getLeads: vi.fn(),
-  getNeedsYou: vi.fn(),
   getObservations: vi.fn(),
 }));
 
-import { getLeads, getNeedsYou, getObservations, type Lead } from '../lib/api';
+import { getObservations } from '../lib/api';
 import {
   confidencePhrase,
   factsCounter,
@@ -27,7 +24,6 @@ import type { DossierField, DossierFieldName, ProfileDimension } from '../lib/ty
 import { BehaviouralProfile, collapsedRate, PROFILE_LEGEND } from './BehaviouralProfile';
 import { DeclareEditor } from './HostFacts';
 import { HostObservations } from './HostObservations';
-import { LeadsStrip } from './LeadsStrip';
 
 const NAMES: DossierFieldName[] = [
   'hostname',
@@ -243,62 +239,5 @@ describe('the operator note form', () => {
       />,
     );
     expect(screen.getByLabelText(/Note for/)).toBeTruthy();
-  });
-});
-
-describe('the lead card', () => {
-  const lead = (over: Partial<Lead>): Lead => ({
-    id: 10,
-    status: 'open',
-    formed_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-    entities: [['host', '192.0.2.40']],
-    kinds: ['alert'],
-    weight_at_formation: 1.0,
-    scope_count: 1,
-    hunt_id: null,
-    shadow: false,
-    single_signal: false,
-    observations: [
-      {
-        kind: 'alert',
-        summary: 'Rule: true positive at 0.70',
-        occurrences: 20,
-        born_at: new Date().toISOString(),
-        first_seen_at: null,
-        source: 'alert',
-        shadow: false,
-      },
-    ],
-    ...over,
-  });
-
-  beforeEach(() => {
-    vi.mocked(getNeedsYou).mockReset().mockRejectedValue(new Error('offline'));
-  });
-
-  it('says "alert" once, and gives the weight its scale', async () => {
-    vi.mocked(getLeads).mockReset().mockResolvedValue([lead({})]);
-    render(
-      <MemoryRouter>
-        <LeadsStrip status="all" />
-      </MemoryRouter>,
-    );
-    const row = await screen.findByTestId('lead-10');
-    expect(within(row).queryByTestId('lead-observation-source')).toBeNull();
-    expect(within(row).getAllByText('alert')).toHaveLength(1);
-    expect(within(row).getByText(/weight at formation 1\.00 · a lead forms at 0\.85/)).toBeTruthy();
-  });
-
-  it('keeps the source chip when no type chip says the word', async () => {
-    // NEGATIVE CONTROL
-    vi.mocked(getLeads).mockReset().mockResolvedValue([lead({ kinds: ['novel_destination'] })]);
-    render(
-      <MemoryRouter>
-        <LeadsStrip status="all" />
-      </MemoryRouter>,
-    );
-    const row = await screen.findByTestId('lead-10');
-    await waitFor(() => expect(within(row).getByTestId('lead-observation-source').textContent).toBe('alert'));
   });
 });

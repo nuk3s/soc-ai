@@ -9,10 +9,11 @@
 // keeps answering while Security Onion is unreachable; the live half of the
 // page is fetched separately and degrades on its own.
 
-import { Info, Server } from 'lucide-react';
+import { Info, Network, Pencil } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { cn } from '../lib/cn';
-import { provenanceChip, roleAccent, roleRail } from '../lib/hostColors';
+import { plural } from '../lib/plural';
 import {
   fieldLabel,
   identitySentence,
@@ -25,9 +26,18 @@ import {
   selfReportedFields,
   sweepWindowWords,
 } from '../lib/hostDossier';
-import type { SituationLine } from '../lib/hostSituation';
-import { timeTitle } from '../lib/timeRange';
+import type { BehaviorLine, NoWorkLine, SituationLine } from '../lib/hostSituation';
+import { timeTitle, utcStamp } from '../lib/timeRange';
+import { FIXED_WINDOW_SENTENCE } from './FixedWindowNote';
+import { UtcTime } from './UtcTime';
+import { Brief, BriefSection, type BriefTone } from './ui/Brief';
+import { Button } from './ui/Button';
+import { NavArrow } from './ui/NavArrow';
+import { StateChip } from './ui/Chip';
+import { lateAgentText } from './HostBriefing';
 import type { Dossier, MachineDetail, MachineNameSource } from '../lib/types';
+import type { HostCampaignRole } from '../lib/api';
+import { hostRoleLabel } from '../lib/campaignWords';
 
 export interface HostHeroProps {
   dossier: Dossier;
@@ -46,6 +56,38 @@ export interface HostHeroProps {
    *  sentences. They lead the hero, above the identity sentence. Each line
    *  carries its scope in visible words. */
   situation?: SituationLine[];
+  /** Whether the machine behaves as usual in the window of the page. Absent
+   *  on a surface that reads no observation: the row then does not show. */
+  behavior?: BehaviorLine | null;
+  /** The text of the Work row when no line waits. It states each read in its
+   *  scope: in work, failed, or the count it answered. Absent: the row holds
+   *  no text when no line waits. */
+  noWork?: NoWorkLine | null;
+  /** The campaigns that hold the machine: one chip for each in the identity row. */
+  campaigns?: readonly { id: number; title: string; role?: HostCampaignRole }[] | null;
+  /** Opens the declare form of the role. Absent when the session cannot
+   *  declare: the role chip then stays a chip. */
+  onDeclareRole?: () => void;
+  /** A line under the meta line, such as a failed sweep. The page opens with
+   *  one framed block, so a fault of the machine stands inside it (walk
+   *  2026-12-06, shell-w10). */
+  notice?: ReactNode;
+  /** The actions of the head beside the chips, such as Sweep again. */
+  toolbar?: ReactNode;
+}
+
+/** The words of the link of a Work line, from its target. A link to a list
+ *  with a count of one names one item. The line "1 true positive
+ *  investigation of this host waits on you." read "Open the investigations"
+ *  (seams Y7). */
+export function situationTarget(to: string, count?: number): string {
+  if (to.startsWith('/leads/')) return 'Open the lead';
+  if (/^\/campaigns\/\d+/.test(to)) return 'Open the campaign';
+  if (to.startsWith('/campaigns')) return count === 1 ? 'Open the campaign' : 'Open the campaigns';
+  if (to.startsWith('/investigation/')) return 'Open the investigation';
+  if (to.startsWith('/investigations')) return count === 1 ? 'Open the investigation' : 'Open the investigations';
+  if (to.startsWith('/hunts')) return 'Open the hunt';
+  return 'Open';
 }
 
 /**
@@ -55,39 +97,278 @@ export interface HostHeroProps {
  */
 function Situation({ lines }: { lines: SituationLine[] }) {
   if (lines.length === 0) return null;
+  // A chip column and a text column: a line that wraps puts its second line
+  // under its own text, not under the chip (review 2026-12-06, round 3, O5).
+  // The rows share one grid, so the text of each line starts at one edge.
+  // With no threat line the list has one column and no indent.
+  const chips = lines.some((line) => line.tone === 'alarm');
   return (
-    <ul data-testid="host-situation" className="mt-2.5 max-w-[860px] text-[14px] leading-[1.65]">
+    <ul
+      data-testid="host-situation"
+      data-columns={chips ? 2 : 1}
+      className={cn(
+        'grid max-w-[80ch] gap-y-1 text-body',
+        chips ? 'grid-cols-[max-content_minmax(0,1fr)] gap-x-2' : 'grid-cols-1',
+      )}
+    >
       {lines.map((line) => (
         <li
           key={line.text}
           data-tone={line.tone}
-          className={cn('font-semibold', line.tone === 'alarm' ? 'text-danger' : 'text-text')}
+          className={cn('grid items-baseline font-medium text-text', chips ? 'col-span-2 grid-cols-subgrid' : 'grid-cols-1')}
         >
-          {line.to ? (
-            <Link to={line.to} className="hover:underline">
-              {line.text}
-            </Link>
-          ) : (
-            line.text
+          {/* A threat line keeps its sentence in the text color, with a red
+              chip in front. Every line was red inside the amber wait frame,
+              so one block carried both state colors (review 2026-12-06,
+              objects-f5). */}
+          {line.tone === 'alarm' && (
+            <StateChip tone="threat" testId="situation-threat" className="justify-self-start">
+              {line.to?.startsWith('/leads/') ? 'Threat found' : 'True positive'}
+            </StateChip>
           )}
-          {/* The scope, as words on screen. The 24h and 7d buttons do not
-              change these lines, and a hover title is not a label. */}
-          {line.scope && (
-            <>
-              {' '}
-              <span
-                data-testid="situation-scope"
-                className="ml-1 whitespace-nowrap font-mono text-[11px] font-normal text-faint"
-              >
-                {line.scope}
-              </span>
-            </>
-          )}
+          <span data-testid="situation-text" className={cn('min-w-0 break-words', chips && 'col-start-2')}>
+            {line.text}
+            {/* The scope, as words on screen. The 24h and 7d buttons do not
+                change these lines, and a hover title is not a label. */}
+            {line.scope && (
+              <>
+                {' '}
+                <span
+                  data-testid="situation-scope"
+                  className="ml-1 whitespace-nowrap text-meta font-normal text-faint"
+                >
+                  {line.scope}
+                </span>
+              </>
+            )}
+            {/* The line opens the item that waits. The sentence was the
+                link, in the text color with no accent and no arrow, so
+                nothing showed that it opens anything (walk 2026-12-06,
+                objects-w12). The sentence stays calm, and the arrow names
+                the target. */}
+            {line.to && (
+              <>
+                {' '}
+                <NavArrow to={line.to} data-testid="situation-open" className="ml-1 whitespace-nowrap font-normal">
+                  {situationTarget(line.to, line.count)}
+                </NavArrow>
+              </>
+            )}
+          </span>
         </li>
       ))}
     </ul>
   );
 }
+
+/**
+ * The parts of the host header (design refresh 2026-11-22, Brief since the
+ * design system of 2026-12-05):
+ *
+ *   Identity   Which machine is this? Name, address, role, agent, campaign.
+ *   Behavior   Does the machine behave as usual? The departures of the window.
+ *   Work       What waits? True positives, investigations and leads. It is
+ *              the aside of the Brief, with the one amber wash of the page
+ *              when a line waits.
+ *
+ * The header had no line on usual behavior, and the lines that it had
+ * carried no label (usability study 2026-11-22, C13).
+ */
+function HeroSections({
+  identity,
+  behavior,
+  campaigns,
+}: {
+  identity: ReactNode;
+  behavior?: BehaviorLine | null;
+  campaigns?: readonly { id: number; title: string; role?: HostCampaignRole }[] | null;
+}) {
+  return (
+    <div data-testid="host-rows" className="flex flex-col gap-5">
+      <BriefSection label="Identity" testId="host-row-identity">
+        {identity}
+        {(campaigns?.length ?? 0) > 0 && (
+          <div data-testid="hero-campaigns" className="mt-1.5 flex flex-wrap items-center gap-1.5 text-meta text-dim">
+            <span>In</span>
+            {campaigns!.map((c) => (
+              <Link
+                key={c.id}
+                to={`/campaigns/${c.id}`}
+                data-testid="hero-campaign"
+                title={c.title}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-chip bg-surface-3 px-1.5 text-meta font-medium text-accent transition-colors duration-120 ease-out hover:underline"
+              >
+                <Network size={11} aria-hidden className="flex-none" />
+                {/* The number and the role of the machine. The block of the
+                    campaigns under the header holds the title (review
+                    2026-12-05: no fact three times in one screen). */}
+                <span className="min-w-0 break-words">
+                  Campaign {c.id}
+                  {c.role ? ` · ${hostRoleLabel(c.role).toLowerCase()}` : ''}
+                </span>
+              </Link>
+            ))}
+          </div>
+        )}
+      </BriefSection>
+      {behavior && (
+        <BriefSection label="Behavior" testId="host-row-behavior">
+          <div
+            data-testid="host-behavior"
+            data-state={behavior.state}
+            className={cn(
+              'text-body',
+              behavior.state === 'departed' ? 'font-medium text-warn' : 'text-text-2',
+              behavior.state === 'usual' && 'text-text',
+            )}
+          >
+            {behavior.text}
+          </div>
+          {behavior.departures.length > 0 && (
+            <ul data-testid="host-departures" className="mt-1 space-y-0.5 text-body text-text-2">
+              {behavior.departures.slice(0, MAX_DEPARTURES).map((d) => (
+                <li key={d.id} data-testid="host-departure" className="break-words">
+                  <span className="font-mono text-meta text-dim">{d.at ? utcStamp(d.at) : 'time unknown'}</span>{' '}
+                  {d.summary}{' '}
+                  {d.leadId != null && (
+                    <Link to={`/leads/${d.leadId}`} className="whitespace-nowrap text-accent hover:underline">
+                      Lead {d.leadId}
+                    </Link>
+                  )}
+                </li>
+              ))}
+              {behavior.departures.length > MAX_DEPARTURES && (
+                <li className="text-dim">
+                  {/* The page scrolls inside the shell, so the control scrolls
+                      the panel into view and moves the focus to it. */}
+                  <Button
+                    variant="quiet"
+                    data-testid="host-departures-all"
+                    onClick={() => {
+                      const panel = document.getElementById('host-observations');
+                      if (!panel) return;
+                      panel.scrollIntoView({ block: 'start', behavior: 'smooth' });
+                      panel.focus({ preventScroll: true });
+                    }}
+                  >
+                    Show each of the {behavior.departures.length} departures
+                  </Button>
+                </li>
+              )}
+            </ul>
+          )}
+        </BriefSection>
+      )}
+    </div>
+  );
+}
+
+/** The campaigns of the identity chips: each one that no Work line opens.
+ *  Campaign 1 stood in the chip, in a Work line and in the Campaigns block
+ *  of one screen (walk 2026-12-06, objects-w5). A decided campaign has no
+ *  Work line, so its chip stays: it is the one campaign link of the header. */
+export function chipCampaigns<C extends { id: number }>(
+  campaigns: readonly C[] | null | undefined,
+  situation: readonly SituationLine[] | undefined,
+): readonly C[] | null | undefined {
+  if (!campaigns || !situation || situation.length === 0) return campaigns;
+  return campaigns.filter((c) => !situation.some((line) => line.to === `/campaigns/${c.id}`));
+}
+
+/** The Work part: the lines that wait, or the words of each read in its
+ *  scope when no line waits. */
+function WorkPart({ situation, noWork }: { situation: SituationLine[]; noWork?: NoWorkLine | null }) {
+  return situation.length > 0 ? (
+    <Situation lines={situation} />
+  ) : noWork ? (
+    <span data-testid="host-no-work" data-state={noWork.state} className="text-body text-text-2">
+      {noWork.text}
+    </span>
+  ) : null;
+}
+
+/** The tone of the rail: red for a true positive or a threat line, amber
+ *  for any other line that waits, else neutral. */
+function heroTone(situation: SituationLine[]): BriefTone {
+  if (situation.some((l) => l.tone === 'alarm')) return 'threat';
+  return situation.length > 0 ? 'waits' : 'neutral';
+}
+
+/** The facts of the sweep, in the footer of the Brief: sentences in sans,
+ *  the counts in mono. The window of the count shows once, and the sentence
+ *  of the fixed window follows it (review 2026-12-05, objects-13, system-19). */
+function HeroFacts({
+  events,
+  eventsTitle,
+  dossier,
+  firstSeen,
+  lastSeen,
+  neverTitle,
+}: {
+  events: number;
+  eventsTitle: string;
+  dossier: Dossier;
+  firstSeen: string | null | undefined;
+  lastSeen: string | null | undefined;
+  neverTitle: string;
+}) {
+  return (
+    <div data-testid="hero-facts" className="flex flex-wrap gap-x-5 gap-y-1 text-meta text-dim">
+      <span>
+        <span data-testid="hero-events" title={eventsTitle}>
+          <span className="font-mono tabular-nums text-text-2">{events.toLocaleString()}</span> events in the{' '}
+          {heroWindowWords(dossier.lookback_days, dossier.last_built_at)}
+        </span>
+        .{' '}
+        {/* The hover said the page filter does not change the count. The
+            note says it in visible text (WI6). */}
+        <span data-testid="hero-events-window" className="text-faint">
+          {FIXED_WINDOW_SENTENCE}
+        </span>
+      </span>
+      {/* Every time of the console is in UTC (owner decision). The facts
+          read "First seen 3mo ago" with the time only in the hover, and a
+          strip under the header stated the same last event in UTC (walk
+          2026-12-06, objects-w9). The age stays in the hover. */}
+      <span data-testid="hero-first-seen">
+        First seen <HeroStamp iso={firstSeen} />
+      </span>
+      {/* The label names its source. The host page and the entity page
+          each said "last seen" for two sources (dogfood round 2, V2-7). */}
+      <span data-testid="hero-last-seen">
+        Last grid event <HeroStamp iso={lastSeen} />
+      </span>
+      {dossier.last_built_at ? (
+        <span data-testid="hero-swept">
+          Swept <HeroStamp iso={dossier.last_built_at} />
+        </span>
+      ) : (
+        <span title={neverTitle}>{dossier.build_error ? 'Never successfully swept' : 'Not swept yet'}</span>
+      )}
+    </div>
+  );
+}
+
+/** The window of the event count. An old sweep reads "14 days before the
+ *  sweep": the fact "Swept" beside it states the time of the sweep in UTC,
+ *  so the window names no second, relative copy of it (objects-w9). */
+function heroWindowWords(days: number | null | undefined, builtAt: string | null | undefined): string {
+  const words = sweepWindowWords(days, builtAt);
+  if (words === sweepWindowWords(days, null)) return words;
+  return typeof days === 'number' && days > 0 ? `${days} ${days === 1 ? 'day' : 'days'} before the sweep` : 'window of the sweep';
+}
+
+/** A time of the header facts: UTC in mono, with the age in the hover. */
+function HeroStamp({ iso }: { iso: string | null | undefined }) {
+  if (!iso) return <span className="text-faint">never</span>;
+  return <UtcTime iso={iso} seconds={false} age className="font-mono text-text-2" />;
+}
+
+const READ_ONLY = 'This page is read-only. Sign in as an admin to declare values or resolve disagreements.';
+
+/** The most departures that the header lists. The block of the observations
+ *  holds each one. */
+const MAX_DEPARTURES = 3;
 
 /** The newer of two ISO stamps. One rule with the address table. */
 const newer = newerStamp;
@@ -112,185 +393,270 @@ function MachineHero({
   adminBlocked,
   lastActivity,
   situation = [],
+  behavior,
+  noWork,
+  campaigns,
+  onDeclareRole,
+  notice,
+  toolbar,
 }: {
   machine: MachineDetail;
   dossier: Dossier;
   adminBlocked: boolean;
   lastActivity?: string | null;
   situation?: SituationLine[];
+  behavior?: BehaviorLine | null;
+  noWork?: NoWorkLine | null;
+  campaigns?: readonly { id: number; title: string; role?: HostCampaignRole }[] | null;
+  onDeclareRole?: () => void;
+  notice?: ReactNode;
+  toolbar?: ReactNode;
 }) {
   const lastSeen = newer(machine.last_seen, lastActivity);
   const role = machineRoleView(machine.role);
-  const sentence = identitySentence(dossier, machine.name, {
-    othersKnown: situation.length > 0,
-    os: machine.agent?.os,
-  });
+  const sentence = titleSubject(
+    identitySentence(dossier, machine.name, {
+      othersKnown: situation.length > 0,
+      os: machine.agent?.os,
+    }),
+    machine.name ? null : machine.primary_ip,
+    'This machine',
+  );
   const source = machine.name_source ? NAME_SOURCE_PHRASES[machine.name_source] : null;
   const others = Math.max(0, machine.addresses.length - 1);
+  const second = machine.addresses.find((a) => a.ip !== machine.primary_ip)?.ip ?? null;
+  const firstSeen = machine.first_seen;
+  // A late agent states it in the hover of the agent fact. A banner under
+  // the header said "The agent last reported 65 days ago" in a second amber
+  // frame beside "last report 2mo ago" (review 2026-12-06, objects-r3).
+  const late = !dossier.reporting && (machine.agent != null || selfReportedFields(dossier.fields).length > 0);
+  const agentTitle = late
+    ? lateAgentText(machine.agent?.last_report)
+    : 'An agent on this machine ships its own logs. This page can say more than network traffic alone shows.';
   return (
-    <section
-      data-testid="host-hero"
-      data-tour="host-hero"
-      className="mb-3 flex overflow-hidden rounded-panel-lg border border-border bg-surface-2"
-    >
-      <div className={cn('w-1.5 flex-none', roleRail(role.accent))} aria-hidden="true" />
-      <div className="min-w-0 flex-1 px-5 py-4">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <span className="flex-none text-dim">
-            <Server size={20} />
-          </span>
-          <span
-            data-testid="hero-name"
-            className={cn(
-              'min-w-0 break-all font-semibold text-white',
-              machine.name ? 'text-[21px] tracking-[-0.015em]' : 'font-mono text-[19px]',
-            )}
-          >
-            {machine.name ?? machine.primary_ip}
-          </span>
+    <Brief
+      testId="host-hero"
+      tour="host-hero"
+      tone={heroTone(situation)}
+      className="mb-6"
+      title={
+        <span data-testid="hero-name" className={cn('break-all', !machine.name && 'font-mono')}>
+          {machine.name ?? machine.primary_ip}
+        </span>
+      }
+      meta={
+        <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
           {machine.name ? (
             source && (
-              <span
-                data-testid="hero-name-source"
-                title={nameSourceTitle(machine.name_source)}
-                className="text-[11.5px] text-faint"
-              >
+              <span data-testid="hero-name-source" title={nameSourceTitle(machine.name_source)}>
                 {source}
               </span>
             )
           ) : (
-            <span data-testid="hero-name-source" className="text-[11.5px] text-faint">
-              no name
-            </span>
+            <span data-testid="hero-name-source">no name</span>
           )}
-
-          <div className="flex-1" />
-
-          <div className="flex flex-wrap items-center gap-2">
-            {role.state === 'declared' || role.state === 'inferred' ? (
-              <span
-                data-testid="hero-role"
-                title={role.title}
-                className={cn(
-                  'inline-flex flex-none cursor-help items-center gap-1.5 rounded-pill border px-2.5 py-[3px] font-mono text-[11.5px] font-semibold',
-                  roleAccent(role.accent),
-                )}
-              >
-                {role.text}
-                <span className="font-sans text-[10px] font-normal opacity-80">{role.note}</span>
-                {/* The mark says the chip has more to say on hover (dogfood
-                    2026-10-06). */}
-                <Info size={10} aria-hidden="true" data-testid="hero-role-more" className="opacity-70" />
-              </span>
-            ) : role.state === 'unknown' ? (
-              <span
-                data-testid="hero-role"
-                title={role.title}
-                className="inline-flex flex-none items-center rounded-pill border border-border-input bg-surface-3 px-2.5 py-[3px] font-mono text-[11.5px] font-semibold text-dim"
-              >
-                role unknown
-              </span>
-            ) : (
-              <span
-                data-testid="hero-role"
-                title={role.title}
-                className="inline-flex flex-none cursor-help items-center gap-1.5 rounded-pill border border-warn/40 bg-warn/[0.08] px-2.5 py-[3px] font-mono text-[11.5px] font-semibold text-warn"
-              >
-                {role.text}
-                <Info size={10} aria-hidden="true" data-testid="hero-role-more" className="opacity-70" />
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px]">
-          <span data-testid="hero-primary" title="The primary address. This page reads its activity, its observations and its facts.">
-            <span className="text-faint">primary address </span>
-            <span className="font-mono text-text-2">{machine.primary_ip}</span>
-            {others > 0 && (
-              <a href="#addresses" className="ml-1.5 text-[11.5px] text-accent hover:underline">
-                and {others} more
-              </a>
-            )}
-          </span>
-          {machine.agent ? (
+          {/* A machine with no name has the primary address as its title.
+              The meta line then states only the other addresses: the title,
+              the meta line and the identity sentence stated one address
+              three times (review 2026-12-06, objects-f15). */}
+          {(machine.name || others > 0) && (
             <span
-              data-testid="hero-agent"
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-pill border px-2.5 py-[2px] font-mono text-[11.5px]',
-                provenanceChip('hostlog'),
+              data-testid="hero-primary"
+              title="The primary address. This page reads its activity, its observations and its facts."
+            >
+              {machine.name && (
+                <>
+                  primary address <span className="font-mono text-text-2">{machine.primary_ip}</span>
+                </>
               )}
-              title="An agent on this machine ships its own logs. This page can say more than network traffic alone shows."
-            >
-              agent {machine.agent.name}
-              {machine.agent.os && <span className="font-sans opacity-80">· {machine.agent.os}</span>}
-              <span className="font-sans opacity-80" title={timeTitle(machine.agent.last_report)}>
-                · last report {relativeAge(machine.agent.last_report)}
+              {others > 0 && (
+                <a href="#addresses" className={cn('text-accent hover:underline', machine.name && 'ml-1.5')}>
+                  {/* One other address is written in full. "and 1 more" hid it
+                      (walk 4, objects-y8). */}
+                  {others === 1 && second
+                    ? machine.name
+                      ? `and ${second}`
+                      : `other address ${second}`
+                    : machine.name
+                      ? `and ${others} more`
+                      : `${plural(others, 'other address', 'other addresses')}`}
+                </a>
+              )}
+            </span>
+          )}
+          {machine.agent && (
+            <span data-testid="hero-agent" data-tour="host-briefing" data-late={late} title={agentTitle}>
+              agent <span className="font-mono text-text-2">{machine.agent.name}</span>
+              {machine.agent.os && <span> · {machine.agent.os}</span>}
+              <span title={`${late ? `${agentTitle} ` : ''}${relativeAge(machine.agent.last_report)}. ${timeTitle(machine.agent.last_report)}`}>
+                {' '}
+                · last report{' '}
+                <span data-testid="hero-last-report" className="whitespace-nowrap font-mono text-text-2">
+                  {machine.agent.last_report ? utcStamp(machine.agent.last_report) : 'never'}
+                </span>
               </span>
             </span>
-          ) : (
-            <span
-              data-testid="hero-agent"
-              title="No agent logs reach the grid from this machine. Everything here comes from network traffic."
-              className="inline-flex items-center rounded-pill border border-border-input bg-surface-3 px-2.5 py-[2px] text-[11.5px] text-dim"
+          )}
+        </span>
+      }
+      chips={
+        <>
+          <RoleChip role={role} onDeclare={onDeclareRole} />
+          {!machine.agent && (
+            <StateChip
+              tone="neutral"
+              testId="hero-agent"
+              data-tour="host-briefing"
+              data-late={late}
+              title={
+                late
+                  ? lateAgentText(null)
+                  : 'No agent reports from this machine. This page cannot show its processes, its users or its local logs. Everything on this page comes from network traffic.'
+              }
             >
-              No agent reports from this machine
-            </span>
+              No agent
+            </StateChip>
           )}
-        </div>
-
-        <Situation lines={situation} />
-
-        <p data-testid="host-sentence" className="mt-2.5 max-w-[860px] text-[14px] leading-[1.65] text-text-2">
-          {sentence.map((part, i) =>
-            part.strong ? (
-              <strong key={i} className="font-semibold text-text">
-                {part.text}
-              </strong>
-            ) : (
-              <span key={i}>{part.text}</span>
-            ),
-          )}
-        </p>
-
-        <div data-testid="hero-facts" className="mt-2.5 flex flex-wrap gap-x-5 gap-y-1 font-mono text-[11px] text-faint">
-          <span data-testid="hero-events" title="Events on every address of this machine. The sweep counts them. The 24h and 7d buttons do not change this count.">
-            {machine.events.toLocaleString()} events in the {sweepWindowWords(dossier.lookback_days, dossier.last_built_at)}
-          </span>
-          <span title={timeTitle(machine.first_seen)}>first seen {relativeAge(machine.first_seen)}</span>
-          {/* The label names its source. The host page and the entity page
-              each said "last seen" for two sources (dogfood round 2, V2-7). */}
-          <span data-testid="hero-last-seen" title={timeTitle(lastSeen)}>
-            last grid event {relativeAge(lastSeen)}
-          </span>
-          {dossier.last_built_at ? (
-            <span title={timeTitle(dossier.last_built_at)}>swept {relativeAge(dossier.last_built_at)}</span>
-          ) : (
-            <span title="No completed sweep has written the primary address yet">
-              {dossier.build_error ? 'never successfully swept' : 'not swept yet'}
-            </span>
-          )}
-        </div>
-
-        {adminBlocked && (
-          <div className="mt-2 text-[11.5px] text-faint">
-            This page is read-only. Sign in as an admin to declare values or resolve disagreements.
-          </div>
-        )}
-      </div>
-    </section>
+        </>
+      }
+      asideLabel="Work"
+      asideTestId="host-row-work"
+      asideWaits={situation.length > 0}
+      aside={<WorkPart situation={situation} noWork={noWork} />}
+      footer={
+        <>
+          <HeroFacts
+            events={machine.events}
+            eventsTitle="The events that name the machine. The sweep counts them. The address rows count the events of each address, so their sum can be lower."
+            dossier={dossier}
+            firstSeen={firstSeen}
+            lastSeen={lastSeen}
+            neverTitle="No completed sweep has written the primary address yet"
+          />
+          {adminBlocked && <p className="mt-1 text-meta text-faint">{READ_ONLY}</p>}
+        </>
+      }
+      toolbar={toolbar}
+    >
+      {notice}
+      <HeroSections
+        behavior={behavior}
+        campaigns={chipCampaigns(campaigns, situation)}
+        identity={<Sentence testId="host-sentence" sentence={sentence} />}
+      />
+    </Brief>
   );
 }
 
-export function HostHero({ dossier, machine, adminBlocked, lastActivity, situation }: HostHeroProps) {
+/** The identity sentence with the words `word` as its subject when the
+ *  subject is the address in the title. The address of 10.99.0.40 showed
+ *  four times in the first screen: the title, the crumb, this sentence and
+ *  the Addresses panel (review 2026-12-06, round 3, O11). `title` is null
+ *  when the title is a name: the sentence then keeps its subject. */
+function titleSubject(
+  sentence: { text: string; strong?: boolean }[],
+  title: string | null,
+  word: string,
+): { text: string; strong?: boolean }[] {
+  if (!title || sentence[0]?.text !== title) return sentence;
+  return [{ text: word }, ...sentence.slice(1)];
+}
+
+/** The identity sentence: bold nouns, plain words between them. */
+function Sentence({ sentence, testId }: { sentence: { text: string; strong?: boolean }[]; testId: string }) {
+  return (
+    <p data-testid={testId} className="max-w-[80ch] text-body text-text-2">
+      {sentence.map((part, i) =>
+        part.strong ? (
+          <strong key={i} className="font-semibold text-text">
+            {part.text}
+          </strong>
+        ) : (
+          <span key={i}>{part.text}</span>
+        ),
+      )}
+    </p>
+  );
+}
+
+/** The role of the machine as a neutral state chip. A role is no condition,
+ *  so it wears no colour (design system, 2026-12-05). The hover states where
+ *  the role came from. */
+/** The words of the role control: the role is a question for the analyst. */
+export const DECLARE_ROLE = 'Declare the role';
+
+function RoleChip({ role, onDeclare }: { role: ReturnType<typeof machineRoleView>; onDeclare?: () => void }) {
+  // A role that soc-ai does not know, or holds only as a weak or old guess,
+  // is a control: it opens the declare form of the role (review 2026-12-05,
+  // objects-15). The form lived at the foot of the page, behind a fold.
+  if (onDeclare && (role.state === 'unknown' || role.state === 'stale' || role.state === 'low_confidence')) {
+    // A weak or old guess stays in sight beside the control: "server, stale
+    // 2mo". The guess showed only in the hover of the button (review
+    // 2026-12-06, sr-dc01).
+    const guess = role.state !== 'unknown' && role.guess ? role.guess : null;
+    return (
+      <>
+        {guess && (
+          <StateChip tone="neutral" testId="hero-role-guess" title={role.title}>
+            {guess}
+            {role.qualifier && <span className="ml-1.5 font-normal text-dim">{role.qualifier}</span>}
+          </StateChip>
+        )}
+        <Button
+          data-testid="hero-role-declare"
+          title={role.title}
+          icon={<Pencil size={12} aria-hidden />}
+          onClick={onDeclare}
+        >
+          {DECLARE_ROLE}
+        </Button>
+      </>
+    );
+  }
+  if (role.state === 'unknown') {
+    return (
+      <StateChip tone="neutral" testId="hero-role" title={role.title}>
+        role unknown
+      </StateChip>
+    );
+  }
+  return (
+    <StateChip tone="neutral" testId="hero-role" title={role.title} className="cursor-help">
+      {role.text}
+      {role.note && <span className="ml-1.5 font-normal text-dim">{role.note}</span>}
+      {/* The mark says the chip has more to say on hover (dogfood 2026-10-06). */}
+      <Info size={10} aria-hidden="true" data-testid="hero-role-more" className="ml-1 inline opacity-70" />
+    </StateChip>
+  );
+}
+
+export function HostHero({
+  dossier,
+  machine,
+  adminBlocked,
+  lastActivity,
+  situation,
+  behavior,
+  noWork,
+  campaigns,
+  onDeclareRole,
+  notice,
+  toolbar,
+}: HostHeroProps) {
   if (machine) {
     return (
       <MachineHero
+        onDeclareRole={onDeclareRole}
         machine={machine}
         dossier={dossier}
         adminBlocked={adminBlocked}
         lastActivity={lastActivity}
         situation={situation}
+        behavior={behavior}
+        noWork={noWork}
+        campaigns={campaigns}
+        notice={notice}
+        toolbar={toolbar}
       />
     );
   }
@@ -300,11 +666,26 @@ export function HostHero({ dossier, machine, adminBlocked, lastActivity, situati
       adminBlocked={adminBlocked}
       lastActivity={lastActivity}
       situation={situation}
+      behavior={behavior}
+      noWork={noWork}
+      campaigns={campaigns}
+      notice={notice}
+      toolbar={toolbar}
     />
   );
 }
 
-function AddressHero({ dossier, adminBlocked, lastActivity, situation = [] }: HostHeroProps) {
+function AddressHero({
+  dossier,
+  adminBlocked,
+  lastActivity,
+  situation = [],
+  behavior,
+  noWork,
+  campaigns,
+  notice,
+  toolbar,
+}: HostHeroProps) {
   const lastSeen = newer(dossier.last_seen, lastActivity);
   const hostnameField = dossier.fields.find((f) => f.field === 'hostname');
   const roleField = dossier.fields.find((f) => f.field === 'role');
@@ -312,142 +693,100 @@ function AddressHero({ dossier, adminBlocked, lastActivity, situation = [] }: Ho
     hostnameField && isResolved(hostnameField) ? (hostnameField.value ?? '').trim() || null : null;
   const role = roleField && isResolved(roleField) ? (roleField.value ?? '').trim() || null : null;
   const selfReported = selfReportedFields(dossier.fields);
-  const sentence = identitySentence(dossier, null, { othersKnown: situation.length > 0 });
+  const sentence = titleSubject(
+    identitySentence(dossier, null, { othersKnown: situation.length > 0 }),
+    hostname ? null : dossier.ip,
+    'This address',
+  );
 
   return (
-    <section
-      data-testid="host-hero"
-      data-tour="host-hero"
-      className="mb-3 flex overflow-hidden rounded-panel-lg border border-border bg-surface-2"
-    >
-      {/* The role accent, and the largest piece of colour on the page. A host
-          page should be recognisable as "the hypervisor one" from the shape of
-          the screen before a word of it is read. */}
-      <div className={cn('w-1.5 flex-none', roleRail(role))} aria-hidden="true" />
-
-      <div className="min-w-0 flex-1 px-5 py-4">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <span className="flex-none text-dim">
-            <Server size={20} />
+    <Brief
+      testId="host-hero"
+      tour="host-hero"
+      tone={heroTone(situation)}
+      className="mb-6"
+      title={
+        // The name a human uses leads; the address it is keyed on never
+        // leaves, because that is what every other surface links on.
+        <span data-testid="hero-name" className={cn('break-all', !hostname && 'font-mono')}>
+          {hostname ?? dossier.ip}
+        </span>
+      }
+      meta={
+        hostname ? (
+          <span className="font-mono text-text-2" title="The address this profile is keyed on">
+            {dossier.ip}
           </span>
-          {/* The name a human uses leads; the address it is keyed on never
-              leaves, because that is what every other surface links on. */}
-          <span
-            data-testid="hero-name"
-            className={cn(
-              'min-w-0 break-all font-semibold text-white',
-              hostname ? 'text-[21px] tracking-[-0.015em]' : 'font-mono text-[19px]',
-            )}
-          >
-            {hostname ?? dossier.ip}
-          </span>
-          {hostname && (
-            <span className="font-mono text-[13px] text-dim" title="The address this profile is keyed on">
-              {dossier.ip}
-            </span>
+        ) : undefined
+      }
+      chips={
+        <>
+          {role && (
+            <StateChip tone="neutral" testId="hero-role" title="What type of machine this is">
+              {roleLabel(role)}
+            </StateChip>
           )}
-
-          <div className="flex-1" />
-
-          <div className="flex flex-wrap items-center gap-2">
-            {role && (
-              <span
-                data-testid="hero-role"
-                title="What type of machine this is"
-                className={cn(
-                  'inline-flex flex-none items-center rounded-pill border px-2.5 py-[3px] font-mono text-[11.5px] font-semibold',
-                  roleAccent(role),
-                )}
-              >
-                {roleLabel(role)}
-              </span>
-            )}
-            {/* The page's most load-bearing caveat, as a glance mark. The
-                briefing strip below says the negative in full words; this only
-                has to be readable from across the room. `reporting` comes off
-                the wire, not from the fields: an override masks the winning
-                source, and the staleness gate is a server knob — a field that
-                once came from the agent proves the agent EXISTED, not that it
-                still reports. The negative stays the weaker claim on purpose:
-                the agent lane also goes quiet when the grid ships no host-log
-                datasets at all, so absence of agent DATA is provable and
-                absence of an agent is not. */}
-            {dossier.reporting ? (
-              <span
-                data-testid="hero-agent"
-                title={
-                  selfReported.length > 0
-                    ? `This machine reports on itself. ${selfReported
-                        .map((name) => fieldLabel(name))
-                        .join(', ')} came from logs it ships. This page can say more than network traffic alone shows.`
-                    : 'An agent on this machine ships its own logs. This page can say more than network traffic alone shows.'
-                }
-                className={cn(
-                  'inline-flex flex-none items-center rounded-pill border px-2.5 py-[3px] font-mono text-[11.5px] font-semibold',
-                  provenanceChip('hostlog'),
-                )}
-              >
-                agent on machine
-              </span>
-            ) : (
-              <span
-                data-testid="hero-agent"
-                title="No agent logs reach the grid from this address. Everything here comes from the network traffic of this host."
-                className="inline-flex flex-none items-center rounded-pill border border-border-input bg-surface-3 px-2.5 py-[3px] font-mono text-[11.5px] font-semibold text-dim"
-              >
-                network-only view
-              </span>
-            )}
-          </div>
-        </div>
-
-        <Situation lines={situation} />
-
-        {/* The composed answer. Bold nouns, plain connective tissue. */}
-        <p data-testid="host-sentence" className="mt-2.5 max-w-[860px] text-[14px] leading-[1.65] text-text-2">
-          {sentence.map((part, i) =>
-            part.strong ? (
-              <strong key={i} className="font-semibold text-text">
-                {part.text}
-              </strong>
-            ) : (
-              <span key={i}>{part.text}</span>
-            ),
-          )}
-        </p>
-
-        {/* Freshness a reader can feel. Four second-precision timestamps was
-            the old header; the wall clock now rides in the hover. `swept` only
-            claims a build that actually completed (F3's "built from 433
-            events" beside "last built —"). */}
-        <div data-testid="hero-facts" className="mt-2.5 flex flex-wrap gap-x-5 gap-y-1 font-mono text-[11px] text-faint">
-          <span
-            data-testid="hero-events"
-            title="Events the sweep has aggregated for this host. The 24h and 7d buttons do not change this count."
-          >
-            {dossier.event_count.toLocaleString()} events in the {sweepWindowWords(dossier.lookback_days, dossier.last_built_at)}
-          </span>
-          <span title={timeTitle(dossier.first_seen)}>first seen {relativeAge(dossier.first_seen)}</span>
-          <span data-testid="hero-last-seen" title={timeTitle(lastSeen)}>
-            last grid event {relativeAge(lastSeen)}
-          </span>
-          {dossier.last_built_at ? (
-            <span title={timeTitle(dossier.last_built_at)}>
-              swept {relativeAge(dossier.last_built_at)}
-            </span>
+          {/* The negative stays the weaker claim on purpose: the agent lane
+              also goes quiet when the grid ships no host-log datasets at
+              all, so absence of agent DATA is provable and absence of an
+              agent is not. `reporting` comes off the wire. */}
+          {dossier.reporting ? (
+            <StateChip
+              tone="neutral"
+              testId="hero-agent"
+              data-tour="host-briefing"
+              title={
+                selfReported.length > 0
+                  ? `This machine reports on itself. ${selfReported
+                      .map((name) => fieldLabel(name))
+                      .join(', ')} came from logs it ships. This page can say more than network traffic alone shows.`
+                  : 'An agent on this machine ships its own logs. This page can say more than network traffic alone shows.'
+              }
+            >
+              agent on machine
+            </StateChip>
           ) : (
-            <span title="No completed sweep has written this host yet">
-              {dossier.build_error ? 'never successfully swept' : 'not swept yet'}
-            </span>
+            <StateChip
+              tone="neutral"
+              testId="hero-agent"
+              data-tour="host-briefing"
+              data-late={selfReported.length > 0}
+              title={
+                selfReported.length > 0
+                  ? lateAgentText(null)
+                  : 'No agent reports from this address. This page cannot show its processes, its users or its local logs. Everything on this page comes from network traffic.'
+              }
+            >
+              network-only view
+            </StateChip>
           )}
-        </div>
-
-        {adminBlocked && (
-          <div className="mt-2 text-[11.5px] text-faint">
-            This page is read-only. Sign in as an admin to declare values or resolve disagreements.
-          </div>
-        )}
-      </div>
-    </section>
+        </>
+      }
+      asideLabel="Work"
+      asideTestId="host-row-work"
+      asideWaits={situation.length > 0}
+      aside={<WorkPart situation={situation} noWork={noWork} />}
+      footer={
+        <>
+          <HeroFacts
+            events={dossier.event_count}
+            eventsTitle="Events the sweep has aggregated for this host."
+            dossier={dossier}
+            firstSeen={dossier.first_seen}
+            lastSeen={lastSeen}
+            neverTitle="No completed sweep has written this host yet"
+          />
+          {adminBlocked && <p className="mt-1 text-meta text-faint">{READ_ONLY}</p>}
+        </>
+      }
+      toolbar={toolbar}
+    >
+      {notice}
+      <HeroSections
+        behavior={behavior}
+        campaigns={chipCampaigns(campaigns, situation)}
+        identity={<Sentence testId="host-sentence" sentence={sentence} />}
+      />
+    </Brief>
   );
 }

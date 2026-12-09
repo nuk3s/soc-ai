@@ -227,6 +227,13 @@ AuditKind = Literal[
     # gets the other investigation's id. The payload carries that id and its
     # verdict, never the session's contents.
     "session_prior",
+    # the verdicts that soc-ai gave earlier to the same rule on the same source
+    # and destination, read when earlier_verdicts_enabled is on and injected
+    # into every verdict writer. The payload carries the counts, each item with
+    # its id, date, verdict, confidence and quoted summary sentence, and the
+    # full block text that the prompts received. Older bundles hold the ids and
+    # the verdicts only.
+    "earlier_verdicts",
     # this run reached a benign verdict on a session another investigation had
     # already called a true positive, and the close was refused. Recorded
     # separately from session_prior because a contradiction is a different fact
@@ -357,6 +364,25 @@ AuditKind = Literal[
     # write then failed. The trail must state that the change did not happen.
     "needs_you_clear_failed",
     "needs_you_restore_failed",
+    # Mark as handled on a true positive with no action that soc-ai can
+    # execute, and its put back (soc_ai/webui/needs_you_handled.py). The
+    # mark takes the investigation out of Needs you, so its record comes
+    # before the store write and fails closed. A ``_failed`` record states a
+    # mark or a put back whose store write failed after the record. Each
+    # must be a valid audit kind or _audit drops it.
+    "needs_you_handled",
+    "needs_you_handled_undone",
+    "needs_you_handled_failed",
+    "needs_you_handled_undo_failed",
+    # The Dismiss of a failed investigation, and its Undo
+    # (soc_ai/api/webui/routes_investigations.py, POST
+    # /investigations/{id}/dismiss-error and .../undo). Each press that
+    # changed the row gets one record with the actor, after the store write.
+    # The press changes no decision of the analyst on a threat and nothing in
+    # Security Onion, so the record does not gate it and a failed record
+    # write is logged. Each must be a valid audit kind or _audit drops it.
+    "error_dismissed",
+    "error_dismissed_undone",
     # A decision of the analyst on the open false positives of a rule
     # (soc_ai/api/webui/routes_rule_decisions.py). The decision writes to
     # Security Onion, so ``rule_decision_made`` comes before the first write

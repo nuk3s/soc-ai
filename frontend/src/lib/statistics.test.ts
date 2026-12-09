@@ -114,7 +114,7 @@ describe('rerunHref', () => {
   it('opens the composer with the query in the objective', () => {
     const query = 'source.ip:"192.0.2.10" AND destination.port:4444';
     const href = rerunHref(query, '192.0.2.10');
-    expect(href.startsWith('/hunts?new=1&objective=')).toBe(true);
+    expect(href.startsWith('/hunts?tab=hunts&new=1&objective=')).toBe(true);
     expect(decodeURIComponent(href.split('objective=')[1])).toBe(rerunObjective(query, '192.0.2.10'));
     expect(rerunObjective(query, '192.0.2.10')).toContain(query);
   });

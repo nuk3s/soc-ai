@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -195,6 +196,62 @@ def test_prior_outcomes_event_included(client: TestClient) -> None:
     # The block also rides the sanitized side (it egresses like everything else).
     assert "rule+src+dest" in body["sanitized"]
     assert "rationale digests are not stored" in body["note"].lower()
+
+
+def _earlier_verdicts_event(block: str | None) -> dict[str, Any]:
+    """The stored earlier_verdicts event. An older event holds no block."""
+    payload: dict[str, Any] = {
+        "count": 1,
+        "counts": {"false_positive": 1},
+        "window_days": 90,
+        "items": [{"id": "INV-earlier", "verdict": "false_positive"}],
+    }
+    if block is not None:
+        payload["block"] = block
+    return {"sequence": 3, "kind": "earlier_verdicts", "payload": payload}
+
+
+def test_earlier_verdicts_block_included(client: TestClient) -> None:
+    """Round 1 reads the earlier verdicts block, so the preview shows it. The
+    internal address in the quoted summary is masked on the sanitized side."""
+    from soc_ai.agent import earlier_verdicts as ev_mod
+    from soc_ai.store import investigations as inv_svc
+
+    at = datetime.now(UTC) - timedelta(days=5)
+    found = inv_svc.EarlierVerdicts(
+        counts={"false_positive": 1},
+        newest=[
+            inv_svc.EarlierVerdict(
+                id="INV-earlier",
+                at=at,
+                verdict="false_positive",
+                confidence=0.8,
+                summary="The host 10.0.0.7 asked the updater name. It is benign.",
+            )
+        ],
+    )
+    block = ev_mod.format_block(found)
+    assert "10.0.0.7" in block
+
+    inv_id = _seed(client, [*_standard_events(), _earlier_verdicts_event(block)])
+    body = client.get(f"/api/v1/analyst/redaction-preview/{inv_id}").json()
+    assert block in body["original"]
+    assert at.strftime("%Y-%m-%d") in body["original"]
+    assert ev_mod.HEADER in body["sanitized"]
+    assert ev_mod.INSTRUCTION in body["sanitized"]
+    assert "asked the updater name" in body["sanitized"]
+    assert "10.0.0.7" not in body["sanitized"]
+
+
+def test_earlier_verdicts_event_without_block_changes_nothing(client: TestClient) -> None:
+    """An older event holds the ids and the verdicts only. The preview stays the same."""
+    plain = _seed(client, _standard_events())
+    old = _seed(client, [*_standard_events(), _earlier_verdicts_event(None)])
+    before = client.get(f"/api/v1/analyst/redaction-preview/{plain}").json()
+    after = client.get(f"/api/v1/analyst/redaction-preview/{old}").json()
+    assert after["original"] == before["original"]
+    assert after["sanitized"] == before["sanitized"]
+    assert "## Earlier verdicts" not in after["original"]
 
 
 def test_missing_events_200_status(client: TestClient) -> None:

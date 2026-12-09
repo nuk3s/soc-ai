@@ -23,7 +23,7 @@ export function rangeBounds(range: string, custom?: CustomRange | null, now = Da
 /** True when an ISO timestamp falls within the selected range. Empty ts = keep. */
 export function inRange(ts: string | undefined, range: string, custom?: CustomRange | null): boolean {
   if (!ts) return true;
-  const t = new Date(ts).getTime();
+  const t = parseInstant(ts).getTime();
   if (Number.isNaN(t)) return true;
   const { from, to } = rangeBounds(range, custom);
   return t >= from && t <= to;
@@ -96,6 +96,40 @@ export function rangeToSinceUntil(
   return { since: new Date(from).toISOString() };
 }
 
+/**
+ * The window of a page, for the blocks under its time filter.
+ *
+ * `key` changes when the analyst picks another window, and a block keys its
+ * read on it. `bounds` runs at each read, so a preset window moves with the
+ * clock on a poll. `label` is the window in words for a heading: "last 7
+ * days", or "window 2026-11-01 00:00 to 2026-11-02 00:00 UTC" for a custom
+ * window.
+ */
+export interface PageWindow {
+  key: string;
+  label: string;
+  bounds: () => { since: string; until?: string };
+}
+
+/** "last 24 hours", "last 7 days", "last 15 minutes". */
+export function lastWindowWords(range: string): string {
+  const m = range.match(/^(\d+)([mhd])$/);
+  if (!m) return 'last 24 hours';
+  const n = Number(m[1]);
+  const unit = m[2] === 'm' ? 'minute' : m[2] === 'h' ? 'hour' : 'day';
+  return n === 1 ? `last ${unit}` : `last ${n} ${unit}s`;
+}
+
+/** The page window of a range preset or a custom range. */
+export function pageWindow(range: string, custom: CustomRange | null): PageWindow {
+  const isCustom = range === 'custom' && !!custom?.from && !!custom?.to;
+  const key = isCustom && custom ? `custom|${custom.from}|${custom.to}` : range;
+  const bounds = () => rangeToSinceUntil(range, custom);
+  if (!isCustom) return { key, label: lastWindowWords(range), bounds };
+  const w = bounds();
+  return { key, label: `window ${utcWindow(w.since, w.until ?? w.since)}`, bounds };
+}
+
 // ---------------------------------------------------------------------------
 // The one time formatter.
 //
@@ -116,6 +150,20 @@ export function rangeToSinceUntil(
 // A line that dates a record states the absolute time with its zone.
 // ---------------------------------------------------------------------------
 
+/** An instant from the server as a Date. An ISO date and time with no zone
+ *  is UTC, the clock of the server: "2026-10-02T12:05:38.931000" is 12:05:38
+ *  UTC. `new Date` reads such a value as local time, so a browser outside UTC
+ *  showed a false time under the label UTC (walk 3, objects-x2). A number and
+ *  a value with a zone pass through. Do not use it for a datetime-local value
+ *  of a form: that value is local time by design ({@link localInput}). */
+export function parseInstant(iso: string | number | Date): Date {
+  if (iso instanceof Date) return iso;
+  if (typeof iso === 'number') return new Date(iso);
+  const t = iso.trim();
+  const naive = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(t);
+  return new Date(naive ? `${t.replace(' ', 'T')}Z` : t);
+}
+
 /** Relative age for a wire timestamp ("now", "8m ago", "4h ago", "3d ago",
  * "2mo ago", "2y ago").
  *
@@ -133,7 +181,7 @@ export function rangeToSinceUntil(
  * is missing. */
 export function ago(iso: string | number | null | undefined, now = Date.now()): string {
   if (iso == null || iso === '') return 'never';
-  const ms = now - new Date(iso).getTime();
+  const ms = now - parseInstant(iso).getTime();
   if (!Number.isFinite(ms)) return '—';
   if (ms < 60_000) return 'now';
   const minutes = Math.floor(ms / 60_000);
@@ -160,7 +208,7 @@ export function absoluteTime(
   opts: { timeZone?: string } = {},
 ): string {
   if (iso == null || iso === '') return '';
-  const d = new Date(iso);
+  const d = parseInstant(iso);
   if (Number.isNaN(d.getTime())) return String(iso);
   const timeZone = opts.timeZone ?? consoleTimeZone();
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -226,7 +274,7 @@ export function localTitle(
   iso: string | number | null | undefined,
   opts: { timeZone?: string } = {},
 ): string | undefined {
-  if (iso == null || iso === '' || Number.isNaN(new Date(iso).getTime())) return undefined;
+  if (iso == null || iso === '' || Number.isNaN(parseInstant(iso).getTime())) return undefined;
   return `Local time: ${absoluteTime(iso, opts)}`;
 }
 
@@ -238,7 +286,7 @@ export function timeTitle(
   opts: { timeZone?: string } = {},
 ): string {
   if (iso == null || iso === '') return '';
-  const at = new Date(iso);
+  const at = parseInstant(iso);
   if (Number.isNaN(at.getTime())) return String(iso);
   return `${utcStamp(at.toISOString())}. ${localTitle(iso, opts)}`;
 }
@@ -248,7 +296,7 @@ export function timeTitle(
  *  Hours stop at 24, and a day and more reads in days. */
 export function agoWords(iso: string | null | undefined): string {
   if (!iso) return 'at an unknown time';
-  const ms = Date.now() - new Date(iso).getTime();
+  const ms = Date.now() - parseInstant(iso).getTime();
   if (!Number.isFinite(ms)) return 'at an unknown time';
   if (ms < 60_000) return 'now';
   const unit = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'} ago`;
@@ -276,7 +324,7 @@ function utcParts(at: Date, opts: UtcOptions): [string, string] {
  *  queries the server writes are in UTC. */
 export function utcStamp(iso: string | null | undefined, opts: UtcOptions = {}): string {
   if (!iso) return 'no time on record';
-  const at = new Date(iso);
+  const at = parseInstant(iso);
   if (Number.isNaN(at.getTime())) return iso;
   const [day, time] = utcParts(at, opts);
   return `${day} ${time} UTC`;
@@ -285,8 +333,8 @@ export function utcStamp(iso: string | null | undefined, opts: UtcOptions = {}):
 /** A window in UTC: "2026-10-05 04:00 to 05:00 UTC", or with both dates when
  *  the window crosses midnight. One instant reads as one time. */
 export function utcWindow(start: string, end: string, opts: UtcOptions = {}): string {
-  const a = new Date(start);
-  const b = new Date(end);
+  const a = parseInstant(start);
+  const b = parseInstant(end);
   if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) return `${start} to ${end}`;
   const [aDay, aTime] = utcParts(a, opts);
   const [bDay, bTime] = utcParts(b, opts);
@@ -320,4 +368,12 @@ export function utcTimesInText(text: string): string {
     if (Number.isNaN(at.getTime())) return instant;
     return utcStamp(at.toISOString(), { seconds: /T\d{2}:\d{2}:\d{2}/.test(instant) });
   });
+}
+
+/** A datetime-local value in the browser zone, the shape that the custom
+ *  window of the Alerts page reads: "2026-10-01T11:37". */
+export function localInput(ms: number): string {
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }

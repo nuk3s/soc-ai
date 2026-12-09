@@ -9,6 +9,35 @@ from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.so_client.models import CaseReadError, SoCase
 from soc_ai.tools._registry import tool
 
+# The case index of Security Onion 3 holds four more document types beside the
+# case: artifact, related event, comment and history. ``so_kind`` names the
+# type. An older grid writes a flat case document with no ``so_kind``.
+_CASE_DOCUMENT: dict[str, Any] = {
+    "bool": {
+        "should": [
+            {"term": {"so_kind": "case"}},
+            {"bool": {"must_not": {"exists": {"field": "so_kind"}}}},
+        ],
+        "minimum_should_match": 1,
+    }
+}
+
+
+def _is_case_document(source: dict[str, Any]) -> bool:
+    """True when the document is a case, in the nested or in the flat shape.
+
+    The grid also holds one placeholder document with only ``@timestamp``.
+    That document is not a case, and it is not an unreadable case.
+    """
+    kind = source.get("so_kind")
+    if isinstance(kind, list):
+        kind = kind[0] if kind else None
+    if kind is not None and kind != "case":
+        return False
+    if isinstance(source.get("so_case"), dict):
+        return True
+    return "id" in source or "title" in source
+
 
 @tool(read_only=True, description="Search SOC cases by free-text query.")
 async def query_cases(
@@ -52,10 +81,22 @@ async def query_cases(
                 }
             }
         )
+    filters: list[dict[str, Any]] = [_CASE_DOCUMENT]
     if status:
-        must.append({"term": {"status": status}})
+        # The flat field, and the ``so_case.*`` nesting of Security Onion 3.
+        filters.append(
+            {
+                "bool": {
+                    "should": [
+                        {"term": {"status": status}},
+                        {"term": {"so_case.status": status}},
+                    ],
+                    "minimum_should_match": 1,
+                }
+            }
+        )
 
-    es_query: dict[str, Any] = {"bool": {"must": must}} if must else {"match_all": {}}
+    es_query: dict[str, Any] = {"bool": {"must": must, "filter": filters}}
 
     # SO 3.0.0's `so-case-*` mapping only carries `@timestamp` for case docs;
     # earlier code used `updateTime` which doesn't exist on this grid and
@@ -70,10 +111,11 @@ async def query_cases(
     out: list[SoCase | CaseReadError] = []
     for hit in result.hits:
         hit_id = hit.get("_id")
+        source = hit.get("_source") or {}
+        if not _is_case_document(source):
+            continue
         try:
-            out.append(
-                SoCase.from_so_doc(hit.get("_source") or {}, doc_id=str(hit_id) if hit_id else None)
-            )
+            out.append(SoCase.from_so_doc(source, doc_id=str(hit_id) if hit_id else None))
         except Exception as exc:  # one bad document costs one entry (BLE001 ok)
             out.append(
                 CaseReadError(

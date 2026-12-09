@@ -16,6 +16,7 @@ The data is synthetic: placeholder addresses, names and rule names.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -135,9 +136,15 @@ def test_text_only_actions_with_no_resolution_wait_with_their_words(
     assert _surfaces(client, run) == (True, True)
     item = _items(client)[run]
     assert item["why"] == ny_facts.NO_EXECUTABLE_ACTION_WHY
+    # The page lists the text-only action and shows no card of the acknowledge
+    # and the escalate. The row names the step that the page offers (Q2):
+    # Mark as handled (owner decision 2026-11-23).
     assert item["action"] == {
-        "label": "Acknowledge or escalate",
-        "writes": "The analyst decides on the investigation page.",
+        "label": "Mark as handled",
+        "writes": (
+            "soc-ai stores your name and the time. The verdict stays true positive. "
+            "Nothing goes to Security Onion."
+        ),
     }
 
 
@@ -350,6 +357,14 @@ def test_the_count_equals_the_list_for_a_seeded_mix(client: TestClient) -> None:
     # The tile counts the waiting true positives of the window, the one of
     # the campaign with no decision included.
     assert _threats(client)["waiting"] == 4
+    # Review 2026-12-05, objects-2: the parts name the share that a campaign
+    # holds, so the host page states the count of Needs you and the count
+    # that waits on a campaign decision. Their sum is ``waiting``.
+    assert parts["waitingInCampaign"] == 1
+    assert [(c["title"], c["investigations"]) for c in parts["waitingCampaigns"]] == [
+        ("a campaign with no decision", 1)
+    ]
+    assert parts["waiting"] - parts["waitingInCampaign"] == len(tps) == 3
 
 
 # ── The action of a row (OW3) ──────────────────────────────────────────────
@@ -441,3 +456,96 @@ def test_a_row_states_a_direction_only_when_the_record_holds_a_source_and_a_targ
     assert len(items[pair]["machines"]) == 2
     # NEGATIVE CONTROL: one host on record gives no direction.
     assert items[alone]["machinesDirected"] is False
+
+
+# ── The true positives that wait before the window (round 2026-11-22, SH1) ─
+#
+# Production on 2026-11-22: the Dashboard said "No confirmed threat waits for
+# a decision." and Needs you held 18 true positives with an event of 1 day
+# and more. GET /threats now counts them by the list of Needs you.
+
+_HOUR = 60.0
+_DAY = 24 * _HOUR
+
+
+def _true_positive_items(client: TestClient) -> set[str]:  # noqa: F811
+    """The ids of the true positive investigations of Needs you."""
+    return {i for i, item in _items(client).items() if item["verdict"] == "true_positive"}
+
+
+def _seed_parts(client: TestClient) -> dict[str, str]:  # noqa: F811
+    """One run of each part, in the window of 24 hours and before it."""
+    _seed_hosts(client)
+    runs = {
+        "in_own": _seed_run(client, "w-1", actions=[_ESCALATE], minutes_ago=_HOUR),
+        "in_bare": _seed_run(client, "w-2", minutes_ago=2 * _HOUR),
+        "in_campaign": _seed_run(client, "w-3", actions=[_ESCALATE], minutes_ago=3 * _HOUR),
+        "old_own": _seed_run(client, "o-1", actions=[_ESCALATE], minutes_ago=2 * _DAY),
+        "old_newest": _seed_run(client, "o-2", minutes_ago=_DAY + 3 * _HOUR),
+        "old_campaign": _seed_run(client, "o-3", actions=[_ESCALATE], minutes_ago=3 * _DAY),
+        "old_decided": _seed_run(client, "o-4", actions=[_ESCALATE], minutes_ago=4 * _DAY),
+        "old_handled": _seed_run(client, "o-5", actions=[_TEXT_ONLY], minutes_ago=5 * _DAY),
+        "old_false": _seed_run(client, "o-6", verdict="false_positive", minutes_ago=6 * _DAY),
+    }
+    _seed_campaign(client, [runs["in_campaign"], runs["old_campaign"]])
+    _decide(client, _seed_campaign(client, [runs["old_decided"]], title="closed"), "closed")
+    _resolve(client, runs["old_handled"])
+    return runs
+
+
+def test_the_count_in_the_window_and_the_older_count_add_up_to_needs_you(
+    client: TestClient,  # noqa: F811
+) -> None:
+    runs = _seed_parts(client)
+    body = _threats(client)
+    listed = _true_positive_items(client)
+
+    assert listed == {runs["in_own"], runs["in_bare"], runs["old_own"], runs["old_newest"]}
+    # In the window: 2 on their own and 1 in a campaign with no decision.
+    assert (body["waiting"], body["waitingInCampaigns"]) == (3, 1)
+    # Before the window: only the 2 that Needs you lists. The run of the
+    # campaign, the decided run, the handled run and the false positive are
+    # not in the count.
+    assert body["olderWaiting"] == 2
+    assert body["waiting"] - body["waitingInCampaigns"] + body["olderWaiting"] == len(listed)
+    newest = datetime.fromisoformat(body["olderNewestEventAt"])
+    age = datetime.now(UTC) - newest
+    assert timedelta(hours=26) < age < timedelta(hours=28)
+
+
+def test_a_window_of_seven_days_holds_the_older_runs_and_the_sum_holds(
+    client: TestClient,  # noqa: F811
+) -> None:
+    """The Hunt Console reads 7 days: a run of 2 days is in its window."""
+    runs = _seed_parts(client)
+    since = (datetime.now(UTC) - timedelta(days=7)).isoformat()
+    body = _threats(client, since=since)
+    listed = _true_positive_items(client)
+
+    assert body["olderWaiting"] == 0
+    assert body["olderNewestEventAt"] is None
+    assert body["waiting"] - body["waitingInCampaigns"] == len(listed)
+    assert runs["old_newest"] in listed
+
+
+def test_the_older_count_is_null_with_the_host_filter(
+    client: TestClient,  # noqa: F811
+) -> None:
+    """NEGATIVE CONTROL: the count covers every machine, so a host page reads none."""
+    _seed_parts(client)
+    body = _threats(client, host="mainsrv")
+    assert body["olderWaiting"] is None
+    assert body["olderNewestEventAt"] is None
+    assert _threats(client)["olderWaiting"] == 2
+
+
+def test_no_older_true_positive_gives_zero_and_no_time(
+    client: TestClient,  # noqa: F811
+) -> None:
+    """NEGATIVE CONTROL: an older run that Needs you does not list counts nothing."""
+    _seed_hosts(client)
+    old = _seed_run(client, "n-1", actions=[_ESCALATE], minutes_ago=3 * _DAY)
+    _seed_campaign(client, [old])
+    body = _threats(client)
+    assert (body["waiting"], body["olderWaiting"], body["olderNewestEventAt"]) == (0, 0, None)
+    assert _true_positive_items(client) == set()

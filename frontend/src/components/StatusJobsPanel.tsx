@@ -1,5 +1,5 @@
-import { CalendarClock } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { NavArrow } from './ui/NavArrow';
+import { StateChip as UiStateChip, type StateTone } from './ui/Chip';
 
 import {
   ApiError,
@@ -20,7 +20,6 @@ import {
   type QualityTrend,
 } from '../lib/api';
 import { agoWords, timeLabel, utcStamp } from '../lib/timeRange';
-import { tint } from '../lib/tokens';
 import type { Config } from '../lib/types';
 import { useAsync } from '../lib/useAsync';
 import { Panel, PanelHeader } from './Panel';
@@ -217,6 +216,33 @@ function finish(
   };
 }
 
+// ---- the words of one batch of Auto-Investigate ---------------------------
+//
+// A batch is one cycle of Auto-Investigate. Status said "The last run found no
+// alert to investigate." and the Dashboard said "0 investigated, 139 skipped."
+// for one batch (usability study 2026-11-22, E3). Both pages now read these
+// words. `total` counts the alerts that the batch set out to investigate, and
+// `skipped` the alerts that it checked and left, so the two add up to the
+// alerts that it checked.
+
+/** "The last batch checked 139 alerts. It investigated 0." */
+export function lastBatchWords(s: Pick<AutoTriageStatus, 'total' | 'skipped' | 'hunted'>): string {
+  return `The last batch checked ${plural(s.total + s.skipped, 'alert')}. It investigated ${s.hunted}.`;
+}
+
+/** The words of a batch in progress. While the batch reads the grid, the
+ *  counts are still those of the last batch, and `finished_at` still holds
+ *  its finish. "0 of 0 alerts" read as a stuck job. */
+export function batchInProgressWords(
+  s: Pick<AutoTriageStatus, 'total' | 'skipped' | 'hunted' | 'finished_at'>,
+): string {
+  const head = 'A batch is in progress.';
+  if (s.finished_at) return `${head} It reads the alerts.`;
+  if (s.total > 0) return `${head} It investigated ${s.hunted} of ${plural(s.total, 'alert')}.`;
+  const checked = s.total + s.skipped;
+  return checked > 0 ? `${head} It checked ${plural(checked, 'alert')}. None needs an investigation.` : head;
+}
+
 // ---- one function per job -------------------------------------------------
 
 function autoInvestigate(read: JobsRead, now: number): JobRow {
@@ -230,12 +256,16 @@ function autoInvestigate(read: JobsRead, now: number): JobRow {
   const s = r.data;
   // A pause that ran out holds until a verdict. The next scheduled run comes
   // up to one interval after its end, so a missed run counts from there.
-  const facts = { enabled, intervalMinutes, running: s.active, lastRun: s.finished_at, dueFrom: s.pause_ends };
+  // During a batch the row keeps the finish of the last batch: finished_at is
+  // empty then, and the row read "running · never" (E3). An older server
+  // sends no last_finished_at.
+  const lastRun = s.last_finished_at !== undefined ? s.last_finished_at : s.finished_at;
+  const facts = { enabled, intervalMinutes, running: s.active, lastRun, dueFrom: s.pause_ends };
   if (s.active) {
-    return finish(base, { ...facts, outcome: 'ok', result: `A run is in progress. It investigated ${s.hunted} of ${s.total} alerts.` }, now);
+    return finish(base, { ...facts, outcome: 'ok', result: batchInProgressWords(s) }, now);
   }
   // Five failed investigations in a row pause the scheduled runs
-  // (autotriage_health.py). On this row "run" is one scheduled run, so the
+  // (autotriage_health.py). On this row "batch" is one scheduled run, so the
   // count of failed alerts says "investigation".
   if (s.paused_until) {
     return finish(
@@ -251,7 +281,7 @@ function autoInvestigate(read: JobsRead, now: number): JobRow {
     );
   }
   if (!s.finished_at) {
-    return finish(base, { ...facts, outcome: 'never', result: 'No run since soc-ai started.' }, now);
+    return finish(base, { ...facts, outcome: 'never', result: 'No batch since soc-ai started.' }, now);
   }
   if (s.degraded) {
     return finish(
@@ -259,7 +289,7 @@ function autoInvestigate(read: JobsRead, now: number): JobRow {
       {
         ...facts,
         outcome: 'failed',
-        result: 'The last run could not read the grid.',
+        result: 'The last batch could not read the grid.',
         resultTitle: (s.grid_errors ?? []).join('. ') || null,
       },
       now,
@@ -288,22 +318,16 @@ function autoInvestigate(read: JobsRead, now: number): JobRow {
       {
         ...facts,
         outcome: 'failed',
-        result: `The last run investigated ${plural(s.hunted, 'alert')}. ${plural(s.failed, 'investigation')} failed.${limitNote}`,
+        result: `${lastBatchWords(s)} ${plural(s.failed, 'investigation')} failed.${limitNote}`,
       },
       now,
     );
   }
-  if (s.total === 0 && s.hunted === 0) {
-    // A failed alert inside its retry limit waits, so the run found work it
-    // held back. "found no alert" would be a false all-clear.
-    const waiting = s.skipped_reasons?.retry_wait ?? 0;
-    const waitNote = waiting > 0 ? ` ${plural(waiting, 'failed alert')} ${waiting === 1 ? 'waits' : 'wait'} to retry.` : '';
-    const result = atLimit > 0 || waiting > 0
-      ? `The last run started no investigation.${waitNote}${limitNote}`
-      : 'The last run found no alert to investigate.';
-    return finish(base, { ...facts, outcome: limitOutcome, result }, now);
-  }
-  return finish(base, { ...facts, outcome: limitOutcome, result: `The last run investigated ${plural(s.hunted, 'alert')}.${limitNote}` }, now);
+  // A failed alert inside its retry limit waits, so the batch found work it
+  // held back. The note says so. "found no alert" would be a false all-clear.
+  const waiting = s.skipped_reasons?.retry_wait ?? 0;
+  const waitNote = waiting > 0 ? ` ${plural(waiting, 'failed alert')} ${waiting === 1 ? 'waits' : 'wait'} to retry.` : '';
+  return finish(base, { ...facts, outcome: limitOutcome, result: `${lastBatchWords(s)}${waitNote}${limitNote}` }, now);
 }
 
 function dossier(read: JobsRead, now: number): JobRow {
@@ -481,24 +505,24 @@ export function jobRows(read: JobsRead, now = Date.now()): JobRow[] {
 
 // ---- render ----------------------------------------------------------------
 
-export const JOB_COLOR: Record<JobState, string> = {
-  on: '#3fb950',
-  running: '#4b8bf5',
-  off: '#8b949e',
-  failed: '#f85149',
-  unknown: '#f5a623',
+/** The tone of each state, under the colour roles of the design system:
+ *  green is healthy, amber waits, red is a failure, and the rest is neutral. */
+export const JOB_TONE: Record<JobState, StateTone> = {
+  on: 'ok',
+  running: 'info',
+  off: 'neutral',
+  failed: 'threat',
+  unknown: 'neutral',
 };
 
 function StateChip({ state }: { state: JobState }) {
-  const color = JOB_COLOR[state];
   return (
-    <span
-      className="inline-flex w-fit items-center gap-1.5 rounded-chip border px-1.5 py-px text-[11px] font-semibold"
-      style={{ color, borderColor: tint(color, 0.4), background: tint(color, 0.09) }}
-    >
-      <span className="h-1.5 w-1.5 rounded-full" style={{ background: color }} />
-      <span data-testid="job-state">{state}</span>
-    </span>
+    <UiStateChip tone={JOB_TONE[state]} className="w-fit">
+      {/* The wire word stays the text. The chip shows it in sentence case. */}
+      <span data-testid="job-state" className="inline-block first-letter:uppercase">
+        {state}
+      </span>
+    </UiStateChip>
   );
 }
 
@@ -526,7 +550,6 @@ export function StatusJobsPanel() {
   return (
     <Panel className="md:col-span-2">
       <PanelHeader
-        icon={<CalendarClock size={16} />}
         title="Scheduled jobs"
         right={<Freshness at={read.lastUpdated} />}
       />
@@ -536,7 +559,7 @@ export function StatusJobsPanel() {
         <>
           <div
             aria-hidden
-            className={`hidden border-b border-border px-[15px] py-1.5 text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint ${GRID}`}
+            className={`label-caps hidden border-b border-border px-4 py-1.5 ${GRID}`}
           >
             <span>Job</span>
             <span>State</span>
@@ -549,13 +572,13 @@ export function StatusJobsPanel() {
               <li
                 key={r.id}
                 data-testid="status-job"
-                className={`flex flex-col gap-1.5 px-[15px] py-2.5 text-[13px] ${GRID}`}
+                className={`flex flex-col gap-1.5 px-4 py-2.5 text-body ${GRID}`}
               >
                 <div className="min-w-0">
                   <div data-part="name" className="font-semibold text-text-2">
                     {r.name}
                   </div>
-                  {r.schedule && <div className="text-[11.5px] text-faint">{r.schedule}</div>}
+                  {r.schedule && <div className="text-meta text-faint">{r.schedule}</div>}
                 </div>
                 <StateChip state={r.state} />
                 <LastRun iso={r.lastRun} />
@@ -566,21 +589,24 @@ export function StatusJobsPanel() {
                 >
                   {r.result}
                 </div>
-                <Link
-                  to={r.to}
-                  aria-label={`Open the ${r.name} setting`}
-                  className="w-fit text-[12px] text-accent hover:underline"
-                >
+                <NavArrow to={r.to} aria-label={`Open the ${r.name} setting`} className="w-fit">
                   Setting
-                </Link>
+                </NavArrow>
               </li>
             ))}
           </ul>
-          <div className="border-t border-border px-[15px] py-2.5 text-[11.5px] leading-[1.55] text-faint">
-            soc-ai runs these jobs with no operator. The Analytics panel shows the analytic sweep
-            and the profile sweep. soc-ai keeps most of these times in memory. A restart clears
-            them.
-          </div>
+          {/* Closed at the end of the panel (design rule 3, review
+              2026-12-05). */}
+          <details data-testid="jobs-explainer" className="border-t border-border px-4 py-3">
+            <summary className="cursor-pointer text-meta font-medium text-dim hover:text-text">
+              About these jobs
+            </summary>
+            <p className="mt-2 max-w-[80ch] text-meta text-faint">
+              soc-ai runs these jobs with no operator. The Analytics panel shows the analytic sweep
+              and the profile sweep. soc-ai keeps most of these times in memory. A restart clears
+              them.
+            </p>
+          </details>
         </>
       )}
     </Panel>

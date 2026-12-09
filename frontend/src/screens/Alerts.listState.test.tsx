@@ -104,16 +104,19 @@ describe('a range change shows that the new window is loading (P5)', () => {
     vi.mocked(getAlerts).mockReturnValue(new Promise(() => {}));
     fireEvent.click(screen.getByRole('button', { name: '30d' }));
 
-    expect(await screen.findByText(/Loading the 30d window/)).toBeTruthy();
-    expect(headerLine()).not.toContain('1 detection');
-    expect(headerLine()).toContain('counting');
+    // One short line names the window that loads. It holds no count of the
+    // old window (review 2026-12-06, triage-w4).
+    const line = await screen.findByTestId('alerts-switching');
+    expect(line.textContent).toContain('Counting the 30d window');
+    expect(line.textContent).not.toContain('1 detection');
+    expect(screen.queryByText(/untriaged ·/)).toBeNull();
   });
 
   it('NEGATIVE CONTROL: a background poll does not flash the loading line', async () => {
     mount();
     await screen.findByText('ET SCAN Test Detection');
     await poll();
-    expect(screen.queryByText(/Loading the/)).toBeNull();
+    expect(screen.queryByTestId('alerts-switching')).toBeNull();
     expect(headerLine()).toContain('1 detection');
   });
 });
@@ -126,8 +129,13 @@ describe('the filters live in the URL (P8, RL15)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '7d' }));
     await waitFor(() => expect(location).toContain('range=7d'));
-    fireEvent.click(screen.getByRole('button', { name: /Hide acknowledged/ }));
+    // One toggle form: aria-pressed, no checkbox icon (triage-x15).
+    const toggle = screen.getByRole('button', { name: /Hide acknowledged/ });
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    expect(toggle.querySelector('svg')).toBeNull();
+    fireEvent.click(toggle);
     await waitFor(() => expect(location).toContain('hide_acked=false'));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Hide acknowledged/ })).toHaveAttribute('aria-pressed', 'false'));
     // The column header. The sort menu holds the same words as an option.
     fireEvent.click(screen.getAllByText(/^Last seen/).find((el) => el.tagName !== 'OPTION')!);
     await waitFor(() => expect(location).toContain('sort=latest%3Adesc'));
@@ -182,7 +190,7 @@ describe('an invalid filter is the analyst to fix, not an outage (P7, RL8)', () 
 
     expect(await screen.findByText('The filter is not valid')).toBeTruthy();
     expect(screen.getByText(HINT)).toBeTruthy();
-    expect(screen.queryByText('Could not load this view')).toBeNull();
+    expect(screen.queryByText('Could not load the alerts')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
 
     const sent = vi.mocked(getAlerts).mock.calls.length;
@@ -201,7 +209,7 @@ describe('an invalid filter is the analyst to fix, not an outage (P7, RL8)', () 
 
     expect(await screen.findByText('The grid rejected the filter')).toBeTruthy();
     expect(screen.getByText(rejected)).toBeTruthy();
-    expect(screen.queryByText('Could not load this view')).toBeNull();
+    expect(screen.queryByText('Could not load the alerts')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
 
     const sent = vi.mocked(getAlerts).mock.calls.length;
@@ -212,7 +220,7 @@ describe('an invalid filter is the analyst to fix, not an outage (P7, RL8)', () 
   it('NEGATIVE CONTROL: a grid outage keeps the Retry card', async () => {
     vi.mocked(getAlerts).mockRejectedValue(new ApiError('The grid did not answer.', 503));
     mount();
-    expect(await screen.findByText('Could not load this view')).toBeTruthy();
+    expect(await screen.findByText('Could not load the alerts')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
     expect(screen.queryByText('The filter is not valid')).toBeNull();
   });
@@ -240,10 +248,14 @@ describe('the empty state names the filter that emptied the list (D16, P9, RL13)
     expect(await screen.findByText('No detection fired in this window.')).toBeTruthy();
   });
 
-  it('NEGATIVE CONTROL: a narrow window with no filter still offers to widen it', async () => {
+  // triage-x14 (review 2026-12-06): "Widen the time range." stood with no
+  // control when the probe of the wider windows found nothing. The probe
+  // offers a button when a wider window holds a detection.
+  it('a narrow window states no widen sentence with no control', async () => {
     vi.mocked(getAlerts).mockResolvedValue(queueOf([]));
     mount('/alerts?range=1h&hide_acked=false');
-    expect(await screen.findByText('No detection fired in this window. Widen the time range.')).toBeTruthy();
+    expect(await screen.findByText('No detection fired in this window.')).toBeTruthy();
+    expect(screen.queryByText(/Widen the time range/)).toBeNull();
   });
 });
 
@@ -308,5 +320,25 @@ describe('the empty state offers the wider window, and the landing widens to the
     mount('/alerts');
     await screen.findByText('ET SCAN Test Detection');
     expect(vi.mocked(getAlerts).mock.calls.every((c) => c[0]?.range === '24h')).toBe(true);
+  });
+});
+
+// triage-x14 (review 2026-12-06): during a window change the rows of the
+// earlier window stood at full strength under the title of the new window.
+describe('the rows during a window change', () => {
+  it('dim and say busy while the page reads the new window', async () => {
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([mkGroup()]));
+    mount('/alerts?range=1h&hide_acked=false');
+    // The first read lands: the row of the window is on screen.
+    await screen.findByText(mkGroup().name);
+    const table = screen.getByTestId('alerts-table');
+    // NEGATIVE CONTROL: a settled window is not busy.
+    expect(table).not.toHaveAttribute('aria-busy');
+    vi.mocked(getAlerts).mockReturnValue(new Promise(() => {}));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '24h' }));
+    });
+    await waitFor(() => expect(screen.getByTestId('alerts-table')).toHaveAttribute('aria-busy', 'true'));
+    expect(screen.getByTestId('alerts-table').className).toContain('opacity-50');
   });
 });

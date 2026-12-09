@@ -252,7 +252,10 @@ def test_an_empty_window_has_the_whole_shape(client: TestClient) -> None:
         "waitingCampaigns",
         "decided",
         "earlier",
+        "olderWaiting",
+        "olderNewestEventAt",
     }
+    assert (body["olderWaiting"], body["olderNewestEventAt"]) == (0, None)
     assert body["rows"] == []
     assert body["authorized"] == []
     assert body["campaigns"] == []
@@ -861,6 +864,7 @@ CAMPAIGN_ROW_KEYS = {
     "lastEvent",
     "members",
     "alerts",
+    "partyAlerts",
     "decision",
     "state",
     "waitsSince",
@@ -872,6 +876,8 @@ CAMPAIGN_ROW_KEYS = {
     "alertsBehind",
     "lastAlertAt",
     "lastActivity",
+    "endsAt",
+    "decided",
 }
 THREAT_CAMPAIGN_KEYS = CAMPAIGN_ROW_KEYS | {"investigations", "waiting", "authorized"}
 

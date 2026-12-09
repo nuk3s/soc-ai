@@ -221,7 +221,9 @@ describe('the host scope: opening from the host page', () => {
     );
     mount();
     await openDock();
-    expect(await screen.findByText('2 msgs')).toBeTruthy();
+    // The count reads the whole word (review 2026-12-06, round 4).
+    expect(await screen.findByText('2 messages')).toBeTruthy();
+    expect(screen.queryByText(/\bmsgs?\b/)).toBeNull();
   });
 
   it('opens the panel scoped to the resolved hostname', async () => {

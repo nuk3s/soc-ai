@@ -7,7 +7,7 @@ import { DevBadge, SyntheticEvalBadge } from '../components/Badges';
 import { DismissAllControl } from '../components/DismissAllControl';
 import { HuntOutcomeChip } from '../components/HuntOutcomeChip';
 import { NeedsYouBlock } from '../components/NeedsYouBlock';
-import { LoadingInline } from '../components/States';
+import { LoadingInline, SkeletonBar } from '../components/States';
 import {
   ApiError,
   type Health,
@@ -22,7 +22,7 @@ import {
   NOTIFICATIONS_DISMISSED_EVENT,
   NO_NOTIFICATIONS,
   dismissNotification,
-  formatNotificationTitle,
+  notificationTitleWords,
   formatNotificationWhen,
   getClearedAt,
   hasMoreNotifications,
@@ -41,20 +41,24 @@ import {
   reviewText,
   useNeedsYouCount,
 } from '../lib/needsYou';
-import { type Crumb, crumbFor } from './pages';
+import { type Crumb, crumbFor, crumbNameFromPage } from './pages';
 import { PALETTE_TRIGGER_ATTR, paletteKeyLabel } from './platform';
 import { UPSTREAM_COLOR, type UpstreamState, upstreamState } from './upstream';
 import { useSession } from './Session';
 import { useShell } from './ShellContext';
 import { TopbarClock } from './TopbarClock';
+import { useCrumbNameFits } from './crumbFit';
 import { isMachineKey } from '../lib/hostDossier';
+import { useChat } from '../lib/chatScope';
+import { HEALTH_RETRY_MS } from '../lib/systemState';
 import { useSecondClock } from '../lib/clock';
+import { utcStamp } from '../lib/timeRange';
 import { HelpMenu } from '../tours/HelpMenu';
 
 const TONE: Record<Notification['tone'], string> = {
-  danger: '#f04438',
-  warn: '#f5a623',
-  accent: '#4b8bf5',
+  danger: 'rgb(var(--danger))',
+  warn: 'rgb(var(--warn))',
+  accent: 'rgb(var(--accent))',
 };
 
 // An IPv4 or IPv6 literal. A workspace named for its grid address used to show
@@ -84,7 +88,18 @@ export function WorkspaceGlyph({ name, size = 11 }: { name: string; size?: numbe
  *  read. `undefined` is a count still being read. The second number counts
  *  the other rows on the list. One row has one name: a notification. The
  *  bell said "events", the screen said "items" (dogfood 2026-10-19, V1-S7). */
-export function notificationSummary(need: number | null | undefined, events: number, floor = false): string {
+export function notificationSummary(
+  need: number | null | undefined,
+  events: number,
+  floor = false,
+  /** The block of the needs-you parts shows the count under the header.
+   *  The header then states the other rows only: the panel stated "12 need
+   *  you" and "Needs you 12" one line apart (walk 2 2026-12-06, shell-w7). */
+  countShown = false,
+): string {
+  const rest = `${events} notification${events === 1 ? '' : 's'}`;
+  // "Could not count what needs you" stays: the block reads "0+" (H1-D10).
+  if (countShown && typeof need === 'number' && !(need === 0 && floor)) return events > 0 ? rest : '';
   const head =
     need === undefined
       ? 'Reading what needs you'
@@ -98,7 +113,7 @@ export function notificationSummary(need: number | null | undefined, events: num
             ? 'Could not count what needs you'
             : 'Nothing needs you'
           : `${need}${floor ? '+' : ''} need${need === 1 && !floor ? 's' : ''} you`;
-  return events > 0 ? `${head} · ${events} notification${events === 1 ? '' : 's'}` : head;
+  return events > 0 ? `${head} · ${rest}` : head;
 }
 
 function isInside(target: EventTarget | null, refs: RefObject<HTMLElement | null>[]): boolean {
@@ -111,12 +126,19 @@ function useBreadcrumb(): Crumb {
   return crumbFor(pathname, search);
 }
 
-/** The wait before the second health read, after a failed first one. */
-export const HEALTH_RETRY_MS = 5_000;
+/** The wait before the second health read, after a failed first one. The
+ *  shared read of the system state waits the same time. */
+export { HEALTH_RETRY_MS };
 
 /** The pill after two failed health reads. It names what did not answer:
  *  the soc-ai API. The upstream components have their own rows. */
-export const HEALTH_FAILED_LABEL = 'soc-ai API unreachable';
+/** The longest hunt name that the top bar shows. A longer name is a title
+ *  sentence, and the bar shows "Hunt". */
+export const HUNT_CRUMB_CHARS = 40;
+
+export const HEALTH_FAILED_LABEL ='soc-ai API unreachable';
+/** The bell panel after a failed read of the events (decide-x9). */
+export const BELL_READ_FAILED = 'soc-ai could not read the notifications.';
 
 /** Why the health read failed, as one sentence for the panel. */
 export function healthFailure(e: unknown): string {
@@ -128,15 +150,47 @@ export function healthFailure(e: unknown): string {
 }
 
 export function Topbar() {
-  const { openPalette, ws, setWs, crumbName } = useShell();
+  const { openPalette, ws, setWs, crumbName, crumbHeld } = useShell();
   // Every read below is a protected endpoint. Hold them until /me answers, so
   // a signed-out visit does not fire a burst of 401s before the redirect (D14).
   const ready = useSession().status === 'ready';
-  const { crumb, crumb2 } = useBreadcrumb();
+  const { crumb, crumb2: routeCrumb2 } = useBreadcrumb();
+  const { pathname } = useLocation();
+  // The breadcrumb of an object page states the list and the short name of
+  // the object: "Lead 8", "Campaign 1", the host name, "Hunt". The h1 states
+  // the title, so the bar never repeats a title sentence. An investigation
+  // states the list alone: its short name is a ULID (walk 4, 2026-12-07,
+  // shell-y3).
+  const [, routeFirst] = pathname.split('/');
+  const isInvestigation = routeFirst === 'investigation';
+  const crumb2 = isInvestigation ? undefined : routeCrumb2;
   // A machine page names its machine. The raw key "agent:<uuid>" rides in the
   // tooltip only.
-  const crumb2Name = crumb2 && crumbName?.key === crumb2 ? crumbName.name : null;
+  const named = crumb2 && crumbName?.key === crumb2 ? crumbName : null;
+  // A hunt and a lead have a short name of words. They read in the sans
+  // face of the bar, and the hover text of a hunt holds its name. A hunt
+  // with a short name ("Lead 16 hunt: 10.99.0.30") shows it. A longer name
+  // is a title sentence, and the bar shows "Hunt" (walk 5, 2026-12-06,
+  // hunt-objects-z1: every hunt read "Hunts / Hunt").
+  const crumb2Word = !crumb2
+    ? null
+    : routeFirst === 'hunts'
+      ? named && named.name.length <= HUNT_CRUMB_CHARS
+        ? named.name
+        : 'Hunt'
+      : routeFirst === 'leads' || routeFirst === 'needs-you'
+        ? crumb2
+        : null;
+  const crumb2Name = named && named.name !== crumb2 && !crumb2Word ? named.name : null;
+  // The entity page names its page by the type of the value: "External
+  // address". The route alone does not tell the type.
+  const crumbPage = named?.page ?? crumb;
   const crumb2Key = !!crumb2 && crumb.startsWith('Hosts') && isMachineKey(crumb2);
+  // While the page shows its skeleton and has not reported a name, the
+  // record is a dim bar of fixed width, and the hover text holds the id. The
+  // bar read the raw id and then the name a moment later (review
+  // 2026-12-06, shell-w2). A page that reports no name keeps the id.
+  const crumb2Waits = !!crumb2 && !crumb2Word && crumbHeld && !named && crumbNameFromPage(pathname);
   const navigate = useNavigate();
   const [wsOpen, setWsOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -152,6 +206,10 @@ export function Topbar() {
   // the moment of the answer the analyst read.
   const [received, setReceived] = useState(0);
   const [loadedAt, setLoadedAt] = useState<number | null>(null);
+  // The last read of the events failed. The panel said "No other
+  // notifications." for an unknown list (walk 3 2026-12-06, decide-x9). The
+  // next good read clears the flag.
+  const [notifsFailed, setNotifsFailed] = useState(false);
   const loadRef = useRef<() => void>(() => {});
   const [health, setHealth] = useState<Health | null>(null);
   // Why the health read failed, as one sentence, after a retry. Null while
@@ -179,9 +237,12 @@ export function Topbar() {
           if (!alive) return;
           setReceived(list.length);
           setLoadedAt(Date.now());
+          setNotifsFailed(false);
           setNotifs(visibleNotifications(list));
         })
-        .catch(() => {});
+        .catch(() => {
+          if (alive) setNotifsFailed(true);
+        });
     loadRef.current = load;
     load();
     // Topbar mounts on every in-shell route, so this poll runs for the whole
@@ -316,7 +377,11 @@ export function Topbar() {
             .join(', ');
   // grey = initial load; amber = fetch failed or a dependency degraded;
   // red = a dependency down; green = all ok
-  const healthColor = healthFailed ? '#f5a623' : healthState === null ? '#6b7484' : UPSTREAM_COLOR[healthState];
+  const healthColor = healthFailed
+    ? 'rgb(var(--warn))'
+    : healthState === null
+      ? 'rgb(var(--faint))'
+      : UPSTREAM_COLOR[healthState];
 
   const menusOpen = wsOpen || notifOpen || healthOpen;
 
@@ -377,7 +442,10 @@ export function Topbar() {
   const need = needsYou.data ? decisionCount(needsYou.data) : null;
   const floor = needsYou.data ? decisionFloor(needsYou.data) : false;
   const review = needsYou.data ? reviewCount(needsYou.data) : null;
-  const fallback = notifs.filter((n) => n.tone !== 'accent').length;
+  // The fallback counts the rows after a failed count read only. While the
+  // count loads, the badge showed a red "2" and then an amber "13": two
+  // counts and a threat color on one badge (walk 3 2026-12-06, decide-x8).
+  const fallback = needsYou.failed ? notifs.filter((n) => n.tone !== 'accent').length : 0;
   const badge: string | null =
     need === null
       ? fallback > 0
@@ -388,6 +456,10 @@ export function Topbar() {
         : faults > 0
           ? '!'
           : null;
+  // The badge of a decision count is amber, as the sidebar count is: it waits
+  // on the analyst. Red is for a fault ("!") and for the fallback count of
+  // danger rows (design system, 2026-12-05, finding queue-12).
+  const badgeWaits = need !== null && need > 0;
   // The name states the floor the badge marks with "+". It read "34 need you"
   // under a badge of "34+" (dogfood 2026-10-19, R1-D18).
   const bellHead =
@@ -408,8 +480,35 @@ export function Topbar() {
   // the badge. The review line follows them.
   const needsYouParts = needsYouLines(needsYou.data);
   const showNeedsYouBlock = needsYouParts.length > 0 || needsYouReviewLine(needsYou.data) !== null;
+  const summary = notificationSummary(
+    needsYou.data ? need : needsYou.failed ? null : undefined,
+    events.length,
+    floor,
+    needsYouParts.length > 0,
+  );
   const more = hasMoreNotifications(received, limit);
   const secondClockOn = useSecondClock().mode !== 'off';
+  const healthLong = healthLabel.length > 'connected'.length;
+  // The name of the page uses two lines at most. A longer name falls back to
+  // the short form of the page, the id or the number, and the hover text
+  // holds the name (review 2026-12-06, shell S1). The health label and the
+  // bell badge take room from the name, so a change of their words measures
+  // the name again. A flag for a long label did not change from "1 degraded"
+  // to "2 down, 1 degraded" (review 2026-12-06, shell-r3).
+  const barRef = useRef<HTMLDivElement>(null);
+  const [crumb2Ref, nameFits] = useCrumbNameFits(barRef, crumb2Name, [secondClockOn, healthLabel, badge, crumbPage]);
+  // With Ask soc-ai open the bar shows the short form. The panel names the
+  // object in its scope line, and the h1 names it on the page, so the name
+  // stood three times in one screen (walk 3, 2026-12-06, shell-x2). The
+  // hover text keeps the name.
+  const askOpen = useChat()?.open ?? false;
+  const shownName = nameFits && !askOpen ? crumb2Name : null;
+  const crumb2Title =
+    shownName || !crumb2Name
+      ? (named?.title ?? (crumb2Name || crumb2Key ? crumb2 : undefined))
+      : named?.title && named.title !== crumb2
+        ? named.title
+        : crumb2Name;
 
   return (
     // `topbar` makes the bar a container: its parts give way by the room of
@@ -419,8 +518,9 @@ export function Topbar() {
     <div
       data-testid="topbar"
       data-second-clock={secondClockOn ? 'on' : undefined}
-      data-health-long={healthLabel.length > 'connected'.length ? 'on' : undefined}
-      className="topbar relative z-30 flex h-[52px] flex-none items-center gap-[11px] border-b border-border bg-[rgba(11,14,19,.7)] py-0 pl-4 pr-3.5 backdrop-blur-[8px]"
+      ref={barRef}
+      data-health-long={healthLong ? 'on' : undefined}
+      className="topbar relative z-30 flex h-[52px] flex-none items-center gap-2.5 border-b border-border bg-surface-1/70 py-0 pl-4 pr-3.5 backdrop-blur-[8px]"
     >
       {/* Workspace switcher, only when more than one workspace exists. One
           workspace has nothing to switch to, and the chip showed a bare grid
@@ -436,15 +536,15 @@ export function Topbar() {
             setHealthOpen(false);
           }}
           title="Switch workspace"
-          className="flex flex-none items-center gap-2 rounded-control border border-border-2 bg-surface-1 px-[9px] py-[5px] hover:border-border-strong"
+          className="flex flex-none items-center gap-2 rounded-control border border-border-2 bg-surface-1 px-2 py-1 hover:border-border-strong"
         >
           <div
-            className="flex h-5 w-5 items-center justify-center rounded-[5px] text-[10px] font-bold text-white"
-            style={{ background: 'linear-gradient(135deg,#4b8bf5,#2c5fd0)' }}
+            className="flex h-5 w-5 items-center justify-center rounded-chip text-micro font-semibold text-white"
+            style={{ background: 'linear-gradient(135deg,rgb(var(--accent)),rgb(var(--accent-deep)))' }}
           >
             <WorkspaceGlyph name={ws} />
           </div>
-          <span className="whitespace-nowrap text-[12.5px] font-semibold">{ws || 'Workspace'}</span>
+          <span className="whitespace-nowrap text-body font-semibold">{ws || 'Workspace'}</span>
           <span className="flex text-faint">
             <ChevronDown size={12} />
           </span>
@@ -454,7 +554,7 @@ export function Topbar() {
       {/* workspace dropdown — only shown when multiple workspaces exist */}
       {wsOpen && workspaces.length > 1 && (
         <div ref={wsPanelRef} role="dialog" aria-label="Workspaces" className="absolute left-3.5 top-12 z-[33] w-64 animate-fadeUp rounded-panel border border-border-input bg-surface-card p-1.5 shadow-dropdown">
-          <div className="px-[9px] pb-1.5 pt-[7px] text-[10px] font-semibold uppercase tracking-[.06em] text-faint">
+          <div className="px-2 pb-1.5 pt-2 text-meta text-dim">
             Workspaces
           </div>
           {workspaces.map((w) => (
@@ -464,19 +564,18 @@ export function Topbar() {
                 setWs(w.name);
                 setWsOpen(false);
               }}
-              className="flex w-full items-center gap-[9px] rounded-control px-[9px] py-2 hover:bg-[#141b25]"
+              className="flex w-full items-center gap-2 rounded-control px-2 py-2 hover:bg-surface-3"
             >
               <div
-                className="flex h-[23px] w-[23px] items-center justify-center rounded-badge border border-border-strong text-[10.5px] font-bold text-text-2"
-                style={{ background: 'linear-gradient(135deg,#3a4250,#22272f)' }}
+                className="flex h-[23px] w-[23px] items-center justify-center rounded-chip border border-border-strong bg-surface-3 text-micro font-semibold text-text-2"
               >
                 <WorkspaceGlyph name={w.name} size={12} />
               </div>
-              <div className="min-w-0 flex-1 break-words text-left text-[12.5px] font-semibold">{w.name}</div>
+              <div className="min-w-0 flex-1 break-words text-left text-body font-semibold">{w.name}</div>
               <span
                 className="h-[7px] w-[7px] rounded-full"
                 title={w.env}
-                style={{ background: w.env === 'prod' ? '#3fb950' : '#f5a623' }}
+                style={{ background: w.env === 'prod' ? 'rgb(var(--success))' : 'rgb(var(--warn))' }}
               />
               {w.name === ws && (
                 <span className="flex text-accent">
@@ -485,8 +584,8 @@ export function Topbar() {
               )}
             </button>
           ))}
-          <div className="mt-[5px] border-t border-border-2 pt-[5px]">
-            <div className="flex w-full cursor-default items-center gap-[9px] rounded-control px-[9px] py-2 text-[12.5px] text-faint">
+          <div className="mt-1 border-t border-border-2 pt-1">
+            <div className="flex w-full cursor-default items-center gap-2 rounded-control px-2 py-2 text-body text-faint">
               <span className="flex w-[23px] justify-center">
                 <Settings size={14} />
               </span>
@@ -502,17 +601,29 @@ export function Topbar() {
       {/* breadcrumb */}
       {/* The breadcrumb never shrinks under an id: at 1100 px the box gave
           way and the id ran under the search field (round 3, T1). Only a
-          name may wrap, so only a name lets the box shrink. A shrink of 1
+          name may wrap, so only a name lets the box shrink. A name is the
+          longest breadcrumb: a rule name of 87 characters used four lines
+          at 1100 px with the second clock and left the bar of 52 px. The
+          name uses two lines at most. A longer name falls back to the id,
+          and the hover text holds the name (shell/crumbFit.ts, review
+          2026-12-06, shell S1). A shrink of 1
           took a part of a pixel from the box beside a search field that
           still had room, and "Campaign 1" wrapped at 1100 px with both
-          clocks (round 4, C5). With 0.001 the search field gives all its
-          room first, and then the name wraps. */}
+          clocks (round 4, C5). The search field has a shrink of one million
+          and a name has a shrink of 1, so the search field gives all its
+          room first: the share of the name is under 1/64 px, and the
+          browser rounds it to 0. Then the name wraps in its own column. A
+          shrink of 0.001 failed there: when the factors of the items that
+          can still shrink sum under 1, the browser takes only that part of
+          the overflow. A two-line hunt name kept its width, and the bar
+          pushed Ask soc-ai past the right edge at 1100 px (seams
+          2026-12-06, S5). */}
       <div
         data-testid="topbar-breadcrumb"
-        className={`flex items-center gap-[7px] text-[13px] text-dim ${crumb2Name ? 'min-w-0 shrink-[0.001]' : 'flex-none'}`}
+        className={`flex items-center gap-2 text-body text-dim ${shownName ? 'min-w-0 shrink' : 'flex-none'}`}
       >
         <span data-testid="topbar-crumb" className="whitespace-nowrap font-semibold text-text">
-          {crumb}
+          {crumbPage}
         </span>
         {crumb2 && (
           <>
@@ -520,47 +631,78 @@ export function Topbar() {
             {/* A name wraps and stays whole. An id stays on one line: at
                 1100 px the id of an investigation wrapped onto five lines
                 (dogfood 2026-11-17, N10). The search field gives way. */}
-            <span
-              data-testid="topbar-crumb2"
-              className={`text-dim ${crumb2Name ? 'min-w-0 break-words text-[12.5px]' : 'flex-none whitespace-nowrap font-mono text-[12px]'}`}
-              title={crumb2Name || crumb2Key ? crumb2 : undefined}
-            >
-              {crumb2Name ?? (crumb2Key ? 'machine' : crumb2)}
-            </span>
+            {crumb2Word ? (
+              <span
+                data-testid="topbar-crumb2"
+                className="flex-none whitespace-nowrap text-body text-dim"
+                title={named ? (named.title ?? named.name) : undefined}
+              >
+                {crumb2Word}
+              </span>
+            ) : crumb2Waits ? (
+              <span
+                data-testid="topbar-crumb2"
+                data-state="waits"
+                className="flex flex-none items-center"
+                title={crumb2}
+              >
+                <span className="sr-only">Reading the name</span>
+                <SkeletonBar width={120} height={10} />
+              </span>
+            ) : (
+              <span
+                ref={crumb2Ref}
+                data-testid="topbar-crumb2"
+                className={`text-dim ${shownName ? 'min-w-0 break-words text-body' : 'flex-none whitespace-nowrap font-mono text-meta'}`}
+                title={crumb2Title}
+              >
+                {shownName ?? (crumb2Key ? 'machine' : crumb2)}
+              </span>
+            )}
           </>
         )}
       </div>
 
       {/* command palette trigger. `ml-auto` pushes it right. A spacer box
-          cost one more gap of the bar at 1100 px. */}
+          cost one more gap of the bar at 1100 px.
+          The field has two forms: the whole field with its words and its
+          shortcut, or the icon alone. The border is on the inner box, and the
+          rule of index.css sets that box to the icon width where the words
+          hide. A box of 204 px held the icon and the key cap alone, and read
+          as a broken field (walk 3, 2026-12-06, shell-x8). Each control of
+          the bar is 32 px tall. */}
       <button
         onClick={openPalette}
         data-tour="search"
         {...{ [PALETTE_TRIGGER_ATTR]: '' }}
         title={`Search or jump to. The shortcut is ${paletteKeyLabel()}.`}
         data-testid="topbar-search"
-        className="topbar-search ml-auto flex min-w-[36px] shrink-[1000] cursor-text items-center gap-2 overflow-hidden rounded-control border border-border-2 bg-surface-1 px-2.5 py-1.5 text-faint hover:border-border-strong"
+        className="topbar-search group pointer-events-none ml-auto flex h-8 min-w-[36px] shrink-[1000000] cursor-text justify-end"
         style={{ width: 'clamp(170px,22vw,300px)' }}
       >
-        <span className="flex flex-none">
-          <Search size={14} />
-        </span>
-        {/* The field gives way first, and its parts hide whole as it
-            narrows: first the words, then the shortcut (index.css). The
-            title of the button states both. A viewport breakpoint did not
-            see the sidebar or the label of the Ask button (round 3, T1). */}
         <span
-          data-testid="topbar-search-words"
-          className="topbar-search-words flex-1 whitespace-nowrap text-left text-[12.5px]"
+          data-testid="topbar-search-box"
+          className="topbar-search-box pointer-events-auto flex h-8 w-full items-center gap-2 overflow-hidden rounded-control border border-border-2 bg-surface-1 px-2.5 text-faint transition-colors duration-120 ease-out group-hover:border-border-strong"
         >
-          Search or jump to
+          <span className="flex flex-none">
+            <Search size={14} />
+          </span>
+          {/* The parts hide whole as the field narrows (index.css). The title
+              of the button states both. A viewport breakpoint did not see the
+              sidebar or the label of the Ask button (round 3, T1). */}
+          <span
+            data-testid="topbar-search-words"
+            className="topbar-search-words flex-1 whitespace-nowrap text-left text-body"
+          >
+            Search or jump to
+          </span>
+          <kbd
+            data-testid="topbar-search-key"
+            className="topbar-search-key flex-none rounded-chip border border-border-input px-1 py-px font-mono text-micro text-dim"
+          >
+            {paletteKeyLabel()}
+          </kbd>
         </span>
-        <kbd
-          data-testid="topbar-search-key"
-          className="topbar-search-key flex-none rounded-[4px] border border-border-input px-[5px] py-px font-mono text-[10px] text-dim"
-        >
-          {paletteKeyLabel()}
-        </kbd>
       </button>
 
       {/* The time now in UTC, the clock of every absolute time on the page.
@@ -579,8 +721,10 @@ export function Topbar() {
         }}
         title={healthFailed ? `Upstream health. ${healthFailed}` : 'Upstream health'}
         data-state={healthState ?? undefined}
-        className="flex flex-none items-center gap-1.5 rounded-control border border-border-2 px-[9px] py-1.5 font-mono text-[11.5px] text-dim hover:border-border-strong hover:text-text"
+        className="flex h-8 flex-none items-center gap-1.5 rounded-control border border-border-2 px-2 text-meta text-dim hover:border-border-strong hover:text-text"
       >
+        {/* The label is words, so it is sans. Mono in the bar is for the
+            clock and the key cap only (review 2026-12-05, B4). */}
         <span
           className="h-1.5 w-1.5 rounded-full"
           style={{ background: healthColor, boxShadow: `0 0 8px ${healthColor}` }}
@@ -594,16 +738,16 @@ export function Topbar() {
           role="dialog"
           aria-label="Upstream health"
           className="absolute right-[150px] top-12 z-[33] w-[360px] animate-fadeUp overflow-hidden rounded-panel border border-border-input bg-surface-card shadow-dropdown">
-          <div className="border-b border-border-2 px-3.5 py-3 text-[13px] font-semibold">
+          <div className="border-b border-border-2 px-3.5 py-3 text-body font-semibold">
             Upstream health
           </div>
           {healthFailed && (
-            <div data-testid="health-failed" className="px-3.5 py-6 text-center text-[12px] text-warn">
+            <div data-testid="health-failed" className="px-3.5 py-6 text-center text-meta text-warn">
               {healthFailed} The console reads it again in 1 minute.
             </div>
           )}
           {!healthFailed && health === null && (
-            <div className="px-3.5 py-6 text-center text-[12px] text-faint"><LoadingInline>Checking</LoadingInline></div>
+            <div className="px-3.5 py-6 text-center text-meta text-faint"><LoadingInline>Checking</LoadingInline></div>
           )}
           {/* One term per thing: "the grid" is Security Onion and its
               Elasticsearch, and "the model gateway" serves the model. */}
@@ -617,16 +761,16 @@ export function Topbar() {
             const st = upstreamState(c);
             const color = UPSTREAM_COLOR[st];
             return (
-              <div key={label} className="flex gap-2.5 border-b border-border-faint px-3.5 py-[11px] last:border-0">
+              <div key={label} className="flex gap-2.5 border-b border-border-faint px-3.5 py-3 last:border-0">
                 <span
-                  className="mt-[5px] h-[7px] w-[7px] flex-none rounded-full"
+                  className="mt-1 h-[7px] w-[7px] flex-none rounded-full"
                   style={{ background: color, boxShadow: `0 0 7px ${color}` }}
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="text-[12.5px] font-semibold">
+                  <div className="text-body font-semibold">
                     {label} <span style={{ color }}>{st}</span>
                   </div>
-                  <div className="mt-0.5 break-words font-mono text-[10.5px] leading-[1.5] text-faint">
+                  <div className="mt-0.5 break-words text-meta text-faint">
                     {c.detail}
                   </div>
                 </div>
@@ -634,7 +778,7 @@ export function Topbar() {
             );
           })}
           {health?.pcap == null && health !== null && (
-            <div className="px-3.5 py-2.5 font-mono text-[10.5px] text-faint">
+            <div className="px-3.5 py-2.5 text-meta text-faint">
               PCAP fetch is off. The setting pcap_enabled is false.
             </div>
           )}
@@ -654,13 +798,19 @@ export function Topbar() {
         title={bellName}
         aria-label={bellName}
         data-tour="bell"
-        className="relative flex h-[34px] w-[34px] flex-none items-center justify-center rounded-control border border-border-2 text-dim hover:border-border-strong hover:text-text"
+        className="relative flex h-8 w-8 flex-none items-center justify-center rounded-control border border-border-2 text-dim hover:border-border-strong hover:text-text"
       >
         <Bell size={16} />
         {badge !== null && (
           <span
             data-testid="notif-badge"
-            className="absolute -right-[5px] -top-[5px] flex h-4 min-w-[16px] items-center justify-center rounded-lg border-2 border-surface-1 bg-danger px-[3px] font-mono text-[9px] font-bold text-white"
+            data-tone={badgeWaits ? 'waits' : 'threat'}
+            // A pill on the corner, clear of the glyph: at 11 px a square
+            // badge of 26 by 16 px at the old anchor covered the top of the
+            // bell (review 2026-12-05, R2).
+            className={`absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full border-2 border-surface-1 px-1 font-mono text-micro leading-none font-semibold tabular-nums ${
+              badgeWaits ? 'bg-warn text-bg' : 'bg-danger text-bg'
+            }`}
           >
             {badge}
           </span>
@@ -678,19 +828,24 @@ export function Topbar() {
           aria-label="Notifications"
           className="absolute right-[46px] top-12 z-[33] w-[332px] animate-fadeUp overflow-hidden rounded-panel border border-border-input bg-surface-card shadow-dropdown">
           <div className="flex flex-wrap items-baseline gap-2 border-b border-border-2 px-3.5 py-3">
-            <span className="text-[13px] font-semibold">Notifications</span>
-            {showSummary && (
-              <span data-testid="notif-summary" className="ml-auto text-[11.5px] text-faint">
-                {notificationSummary(needsYou.data ? need : needsYou.failed ? null : undefined, events.length, floor)}
+            <span className="text-body font-semibold">Notifications</span>
+            {/* The summary has a line of its own under the title: beside the
+                title it pushed Dismiss all to a second line (walk 3
+                2026-12-06, decide-x9). */}
+            {showSummary && summary && (
+              <span data-testid="notif-summary" className="order-last basis-full text-meta text-faint">
+                {summary}
               </span>
             )}
-            <DismissAllControl
-              compact
-              rows={events}
-              more={more}
-              needsYou={needsYou}
-              loadedAt={loadedAt}
-            />
+            <span className="ml-auto">
+              <DismissAllControl
+                compact
+                rows={events}
+                more={more}
+                needsYou={needsYou}
+                loadedAt={loadedAt}
+              />
+            </span>
           </div>
           {/* Every unit of the badge, part by part, with its scope. The panel
               listed 12 shadow hits under a badge of 309 (production
@@ -706,14 +861,14 @@ export function Topbar() {
               panel past the bottom of the window. */}
           <div className="max-h-[min(60vh,560px)] overflow-y-auto">
           {events.length === 0 && (
-            <div className="px-3.5 py-6 text-center text-[12px] text-faint">
-              {showNeedsYouBlock ? 'No other notifications.' : NO_NOTIFICATIONS}
+            <div className="px-3.5 py-6 text-center text-meta text-faint">
+              {notifsFailed ? BELL_READ_FAILED : showNeedsYouBlock ? 'No other notifications.' : NO_NOTIFICATIONS}
             </div>
           )}
           {events.map((nt) => {
             const body = (
               <>
-                <div className="text-[12.5px] leading-[1.45]">
+                <div className="text-body leading-[1.45]">
                   {/* The notice names a hunt by its whole head line. The
                       dropdown is narrow, so the browser clamps the title to
                       three lines and the hover holds the whole text. The
@@ -727,9 +882,9 @@ export function Topbar() {
                   <span
                     data-testid="bell-title"
                     className="break-words"
-                    title={formatNotificationTitle(nt.title)}
+                    title={notificationTitleWords(nt.title, nt.outcome)}
                   >
-                    {formatNotificationTitle(nt.title)}
+                    {notificationTitleWords(nt.title, nt.outcome)}
                   </span>
                   {/* How a hunt ended, from its outcome field. */}
                   {nt.outcome && (
@@ -747,24 +902,36 @@ export function Topbar() {
                     </>
                   )}
                 </div>
-                {formatNotificationWhen(nt.when) && (
-                  <div className="mt-[3px] font-mono text-[10.5px] text-faint">
-                    {formatNotificationWhen(nt.when)}
+                {nt.at ? (
+                  // Every time of the console is in UTC (owner decision),
+                  // as on the Notifications page. The bell read only "9h
+                  // ago" (review 2026-12-06, decide-f6). The age stays in
+                  // the hover text.
+                  <div
+                    data-testid="notification-at"
+                    title={formatNotificationWhen(nt.when) ?? undefined}
+                    className="mt-1 font-mono text-meta tabular-nums text-faint"
+                  >
+                    {utcStamp(nt.at)}
                   </div>
+                ) : (
+                  formatNotificationWhen(nt.when) && (
+                    <div className="mt-1 text-meta text-faint">{formatNotificationWhen(nt.when)}</div>
+                  )
                 )}
               </>
             );
             return (
               <div
                 key={nt.id}
-                className={`flex gap-2.5 border-b border-border-faint px-3.5 py-[11px] hover:bg-[#141b25]${nt.href ? ' cursor-pointer' : ''}`}
+                className={`flex gap-2.5 border-b border-border-faint px-3.5 py-3 hover:bg-surface-3${nt.href ? ' cursor-pointer' : ''}`}
                 /* A click anywhere on the row opens it, the way the old block
                    did; the body button below carries the keyboard path and
                    its click bubbles here. Dismiss stops the bubble. */
                 onClick={nt.href ? () => openNotif(nt) : undefined}
               >
                 <span
-                  className="mt-[5px] h-[7px] w-[7px] flex-none rounded-full"
+                  className="mt-1 h-[7px] w-[7px] flex-none rounded-full"
                   style={{ background: TONE[nt.tone], boxShadow: `0 0 7px ${TONE[nt.tone]}` }}
                 />
                 {/* The body is a real button when the row leads somewhere, so it
@@ -801,7 +968,7 @@ export function Topbar() {
           {more && (
             <button
               onClick={showMore}
-              className="w-full px-3.5 py-2 text-left text-[12px] font-semibold text-dim hover:bg-[#141b25] hover:text-text"
+              className="w-full px-3.5 py-2 text-left text-meta font-semibold text-dim hover:bg-surface-3 hover:text-text"
             >
               Show more
             </button>
@@ -812,7 +979,7 @@ export function Topbar() {
               navigate('/notifications');
               setNotifOpen(false);
             }}
-            className="w-full border-t border-border-2 px-3.5 py-2.5 text-left text-[12px] font-semibold text-accent hover:bg-[#141b25]"
+            className="w-full border-t border-border-2 px-3.5 py-2.5 text-left text-meta font-semibold text-accent hover:bg-surface-3"
           >
             View all notifications
           </button>

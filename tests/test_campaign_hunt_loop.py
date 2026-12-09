@@ -331,3 +331,31 @@ async def test_the_changes_of_a_merged_campaign_reach_the_campaign_that_took_it(
         await db.commit()
     # The hunt of the merged campaign counts for the campaign that took it.
     assert await _start(maker, now) == []
+
+
+# ── The hunt that a decision starts (lab round 2026-11-22, EX3b) ──────────
+
+
+async def _due(maker: async_sessionmaker[AsyncSession], campaign_id: int, now: datetime) -> bool:
+    async with maker() as db:
+        return await campaign_hunt.hunt_due(db, campaign_id, cap=2, now=now)
+
+
+async def test_hunt_due_is_the_rule_of_the_loop(
+    maker: async_sessionmaker[AsyncSession], console: StoreConsole
+) -> None:
+    """A reopen ends a close, and the change that the close held back starts a hunt (w15)."""
+    _run, campaign_id, _leads = await seed_campaign(maker)
+    now = utcnow()
+    assert await _due(maker, campaign_id, now) is False
+    await _set(maker, campaign_id, decision="closed")
+    await _change(maker, campaign_id, "party", now, names=["db-1"])
+    # NEGATIVE CONTROL: the close holds the change back, and the loop starts nothing.
+    assert await _due(maker, campaign_id, now) is False
+    assert await _start(maker, now) == []
+    # The analyst opens the campaign again. The change of machines is free.
+    await _set(maker, campaign_id, decision=None)
+    assert await _due(maker, campaign_id, now) is True
+    assert len(await _start(maker, now)) == 1
+    # NEGATIVE CONTROL: the hunt answers the change, so no second hunt is due.
+    assert await _due(maker, campaign_id, now) is False

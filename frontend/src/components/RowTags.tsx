@@ -2,12 +2,14 @@ import type { ReactNode } from 'react';
 import { MessageSquare } from 'lucide-react';
 
 import { AUTHORIZED_MARK, markHolds } from '../lib/authorizedActivity';
+import { errorDismissedTitle } from '../lib/errorDismissal';
 import { CHIP_AUTHORIZED_ACTIVITY, CHIP_SUBJECT_HUNT } from '../lib/tooltips';
 import type { InvestigationCampaign } from '../lib/api';
 import type { AuthorizationRef, DetectionKind, HuntKind } from '../lib/types';
 import { HuntKindBadge, KindBadge, RunClassChip, SyntheticEvalBadge } from './Badges';
 import { BacktestReplayChip } from './BacktestReplayChip';
 import { CampaignChip } from './campaign/CampaignChip';
+import { DataToken } from './ui/Chip';
 
 // ---------------------------------------------------------------------------
 // The tags column.
@@ -22,9 +24,10 @@ import { CampaignChip } from './campaign/CampaignChip';
 // ---------------------------------------------------------------------------
 
 /** The width of the tags column. The widest chip, "Synthetic evaluation
- *  data", is 154px and fits on one line. More chips wrap onto the next line
- *  in the cell. The Investigations list and the Alerts list fit a 1280px
- *  window with this width. */
+ *  data", is about 179px on one line, so its label wraps onto a second line
+ *  in the cell. More chips wrap onto the next line in the cell. The
+ *  Investigations list and the Alerts list fit a 1280px window with this
+ *  width. */
 export const TAGS_COLUMN = '160px';
 
 /** The tooltip on the column header. */
@@ -41,8 +44,9 @@ export function TagsHeader({ className = '' }: { className?: string }) {
   );
 }
 
-const CHIP =
-  'flex-none rounded-badge border border-border-2 bg-surface-2 px-[6px] py-[2px] font-mono text-[10.5px]';
+// A tag is a fact, not a state: plain text with no box (design system,
+// 2026-12-05, finding system-3). The words are no data, so they are sans.
+const CHIP = 'flex-none text-meta';
 
 export interface RowTagsProps {
   /** The test id of the cell. */
@@ -70,6 +74,10 @@ export interface RowTagsProps {
   counts?: ReactNode;
   /** An operator dismissed the failure. */
   dismissed?: boolean;
+  /** The time (ISO, UTC) and the actor of the Dismiss. The title of the chip
+   *  states both, as the line of the investigation page does. */
+  dismissedAt?: string | null;
+  dismissedBy?: string | null;
   /** A newer run replaced this run. The value is the tooltip. */
   superseded?: string | null;
   /** The controls that open a related run. */
@@ -99,6 +107,8 @@ export function RowTags({
   authorized,
   counts,
   dismissed,
+  dismissedAt,
+  dismissedBy,
   superseded,
   links,
   chatCount,
@@ -106,11 +116,14 @@ export function RowTags({
   return (
     <div data-testid={testId} className="flex min-w-0 flex-wrap items-center gap-1">
       {kind && <KindBadge kind={kind} />}
-      <CampaignChip campaign={campaign} testId={campaignTestId} />
+      <CampaignChip campaign={campaign} testId={campaignTestId} fit />
+      {/* The subject chip has the form of the type chip beside it. The row
+          read the chip "lead" beside the plain word "hunt" (review
+          2026-12-06, triage-w12). */}
       {subjectHunt && (
-        <span data-testid={subjectTestId} title={CHIP_SUBJECT_HUNT} className={`${CHIP} text-dim`}>
+        <DataToken testId={subjectTestId} title={CHIP_SUBJECT_HUNT} className="flex-none">
           hunt
-        </span>
+        </DataToken>
       )}
       {huntKind && <HuntKindBadge kind={huntKind} />}
       {depth && (
@@ -127,7 +140,7 @@ export function RowTags({
         <span
           data-testid="authorized-chip"
           title={`${CHIP_AUTHORIZED_ACTIVITY} The label is "${authorized.label}".`}
-          className={`${CHIP} border-accent text-accent`}
+          className={`${CHIP} text-text-2`}
         >
           {AUTHORIZED_MARK}
         </span>
@@ -135,7 +148,7 @@ export function RowTags({
       {counts}
       {dismissed && (
         <span
-          title="An operator dismissed this failure. The Dashboard does not count it."
+          title={errorDismissedTitle(dismissedAt, dismissedBy)}
           className={`${CHIP} text-faint`}
         >
           Dismissed
@@ -149,7 +162,7 @@ export function RowTags({
       {links}
       {(chatCount ?? 0) > 0 && (
         <span
-          className={`${CHIP} flex items-center gap-[4px] text-accent`}
+          className={`${CHIP} flex items-center gap-1 font-mono tabular-nums text-dim`}
           title={`${chatCount} chat message${chatCount === 1 ? '' : 's'}`}
         >
           <MessageSquare size={10} />

@@ -18,7 +18,7 @@ export function CampaignVerdictsDiffer({ members, embedded = false }: { members:
         <li
           key={m.runId}
           data-testid={`differs-${m.runId}`}
-          className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-[15px] py-2.5 text-[12.5px]"
+          className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-4 py-2.5 text-body"
         >
           <VerdictPill verdict={m.verdict} showConf={false} />
           <Link to={runHref(m.runId)} className="break-words text-accent hover:underline">

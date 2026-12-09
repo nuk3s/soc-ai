@@ -55,8 +55,8 @@ describe('recommended-actions pending count', () => {
         <Investigation inv={baseInv({ actions: [appliedAction] })} layout="page" />
       </MemoryRouter>,
     );
-    // header meta: "0 actions wait for you"
-    expect(screen.getByText(/0 actions wait for you/)).toBeTruthy();
+    // header meta: no count of zero, the plain sentence
+    expect(screen.getByTestId('actions-head').textContent).toBe('Nothing waits on you.');
     expect(screen.queryByText(/1 action waits for you/)).toBeNull();
   });
 
@@ -72,8 +72,41 @@ describe('recommended-actions pending count', () => {
         />
       </MemoryRouter>,
     );
-    expect(screen.getByText(/0 actions wait for you/)).toBeTruthy();
+    // The acknowledge stays open, so the head names it. "Nothing waits on
+    // you." stood above an enabled Acknowledge (review 2026-12-05, triage-f2).
+    // The head names the optional step. "No action waits on you." stood
+    // above two live buttons (review 2026-12-06, triage-y3).
+    expect(screen.getByTestId('actions-head').textContent).toBe(
+      'One optional step: acknowledge the alert in Security Onion.',
+    );
+    expect(screen.queryByText(/No action waits on you/)).toBeNull();
+    expect(screen.queryByText('Nothing waits on you.')).toBeNull();
     expect(screen.queryByText(/1 action waits for you/)).toBeNull();
+    // The write that waits on no one is no primary.
+    expect(screen.getByRole('button', { name: 'Acknowledge' })).toHaveAttribute('data-variant', 'secondary');
+  });
+
+  // Review 2026-12-05, triage-f2: one primary at most in the block.
+  it('draws one primary in the block when two actions wait', () => {
+    render(
+      <MemoryRouter>
+        <Investigation
+          inv={baseInv({
+            verdict: 'true_positive',
+            actions: [
+              { id: 'e1', title: 'Escalate to case', tag: 'escalate', rationale: 'Bad.', waits: true },
+              { id: 'c1', title: 'Add a comment', tag: 'comment', rationale: 'Note it.', waits: true },
+            ],
+          })}
+          layout="page"
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId('actions-head').textContent).toBe('2 actions wait for you');
+    const block = screen.getByTestId('recommended-actions');
+    expect(block.querySelectorAll('button[data-variant="primary"]')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Escalate to case' })).toHaveAttribute('data-variant', 'primary');
+    expect(screen.getByRole('button', { name: 'Add comment' })).toHaveAttribute('data-variant', 'secondary');
   });
 
   // NEGATIVE CONTROL. An action that the server rules as waiting still counts.
@@ -93,6 +126,9 @@ describe('recommended-actions pending count', () => {
       </MemoryRouter>,
     );
     expect(screen.getByText(/1 action waits for you/)).toBeTruthy();
+    // The action that waits holds the one primary. The other is secondary.
+    expect(screen.getByRole('button', { name: 'Escalate to case' })).toHaveAttribute('data-variant', 'primary');
+    expect(screen.getByRole('button', { name: 'Acknowledge' })).toHaveAttribute('data-variant', 'secondary');
   });
 
   it('still counts a genuinely un-executed action of an older server', () => {
@@ -142,7 +178,10 @@ describe('recommended actions of an investigation that a campaign holds', () => 
         <Investigation inv={baseInv({ verdict: 'true_positive', actions: [waiting], campaign })} layout="page" />
       </MemoryRouter>,
     );
-    expect(screen.getByText(/0 actions wait for you/)).toBeTruthy();
+    // The escalate stays open, so the head names it (triage-f2).
+    expect(screen.getByTestId('actions-head').textContent).toBe(
+      'One optional step: open a Security Onion case for the alert.',
+    );
     expect(screen.getByTestId('action-campaign')).toHaveTextContent('Decide on the campaign.');
   });
 
@@ -159,6 +198,8 @@ describe('recommended actions of an investigation that a campaign holds', () => 
         <Investigation inv={baseInv({ verdict: 'true_positive', actions: [blocked], campaign })} layout="page" />
       </MemoryRouter>,
     );
+    expect(screen.getByTestId('actions-head').textContent).toBe('Nothing waits on you.');
+    fireEvent.click(within(screen.getByTestId('locked-actions-fold')).getByRole('button'));
     const line = screen.getByTestId('action-campaign-case');
     expect(line).toHaveTextContent('Part of the campaign actor-a against web-1. Open the case on the campaign.');
     expect(within(line).getByRole('link', { name: 'Open the campaign' }).getAttribute('href')).toBe('/campaigns/7');

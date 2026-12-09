@@ -1,4 +1,3 @@
-import { GitBranch } from 'lucide-react';
 
 import { getLeadQuality, type LeadQualityWeek } from '../lib/api';
 import {
@@ -64,8 +63,8 @@ export function dismissalColumns(weeks: readonly LeadQualityWeek[]): string[] {
   return [...seen].sort();
 }
 
-const HEAD_CLASS = 'px-2 py-1.5 text-[10.5px] font-semibold uppercase tracking-[.05em] text-faint';
-const CELL_CLASS = 'px-2 py-1.5 font-mono text-[11.5px] tabular-nums text-dim';
+const HEAD_CLASS = 'label-caps px-2 py-1.5';
+const CELL_CLASS = 'px-2 py-1.5 font-mono text-meta tabular-nums text-dim';
 
 export function LeadQualityPanel() {
   const quality = useAsync(() => getLeadQuality(WEEKS), [], { refetchInterval: 300_000 });
@@ -76,13 +75,12 @@ export function LeadQualityPanel() {
   return (
     <Panel className="mt-4">
       <PanelHeader
-        icon={<GitBranch size={16} />}
         title={<span title={LEAD_QUALITY}>Lead quality</span>}
         right={<Freshness at={quality.lastUpdated} />}
       />
       {!data ? (
         quality.error ? (
-          <div className="px-[15px] py-3 text-[13px] text-dim">Could not read the lead quality.</div>
+          <div className="px-4 py-3 text-body text-dim">Could not read the lead quality.</div>
         ) : (
           <LoadingState label="Reading the lead quality" />
         )
@@ -92,18 +90,18 @@ export function LeadQualityPanel() {
               the constants. */}
           <div
             data-testid="lead-quality-rule"
-            className="border-b border-border-faint px-[15px] py-2 text-[12.5px] text-text-2"
+            className="border-b border-border-faint px-4 py-2 text-body text-text-2"
           >
             {data.rule}
           </div>
           <div
             data-testid="lead-quality-note"
-            className="border-b border-border-faint px-[15px] py-1.5 text-[11.5px] text-dim"
+            className="border-b border-border-faint px-4 py-1.5 text-meta text-dim"
           >
             {data.note}
           </div>
           {empty ? (
-            <div className="px-[15px] py-3 text-[12.5px] text-dim">
+            <div className="px-4 py-3 text-body text-dim">
               No lead formed in the window. The rule has produced nothing to read.
             </div>
           ) : (
@@ -115,7 +113,7 @@ export function LeadQualityPanel() {
                 >
                   <thead>
                     <tr>
-                      <th className={`${HEAD_CLASS} pl-[15px]`} title={QUALITY_WEEK}>
+                      <th className={`${HEAD_CLASS} pl-4`} title={QUALITY_WEEK}>
                         Week
                       </th>
                       <th className={HEAD_CLASS} title={QUALITY_FORMED}>
@@ -150,7 +148,7 @@ export function LeadQualityPanel() {
                         data-testid={`quality-week-${w.week}`}
                         className="border-t border-border-faint"
                       >
-                        <td className={`${CELL_CLASS} pl-[15px] text-text-2`}>{w.week}</td>
+                        <td className={`${CELL_CLASS} pl-4 text-text-2`}>{w.week}</td>
                         <td className={CELL_CLASS}>{w.formed}</td>
                         <td className={CELL_CLASS}>{w.hunted}</td>
                         <td className={CELL_CLASS}>{w.threat}</td>
@@ -172,7 +170,7 @@ export function LeadQualityPanel() {
                     so it states the window in words (R3-D15). */}
                 <div
                   data-testid="lead-quality-types-window"
-                  className="border-t border-border px-[15px] pt-2 text-[11.5px] text-dim"
+                  className="border-t border-border px-4 pt-2 text-meta text-dim"
                 >
                   {`By type: the leads that formed in the ${WEEKS} weeks above.`}
                 </div>
@@ -182,7 +180,7 @@ export function LeadQualityPanel() {
                 >
                   <thead>
                     <tr>
-                      <th className={`${HEAD_CLASS} pl-[15px]`} title={QUALITY_TYPES}>
+                      <th className={`${HEAD_CLASS} pl-4`} title={QUALITY_TYPES}>
                         Types
                       </th>
                       <th className={HEAD_CLASS} title={QUALITY_TYPES_FORMED}>
@@ -206,7 +204,7 @@ export function LeadQualityPanel() {
                         data-testid={`quality-types-${i}`}
                         className="border-t border-border-faint"
                       >
-                        <td className={`${CELL_CLASS} pl-[15px] text-text-2`}>{typesLabel(t.types)}</td>
+                        <td className={`${CELL_CLASS} pl-4 text-text-2`}>{typesLabel(t.types)}</td>
                         <td className={CELL_CLASS}>{t.formed}</td>
                         <td className={CELL_CLASS}>{t.dismissed}</td>
                         <td className={CELL_CLASS}>{t.closed_by_hunt}</td>

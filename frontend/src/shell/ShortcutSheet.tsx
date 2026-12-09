@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { KeyHelpOverlay, onAlertsPage } from '../components/KeyHelpOverlay';
 import { isEditableTarget } from '../lib/triageKeys';
 import { useModalSurface } from '../lib/useModalSurface';
+import { useRegisteredRowKeys } from './pageKeys';
 import { returnFocusTarget } from './platform';
 import { useShell } from './ShellContext';
 
@@ -13,6 +14,8 @@ import { useShell } from './ShellContext';
 export function ShortcutSheet() {
   const { shortcutsOpen, openShortcuts, closeShortcuts, modalOpen } = useShell();
   const panelRef = useRef<HTMLDivElement>(null);
+  // The row keys of the open page (shell/pageKeys.ts).
+  const registered = useRegisteredRowKeys();
   // Where the focus goes on close. A sheet opened from the keyboard with
   // nothing focused gave the focus back to BODY (H1-D19). Set before the
   // modal surface below moves the focus into the sheet.
@@ -49,5 +52,13 @@ export function ShortcutSheet() {
   }, [shortcutsOpen, modalOpen, openShortcuts]);
 
   if (!shortcutsOpen) return null;
-  return <KeyHelpOverlay onClose={closeShortcuts} panelRef={panelRef} rowKeys={onAlertsPage()} />;
+  return (
+    <KeyHelpOverlay
+      onClose={closeShortcuts}
+      panelRef={panelRef}
+      rowKeys={onAlertsPage()}
+      pageKeys={registered?.keys}
+      pageNote={registered?.note}
+    />
+  );
 }

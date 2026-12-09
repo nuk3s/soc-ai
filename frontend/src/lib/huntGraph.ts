@@ -25,7 +25,9 @@ export const MAX_MAP_HOSTS = 150;
 
 export const HUNT_COLOR = {
   gap: '#6b7484',
-  observation: '#6b87a8',
+  // The observation wore '#6b87a8', the color of a low threat, so one color
+  // carried two meanings on the hunt page (O8). A muted teal is on no ramp.
+  observation: '#4f9d98',
   internal: '#7ba893',
   external: '#a78bfa',
   name: '#4b8bf5',
@@ -114,6 +116,13 @@ export function huntHosts(findings: HuntFinding[], affectedHosts: string[] = [])
   );
 }
 
+/** The id of the card of finding `ordinal` (0-based) on the hunt page. A
+ *  finding node of the map and "What waits on you" link to it, and the page
+ *  scrolls there. */
+export function findingCardId(ordinal: number): string {
+  return `hunt-finding-${ordinal + 1}`;
+}
+
 export function findingNodeId(i: number): string {
   return `finding:${i}`;
 }
@@ -121,7 +130,15 @@ export function hostNodeId(h: string): string {
   return `host:${h}`;
 }
 
-export function huntGraphView(findings: HuntFinding[], affectedHosts: string[] = []): HuntMap {
+/** The map of a hunt. `ordinals` holds the number of each finding on its card,
+ *  0-based: the page charts no failed query, so the list position and the
+ *  card number can differ. Without it the list position answers. A finding
+ *  node links to its card, and the page scrolls there. */
+export function huntGraphView(
+  findings: HuntFinding[],
+  affectedHosts: string[] = [],
+  ordinals?: readonly number[],
+): HuntMap {
   const ranked = huntHosts(findings, affectedHosts);
   const drawn = ranked.slice(0, MAX_MAP_HOSTS);
   const hostsCut = ranked.length - drawn.length;
@@ -136,12 +153,13 @@ export function huntGraphView(findings: HuntFinding[], affectedHosts: string[] =
   const onMap = new Set(drawn.map((s) => s.host));
 
   const maxCount = drawn.reduce((m, s) => Math.max(m, s.count), 0);
-  const maxCites = findings.reduce((m, f) => Math.max(m, f.citations.length), 0);
 
   const nodes: GraphNodeView[] = [];
   const edges: GraphEdgeView[] = [];
 
-  findings.forEach((f, i) => {
+  findings.forEach((f, at) => {
+    // The number of the card, so the map and the cards read one F number.
+    const i = ordinals?.[at] ?? at;
     const sev = sevKey(f.severity);
     const cat = category(f);
     const color =
@@ -154,15 +172,22 @@ export function huntGraphView(findings: HuntFinding[], affectedHosts: string[] =
       size: 30,
       color,
       lines: [
-        ...wrapLabel(f.title || `Finding ${i + 1}`, 26).map((text) => ({ text, tone: 'primary' as const })),
-        { text: `${sev} · ${CATEGORY_WORD[cat]}`, tone: cat === 'threat' ? ('threat' as const) : ('secondary' as const) },
+        // The title is a sentence, so it reads in sans. The meta line is
+        // data, in mono (round 3, H11). The meta line is dim: the node states
+        // the severity in its color and the edge states the threat in red.
+        // A red "medium · threat" under an amber node gave one finding two
+        // colors (review 2026-12-06, hunt-w15).
+        ...wrapLabel(f.title || `Finding ${i + 1}`, 28).map((text) => ({ text, tone: 'primary' as const, prose: true })),
+        { text: `${sev} · ${CATEGORY_WORD[cat]}`, tone: 'secondary' as const },
       ],
       dim: !hosts.some((h) => onMap.has(h)),
+      href: `#${findingCardId(i)}`,
       tooltip: [
         `F${i + 1}: ${f.title}`,
         `${SEVERITY[sev].label} severity. Category: ${CATEGORY_WORD[cat]}.`,
         hosts.length ? `Names ${plural(hosts.length, 'host')}: ${hosts.join(', ')}.` : 'Names no host.',
         `Cites ${plural(f.citations.length, 'document')}.`,
+        'Select it to go to its card.',
       ],
     });
     for (const h of hosts) {
@@ -171,7 +196,11 @@ export function huntGraphView(findings: HuntFinding[], affectedHosts: string[] =
         id: `${findingNodeId(i)}->${h}`,
         source: findingNodeId(i),
         target: hostNodeId(h),
-        width: maxCites > 0 ? sqrtScale(f.citations.length, maxCites, 1.5, 5) : 2,
+        // A threat edge is 2 px in the danger tone, and every other edge 1 px
+        // in the neutral tone. The width counted the cited documents, and a
+        // threat edge of 5 px in full red was the loudest mark of the page
+        // (round 3, H11). The hover still counts the documents.
+        width: cat === 'threat' ? 2 : 1,
         color: cat === 'threat' ? HUNT_COLOR.threat : HUNT_COLOR.line,
         threat: cat === 'threat',
         arrows: 'none',
@@ -230,10 +259,10 @@ export function huntGraphView(findings: HuntFinding[], affectedHosts: string[] =
     legend.push({ kind: 'node', label: 'affected, no finding names it', color: HUNT_COLOR.unnamed, shape: 'circle' });
   }
   if (edges.some((e) => e.threat)) {
-    legend.push({ kind: 'line', label: 'a threat finding names this host', color: HUNT_COLOR.threat, width: 2.5 });
+    legend.push({ kind: 'line', label: 'a threat finding names this host', color: HUNT_COLOR.threat, width: 2 });
   }
+  legend.push({ kind: 'note', label: 'Select a finding to go to its card' });
   legend.push({ kind: 'note', label: 'Host size: findings that name it' });
-  legend.push({ kind: 'note', label: 'Line width: documents the finding cites' });
 
   return {
     view: { nodes, edges, legend, layout: { mode: 'force' } },

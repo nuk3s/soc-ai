@@ -2,7 +2,8 @@
 // works. Sometimes it is a collapsible bubble, sometimes it is a panel.").
 //
 // What these pin about the Ask soc-ai panel, scope by scope:
-//   * one button opens it, and its label names the object the page shows;
+//   * one button opens it; its label is one on every page, and its name and
+//     the scope line of the panel name the object the page shows;
 //   * each scope keeps its own thread, and its draft survives a close;
 //   * the general scope is one thread on every page;
 //   * focus moves into the input on open and back to the opener on close,
@@ -27,6 +28,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 
 import { getGeneralChat, getHostChat, postGeneralChat, postHostChat } from '../lib/api';
 import { ScopedPage, WithChat } from '../test/chatHarness';
+import { AskSocAiButton } from './AskPanel';
 import { Drawer } from './Drawer';
 
 // TEST-NET-1 (RFC 5737). The leak gate reads tests too.
@@ -41,10 +43,19 @@ const thread = (messages: ChatThread['messages'], over: Partial<ChatThread> = {}
 const said = (text: string): ChatThread['messages'][number] => ({ role: 'assistant', text });
 
 /** Two plain pages, two host pages, and links between them. */
-function App({ generalEnabled = true, at = '/alerts' }: { generalEnabled?: boolean; at?: string }) {
+function App({
+  generalEnabled = true,
+  at = '/alerts',
+  children,
+}: {
+  generalEnabled?: boolean;
+  at?: string;
+  children?: React.ReactNode;
+}) {
   return (
     <MemoryRouter initialEntries={[at]}>
       <WithChat generalEnabled={generalEnabled}>
+        {children}
         <nav>
           <Link to="/alerts">Alerts page</Link>
           <Link to="/hunts">Hunts page</Link>
@@ -93,16 +104,89 @@ describe('the button', () => {
     expect(screen.queryByRole('button', { name: 'Ask soc-ai' })).toBeNull();
   });
 
-  // Round 4, C5: with no room the top bar hides the words "about this host"
-  // whole (index.css). The name of the button keeps the full label.
-  it('keeps the words about the object in their own part and the full name', () => {
+  // Review 2026-12-05, system-14: the button reads "Ask soc-ai" on every page
+  // and keeps one width, so the top bar does not move. The accessible name
+  // and the title keep the object, and the panel names it in its scope line.
+  it('shows one label on every page and keeps the object in its name', () => {
     render(<App />);
-    expect(screen.getByRole('button', { name: 'Ask soc-ai' }).querySelector('.topbar-ask-about')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Ask soc-ai' }).textContent).toBe('Ask soc-ai');
     go('Host A page');
     const button = screen.getByRole('button', { name: 'Ask soc-ai about this host' });
-    expect(button.querySelector('.topbar-ask-about')?.textContent).toBe(' about this host');
-    expect(button.textContent).toBe('Ask soc-ai about this host');
+    expect(button.textContent).toBe('Ask soc-ai');
     expect(button.getAttribute('title')).toMatch(/^Ask soc-ai about this host\. The shortcut is /);
+    fireEvent.click(button);
+    expect(screen.getByTestId('ask-scope-title').textContent).toBe('This host');
+    const name = screen.getByTestId('ask-scope-name');
+    expect(name.textContent).toBe('web-01');
+    // The name is a line of sans text, not a mono token in the title row.
+    expect(name.className).not.toMatch(/font-mono/);
+    expect(name.parentElement?.getAttribute('data-testid')).toBe('ask-scope');
+  });
+
+  // Seams 2026-12-06, S4: the copy in the alert drawer toolbar was the
+  // loudest control there, and the toolbar wrapped. The drawer copy is quiet
+  // and small. The top bar copy keeps the secondary look.
+  it('has a quiet copy for a drawer toolbar, and the top bar keeps its look', () => {
+    render(
+      <App>
+        <div data-testid="drawer-toolbar">
+          <AskSocAiButton quiet />
+        </div>
+      </App>,
+    );
+    const [top, drawer] = screen.getAllByRole('button', { name: 'Ask soc-ai' });
+    expect(top).toHaveAttribute('data-variant', 'secondary');
+    expect(top.querySelector('svg')?.getAttribute('class')).toContain('text-accent');
+    expect(drawer.closest('[data-testid="drawer-toolbar"]')).not.toBeNull();
+    expect(drawer).toHaveAttribute('data-variant', 'quiet');
+    expect(drawer.querySelector('svg')?.getAttribute('class') ?? '').not.toContain('text-accent');
+  });
+
+  it('holds its place while the chat is not available, so the bar does not move', () => {
+    render(<App generalEnabled={false} />);
+    const holder = screen.getByTestId('ask-placeholder');
+    expect(holder.className).toMatch(/\binvisible\b/);
+    expect(holder.getAttribute('aria-hidden')).toBe('true');
+    expect((holder as HTMLButtonElement).disabled).toBe(true);
+    go('Host A page');
+    expect(screen.queryByTestId('ask-placeholder')).toBeNull();
+  });
+
+  // Walk 3 (2026-12-06, shell-x2): below the dock width the panel lies over
+  // the page and draws no dim. The page stays live and bright, because the
+  // chat is about that page. The drawer shadow keeps the panel as a layer, and
+  // it hides where the panel docks (1652 px with the sidebar open).
+  it('draws no dim over the page and keeps the shadow below the dock width', () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Ask soc-ai' }));
+    expect(screen.queryByTestId('ask-dim')).toBeNull();
+    const panel = document.querySelector('[data-ask-panel]')!;
+    expect(panel.className).toMatch(/shadow-drawer/);
+    expect(panel.className).toMatch(/min-\[1652px\]:shadow-none/);
+    expect(panel.className).not.toMatch(/min-\[1440px\]/);
+  });
+
+  // Walk 4 (2026-12-07, shell-y1): over the page the panel covered the
+  // search, the clock, the health chip and the bell. Below the dock width it
+  // starts under the top bar. Where it docks it takes the whole height.
+  it('starts under the top bar below the dock width', () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Ask soc-ai' }));
+    const classes = document.querySelector('[data-ask-panel]')!.className.split(/\s+/);
+    expect(classes).toContain('top-[52px]');
+    expect(classes).toContain('min-[1652px]:top-0');
+    expect(classes).not.toContain('top-0');
+  });
+
+  it('hides the shadow from 1440 px when the sidebar is collapsed', () => {
+    localStorage.setItem('soc-ai:navCollapsed', '1');
+    try {
+      render(<App />);
+      fireEvent.click(screen.getByRole('button', { name: 'Ask soc-ai' }));
+      expect(document.querySelector('[data-ask-panel]')!.className).toMatch(/min-\[1440px\]:shadow-none/);
+    } finally {
+      localStorage.removeItem('soc-ai:navCollapsed');
+    }
   });
 
   it('is absent on a page with no object when the general chat is off', () => {

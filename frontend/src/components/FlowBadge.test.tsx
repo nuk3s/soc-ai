@@ -50,6 +50,21 @@ describe('FlowBadge names each end', () => {
     );
   });
 
+  // triage-w12 (review 2026-12-06). In the narrow column of Investigations
+  // the role words wrapped one pair to six lines. With labels off the badge
+  // prints the addresses and keeps the names and the roles in the hover.
+  it('prints the addresses only with labels off, and keeps the words in the hover', async () => {
+    render(<FlowBadge src="10.20.30.5" dst="10.40.50.8" labels={false} />);
+    await waitFor(() =>
+      expect(screen.getByTestId('flow-badge').getAttribute('title')).toBe(
+        'ws-01 (workstation) 10.20.30.5 → mainsrv (domain controller) 10.40.50.8',
+      ),
+    );
+    expect(screen.getByTestId('flow-src').textContent).toBe('10.20.30.5');
+    expect(screen.getByTestId('flow-dst').textContent).toBe('10.40.50.8');
+    expect(screen.queryByTestId('host-label')).toBeNull();
+  });
+
   it('marks a guessed role and prints a role with no name in brackets', async () => {
     render(<FlowBadge src="10.20.30.5" dst="10.40.50.7" />);
     await waitFor(() => expect(screen.getByTestId('flow-dst').textContent).toBe('(server, guess)10.40.50.7'));
@@ -133,10 +148,13 @@ describe('the source and the destination keep one colour', () => {
     const [groupRow, eventRow] = screen.getAllByTestId('flow-badge');
     const tone = (badge: HTMLElement, end: string) => {
       const value = within(within(badge).getByTestId(end)).getByText(end === 'flow-src' ? '10.20.30.5' : '10.40.50.8');
-      return value.className.split(' ').filter((c) => c.startsWith('text-mono-'));
+      return value.className.split(' ').filter((c) => c.startsWith('text-') && c !== 'text-meta');
     };
-    expect(tone(groupRow, 'flow-src')).toEqual(['text-mono-amber']);
-    expect(tone(groupRow, 'flow-dst')).toEqual(['text-mono-green']);
+    // Both ends are neutral data: amber means a wait and green a healthy
+    // state (review 2026-12-05, triage-f8). The arrow states the direction.
+    expect(tone(groupRow, 'flow-src')).toEqual(['text-text-2']);
+    expect(tone(groupRow, 'flow-dst')).toEqual(['text-text-2']);
+    expect(groupRow.innerHTML).not.toMatch(/text-mono-(amber|green)/);
     expect(tone(eventRow, 'flow-src')).toEqual(tone(groupRow, 'flow-src'));
     expect(tone(eventRow, 'flow-dst')).toEqual(tone(groupRow, 'flow-dst'));
     // The port prints once, against the destination of the event row.

@@ -328,7 +328,7 @@ def test_with_the_grid_down_the_decision_acknowledges_nothing(client: TestClient
     assert row.detail is not None and row.detail["unread"] is True
     assert open_ids(client) == {first}
     page = client.get("/api/v1/rule-decisions").json()
-    assert page == {"standing": [], "ended": []}
+    assert page == {"standing": [], "ended": [], "leftOpen": []}
 
 
 def test_a_failed_write_counts_and_leaves_its_investigation_open(client: TestClient) -> None:

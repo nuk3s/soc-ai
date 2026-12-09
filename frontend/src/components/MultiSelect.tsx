@@ -23,9 +23,13 @@ export function MultiSelect({ label, icon, options, value, onChange }: MultiSele
   const count = value.length;
   const active = count > 0;
 
-  const triggerStyle = active
-    ? { borderColor: 'rgba(75,139,245,.5)', background: 'rgba(75,139,245,.08)', color: '#cfe0ff' }
-    : { borderColor: '#1c232e', background: '#0b0e13', color: '#8b94a3' }; // border-2 / surface-1 / dim
+  // One height in a filter row: 32 px and weight 500, as the Button of size
+  // md. The trigger was 36 px and weight 600 beside 28 px time segments, with
+  // hex colors outside the tokens (walk 3, 2026-12-06, shell-x3). An active
+  // filter is a selection, so it takes the accent.
+  const tone = active
+    ? 'border-accent/50 bg-accent/[0.08] text-text'
+    : 'border-border-2 bg-surface-1 text-dim hover:border-border-strong';
 
   return (
     <div className="relative" onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); }}>
@@ -33,8 +37,8 @@ export function MultiSelect({ label, icon, options, value, onChange }: MultiSele
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className="relative flex items-center gap-1.5 rounded-control border pl-[11px] pr-7 text-[12.5px] font-semibold"
-        style={{ ...triggerStyle, paddingTop: '7px', paddingBottom: '7px' }}
+        data-testid="multiselect-trigger"
+        className={`relative flex h-8 items-center gap-1.5 rounded-control border pl-3 pr-7 text-body font-medium transition-colors duration-120 ease-out ${tone}`}
       >
         {icon}
         <span>{active ? `${label} · ${count}` : label}</span>
@@ -51,13 +55,13 @@ export function MultiSelect({ label, icon, options, value, onChange }: MultiSele
             onClick={() => setOpen(false)}
           />
           {/* popover */}
-          <div className="absolute left-0 top-[calc(100%+6px)] z-40 min-w-[160px] animate-fadeUp rounded-panel border border-border-2 bg-surface-1 p-1.5 shadow-[0_12px_40px_rgba(0,0,0,.5)]">
+          <div className="absolute left-0 top-[calc(100%+6px)] z-40 min-w-[160px] animate-fadeUp rounded-panel border border-border-2 bg-surface-1 p-1.5 shadow-dropdown">
             {options.map((opt) => {
               const checked = value.includes(opt.value);
               return (
                 <label
                   key={opt.value}
-                  className="flex cursor-pointer items-center gap-2 rounded-[5px] px-2.5 py-[6px] text-[12.5px] hover:bg-surface-hover"
+                  className="flex cursor-pointer items-center gap-2 rounded-chip px-2.5 py-1.5 text-body hover:bg-surface-hover"
                 >
                   <input
                     type="checkbox"

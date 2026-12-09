@@ -1,5 +1,5 @@
 import type { CampaignChange } from '../../lib/api';
-import { changeSentence } from '../../lib/campaignWords';
+import { EXCLUSION_LIFTED, changeSentence, liftedExclusions } from '../../lib/campaignWords';
 import { stageColor } from '../../lib/campaignViz';
 import { UtcTime } from '../UtcTime';
 
@@ -33,23 +33,31 @@ function dotColor(c: CampaignChange): string {
 export function CampaignChanges({
   changes,
   labels = {},
+  members,
+  excluded,
 }: {
   changes: readonly CampaignChange[];
   /** The label of each investigation, by its id, for the changes that name one. */
   labels?: Readonly<Record<string, string>>;
+  /** The investigations that the campaign holds now. With `excluded`, an
+   *  exclusion that no longer holds states it (objects-4). */
+  members?: ReadonlySet<string>;
+  /** The investigations that are excluded now. */
+  excluded?: ReadonlySet<string>;
 }) {
+  const lifted = members && excluded ? liftedExclusions(changes, members, excluded) : new Set<number>();
   return (
-    <ol data-testid="campaign-changes" className="flex flex-col px-[15px] py-2">
+    <ol data-testid="campaign-changes" className="flex flex-col px-4 py-2">
       {changes.map((c) => (
         <li
           key={c.id}
           data-testid="campaign-change"
           data-type={c.type}
-          className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-border-faint py-1.5 last:border-b-0"
+          className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b border-border-2 py-1.5 last:border-b-0"
         >
           <span
             data-testid="campaign-change-at"
-            className="w-[150px] flex-none whitespace-nowrap font-mono text-[11.5px] text-faint"
+            className="w-[150px] flex-none whitespace-nowrap font-mono text-meta text-faint"
           >
             <UtcTime iso={c.at} seconds={false} />
           </span>
@@ -60,8 +68,14 @@ export function CampaignChanges({
               className="h-[7px] w-[7px] flex-none translate-y-[-1px] rounded-full"
               style={{ background: dotColor(c) }}
             />
-            <span data-testid="campaign-change-words" className="min-w-0 break-words text-[12.5px] text-text-2">
+            <span data-testid="campaign-change-words" className="min-w-0 break-words text-body text-text-2">
               {changeSentence(c, labels)}
+              {lifted.has(c.id) && (
+                <span data-testid="campaign-change-lifted" className="text-dim">
+                  {' '}
+                  {EXCLUSION_LIFTED}
+                </span>
+              )}
             </span>
           </span>
         </li>

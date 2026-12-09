@@ -100,7 +100,7 @@ describe('the same-flow chip', () => {
     fireEvent.click(within(pop).getByRole('button', { name: `Show ${WMI}` }));
     expect(onShow).toHaveBeenCalledWith(expect.objectContaining({ name: WMI, kind: 'suricata' }));
     fireEvent.click(chip);
-    fireEvent.click(within(screen.getByTestId('same-flow-popover')).getByRole('button', { name: `Open the report of ${WMI}` }));
+    fireEvent.click(within(screen.getByTestId('same-flow-popover')).getByRole('button', { name: `Open the investigation of ${WMI}` }));
     expect(onOpen).toHaveBeenCalledWith('inv-wmi');
   });
 

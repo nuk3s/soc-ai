@@ -25,23 +25,31 @@ export function findingRows(members: readonly CampaignMember[]): CampaignMember[
 export function CampaignFindings({ members }: { members: CampaignMember[] }) {
   const rows = findingRows(members);
   if (rows.length === 0) return null;
+  // A column with no value in any row shows no head. The heads Impact and
+  // Stage stood over five empty cells (walk 3, objects-x13).
+  const impact = rows.some((m) => m.impact);
+  const stage = rows.some((m) => m.stage);
   return (
     <div className="overflow-x-auto">
-      <table data-testid="campaign-findings" className="w-full text-[12.5px]">
-        <thead className="border-b border-border bg-surface-2 text-[10.5px] uppercase tracking-[.06em] text-faint">
+      <table data-testid="campaign-findings" className="w-full text-body">
+        <thead className="label-caps border-b border-border bg-surface-2">
           <tr>
-            <th scope="col" className="px-[15px] py-2 text-left font-semibold">
+            <th scope="col" className="px-4 py-2 text-left font-semibold">
               Time
             </th>
             <th scope="col" className={TH}>
               Finding
             </th>
-            <th scope="col" className={TH}>
-              Impact
-            </th>
-            <th scope="col" className="px-[15px] py-2 text-left font-semibold">
-              Stage
-            </th>
+            {impact && (
+              <th scope="col" className={TH}>
+                Impact
+              </th>
+            )}
+            {stage && (
+              <th scope="col" className="px-4 py-2 text-left font-semibold">
+                Stage
+              </th>
+            )}
           </tr>
         </thead>
         <tbody>
@@ -51,7 +59,7 @@ export function CampaignFindings({ members }: { members: CampaignMember[] }) {
               data-testid={`finding-${m.runId}`}
               className="border-b border-border-faint align-top last:border-b-0"
             >
-              <td className="whitespace-nowrap px-[15px] py-2.5 font-mono text-[11.5px] text-text-2">
+              <td className="whitespace-nowrap px-4 py-2.5 font-mono text-meta text-text-2">
                 {m.eventAt ? utcStamp(m.eventAt, { seconds: true }) : <span className={UNKNOWN_TONE}>{UNKNOWN}</span>}
               </td>
               <td className="min-w-[14rem] px-2.5 py-2.5">
@@ -63,17 +71,19 @@ export function CampaignFindings({ members }: { members: CampaignMember[] }) {
                   <div className="mt-0.5">
                     <Link
                       to={`/hunts/${encodeURIComponent(m.huntId)}`}
-                      className="text-[11.5px] font-semibold text-accent hover:underline"
+                      className="text-meta font-semibold text-accent hover:underline"
                     >
                       {VIEW_HUNT}
                     </Link>
                   </div>
                 )}
               </td>
-              <td className="px-2.5 py-2.5">{m.impact && <ImpactChip impact={m.impact} />}</td>
-              <td data-testid="finding-stage" className="px-[15px] py-2.5 text-text-2">
-                {m.stage && stageLabel(m.stage)}
-              </td>
+              {impact && <td className="px-2.5 py-2.5">{m.impact && <ImpactChip impact={m.impact} />}</td>}
+              {stage && (
+                <td data-testid="finding-stage" className="px-4 py-2.5 text-text-2">
+                  {m.stage && stageLabel(m.stage)}
+                </td>
+              )}
             </tr>
           ))}
         </tbody>

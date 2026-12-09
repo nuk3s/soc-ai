@@ -9,11 +9,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
   getLeads: vi.fn(),
-  getLeadCount: vi.fn(),
+  getLeadCounts: vi.fn(),
   getNeedsYou: vi.fn(),
 }));
 
-import { getLeadCount, getLeads, getNeedsYou, type Lead } from '../lib/api';
+import { getLeadCounts, getLeads, getNeedsYou, type Lead } from '../lib/api';
+import { leadCountsOf } from '../test/leadCounts';
 import { LeadsStrip, leadsHref } from './LeadsStrip';
 
 const iso = new Date(Date.now() - 3_600_000).toISOString();
@@ -35,9 +36,9 @@ const LEAD: Lead = {
 
 beforeEach(() => {
   vi.mocked(getLeads).mockReset().mockResolvedValue([LEAD]);
-  vi.mocked(getLeadCount)
+  vi.mocked(getLeadCounts)
     .mockReset()
-    .mockImplementation(async (status = 'open', query) => ({ status, entity: query?.entity ?? null, total: 1 }));
+    .mockImplementation(async (query) => leadCountsOf(() => 1, query));
   vi.mocked(getNeedsYou).mockReset().mockRejectedValue(new Error('offline'));
 });
 
@@ -53,8 +54,14 @@ describe('the leads link of a host', () => {
     expect(leadsHref('192.0.2.10', 'dc01')).toBe(
       '/hunts?lead_entity=192.0.2.10&lead_entity_label=dc01&leads=all#leads',
     );
-    // The heading holds on one line.
-    expect(screen.getByTestId('leads-heading').className).toContain('whitespace-nowrap');
+    // The name of the list holds on one line. The head is the SectionHead
+    // of the console: an h2 with the count and the window in the note
+    // (seams Y4).
+    const title = screen.getByTestId('leads-title');
+    expect(title.tagName).toBe('H2');
+    expect(title.textContent).toBe('Leads on this host');
+    expect(title.querySelector('.whitespace-nowrap')).not.toBeNull();
+    expect(screen.getByTestId('leads-heading').hasAttribute('data-section-head')).toBe(true);
   });
 });
 
@@ -73,7 +80,7 @@ describe('the Hunts page with a host filter', () => {
     const chip = await screen.findByTestId('leads-entity-filter');
     expect(chip.textContent).toContain('Host: dc01');
     await waitFor(() => expect(getLeads).toHaveBeenCalledWith('all', { entity: '192.0.2.10' }));
-    expect(getLeadCount).toHaveBeenCalledWith('all', { entity: '192.0.2.10' });
+    expect(getLeadCounts).toHaveBeenCalledWith({ entity: '192.0.2.10' });
   });
 
   it('clears the filter from its chip', async () => {

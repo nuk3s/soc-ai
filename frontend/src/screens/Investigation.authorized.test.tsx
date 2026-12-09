@@ -57,6 +57,9 @@ const mount = (i: Inv) =>
 
 afterEach(cleanup);
 
+/** Open the overflow menu of the brief, which holds the record (triage-7). */
+const openMore = () => fireEvent.click(screen.getByTestId('investigation-more'));
+
 describe('the authorized activity of a run', () => {
   it('shows the mark, the label, the analyst and the expiry, and keeps the verdict', () => {
     mount(
@@ -81,10 +84,17 @@ describe('the authorized activity of a run', () => {
     );
     // The verdict stays a true positive.
     expect(screen.getAllByText(/true positive/i).length).toBeGreaterThan(0);
-    // A run that holds the mark cannot start a second record.
+    // A run that holds the mark cannot start a second record. The record is
+    // an item of the overflow menu of the brief.
+    openMore();
     expect(screen.queryByTestId('record-authorized')).toBeNull();
     // No action waits, and the flow strip names no write as the next step.
-    expect(screen.getByText('0 actions wait for you')).toBeTruthy();
+    // The escalate stays open, so the head names it, and its button is no
+    // primary (review 2026-12-05, triage-f2).
+    expect(screen.getByTestId('actions-head').textContent).toBe(
+      'One optional step: open a Security Onion case for the alert.',
+    );
+    expect(screen.getByRole('button', { name: 'Escalate to case' })).toHaveAttribute('data-variant', 'secondary');
     expect(screen.getByTestId('flow-strip').textContent).not.toContain('Escalate to case');
     expect(screen.getByTestId('flow-strip').textContent).toContain('none requested');
   });
@@ -106,6 +116,7 @@ describe('the authorized activity of a run', () => {
       'An analyst revoked the authorized activity "php2shell test". This investigation gets normal handling.',
     );
     // The run can start a new record.
+    openMore();
     expect(screen.getByTestId('record-authorized')).toBeTruthy();
   });
 
@@ -131,15 +142,18 @@ describe('the authorized activity of a run', () => {
     // The case request waits, and the flow strip names it.
     expect(screen.getByText('1 action waits for you')).toBeTruthy();
     expect(screen.getByTestId('flow-strip').textContent).toContain('Escalate to case');
+    openMore();
     fireEvent.click(screen.getByTestId('record-authorized'));
     expect(screen.getByRole('dialog', { name: 'Record authorized activity' })).toBeTruthy();
   });
 
   it('offers no record button on a verdict other than true positive', () => {
     mount(inv({ verdict: 'false_positive' }));
+    openMore();
     expect(screen.queryByTestId('record-authorized')).toBeNull();
     cleanup();
     mount(inv({ verdict: 'needs_more_info' }));
+    openMore();
     expect(screen.queryByTestId('record-authorized')).toBeNull();
   });
 });

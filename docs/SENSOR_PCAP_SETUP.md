@@ -1,28 +1,28 @@
 # Sensor PCAP user `socpcap`: setup and recovery runbook
 
-`t_get_pcap` fetches packets over SSH from the Security Onion sensor. It runs
+`t_get_pcap` fetches packets over SSH from the Security Onion sensor. The tool runs
 `sudo tcpdump -r <suripcap file>` there. soc-ai connects as `socpcap`, a dedicated
-low-privilege user. A leaked PCAP key can then run `tcpdump` only. It can never run
-an arbitrary command.
+low-privilege user. A leaked PCAP key can then run `tcpdump` only. A leaked key can
+never run an arbitrary command.
 
 > **⚠ The grid can delete this user.** An operator creates `socpcap` by hand on the
-> sensor. A Salt highstate, an SO upgrade or a re-image can remove the user, its sudoers
-> file or its `authorized_keys` file. PCAP fetch then fails. No screen reports the failure. A
-> planned change detects this state and asks you to create the user again. Until that
-> change ships, run the setup below again if PCAP stops working.
+> sensor. A Salt highstate, an SO upgrade or a re-image can remove the user, the sudoers
+> file or the `authorized_keys` file of the user. PCAP fetch then fails. No screen reports
+> the failure. A planned change detects this state and asks the operator to create the
+> user again. Until that change ships, run the setup below again if PCAP stops working.
 >
-> **Create the user again through a SENSOR ADMIN path.** Use the SO console or your own
-> admin SSH account. Do not use the soc-ai `so_pcap` key. That key belongs to
-> `socpcap`. It runs tcpdump only, and it cannot create the user.
+> **Create the user again through a SENSOR ADMIN path.** Use the SO console or the
+> operator's own admin SSH account. Do not use the soc-ai `so_pcap` key. That key belongs
+> to `socpcap`. That key runs tcpdump only, and that key cannot create the user.
 
 ## Setup components
 
 | Piece | Value |
 |-------|-------|
-| User | `socpcap`. It is a normal system user. SSH needs a shell and a home directory for it. |
-| Group | `socore`. It grants read and traverse on `so_suripcap_dir`. That directory is `/nsm/suripcap`, mode 775, owner `suricata:socore`. The `find` step can then list the pcap files. |
+| User | `socpcap`. The user is a normal system user. SSH needs a shell and a home directory for the user. |
+| Group | `socore`. The group grants read and traverse on `so_suripcap_dir`. That directory is `/nsm/suripcap`, mode 775, owner `suricata:socore`. The `find` step can then list the pcap files. |
 | Sudo | `/etc/sudoers.d/socpcap` holds `socpcap ALL=(root) NOPASSWD: /usr/sbin/tcpdump` only. The file allows no other sudo command. |
-| Key | The soc-ai `so_pcap` public key is in `~socpcap/.ssh/authorized_keys`. A `from="<soc-ai host IP>"` restriction limits it. |
+| Key | The soc-ai `so_pcap` public key is in `~socpcap/.ssh/authorized_keys`. A `from="<soc-ai host IP>"` restriction limits the key. |
 
 On the soc-ai side, set these values in `.env` on the soc-ai host: `SO_SSH_USER=socpcap`,
 `SO_SSH_KEY=/opt/soc-ai/.ssh/so_pcap`, `SO_SSH_SUDO=sudo` and `PCAP_ENABLED=true`.
@@ -82,7 +82,8 @@ Then test the path end to end through soc-ai. Run a hunt that calls `t_get_pcap`
 ## History
 
 - An earlier setup gave PCAP access to a key on a root-capable account under
-  `NOPASSWD:ALL`. Use the dedicated `socpcap` account. It has no other privilege. Limit
-  its sudo to `tcpdump`. A stolen PCAP key then cannot escalate. Before you move off a
-  root-capable key, confirm that a separate admin path still works. Back up the
-  `authorized_keys` file of the old account before you remove the old entry.
+  `NOPASSWD:ALL`. Use the dedicated `socpcap` account. That account has no other
+  privilege. Limit the sudo rights of that account to `tcpdump`. A stolen PCAP key then
+  cannot escalate. Before the move off a root-capable key, confirm that a separate admin
+  path still works. Back up the `authorized_keys` file of the old account before the
+  removal of the old entry.

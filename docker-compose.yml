@@ -100,7 +100,7 @@ services:
       - soc_ai_cloud_prefixes:/var/lib/soc-ai/cloud_prefixes
 
       # Nightly quality-eval artifacts: the per-alert bundles and oracle
-      # critiques behind every point on the dashboard's Quality card. NOT
+      # critiques behind every point on the Verdict quality panel on Status. NOT
       # optional if you want the regression alarm to be actionable — the
       # critiques are the only evidence for or against an alarm, and without
       # this volume they live in the container filesystem, so every recreate

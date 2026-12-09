@@ -226,3 +226,100 @@ def test_an_included_investigation_joins_the_campaign_of_the_seed(client: TestCl
     assert [k for k, _p in failed_records(client)] == ["campaign_include_failed"]
     undo = client.post(f"{url}/overrides/{run_id}/undo")
     assert undo.status_code == 404
+
+
+# ── An exclusion that withdraws the campaign (lab round, EX1) ─────────────
+
+
+def _one_run_campaign(client: TestClient) -> tuple[int, str]:
+    """One true positive of actor-a on web-1: a campaign with one investigation."""
+    from tests.test_campaign_facts import seed_hosts
+
+    async def work(db: Any) -> str:
+        await seed_hosts(db)
+        return await seed_run(db, "alert-0001", event_hours_ago=3, created_minutes_ago=30)
+
+    run_id = _do(client, work)
+    (row,) = client.get("/api/v1/campaigns").json()["rows"]
+    return int(row["id"]), run_id
+
+
+def test_the_exclude_scope_states_that_the_only_investigation_withdraws_the_campaign(
+    client: TestClient,
+) -> None:
+    campaign_id, run_id = _one_run_campaign(client)
+    url = f"/api/v1/campaigns/{campaign_id}"
+    res = client.get(f"{url}/exclude-scope", params={"runId": run_id})
+    assert res.status_code == 200, res.text
+    assert res.json() == {"withdraws": True, "only": True, "decided": False}
+    # The scope is a dry run: it writes no override and keeps the campaign.
+    assert _overrides(client) == []
+    page = client.get(url).json()
+    assert page["status"] == "open"
+    assert {m["runId"] for m in page["members"]} == {run_id}
+    stranger = client.get(f"{url}/exclude-scope", params={"runId": "01JNOSUCHRUN000000000000AA"})
+    assert (stranger.status_code, stranger.json()["detail"]["reason"]) == (404, "not_in_campaign")
+    unknown = client.get("/api/v1/campaigns/999/exclude-scope", params={"runId": run_id})
+    assert (unknown.status_code, unknown.json()["detail"]["reason"]) == (404, "campaign_not_found")
+
+
+def test_the_exclude_scope_of_a_campaign_that_keeps_other_investigations(
+    client: TestClient,
+) -> None:
+    # NEGATIVE CONTROL: the other investigations hold the campaign, so the
+    # exclusion withdraws nothing and the confirm adds no sentence.
+    campaign_id, web_1, _web_2 = seed_campaign(client)
+    res = client.get(f"/api/v1/campaigns/{campaign_id}/exclude-scope", params={"runId": web_1[2]})
+    assert res.status_code == 200, res.text
+    assert res.json() == {"withdraws": False, "only": False, "decided": False}
+
+
+def test_a_withdrawn_campaign_keeps_its_exclusion_and_refuses_the_include(
+    client: TestClient,
+) -> None:
+    """The real engine: the exclusion withdraws, and the page keeps it as a record (Y1)."""
+    campaign_id, run_id = _one_run_campaign(client)
+    url = f"/api/v1/campaigns/{campaign_id}"
+    res = client.post(f"{url}/exclude", json={"runId": run_id, "reason": "A test of the owner."})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert (body["status"], body["members"]) == ("withdrawn", [])
+    (excluded,) = body["excluded"]
+    assert (excluded["runId"], excluded["by"], excluded["reason"]) == (
+        run_id,
+        "anonymous",
+        "A test of the owner.",
+    )
+    assert excluded["at"]
+    # The page of the withdrawn campaign keeps the exclusion and the change.
+    page = client.get(url).json()
+    assert [e["runId"] for e in page["excluded"]] == [run_id]
+    assert ("excluded", {"runId": run_id, "by": "anonymous"}) in [
+        (c["type"], c["detail"]) for c in page["changes"]
+    ]
+    assert client.get("/api/v1/campaigns").json()["rows"] == []
+
+    refused = client.post(f"{url}/overrides/{run_id}/undo")
+    assert (refused.status_code, refused.json()["detail"]["reason"]) == (409, "campaign_withdrawn")
+    assert _overrides(client) == [(run_id, "excluded")]
+    assert client.get("/api/v1/campaigns").json()["rows"] == []
+
+
+def test_a_merged_campaign_keeps_empty_sections(client: TestClient) -> None:
+    # NEGATIVE CONTROL: only a withdrawn campaign keeps its exclusions. A
+    # merged campaign names the campaign that holds its activity.
+    from soc_ai.store.models import Campaign
+
+    campaign_id, web_1, _web_2 = seed_campaign(client)
+    url = f"/api/v1/campaigns/{campaign_id}"
+    assert client.post(f"{url}/exclude", json={"runId": web_1[2], "reason": "Other."}).is_success
+
+    async def merge(db: Any) -> None:
+        row = await db.get(Campaign, campaign_id)
+        row.status = "merged"
+        await db.commit()
+
+    _do(client, merge)
+    with patch("soc_ai.campaigns.service.ensure_fresh", return_value=True):
+        page = client.get(url).json()
+    assert (page["status"], page["excluded"]) == ("merged", [])

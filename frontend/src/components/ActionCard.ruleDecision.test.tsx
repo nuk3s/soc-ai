@@ -98,15 +98,55 @@ describe('ActionCard: the rule decision', () => {
     expect(record).toHaveTextContent('The analyst acknowledged this with the rule decision of 2026-11-14 12:00 UTC.');
     expect(screen.getByTestId('action-rule-receipt-link')).toHaveAttribute('href', HREF);
     expect(screen.getByTestId('action-rule-receipt-link')).toHaveTextContent('Open the rule decision');
+    // A place in the console: the arrow of NavArrow, never the external-link
+    // icon (review 2026-12-05, triage-f13).
+    expect(screen.getByTestId('action-rule-receipt-link').querySelector('.lucide-arrow-up-right')).toBeNull();
+    expect(screen.getByTestId('action-rule-receipt-link').querySelector('.lucide-arrow-right')).not.toBeNull();
     // A done action offers no write.
     expect(screen.queryByRole('button', { name: /^Acknowledge$/ })).toBeNull();
+  });
+
+  // triage-w6 (review 2026-12-06). The detail of the server named soc-ai as
+  // the actor under a receipt that names the analyst. One fact, one actor.
+  it('shows no second line of the server under the receipt of a rule decision', async () => {
+    mount(
+      {
+        ...ack,
+        pendingNote: null,
+        applied: true,
+        appliedBy: 'ana',
+        appliedAt: '2026-11-14T12:03:00Z',
+        appliedDetail: 'soc-ai acknowledged this alert with the decision on the rule.',
+        ruleDecisionReceipt: { id: 9, at: '2026-11-14T12:00:00Z', href: HREF },
+      },
+      null,
+    );
+    await screen.findByTestId('action-record');
+    expect(screen.queryByTestId('action-result')).toBeNull();
+    expect(screen.queryByText(/soc-ai acknowledged this alert/)).toBeNull();
+  });
+
+  // NEGATIVE CONTROL: the detail of another write still shows.
+  it('keeps the detail of a write with no rule decision', async () => {
+    mount(
+      {
+        ...ack,
+        pendingNote: null,
+        applied: true,
+        appliedBy: 'auto-ack',
+        appliedAt: '2026-11-14T12:03:00Z',
+        appliedDetail: 'Security Onion acknowledged 4 alerts.',
+      },
+      null,
+    );
+    expect((await screen.findByTestId('action-result')).textContent).toBe('Security Onion acknowledged 4 alerts.');
   });
 
   // NEGATIVE CONTROL: an acknowledge of another path keeps its own record.
   it('keeps the record of another acknowledge', async () => {
     mount({ ...ack, pendingNote: null, applied: true, appliedBy: 'auto-ack', appliedAt: '2026-11-14T12:03:00Z' }, null);
     const record = await screen.findByTestId('action-record');
-    expect(record).toHaveTextContent('Executed by auto-ack at 2026-11-14 12:03 UTC');
+    expect(record).toHaveTextContent('auto-ack executed this action.2026-11-14 12:03 UTC');
     expect(record.textContent).not.toContain('rule decision');
     expect(screen.queryByTestId('action-rule-receipt-link')).toBeNull();
   });

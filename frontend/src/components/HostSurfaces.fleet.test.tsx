@@ -14,6 +14,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 import { clearDossierOverride, getObservations } from '../lib/api';
 import type { Dossier, DossierField, DossierFieldName, HostActivity, ProfileDimension } from '../lib/types';
 import { newestActivity } from '../screens/HostDetail';
+import { utcStamp } from '../lib/timeRange';
 import { BehaviouralProfile } from './BehaviouralProfile';
 import { FactRow } from './HostFacts';
 import { HostHero } from './HostHero';
@@ -85,14 +86,16 @@ describe('last seen reads the live activity', () => {
     render(<HostHero dossier={dossier()} adminBlocked={false} lastActivity={lastActivity} />);
     // Dogfood round 2 (V2-7): the host page and the entity page each said
     // "last seen" for two sources. The host page names the grid.
-    expect(screen.getByTestId('hero-last-seen').textContent).toBe('last grid event 2h ago');
+    // Every time is in UTC, and the age is in the hover (walk 2026-12-06, objects-w9).
+    expect(screen.getByTestId('hero-last-seen').textContent).toBe(`Last grid event ${utcStamp(recent)}`);
+    expect(screen.getByTestId('hero-last-seen').querySelector('time')?.getAttribute('title')).toMatch(/^2h ago\./);
 
   });
 
   it('keeps the sweep stamp when the live read has nothing', () => {
     // Negative control: no activity, no claim of recent life.
     render(<HostHero dossier={dossier()} adminBlocked={false} lastActivity={newestActivity([])} />);
-    expect(screen.getByTestId('hero-last-seen').textContent).toBe('last grid event 8d ago');
+    expect(screen.getByTestId('hero-last-seen').querySelector('time')?.getAttribute('title')).toMatch(/^8d ago\./);
   });
 });
 

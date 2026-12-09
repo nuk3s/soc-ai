@@ -49,7 +49,7 @@ export function RiskRing({ score, color, size = 58 }: { score: number; color: st
         />
       </svg>
       <div className="absolute inset-0 flex items-center justify-center">
-        <span className="font-mono text-[16px] font-bold" style={{ color }}>
+        <span className="font-mono text-lead font-semibold" style={{ color }}>
           {score}
         </span>
       </div>

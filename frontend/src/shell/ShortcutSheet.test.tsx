@@ -4,8 +4,10 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KEY_HELP } from '../components/KeyHelpOverlay';
+import { NEEDS_YOU_ROW_KEY_HELP } from '../lib/triageKeys';
 import { PALETTE_TRIGGER_ATTR } from './platform';
 import { ShellProvider } from './ShellContext';
+import { useRowKeyHelp } from './pageKeys';
 import { ShortcutSheet } from './ShortcutSheet';
 
 const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
@@ -109,9 +111,34 @@ describe('the page keys', () => {
     expect(dialog.textContent).not.toContain('Acknowledge the focused group');
     expect(dialog.textContent).not.toContain('Move focus down / up');
     expect(dialog.textContent).toContain('Show this shortcut help');
-    expect(dialog.textContent).toContain(
-      'The Alerts page adds row shortcuts. The shortcuts do not fire while you type in a field.',
+    // The sheet lists the page keys on every page (review 2026-12-05,
+    // system-16), and a page with no row keys lists none.
+    expect(screen.queryByTestId('keys-page')).toBeNull();
+    expect(screen.getByTestId('keys-go').textContent).toContain('Open Needs you');
+    expect(dialog.textContent).toContain('The shortcuts do not fire while you type in a field.');
+  });
+
+  it('lists the row keys that the open page registered, under This page', async () => {
+    window.history.pushState({}, '', '/app/needs-you');
+    const KEYS = [{ keys: 'j / k', label: 'Go to the next row / the previous row' }];
+    function Page() {
+      useRowKeyHelp(KEYS, 'Row shortcuts act on the row with the accent rail.');
+      return null;
+    }
+    const view = mount(<Page />);
+    fireEvent.keyDown(document.body, { key: '?', shiftKey: true });
+    await flush();
+    const page = screen.getByTestId('keys-page');
+    expect(page.textContent).toContain('Go to the next row / the previous row');
+    expect(screen.getByRole('dialog', { name: 'Keyboard shortcuts' }).textContent).toContain(
+      'Row shortcuts act on the row with the accent rail.',
     );
+    // The list leaves with the page.
+    view.unmount();
+    mount();
+    fireEvent.keyDown(document.body, { key: '?', shiftKey: true });
+    await flush();
+    expect(screen.queryByTestId('keys-page')).toBeNull();
   });
 
   it('lists the row keys on Alerts', async () => {
@@ -122,5 +149,66 @@ describe('the page keys', () => {
     const dialog = screen.getByRole('dialog', { name: 'Keyboard shortcuts' });
     expect(dialog.textContent).toContain('Acknowledge the focused group');
     expect(dialog.textContent).toContain('Row shortcuts act on the highlighted detection.');
+  });
+});
+
+// The sheet at 1100 x 800 scrolled on Needs you and on Alerts, and it named
+// one action twice: "j / k" and "↓ / ↑" had two lines with one label, and
+// "/" and the palette key had two lines for one palette (review 2026-12-06,
+// shell S5). Two keys of one action now share a line.
+describe('the lines of the sheet', () => {
+  afterEach(() => {
+    window.history.pushState({}, '', '/');
+  });
+
+  /** The label of each line of the sheet, and the text of each key cap. */
+  function lines() {
+    const dialog = screen.getByRole('dialog', { name: 'Keyboard shortcuts' });
+    const rows = [...dialog.querySelectorAll('section > div')];
+    return {
+      sections: [...dialog.querySelectorAll('section')].map((s) => s.getAttribute('data-testid')),
+      labels: rows.map((r) => r.lastElementChild?.textContent ?? ''),
+      caps: [...dialog.querySelectorAll('kbd')].map((k) => k.textContent ?? ''),
+    };
+  }
+
+  /** The values that occur more than once. */
+  const twice = (xs: string[]) => xs.filter((x, i) => xs.indexOf(x) !== i);
+
+  it.each([
+    ['Needs you', '/app/needs-you', NEEDS_YOU_ROW_KEY_HELP],
+    ['Alerts', '/app/alerts', null],
+  ] as const)('names each action and each key once on %s, with the keys of the page first', async (_, path, keys) => {
+    window.history.pushState({}, '', path);
+    function Page() {
+      useRowKeyHelp(keys ?? [], undefined, keys != null);
+      return null;
+    }
+    mount(<Page />);
+    fireEvent.keyDown(document.body, { key: '?', shiftKey: true });
+    await flush();
+    const { sections, labels, caps } = lines();
+    expect(sections).toEqual(['keys-page', 'keys-go', 'keys-global']);
+    expect(twice(labels)).toEqual([]);
+    expect(twice(caps)).toEqual([]);
+    // The arrows and the palette key share a line with their twin.
+    expect(caps).toContain('↓ / ↑');
+    expect(caps).toContain('/');
+    // Six keys of the page, six page keys and four global keys: 16 lines
+    // fit a window of 800 px with the head and the note. There were 18.
+    expect(labels.length).toBe(16);
+    // A line is 24 px: 4 px above and below a key cap of 16 px. At 28 px the
+    // body of the Needs you sheet scrolled by 12 px at 1100x800, after the
+    // label of "d" took two lines (round 4, R3-S5).
+    const keyLines = screen.getAllByTestId('key-line');
+    expect(keyLines).toHaveLength(16);
+    for (const line of keyLines) {
+      expect(line.classList.contains('py-1')).toBe(true);
+      expect(line.classList.contains('py-1.5')).toBe(false);
+    }
+  });
+
+  it('finds a repeated action (negative control)', () => {
+    expect(twice(['Move', 'Open', 'Move'])).toEqual(['Move']);
   });
 });

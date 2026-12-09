@@ -80,6 +80,17 @@ export async function paletteRules(): Promise<RuleTarget[]> {
           : 'Rule decision. A standing decision is in force.',
       });
     }
+    // A rule that an analyst left open is in no row of Needs you.
+    for (const entry of decisions.value?.leftOpen ?? []) {
+      const rule = entryRule(entry);
+      if (!rule || out.has(rule.key)) continue;
+      out.set(rule.key, {
+        key: rule.key,
+        name: rule.name,
+        href: ruleDecisionHref(rule.key),
+        detail: `Rule decision. ${leftOpenEntryWords(entry)}`,
+      });
+    }
   }
   return [...out.values()];
 }
@@ -243,29 +254,64 @@ export function samplesOf(samples: readonly RuleDecisionSample[], group: RuleDec
 
 // ── The decision bar ────────────────────────────────────────────────────────
 
-/** The days of a standing decision. The server reads the setting
- *  `rule_decision_days`, 30 by default. */
+/** The days of a standing decision when the server states none. The server
+ *  reads the setting `rule_decision_days`, 30 by default, and sends the value
+ *  as `standingDays`. */
 export const STANDING_DAYS = 30;
 
-/** The main button: "Acknowledge the 470 false positives with checked evidence". With
- *  the weak ones it names the whole count. A rule with none that has checked
- *  evidence offers the group with weak evidence. */
-export function acknowledgeLabel(confident: number, weak: number, includeWeak: boolean): string {
+/** The term of a standing decision in words: "30 days", "1 day". A value that
+ *  is no whole number of 1 or more reads as the default. */
+export function standingTerm(days?: number | null): string {
+  const n = typeof days === 'number' && Number.isInteger(days) && days >= 1 ? days : STANDING_DAYS;
+  return n === 1 ? '1 day' : `${n.toLocaleString()} days`;
+}
+
+/** The false positives that the main button takes: "the 470 false positives
+ *  with checked evidence". With the weak ones it names the whole count. A rule
+ *  with none that has checked evidence offers the group with weak evidence. */
+function selectionWords(confident: number, weak: number, includeWeak: boolean): string {
   // Each open false positive is on the machines of a true positive: the
   // button waits for the third choice, and it names no count of 0.
-  if (confident + weak === 0) return 'Acknowledge the false positives';
+  if (confident + weak === 0) return 'the false positives';
   if (confident === 0 && weak > 0) {
     return weak === 1
-      ? 'Acknowledge the 1 false positive with weak evidence'
-      : `Acknowledge the ${weak.toLocaleString()} false positives with weak evidence`;
+      ? 'the 1 false positive with weak evidence'
+      : `the ${weak.toLocaleString()} false positives with weak evidence`;
   }
   if (includeWeak && weak > 0) {
     const n = confident + weak;
-    return n === 1 ? 'Acknowledge the 1 false positive' : `Acknowledge the ${n.toLocaleString()} false positives`;
+    return n === 1 ? 'the 1 false positive' : `the ${n.toLocaleString()} false positives`;
   }
   return confident === 1
-    ? 'Acknowledge the 1 false positive with checked evidence'
-    : `Acknowledge the ${confident.toLocaleString()} false positives with checked evidence`;
+    ? 'the 1 false positive with checked evidence'
+    : `the ${confident.toLocaleString()} false positives with checked evidence`;
+}
+
+/** The count of the write of a plan: the alerts of the selected
+ *  investigations and the alerts that inherit their verdict. 0 with no plan. */
+export function planWrites(plan: RuleDecisionPlan | null | undefined): number {
+  return plan ? plan.alerts + plan.inherit : 0;
+}
+
+/** The main button. With a plan the label states the full count of the write:
+ *  "Acknowledge 34 alerts in Security Onion" (RU3a). The label named the 15
+ *  investigations before, and a line below added 19 alerts. With no plan the
+ *  count of the alerts is unknown, and the label names the false positives. */
+export function acknowledgeLabel(
+  confident: number,
+  weak: number,
+  includeWeak: boolean,
+  plan: RuleDecisionPlan | null = null,
+): string {
+  const writes = planWrites(plan);
+  if (writes > 0 && confident + weak > 0) return `Acknowledge ${alertsWords(writes)} in Security Onion`;
+  return `Acknowledge ${selectionWords(confident, weak, includeWeak)}`;
+}
+
+/** The false positives that the press takes, in words: "the 1 false
+ *  positive with checked evidence". */
+export function acknowledgeSelection(confident: number, weak: number, includeWeak: boolean): string {
+  return selectionWords(confident, weak, includeWeak);
 }
 
 /** The check box of the weak group. */
@@ -316,7 +362,16 @@ export const TRUE_POSITIVE_DAY_WORDS = 'A true positive of this rule is on this 
 export function acknowledgeWrites(
   n: number,
   plan: RuleDecisionPlan | null = null,
-  opts: { known?: boolean; scanMax?: number | null } = {},
+  opts: {
+    known?: boolean;
+    scanMax?: number | null;
+    days?: number | null;
+    /** The false positives that the press takes, such as "the 1 false
+     *  positive with checked evidence". The sentence then names them in
+     *  place of "these investigations": the bar had a line of its own for
+     *  them, and five numbers stood in 100 px (finding queue-15). */
+    selection?: string;
+  } = {},
 ): string {
   const tail = 'Each investigation records this decision. No verdict changes.';
   if (!plan) {
@@ -328,9 +383,20 @@ export function acknowledgeWrites(
     );
   }
   const parts = [
-    `Writes: soc-ai acknowledges ${alertsWords(plan.alerts)} of these investigations and ` +
+    `Writes: soc-ai acknowledges ${alertsWords(plan.alerts)} of ${opts.selection ?? 'these investigations'} and ` +
       `${alertsWords(plan.inherit)} that inherit their verdict in Security Onion.`,
   ];
+  const older = plan.older ?? 0;
+  if (older > 0 && typeof opts.days === 'number' && opts.days > 0) {
+    // Why the write can exceed the count of the grid on the same page (RU3a).
+    const window = `${opts.days} ${plural(opts.days, 'day', 'days')}`;
+    parts.push(
+      older === 1
+        ? `1 of these alerts is older than ${window}. The count of the grid reads the last ${window} and leaves it out.`
+        : `${older.toLocaleString()} of these alerts are older than ${window}. ` +
+            `The count of the grid reads the last ${window} and leaves them out.`,
+    );
+  }
   if (plan.held > 0) {
     parts.push(
       plan.held === 1
@@ -346,17 +412,86 @@ export function acknowledgeWrites(
   return parts.join(' ');
 }
 
-/** The second choice. */
-export const STANDING_LABEL = `Acknowledge these, and each later false positive of this rule for ${STANDING_DAYS} days`;
+/** The second choice. It states the term that the server sends. The line
+ *  under the button states the scope: the label was a sentence (finding
+ *  queue-15). */
+export function standingLabel(days?: number | null): string {
+  return `Acknowledge for ${standingTerm(days)}`;
+}
 
 /** What the second choice writes, and what stays guarded. */
-export function standingWrites(n: number): string {
+export function standingWrites(n: number, days?: number | null): string {
   const what = n === 1 ? '1 investigation' : `${n.toLocaleString()} investigations`;
   return (
-    `Writes: the same acknowledge of ${what} now. For ${STANDING_DAYS} days, soc-ai also acknowledges each later ` +
+    `Writes: soc-ai acknowledges the alerts of ${what} now. For ${standingTerm(days)}, soc-ai also acknowledges each later ` +
     'false positive of this rule. A later verdict with weak evidence still waits for you. ' +
     'A true positive verdict on the rule ends the decision.'
   );
+}
+
+// ── Leave open: the decision that writes nothing ────────────────────────────
+
+/** The third choice. The label states the write, with the term that the
+ *  server sends. */
+export function leaveOpenLabel(days?: number | null): string {
+  return `Leave open for ${standingTerm(days)}`;
+}
+
+/** What the third choice does, and when the rule returns. */
+export function leaveOpenWrites(days?: number | null): string {
+  return (
+    `Writes nothing to Security Onion. soc-ai takes this rule out of Needs you for ${standingTerm(days)}. ` +
+    'Each alert stays open, and no verdict changes. ' +
+    'The rule returns at the end of the term, or when it gets a true positive verdict.'
+  );
+}
+
+/** Why the console offers no "Leave open". */
+export function leaveOpenRefusedWords(why: string | null | undefined): string {
+  return `soc-ai offers no "Leave open" for this rule. ${why?.trim() || 'The server gives no reason.'}`;
+}
+
+/** The decision in force. */
+export function leftOpenInForceWords(s: { by: string; at: string; endsAt: string }): string {
+  return (
+    `${s.by} left this rule open at ${utcStamp(s.at)}. The rule is out of Needs you until ${utcStamp(s.endsAt)}. ` +
+    'soc-ai wrote nothing to Security Onion.'
+  );
+}
+
+export const END_LEAVE_OPEN_LABEL = 'Put the rule back in Needs you';
+export const END_LEAVE_OPEN_WRITES =
+  'soc-ai ends the decision, and the rule waits in Needs you again. This writes nothing to Security Onion.';
+
+/** The result of the press of "Leave open". */
+export const LEFT_OPEN_RESULT = 'The rule is out of Needs you. soc-ai wrote nothing to Security Onion.';
+
+// ── Mute: the rule decision page states and changes it ──────────────────────
+
+/** Where "Tune rule" on an Alerts row opens: the decision page of the rule,
+ *  which holds the decision and the mute. A group with no rule name has no
+ *  rule to decide on, so its link opens Detection tuning. */
+export function tuneRule(name: string, kind?: string | null): { href: string; title: string } {
+  if (kind === 'unnamed' || !name.trim()) return { href: '/config#detection-tuning', title: 'Open Detection tuning' };
+  return { href: ruleDecisionHref(ruleKeyOf(name)), title: 'Open the rule decision' };
+}
+
+/** What a mute does. Every surface of a mute reads this sentence. */
+export const MUTE_ABOUT = 'Mute hides the alerts of this rule in soc-ai. Mute writes nothing to Security Onion.';
+
+/** What a muted rule still gets. */
+export const MUTED_EFFECT =
+  'A muted rule gives no item in Needs you, and this page counts no false positive of it. ' +
+  'soc-ai still investigates the alerts of the rule.';
+
+export const MUTE_LABEL = 'Mute';
+export const UNMUTE_LABEL = 'Unmute';
+export const MUTE_ADMIN_ONLY = 'Only an admin can mute or unmute a rule.';
+
+/** The mute state of the rule in one sentence. */
+export function muteStateWords(mute: { by: string; at: string | null } | null | undefined): string {
+  if (!mute) return 'This rule is not muted.';
+  return mute.at ? `${mute.by} muted this rule at ${utcStamp(mute.at)}.` : `${mute.by} muted this rule.`;
 }
 
 /** "Held: {reason}." with one period. A label of the server ends with a
@@ -391,13 +526,38 @@ export function progressWords(alerts: number | null): string {
   return `soc-ai acknowledges the alerts in Security Onion.${so}`;
 }
 
-/** The result of a decision: "Acknowledged 1,204 alerts. 0 failed." A failed
+/** The result of a decision: "Acknowledged 1,204 alerts." A failed
  *  decision states the failure first. */
 export function resultWords(r: { state: string; alerts: number | null; failed: number | null }): string {
   const alerts = r.alerts ?? 0;
   const failed = r.failed ?? 0;
-  const counts = `Acknowledged ${alerts.toLocaleString()} ${plural(alerts, 'alert', 'alerts')}. ${failed.toLocaleString()} failed.`;
+  // A count of failed writes shows only when one failed (finding rq-8).
+  const counts =
+    `Acknowledged ${alerts.toLocaleString()} ${plural(alerts, 'alert', 'alerts')}.` +
+    (failed > 0 || r.state === 'failed' ? ` ${failed.toLocaleString()} failed.` : '');
   return r.state === 'failed' ? `The decision failed. ${counts} Press a button to try again.` : counts;
+}
+
+/** The receipt of a decision that soc-ai finished: who, what and when, in
+ *  UTC. "ana acknowledged 1,204 alerts in Security Onion at 2026-11-14 12:00
+ *  UTC." The result read "Acknowledged 4 alerts. 0 failed." with no person
+ *  and no time (finding rq-8). A count of failed writes shows only when one
+ *  failed. */
+export function doneReceiptWords(r: {
+  decision: string;
+  by: string;
+  at: string;
+  alerts: number | null;
+  failed: number | null;
+}): string {
+  const alerts = r.alerts ?? 0;
+  const failed = r.failed ?? 0;
+  const acked = `${alerts.toLocaleString()} ${plural(alerts, 'alert', 'alerts')}`;
+  const head =
+    r.decision === 'standing'
+      ? `${r.by} made a standing decision at ${utcStamp(r.at)}. soc-ai acknowledged ${acked} in Security Onion.`
+      : `${r.by} acknowledged ${acked} in Security Onion at ${utcStamp(r.at)}.`;
+  return failed > 0 ? `${head} ${failed.toLocaleString()} ${plural(failed, 'write', 'writes')} failed.` : head;
 }
 
 /** Why a standing decision ended, in words. */
@@ -405,7 +565,8 @@ export function endCauseWords(cause: string | null | undefined): string | null {
   if (!cause) return null;
   switch (cause) {
     case 'expired':
-      return `The ${STANDING_DAYS} days ended.`;
+      // A record does not hold its term, and the setting can change later.
+      return 'The term of the decision ended.';
     case 'analyst':
     case 'ended':
     case 'ended_by_analyst':
@@ -428,14 +589,31 @@ export function historyWords(r: {
   endedAt: string | null;
   endCause: string | null;
 }): string {
+  const cause = endCauseWords(r.endCause);
+  const ended = r.endedAt ? ` It ended at ${utcStamp(r.endedAt)}.${cause ? ` ${cause}` : ''}` : '';
+  // A mute and an unmute are lines of the record (range walk 2026-11-22, w9).
+  // Neither writes to Security Onion.
+  if (r.decision === 'mute') {
+    return `${r.by} muted the rule at ${utcStamp(r.at)}. soc-ai hides its alerts and writes nothing to Security Onion.`;
+  }
+  if (r.decision === 'unmute') {
+    return `${r.by} unmuted the rule at ${utcStamp(r.at)}. The Alerts list shows its alerts again.`;
+  }
+  if (r.decision === 'leave_open') {
+    // The decision acknowledged nothing: the record states no count of alerts.
+    return `${r.by} left the rule open at ${utcStamp(r.at)}. soc-ai wrote nothing to Security Onion.${ended}`;
+  }
   const what =
     r.decision === 'standing'
       ? `${r.by} made a standing decision at ${utcStamp(r.at)}.`
       : `${r.by} acknowledged the false positives at ${utcStamp(r.at)}.`;
   const result = r.state === 'acknowledging' ? progressWords(r.alerts) : resultWords(r);
-  const cause = endCauseWords(r.endCause);
-  const ended = r.endedAt ? ` It ended at ${utcStamp(r.endedAt)}.${cause ? ` ${cause}` : ''}` : '';
   return `${what} ${result}${ended}`;
+}
+
+/** The count of the muted rules that the Alerts list hides (w9). */
+export function mutedHiddenWords(n: number): string {
+  return n === 1 ? '1 muted rule hidden.' : `${n.toLocaleString()} muted rules hidden.`;
 }
 
 // ── The action card of an investigation ─────────────────────────────────────
@@ -478,6 +656,16 @@ export function standingEntryWords(e: Pick<RuleDecisionListEntry, 'endsAt' | 'ac
     );
   }
   if (e.by && e.at) parts.push(`${e.by} made it at ${utcStamp(e.at)}.`);
+  return parts.join(' ');
+}
+
+export const LEFT_OPEN_FOLD_TITLE = 'Rules left open';
+
+/** One rule that an analyst left open, in words. */
+export function leftOpenEntryWords(e: Pick<RuleDecisionListEntry, 'endsAt' | 'by' | 'at'>): string {
+  const parts: string[] = [];
+  parts.push(e.endsAt ? `Out of Needs you until ${utcStamp(e.endsAt)}.` : 'Out of Needs you.');
+  if (e.by && e.at) parts.push(`${e.by} left it open at ${utcStamp(e.at)}.`);
   return parts.join(' ');
 }
 

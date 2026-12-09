@@ -7,7 +7,8 @@
 // and how many events it carries. Expand a row for the facts the sweep holds
 // about that one address.
 
-import { ChevronDown, ChevronRight, Network } from 'lucide-react';
+import { ChevronDown, ChevronRight, RotateCw } from 'lucide-react';
+import { Button } from './ui/Button';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getDossier } from '../lib/api';
@@ -44,30 +45,33 @@ function AddressFacts({
   const d = read.data;
   const recordHref = `/hosts/${encodeURIComponent(ip)}?view=address`;
   return (
-    <div data-testid={`address-facts-${ip}`} className="px-[15px] pb-3 pt-1">
+    <div data-testid={`address-facts-${ip}`} className="px-4 pb-3 pt-1">
       {read.loading && !d ? (
-        <div className="flex items-center gap-2 text-[12px] text-dim">
+        <div className="flex items-center gap-2 text-meta text-dim">
           <Spinner size={12} /> Reading the facts for this address
         </div>
       ) : read.error && !d ? (
-        <div className="flex flex-wrap items-center gap-2 text-[12px] text-danger">
+        <div className="flex flex-wrap items-center gap-2 text-meta text-danger">
           The facts for this address could not be read. {read.error.message}
-          <button
-            type="button"
-            onClick={read.refetch}
-            className="rounded-control border border-danger/40 px-2 py-0.5 text-[11px] font-semibold hover:bg-danger/10"
-          >
+          <Button onClick={read.refetch} icon={<RotateCw size={11} aria-hidden />}>
             Retry
-          </button>
+          </Button>
         </div>
       ) : !d ? null : !d.found ? (
-        <div className="text-[12px] text-faint">The sweep holds no record for this address.</div>
+        <div className="text-meta text-faint">The sweep holds no record for this address.</div>
       ) : (
         <>
           {partitionFields(d.fields).known.length === 0 ? (
-            <div className="text-[12px] text-faint">The sweep has confirmed no fact for this address yet.</div>
+            // The Facts panel under this panel states the facts of the
+            // primary address, so its row does not state "no fact" a second
+            // time (review 2026-12-06, objects-f15).
+            <div data-testid="address-facts-empty" className="text-meta text-faint">
+              {primary
+                ? 'The Facts panel below describes this address.'
+                : 'The sweep has confirmed no fact for this address yet.'}
+            </div>
           ) : (
-            <dl className="grid grid-cols-[140px_1fr] gap-x-3 gap-y-1 text-[12px]">
+            <dl className="grid grid-cols-[140px_1fr] gap-x-3 gap-y-1 text-meta">
               {partitionFields(d.fields).known.map((f) => {
                 const phrase = provenancePhrase(f);
                 return (
@@ -80,12 +84,19 @@ function AddressFacts({
                       focusField === f.field && '[&>*]:bg-accent/[0.06]',
                     )}
                   >
-                    <dt className="text-[10.5px] font-semibold uppercase tracking-[.05em] text-faint">
+                    <dt className="text-meta text-dim">
                       {fieldLabel(f.field)}
                     </dt>
                     <dd className="min-w-0 text-text-2">
-                      <span className="font-mono">{valueText(f.field, f.value, f.value_json) ?? ''}</span>
-                      {phrase && <span className="ml-2 text-[11px] text-faint">{phrase}</span>}
+                      {/* Mono is for data. A note and a role are words, so
+                          they read in sans (walk 3, objects-x14). */}
+                      <span
+                        data-testid={`address-fact-${f.field}`}
+                        className={PROSE_FIELDS.has(f.field) ? 'break-words' : 'font-mono'}
+                      >
+                        {valueText(f.field, f.value, f.value_json) ?? ''}
+                      </span>
+                      {phrase && <span className="ml-2 text-micro text-faint">{phrase}</span>}
                     </dd>
                   </div>
                 );
@@ -93,12 +104,12 @@ function AddressFacts({
             </dl>
           )}
           {d.conflict_count > 0 && (
-            <div className="mt-2 text-[12px] font-semibold text-warn">
+            <div className="mt-2 text-meta font-semibold text-warn">
               {plural(d.conflict_count, 'disagreement')} on this address. Open the record to decide.
             </div>
           )}
           {!primary && (
-            <div className="mt-2 text-[11.5px] text-faint">
+            <div className="mt-2 text-meta text-faint">
               The facts panels below describe the primary address.{' '}
               <Link to={recordHref} className="font-semibold text-accent hover:underline">
                 Open the record for {ip}
@@ -136,40 +147,39 @@ function AddressRow({
           focused && 'border-l-2 border-l-accent bg-accent/[0.05]',
         )}
       >
-        <td className="px-[15px] py-2">
+        <td className="px-4 py-2">
           <span className="inline-flex items-center gap-1.5">
-            <span className="font-mono text-[12.5px] text-text">{a.ip}</span>
+            <span className="font-mono text-body text-text">{a.ip}</span>
             {a.primary && (
               <span
                 title="The primary address. The page reads its activity, observations and facts."
-                className="rounded-chip border border-accent/40 px-1 font-mono text-[9.5px] font-semibold text-accent"
+                className="rounded-chip bg-surface-3 px-1.5 text-meta text-text-2"
               >
                 primary
               </span>
             )}
           </span>
         </td>
-        <td className="px-2.5 py-2 text-[12px] text-text-2" title={addressKindTitle(a.kind)}>
+        <td className="px-2.5 py-2 text-meta text-text-2" title={addressKindTitle(a.kind)}>
           {addressKindLabel(a.kind)}
         </td>
-        <td className="px-2.5 py-2 text-right font-mono text-[11.5px] text-faint" title={timeTitle(a.first_seen)}>
+        <td className="px-2.5 py-2 text-right font-mono text-meta text-faint" title={timeTitle(a.first_seen)}>
           {ago(a.first_seen)}
         </td>
-        <td className="px-2.5 py-2 text-right font-mono text-[11.5px] text-faint" title={timeTitle(a.last_seen)}>
+        <td className="px-2.5 py-2 text-right font-mono text-meta text-faint" title={timeTitle(a.last_seen)}>
           {ago(a.last_seen)}
         </td>
-        <td className="px-2.5 py-2 text-right font-mono text-[12px] text-dim">{a.events.toLocaleString()}</td>
-        <td className="px-[15px] py-2 text-right">
-          <button
-            type="button"
+        <td className="px-2.5 py-2 text-right font-mono text-meta text-dim">{a.events.toLocaleString()}</td>
+        <td className="px-4 py-2 text-right">
+          <Button
+            variant="quiet"
             onClick={onToggle}
             aria-expanded={open}
             aria-label={`${open ? 'Hide' : 'Show'} the facts for ${a.ip}`}
-            className="inline-flex items-center gap-1 rounded-control border border-border-strong px-2 py-0.5 text-[11px] font-semibold text-dim hover:text-text"
+            icon={open ? <ChevronDown size={11} aria-hidden /> : <ChevronRight size={11} aria-hidden />}
           >
-            {open ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
             Facts
-          </button>
+          </Button>
         </td>
       </tr>
       {open && (
@@ -186,14 +196,14 @@ function AddressRow({
 function ContainerRow({ c }: { c: MachineContainer }) {
   return (
     <tr className="border-b border-border-faint last:border-0">
-      <td className="px-[15px] py-1.5 font-mono text-[12px] text-text-2">{c.ip}</td>
-      <td className="px-2.5 py-1.5 text-right font-mono text-[11.5px] text-faint" title={timeTitle(c.first_seen)}>
+      <td className="px-4 py-1.5 font-mono text-meta text-text-2">{c.ip}</td>
+      <td className="px-2.5 py-1.5 text-right font-mono text-meta text-faint" title={timeTitle(c.first_seen)}>
         {ago(c.first_seen)}
       </td>
-      <td className="px-2.5 py-1.5 text-right font-mono text-[11.5px] text-faint" title={timeTitle(c.last_seen)}>
+      <td className="px-2.5 py-1.5 text-right font-mono text-meta text-faint" title={timeTitle(c.last_seen)}>
         {ago(c.last_seen)}
       </td>
-      <td className="px-[15px] py-1.5 text-right font-mono text-[12px] text-dim">{c.events.toLocaleString()}</td>
+      <td className="px-4 py-1.5 text-right font-mono text-meta text-dim">{c.events.toLocaleString()}</td>
     </tr>
   );
 }
@@ -216,6 +226,9 @@ export interface HostAddressesProps {
   builtAt?: string | null;
 }
 
+
+/** The facts whose value is a sentence or a label, not a datum. */
+const PROSE_FIELDS: ReadonlySet<string> = new Set(['policy_notes', 'role']);
 export function HostAddresses({
   machine,
   focusAddress,
@@ -260,23 +273,22 @@ export function HostAddresses({
     <section id="addresses" data-testid="host-addresses" className="mb-3">
       <Panel>
         <PanelHeader
-          icon={<Network size={15} />}
           title="Addresses"
           right={
-            <span className="font-mono text-[11px] text-faint">
+            <span className="text-meta text-faint">
               {plural(addresses.length, 'address', 'addresses')}
             </span>
           }
         />
         {focusAddress && !focusIsAddress && (
-          <div className="border-b border-border-faint px-[15px] py-2 text-[12px] text-dim">
+          <div className="border-b border-border-faint px-4 py-2 text-meta text-dim">
             The link named {focusAddress}. This machine does not hold that address now.
           </div>
         )}
-        <table className="w-full text-[12.5px]">
-          <thead className="border-b border-border bg-surface-2 text-[10.5px] uppercase tracking-[.06em] text-faint">
+        <table className="w-full text-body">
+          <thead className="label-caps border-b border-border bg-surface-2">
             <tr>
-              <th scope="col" className="px-[15px] py-2 text-left font-semibold">
+              <th scope="col" className="px-4 py-2 text-left font-semibold">
                 Address
               </th>
               <th scope="col" className="px-2.5 py-2 text-left font-semibold">
@@ -291,7 +303,7 @@ export function HostAddresses({
               <th scope="col" className="px-2.5 py-2 text-right font-semibold">
                 {eventsHeader}
               </th>
-              <th scope="col" className="px-[15px] py-2 text-right font-semibold">
+              <th scope="col" className="px-4 py-2 text-right font-semibold">
                 <span className="sr-only">Facts</span>
               </th>
             </tr>
@@ -311,17 +323,17 @@ export function HostAddresses({
         </table>
         {containers.length > 0 && (
           <details data-testid="host-containers" className="border-t border-border">
-            <summary className="cursor-pointer px-[15px] py-2.5 text-[12.5px] font-semibold text-text-2 hover:text-text">
+            <summary className="cursor-pointer px-4 py-2.5 text-body font-semibold text-text-2 hover:text-text">
               {plural(containers.length, 'container')} on this machine
             </summary>
-            <div className="px-[15px] pb-1 text-[11.5px] text-faint">
+            <div className="px-4 pb-1 text-meta text-faint">
               A container address is in a bridge network that this machine owns. Only the
               endpoint sensor of this machine sees it.
             </div>
-            <table className="w-full text-[12.5px]">
-              <thead className="border-b border-border-faint text-[10.5px] uppercase tracking-[.06em] text-faint">
+            <table className="w-full text-body">
+              <thead className="label-caps border-b border-border-faint">
                 <tr>
-                  <th scope="col" className="px-[15px] py-1.5 text-left font-semibold">
+                  <th scope="col" className="px-4 py-1.5 text-left font-semibold">
                     Address
                   </th>
                   <th scope="col" className="px-2.5 py-1.5 text-right font-semibold">
@@ -330,7 +342,7 @@ export function HostAddresses({
                   <th scope="col" className="px-2.5 py-1.5 text-right font-semibold">
                     Last seen
                   </th>
-                  <th scope="col" className="px-[15px] py-1.5 text-right font-semibold">
+                  <th scope="col" className="px-4 py-1.5 text-right font-semibold">
                     {eventsHeader}
                   </th>
                 </tr>

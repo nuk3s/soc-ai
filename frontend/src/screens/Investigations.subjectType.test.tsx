@@ -109,10 +109,10 @@ describe('the subject type chip', () => {
     );
     mount();
     await screen.findByTestId('subject-type-INV-X');
-    expect(screen.getByText('lead').getAttribute('title')).toBe(
+    expect(screen.getByText('lead').closest('[title]')?.getAttribute('title')).toBe(
       "An investigation that started from a lead. Its subject is the lead's hunt.",
     );
-    expect(screen.getByText('lead').getAttribute('title')).toBe(detectionKindTitle('lead'));
+    expect(screen.getByText('lead').closest('[title]')?.getAttribute('title')).toBe(detectionKindTitle('lead'));
   });
 
   // The two chips answer two questions: what raised it, and what it read. The

@@ -14,7 +14,7 @@ import { HuntAnswerLine, huntAnswerTone } from './campaign/HuntAnswerLine';
 import { Panel, PanelHeader } from './Panel';
 import { UtcTime } from './UtcTime';
 
-const LINE = 'flex items-start gap-2 text-[12.5px] leading-snug text-text-2';
+const LINE = 'flex items-start gap-2 text-body leading-snug text-text-2';
 
 /** The answer of one hunt in the shape of the answer line. */
 function answerOf(a: LeadHuntAnswer) {
@@ -66,10 +66,10 @@ export function LeadOtherHunts({ answers }: { answers: readonly LeadHuntAnswer[]
   if (!answers || answers.length === 0) return null;
   return (
     <Panel className="mt-4">
-      <PanelHeader title={`Other hunts that read this lead · ${answers.length}`} />
+      <PanelHeader title="Other hunts that read this lead" count={answers.length} />
       <ul data-testid="lead-other-hunts" className="divide-y divide-border-faint">
         {answers.map((a) => (
-          <li key={a.hunt_id} data-testid={`lead-other-hunt-${a.hunt_id}`} className="px-[15px] py-2.5 text-[12.5px]">
+          <li key={a.hunt_id} data-testid={`lead-other-hunt-${a.hunt_id}`} className="px-4 py-2.5 text-body">
             <div className="flex flex-wrap items-center gap-2.5">
               <span
                 title={HUNT_ANSWER_TITLE}
@@ -81,7 +81,7 @@ export function LeadOtherHunts({ answers }: { answers: readonly LeadHuntAnswer[]
               <Link to={`/hunts/${encodeURIComponent(a.hunt_id)}`} className="text-accent hover:underline">
                 {huntStarterLabel(a.starter)}
               </Link>
-              <UtcTime className="font-mono text-[11.5px] text-faint" iso={a.hunt_at} seconds={false} />
+              <UtcTime className="font-mono text-meta text-faint" iso={a.hunt_at} seconds={false} />
               {a.outcome === 'new_activity' && a.finding_title && (
                 <span className="min-w-0 break-words text-text">{a.finding_title}</span>
               )}

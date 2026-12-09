@@ -99,7 +99,7 @@ describe('DetectionTuningPanel muted-rules count', () => {
 
     // The un-mute succeeds, which bumps the nonce; the refetch behind it fails.
     getDetectionTuningMock.mockRejectedValue(new Error('grid unavailable'));
-    fireEvent.click(screen.getByText('Un-mute'));
+    fireEvent.click(screen.getByText('Unmute'));
 
     expect(await screen.findByText(/could not load this view/i)).toBeTruthy();
     expect(screen.getByText('Muted rules (1)')).toBeTruthy();

@@ -533,11 +533,14 @@ export function withheldFacts<T extends DossierFieldBrief>(fields: T[]): T[] {
 
 /** "5 of 12 facts · 3 from old or weak evidence". The counter counted the
  *  confirmed facts alone and read "0 of 12" on a rich agent host. */
-export function factsCounter(fields: DossierFieldBrief[]): string {
+export function factsCounter(fields: DossierFieldBrief[], staleSince: string | null = null): string {
   const known = fields.filter((f) => isResolved(f)).length;
   const withheld = withheldFacts(fields).length;
   const head = `${known + withheld} of ${fields.length} facts`;
-  return withheld > 0 ? `${head} · ${withheld} from old or weak evidence` : head;
+  if (withheld === 0) return head;
+  // Each withheld fact is stale since one day: the head states the day once,
+  // and the rows state the value alone (walk 4, objects-y7).
+  return staleSince ? `${head} · ${withheld} stale since ${staleSince}` : `${head} · ${withheld} from old or weak evidence`;
 }
 
 const startsWithVowel = (word: string): boolean => /^[aeiou]/i.test(word);

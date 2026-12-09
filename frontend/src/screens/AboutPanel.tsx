@@ -7,6 +7,7 @@ import { CollapseChevron } from '../components/Panel';
 import { ErrorState, LoadingState } from '../components/States';
 import { Wordmark } from '../components/Logo';
 import { useAsync } from '../lib/useAsync';
+import { Button } from '../components/ui/Button';
 
 /**
  * About — the running version, project links, and (only when an admin has opted
@@ -53,9 +54,9 @@ export function AboutPanel({
     !r.ok ? 'text-danger' : r.update_available ? 'text-warn' : 'text-success';
 
   return (
-    <div id="about" className="mb-[22px] scroll-mt-6">
+    <div id="about" className="mb-6 scroll-mt-6">
       <div className="mb-1 flex items-center gap-2">
-        <div className="text-[15px] font-semibold">About</div>
+        <div className="text-lead font-semibold">About</div>
         {onToggleCollapse && (
           <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} label="Toggle About" />
         )}
@@ -69,26 +70,26 @@ export function AboutPanel({
             </div>
           )}
           {data && (
-            <div className="rounded-card border border-border bg-surface-1 px-4 py-3.5">
+            <div className="rounded-panel border border-border bg-surface-1 px-4 py-3.5">
               <div className="flex items-center gap-2.5">
-                <Wordmark size={16} />
-                <span className="rounded-chip border border-border bg-surface-2 px-2 py-0.5 font-mono text-[12px] text-text-2">
+                <Wordmark />
+                <span className="rounded-chip border border-border bg-surface-2 px-2 py-0.5 font-mono text-meta text-text-2">
                   v{data.version}
                 </span>
                 {data.commit && (
                   <span
                     title={data.commit}
-                    className="break-all rounded-chip border border-border bg-surface-2 px-2 py-0.5 font-mono text-[12px] text-text-2"
+                    className="break-all rounded-chip border border-border bg-surface-2 px-2 py-0.5 font-mono text-meta text-text-2"
                   >
                     commit {data.commit}
                   </span>
                 )}
               </div>
-              <div className="mt-2 text-[12.5px] leading-[1.6] text-dim">
+              <div className="mt-2 text-body leading-[1.6] text-dim">
                 soc-ai is open, self-hosted LLM triage for Security Onion. The license is{' '}
                 <span className="text-text-2">{data.license}</span>.
               </div>
-              <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12.5px]">
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-body">
                 <a
                   href={data.repo_url}
                   target="_blank"
@@ -110,17 +111,16 @@ export function AboutPanel({
               <div className="mt-3.5 border-t border-border-faint pt-3">
                 {data.update_check_enabled ? (
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <button
+                    <Button
                       onClick={runCheck}
                       disabled={checking}
-                      className="rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-[12px] font-semibold text-text hover:border-accent disabled:opacity-60"
                     >
                       {checking ? 'Checking' : 'Check for updates'}
-                    </button>
-                    {result && <span className={`text-[12px] ${resultTone(result)}`}>{result.detail}</span>}
+                    </Button>
+                    {result && <span className={`text-meta ${resultTone(result)}`}>{result.detail}</span>}
                   </div>
                 ) : (
-                  <div className="text-[12px] leading-[1.5] text-faint">
+                  <div className="text-meta leading-[1.5] text-faint">
                     <HelpText text="Update checks are off. soc-ai makes no call to GitHub. An admin can turn on a manual GitHub release check in Settings > Updates." />
                   </div>
                 )}

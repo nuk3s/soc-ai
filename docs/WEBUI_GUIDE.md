@@ -1,19 +1,19 @@
 # Console guide
 
-The soc-ai console is a self-hosted triage console for Security Onion alerts. It
-runs on the soc-ai host at `https://<host>:8443/app` behind session
+The soc-ai console is a self-hosted triage console for Security Onion alerts.
+The console runs on the soc-ai host at `https://<host>:8443/app` behind session
 authentication. This guide is a reference for the analyst screens and the
 operator screens.
 
 ![An investigation in the console](img/screenshot-investigation.png)
 
-> The console is the React app at `/app`. It is the only web surface.
-> Bare `/` redirects to it. After sign-in, the console opens the Dashboard.
+> The console is the React app at `/app`. The console is the only web surface.
+> Bare `/` redirects to the console. After sign-in, the console opens Needs you, the home page.
 > soc-ai no longer serves the old server-rendered `/ui` console.
 
 > **First run with a self-signed certificate:** the console serves HTTPS with a
 > self-signed certificate. Visit the base URL once and accept the certificate
-> warning before you sign in. If you do not, the browser refuses the connection
+> warning before sign-in. Without that step, the browser refuses the connection
 > with an opaque `TypeError: Failed to fetch`.
 
 ## The flow
@@ -21,13 +21,13 @@ operator screens.
 ![How this flows: from the grid to your decision](img/hunting-flow.svg)
 
 Work comes in on two paths. Both paths end in an investigation and a verdict. A confirmed attack
-starts or joins a campaign, and you decide once on the campaign in Needs you.
+starts or joins a campaign. The analyst decides once on the campaign in Needs you.
 
 - **The alert path:** Security Onion raises an alert. soc-ai investigates one alert of each group,
-  and a group is one rule between two addresses. The other alerts of the group take its verdict
-  for 7 days. Auto-Investigate starts the investigation, or you press **Investigate** on the
-  Alerts screen. The chain is Alert, Investigation, Verdict, Campaign.
-- **The sweep path:** when the operator turns the sweep on, it reads the grid every hour. An
+  and a group is one rule between two addresses. The other alerts of the group take the verdict
+  of that alert for 7 days. Auto-Investigate starts the investigation, or the analyst presses
+  **Investigate** on the Alerts screen. The chain is Alert, Investigation, Verdict, Campaign.
+- **The sweep path:** when the operator turns the sweep on, the sweep reads the grid every hour. An
   analytic hit writes an observation. Observations on one entity form a lead. soc-ai hunts each
   new lead and investigates each threat finding that names an entity, unless a campaign holds
   the finding. A lead of a campaign waits on the campaign, and a change of the campaign starts
@@ -48,19 +48,19 @@ with approve, reject and draft.
 
 Two controls start the next step:
 
-- **Hunt this lead:** a hunt is one search of the grid for one objective. It returns findings and a
-  narrative. The hunt itself writes no verdict and takes no action. soc-ai investigates each
+- **Hunt this lead:** a hunt is one search of the grid for one objective. The hunt returns findings
+  and a narrative. The hunt writes no verdict and takes no action. soc-ai investigates each
   threat finding that names an entity and brings back the verdicts. A hunt is complete only after soc-ai
-  investigates its findings.
+  investigates the findings of the hunt.
 - **Open an investigation:** an investigation ends in a verdict, recommended actions and an audit
-  record. Its actions go to Security Onion. The hunt page offers this control on a finding with no
-  investigation. To run the investigation of a finding again, use **Re-run investigation** on its
-  investigation page.
+  record. The actions of the investigation go to Security Onion. The hunt page offers this control
+  on a finding with no investigation. To run the investigation of a finding again, use
+  **Re-run investigation** on the page of that investigation.
 
-The alert drawer, the investigation page, the lead page and the hunt page each show a flow strip
-under the header. The strip names each step and its state: done, current, next or
-not yet. A done step links to its object. The next step names the control that moves the flow.
-The Dashboard and the Hunts page link to the chart, **How this flows**.
+The alert drawer, the investigation page, the lead page and the hunt page each show a flow strip.
+The strip is the last row of the brief. The strip names each step and the state of the step: done, current,
+next or not yet. A done step links to the object of the step. The next step names the control that moves the flow.
+The Needs you page and the Hunts page link to the chart, **How this flows**.
 
 ## Sign in
 
@@ -69,11 +69,11 @@ The Dashboard and the Hunts page link to the chart, **How this flows**.
 - **analyst**: the full triage console, with alerts, hunts and investigations.
 - **admin**: everything an analyst can do, and the Settings page at `/app/config`.
 
-soc-ai creates the first admin, `admin`, at the first start. It writes the
+soc-ai creates the first admin, `admin`, at the first start. soc-ai writes the
 generated password once to a locked-down sidecar file,
-`<soc_ai_data_dir>/bootstrap-admin-password.txt`, with mode `0600`. It does not
-write the password to the service log. The people who can read that log often
-must not know the password. Read the file for your deploy path:
+`<soc_ai_data_dir>/bootstrap-admin-password.txt`, with mode `0600`. soc-ai does
+not write the password to the service log. The people who can read that log
+often must not know the password. Read the file for the deploy path in use:
 
 ```bash
 # Docker deploy (default data dir /var/lib/soc-ai/data)
@@ -83,23 +83,25 @@ cat "$SOC_AI_DATA_DIR/bootstrap-admin-password.txt"
 ```
 
 soc-ai logs the plaintext password only if the data directory was not writable
-at startup. Read it then with `journalctl -u soc-ai | grep -i password` or with
+at startup. In that case, read the password with
+`journalctl -u soc-ai | grep -i password` or with
 `docker compose logs soc-ai | grep -i password`. On the normal path the log holds
 a pointer line and no password.
 
-Change the password after the first login. Select your name or your initials at the
+Change the password after the first login. Select the username or the initials at the
 bottom of the sidebar to open the account menu. Select **Change password**. Enter the current
 password, the new password and the new password again. Then select **Change password**
-in the dialog. The console keeps your session and ends your other sessions. soc-ai refuses a new password that is the same as the current one.
+in the dialog. The console keeps the current session and ends the other sessions of the
+account. soc-ai refuses a new password that is the same as the current one.
 
 When the `admin` password changes, soc-ai deletes the sidecar file. If the log says
-that soc-ai could not delete it, delete the file by hand. The volume must not keep
+that soc-ai could not delete the sidecar file, delete the file by hand. The volume must not keep
 the password.
 
-Until you change it, three places warn that the generated password is in use.
-A banner under the top bar shows on every page: "This account still uses the
-generated password. Change it now." Its **Change password** button opens the
-dialog, and the banner hides after the change. **Remind me later** hides the
+Until the password changes, three places warn that the generated password is in
+use. A banner under the top bar shows on every page: "This account still uses the
+generated password. Change it now." The **Change password** button of the banner
+opens the dialog, and the banner hides after the change. **Remind me later** hides the
 banner until the browser session ends. Settings > Users shows a banner with a
 **Change password** button. The doctor row `admin password` is WARN. The
 generated password can also come from `BOOTSTRAP_ADMIN_PASSWORD` in `.env`,
@@ -117,7 +119,7 @@ then. Sign in with an account to create an API token or to manage users.
 ### Recovery of a locked-out admin
 
 If no admin can sign in, set a new password from the host. The command needs
-access to the store, so run it where soc-ai runs:
+access to the store. Run the command where soc-ai runs:
 
 ```bash
 # Docker deploy
@@ -126,73 +128,81 @@ docker compose exec soc-ai soc-ai users reset-password admin
 uv run soc-ai users reset-password admin
 ```
 
-The command prints a new random password once. It ends every session of the
-account. It revokes every API token that the account created. It also deletes
-the bootstrap sidecar file of `admin`. Sign in with the new password. Then
-change it in the account menu. `soc-ai users list` prints each account with
-its role and state.
+The command prints a new random password once. The command ends every session
+of the account. The command revokes every API token that the account created.
+The command also deletes the bootstrap sidecar file of `admin`. Sign in with the
+new password. Then change the password in the account menu. `soc-ai users list`
+prints each account with the role and the state of the account.
 
 ## Navigation
 
-The sidebar has two groups. Analyst holds Needs you, Dashboard, Campaigns,
-Alerts, Investigations, Hosts and Hunts. The Analyst group stays open, because
-an analyst spends most of a shift on those screens. Operator holds Status,
-Runbooks, Backtest and Settings. The Operator group starts collapsed, because an
-operator opens those screens once a shift or once a week.
+The sidebar has seven entries: Needs you, Campaigns, Alerts, Investigations,
+Hosts, Hunts and Operator. Needs you is the home page. An analyst spends most
+of a shift on the first six pages.
 
-Click the Operator heading to expand the group, or go straight to one of its
-screens. Operator expands itself when the current page is in that group. Thus a
-closed group never hides the current page.
+The Operator entry opens Status. The entry holds five pages: Status,
+Notifications, Runbooks, Backtest and Settings. The pages start folded, because
+an operator opens those pages once a shift or once a week. Click the chevron of
+the entry to show the pages. The pages show automatically when the current page
+is one of them. Thus a folded entry never hides the current page.
 
-The bell in the top bar holds the notifications. Its "View all notifications"
-link opens the Notifications page at `/app/notifications`. The sidebar has no
-entry for that page.
+A triangle with a number on the Operator entry counts the system warnings. A
+system warning is a dependency that is down or degraded, or a setup check that
+fails or warns. The mark opens Status. The mark is amber. Red is a threat that
+waits on the analyst.
 
-The bell badge states the Needs-you count: the decisions that wait on you. The
-badge is red only when a decision waits. The "Needs you" block lists each part of
+The bell in the top bar holds the notifications. The "View all notifications"
+link of the bell opens the Notifications page at `/app/notifications`. The
+sidebar has no entry for that page.
+
+The bell badge states the Needs-you count: the decisions that wait on the analyst.
+The badge is amber when a decision waits. With no decision, a red "!" marks a fault
+on the list, such as a dependency that is down. The "Needs you" block lists each part of
 that count with the scope of the part. Each line opens the Needs you page with
 the type filter for the part on that line. The block is at the top of
 the bell panel and of the Notifications page. The parts add up to the badge. A
 neutral line under the parts states the unread shadow hits, for example "236
-shadow hits to review", with its own link. The badge does not count them. The
-events follow the block. "Show more" loads 20 more events.
+shadow hits to review". That line has a separate link. The badge does not count
+the shadow hits. The events follow the block. "Show more" loads 20 more events.
 
 The events are in the order of urgency: a dependency that is down, confirmed
-threats, decisions that wait, failures, notices, runs in progress and closures.
+threats, decisions that wait, failures, notices, investigations and hunts in
+progress, and closures.
 A dependency is the grid, the model gateway or the Security Onion API. When one
 is down, the other events are not reliable. A notice older than 24 hours
 goes to the end. Inside each group the newest event comes first. Two or more
 false positive closures show as one row, for example "58 false positives closed
-in the last 24 hours". That row opens the list of those runs. The same failure
+in the last 24 hours". That row opens the list of those investigations. The same failure
 on the same subject shows as one row with a count. On the Notifications page,
 the group of the most urgent event comes first.
 
-"Dismiss all" hides every event up to the moment the list loaded. It also
-marks every unread shadow hit up to that moment as read, and the audit trail
-records it. Leads, alert groups with no verdict, verdicts that need more info and
-recommended actions are decisions. Dismiss all does not touch them.
+"Dismiss all" hides every event up to the moment the list loaded. Dismiss all
+also marks every unread shadow hit up to that moment as read. The audit trail
+records that action. Leads, alert groups with no verdict, verdicts that need more
+info and recommended actions are decisions. Dismiss all does not touch the
+decisions.
 
 The first entry of the sidebar is **Needs you**. The badge of that entry states
 the decision count, and the entry opens the Needs you page. The command palette
 has the same entry.
 
 The Alerts, Investigations and Hunts entries carry a badge for the decisions that
-wait on you there. Each badge is a link to the list it counts. The Investigations
-badge counts investigations, and it opens the Needs you view of the list. The
-line of the investigations on the tile and in the bell states the same count.
-The Hunts entry also carries a grey badge for the
-unread shadow hits. The Needs-you tile on the Dashboard and the bell state the
+wait on the analyst on that screen. Each badge is a link to the list that the
+badge counts. The Investigations badge counts investigations and opens the
+Needs you view of the list. The line of the investigations in the bell states
+the same count. The Hunts entry also carries a grey badge for the
+unread shadow hits. The header of the Needs you page and the bell state the
 same decision count.
 
 The help button "?" in the top bar opens the help menu. The menu starts a tour,
 opens the keyboard shortcuts and opens this guide in a new tab. See [Tours](#tours).
 The command palette also holds the keyboard shortcuts. Press ⌘K and type "shortcuts".
 The palette lists hosts and investigations before hunts. A hunt result shows the
-title of the hunt and its outcome on one line each.
+title of the hunt and the outcome of the hunt on one line each.
 
 The Ask soc-ai button at the right end of the top bar opens the chat. See
-[Ask soc-ai](#ask-soc-ai). When the top bar has no room, the button shows
-"Ask soc-ai" only. The tooltip of the button states the full label.
+[Ask soc-ai](#ask-soc-ai). The button reads "Ask soc-ai" on every page. The
+tooltip of the button states the full label.
 
 The top bar shows the workspace switcher only when more than one workspace
 exists. On a lead page, the breadcrumb reads "Hunts / Lead 18", and the Hunts
@@ -200,7 +210,10 @@ entry stays highlighted.
 
 The top bar states the time now in UTC, for example "14:32 UTC". Every
 absolute time on a page is in UTC. The tooltip of each absolute time states the
-local time with the zone. Press the clock to set a second clock: "Off",
+local time with the zone. The hour of a baseline is a local hour, and its
+sentence names the zone, as in "Saturday 13:00 EST".
+[Hunting](HUNTING.md#the-zone-of-a-baseline-hour) gives the rules. Press the
+clock to set a second clock: "Off",
 "Local time of this browser" or "Another zone". The top bar then shows both
 clocks, UTC first. The second clock shows the weekday when the date of that zone
 is not the UTC date. A zone from "Another zone" is also the local time of each
@@ -210,24 +223,24 @@ the second clock shows only in the panel of the clock.
 ## Tours
 
 A tour points at the main controls of a page, one step at a time. A step dims the page
-and draws an outline around one control. A card beside the control explains it.
+and draws an outline around one control. A card beside the control explains the control.
 
 ### How a tour starts
 
-- The welcome tour starts after the first sign-in. With authentication off, it starts on
-  the first visit. It shows the sidebar, the page time filter, the search, the bell, the
-  Ask soc-ai button and the help menu.
-- Each page has its own tour. The tour of a page starts on the first visit to that page.
-  When the welcome tour also applies, the page tour starts after it. Two tours never run
-  at the same time.
-- A tour that you close or skip does not start again. The next page tour waits until you
-  open another page.
-- A tour starts again on a first visit only when its content changes in a way that a
-  returning operator needs to see.
+- The welcome tour starts after the first sign-in. With authentication off, the welcome tour
+  starts on the first visit. The welcome tour shows the sidebar, the page time filter, the
+  search, the bell, the Ask soc-ai button and the help menu.
+- Each page has a page tour. The tour of a page starts on the first visit to that page.
+  When the welcome tour also applies, the page tour starts after the welcome tour. Two tours
+  never run at the same time.
+- A closed or skipped tour does not start again. The next page tour waits until another
+  page opens.
+- A tour starts again on a first visit only when the content of the tour changes in a way
+  that a returning operator needs to see.
 
 A step whose control is not on the page is skipped. A control can be absent because the
-page has no data, the grid is degraded or your role cannot see it. When no step of a tour
-can show, the tour does not start.
+page has no data, the grid is degraded or the role of the account cannot see the control.
+When no step of a tour can show, the tour does not start.
 
 ### Keys
 
@@ -238,14 +251,14 @@ inside the card. The page under a step takes no click and no page key.
 
 The "?" button in the top bar opens the help menu:
 
-| Item | What it does |
+| Item | What the item does |
 |---|---|
 | Tour this page | Starts the tour of the current page. |
-| Tour soc-ai from the start | Starts the welcome tour again. The page tours keep their state. Use Tour this page for the tour of a page. |
+| Tour soc-ai from the start | Starts the welcome tour again. The state of the page tours does not change. Use Tour this page for the tour of a page. |
 | Keyboard shortcuts | Opens the keyboard shortcut sheet. |
 | Open the guide | Opens this guide on the docs site in a new tab. |
 | Release notes | Opens the release notes of the running version on the docs site in a new tab. |
-| Turn on tours | Shows when the tours are off. It turns them on again. |
+| Turn on tours | Shows when the tours are off. The item turns the tours on again. |
 
 ### Turn off tours
 
@@ -256,20 +269,21 @@ No tour then starts by itself. The help menu still starts a tour on demand.
 
 soc-ai keeps the tour state of a signed-in user on the user account, so the first sign-in
 holds across browsers. The state is the opt-out and the version of each tour seen.
-`GET /api/v1/me/tours` reads it and `PUT /api/v1/me/tours` replaces it. A bearer token
-reads and writes the state of the user who created it.
+`GET /api/v1/me/tours` reads the state and `PUT /api/v1/me/tours` replaces the state. A
+bearer token reads and writes the state of the account that created the token.
 
 With authentication off, and in the demo, the browser keeps the same state in
 localStorage under `soc-ai.tours`. Another browser then shows the tours again.
 
 ### Automated browsers
 
-A tour never starts by itself in an automated browser, so a script sees the page with no
-card over it. The rule holds in each of these cases:
+A tour never starts by itself in an automated browser, so a script sees a page that no
+card covers. The rule holds in each of these cases:
 
-- `navigator.webdriver` is true. Playwright and Selenium set it. The browser tests in
-  `tests/browser` and the dogfood scripts are not affected.
-- The URL has `?tour=off`. The browser tab keeps the switch for the rest of its session.
+- `navigator.webdriver` is true. Playwright and Selenium set that property. The browser
+  tests in `tests/browser` and the dogfood scripts are not affected.
+- The URL has `?tour=off`. The browser tab keeps the switch until the session of the tab
+  ends.
 - localStorage `soc-ai.tours.off` is `1`.
 
 The help menu still starts a tour in each case. Thus an automated check can open a tour
@@ -278,23 +292,27 @@ on purpose. A vitest test calls `allowTourAutoStartInTests()` from
 
 ## Ask soc-ai
 
-Ask soc-ai is the chat of the console. It answers in one turn with the read
-tools of an investigation. A turn takes as long as one investigation turn.
+Ask soc-ai is the chat of the console. The chat answers in one turn with the
+read tools of an investigation. A turn takes as long as one investigation turn.
 
 ### Open and close
 
 - The **Ask soc-ai** button is at the right end of the top bar on every page.
-- The label names the object of the page: "Ask soc-ai about this
-  investigation", "about this host", "about this lead" or "about this hunt".
-  A page with no object reads "Ask soc-ai".
-- Press `c` to open the panel from any page. The key does nothing while you
-  type in a field. The shortcut sheet lists it.
-- The panel slides in from the right, over the page. It has the same width and
-  the same header on every page.
+- The tooltip of the button names the object of the page: "Ask soc-ai about
+  this investigation", "about this host", "about this lead" or "about this
+  hunt". A page with no object reads "Ask soc-ai".
+- Press `c` to open the panel from any page. The key does nothing while the
+  focus is in a field. The shortcut sheet lists the key.
+- The panel slides in from the right. The panel has the same width and the
+  same header on every page.
+- In a wide window the panel docks beside the page, and the page reflows. The
+  panel docks from a window width of 1652 px with the sidebar open, or 1440 px
+  with the sidebar collapsed. In a narrower window the panel lies over the page.
 - The focus moves into the question box when the panel opens.
 - Press Esc or the close button to close the panel. The focus goes back to the
-  control that opened it.
-- The page under the panel stays live. You can scroll it and use its controls.
+  control that opened the panel.
+- The page under the panel stays live. The analyst can scroll the page and use
+  the controls of the page.
 - The report drawer on the Alerts page covers the top bar. The top row of the
   report holds the same button. Esc closes the panel first and the drawer second.
 
@@ -305,33 +323,29 @@ the scope and the object.
 
 | Scope | Page | Thread |
 |-------|------|--------|
-| This investigation | An investigation page, or the report drawer on Alerts | One thread for each investigation. All analysts share it. |
-| This host | A host page | One thread for each host. All analysts share it. |
-| This lead | A lead page | One thread for each lead. All analysts share it. |
-| This hunt | A hunt page, after the hunt ends | One thread for each hunt. All analysts share it. |
+| This investigation | An investigation page, or the report drawer on Alerts | One thread for each investigation. All analysts share the thread. |
+| This host | A host page | One thread for each host. All analysts share the thread. |
+| This lead | A lead page | One thread for each lead. All analysts share the thread. |
+| This hunt | A hunt page, after the hunt ends | One thread for each hunt. All analysts share the thread. |
 | General | Every page | One thread for each analyst. Two analysts do not see each other's questions. |
 
-- **Switch to general** on the scope line opens your general thread.
+- **Switch to general** on the scope line opens the general thread of the analyst.
 - **Back to this host** returns to the thread of the page. The words name the
   object of the page.
-- The panel scope follows the page. When you open another host, the panel shows
-  the thread of that host.
+- The panel scope follows the page. When another host page opens, the panel
+  shows the thread of that host.
 - soc-ai stores each thread on the server. A reload, a restart and a second tab
   show the same thread.
 - The browser tab keeps an unsent question for each scope. The question stays in
-  the box when you close the panel, switch the scope or reload the page.
+  the box when the panel closes, the scope changes or the page reloads.
 - **Clear conversation** discards the thread of the general scope, a host or a
   lead. A thread about an investigation or a hunt stays.
 
 ### Starter questions
 
-An empty thread shows three starter questions. A click on a starter sends it.
+An empty thread shows three starter questions. A click on a starter sends the
+question.
 While a turn runs, the click puts the question in the box.
-
-The Dashboard holds an **Ask soc-ai** card with the three general starters. A
-click on a starter opens the panel on the general scope and sends the question.
-**Open** opens the panel with no question. The card keeps the `assistant` slot
-of a saved Dashboard layout.
 
 ### Proposals
 
@@ -340,47 +354,72 @@ of a saved Dashboard layout.
   backs the proposal. A proposal of the current verdict reads "This is the
   current verdict."
 - **An escalation:** a proposed true positive also shows **Escalate to case**.
-  The control opens the escalate confirm on the page. It writes nothing itself.
+  The control opens the escalate confirm on the page. The control writes nothing.
 - **A hunt:** on the general scope, a host or a lead, a question can need a
   search across many hosts or a long window. The answer then shows a Start hunt
-  card. The card holds an objective that the agent wrote. It also states the
+  card. The card holds an objective that the agent wrote. The card also states the
   question that the hunt answers. Press **Start hunt** to run that objective and open the
   running hunt.
-- **The hunt scope:** it answers from the report of the hunt. It proposes nothing,
-  and it cannot change the result.
+- **The hunt scope:** the chat answers from the report of the hunt. The chat proposes
+  nothing and cannot change the result.
 
 ### Limits
 
-The chat has read tools only. It runs no write action. It never acknowledges or
-escalates an alert. Apply verdict, Escalate to case and Start hunt are controls
-that you press.
+The chat has read tools only. The chat runs no write action. The chat never
+acknowledges or escalates an alert. Apply verdict, Escalate to case and Start
+hunt are controls that the analyst presses.
 
 ### General chat switch
 
 Open Settings → Models & Reasoning → Agent → *General chat*. The setting turns
-the general scope off. It takes effect with no restart. The console reads it
-when a page loads.
+the general scope off. The setting takes effect with no restart. The console
+reads the setting when a page loads.
 
 With the switch off, a page with no object shows no Ask soc-ai button. The
-Dashboard hides its card, and the panel offers no switch to general. The scopes
+panel offers no switch to general. The scopes
 of an investigation, a host, a lead and a hunt stay on.
 
-    Turn it off if the triage backlog already saturates a shared analyst model.
-    The general scope is open on every page. It is the easiest place in the
-    console to spend inference capacity by accident. Nothing runs while nobody
+    Turn the switch off if the triage backlog already saturates a shared analyst
+    model. The general scope is open on every page. The general scope is the
+    easiest place in the console to spend inference capacity by accident. Nothing runs while nobody
     types. The stored threads survive the change.
 
-## Dashboard
+## Needs you
 
-The Dashboard is at `/app/dashboard`. Its title reads "Dashboard". The console opens it after sign-in. The
-Dashboard shows the current activity of the grid and what soc-ai concluded about it. The Ask soc-ai card opens the
-chat on either one.
+Needs you is the home page, at `/app/needs-you`. The console opens this page
+after sign-in. A stored link to `/app/dashboard` opens the same page. The
+Dashboard is gone: the chart of the outcomes is on Alerts, and the operator
+panels are on Status.
 
-### Needs you
+The page has one order, from the top:
 
-The first tile states the decisions that wait on the analyst. The tile has one
-line for each part. Each line opens the Needs you page with the type filter for
-the part on that line:
+1. **The header.** One sentence states the total, for example "14 decisions
+   wait on you." At the right, two counts state the parts. "Threat decisions"
+   counts the campaigns, the investigations and the leads that wait.
+   "Housekeeping" counts the rules with open false positives and the alert
+   groups with no verdict. A count is a link to its part of the list. The two
+   counts show only when both parts hold items. The counts have no color.
+2. **The situation strip.** The strip states the last 24 hours in three cells:
+   the alert groups and the alert events, the verdicts on those groups, and the
+   system state in one sentence. Each count opens the Alerts list with the same
+   filter, the same window and acknowledged alerts shown. "Open Status" opens
+   Status. The strip has a fixed window, and each cell states that window. A
+   count that the console could not read shows "?".
+3. **The type filters.** See the next section.
+4. **The list.** See the next section.
+5. **The timeline.** Each item that waits has a mark at the time of its newest
+   event, in UTC. The axis holds the last 7 days. The column "Older" holds each
+   item with no event in that time. The color of a mark is the verdict of the
+   item, and the legend holds the marks in use. Select a mark to go to the row
+   of the item. The timeline shows the items of the active type filter.
+6. **The folds.** The folds "Standing rule decisions" and "Rules left open"
+   follow the timeline while such a decision is in force. The fold "Order of the list" closes the page and states
+   the order in five steps.
+
+### The list
+
+The count of the page holds one part for each type. A chip above the list
+filters the list to one type:
 
 - the campaigns that wait on a decision of the analyst, at any age,
 - the investigations that wait on a decision of the analyst, at any age: a
@@ -390,15 +429,16 @@ the part on that line:
 - the alert groups with no verdict in the last 7 days.
 
 Each decision counts once. An investigation with two recommended actions is one
-decision. The lines add up to the number of the tile. The bell, the top bar and
+decision. The parts add up to the number of the page. The bell, the top bar and
 the heading of the Needs you page state the same count. A part that soc-ai
-cannot read shows its own line with the reason, and the total then reads "11+".
-The tile says "Nothing needs you" only when it read every part and each part is
-zero.
+cannot read adds the reason to the sentence of the header. The total then reads
+"At least 11 decisions wait on you.", and the bell badge reads "11+".
+The page says "Nothing needs you" only when soc-ai read every part and each part
+is zero.
 
-A neutral line under the parts states the unread shadow hits: "236 shadow hits
-to review". The line opens the unread hits on the Hunts page. The tile number
-does not count them. A shadow hit is review work, and Dismiss all reads every
+The bell states the unread shadow hits in a neutral line: "236 shadow hits
+to review". The line opens the unread hits on the Hunts page. The number of the page
+does not count the shadow hits. A shadow hit is review work, and Dismiss all reads every
 hit in one press.
 
 **The Needs you page.** The page lists each decision, the most important first:
@@ -408,10 +448,50 @@ Inside each group the impact, the severity and the newest event decide. Inside
 the group of the rules, the count with checked evidence decides first, then the
 newest event. A row
 starts with the verdict, the impact and the severity. Then the row states the
-title, why the item waits, the machines, the action that waits with what the
-action writes, and "Waits for 3 days". A value that soc-ai does not hold reads
-unknown. Select a row to open the item. No row writes. A chip for each type
-filters the list.
+bottom line of the verdict in one sentence, the title, the machines with the
+direction, why the item waits and "Waits for 3 days". A value that soc-ai does
+not hold reads unknown. The headline of a row is the link that opens the item.
+
+A row of an investigation holds the write button of each recommended action:
+"Escalate to case", "Acknowledge" or "Add comment", and "Dismiss". A write
+button opens a confirm that states the write and its count. "Dismiss" writes on
+one press, because the receipt of the row holds the undo. A row of a campaign or
+a rule has one button to the page of the decision. A row of a lead holds the
+buttons of the Leads tab of Hunts.
+
+A decision does not remove the row. The row stays in place, dims and shows a
+receipt: who decided, what and when in UTC. The receipt holds one undo, for
+example "Undo the dismissal" or "Put back in Needs you". A write to Security
+Onion has no undo. The receipt of an escalate or a comment holds the link "Open
+the investigation". The action card on that page shows the case id as a link to
+Security Onion. The receipts last for the browser session. After a reload, the
+fold "Decided in this session" at the end of the list holds them, with the same
+undo.
+
+**Keys.** The keys j and k move a highlight over the rows. Enter or o opens the
+highlighted item. The key h presses Mark as handled, e presses Escalate to case,
+and d presses Dismiss on the highlighted row. On a lead row, d opens the Dismiss
+form. The key u presses the undo of the receipt of the row. A key with no step on
+the row states where the decision is. The key "?" lists the keys. The keys do
+nothing while the focus is in a field or a dialog is open.
+
+A row of an investigation that waits with the verdict needs more info also holds
+"Close with no verdict". The confirm asks for a reason. The close takes the
+investigation out of Needs you and keeps the verdict. soc-ai writes nothing to
+Security Onion. The page of the investigation states who closed it and offers
+"Put back in Needs you".
+
+A row of a true positive with no action that soc-ai can execute holds "Mark as
+handled". Do the recommended work by hand first. The press takes the
+investigation out of Needs you and keeps the verdict. soc-ai writes nothing to
+Security Onion. The row and the page of the investigation state who marked it
+and offer "Put back in Needs you".
+
+"Show the evidence" expands a row of an investigation in place. The row then
+shows the rest of the verdict text, each cited field with its value, the open
+questions and the other verdicts on the activity. When two items of the list
+are on one activity, each row names the other row and links to it. The row of
+the worst verdict comes first.
 
 On an investigation page, "1 action waits for you" counts only the actions that
 Needs you lists. The acknowledge of a false positive stays on the action card.
@@ -423,7 +503,7 @@ An open false positive is such a verdict: the alert is not acknowledged on the g
 no person dismissed the acknowledge, and no analyst verdict stands on the alert.
 Needs you lists one row for each rule with one or more open false positives, after
 the other investigations and before the alert groups. Each rule is one decision in
-the count of the tile, the bell and the sidebar.
+the count of the page, the bell and the sidebar.
 
 soc-ai puts each open false positive in one of two groups:
 
@@ -450,10 +530,14 @@ to add the group with weak evidence. soc-ai acknowledges the alert of each
 investigation and the open alerts of the same rule between the same machines.
 soc-ai never acknowledges an alert with a true positive, a needs more info or an
 analyst verdict. Each investigation then gets a receipt, and the card of the
-investigation shows no open Acknowledge. Each button states the count of the
-alerts that the press acknowledges: the alerts of the investigations, the alerts
+investigation shows no open Acknowledge. The main button states the full count of
+the write, for example **Acknowledge 34 alerts in Security Onion**. The lines below
+state the parts: the alerts of the investigations, the alerts
 that inherit the verdict of the investigations, and the alerts of the rule that a
-separate verdict keeps open. The scan of the grid reads
+separate verdict keeps open. A decision acknowledges the alert of a selected
+investigation at any age, and the count of the grid reads the last 30 days. The page
+states how many alerts of the write are older than that window. soc-ai has no undo
+for an acknowledge. Change it in Security Onion. The scan of the grid reads
 the last 30 days and at most 2,000 alerts, and the button states when the scan
 stops at that limit. When no open false positive of the rule has checked evidence,
 the main button acknowledges the group with weak evidence. Read the samples first.
@@ -476,30 +560,40 @@ investigation of the rule gets a true positive verdict. The default term is 30
 days. soc-ai refuses a standing decision for a rule that holds a true positive
 verdict, and while `auto_ack_fp_enabled` is off. The Needs you row of a rule
 states the end of the standing decision and the cause. On the page of a rule,
-the button "Acknowledge these, and each later false positive of this rule for 30
-days" makes a standing decision. The button "End the standing decision" ends the
+the button "Acknowledge for 30 days" makes a standing decision. The line under
+the button states its scope and its write. The button "End the standing decision" ends the
 decision. The fold "Standing rule decisions" under the Needs you list names each
 standing decision in force, with the end date and the count of the false
 positives that soc-ai acknowledged under the decision.
 
+The button **Leave open for 30 days** writes nothing to Security Onion. soc-ai
+takes the rule out of Needs you for the term `rule_decision_days`. Each alert
+stays open, and no investigation and no verdict changes. The decision lifts no
+hold of the automatic acknowledge. The rule returns to Needs you at the end of the
+term, when the analyst ends the decision, or at once when an investigation of the
+rule gets a true positive verdict. soc-ai refuses the decision for a rule that
+holds a true positive verdict. The fold "Rules left open" under the Needs you list
+names each rule with the end date. The button "Put the rule back in Needs you" on
+the page of the rule ends the decision. The API value is `leave_open`.
+
 A change of the guard can let a rule pass that the guard held before. soc-ai reads
 that from the stored events: an automatic acknowledge succeeded after the newest
 hold `high_stakes` of the rule, and no rule decision allowed that acknowledge. The
-page of the rule then states the date and the count of the open holds from before
-that date. The hold reason reads in the past tense. soc-ai refuses a standing decision
+page of the rule then states the date, and the count of the alerts that the hold for a
+high-stakes alert keeps open. The hold reason reads in the past tense. soc-ai refuses a standing decision
 for such a rule, because the decision adds nothing.
 
 The Investigations badge in the sidebar opens the Investigations list in the
 view **Needs you**.
-A row with a recommended action that waits shows its waiting actions: the alert
+A row with a recommended action that waits shows the waiting actions of the row: the alert
 or the case, and the reason of the model. Each action has two buttons on the row. The
 first button names the write, as on the action card: **Escalate to case**,
-**Acknowledge** or **Add comment**. The second button is **Dismiss**. You do not
-need to open the investigation. The write button asks first and states what
+**Acknowledge** or **Add comment**. The second button is **Dismiss**. The analyst does
+not need to open the investigation. The write button asks first and states what
 soc-ai writes to Security Onion. **Dismiss** asks first, and a toast offers
 **Undo**. The row then leaves the list, and the counts change.
 
-To dismiss the actions of many rows, select the rows with their checkboxes.
+To dismiss the actions of many rows, select the rows with the row checkboxes.
 Then press **Dismiss actions** in the selection bar. One confirm covers the
 press. The result line names each row and offers **Undo** for the whole press.
 A row that failed stays selected.
@@ -507,193 +601,76 @@ A row that failed stays selected.
 **The clear of old items.** Needs you has no time limit, so an investigation
 stays until a person decides. The operator can clear the old investigations
 from the command line. Use `soc-ai needs-you list` to see each investigation
-that waits, with its event date. Then use `soc-ai needs-you clear --before
+that waits, with the event date. Then use `soc-ai needs-you clear --before
 2026-10-01 --reason "Old work"`. The command takes each listed investigation
 with an event before the date. `--only true_positive` or `--only
 needs_more_info` takes one verdict. `--dry-run` prints the investigations and
 writes nothing. Without `--yes`, the command asks for a typed "yes". Each clear
 writes the audit record `needs_you_cleared` first, and a failed record stops
 the clear. A clear dismisses the waiting actions of a true positive. A clear
-changes no verdict, and it is no override. The page of the investigation states
+changes no verdict. A clear is no override. The page of the investigation states
 "Cleared from Needs you on {date} by {user}: {reason}." Use `soc-ai needs-you
 restore <id>` to undo the clear of one investigation.
 
-An action counts only when soc-ai can execute it. One rule decides for the
+An action counts only when soc-ai can execute the action. One rule decides for the
 action card, the list row, the count and the write to Security Onion. The
 count, the badges, the bell and the list leave out an action in these cases:
 
-- The run is a backtest replay, or a newer run replaced it.
-- The run is a promoted lead.
-- The run is a promoted finding, and the action is an acknowledge or a comment.
-- A promoted finding or lead uses the document of the run as its anchor, and the
-  document is not a Security Onion alert.
-- A promoted finding or lead uses the document of the run as its anchor, and the
-  grid did not say whether the document is an alert.
-- An analyst verdict on the alert disagrees with the verdict of the run.
+- The investigation is a backtest replay, or a newer investigation replaced that
+  investigation.
+- The investigation is a promoted lead.
+- The investigation is a promoted finding, and the action is an acknowledge or a comment.
+- A promoted finding or lead uses the document of the investigation as the anchor, and
+  the document is not a Security Onion alert.
+- A promoted finding or lead uses the document of the investigation as the anchor, and
+  the grid did not say whether the document is an alert.
+- An analyst verdict on the alert disagrees with the verdict of the investigation.
 - The action is an ack, and an analyst set the alert to a verdict other than
   false positive.
-- The action is a comment, and the run opened no case.
+- The action is a comment, and the investigation opened no case.
 
 The action card of the investigation keeps such an action. The card turns the
 write off and states the reason. **Dismiss** stays on. Override the verdict of
-the run, and the actions follow the new verdict.
+the investigation, and the actions follow the new verdict.
 
-An anchor is often a Zeek or host-log record with no alert behind it. soc-ai
-asks the grid whether the alert feed holds the anchor document. The question
-uses the alert filter of the Alerts page and has no time window. A Security
-Onion alert that a promotion uses as its anchor keeps its actions. For a
-document outside the feed, the card reads "A promoted lead uses this document
-as its anchor. The document is not a Security Onion alert." When the grid does
-not answer, the card reads "soc-ai could not read the anchor document. Try
-again when the grid answers." The run of a promoted lead writes nothing to
-Security Onion in every case.
+An anchor is often a Zeek or host-log record with no alert behind the record.
+soc-ai asks the grid whether the alert feed holds the anchor document. The
+question uses the alert filter of the Alerts page and has no time window. A
+Security Onion alert that a promotion uses as the anchor keeps the actions of
+the alert. For a document outside the feed, the card reads "A promoted lead
+uses this document as its anchor. The document is not a Security Onion alert."
+When the grid does not answer, the card reads "soc-ai could not read the anchor
+document. Try again when the grid answers." The investigation of a promoted
+lead writes nothing to Security Onion in every case.
 
-The run of a promoted finding has one write. **Escalate to case** opens one
+The investigation of a promoted finding has one write. **Escalate to case** opens one
 Security Onion case from the finding. The title of the case is the title of
-the finding. The description holds the headline of the run, the hosts and the
+the finding. The description holds the headline of the investigation, the hosts and the
 documents that the finding cites. soc-ai attaches at most 25 cited alerts, and
 Security Onion marks each attached alert escalated and acknowledged. soc-ai
 skips a cited alert in these cases: the alert has a decision in Security
 Onion, the alert is already on a case, or the alert is not on a host of the
 finding. The card states the two counts before the press. A finding that
 cites no alert gets a case with no alert. One finding gets one case. A press
-on another action or on a later run of the finding opens no second case.
+on another action or on a later investigation of the finding opens no second case.
 
 An escalate card names each Security Onion case that the alert is already on,
 with a link to the case. A press then opens no second case. soc-ai records the
 action as done.
 
-Under the tile one sentence states the flow: "soc-ai investigates alerts, hunts leads and joins
-confirmed attacks into campaigns. You decide in Needs you, and soc-ai writes your actions to
-Security Onion." The **How this flows** link after it opens the chart on the Hunts page.
+The link **How this flows** above the list opens the chart in a drawer over the
+page. Close returns to the list with its filters.
 
-The tile **True positives that wait** counts the true positive investigations in
-the Dashboard window that wait on the analyst. The tile counts only a verdict
-that stands. A true positive does not wait when a campaign with a decision in
-force holds the investigation. An authorization and a decision of the analyst
-on the investigation also end the wait. The tile states the count of the hosts
-of the investigations that wait. "Open them" opens the Investigations list with
-exactly the counted rows. The Confirmed threats panel reads the same count.
-
-When the grid answers the health probe late, an amber banner reads
-"The grid is slow. Counts can be late." Each tile that reads the grid then
-says "May be incomplete." A red banner means that the probe got no answer.
-
-### Setup health
-
-In the shipped layout, a persistent card is at the top of the side column on
-the Dashboard.
-Persistent means that the card never hides itself. The panels below it hide when
-they have nothing to review.
-
-A clean card is one compact line, "All checks passing," with the time since that
-check. On a degraded card an admin sees each failing or warned check by name,
-with its detail and a hint if one exists. The card also carries a Re-check
-button. Re-check forces a fresh check past the 10 minute cache. Use it after you
-fix a problem. A re-check that fails reads "The re-check failed. Try again." It
-leaves the last known-good rows on screen. An analyst sees a count and a pointer
-to Settings → Diagnostics. An analyst never sees the row names.
-
-The card reads the same checks as the doctor, without the model fitness probe.
-That probe can take a few minutes, and a dashboard poll cannot wait that long.
-Fitness stays on the model battery in Settings.
-
-### Outcome and severity tiles
-
-The address of the page holds the window that you picked. Back and a shared link
-open the same window.
-
-The verdict tiles count alert groups over the range that you picked. Each group
-counts under the worst verdict among its runs inside that range. A group with no
-run in the range counts under its older verdict. That verdict is inherited, and
-the panel states how many groups carry one.
-
-Each tile opens `/app/alerts` with the same verdict filter. That link carries
-your range and un-hides acknowledged groups, so the destination holds what the
-tile counted.
-
-The severity bars open the same list, filtered to that severity.
-
-### Verdict quality
-
-This card holds the trend from the nightly micro-eval. See
-[DOCKER.md](DOCKER.md#nightly-quality-micro-eval-schedule)
-for how to schedule it. The badge names the instrument that measured each point.
-An oracle-graded point carries an agreement rate. A locally measured point
-carries fallback and error rates. soc-ai never blends the two on one line.
-
-Under the run count, one line dates the newest point and the last attempt. If a
-run wrote nothing, the line carries the reason from that run. The usual reason is
-a grid with no eligible alerts. With the in-app nightly on, a point older than 2
-scheduled runs gets an amber "no point in Nd" marker. Thus the card cannot show
-last month's point as last night's point. The server process keeps the time of the last
-attempt in memory. A restart clears it.
-
-Under the headline rate, the card shows the grade composition, "3 agree · 2 partial". A
-partial critique reads "right verdict, thin reasoning". It lowers the rate as much
-as a full disagreement. A rate of 60% alone does not show which of the two caused the
-misses. A partial critique tells you to improve a prompt. A disagreement tells you to
-look for a regression.
-
-If a point raises an alarm, the card prints the path to the eval bundle of that run. That
-directory holds the oracle critiques. The critiques are the only evidence for or
-against the alarm. The card prints a file path on the soc-ai host. Read the
-file with `docker exec soc-ai cat <path>/report.md`.
-
-Each run also plants one synthetic true positive. The line with the last attempt
-states the result: the model caught it, the model missed it, or the run did not
-measure it. A miss raises the alarm and the alarm names the scenario. The alarm
-also starts when the Oracle and the model state the same verdict for too few
-alerts across the last 7 runs. The agreement rate on this card does not start
-that alarm. See [DOCKER.md](DOCKER.md#alarm-rules) for each rule.
-
-soc-ai does not count a run with no grade as an error. If the Oracle grades no
-run of a batch, the line with the last attempt states "Agreement is not measured"
-and gives the cause. The usual cause is a used Oracle quota.
-
-### Dashboard layout
-
-The Dashboard places its panels in a layout of 12 columns. You can move and resize
-each panel. The shipped layout puts each panel in the place and the width it had
-before the column layout.
-
-To change the layout:
-
-1. Click **Edit layout**. Each panel shows a dashed outline, a handle on its
-   top edge and a corner mark at its bottom right.
-2. Drag a panel by its handle. The other panels move to make room.
-3. Drag the bottom right corner to change the width or the height of a panel.
-4. Click **Done** to stop. The console saves each change at once.
-
-Outside edit mode, a drag does nothing. Edit mode is available in a window of
-1024 pixels or wider. A narrower window stacks the panels in reading order and
-says "Widen the window to move or resize panels."
-
-A panel is never shorter than its content. A layout therefore cannot clip a
-failing check or a warning. You can make a panel taller than its content.
-
-To use the keyboard, move the focus to a handle. The arrow keys move the panel.
-Shift and an arrow key change its width or its height. A screen reader
-announces each step.
-
-**Reset layout** puts every panel back in its shipped place and size.
-
-soc-ai keeps one layout for each user account. You see the same layout on
-another workstation. The routes are `GET`, `PUT` and `DELETE` on
-`/api/v1/me/dashboard-layout`. With authentication off, no user account owns a
-layout. The browser then keeps the layout in local storage under the key
-`soc-ai.dashboard.layout`. Another browser shows the shipped layout. The help
-line in edit mode states where the console keeps your layout.
-
-A release can remove a panel. A saved layout then loses the slot of that
-panel. A panel that a release adds appears at the bottom of its column.
+The cell "System" of the situation strip names each dependency that does not
+answer and the count of the setup checks that fail or warn. Status holds the
+rows behind the sentence.
 
 ## Triage console
 
 ![The alert queue with AI verdicts inline](img/screenshot-alerts.png)
 
 The triage console is at `/app/alerts`. The main pane holds alert groups in the
-Security Onion style. soc-ai groups them
+Security Onion style. soc-ai groups the alerts
 by rule and shows the newest first.
 
 - **Filter and sort:** the controls are the time range, the severity, the sort
@@ -702,56 +679,85 @@ by rule and shows the newest first.
   the filter". The message states the correct form first when soc-ai knows the
   form. The reason text of Elasticsearch follows. The list does not refresh
   until the analyst corrects or clears the filter.
-- **Expand a group:** click a group row to load its recent events.
+- **Expand a group:** click a group row to load the recent events of the group.
 - **Investigate:** start an investigation for an alert or a group. An
-  investigation runs as a background task. It continues when you close the drawer. It runs
-  beside other investigations, and soc-ai records every run. The drawer shows live progress: the phase, the
+  investigation runs as a background task. The investigation continues after the drawer
+  closes. The investigation runs beside other investigations, and soc-ai records every
+  investigation. The drawer shows live progress: the phase, the
   elapsed time, the tools called and the enrichments.
+- **Keys:** the keys j and k move the focus over the rows. Enter or o opens the
+  focused row: the report of its investigation, or the group in the drawer with
+  its **Investigate** button. Enter starts nothing. The key i is the only key
+  that starts an investigation. The key a acknowledges the group, e escalates the
+  group to a case, and x selects the group. The key "?" lists the keys.
 - **Verdict badges:** each group and each alert shows an investigation verdict:
   true_positive, false_positive, needs_more_info, running or error. A group
-  shows the worst verdict among its runs inside the time range, with the count
-  of each verdict. A group with no run in the range shows its older verdict as
-  a dashed "inherited" badge with the age of that verdict. An alert shows the
-  verdict of its latest run. A dashed alert badge means the verdict came from a
-  similar alert. A similar alert has the same rule and the same src/dst pair,
-  inside the inherit window.
-- **Permalinks:** every investigation has a URL that you can share,
+  shows the worst verdict among the investigations of the group inside the time
+  range, with the count of each verdict. A group with no investigation in the
+  range shows the older verdict of the group with the word "inherited" and the
+  age of that verdict. An alert shows the verdict of the latest
+  investigation of the alert. The hover text of an alert verdict states
+  "Inherited." when the verdict came from a similar alert. A similar alert has
+  the same rule and the same src/dst pair, inside the inherit window.
+- **Permalinks:** every investigation has a URL that the analyst can share,
   `/app/investigation/{id}`. soc-ai creates the URL while the investigation
   still runs.
-- **⚡ Bulk Investigate:** investigate every alert in the current view
-  that nothing covers yet. Use the severity checkboxes to choose the severities it acts on.
-  The default is critical and high. `auto_triage_max_targets` caps a single
-  run at 25 targets, so one click cannot start dozens of investigations. The
-  next run takes the remaining uncovered alerts. The status chip shows the hunted, total and
-  skipped counts with the chosen severities. Bulk Investigate skips an alert that waits to
-  retry after a failed run.
-- **Failed runs:** Auto-Investigate retries a failed alert two times after a short wait. The
+- **⚡ Bulk Investigate:** investigate the alert groups of the last 24 hours
+  that nothing covers yet. The filters of the list do not apply. The button in
+  the header opens a confirm that states the scope. Use **Lowest severity** in
+  the confirm to choose the severities that Bulk Investigate acts on. The
+  default is "High and up". Press **Start the sweep** to start.
+  `auto_triage_max_targets` caps a single
+  sweep at 25 targets, so one click cannot start dozens of investigations. The
+  next sweep takes the remaining uncovered alerts. The result line states the
+  investigated, skipped and failed counts. Bulk Investigate skips an alert that waits to
+  retry after a failed investigation.
+- **Failed investigations:** Auto-Investigate retries a failed alert two times after a short wait. The
   first retry waits 15 minutes, and the second waits 30 minutes. After the last short retry, the
-  alert runs again once each 6 hours. A run fails when it ends in an error or a pipeline
-  fallback. `auto_triage_retry_limit` sets the number of short retries. Five failed runs with the same
-  error in two hours open an alarm in the bell. Each hour, one failed alert runs again as a
-  test. A verdict on one of the failed alerts closes the alarm. Five failed runs in a row with
+  alert runs again once each 6 hours. An error or a pipeline fallback counts as a
+  failure. `auto_triage_retry_limit` sets the number of short retries. Five failed investigations with the
+  same error in two hours open an alarm in the bell. Each hour, one failed alert runs again as a
+  test. A verdict on one of the failed alerts closes the alarm. Five failed investigations in a row with
   no verdict pause continuous Auto-Investigate for 15 to 60 minutes. Two gateway connection
-  errors in sequence also pause it. That pause has no end time. soc-ai tests the model gateway
+  errors in sequence also pause continuous Auto-Investigate. That pause has no end time. soc-ai tests the model gateway
   before each scheduled run. The pause ends when the gateway is reachable: a test gets an
-  answer that is no connection failure, or a run reaches a verdict. The alerts that failed on
+  answer that is no connection failure, or an investigation reaches a verdict. The alerts that failed on
   the gateway then run again at once. Bulk Investigate runs
   during a pause. Bulk Investigate of selected alerts and Re-run ignore the retry limit.
+
+### Volume and outcomes
+
+A panel at the top of the page shows the picture of the window. The Dashboard
+held the outcome chart before the design refresh of 2026-11-22.
+
+The volume chart shows the alert groups on a time axis in UTC. A group sits at
+the time of its newest alert, in the color of its verdict.
+
+The verdict tiles count the alert groups that the page read for its window. Each group counts
+under the worst verdict among the investigations of the group inside that window.
+A group with no investigation in the window counts under the older verdict of the
+group. That verdict is inherited, and the panel states how many groups carry one.
+
+A press on a verdict tile sets the Verdict filter of the list. A press on a
+severity bar sets the Severity filter. The page time filter scopes each number
+of the panel.
+
 
 ## Investigations
 
 ![The investigations list with verdicts and confidence](img/screenshot-investigations.png)
 
-The Investigations screen is at `/app/investigations`. It lists every past investigation and every running one, with a
+The Investigations screen is at `/app/investigations`. The screen lists every past investigation and every running one, with a
 permalink on each. A row carries the verdict, the rule, the time and the person
-who started it. Use the list to review history and to find an earlier verdict.
+who started the investigation. Use the list to review history and to find an
+earlier verdict.
 
 **Event time:** the time of an investigation is the time of the event that the
 investigation judges. The When column states the time of the event. A second
 line reads "investigated 2h ago" when soc-ai investigated the event more than
 one hour later. The hover text states both times in UTC. The window and the order of the
-list read the time of the event. The Dashboard tile **True positives that wait**
-and the **Confirmed threats** panel read the time of the event too. Thus an
+list read the time of the event. The confirmed threats strip of the host page
+reads the time of the event too. Thus an
 investigation of today on an event of 10 days ago is not in the last 24 hours.
 Needs you has no window, so Needs you still lists that investigation. The bell
 states a change of the campaign that holds the investigation. A bell row for a
@@ -760,65 +766,78 @@ verdict on an event older than 24 hours states the date of the event. The
 because a failed investigation is a fact about soc-ai.
 
 **Preset views:** the chips at the top of the list open a view in one press. The
-address names the active view, for example `?view=needs_you`, so a link opens it.
+address names the active view, for example `?view=needs_you`, so a link opens the
+same view.
 
 - **Needs you:** the investigations that need more info and the true positives
   that wait on a decision of the analyst, at any age. The chip and the badge on
   the Investigations entry state the same number. The badge opens this view.
-- **True positives:** the true positives in the window on screen. A row that
-  states an impact comes first, and the worst impact leads.
-- **Failed:** the runs with no usable verdict that need a retry, started in the
-  last 30 days. The line "N failed investigations" on the Dashboard counts the same runs.
+- **True positives:** the true positives in the window on screen. The server sorts
+  them by impact, then the newest first, across every page: succeeded, attempted,
+  unknown, none. The header of the time column reads "Impact", and its hover
+  text reads "Impact, then when". Press the header to sort by time alone, oldest
+  first.
+- **Failed:** the investigations with no usable verdict that need a retry, started in the
+  last 30 days. The line "N failed investigations" of the Auto-Investigate panel on
+  Status counts the same investigations. **Dismiss** on the page of a failed
+  investigation moves the investigation to **Handled**. **Undo** on the same page
+  removes the dismissal. The page and the title of the **Dismissed** chip state the
+  person and the time of the dismissal. Each Dismiss and each Undo that changes the
+  investigation writes an audit record.
 - **All:** every investigation in the window on screen.
 
-A view sets the filters it owns and clears the other filters. A filter change
+A view sets the filters of that view and clears the other filters. A filter change
 after the press narrows the view.
 
-**Stale-run reaping:** soc-ai cleans up an investigation that a crash, a restart
-or a network drop left in `running`. At startup it marks every orphaned `running`
+**Reaping of stale investigations:** soc-ai cleans up an investigation that a crash, a restart
+or a network drop left in `running`. At startup soc-ai marks every orphaned `running`
 row as `error`, because the worker for that row died with the previous process. A
-periodic check then marks any run that stays `running` past
-`investigation_reaper_minutes` the same way. That setting defaults to 30. You do not
-need to clear an orphan by hand.
+periodic check then marks any investigation that stays `running` past
+`investigation_reaper_minutes` the same way. That setting defaults to 30. An orphan
+needs no clean-up by hand.
 
 **Analyst verdicts:** a verdict that an analyst sets stays on the alert. A newer
-run of the alert does not remove it. The page of each run of the alert names the
-analyst verdict and links its run. An Alerts row names it beside the verdict
-badge. **Re-run** and **Request more info** start a new run, and the new run can
-reach another verdict. Each asks first when an analyst verdict stands on the
-alert. The bulk **Re-investigate** of this list skips such an alert and names the
-reason. soc-ai does not acknowledge an alert that an analyst set to true positive.
-A recommended action that disagrees with the analyst verdict has its write button
-off on the action card. The card states the reason. The action does not count as
-waiting.
+investigation of the alert does not remove the analyst verdict. The page of each
+investigation of the alert names the analyst verdict and links the investigation
+that holds the analyst verdict. An Alerts row names the analyst verdict beside the
+verdict badge. **Re-run** and **Investigate again with these questions** start a new investigation, and
+the new investigation can reach another verdict. Each asks first when an analyst
+verdict stands on the alert. The bulk **Re-investigate** of this list skips such
+an alert and names the reason. soc-ai does not acknowledge an alert that an
+analyst set to true positive. A recommended action that disagrees with the
+analyst verdict has the write button of the action off on the action card. The
+card states the reason. The action does not count as waiting.
 
 **Re-run of a finding:** the investigation page of a hunt finding shows **Re-run
-investigation** when the run is not running. Re-run starts a new investigation of the same
-finding. The old run stays as a record, and the hunt page links the finding to the new run. The
-page of the old run names the new run, and its actions are off. While a run of the finding runs,
-Re-run opens that run. Re-run asks first when an analyst verdict is on the run. A finding
-investigation has no **Deep re-run** and no **Request more info**. The bulk **Re-investigate** of
-this list skips a finding investigation. Use Re-run on its page. The bulk **Re-investigate** also
-skips a lead investigation. Use **Resolve in chat** on its page. [Hunting](HUNTING.md#re-run)
-gives the rules.
+investigation** when the investigation is not running. Re-run starts a new investigation of the
+same finding. The old investigation stays as a record, and the hunt page links the finding to the
+new investigation. The page of the old investigation names the new investigation. The actions of
+the old investigation are off. While an investigation of the finding runs, Re-run opens that
+investigation. Re-run asks first when an analyst verdict is on the investigation. A finding
+investigation has no **Deep re-run** and no **Investigate again with these questions**. The bulk **Re-investigate** of
+this list skips a finding investigation. Use Re-run on the page of the finding investigation. The
+bulk **Re-investigate** also skips a lead investigation. Use **Resolve in chat** on the page of the
+lead investigation. [Hunting](HUNTING.md#re-run) gives the rules.
 
 **Backtest replays:** the list hides the investigations that a backtest ran. The
-header figures do not count them. The header line names how many replays it left
-out. Turn on **Show backtest replays** to add them to the list and to the figures.
-A grey **Backtest replay** chip marks each replay. The Dashboard counts never
-include a replay. The [Backtest](#backtest) section gives the reason.
+header figures do not count the replays. The header line names how many replays the
+list left out. Turn on **Show backtest replays** to add the replays to the list and
+to the figures. A grey **Backtest replay** chip marks each replay. The
+counts of the home page never include a replay. The [Backtest](#backtest) section gives the reason.
 
 **Event timeline:** the investigation page and the hunt page show an Event timeline
-section. The section shows when the run is finished and two or more of its
-documents have an event time. It lists the documents of the run in the order of
-their event time, in UTC. Each row gives the time, the dataset, the two ends, the rule or the request,
-and a link to the document. A new wave starts after a gap of more than 30 minutes
+section. The section shows when the investigation or the hunt is finished and two or
+more of the documents have an event time. The section lists the documents of the
+investigation or the hunt in the order of the event time, in UTC. Each row gives the
+time, the dataset, the two ends, the rule or the request, and a link to the document.
+A new wave starts after a gap of more than 30 minutes
 between two documents on the list. A wave groups documents by time only. The
 section states the gap between two waves. On the hunt page, a chip such as F2 names
 the finding that cites the document. An investigation of one hunt finding lists the
-documents of that finding and the documents that its verdict cites. The documents of
-the other findings of the hunt are not on its list. soc-ai builds the section from the documents
-that the run already holds. It makes no new grid query. The section counts the
+documents of that finding and the documents that the verdict of the investigation cites.
+The documents of the other findings of the hunt are not on the list of that investigation.
+soc-ai builds the section from the documents that the investigation or the hunt already
+holds. soc-ai makes no new grid query for the section. The section counts the
 cited documents that have no stored time.
 
 ## Campaigns
@@ -829,7 +848,8 @@ state, the stage, the actors, the targets, the period and the alert events.
 Select the title of a campaign to open the campaign page.
 
 Three filters are above the list: "All", "Waits on you" and "Decided". "Waits
-on you" keeps the campaigns with no decision. "Decided" keeps the campaigns
+on you" keeps the campaigns with no decision and the campaigns with an
+investigation beyond the authorization. "Decided" keeps the campaigns
 with a decision in force: closed, authorized or with a case. The filter
 "Decided" lists every decided campaign, from any time.
 
@@ -845,90 +865,191 @@ force, else the activity of the campaign:
 | Case | A Security Onion case holds the campaign. The hover text states the time of the case. |
 
 An "Open" chip or an "Ended" chip with no decision has the warning color. The
-hover text then states that the campaign waits on a decision. The header of
-the campaign page, the campaigns list, a Confirmed threats row, the campaign
+hover text then states that the campaign waits on a decision. On the campaigns
+list, on the campaign chip of a row and on a host page, such a chip reads
+"Waits". The header of the campaign page shows the chip "Waits" beside the
+stage. The header of
+the campaign page, the campaigns list, the campaign
 chip of a row, the strip on an investigation page and the host page show the
 same chip.
+
+The campaigns list and the header of the campaign page also state the activity
+beside the chip, with or without a decision. An open campaign reads "Quiet since
+<time>. Ends after <time> with no new event." The first time is the last
+activity. The second time is 207 hours later. An ended campaign reads "Ended
+<time>."
+
+The campaign page opens with one brief: the title and the bottom line. The row
+"Decision in force" states none, authorized, closed or a case, with the
+buttons that change the decision. The side of the brief, "What waits on you",
+lists what waits, with the write buttons. After a close with alerts left to
+acknowledge, it reads "Follow-up".
+The timeline, the attack graph and the stage ladder follow the brief, and the
+folds follow the graphics. The first fold, "Activity and order of events",
+states each fact of the activity on a labeled line: the state, the period, the
+last event and the alerts. The fold also states the first time of each stage
+that the campaign reached. The time axis of the timeline fits
+the activity. A separate lane holds the decisions. Each legend holds the marks
+that its graphic draws.
 
 [Hunting](HUNTING.md#campaigns) describes the campaign page, the links, the
 stages, the end of a campaign and the decisions.
 
 ## Hunts
 
-The Hunts screen is at `/app/hunts`. It holds the hunting pipeline in order, top to bottom: the Needs you
-strip, Analytic hits, Leads, Hunts and the New hunt drawer. A second tab,
-Analytics, holds the analytic catalog and the Lead quality block.
+The Hunts screen is at `/app/hunts`. The heading is "Hunts", the word of the
+sidebar. **New hunt** at the right of the heading opens the composer on each tab.
+The screen has one tab for each job:
 
-The Needs-you strip counts the leads that need a decision. A neutral line beside
-the count states the unread shadow hits to review. Each link jumps to the block
-that holds them, with the filter set. The sidebar badges on the Hunts item show
-the same two numbers.
+| Tab | Address | Job |
+|---|---|---|
+| Leads | `/app/hunts` | Hunt a lead or dismiss it. |
+| Hunts | `/app/hunts?tab=hunts` | Start a hunt, and read what each hunt found. The scheduled hunts are under the list. |
+| Analytics | `/app/hunts?tab=analytics` | Read the hits under the analytic that wrote them. Approve, reject or change an analytic. The table of the analytics and the Lead quality block follow the hits. |
+
+The label of the Leads tab counts the leads that need a decision. The label of
+the Hunts tab counts the hunts of the window. The label of the Analytics tab
+counts the analytics and states the unread shadow hits. The hover of each label
+states the window of the count. The sidebar badges on
+the Hunts item show the leads that need a decision and the hits to review.
+
+The time filter is in the header and applies to each tab. The hover text of a
+dim mark beside the filter states what the window holds on the tab on screen. The leads that need a
+decision or are in progress show at any age. An unread shadow hit shows at any
+age.
+
+An address with no `tab` opens the Leads tab. Two types of older links still
+open the tab that they mean. A link with a filter of the hunt list or with the
+composer opens the Hunts tab. A link with a hit filter or a hit anchor opens the
+Analytics tab.
+
+The page holds no threat block and no queue strip. The [Needs you](#needs-you)
+page holds the threats that wait and the queue. The authorized activity cards
+are on the Investigations page.
+
+The page of one hunt opens with the brief, one framed block. The head row holds the title and a
+meta line: the type of the hunt, the start time in UTC, the elapsed time and the starter. The brief
+then answers three questions:
+
+- **Why soc-ai hunted.** A lead hunt names the lead and states up to three observations that formed
+  it, newest first, with the event time in UTC. A campaign hunt names the campaign and the change
+  that started the hunt. A scheduled hunt, a catalog hunt and a manual hunt state the schedule, the
+  analytic and its window, or the question of the analyst. **Show the objective** opens the whole
+  objective.
+- **What the hunt found.** The outcome chip, the confidence of the model, the first two sentences
+  of the narrative and one line with the findings by type. A hunt that stopped states the reason.
+  A chip can claim another assessment than the hunt states. A line under the chip then names the
+  assessment and the fact that decides the chip.
+- **What waits on you.** The lead decision, the actions that wait on an investigation, a finding
+  with no verdict, a hunt that states a suspicion, or the state of the lead. The words follow the
+  flow strip, which closes the brief. When no decision waits, this part reads **Next step** in a
+  neutral frame.
+
+The page is one column at every width. Under the brief comes the visual summary: the host and
+finding map, the charts of the model and a closed fold with the counts by severity and by host. A
+press on a finding of the map opens the card of that finding. The recommended actions, the hosts
+and the MITRE ATT&CK techniques follow as one band of cards. The findings follow, then the whole
+narrative in a closed fold when it holds more than two sentences, and the Event timeline. Three
+folds follow: the history of the lead, the diff with the last complete hunt, and the Hunt
+timeline. The Hunt timeline is open while the hunt runs. The closed fold "What a hunt is" ends the
+page.
 
 A lead settles when the lead hunt finishes. Only the lead hunt closes a lead. A
 lead hunt that found no threat closes the lead. The lead then shows under Closed
-as "Closed. The lead hunt found no threat." with the chip "closed by soc-ai". A
+with the pill "Closed". The lead page reads "Closed · No threat", and the hover
+text states "Closed. The lead hunt found no threat." A
 lead hunt closes the lead only when the hunt read the evidence of the lead. A
 lead stays under Needs decision if the lead hunt could not read all evidence, or
 if an earlier hunt found a threat. A finding that linked the lead to other leads
 also keeps the lead under Needs decision. The lead page states the reason. A
 hunt that found a threat or a visibility gap leaves the lead under Needs
 decision. If the lead hunt could not run on two attempts, the lead stays under
-Needs decision as "Hunted · Could not run", with Hunt again. Another hunt that
+Needs decision with the pill "Hunt failed" and with Hunt again. Another hunt that
 reads the lead records an answer and closes no lead.
 
-[docs/HUNTING.md](HUNTING.md) is the full guide. It covers the five nouns, the
-path from a hit to a lead and from a lead to a hunt, and the shadow week. It also
-covers the settings, the command line and the API routes.
+[docs/HUNTING.md](HUNTING.md) is the full guide. The guide covers the five nouns, the
+path from a hit to a lead and from a lead to a hunt, and the shadow week. The guide
+also covers the settings, the command line and the API routes.
 
 ## Hosts
 
-The Hosts screen is at `/app/hosts`. It holds what soc-ai concluded about each
-machine on your network, and what you declared about it. It has two parts: the
-list and the host page.
+The Hosts screen is at `/app/hosts`. The screen holds what soc-ai concluded about
+each machine on the network, and what the operator declared about each machine.
+The screen has two parts: the list and the host page.
 
-![The Hosts list: the summary cards, the role bar and one row for each machine, sorted by last seen](img/screenshot-hosts.png)
+![The Hosts list: one row for each machine](img/screenshot-hosts.png)
 
 **The list** at `/app/hosts` gives one row per machine. A machine is the set of
 addresses that soc-ai holds to be one device: the addresses an agent reports, the
 container bridge that agent owns, a DHCP lease by MAC, or a name that only one
-machine carries. A row holds the host name and its source, the primary address
-with the count of the other addresses, the agent, the role, the event count, the
-first-seen time and the last-seen time.
+machine carries. A row holds the host name and the source of the name, the
+primary address with the count of the other addresses, the agent, the role, the
+event count, the first-seen time and the last-seen time.
 
-Every column header sorts both ways. The Role, Agent, Activity and First seen
-headers hold filters. One search box matches a name from any source, an address
+The list opens in the attention order: the machines with work that waits come
+first. Every column header sorts both ways. The Role, Agent, Activity and First
+seen headers hold filters. One search box matches a name from any source, an address
 with an exact match first and a prefix match next, a MAC, the OS, the role and
 the agent name. The search reads every machine, with or without the activity
 filter. The URL holds the search, the sort, the filters and the page, so Back
-and a reload keep them. Click a row to open the machine.
+and a reload keep those values. Click a row to open the machine.
 
-Six cards for the whole network are above the table, with a role bar under them.
-Each card is a link to the list filter it counts: Machines, With an agent,
-Without an agent, New in 7 days, Host records to rebuild and Conflicts. The filters
-never change the cards. Host records to rebuild counts the records that are out of
-date, failed to build or were never built. The sweep rebuilds them on its schedule.
+The fold "Census of the network" is above the table. The fold is closed at
+first. The page header states the count of the machines. The fold holds six cards
+for the whole network, with a role bar under the cards. Each card is a link to the list filter that the card counts: Machines, With
+an agent, Without an agent, New in 7 days, Host records to rebuild and Conflicts.
+The filters never change the cards. Host records to rebuild counts the records
+that are out of date, failed to build or were never built. The sweep rebuilds
+those records on the sweep schedule.
 
-The Findings column gives two counts for each machine. "Confirmed" counts the true
-positive verdicts on the machine in the last 7 days. "Open leads" counts the leads
-that name the machine and are open or hunting now. Sort on the column to put the
-machines with confirmed threats first.
+The "Work" column states the work on each machine. Each count states its
+window. "2 true positives wait on you" counts the true positives of the machine
+that wait on a decision, at any age. "Campaign 1 waits on you" names a campaign
+of the machine that waits on a decision. "1 lead waits on you" counts the leads
+that name the machine and wait on a decision. The lines of a wait are amber. "5
+true positives in 7 days" counts the true positive verdicts on the machine in the
+last 7 days. "1 open lead at any age" counts the other leads that name the
+machine and are open or hunting now. "3 departures in 7 days" counts the
+departures from the baseline in the last 7 days.
 
-Under the cards, a line gives the age of the numbers, for example "Last swept 4h ago". A
-note appears while automatic sweeps are off. It gives the time of the state that the
-list shows. A row whose agent last reported more than a day before
-carries a stale mark. A count that soc-ai could not read shows a dash. It never
-shows a zero.
+The Work header sorts by the attention order, and the list opens in that order.
+This order has one direction. A second press on the Work header keeps it.
+The machines with true positives that wait for a decision come first. The
+machines with open leads come next, then the machines with departures in the last
+7 days, then the machines in a campaign. A row names the newest active campaign
+of the machine in a chip under the host name. The Attention order chip applies
+the same order from any other sort.
 
-![The page of one machine: the header, the four counters, and the Addresses table with four addresses and a collapsed line for three containers](img/screenshot-host.png)
+The page header gives the time of the sweep data, for example "State of
+2026-12-08 04:00 UTC." The header adds "Automatic sweeps are off." when the
+schedule is off. A row whose agent last reported more than a day before
+carries a stale mark. A count that soc-ai could not read shows a dash. That count
+never shows a zero.
+
+![The page of one machine: the brief with Identity, Behavior and Work, the Peers graph, the Volume chart and the Users list](img/screenshot-host.png)
 
 **The host page** at `/app/hosts/<machine>` holds these parts, top to bottom. An
 old link by address still opens the machine page with that address in focus.
 
-- **The banner** names the machine. It uses the hostname if any source knows one,
-  and the address if none does. It also carries the role, the source of that
-  role, the OS, the criticality, and whether the machine reports on itself. "no
-  agent data" means that the network supplied every field below. The host itself
-  reported nothing to soc-ai.
+- **The banner** names the machine. The banner uses the hostname if any source
+  knows one, and the address if no source does. The banner also carries the role,
+  the source of that role, the OS, the criticality, and whether an agent on the
+  machine reports. "No agent reports from this machine" means that the network
+  supplied every field below. The host reported nothing to soc-ai. The banner is
+  one frame with three labeled parts. "Identity" and "Behavior" are in the main
+  column, and "Work" is at the side. The rail at the left is red for a true
+  positive or a threat, and amber for other work that waits:
+  - "Identity" states the primary address, the agent, the identity sentence and
+    the campaigns of the machine.
+  - "Behavior" states the departures from the baseline in the window of the
+    page, with the time of each one and the lead that holds it. With no
+    departure the row reads "The machine behaves as usual." A machine with no
+    measured profile reads "soc-ai has no baseline for this machine." A machine
+    with no event in the window reads "The machine sent no event to the grid."
+    soc-ai then cannot compare the window with the baseline.
+  - "Work" lists the open leads and the verdicts on the machine. When no true
+    positive waits, the part also counts the investigations of all time. Each
+    line ends in a link that names its target.
 - **The 24h and 7d buttons** set the window of the page. Each count on the page
   reads that window: the accounts that authenticated, the connection volume, the
   alerts, the verdict lines, the confirmed threats, the investigations and the
@@ -936,12 +1057,17 @@ old link by address still opens the machine page with that address in focus.
   leads" or "all time".
 - **Four counters** cover the accounts that authenticated, the connection
   volume and the alerts in the window. A link under the alert count opens the
-  alerts of this host over the same window. The fourth card, with a dashed
-  border, holds the services that the host answers on. The services are a fact
+  alerts of this host over the same window. The fourth card, "Services", holds
+  the services that the host answers on. Its label names the source: the profile
+  or the last sweep. The services are a fact
   of the machine from the profile or the last sweep, so the buttons do not change
   the card.
-- **Peers, volume and users** over the window that you pick, 24h or 7d.
+- **Peers, volume and users** over the selected window, 24h or 7d. The panels
+  follow the banner. A dashed line on the volume chart marks the time of each
+  departure from the baseline.
 - **12 field cards**, one for each dossier field.
+- **The Leads panel** lists the leads that name the machine, with the tabs of
+  the Leads tab of Hunts. The panel shows only when the machine holds a lead.
 - **The behavioural profile**, one row for each dimension of the host's baseline.
   Each row carries a coverage chip: measured, learning, blind, behind proxy or
   unmeasurable. A blind row reads "cannot be measured:" and the reason. On a
@@ -949,114 +1075,136 @@ old link by address still opens the machine page with that address in focus.
   host ships. An example is "this host ships no endpoint process events. It ships
   host logs and osquery." The console reads the planes from the grid. When the
   grid cannot answer, the reason names host logs only. An unmeasurable row reads
-  "not measured:" and the reason the grid gave when it refused the query.
+  "not measured:" and the reason the grid gave when the grid refused the query.
 
 An internal address opens here from anywhere in the console. Alert rows, the peer
-graph and old `/entity/<ip>` links all redirect to it. An external address still
-opens the Entity screen, because the sweep builds hosts inside your
+graph and old `/entity/<ip>` links all redirect to the host page. An external
+address still opens the Entity screen, because the sweep builds hosts inside the
 `internal_cidrs` only.
+
+**The page of an address that no machine holds** is at `/app/entity/<address>`.
+The breadcrumb names the type of the value: "External address" or "Address". A
+user page and a domain page read "User" and "Domain". The header states what the
+value is, the open leads and the true positives that name it, and the count of
+the alerts that name it in the window, with a link to those alerts. A chart
+follows with each investigation and each hunt finding at its time, in UTC. An
+investigation sits at the time of its event. A mark opens its record. Records at
+one place share a mark with a count, and that mark opens the newest one. The
+line under the header gives the time when soc-ai wrote the first and the last
+record. For an address, a graph shows the machines that exchanged
+traffic with the address in the window, and a second panel shows the connection
+records by time. The 24h and 7d buttons set that window. The page opens on 7
+days. The leads, the observations and the list of the records follow.
 
 ### The two lanes
 
 Every field holds up to 2 answers, and one answer never overwrites the other:
 
-- **inferred** is what the sweep concluded. It carries a provenance rung that
-  names the type of signal, a confidence, and the evidence under **Why?**.
-- **operator** is what you declared. soc-ai stores it in its own columns, so no
-  rebuild can overwrite it.
+- **inferred** is what the sweep concluded. The inferred answer carries a
+  provenance rung that names the type of signal, a confidence, and the evidence
+  under **Why?**.
+- **operator** is what the operator declared. soc-ai stores the operator answer in
+  separate columns, so no rebuild can overwrite the operator answer.
 
-soc-ai stores no "current value". The page resolves each field as it reads it. It
-takes the operator lane first. It then takes the inferred value if that value
-clears the confidence floor `dossier_min_confidence` and a re-confirmation falls
-inside the freshness window `dossier_staleness_hours`. A field that resolves to
-nothing names the test that it failed. The reason is that "no signal yet" and
-"observed but too weak to assert" are different answers.
+soc-ai stores no "current value". The page resolves each field at read time. The
+page takes the operator lane first. The page then takes the inferred value if
+that value clears the confidence floor `dossier_min_confidence` and a
+re-confirmation falls inside the freshness window `dossier_staleness_hours`. A
+field that resolves to nothing names the failed test. The reason is that
+"no signal yet" and "observed but too weak to assert" are different answers.
 
 ### Declarations
 
 On any field card:
 
-- **Declare a value** writes your value and an optional note. The card records
-  your name and shows the value back. The button reads Edit declaration once a
-  declaration exists. Three fields hold structured values and take JSON:
-  services offered, activity profile and management plane.
-- **Hand back to the builder** deletes your override. The answer from the
-  sweep then applies again.
-- If the sweep disagrees with a value that you declared, the card says so and
-  names the type of disagreement. There are three types: the evidence points
-  elsewhere, the evidence for your value is gone, or the address appears to have
+- **Declare a value** writes the declared value and an optional note. The card
+  records the name of the operator and shows the value back. On a field that
+  shows a value or a guess, the button reads Edit. Three fields hold structured values
+  and take JSON: services offered, activity profile and management plane.
+- **Remove my declaration** deletes the override. The button states the result.
+  The answer from the sweep then applies again or shows as a guess, or the field
+  goes back to unknown.
+- If the sweep disagrees with a declared value, the card says so and names the
+  type of disagreement. There are three types: the evidence points elsewhere, the
+  evidence for the declared value is gone, or the address appears to have
   rebound to a different machine. A rebound needs a hostname or a MAC that changes
   to a different value. A value that appears for the first time is not a rebound. Only an address with a
-  declaration shows a rebound. Then you have two choices:
-  - **Accept inference** drops your override and takes the answer from the sweep.
-    Confirm it with Discard my value.
-  - **Keep mine** keeps your value and pauses the question for a period. The
-    period doubles each time you press it, up to 90 days.
+  declaration shows a rebound. Then the operator has two choices:
+  - **Use the sweep's answer** drops the override and takes the answer from the sweep.
+    The button names that answer. Confirm the choice with Replace my declaration.
+    When the sweep has no answer, the button reads Withdraw my declaration.
+  - **Keep mine** keeps the declared value and pauses the question for a period.
+    The period doubles with each press, up to 90 days. The button names the
+    declared value.
 
 An analyst sees all of this as read-only. Only an admin can declare a value,
 accept one, keep one, or run a sweep.
 
-soc-ai shows a disagreement only if it repeats. soc-ai prompts you after 3
-consecutive builds disagree. `dossier_conflict_min_observations` sets that count.
-It prompts at most once per field per 14 days.
+soc-ai shows a disagreement only if the disagreement repeats. soc-ai prompts the
+operator after 3 consecutive builds disagree. `dossier_conflict_min_observations`
+sets that count. soc-ai prompts at most once per field per 14 days.
 `dossier_conflict_prompt_interval_hours` sets that interval. One build that
 agrees resets the count.
 
 ### Dossier sweep
 
-The scheduled sweep is off by default. `dossier_schedule_enabled` controls it. A
-sweep covers hundreds of hosts and runs several Elasticsearch queries for each
-one. You decide when it runs. The Hosts screen stays empty until the sweep runs
-once. An empty screen means that the sweep has not run yet. The behavioural baseline does not wait on this
-schedule. The profile sweep rebuilds it when it is older than the dossier refresh
-interval, and a scheduled dossier refresh rebuilds it too.
+The scheduled sweep is off by default. `dossier_schedule_enabled` controls the
+scheduled sweep. A sweep covers hundreds of hosts and runs several Elasticsearch
+queries for each host. The operator decides when the sweep runs. The Hosts screen
+stays empty until the sweep runs once. An empty screen means that the sweep has
+not run yet. The behavioural baseline does not wait on this schedule. The profile
+sweep rebuilds the baseline when the baseline is older than the dossier refresh
+interval, and a scheduled dossier refresh rebuilds the baseline too.
 
 - **Rebuild now** on the Hosts screen runs a sweep in the background and reports
-  what it built. Only an admin sees the button.
-- Settings → Host dossier turns on the schedule and sets its interval. Every
-  setting there applies with no restart. The next sweep reads it.
+  what the sweep built. Only an admin sees the button.
+- Settings → Host dossier turns on the schedule and sets the interval of the
+  schedule. Every setting there applies with no restart. The next sweep reads
+  each setting.
 
 ### Host identity
 
 A machine is a set of addresses that soc-ai holds to be one device. The sweep
-builds the machines at the end of each run. The per-address dossier stays under the machine. It
-holds the facts that an alert joins on.
+builds the machines at the end of each run. The per-address dossier stays under the machine. The
+dossier holds the facts that an alert joins on.
 
 The sweep applies five rules in this order. A rule never moves an address that
 a stronger rule placed.
 
-1. **Agent:** one agent is one machine. Its addresses are the internal values
-   of `host.ip` that it reports. Link-local addresses do not count. An address
-   that two agents report belongs to neither agent. Docker's `172.17.0.1` is an
-   example.
+1. **Agent:** one agent is one machine. The addresses of the machine are the
+   internal values of `host.ip` that the agent reports. Link-local addresses do
+   not count. An address that two agents report belongs to neither agent.
+   Docker's `172.17.0.1` is an example.
 2. **Bridge and container:** an agent that reports a bridge gateway owns the /24
    of that gateway. A gateway is an IPv4 address that ends in `.1`. An address
    in that /24 that the endpoint sensor of the agent sees is a container on the
    machine. Other datasets can also see the address. The address stays a
-   machine when another agent claims it or a DHCP lease names it. A container
-   is not a row in the list. The machine page lists it.
+   machine when another agent claims the address or a DHCP lease names the
+   address. A container is not a row in the list. The machine page lists the
+   container.
 3. **DHCP lease:** an address that a lease gave to one MAC belongs to the
-   machine of that MAC. An agent owns a MAC when it reports the MAC and reports
-   8 MACs or fewer. A container host reports one MAC for each container, and a
-   host with hundreds of MACs owns none. A MAC that no agent owns is a machine
-   of its own. If two MACs held one address in the window, the newer lease wins.
-4. **Unique name:** a network-only address joins an agent machine when its
-   strong DNS name has the short name of that machine. A short name that two
-   machines share joins neither machine.
-5. **Single address:** an address that no rule placed is a machine of its own.
+   machine of that MAC. An agent owns a MAC when the agent reports the MAC and
+   reports 8 MACs or fewer. A container host reports one MAC for each container,
+   and a host with hundreds of MACs owns none. A MAC that no agent owns is a
+   separate machine. If two MACs held one address in the window, the newer
+   lease wins.
+4. **Unique name:** a network-only address joins an agent machine when the
+   strong DNS name of the address has the short name of that machine. A short
+   name that two machines share joins neither machine.
+5. **Single address:** an address that no rule placed is a separate machine.
 
 | Item | Rule |
 |---|---|
 | Machine key | `agent:<agent id>`, else `mac:<mac>`, else `ip:<address>`. The key stays the same across sweeps. |
 | Merge | An agent that appears on a machine soc-ai knew by MAC or by address takes that machine. The machine page lists the older key. |
 | Primary address | The agent address with the most events, else the newest lease, else the only address. |
-| Name | A declaration, else the agent `host.name`, else the newest lease hostname, else the strong DNS name of the primary address. The machine keeps every name with its source. |
-| Events | The sum over the addresses of the machine. An address that only its agent reports counts the agent's own documents for that address. |
-| Last seen | The newest event on any address of the machine. The list reads the grid once for the page. When the grid does not answer, the cell gives the newest event that the last sweep saw. |
+| Name | A declaration, else the agent `host.name`, else the newest lease hostname, else the strong DNS name of the primary address. The machine keeps every name with the source of the name. |
+| Events | The sum over the addresses of the machine. An address that only the agent of the machine reports counts the agent's own documents for that address. |
+| Last seen | The newest event on any address of the machine. Under the Last seen sort, the server reads the grid for every machine of the list and sorts on that value, so the order follows the cell. When the grid does not answer, or the network holds more than 1,000 addresses, the list sorts on the newest event that the last sweep saw. Under another sort, the console reads the grid once for the page. |
 
-An agent's own name and a DHCP lease hostname are the names that the machine gives
-itself. The sweep keeps them when they are a public top-level domain, such as "nexus".
-The sweep still drops a bare DNS name that is a top-level domain.
+An agent's own name and a DHCP lease hostname are the names that come from the
+machine. The sweep keeps these names when a name is a public top-level domain,
+such as "nexus". The sweep still drops a bare DNS name that is a top-level domain.
 
 The sweep reads DHCP leases in two shapes. Security Onion 3.x writes
 `client.address`, `dhcp.assigned_ip`, `host.hostname` and `host.mac`. Older
@@ -1064,33 +1212,33 @@ grids write `source.ip`, `dhcp.hostname` and `dhcp.client.mac`.
 
 An address that no census has found for `dossier_stale_address_days` leaves the
 dossier table. The default is 30 days. An address with an operator declaration
-stays. The machine keeps the address in its history. A sweep whose census
-failed removes nothing.
+stays. The machine keeps the address in the history of the machine. A sweep
+whose census failed removes nothing.
 
 If the census, the agent pass or the DHCP lease pass fails, the sweep keeps the
-machines that it has. The run records the error. A machine therefore never
-changes its key because one pass could not read the grid.
+machines that the sweep has. The run records the error. The key of a machine
+therefore never changes because one pass could not read the grid.
 
 The observations, the profile and the entity page of a host read every address
-and every name of its machine. A first label of a name joins only when no other
-machine has that label. A value that names no machine reads itself only.
+and every name of the host's machine. A first label of a name joins only when no
+other machine has that label. A value that names no machine reads only that value.
 
 The machine endpoints:
 
 | Route | Answer |
 |---|---|
 | `GET /api/v1/hosts` | One row per machine, searched, filtered, sorted and paged. |
-| `GET /api/v1/hosts/summary?activity=` | The cards and the counts in the column menus. Each count equals the list total of one filter with the same `activity`. The default is `all`, and the cards use it. The column menus send the activity of the list. |
-| `GET /api/v1/hosts/resolve?value=` | The machine key of an address, a name, a MAC or an agent id. 404 when no machine holds it. |
-| `GET /api/v1/hosts/{key}` | One machine: each address with its type, the containers, the MACs, the merged keys and the dossier of the primary address. |
+| `GET /api/v1/hosts/summary?activity=` | The cards and the counts in the column menus. Each count equals the list total of one filter with the same `activity`. The default is `all`, and the cards use that default. The column menus send the activity of the list. |
+| `GET /api/v1/hosts/resolve?value=` | The machine key of an address, a name, a MAC or an agent id. 404 when no machine holds the value. |
+| `GET /api/v1/hosts/{key}` | One machine: each address with the address type, the containers, the MACs, the merged keys and the dossier of the primary address. |
 
 The list takes these parameters. An unknown value is a 422 that names the legal
 values.
 
 | Parameter | Values |
 |---|---|
-| `q` | Search. It matches each name from any source, each address, each MAC, the OS, the role and the agent name. Case does not matter. An address matches exactly or by prefix. A name or an address equal to the query ranks first. A name or an address that starts with the query ranks second. Other matches rank last. The `sort` orders the rows inside one rank. Search ignores `activity`. |
-| `sort`, `dir` | `name`, `address`, `role`, `agent`, `events`, `first_seen`, `last_seen`, with `asc` or `desc`. The address sort is numeric. Empty values sort last in both directions. |
+| `q` | Search. The search matches each name from any source, each address, each MAC, the OS, the role and the agent name. Case does not matter. An address matches exactly or by prefix. A name or an address equal to the query ranks first. A name or an address that starts with the query ranks second. Other matches rank last. The `sort` orders the rows inside one rank. Search ignores `activity`. |
+| `sort`, `dir` | `name`, `address`, `role`, `agent`, `events`, `first_seen`, `last_seen`, `findings`, `attention`, with `asc` or `desc`. `last_seen_source` in the answer states the value that the `last_seen` sort read: `grid` or `sweep`. The address sort is numeric. Empty values sort last in both directions. |
 | `role` | A role, `unknown`, `low_confidence` or `stale`. |
 | `agent`, `declared`, `named`, `conflict` | `yes` or `no`. |
 | `activity` | `active`, the default, keeps the machines with events. `all` keeps every machine. |
@@ -1099,30 +1247,33 @@ values.
 
 ## Status
 
-![The Status page: the Analytics panel with its sweep status line and one row for each analytic](img/screenshot-operate.png)
+![The Status page: the Analytics panel with the sweep status line and one row for each analytic](img/screenshot-operate.png)
 
-The Status page is at `/app/operate`. The sidebar names it Status. It shows the
-state of the automatic work. Four live panels come first. Six cards follow. Each
-card names one thing that soc-ai can prove, and links to the screen where you
-prove it. The cards carry no live status of their own.
+The Status page is at `/app/operate`. The sidebar names the page Status. The page
+shows the state of the system and of the automatic work. The live panels come
+first: Dependencies, Setup health, Auto-Investigate, Verdict quality, Enrichment
+posture, Scheduled jobs, Analytics and Escalations awaiting an answer. The panel
+"Checks in Settings" follows, with three rows. Each row names one thing that
+soc-ai can prove, and links to the screen that holds the proof. The rows carry
+no live status.
 
 **Dependencies** shows Security Onion, Elasticsearch and the model gateway. Each
-row says up, slow, down or unknown, with the reason. It links to Settings >
-Connections. A row that soc-ai could not read says unknown. It never says up.
+row says up, slow, down or unknown, with the reason. Each row links to Settings >
+Connections. A row that soc-ai could not read says unknown. That row never says up.
 
 **Scheduled jobs** shows each job that runs with no operator. The jobs are
 continuous Auto-Investigate, the dossier sweep, the discovery scan, the audit
 chain check, the nightly quality eval and the backup. Each row shows the state,
-the last run, the last result and a link to its setting. The audit chain row
-tells a clean check from a check that could not read the audit index. The
-continuous Auto-Investigate row shows failed when investigations fail with the
-same error. It also shows failed during a pause and when an alert reaches the
-retry limit. The row title names the error. When a run starts no investigation
-and failed alerts wait to retry, the row gives their count. soc-ai keeps some of
-these times in memory, so a restart clears them.
+the last run, the last result and a link to the setting of the job. The audit
+chain row tells a clean check from a check that could not read the audit index.
+The continuous Auto-Investigate row shows failed when investigations fail with
+the same error. The row also shows failed during a pause and when an alert
+reaches the retry limit. The row title names the error. When a run starts no investigation
+and failed alerts wait to retry, the row gives the count of those alerts. soc-ai
+keeps some of these times in memory, so a restart clears those times.
 
 **Escalations awaiting an answer** lists each escalation claim that has no answer
-from Security Onion yet. Each row links to its alert.
+from Security Onion yet. Each row links to the alert of the claim.
 
 Select **Check Security Onion now** on a row to compare that claim with Security
 Onion. soc-ai reads the case links and the alert, and writes nothing to Security
@@ -1130,7 +1281,7 @@ Onion. When a case holds the alert, soc-ai settles the claim with that case. Whe
 Security Onion shows no case for the alert, soc-ai releases the claim. The alert
 can then be escalated again. The claim stays open in three cases:
 
-- The claim is less than 15 minutes old. Its escalation can still be in flight.
+- The claim is less than 15 minutes old. The escalation of the claim can still be in flight.
 - Security Onion marks the alert escalated and shows no case link.
 - Security Onion does not answer, or answers in part.
 
@@ -1142,76 +1293,132 @@ catalog as a sweep with no model call. If no analytic fires, the
 sweep leaves no trace anywhere else in the console. Use this panel to confirm that
 the sweep runs.
 
-The status line says whether the sweeps are on, how often they run, how far back
-they look, and when the last one ran. With the sweeps off, the line still shows
-the other three. A `soc-ai spec-sweep` run by hand leaves the same record with the
+The status line says whether the sweeps are on, how often the sweeps run, how far
+back the sweeps look, and when the last sweep ran. With the sweeps off, the line
+still shows the other three. A `soc-ai spec-sweep` run by hand leaves the same record with the
 same look-back. The interval then reads "once enabled", because that is the
 schedule the flag would start. The line also says how to turn the sweeps on.
 
 A legend above the rows says that the counts cover the last 24 hours. Each analytic
-then gets a row. The row holds the level of the analytic and the number of times it
-fired in that window. It also holds how many of those hits were fresh or already
-handled.
-It also holds the last sweep time, the last firing time, and 3 markers.
+then gets a row. The row holds the level of the analytic and the number of times
+the analytic fired in that window. The row also holds how many of those hits
+were fresh or already handled.
+The row also holds the last sweep time, the last firing time, and 3 markers.
 
-**shadow** is amber and carries a count. It means some sweeps in the window were
-`spec-sweep --shadow` runs. A shadow sweep counts what it would have reported as
-fresh. It never counts it as fired. On a marked row, "fired 0, fresh 2" comes from the
-shadow sweeps. The analytic holds back no hit. A condition that a shadow sweep saw
-is fresh again to the live sweep that follows. The fresh count is therefore per
-sweep.
+**Shadow ×N** is amber and carries a count. The shadow marker means some sweeps in
+the window were `spec-sweep --shadow` runs. A shadow sweep counts the hits that
+the sweep would have reported as fresh. A shadow sweep never counts those hits as
+fired. On a marked row, "fired 0 · fresh 2" comes from the shadow sweeps. The
+analytic holds back no hit. A condition that a shadow sweep saw is fresh again to
+the live sweep that follows. The fresh count is therefore per sweep.
 
-**blind** is amber. It means that the precondition of the analytic matched nothing on the
-last sweep. The telemetry that the analytic reads is absent. An absent telemetry
-plane does not mean a clean grid.
+**Blind** is amber. The blind marker means that the precondition of the analytic
+matched nothing on the last sweep. The telemetry that the analytic reads is
+absent. An absent telemetry plane does not mean a clean grid.
 
-**error** is red. It means that the sweep itself failed on that analytic. Hover over the
-marker for the reason.
+**Last run failed** is red and states when the sweep failed. The marker means
+that the sweep failed on that analytic.
+Hover over the marker for the reason.
 
 The row of a profile analytic also carries a coverage cell. The cell gives how
-many entities the last sweep measured against a learned baseline and how many it
-read blind. It also gives the age of the baseline, as in "baseline 3 h old". The cell adds
-"stale" if a rebuild was due and did not happen. It reads "baseline unmeasurable:" and the
-reason the grid gave when the grid refused the query that builds a dimension.
+many entities the last sweep measured against a learned baseline and how many the
+sweep read blind. The Analytics tab of Hunts also gives the age of the baseline, as
+in "baseline 3 h old". It adds "stale" if a rebuild was due and did not happen. It
+reads "baseline unmeasurable:" and the reason the grid gave when the grid refused
+the query that builds a dimension.
 
 An analytic that no sweep has reached yet reads "not yet swept". A row of zeros means
-"swept, saw nothing". The panel refreshes itself every 5 minutes.
+"swept, saw nothing". The panel refreshes every 5 minutes.
 
-- **Model fitness** proves that the model is fit before triage depends on it.
-  It links to Settings → Agent.
-- **Verdict quality** proves that the verdicts held up. It carries the nightly
-  micro-eval trend and links to Settings → Quality.
-- **Audit chain** proves the tamper-evident record is intact. It links to
+- **Model fitness** proves that the model is fit before triage depends on the
+  model. The row links to Settings → Agent.
+- **Audit chain** proves the tamper-evident record is intact. The row links to
   Settings → Diagnostics, and that screen carries a Verify audit chain button.
-  Press it. It reports one of 5 outcomes:
+  Press the button. The check reports one of 5 outcomes:
   - intact. A green check. soc-ai verified the records.
   - partial verification. Amber. The scan stopped at the start of the chain and
     did not cover the whole chain.
-  - intact within N epochs. Amber. Every restart has its own verified trail, but
-    soc-ai cannot link one restart boundary to another. This outcome does not
+  - intact within N epochs. Amber. Every restart has a separate verified trail,
+    but soc-ai cannot link one restart boundary to another. This outcome does not
     claim one unbroken chain. Read the paragraph below.
-  - tampered. Red. The message names the sequence number and the restart it broke
-    in.
+  - tampered. Red. The message names the sequence number and the restart where
+    the chain broke.
   - couldn't verify. Amber. The console could not read the chain at all.
 
   Only a full, single-epoch, uncapped scan gets the green check.
 
   A chain that spans more than one epoch is not proof of a problem. A process
-  restart cannot link back to the records before it. This is expected behaviour. A
-  bug that is now fixed once turned restarts into 134 epochs. The Diagnostics panel
-  holds the details. The console names that state. It reports no tamper at a boundary.
-- **Backtest** replays history against the current pipeline. It links to
-  Backtest.
-- **Diagnostics** is the doctor's view from inside the app. It links to
+  restart cannot link back to the records before the restart. This is expected
+  behaviour. A bug that is now fixed once turned restarts into 134 epochs. The
+  Diagnostics panel holds the details. The console names that state. The console
+  reports no tamper at a boundary.
+- **Diagnostics** is the doctor's view from inside the app. The row links to
   Settings → Diagnostics.
-- **Runbooks** holds the procedures that ground every verdict. It links to
-  Runbooks.
+
+Backtest and Runbooks are pages of the Operator entry of the sidebar. The Verdict
+quality panel is on this page.
+
+### Setup health
+
+The Setup health panel is on Status, under the dependencies. The panel is
+persistent: it never hides. The Dashboard held this panel before the design
+refresh of 2026-11-22.
+
+A clean card is one compact line, "All checks pass.", with the time since that
+check. On a degraded card an admin sees each failing or warned check by name,
+with the detail of the check and a hint if one exists. The card also carries a
+Re-check button. Re-check forces a fresh check past the 10 minute cache. Use
+Re-check after a fix. A re-check that fails reads "The re-check failed. Try
+again." A failed re-check leaves the last known-good rows on screen. An analyst sees a count and a pointer
+to Settings → Diagnostics. An analyst never sees the row names.
+
+The card reads the same checks as the doctor, without the model fitness probe.
+That probe can take a few minutes, and a poll of the page cannot wait that long.
+Fitness stays on the model battery in Settings.
+
+### Verdict quality
+
+This panel of Status holds the trend from the nightly micro-eval. See
+[DOCKER.md](DOCKER.md#nightly-quality-micro-eval-schedule)
+for how to schedule the micro-eval. The badge names the instrument that measured each point.
+An oracle-graded point carries an agreement rate. A locally measured point
+carries fallback and error rates. soc-ai never blends the two on one line.
+
+Under the run count, one line dates the newest point and the last attempt. If a
+run wrote nothing, the line carries the reason from that run. The usual reason is
+a grid with no eligible alerts. With the in-app nightly on, a point older than 2
+scheduled runs gets an amber "no point in Nd" marker. Thus the card cannot show
+last month's point as last night's point. The server process keeps the time of the last
+attempt in memory. A restart clears that time.
+
+Under the headline rate, the card shows the grade composition, "3 agree · 2 partial". The
+hover text of that line reads "A partial critique means a correct verdict with weak
+reasoning." A partial critique lowers the rate
+as much as a full disagreement. A rate of 60% alone does not show which of the two caused the
+misses. After a partial critique, improve a prompt. After a disagreement, look for a
+regression.
+
+If a point raises an alarm, the card prints the path to the eval bundle of that run. That
+directory holds the oracle critiques. The critiques are the only evidence for or
+against the alarm. The card prints a file path on the soc-ai host. Read the
+file with `docker exec soc-ai cat <path>/report.md`.
+
+Each run also plants one synthetic true positive. The line with the last attempt
+states the result for the plant: the model caught the plant, the model missed the
+plant, or the run did not measure the plant. A miss raises the alarm and the alarm names the scenario. The alarm
+also starts when the Oracle and the model state the same verdict for too few
+alerts across the last 7 runs. The agreement rate on this card does not start
+that alarm. See [DOCKER.md](DOCKER.md#alarm-rules) for each rule.
+
+soc-ai does not count a run with no grade as an error. If the Oracle grades no
+run of a batch, the line with the last attempt states "Agreement is not measured"
+and gives the cause. The usual cause is a used Oracle quota.
 
 ## Backtest
 
-The Backtest screen is at `/app/backtest`. It replays the agent over alerts that
-your analysts already closed in Security Onion. Then it compares each verdict of
-soc-ai with the decision of the analyst. An escalated alert counts as a true
+The Backtest screen is at `/app/backtest`. The screen replays the agent over alerts
+that the analysts already closed in Security Onion. Then the screen compares each
+verdict of soc-ai with the decision of the analyst. An escalated alert counts as a true
 positive. An acknowledged alert that nobody escalated counts as a false positive.
 
 Select **Run backtest** to start a run. soc-ai first states the cost: the number
@@ -1230,47 +1437,49 @@ The report shows three figures:
 - **Agreement with analysts**: the share of the decided replays where the
   verdict of soc-ai matches the decision of the analyst.
 - **False-positive agreement**: the share of the acknowledged alerts that
-  soc-ai called a false positive. Auto-acknowledge acts on fewer alerts. It also
-  applies the confidence threshold, the evidence test and the severity guard.
+  soc-ai called a false positive. Auto-acknowledge acts on fewer alerts.
+  Auto-acknowledge also applies the confidence threshold, the evidence test and
+  the severity guard.
 - **Missed true positives**: the escalated alerts that soc-ai called a false
   positive.
 
-Each row of the per-alert table links to its replay investigation. **Past runs**
-lists the earlier runs. Select **Open** to read the report of an earlier run.
+Each row of the per-alert table links to the replay investigation of the alert.
+**Past runs** lists the earlier runs. Select the row of an earlier run to read
+its report. The row of the report on the screen reads "Shown".
 
-Each replay is a full investigation, and soc-ai keeps it. A replay is a
+Each replay is a full investigation, and soc-ai keeps the replay. A replay is a
 measurement of the model. soc-ai applies these rules to every replay:
 
 - The replay writes nothing to Security Onion. Auto-acknowledge is off for the
   replay.
 - The page of a replay shows the recommended actions as not executable. The
-  execute route refuses them.
+  execute route refuses those actions.
 - The verdict of a replay writes no observation. A replay therefore forms no
   lead.
-- A replay sends no notification. The bell does not list it.
-- The verdict of a replay is not the verdict of its alert. The Alerts screen,
-  the Dashboard counts and auto-triage read the live runs only.
+- A replay sends no notification. The bell does not list the replay.
+- The verdict of a replay is not the verdict of the replayed alert. The Alerts
+  screen, the counts of the home page and auto-triage read the live investigations only.
 - No other alert inherits the verdict of a replay.
-- **Re-run** and **Request more info** on a replay start a live run of the
-  alert. The verdict of that run becomes the live verdict of the alert. The page
+- **Re-run** and **Investigate again with these questions** on a replay start a live investigation of
+  the alert. The verdict of that investigation becomes the live verdict of the alert. The page
   asks first and names the live verdict.
 - The Investigations list hides the replays by default. A grey **Backtest
-  replay** chip marks each replay on the list and on its page.
+  replay** chip marks each replay on the list and on the page of the replay.
 
 Before this release, the verdict of a replay wrote an observation like a live
-run. A replay could then form a lead. At startup, soc-ai marks each lead that
+investigation. A replay could then form a lead. At startup, soc-ai marks each lead that
 formed from replays only. The lead page lists the mark as the decision
 `formed_from_backtest`. The mark changes no status. Dismiss the lead when no
-other evidence supports it.
+other evidence supports the lead.
 
 ## Runbooks
 
-The agent grounds each verdict in the runbooks of your own team. A runbook
-records what is normal on your network, which hosts are known-benign, and how
-you triage each class of alert. During an investigation the agent searches the
-runbooks with its `lookup_runbook` tool and cites the best match. The search
+The agent grounds each verdict in the runbooks of the team. A runbook records
+what is normal on the network, which hosts are known-benign, and how the
+analysts triage each class of alert. During an investigation the agent searches
+the runbooks with the `lookup_runbook` tool and cites the best match. The search
 ranks a rule link first, then a tag, then a keyword. An optional embeddings tier
-adds semantic search. Everything stays on your host.
+adds semantic search. Everything stays on the soc-ai host.
 
 The Runbooks screen at `/app/runbooks` is the authoring space. An analyst can
 read a runbook. Only an admin can create, edit or delete one.
@@ -1284,31 +1493,33 @@ read a runbook. Only an admin can create, edit or delete one.
   screen shows the alerts of that rule in the last 30 days. An empty list means
   that the rule matched no alert in that window.
 - **Delete**: select **Delete**, then **Confirm delete**. The model then stops
-  citing the runbook. You cannot undo a delete. Press Escape to cancel.
-- **Import files**: import your existing `.md` procedures from your wiki or repo
+  citing the runbook. A delete cannot be undone. Press Escape to cancel.
+- **Import files**: import existing `.md` procedures from a wiki or a repo
   in bulk. The optional YAML front-matter fields are `title:`, `tags:` and
-  `rules:`. The parser is lenient. It ignores malformed metadata and still
+  `rules:`. The parser is lenient. The parser ignores malformed metadata and still
   imports the body. When the title is missing, the parser uses the first `#` heading,
   then the filename.
 - **Load starter pack**: seed 10 generic, vendor-neutral SOC runbooks from
   `runbooks/starter-pack/` in the repo. The pack covers beaconing and
   command-and-control, scanner false positives, brute force, DNS tunneling,
   phishing, lateral movement, exfiltration, cryptomining, TLS anomalies, and a
-  rule-tuning method. The action is idempotent by title, so it never duplicates
-  or overwrites a runbook that you already have. Run it again after an upgrade.
-  You can edit the seeded copies. A later load keeps your edits.
-- If you configure the optional Retrieval embeddings tier, each row shows its
-  embed status: `embedded`, `not embedded` or `stale embedding`. To embed
-  the runbooks again, use Settings → Retrieval → "Re-embed runbooks".
+  rule-tuning method. The action is idempotent by title, so the action never
+  duplicates or overwrites an existing runbook. Run the action again after an
+  upgrade. The seeded copies are editable. A later load keeps the edits.
+- If the operator configures the optional Retrieval embeddings tier, each row
+  shows the embed status of the runbook: `embedded`, `not embedded` or
+  `stale embedding`. To embed the runbooks again, use Settings → Retrieval →
+  "Re-embed runbooks".
 
 The Settings page keeps a compact summary next to the Retrieval settings. The
 summary holds a count and a manage link.
 
 ## Settings
 
-The Settings page is at `/app/config`. The sidebar names it Settings. Only an admin can use it. It configures
-soc-ai from the console. A non-admin who opens it gets a 403 page. The console does
-not send that user into a login loop.
+The Settings page is at `/app/config`. The sidebar names the page Settings. Only
+an admin can use the page. The page configures soc-ai from the console. A
+non-admin who opens the page gets a 403 page. The console does not send that user
+into a login loop.
 
 ### The day-1 view
 
@@ -1317,49 +1528,51 @@ not send that user into a login loop.
 Settings opens on 8 decisions. The decisions are the investigation model, the events index pattern, the alerts query, the 4 auto-triage
 settings, and the notifications master toggle. The 4 auto-triage settings are the
 schedule switch, the interval, the per-run target cap and the minimum severity.
-setup.sh already asks about most of them at install time. The others decide whether
+setup.sh already asks about most of these decisions at install time. The others decide whether
 the console shows anything at all. The notifications toggle is the only opt-in
-decision about outbound egress. It needs a check on day 1.
+decision about outbound egress. That toggle needs a check on day 1.
 
 The other settings of a section are behind an Advanced (N) fold, collapsed by
-default. A section with no day-1 setting in it starts with its Advanced fold
-open, so it does not read as empty.
+default. A section with no day-1 setting starts with the Advanced fold of the
+section open, so the section does not read as empty.
 
 Settings search still finds every setting, day-1 or behind Advanced. A click on a
-result opens the section of the setting. It also opens the Advanced fold if the
-setting is there.
+result opens the section of the setting. The click also opens the Advanced fold
+if the setting is there.
 
 ### Settings sections: Oracle, Agent and PCAP
 
 These sections hold editable, non-secret runtime settings. Each row shows an
 origin badge:
 
-- `default` means soc-ai uses its code default.
+- `default` means soc-ai uses the code default.
 - `env` means the value comes from the environment or `.env`. The row also names
   the default.
-- `db` means an admin saved the value in the console. soc-ai stores it in the
+- `db` means an admin saved the value in the console. soc-ai stores the value in the
   `config_overrides` table. A `db` value wins over `.env` and the default.
 
 A `db` row names the value under the override. Select **Use the .env value** or
 **Use the default** to remove the override. soc-ai then returns to that value.
 
 A `hot-apply` setting applies at once. A save writes the override and changes the
-live settings. A `restart` setting applies at the next start. Until then its row
-shows "waits for restart". soc-ai applies the overrides again at startup, so they
-stay after a restart.
+live settings. A `restart` setting applies at the next start. Until then the row
+of the setting shows "Waits for restart". soc-ai applies the overrides again at
+startup, so the overrides stay after a restart.
 
-A number field shows its range. A value outside the range gets an error under
-the field before **Apply**. The error names the setting by its label.
+A number field shows the range of the field. A value outside the range gets an
+error under the field before **Apply**. The error names the setting by the label
+of the setting.
 These keys are editable:
 
 - **Oracle**: `oracle_enabled`, `oracle_model`, and the escalation thresholds
   `oracle_escalate_*`. `oracle_enabled` turns on the Oracle, the cloud second
-  opinion. soc-ai sanitizes everything that it sends there. The Oracle toggle
+  opinion. soc-ai sanitizes everything that soc-ai sends there. The Oracle toggle
   is in this section.
 - **Agent**: `investigate_when_unsure` and `general_chat_enabled`.
   `investigate_when_unsure` runs the bounded investigation loop if evidence does
   not back the fast round-1 verdict. `general_chat_enabled` controls the
-  general scope of Ask soc-ai and the Dashboard card. It is on by default.
+  general scope of Ask soc-ai. That setting is on by
+  default.
 - **PCAP**: `pcap_enabled` fetches and decodes raw packets on demand from the
   Suricata pcap ring on the Security Onion sensor.
 
@@ -1377,19 +1590,19 @@ are `so_host`,
 `es_password`, `es_verify_ssl`, `litellm_base_url`, `litellm_api_key`, and
 `internal_cidrs`.
 
-Each write needs a typed confirmation. Retype the key name to confirm it. soc-ai
-encrypts the value at rest with Fernet, so this panel needs `CONFIG_SECRET_KEY`.
-soc-ai builds the clients for these settings at startup. Thus an override takes
-effect at the next restart.
+Each write needs a typed confirmation. Retype the key name to confirm the write.
+soc-ai encrypts the value at rest with Fernet, so this panel needs
+`CONFIG_SECRET_KEY`. soc-ai builds the clients for these settings at startup.
+Thus an override takes effect at the next restart.
 
 An admin session can repoint the gateway or the grid from here. That sends the
 enriched context of every alert to a different endpoint. Treat the admin role and
 `/app/config` as trust-sensitive.
 
 - **Test** in an edit of a gateway or Elasticsearch setting probes the edited
-  value before you save it. The test saves nothing and changes nothing.
-- **Test connection** buttons in Settings > Diagnostics probe the model gateway
-  with `GET /v1/models` and report the model count. A second button probes
+  value before a save. The test saves nothing and changes nothing.
+- **Test LLM** in Settings > Diagnostics probes the model gateway
+  with `GET /v1/models` and reports the model count. **Test ES** probes
   Elasticsearch with `ping` and reports the cluster and the version. Each result
   is an inline ✓ or ✗ and holds no secret.
 
@@ -1399,76 +1612,86 @@ A separate API keys panel holds the enrichment-provider secrets:
 `shodan_api_key`, `greynoise_api_key`, `misp_api_key`, `maxmind_license_key`,
 `abuse_ch_auth_key`, and `crawl4ai_token`. The panel is next to Data sources,
 outside the normal settings groups. These keys are write-only. soc-ai
-encrypts each one at rest with Fernet and never shows it again. soc-ai
+encrypts each key at rest with Fernet and never shows the key again. soc-ai
 reads each key again on every enrichment call. Thus a key needs
 no restart and no typed confirmation. soc-ai can store the keys only when
 `CONFIG_SECRET_KEY` is set.
 
 ### Users
 
-Add a user with a username, a password of 8 characters or more, and a role. You
-can enable a user, disable one, reset a password, and change a role.
+Add a user with a username, a password of 8 characters or more, and a role. An
+admin can enable a user, disable one, reset a password, and change a role.
 
 **Reset password** asks first. A reset ends every session of the user and
 revokes the API tokens that the user created. soc-ai shows the new password once
 with a **Copy** button. The banner closes after 30 seconds.
 
-Three guards apply. You cannot reset your own password here. Your own row has
-**Change password**, because a reset would end your own session. You cannot
-disable your own account. You cannot disable or demote the last enabled admin.
+Three guards apply. An admin cannot reset the password of the signed-in account
+here. The row of the signed-in account has **Change password**, because a reset
+would end the current session. An admin cannot disable the signed-in account. No
+admin can disable or demote the last enabled admin.
 
 ### API tokens
 
 Create and revoke API tokens here. Give each token a name, for example the name
 of the integration. soc-ai shows the `scai_` token one time, at creation, with a
-**Copy** button. Copy it then. soc-ai stores only the hash of the token.
+**Copy** button. Copy the token then. soc-ai stores only the hash of the token.
 **Revoke** asks first and names the token. A token gives programmatic API access
-for automation and integrations after you enable `API_AUTH_REQUIRED`.
+for automation and integrations after the operator enables `API_AUTH_REQUIRED`.
 
-A token needs a signed-in user to own it. With authentication off and no
+A token needs a signed-in user as the owner. With authentication off and no
 signed-in user, the section has no **Create token**. Sign in as an admin first.
 
 ### Diagnostics
 
 Diagnostics lists every doctor row. The header has one chip per grade with rows:
-FAIL, WARN and INFO, in that order. A chip shows the rows of its grade only. Press
-it again to show every row. **Verify audit chain** reads the audit records of the
+Fail, Warn and Info, in that order. A chip shows the rows of the chip's grade
+only. Press the chip again to show every row. **Verify audit chain** reads the audit records of the
 last 7 days, and the result line names that window.
 
 The FAIL rows come first, then the WARN rows, then the other rows in the doctor
-order. Each FAIL and WARN row has a control for its fix. **Change password** opens
+order. Each FAIL and WARN row has a control for the fix. **Change password** opens
 the password dialog. **Open the setting** opens the setting that the hint names.
 **Copy the command** copies the command of the hint. **Read** opens the doc
 section on the docs site.
 
 ### Quality
 
-The Quality section opens with the result of the last evaluation. It states when
-the evaluation ran and how many runs completed. It states verdict agreement as
-"N of M" alerts, and whether the model found the synthetic true positive. When
-the Oracle graded no run, it states "Agreement is not measured" and the cause.
+The Quality section opens with the result of the last evaluation. The section
+states when the evaluation ran and how many runs completed. The section states
+verdict agreement as "N of M" alerts, and whether the model found the synthetic
+true positive. When the Oracle graded no run, the section states
+"Agreement is not measured" and the cause.
 
 ### Detection tuning
 
-One line above the nominated rules states the next step. It counts the mute
-suggestions with no true positive and their share of the alert events of the
-window. **Mute these rules** asks for a confirmation. It then mutes each rule. A
-mute hides the alerts of a rule from the default feed. It never changes Security
-Onion.
+One line above the nominated rules states the next step. The line counts the mute
+suggestions with no true positive and the share of the alert events of the
+window that those rules produce. **Mute these N rules** asks for a confirmation.
+For one rule, the button reads **Mute this rule**. The button then mutes each
+rule. A mute hides the alerts of a rule from the default feed. A mute never
+changes Security Onion.
+
+A muted rule gives no rule item in Needs you. The page of a rule states the mute
+of the rule, and an admin can mute or unmute the rule there. **Tune rule** on an
+Alerts row opens the page of that rule. soc-ai still investigates the alerts of a
+muted rule.
 
 ### Settings search
 
-The search finds a setting by its label, its key or its help text. It also finds
-a section by its name, and words of a panel such as `maxmind` or `battery`. It
-finds the rows of Agent tools, Data sources and API keys by name. A click opens
+The search finds a setting by the label, the key or the help text of the setting.
+The search also finds a section by the section name, and words of a panel such as
+`maxmind` or `battery`. The search finds the rows of Agent tools, Data sources and
+API keys by name. A click opens
 the section and marks the row. Press Escape to clear the search.
 
 ## Safety model summary
 
 Every read tool that the agent uses is read-only. A write tool changes Security
-Onion state. The write tools acknowledge an alert, escalate it to a
-case, and add a comment. The agent can only *recommend* a write tool. You execute
-it with a click from the report, and soc-ai audits every execution.
+Onion state. The write tools acknowledge an alert, escalate the alert to a
+case, and add a comment. The agent can only *recommend* a write tool. The analyst
+executes the write tool with a click from the report, and soc-ai audits every
+execution.
 
 The only bounded exception is the confidence-gated auto-acknowledge for a false
 positive. `auto_ack_fp_enabled` controls the auto-acknowledge. The auto-acknowledge

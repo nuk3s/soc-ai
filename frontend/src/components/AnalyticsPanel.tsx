@@ -1,4 +1,6 @@
-import { Plus, Radar } from 'lucide-react';
+import { Plus } from 'lucide-react';
+import { Button } from './ui/Button';
+import { StateChip } from './ui/Chip';
 import { useState, type KeyboardEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 
@@ -12,6 +14,9 @@ import {
   type PriorCoverage,
 } from '../lib/api';
 import {
+  BLIND_MEANS,
+  BLIND_RUN_TITLE,
+  FAILED_MEANS,
   type RunState,
   appliesWord,
   failureLine,
@@ -20,6 +25,7 @@ import {
   intervalWords,
   loopResultLine,
   methodWord,
+  NO_HUNT_LINE,
   runsInProfileSweep,
   sourceWord,
   specRunState,
@@ -30,15 +36,18 @@ import { useDemo } from '../lib/demo';
 import { plural } from '../lib/plural';
 import { ago } from '../lib/timeRange';
 import { CHIP_HELD_BY_SYSTEM } from '../lib/tooltips';
+import type { Severity } from '../lib/types';
+import { SeverityTag } from './Badges';
 import { useAsync, type UseAsyncResult } from '../lib/useAsync';
 import { AnalyticActions, COVERAGE_TITLE, StatusDot } from './AnalyticDrawer';
 import { AnalyticDrawer } from './AnalyticDrawer';
-import { Select } from './Controls';
+import { Checkbox, Select } from './Controls';
 import { Definition } from './Definition';
+import { HIT_COUNTS_TITLE, unreadAnyAgeWords, windowHitWords } from '../lib/hitCounts';
 import { LeadQualityPanel } from './LeadQualityPanel';
 import { ListToolbar } from './ListToolbar';
 import { Panel, PanelHeader } from './Panel';
-import { Freshness, LoadingState } from './States';
+import { ErrorState, Freshness, SkeletonRows } from './States';
 
 // ---------------------------------------------------------------------------
 // The Analytics tab — one analytic is one detection logic.
@@ -100,7 +109,7 @@ interface AnalyticFilters {
   level: string;
   evaluator: string;
   scope: string;
-  /** Only analytics that wrote an observation in the last 7 days. */
+  /** Only analytics with a hit new or seen again in the last 7 days. */
   active: boolean;
   q: string;
 }
@@ -134,7 +143,8 @@ export function filterAnalytics(rows: AnalyticRow[], f: AnalyticFilters): Analyt
       (!f.level || a.level === f.level) &&
       (!f.evaluator || a.evaluator === f.evaluator) &&
       (!f.scope || a.scope_kind === f.scope) &&
-      (!f.active || a.observations_7d > 0) &&
+      (!f.active ||
+        (a.hit_counts ? a.hit_counts.new + a.hit_counts.seen_again : a.observations_7d) > 0) &&
       (!q || a.title.toLowerCase().includes(q) || a.id.toLowerCase().includes(q)),
   );
 }
@@ -155,13 +165,25 @@ const LEGEND =
   'was often wrong. Approve it or reject it. ' +
   'draft: the sweep has never run the analytic. ' +
   'retired: the analytic keeps its ledger and its reason. ' +
-  'Rejected: the analytic is retired, and the reason is on record.';
+  'Rejected: the analytic is retired, and the reason is on record. ' +
+  // The two words of a newest run that read no document (lab round
+  // 2026-11-22, AN2).
+  `blind on the last run: ${BLIND_MEANS} ` +
+  `last run failed: ${FAILED_MEANS}`;
+
+/** True when an analytic that is not shadow has no hit, lead, hunt or
+ *  dismissal in 7 days. */
+function quietWeek(a: AnalyticRow): boolean {
+  if (a.status === 'shadow') return false;
+  const hits = a.hit_counts ? a.hit_counts.new + a.hit_counts.seen_again === 0 : !a.observations_7d;
+  return hits && !a.leads_7d && !a.hunted_7d && !a.dismissed_7d;
+}
 
 const TIER_TITLE =
   'Where the analytic is stored. A shipped analytic is a file in the repository. A local analytic is a row in this deployment.';
 
 const WEEK_TITLE =
-  'What this analytic did over the last 7 days: the observations it wrote and the leads it fed.';
+  `What this analytic did over the last 7 days: the hits it wrote and the leads it fed. ${HIT_COUNTS_TITLE}`;
 
 /** How fresh the baseline the sweep scored against was, or why a dimension
  *  could not be measured. Empty for a backend that does not say. */
@@ -216,7 +238,7 @@ function SweepsNotice({ catalog }: { catalog: HuntCatalog | null | undefined }) 
     <div
       data-testid="analytics-sweeps-notice"
       role="status"
-      className="border-b border-border-faint bg-surface-2/40 px-[15px] py-2 text-[12.5px] text-warn"
+      className="border-b border-border-faint bg-surface-2/40 px-4 py-2 text-body text-warn"
     >
       {lines.join(' ')}{' '}
       {catalog && !catalog.sweeps_enabled && (
@@ -260,7 +282,7 @@ function SweepResults({ catalog }: { catalog: HuntCatalog | null | undefined }) 
     <div
       data-testid="analytics-sweep-results"
       role="status"
-      className="border-b border-border-faint px-[15px] py-1.5 text-[12px] text-warn"
+      className="border-b border-border-faint px-4 py-1.5 text-meta text-warn"
     >
       {lines.map((l) => (
         <div key={l.id} data-testid={`analytics-sweep-result-${l.id}`}>
@@ -277,15 +299,9 @@ function SweepResults({ catalog }: { catalog: HuntCatalog | null | undefined }) 
  *  for a YAML analytic (dogfood 2026-10-19, V1-H9). */
 function NewAnalyticButton({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   return (
-    <button
-      type="button"
-      onClick={onToggle}
-      aria-expanded={open}
-      aria-controls="new-analytic-box"
-      className="flex items-center gap-1 rounded-control border border-border-strong px-2.5 py-1 text-[11.5px] font-semibold hover:bg-surface-2"
-    >
-      <Plus size={12} /> New analytic
-    </button>
+    <Button onClick={onToggle} aria-expanded={open} aria-controls="new-analytic-box" icon={<Plus size={12} />}>
+      New analytic
+    </Button>
   );
 }
 
@@ -329,7 +345,7 @@ function NewAnalyticBox({
   return (
     <div
       id="new-analytic-box"
-      className="flex w-full flex-col gap-1.5 border-b border-border px-[15px] py-2.5"
+      className="flex w-full flex-col gap-1.5 border-b border-border px-4 py-2.5"
       onKeyDown={onKeyDown}
       data-testid="new-analytic-box"
     >
@@ -340,24 +356,34 @@ function NewAnalyticBox({
         rows={14}
         aria-label="The analytic as YAML"
         placeholder="Paste the analytic as YAML. It is stored as a draft. Put it in shadow to run it."
-        className="w-full resize-y rounded-control border border-border bg-surface-2 p-2 font-mono text-[11.5px] leading-[1.5]"
+        // The YAML is data, in mono. The placeholder is a sentence, in sans
+        // (review 2026-12-06, hunt-x15).
+        className="w-full resize-y rounded-control border border-border bg-surface-2 p-2 font-mono text-meta leading-[1.5] placeholder:font-sans"
       />
-      {hint && <div className="text-[11.5px] text-warn">{hint}</div>}
+      {hint && <div className="text-meta text-warn">{hint}</div>}
       <div className="flex items-center gap-2">
-        <button
+        <Button
+          variant="primary"
           type="button"
           disabled={!text.trim() || busy}
           onClick={submit}
-          className="rounded-control bg-accent px-3 py-1 text-[11.5px] font-semibold text-white disabled:opacity-50"
         >
           Store as draft
-        </button>
-        <button type="button" onClick={() => setOpen(false)} className="text-[11.5px] text-dim">
+        </Button>
+        <Button variant="quiet" onClick={() => setOpen(false)}>
           Cancel
-        </button>
+        </Button>
       </div>
     </div>
   );
+}
+
+/** The severity of an analytic level. A Sigma level reads "informational".
+ *  A level off the ramp renders as the hollow square of "unknown". */
+export function analyticSeverity(level: string): Severity {
+  const l = level.toLowerCase();
+  if (l === 'informational') return 'info';
+  return (['critical', 'high', 'medium', 'low', 'info'] as const).find((s) => s === l) ?? 'unknown';
 }
 
 function Row({
@@ -387,35 +413,46 @@ function Row({
 }) {
   return (
     <tr data-testid={`analytic-${analytic.id}`} className="border-t border-border align-top">
-      <td className="px-[15px] py-2.5">
+      <td className="px-4 py-2.5">
+        {/* The title is the row headline, in the text color as on the
+            Leads and Hunts tabs. A column of bold blue titles weighed on
+            the table (review 2026-12-06, hunt-w11). */}
         <button
           type="button"
           onClick={onOpen}
-          className="text-left text-[12.5px] font-semibold text-accent hover:underline"
+          data-testid={`title-of-analytic-${analytic.id}`}
+          className="text-left text-body font-medium text-text hover:text-accent hover:underline"
         >
           {analytic.title}
         </button>
         {/* The id under the title: two analytics on one subject read the same
             from the title alone, and the id is what an objective and a CLI
             call take. */}
-        <div className="mt-0.5 break-all font-mono text-[11px] text-faint">{analytic.id}</div>
+        {/* An id breaks at its hyphens. break-all left one letter alone on
+            the second line (review 2026-12-05, R5). */}
+        <div className="mt-0.5 break-words font-mono text-micro text-faint">{analytic.id}</div>
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
-          <span className="rounded-chip border border-border-strong px-1.5 py-px text-[10px] uppercase tracking-[.04em] text-dim">
-            {analytic.level}
-          </span>
+          {/* The level is the one severity tag, with the 6 px square. A dot
+              keeps it apart from the next tag. */}
+          <SeverityTag sev={analyticSeverity(analytic.level)} source="analytic" />
           {analytic.no_benign_baseline && (
+            // The dot sits in the span of the tag it leads, so it never
+            // wraps alone after the level (review 2026-12-06, hunt-w11).
             <span
-              className="rounded-chip border border-border-strong px-1.5 py-px text-[10px] text-dim"
+              data-testid={`no-baseline-${analytic.id}`}
+              className="whitespace-nowrap text-meta text-dim"
               title="No benign population produces this. One observation from this analytic is a finding on its own."
             >
+              <span aria-hidden className="mr-1.5 text-faint">
+                ·
+              </span>
               no benign baseline
             </span>
           )}
           {(analytic.pinned?.length ?? 0) > 0 && (
             <span
               data-testid={`analytic-specific-${analytic.id}`}
-              className="rounded-chip border px-1.5 py-px text-[10px] text-warn"
-              style={{ borderColor: 'rgba(245,166,35,.35)' }}
+              className="text-meta text-dim"
               title={`This analytic is specific to one case. ${(analytic.pinned ?? []).join(' ')}`}
             >
               specific
@@ -423,46 +460,61 @@ function Row({
           )}
         </div>
       </td>
-      <td className="whitespace-nowrap px-2 py-2.5 text-[11.5px] text-dim" title={TIER_TITLE}>
+      <td className="px-2 py-2.5 text-meta text-dim" title={TIER_TITLE}>
         {sourceWord(analytic.tier)}
         <div className="text-faint">method: {methodWord(analytic.evaluator)}</div>
       </td>
-      <td className="whitespace-nowrap px-2 py-2.5 text-[12px]">
+      <td className="min-w-[120px] px-2 py-2.5 text-meta xl:whitespace-nowrap">
         <StatusDot status={analytic.status} running={running} every={every} />
         {/* A hold by soc-ai reads apart from an analyst's shadow. The reason
             is on the chip, and the drawer holds the evidence. */}
         {analytic.held_by_system && (
-          <div
+          // The pause waits on the analyst: approve it or reject it.
+          <StateChip
+            tone="waits"
             data-testid={`analytic-held-${analytic.id}`}
-            className="mt-1 w-fit rounded-chip border px-1.5 py-px text-[10px] text-warn"
-            style={{ borderColor: 'rgba(210,153,34,.45)' }}
+            className="mt-1 w-fit"
             title={`${CHIP_HELD_BY_SYSTEM} ${analytic.held_by_system}`}
           >
             Paused by soc-ai
-          </div>
+          </StateChip>
         )}
         {failure && (
           <div
             data-testid={`analytic-failed-${analytic.id}`}
-            className="mt-1 max-w-[260px] whitespace-normal text-[11px] text-danger"
+            className="mt-1 max-w-[260px] whitespace-normal text-micro text-danger"
           >
             {failure}
           </div>
         )}
       </td>
-      <td className="px-2 py-2.5 font-mono text-[11px] text-dim" title={WEEK_TITLE}>
-        {plural(analytic.observations_7d, 'observation')} · {plural(analytic.leads_7d, 'lead')} ·{' '}
-        {analytic.hunted_7d} hunted ·{' '}
-        {analytic.dismissed_7d} dismissed
+      <td className="px-2 py-2.5 text-meta text-dim" title={WEEK_TITLE}>
+        {/* The three numbers of every surface (WI2). The column heading
+            states the window, and the unread line states its own. A row of
+            zeros is one dim line (review 2026-12-05, hunt-14). */}
+        {quietWeek(analytic) ? (
+          <span data-testid={`quiet-week-${analytic.id}`} className="whitespace-nowrap text-faint">
+            No hits in 7 days
+          </span>
+        ) : (
+          <>
+            {analytic.hit_counts ? windowHitWords(analytic.hit_counts) : plural(analytic.observations_7d, 'observation')}{' '}
+            · {plural(analytic.leads_7d, 'lead')} ·{' '}
+            {analytic.hunted_7d} hunted ·{' '}
+            {analytic.dismissed_7d} dismissed
+          </>
+        )}
         {analytic.status === 'shadow' && (
           <div>
             {/* L5: the unread count reads every age. It sat under "Last 7
                 days" with no window of its own (review 2026-11-12). */}
-            {plural(analytic.shadow_hits_7d, 'shadow hit')} · {analytic.unread_shadow_hits} unread at any age
+            {analytic.hit_counts
+              ? unreadAnyAgeWords(analytic.hit_counts.unread_any_age)
+              : `${plural(analytic.shadow_hits_7d, 'shadow hit')} · ${analytic.unread_shadow_hits} unread at any age`}
           </div>
         )}
       </td>
-      <td className="px-2 py-2.5 font-mono text-[11px] text-dim" title={COVERAGE_TITLE}>
+      <td className="px-2 py-2.5 text-meta text-dim" title={COVERAGE_TITLE}>
         {coverageCell(coverage, analytic.evaluator)}
         {blindReason(coverage) && (
           <div
@@ -473,17 +525,21 @@ function Row({
             {blindReason(coverage)}
           </div>
         )}
-        {blind && (
-          <div
-            data-testid={`analytic-blind-${analytic.id}`}
-            title="The newest sweep matched nothing that this analytic reads. The zero means that the telemetry is absent."
-          >
+        {/* The status cell states "blind on the last run" already. The word
+            showed in two cells of one row (review 2026-12-06, hunt-14). */}
+        {blind && running !== 'blind' && (
+          <div data-testid={`analytic-blind-${analytic.id}`} title={BLIND_RUN_TITLE}>
             blind on the last sweep
           </div>
         )}
       </td>
-      <td className="px-[15px] py-2.5">
-        <AnalyticActions analytic={analytic} onChanged={onChanged} />
+      <td className="px-4 py-2.5">
+        {/* The actions sit at the right edge, so Retire keeps one slot on
+            every row, with or without Hunt with this (review 2026-12-05,
+            hunt-f15). */}
+        <div className="flex justify-end">
+          <AnalyticActions analytic={analytic} onChanged={onChanged} />
+        </div>
       </td>
     </tr>
   );
@@ -578,7 +634,6 @@ export function AnalyticsPanel({
     <>
       <Panel>
         <PanelHeader
-          icon={<Radar size={16} />}
           title="Analytics"
           right={
             <span className="flex items-center gap-2.5">
@@ -588,19 +643,21 @@ export function AnalyticsPanel({
           }
         />
         <NewAnalyticBox open={newOpen} setOpen={setNewOpen} onCreated={changed} />
-        {/* What an analytic is, before the analytics. */}
-        <Definition of="analytic" className="border-b border-border px-[15px] py-2.5" />
         {!data ? (
+          // The one failed state and the one loading state of every list
+          // (review 2026-12-06, hunt-x15).
           list.error ? (
-            <div className="px-[15px] py-3 text-[13px] text-dim">Could not read the analytics.</div>
+            <div className="p-4">
+              <ErrorState error={list.error} label="the analytics" onRetry={list.refetch} />
+            </div>
           ) : (
-            <LoadingState label="Reading the analytics" />
+            <SkeletonRows label="Reading the analytics" rows={4} />
           )
         ) : (
           <>
             <div
               data-testid="analytics-counts"
-              className="border-b border-border px-[15px] py-2.5 text-[12.5px] text-text-2"
+              className="border-b border-border px-4 py-2.5 text-body text-text-2"
             >
               {filtered
                 ? `${rows.length} of ${all.length} analytics match`
@@ -609,7 +666,7 @@ export function AnalyticsPanel({
               {liveCoverageWords(liveCoverage(all, catalog.data), !!catalog.data)} ·{' '}
               {counts.shadow ?? 0} shadow · {counts.candidate ?? 0} draft · {counts.retired ?? 0} retired
             </div>
-            <div className="border-b border-border-faint px-[15px] py-2">
+            <div className="border-b border-border-faint px-4 py-2">
               <ListToolbar
                 presets={STATUS_CHIPS.map((c) => ({
                   id: c.id,
@@ -631,19 +688,16 @@ export function AnalyticsPanel({
                 }}
                 trailing={
                   filtered ? (
-                    <button
-                      type="button"
-                      onClick={clearFilters}
-                      className="text-[11.5px] font-semibold text-accent hover:underline"
-                    >
+                    <Button variant="quiet" onClick={clearFilters}>
                       Clear filters
-                    </button>
+                    </Button>
                   ) : undefined
                 }
               >
                 {/* The words a reader knows (C6). The address keeps the
                     stored names: tier, evaluator, scope. */}
                 <Select
+                  filter
                   label="Source"
                   value={filters.tier}
                   onChange={(v) => setFilter('tier', v)}
@@ -653,12 +707,17 @@ export function AnalyticsPanel({
                   ]}
                 />
                 <Select
+                  filter
                   label="Level"
                   value={filters.level}
                   onChange={(v) => setFilter('level', v)}
-                  options={[{ value: '', label: 'level: any' }, ...LEVELS]}
+                  options={[
+                    { value: '', label: 'Level: any' },
+                    ...LEVELS.map((v) => ({ value: v, label: `Level: ${v}` })),
+                  ]}
                 />
                 <Select
+                  filter
                   label="Method"
                   value={filters.evaluator}
                   onChange={(v) => setFilter('evaluator', v)}
@@ -671,6 +730,7 @@ export function AnalyticsPanel({
                   ]}
                 />
                 <Select
+                  filter
                   label="Applies to"
                   value={filters.scope}
                   onChange={(v) => setFilter('scope', v)}
@@ -682,14 +742,17 @@ export function AnalyticsPanel({
                     })),
                   ]}
                 />
+                {/* The check box of the tables, at the 32 px height of the
+                    filter row. The native box stood 13 px tall and white
+                    (review 2026-12-07, shell-y4). */}
                 <label
-                  className="flex cursor-pointer items-center gap-1.5 text-[12px] text-dim"
-                  title="Only analytics that wrote an observation in the last 7 days."
+                  className="flex h-8 cursor-pointer items-center gap-1.5 text-meta text-dim"
+                  title="Only analytics with a hit new or seen again in the last 7 days."
                 >
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={filters.active}
-                    onChange={(e) => setFilter('active', e.target.checked ? '1' : '')}
+                    aria-label="active in 7 days"
+                    onChange={(on) => setFilter('active', on ? '1' : '')}
                   />
                   active in 7 days
                 </label>
@@ -700,21 +763,15 @@ export function AnalyticsPanel({
             {sweep && (
               <div
                 data-testid="analytics-sweep"
-                className="border-b border-border-faint px-[15px] py-1.5 font-mono text-[11px] text-dim"
+                className="border-b border-border-faint px-4 py-1.5 text-meta text-dim"
               >
                 {sweep}
               </div>
             )}
             <SweepResults catalog={catalog.data} />
             <SweepsNotice catalog={catalog.data} />
-            <div
-              data-testid="analytics-legend"
-              className="border-b border-border-faint px-[15px] py-1.5 text-[11px] text-dim"
-            >
-              {LEGEND}
-            </div>
             {rows.length === 0 ? (
-              <div className="px-[15px] py-3 text-[12.5px] text-dim">
+              <div className="px-4 py-3 text-body text-dim">
                 {filtered ? (
                   <>
                     No analytic matches these filters.{' '}
@@ -733,15 +790,20 @@ export function AnalyticsPanel({
             ) : (
               <table className="w-full table-auto text-left">
                 <thead>
-                  <tr className="text-[10.5px] font-semibold uppercase tracking-[.05em] text-faint">
-                    <th className="px-[15px] py-1.5">Analytic</th>
-                    <th className="px-2 py-1.5">Source</th>
+                  <tr className="label-caps">
+                    {/* The analytic column holds a floor. At 1100 px it
+                        held about 130 px, and each title wrapped to five
+                        lines (review 2026-12-06, hunt-w11). */}
+                    <th className="min-w-[240px] px-4 py-1.5">Analytic</th>
+                    {/* "shipped with soc-ai" holds one line, and a longer
+                        source wraps. */}
+                    <th className="min-w-[124px] px-2 py-1.5">Source</th>
                     <th className="px-2 py-1.5">Status</th>
-                    <th className="px-2 py-1.5">Last 7 days</th>
+                    <th className="whitespace-nowrap px-2 py-1.5">Last 7 days</th>
                     <th className="px-2 py-1.5">Coverage</th>
                     {/* The action buttons wrapped to two lines below 1024
                         and doubled the height of every row. */}
-                    <th className="px-[15px] py-1.5 lg:w-[210px]">Actions</th>
+                    <th className="px-4 py-1.5 text-right lg:w-[210px]">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -771,6 +833,27 @@ export function AnalyticsPanel({
             )}
           </>
         )}
+        {/* What an analytic is, and what each status means, after the
+            analytics: no explainer comes before the first row (review
+            2026-12-05, hunt-14 and system-10). The status words are in a
+            closed fold. */}
+        <div className="border-t border-border px-4 py-2.5">
+          <Definition of="analytic" className="max-w-[80ch]" />
+          <details className="mt-1.5 text-meta text-dim">
+            <summary className="cursor-pointer select-none font-medium text-text-2 hover:text-text">
+              What each status means
+            </summary>
+            <p data-testid="analytics-legend" className="mt-1.5 max-w-[80ch]">
+              {LEGEND}
+            </p>
+            {/* Once for the table: a learned or a baseline analytic has no
+                Hunt with this. Each such row repeated the sentence (review
+                2026-12-06, N11). */}
+            <p data-testid="analytics-no-hunt-note" className="mt-1.5 max-w-[80ch]">
+              {`A learned or a baseline analytic has no Hunt with this control. ${NO_HUNT_LINE}`}
+            </p>
+          </details>
+        </div>
       </Panel>
       {/* What the lead rule produced, under the analytics that feed it. The
           table above answers "does this analytic earn its place". This block

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { CampaignEvidence, CampaignLink } from './api';
+import type { CampaignBeyondMachine, CampaignEvidence, CampaignLink } from './api';
 import {
+  campaignAlertsWords,
+  detailWithoutStage,
   JOIN_LABEL,
   LINK_LABEL,
   LINK_ORDER,
@@ -10,9 +12,11 @@ import {
   TIER_LABEL,
   alertsOfRules,
   authorizationSentence,
+  beyondReasonWords,
   coverageSentence,
   detectionSentence,
-  eventsFacts,
+  eventsFactRows,
+  factText,
   falsePositiveSentence,
   artifactWords,
   linkPieces,
@@ -205,7 +209,34 @@ describe('the section sentences', () => {
       'The authorization Red team test covers 1 of the 1 investigation. It expires 2026-11-20 09:00 UTC.',
     );
     expect(authorizationSentence({ ...a, state: 'expired' }, 6)).toBe(
-      'The authorization Red team test is expired.',
+      'The authorization Red team test expired 2026-11-20 09:00 UTC. 4 investigations keep its mark.',
+    );
+  });
+
+  // Usability study 2026-11-22, C1: the page said "It expires 2026-12-01" in
+  // the decision bar and "The authorization ... is expired." five lines lower.
+  it('names an expired record as the earlier one, with its end and the investigations that keep the mark', () => {
+    const a = { id: 1, label: 'Red team test', state: 'expired', expiresAt: '2026-11-20T09:00:00Z', memberRuns: 24 };
+    expect(authorizationSentence(a, 54, { label: 'Red team test', state: 'active' })).toBe(
+      'An earlier authorization has the same name, Red team test. It expired 2026-11-20 09:00 UTC. 24 investigations keep its mark.',
+    );
+    expect(authorizationSentence({ ...a, memberRuns: 1 }, 54, { label: 'Autumn test', state: 'active' })).toBe(
+      'The earlier authorization Red team test expired 2026-11-20 09:00 UTC. 1 investigation keeps its mark.',
+    );
+    // No sentence of an expired record reads as a record in force.
+    for (const own of [{ label: 'Red team test', state: 'active' as const }, null]) {
+      expect(authorizationSentence(a, 54, own)).not.toMatch(/It expires|is expired|covers/);
+    }
+    // NEGATIVE CONTROL: with no authorization in force on the campaign, the
+    // record is not "earlier". A revoked record keeps no mark.
+    expect(authorizationSentence(a, 54, null)).toBe(
+      'The authorization Red team test expired 2026-11-20 09:00 UTC. 24 investigations keep its mark.',
+    );
+    expect(authorizationSentence(a, 54, { label: 'Red team test', state: 'expired' })).toBe(
+      'The authorization Red team test expired 2026-11-20 09:00 UTC. 24 investigations keep its mark.',
+    );
+    expect(authorizationSentence({ ...a, state: 'revoked' }, 54, { label: 'Red team test', state: 'active' })).toBe(
+      'The authorization Red team test is revoked.',
     );
   });
 
@@ -274,22 +305,29 @@ describe('the event words', () => {
     expect(provedWords('action')).toBe('soc-ai proved: Action on the target');
   });
 
-  it('states the facts of the grid and of the stored events', () => {
-    expect(eventsFacts(EVENTS)).toBe(
-      '47 alerts of 3 confirmed rules. soc-ai did not confirm 12 alerts of 2 other rules. 1 hunt finding. 1,840 grid records between the machines.',
-    );
-    expect(eventsFacts({ ...EVENTS, alerts: 1, rules: 1, findings: 2, records: 1, pairs: [] })).toBe(
-      '1 alert of 1 confirmed rule. 2 hunt findings. 1 grid record between the machines.',
-    );
-    expect(eventsFacts({ ...EVENTS, source: 'stored', alerts: 1200, records: null })).toBe(
-      '1,200 alert events that the investigations hold. 1 hunt finding.',
-    );
-    expect(eventsFacts({ ...EVENTS, source: 'stored', alerts: 1, findings: 0 })).toBe(
-      '1 alert event that the investigations hold. 0 hunt findings.',
-    );
+  it('states the facts of the grid and of the stored events, one labeled line each', () => {
+    const rows = (e: Parameters<typeof eventsFactRows>[0]) => eventsFactRows(e).map((r) => [r.label, factText(r)]);
+    expect(rows(EVENTS)).toEqual([
+      ['Confirmed alerts', '47 alerts of 3 rules'],
+      ['Not confirmed', '12 alerts of 2 other rules'],
+      ['Grid records', '1,840 records between the machines'],
+    ]);
+    expect(rows({ ...EVENTS, alerts: 1, rules: 1, findings: 2, records: 1, pairs: [] })).toEqual([
+      ['Confirmed alerts', '1 alert of 1 rule'],
+      ['Grid records', '1 record between the machines'],
+    ]);
+    expect(rows({ ...EVENTS, source: 'stored', alerts: 1200, records: null })).toEqual([
+      ['Alert events', '1,200 alert events that the investigations hold'],
+    ]);
+    expect(rows({ ...EVENTS, source: 'stored', alerts: 1, findings: 0 })).toEqual([
+      ['Alert events', '1 alert event that the investigations hold'],
+    ]);
+    // The counts and the times are data: the page sets them in mono.
+    const confirmed = eventsFactRows(EVENTS)[0];
+    expect(confirmed.parts.filter((p) => p.data).map((p) => p.text)).toEqual(['47', '3']);
     // NEGATIVE CONTROL: no events, or a source of none, states no facts.
-    expect(eventsFacts(undefined)).toBe('');
-    expect(eventsFacts({ ...EVENTS, source: 'none' })).toBe('');
+    expect(eventsFactRows(undefined)).toEqual([]);
+    expect(eventsFactRows({ ...EVENTS, source: 'none' })).toEqual([]);
   });
 
   it('states the line above the timeline for each source', () => {
@@ -302,5 +340,187 @@ describe('the event words', () => {
     );
     expect(timelineNote('none')).toBe('');
     expect(timelineNote(undefined)).toBe('');
+  });
+});
+
+describe('the reason line of an investigation beyond the authorization', () => {
+  const machine = (over: Partial<CampaignBeyondMachine>): CampaignBeyondMachine => ({
+    place: 'report',
+    found: 'mainsrv',
+    key: 'agent:m9',
+    name: 'mainsrv',
+    address: '10.20.30.5',
+    carriers: 1,
+    ...over,
+  });
+
+  it('names the word of the report, the machine and its address', () => {
+    expect(beyondReasonWords('machine', machine({}))).toBe(
+      'The report names mainsrv. mainsrv is 10.20.30.5. The authorization does not list this machine.',
+    );
+    expect(beyondReasonWords('machine', machine({ found: 'srv', name: 'mainsrv' }))).toBe(
+      'The report names srv. srv is a name of mainsrv at 10.20.30.5. The authorization does not list this machine.',
+    );
+    expect(beyondReasonWords('machine', machine({ found: '10.20.30.5' }))).toBe(
+      'The report names 10.20.30.5. 10.20.30.5 is mainsrv. The authorization does not list this machine.',
+    );
+    expect(beyondReasonWords('machine', machine({ place: 'finding', found: '10.20.30.5', name: null }))).toBe(
+      'The finding names 10.20.30.5. The authorization does not list this machine.',
+    );
+  });
+
+  it('states a word that no machine carries, and a name that more than one machine has', () => {
+    const none = { key: null, name: null, carriers: 0 };
+    expect(beyondReasonWords('machine', machine({ ...none, found: '203.0.113.77', address: '203.0.113.77' }))).toBe(
+      'The report names 203.0.113.77. No machine of the Hosts data has this address. The authorization does not list this address.',
+    );
+    expect(beyondReasonWords('machine', machine({ ...none, place: 'finding', address: null }))).toBe(
+      'The finding names mainsrv. soc-ai knows no machine for this name. The authorization does not list this name.',
+    );
+    expect(beyondReasonWords('machine', machine({ key: null, name: null, address: null, carriers: 2 }))).toBe(
+      'The report names mainsrv. 2 machines have this name. The authorization lists none of them.',
+    );
+    expect(beyondReasonWords('machine', machine({ address: null }))).toBe(
+      'The report names mainsrv. Another machine has this name. The authorization does not list this machine.',
+    );
+  });
+
+  it('names the end of the investigation for a source, a target and an address that moved', () => {
+    const end = machine({ place: 'source', found: '10.40.50.7', address: '10.40.50.7', name: 'laptop-2' });
+    expect(beyondReasonWords('source', end)).toBe(
+      'The source is laptop-2 at 10.40.50.7. The authorization does not list this machine as an actor.',
+    );
+    expect(beyondReasonWords('target', { ...end, place: 'target', name: null })).toBe(
+      'The target is 10.40.50.7. The authorization does not list this machine as a target.',
+    );
+    expect(beyondReasonWords('machine', end)).toBe(
+      'The source address 10.40.50.7 now belongs to laptop-2. The authorization does not list this machine.',
+    );
+    expect(beyondReasonWords('machine', { ...end, place: 'target', key: null, name: null, carriers: 0 })).toBe(
+      'No machine of the Hosts data has the target address 10.40.50.7 now. The authorization lists the machine that had this address.',
+    );
+  });
+
+  it('keeps the label of the reason with no machine', () => {
+    // NEGATIVE CONTROL: no machine, no claim about one.
+    expect(beyondReasonWords('machine')).toBe('The investigation names a machine that the authorization does not list.');
+    expect(beyondReasonWords('expired', null)).toBe('The event is after the expiry of the authorization.');
+    expect(beyondReasonWords('target', machine({ found: ' ' }))).toBe('The target is not a listed machine.');
+  });
+});
+
+describe('the words of the review of 2026-12-05 (objects-6, objects-16)', () => {
+  it('states why a campaign ended, so "Ended" reads as one fact', async () => {
+    const { activityEnd, activityWords } = await import('./campaignWords');
+    expect(
+      activityWords({ status: 'ended', lastEvent: '2026-09-02T13:19:00Z', endsAt: '2026-09-11T04:46:00Z' }),
+    ).toBe('Ended 2026-09-11 04:46 UTC, after 8 days with no new event.');
+    expect(activityEnd({ status: 'ended', lastEvent: '2026-09-02T13:19:00Z', endsAt: '2026-09-11T04:46:00Z' })).toEqual({
+      label: 'Ended',
+      at: '2026-09-11T04:46:00Z',
+      tail: 'after 8 days with no new event',
+    });
+    // NEGATIVE CONTROL: an end less than one day after the last event names no days.
+    expect(
+      activityWords({ status: 'ended', lastEvent: '2026-09-11T04:00:00Z', endsAt: '2026-09-11T04:46:00Z' }),
+    ).toBe('Ended 2026-09-11 04:46 UTC.');
+    expect(activityEnd({ status: 'ended', lastEvent: '2026-09-11T04:00:00Z', endsAt: '2026-09-11T04:46:00Z' })?.tail).toBe('');
+    // An open campaign states when it ends. A merged campaign and a server
+    // with no end time state no end.
+    expect(activityEnd({ status: 'open', lastEvent: '2026-09-11T04:00:00Z', endsAt: '2026-09-20T04:46:00Z' })).toEqual({
+      label: 'Ends',
+      at: '2026-09-20T04:46:00Z',
+      tail: 'if no new event comes',
+    });
+    expect(activityEnd({ status: 'merged', lastEvent: '2026-09-11T04:00:00Z', endsAt: '2026-09-20T04:46:00Z' })).toBeNull();
+    expect(activityEnd({ status: 'open', lastEvent: '2026-09-11T04:00:00Z', endsAt: null })).toBeNull();
+  });
+
+  // objects-f10: the period ended at 13:19, and no line of the page showed
+  // that time.
+  it('names a last activity that is later than the grid read and the investigations', async () => {
+    const { lateActivityRow } = await import('./campaignWords');
+    const lateActivityWords = (x: Parameters<typeof lateActivityRow>[0]) => {
+      const row = lateActivityRow(x);
+      return row ? `${row.label}: ${factText(row)}` : '';
+    };
+    const c = {
+      lastEvent: '2026-09-02T00:40:46Z',
+      lastActivity: '2026-09-02T13:19:48Z',
+      events: { lastAlertAt: '2026-09-02T00:43:46Z' },
+    };
+    expect(lateActivityWords(c)).toBe(
+      'Last alert: 2026-09-02 13:19 UTC. The grid read of this page does not hold this alert.',
+    );
+    // NEGATIVE CONTROL: a last activity that the grid read holds, a server
+    // with no last activity, and a page with no events name nothing.
+    expect(lateActivityWords({ ...c, lastActivity: '2026-09-02T00:43:46Z' })).toBe('');
+    expect(lateActivityWords({ ...c, lastActivity: null })).toBe('');
+    expect(lateActivityWords({ ...c, events: null })).toBe('');
+  });
+
+  // objects-f14: the timeline edge counted every mark as a decision.
+  it('counts only the decisions at an edge of the timeline and names the other marks', async () => {
+    const { offAxisWords } = await import('./campaignWords');
+    expect(offAxisWords(12, 'after', 1)).toBe('12 decisions and 1 other mark after the activity.');
+    expect(offAxisWords(0, 'before', 2)).toBe('2 marks before the activity.');
+    // NEGATIVE CONTROL: with no other mark, the words name the decisions only.
+    expect(offAxisWords(3, 'after')).toBe('3 decisions after the activity.');
+    // The edge states no time: the decision in force states it (objects-w5).
+    expect(offAxisWords(3, 'after')).not.toMatch(/UTC|Newest/);
+  });
+
+  it('explains a close count that is lower than the header count', async () => {
+    const { scopeGapSentence } = await import('./campaignWords');
+    expect(scopeGapSentence(891, 903)).toBe(
+      'The header counts 903 alerts. The close takes no alert that is acknowledged or on a case.',
+    );
+    // NEGATIVE CONTROL: equal or unknown counts need no sentence.
+    expect(scopeGapSentence(903, 903)).toBe('');
+    expect(scopeGapSentence(null, 903)).toBe('');
+    expect(scopeGapSentence(891, null)).toBe('');
+  });
+
+  it('states the coverage of a machine in two words', async () => {
+    const { coverageWord } = await import('./campaignWords');
+    expect(coverageWord({ hasAgent: true })).toBe('Agent');
+    expect(coverageWord({ hasAgent: false })).toBe('No agent');
+  });
+});
+
+// Seam X5: a campaign row on Needs you stated its stage three times: the
+// stage chip, the stage meter and the server sentence "Stage reached: ...".
+describe('detailWithoutStage', () => {
+  it('takes the stage sentence off the detail when the chip shows that stage', () => {
+    expect(detailWithoutStage('Stage reached: Reconnaissance. 12 alert events.', 'reconnaissance')).toBe('12 alert events.');
+    expect(detailWithoutStage('Stage reached: Action on the target. 1,118 alert events.', 'action')).toBe(
+      '1,118 alert events.',
+    );
+    expect(detailWithoutStage('Stage reached: Access.', 'access')).toBe('');
+  });
+
+  it('NEGATIVE CONTROL: another stage, no stage chip, no sentence and a later sentence keep their words', () => {
+    // The chip shows Attempt, and the sentence names Access: both facts stay.
+    expect(detailWithoutStage('Stage reached: Access. 3 alert events.', 'attempt')).toBe('Stage reached: Access. 3 alert events.');
+    // No stage, so no chip: the sentence is the only place of the fact.
+    expect(detailWithoutStage('No stage is proven. 3 alert events.', null)).toBe('No stage is proven. 3 alert events.');
+    expect(detailWithoutStage('Stage reached: Access. 3 alert events.', undefined)).toBe('Stage reached: Access. 3 alert events.');
+    // The sentence leads the detail, or it stays.
+    expect(detailWithoutStage('3 alert events. Stage reached: Access.', 'access')).toBe('3 alert events. Stage reached: Access.');
+    // A longer stage name that starts with the same words is no match.
+    expect(detailWithoutStage('Stage reached: Accessible.', 'access')).toBe('Stage reached: Accessible.');
+  });
+});
+
+// Walk 3, objects-x4: one campaign read 0, 903 and 949 alerts on four
+// surfaces. The list row and the host page now state one phrase.
+describe('campaignAlertsWords', () => {
+  it('states the alerts between the parties and the rest apart', () => {
+    expect(campaignAlertsWords(903, 903)).toBe('903 alerts');
+    expect(campaignAlertsWords(903, 0)).toBe('903 alerts, all outside the parties');
+    expect(campaignAlertsWords(903, 40)).toBe('40 alerts between the parties, 863 outside');
+    // NEGATIVE CONTROLS: an earlier server, and no alert at all.
+    expect(campaignAlertsWords(903, null)).toBe('903 alerts');
+    expect(campaignAlertsWords(0, 0)).toBe('0 alerts');
   });
 });

@@ -98,7 +98,7 @@ const nmi = (): Partial<Inv> => ({
 const clickReRun = () =>
   fireEvent.click(screen.getByRole('button', { name: /Re-run investigation/ }));
 const clickRequestInfo = () =>
-  fireEvent.click(screen.getByRole('button', { name: /Request more info/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Investigate again with these questions/ }));
 
 /** Whatever the screen ended up saying about the click, as text. */
 const reportText = async (): Promise<string> =>

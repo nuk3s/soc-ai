@@ -79,6 +79,8 @@ describe('the When cell', () => {
     const cell = await screen.findByTestId('when-OLD');
     expect(cell.firstElementChild?.textContent).toBe('17d ago');
     expect(screen.getByTestId('investigated-OLD').textContent).toBe('investigated 1h ago');
+    // One unit: "investigated" broke from "2mo ago" at 1100 px (triage-y12).
+    expect(screen.getByTestId('investigated-OLD').className).toContain('whitespace-nowrap');
     // Round 3 part 2, P1: each relative time states the UTC time and the
     // local time with its zone. The cell gave the UTC time alone.
     const [event, investigated] = cell.querySelectorAll('[data-time="relative"]');
@@ -143,6 +145,23 @@ describe('the clock', () => {
     );
     expect(countLine({ ...base, range: '30d' })).toBe(
       '3 investigations in the last 30 days · 0 in progress · 0 true positives',
+    );
+  });
+
+  // Review 2026-12-06, triage-y4: "0 investigations match started in the
+  // last 30 days" did not parse.
+  it('names the failed investigations in the count line of the Failed view', () => {
+    const base = { running: 0, truePositives: 0, replays: 0, includesReplays: false, clock: 'investigated' as const, narrowed: true };
+    expect(countLine({ ...base, total: 0, range: '30d', failed: true })).toBe(
+      'No failed investigation started in the last 30 days.',
+    );
+    expect(countLine({ ...base, total: 2, range: '30d', failed: true })).toBe(
+      '2 failed investigations started in the last 30 days',
+    );
+    // NEGATIVE CONTROL: another narrowed list keeps its words, with a comma
+    // between the match and the clock.
+    expect(countLine({ ...base, total: 0, range: '30d' })).toBe(
+      '0 investigations match, started in the last 30 days · 0 in progress · 0 true positives',
     );
   });
 

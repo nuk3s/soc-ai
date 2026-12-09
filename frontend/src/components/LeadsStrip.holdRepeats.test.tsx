@@ -5,11 +5,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
   getLeads: vi.fn(),
-  getLeadCount: vi.fn(),
+  getLeadCounts: vi.fn(),
   getNeedsYou: vi.fn(),
 }));
 
-import { getLeadCount, getLeads, getNeedsYou, type Lead } from '../lib/api';
+import { getLeadCounts, getLeads, getNeedsYou, type Lead } from '../lib/api';
 import { REPEATS_AFTER_CLOSE } from '../lib/tooltips';
 import { LeadsStrip } from './LeadsStrip';
 
@@ -50,7 +50,7 @@ const mount = (rows: Lead[]) => {
 
 beforeEach(() => {
   vi.mocked(getLeads).mockReset();
-  vi.mocked(getLeadCount).mockReset().mockRejectedValue(new Error('not asked'));
+  vi.mocked(getLeadCounts).mockReset().mockRejectedValue(new Error('not asked'));
   vi.mocked(getNeedsYou).mockReset().mockResolvedValue({
     unread_shadow_hits: 0,
     leads_needing_decision: 0,

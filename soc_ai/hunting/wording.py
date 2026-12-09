@@ -15,15 +15,19 @@ calls the evaluator.
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from soc_ai.hunting.weight import Kind
 from soc_ai.hunting.window import DEFAULT_RECENT_HOURS
 
 __all__ = [
+    "LOCAL_TIME",
     "baseline_noun",
     "baseline_sentence",
     "estate_sentence",
+    "local_hour",
     "noun",
     "peer_sentence",
     "phrase",
@@ -82,13 +86,45 @@ def baseline_noun(dimension: Any) -> str:
     return _BASELINE_NOUN.get(key, noun(key))
 
 
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+# The words for the zone of an hour whose zone the code cannot know. A row an
+# older build stored holds a local hour and no zone, and the store keeps no
+# history of ``so_timezone`` (owner decision 2026-11-24).
+LOCAL_TIME = "in the local time of the analytic"
+
+
+def local_hour(at: datetime, tz: str, *, weekday: bool = True) -> str:
+    """The local hour of a baseline, with its zone: "Saturday 13:00 EST".
+
+    The one form of the hour of the week and the hour of the day. The baseline
+    keeps the local hour of ``tz``, so the label keeps it too and names the
+    zone. A shadow hit read "Tuesday 03:00" beside "Busiest hours ... UTC" on
+    the host page, and the lead page read "Tuesday 07:00" under "Times in UTC"
+    (walk 2026-11-23, P2). A zone the store does not know reads as UTC, as the
+    buckets do. ``weekday`` False gives the hour of the day: "13:00 EST".
+    """
+    try:
+        zone = ZoneInfo(tz)
+    except (ZoneInfoNotFoundError, ValueError):
+        zone = ZoneInfo("UTC")
+    local = (at if at.tzinfo is not None else at.replace(tzinfo=UTC)).astimezone(zone)
+    clock = f"{local.hour:02d}:00 {local.tzname() or 'UTC'}"
+    return f"{_WEEKDAYS[local.weekday()]} {clock}" if weekday else clock
+
+
 def when(member: Any) -> str:
-    """'around 03:00 UTC' for an hour, 'during off-hours' for a rate cell."""
+    """'during off-hours' for a rate cell, and the words for an hour of the day.
+
+    An hour member is a local hour, and the member does not hold its zone. The
+    words said "around 03:00 UTC" for 03:00 in New York. A caller that knows
+    the zone states it with :func:`local_hour`.
+    """
     key = str(member or "").strip().lower()
     if key in _CELL_WORDS:
         return _CELL_WORDS[key]
     try:
-        return f"around {int(member):02d}:00 UTC"
+        return f"around {int(member):02d}:00 {LOCAL_TIME}"
     except (TypeError, ValueError):
         return f"around {member}"
 
@@ -152,9 +188,10 @@ def rate_phrase(
     A row written before the numbers travelled with the departure has only the
     count. It reads as the rate alone, which is what it is.
 
-    ``at`` names the local hour of the week of the furthest hour, for a
-    departure the hourly test found. The sentence then names the expected
-    count of that hour and how many hours the departure lasted.
+    ``at`` names the local hour of the week of the furthest hour with its
+    zone, for a departure the hourly test found. See :func:`local_hour`. The
+    sentence then names the expected count of that hour and how many hours
+    the departure lasted.
     """
     measured = rate(value if value is not None else count)
     if at:
@@ -205,9 +242,11 @@ def phrase(kind: Kind, departure: Any, *, window_hours: int = DEFAULT_RECENT_HOU
     member = getattr(departure, "member", "")
     count = getattr(departure, "observed_count", 0)
     if kind is Kind.OFF_HOURS:
+        # The evaluator labels the local hour with its zone: "03:00 EST".
+        at = getattr(departure, "peak_label", None)
         return (
-            f"active {when(member)}. This host is not normally active then. "
-            f"The sweep counted {count} events"
+            f"active {f'around {at}' if at else when(member)}. "
+            f"This host is not normally active then. The sweep counted {count} events"
         )
     if kind in (Kind.ABOVE_BASELINE, Kind.BELOW_BASELINE):
         text = rate_phrase(
@@ -376,6 +415,18 @@ _LEGACY_SEEN = re.compile(r"\s*\(seen (once|\d+ times?)\)")
 _LEGACY_BASELINE = re.compile(r"\s*[—-]\s*against a baseline of (\d+) over (\d+)d")
 _LEGACY_ONE_DOCUMENTS = re.compile(r"\(1 documents\)")
 _LOWER_START = re.compile(r"^(active|new|connection rate)(?= )")
+# The hour of a baseline is local (owner decision 2026-11-24). Two older forms
+# do not say so. A rate sentence before 2026-11-19 named the hour of the week
+# with no zone: "The connection rate on Tuesday 07:00 is 313 per hour". An
+# off-hours sentence named every local hour UTC: "active around 03:00 UTC".
+# Neither row stores the zone of the writer, and the store keeps no history of
+# the setting, so the read names no zone for them. A new sentence names its
+# zone, and neither pattern matches it.
+_UNZONED_WEEK_HOUR = re.compile(
+    r"^(The [\w ]+? on (?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday) \d{2}:00)"
+    r"(?= is )"
+)
+_UTC_OFF_HOURS = re.compile(r"^([Aa]ctive around (\d{2}):00) UTC(?=[.,])")
 
 
 def _legacy_novel(dimension: str, member: str, count: str) -> str:
@@ -392,10 +443,38 @@ def _legacy_novel(dimension: str, member: str, count: str) -> str:
     return f"new {noun(dimension)} for this host: {member}. The sweep saw it {times(count)}"
 
 
-def reword_legacy_summary(text: str | None) -> str | None:
-    """An observation summary in today's words, whichever build wrote it."""
+def _in_utc_hour(observed_at: datetime | None, hour: str) -> bool:
+    """True when the stored event time falls in ``hour`` of the UTC day."""
+    if observed_at is None:
+        return False
+    at = observed_at if observed_at.tzinfo is not None else observed_at.replace(tzinfo=UTC)
+    return at.astimezone(UTC).hour == int(hour)
+
+
+def _zone_words(text: str, observed_at: datetime | None) -> str:
+    """An older sentence with its baseline hour on a stated clock.
+
+    The off-hours row keeps the time of its newest document. When that time is
+    in the stated hour of the UTC day, the label UTC was true and stays.
+    """
+    s = _UNZONED_WEEK_HOUR.sub(lambda m: f"{m.group(1)} {LOCAL_TIME}", text)
+    return _UTC_OFF_HOURS.sub(
+        lambda m: (
+            m.group(0) if _in_utc_hour(observed_at, m.group(2)) else f"{m.group(1)} {LOCAL_TIME}"
+        ),
+        s,
+    )
+
+
+def reword_legacy_summary(text: str | None, *, observed_at: datetime | None = None) -> str | None:
+    """An observation summary in today's words, whichever build wrote it.
+
+    ``observed_at`` is the event time the row stores. It tells whether an
+    older off-hours sentence that says UTC is true. The store keeps its row.
+    """
     if not text:
         return text
+    text = _zone_words(text, observed_at)
     s = _LEGACY_HOUR.sub(
         lambda m: f"active {when(m.group(1))}. This host is not normally active then",
         text,

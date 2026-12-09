@@ -131,7 +131,7 @@ export function HelpText({ text, sections = DEFAULT_SECTION_IDS, className }: He
     <span className={className}>
       {parts.map((part, i) =>
         i % 2 === 1 ? (
-          <code key={i} className="rounded-[4px] bg-bg px-1 py-px font-mono text-[0.95em] text-text-2">
+          <code key={i} className="rounded-chip bg-bg px-1 py-px font-mono text-[0.95em] text-text-2">
             {part}
           </code>
         ) : (

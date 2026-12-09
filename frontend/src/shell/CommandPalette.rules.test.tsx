@@ -18,6 +18,8 @@ vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
   getAbout: vi.fn(() => Promise.resolve({ version: '1.6.0' })),
   getAlerts: vi.fn(() => Promise.resolve({ groups: [], truncated: false, other_docs: 0 })),
+  getCampaigns: vi.fn(() => Promise.resolve({ rows: [], total: 0, stale: false })),
+  getLeads: vi.fn(() => Promise.resolve([])),
   getInvestigations: vi.fn(() => Promise.resolve([])),
   getConfig: vi.fn(() => Promise.resolve({ groups: [], tokens: [], users: [], dangerHost: '' })),
   listMachines: vi.fn(),

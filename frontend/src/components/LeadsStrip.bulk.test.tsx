@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
   getLeads: vi.fn(),
-  getLeadCount: vi.fn(),
+  getLeadCounts: vi.fn(),
   getNeedsYou: vi.fn(),
   bulkDismissLeads: vi.fn(),
   bulkReopenLeads: vi.fn(),
@@ -26,11 +26,12 @@ import {
   bulkHuntLeads,
   bulkReopenLeads,
   getLeadBulkHuntPlan,
-  getLeadCount,
+  getLeadCounts,
   getLeads,
   getNeedsYou,
   type Lead,
 } from '../lib/api';
+import { leadCountsOf } from '../test/leadCounts';
 import {
   LEAD_BULK_HUNT_CAP,
   LEAD_UNDO_WINDOW_MS,
@@ -76,11 +77,9 @@ const mount = (path = '/hunts') =>
 
 const byTab = (rows: Partial<Record<string, Lead[]>>) => {
   vi.mocked(getLeads).mockImplementation(async (status = 'open') => rows[status] ?? []);
-  vi.mocked(getLeadCount).mockImplementation(async (status = 'open') => ({
-    status,
-    entity: null,
-    total: (rows[status] ?? []).length,
-  }));
+  vi.mocked(getLeadCounts).mockImplementation(async () =>
+    leadCountsOf((status) => (rows[status] ?? []).length),
+  );
 };
 
 const bar = () => screen.getByTestId('leads-bulk-bar');
@@ -90,7 +89,7 @@ beforeEach(() => {
   nextId = 1;
   vi.mocked(getNeedsYou).mockReset().mockRejectedValue(new Error('offline'));
   vi.mocked(getLeads).mockReset();
-  vi.mocked(getLeadCount).mockReset();
+  vi.mocked(getLeadCounts).mockReset();
   vi.mocked(bulkDismissLeads).mockReset();
   vi.mocked(bulkReopenLeads).mockReset();
   vi.mocked(bulkHuntLeads).mockReset();
@@ -116,6 +115,12 @@ describe('the selection on the leads list', () => {
     expect(within(bar()).getByTestId('list-toolbar-selection').textContent).toContain(
       '1 lead selected',
     );
+    // hunt-x12 (review 2026-12-06): the strip has the frame of the other
+    // lists. It drew taller and with no shadow.
+    const frame = within(bar()).getByTestId('list-toolbar-selection').className;
+    expect(frame).toContain('py-px');
+    expect(frame).toContain('shadow-dropdown');
+    expect(frame).not.toContain('py-2');
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select the 3 leads on this list' }));
     expect(within(bar()).getByTestId('list-toolbar-selection').textContent).toContain(
       '3 leads selected',
@@ -128,8 +133,31 @@ describe('the selection on the leads list', () => {
     byTab({ needs_decision: [lead(), lead()] });
     mount();
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Select lead 2' }));
-    expect(bar().className).toContain('sticky');
-    expect(bar().className).toContain('top-0');
+    // The bar draws over the head row, and the head row sticks (hunt-x12).
+    const head = bar().parentElement!;
+    expect(head.className).toContain('sticky');
+    expect(head.className).toContain('top-0');
+  });
+
+  // Review 2026-12-06, hunt-x12: a tick inserted the bar above the list and
+  // moved each row down 75 px under the pointer.
+  it('draws the bar over the head row, so a tick moves no row', async () => {
+    byTab({ needs_decision: [lead(), lead()] });
+    mount();
+    const box = await screen.findByRole('checkbox', { name: 'Select lead 2' });
+    const list = box.closest('ul')!;
+    const before = list.previousElementSibling;
+    fireEvent.click(box);
+    expect(await screen.findByTestId('leads-bulk-bar')).toBeTruthy();
+    // The bar is out of the flow, inside the head row, and the list keeps
+    // the element before it.
+    expect(bar().className).toContain('absolute');
+    expect(bar().parentElement!.contains(screen.getByTestId('leads-heading'))).toBe(true);
+    expect(list.previousElementSibling).toBe(before);
+    // The bulk buttons are the one Button of the console, with no literal colour.
+    const dismiss = within(bar()).getByRole('button', { name: /^Dismiss/ });
+    expect(dismiss.getAttribute('style')).toBeNull();
+    expect(dismiss.getAttribute('data-variant')).toBe('secondary');
   });
 
   it('clears the selection when the tab changes', async () => {
@@ -165,7 +193,7 @@ describe('the selection on the leads list', () => {
 
   it('has no checkboxes on a host page', async () => {
     vi.mocked(getLeads).mockResolvedValue([lead()]);
-    vi.mocked(getLeadCount).mockResolvedValue({ status: 'all', entity: '192.0.2.1', total: 1 });
+    vi.mocked(getLeadCounts).mockResolvedValue(leadCountsOf(() => 1, { entity: '192.0.2.1' }));
     render(
       <MemoryRouter>
         <LeadsStrip entityKey="192.0.2.1" status="all" />
@@ -181,8 +209,10 @@ describe('the keyboard', () => {
     const user = userEvent.setup();
     byTab({ needs_decision: [lead(), lead()] });
     mount();
-    const all = await screen.findByRole('checkbox', { name: 'Select the 2 leads on this list' });
-    all.focus();
+    await screen.findByRole('checkbox', { name: 'Select the 2 leads on this list' });
+    // The select-all box and the tabs sit in the head of the list. The next
+    // stop after the last tab is the checkbox of the first row.
+    screen.getByRole('button', { name: /^All\b/ }).focus();
     await user.tab();
     const first = screen.getByRole('checkbox', { name: 'Select lead 1' });
     expect(document.activeElement).toBe(first);
@@ -285,6 +315,9 @@ describe('the bulk Dismiss', () => {
     expect(line.textContent).toContain(
       'Skipped 1 shadow lead and 1 lead that changed after the page loaded.',
     );
+    // The frame takes the surface token, not a hex value (hunt-x12).
+    expect(line.className).toContain('bg-surface-3');
+    expect(line.className).not.toMatch(/#[0-9a-f]{6}/i);
     // The detail names each lead.
     fireEvent.click(within(line).getByRole('button', { name: 'Show detail' }));
     expect(line.textContent).toContain('Lead 4: The lead changed after the page loaded.');

@@ -390,8 +390,8 @@ WHITELIST: tuple[SettingSpec, ...] = (
             "Ask soc-ai answers a general question in one turn on any page. It "
             "proposes a hunt if the question needs a sweep. The default is on. "
             "Nothing runs until an analyst asks. Turn it off to reclaim model "
-            "capacity. The general scope and the Dashboard card then leave the "
-            "console. The investigation, host, lead and hunt scopes stay on. "
+            "capacity. The general scope then leaves the console. The "
+            "investigation, host, lead and hunt scopes stay on. "
             "This setting applies live."
         ),
     ),
@@ -564,7 +564,8 @@ WHITELIST: tuple[SettingSpec, ...] = (
         help=(
             "A standing rule decision lets soc-ai acknowledge each later false positive "
             "of the rule for this number of days. Every other guard of the automatic "
-            "acknowledge stays. The default is 30."
+            "acknowledge stays. The rule decision Leave open takes a rule out of Needs "
+            "you for the same number of days and writes nothing. The default is 30."
         ),
         min_value=1,
         max_value=365,
@@ -1267,6 +1268,20 @@ WHITELIST: tuple[SettingSpec, ...] = (
         ),
     ),
     SettingSpec(
+        key="earlier_verdicts_enabled",
+        attr="earlier_verdicts_enabled",
+        type="bool",
+        label="Earlier verdicts",
+        section="Memory",
+        hot=True,
+        help=(
+            "soc-ai shows each verdict writer its earlier verdicts for the same rule, "
+            "the same source and the same destination. The lookup reads the 90 days "
+            "before the alert time. The list is context and never evidence. An earlier "
+            "verdict can bias the model. Investigation memory does not control this setting."
+        ),
+    ),
+    SettingSpec(
         key="memory_window_days",
         attr="memory_window_days",
         type="int",
@@ -1324,10 +1339,9 @@ WHITELIST: tuple[SettingSpec, ...] = (
         help=(
             "soc-ai runs the quality micro-eval once a day at the hour below. The "
             "host needs no cron entry. Each run investigates the sample size below "
-            "with real model calls. Each run adds one point to the Verdict-quality "
-            "trend on the Dashboard and alarms on a regression. If this setting is "
-            "off, run the eval from the Run-now button on the Dashboard or from "
-            "host cron."
+            "with real model calls. Each run adds one point to the Verdict quality "
+            "trend on Status and alarms on a regression. If this setting is off, "
+            "run the eval from the Run now button on Status or from host cron."
         ),
     ),
     SettingSpec(

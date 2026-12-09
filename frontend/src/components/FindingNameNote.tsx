@@ -8,7 +8,7 @@ export function FindingNameNote({ note, className = '' }: { note?: string | null
   return (
     <div
       data-testid="finding-name-note"
-      className={`flex items-start gap-1.5 text-[11.5px] leading-[1.45] text-warn ${className}`}
+      className={`flex items-start gap-1.5 text-meta leading-[1.45] text-warn ${className}`}
     >
       <AlertTriangle size={13} aria-hidden className="mt-px flex-none" />
       <span>{note}</span>

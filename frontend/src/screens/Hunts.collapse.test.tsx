@@ -98,7 +98,7 @@ import { ShellProvider } from '../shell/ShellContext';
 import { COLLAPSE_SECTION, EXPAND_SECTION } from '../lib/tooltips';
 import { Hunts } from './Hunts';
 
-function renderHunts(path = '/hunts') {
+function renderHunts(path = '/hunts?tab=hunts') {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <DemoProvider demo={false}>
@@ -123,9 +123,9 @@ beforeEach(() => {
 
 afterEach(() => localStorage.clear());
 
-describe('folding a section of the Hunts tab', () => {
+describe('folding a section of the Hunt Console', () => {
   it('folds the hits and keeps the title, the count and the definition', async () => {
-    renderHunts();
+    renderHunts('/hunts?tab=analytics');
     await screen.findByTestId(`analytic-hit-${HIT.id}`);
 
     fireEvent.click(chevron('Collapse Analytic hits'));
@@ -139,29 +139,29 @@ describe('folding a section of the Hunts tab', () => {
     expect(within(block).queryByRole('button', { name: /^Unread/ })).toBeNull();
   });
 
-  it('folds the leads and keeps the count that says how many need a decision', async () => {
-    renderHunts();
-    await screen.findByTestId(`lead-${LEAD.id}`);
-
-    fireEvent.click(chevron('Collapse Leads'));
-
-    await waitFor(() => expect(screen.queryByTestId(`lead-${LEAD.id}`)).toBeNull());
+  // The leads are a tab now, and a tab has no fold. A fold that this browser
+  // stored for the old block does not hide the leads.
+  it('shows the leads whole on their tab, with no fold', async () => {
+    localStorage.setItem('soc-ai.hunts.collapsed.leads', '1');
+    renderHunts('/hunts');
+    expect(await screen.findByTestId(`lead-${LEAD.id}`)).toBeTruthy();
     const strip = screen.getByTestId('leads-strip');
-    expect(strip.textContent).toContain('1 needs a decision');
     expect(within(strip).getByTestId('define-lead')).toBeTruthy();
-    expect(within(strip).queryByRole('button', { name: 'Needs decision' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^(Collapse|Expand) Leads$/ })).toBeNull();
   });
 
-  it('folds the hunts and leaves the header with its count', async () => {
+  // The tab names the hunts and counts them, so the table has no head and no
+  // fold of its own (review 2026-12-06, N7). A fold that this browser stored
+  // for the old section does not hide the hunts.
+  it('shows the hunts whole on their tab, with no fold', async () => {
+    localStorage.setItem('soc-ai.hunts.collapsed.hunts', '1');
     renderHunts();
-    await screen.findByText('Objective');
-
-    fireEvent.click(chevron('Collapse Hunts'));
-
-    await waitFor(() => expect(screen.queryByText('Objective')).toBeNull());
+    expect(await screen.findByText('Objective')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^(Collapse|Expand) Hunts$/ })).toBeNull();
     expect(screen.getByTestId('define-hunt')).toBeTruthy();
-    // The one act a folded section keeps: a new hunt.
     expect(screen.getByRole('button', { name: /New hunt/ })).toBeTruthy();
+    // NEGATIVE CONTROL: the scheduled hunts keep their fold.
+    expect(chevron('Collapse Scheduled hunts')).toBeTruthy();
   });
 
   it('folds the scheduled hunts', async () => {
@@ -176,7 +176,7 @@ describe('folding a section of the Hunts tab', () => {
   });
 
   it('writes the fold to this browser and reads it on the next visit', async () => {
-    const first = renderHunts();
+    const first = renderHunts('/hunts?tab=analytics');
     await screen.findByTestId(`analytic-hit-${HIT.id}`);
     fireEvent.click(chevron('Collapse Analytic hits'));
     await waitFor(() =>
@@ -184,14 +184,14 @@ describe('folding a section of the Hunts tab', () => {
     );
 
     first.unmount();
-    renderHunts();
+    renderHunts('/hunts?tab=analytics');
     await screen.findByTestId('define-hit');
     expect(screen.queryByTestId(`analytic-hit-${HIT.id}`)).toBeNull();
     expect(chevron('Expand Analytic hits')).toBeTruthy();
   });
 
   it('states on the chevron what a fold does and where it is kept', async () => {
-    renderHunts();
+    renderHunts('/hunts?tab=analytics');
     await screen.findByTestId(`analytic-hit-${HIT.id}`);
     const button = chevron('Collapse Analytic hits');
     expect(button.getAttribute('title')).toBe(COLLAPSE_SECTION);
@@ -206,15 +206,19 @@ describe('folding a section of the Hunts tab', () => {
     expect(chevron('Expand Analytic hits').getAttribute('title')).toBe(EXPAND_SECTION);
   });
 
+  // The Needs you page, the sidebar badge and the bell link to the unread
+  // hits. The link opens the Analytics tab and unfolds the block.
   it('unfolds the block a Needs-you link jumps to', async () => {
     localStorage.setItem('soc-ai.hunts.collapsed.hits', '1');
-    renderHunts();
-    const link = await screen.findByRole('link', { name: 'Show the unread hits' });
-    expect(screen.queryByTestId(`analytic-hit-${HIT.id}`)).toBeNull();
-
-    fireEvent.click(link);
-
+    renderHunts('/hunts?tab=analytics&hits=unread#analytic-hits');
     expect(await screen.findByTestId(`analytic-hit-${HIT.id}`)).toBeTruthy();
+  });
+
+  // An older link names no tab. The hit anchor opens the Analytics tab.
+  it('opens the Analytics tab for a hit anchor with no tab in the address', async () => {
+    renderHunts('/hunts?hits=unread#analytic-hits');
+    expect(await screen.findByTestId(`analytic-hit-${HIT.id}`)).toBeTruthy();
+    expect(screen.getByTestId('hunts-tab-analytics').getAttribute('aria-selected')).toBe('true');
   });
 
   // The address keeps the fragment after the jump. The effect that opens a
@@ -229,20 +233,17 @@ describe('folding a section of the Hunts tab', () => {
     expect(chevron('Expand Analytic hits')).toBeTruthy();
   });
 
-  it('unfolds the leads a Needs-you link jumps to', async () => {
-    localStorage.setItem('soc-ai.hunts.collapsed.leads', '1');
-    renderHunts();
-    const link = await screen.findByText('1 lead waits on a decision');
-    expect(screen.queryByTestId(`lead-${LEAD.id}`)).toBeNull();
-
-    fireEvent.click(link);
-
+  it('opens the leads for the link of the Needs you page', async () => {
+    renderHunts('/hunts?leads=needs_decision#leads');
     expect(await screen.findByTestId(`lead-${LEAD.id}`)).toBeTruthy();
+    expect(screen.getByTestId('hunts-tab-leads').getAttribute('aria-selected')).toBe('true');
   });
 
-  it('keeps the Analytics panel whole: it is the tab, not a section', async () => {
+  it('folds the hits alone on the Analytics tab: the table of the analytics has no fold', async () => {
     renderHunts('/hunts?tab=analytics');
     await screen.findByTestId('define-analytic');
-    expect(screen.queryByRole('button', { name: /^Collapse /})).toBeNull();
+    expect(screen.getAllByRole('button', { name: /^Collapse / }).map((b) => b.getAttribute('aria-label'))).toEqual([
+      'Collapse Analytic hits',
+    ]);
   });
 });

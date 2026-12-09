@@ -153,6 +153,11 @@ describe('TemplatePicker three-state catalogue', () => {
     expect(amber.closest('[data-demoted]')).not.toBeNull();
     expect(amber.getAttribute('title')).toContain('missing telemetry: zeek.dns');
     expect(amber.getAttribute('title')).toContain('You can still run this hunt.');
+    // Neutral, with no icon: a starter that does not apply waits on no one
+    // (review 2026-12-06, hunt-x13). Amber is for a thing that waits on the
+    // analyst.
+    expect(amber.className).not.toMatch(/warn/);
+    expect(amber.querySelector('svg')).toBeNull();
 
     const demoted = screen.getByText('Lateral movement');
     const title = demoted.closest('button')!.getAttribute('title')!;

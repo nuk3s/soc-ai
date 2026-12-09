@@ -1,5 +1,14 @@
-import { TrendingDown } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { usePageScroll } from '../lib/pageScroll';
+import { useBackLinkClick } from '../lib/backLink';
+import { Button, ButtonLink } from '../components/ui/Button';
+import { Brief, BriefSection } from '../components/ui/Brief';
+import { flagWords } from '../lib/huntBrief';
+import { StateChip, stateTone } from '../components/ui/Chip';
+import { NavArrow } from '../components/ui/NavArrow';
+import { Receipt } from '../components/ui/Receipt';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { useOptionalShell } from '../shell/ShellContext';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   LEAD_ACTION as ACTIONS,
@@ -9,6 +18,7 @@ import {
   LEFT_TO_YOU_LABEL,
   LeadStatePill,
   dismissReasonLabel,
+  earlierThreat,
   heldByCampaign,
   huntQueued,
   leadState,
@@ -19,23 +29,25 @@ import { LeadCampaignContext, LeadOtherHunts } from '../components/LeadCampaignC
 import { HowLeadsWork } from '../components/HowLeadsWork';
 import { FlowStrip } from '../components/FlowStrip';
 import { LeadTimeline } from '../components/LeadTimeline';
+import { LeadVerdictAsk } from '../components/LeadVerdictAsk';
+import { NextWaitsBar } from '../components/NextWaitsBar';
 import {
+  CAMPAIGN_REASON_LABEL,
   DismissLeadForm,
   HUNT_CLOSED_ACTOR,
   closedByHunt,
   closedOnVerdicts,
   dismissEffect,
   leadFoundThreat,
+  leadThreatIsEarlier,
   openThreatTitles,
 } from '../components/LeadsStrip';
 import { Panel, PanelHeader } from '../components/Panel';
-import { ErrorState, LoadingState, NotFoundState, StaleNotice } from '../components/States';
+import { ErrorState, NotFoundState, ObjectSkeleton, StaleNotice } from '../components/States';
 import {
   ApiError,
-  closeLeadAsPromoted,
   getHunt,
   getLead,
-  keepLeadOpen,
   getNeedsYou,
   huntLead,
   isNotFound,
@@ -55,18 +67,27 @@ import { formedFromBacktest, holdSentence, type LeadDecisionFields } from '../li
 import {
   entityCountWords,
   huntRecordSentence,
+  assessmentOfText,
+  answerSetsTone,
+  leadAnswerSetsTone,
+  leadAnswerOpposes,
+  leadAnswerSplit,
+  leadSplitVerdicts,
   leadHuntLabel,
-  leadStateSentence,
+  leadHuntSentence,
+  leadPrimary,
+  withStop,
+  leadSeenSentence,
+  leadWaitSentence,
   repeatsAfterCloseLine,
   staleHuntSentence,
   verdictToDecide,
-  verdictWords,
-  HUNT_AGAIN_CLOSE,
+  huntAgainClose,
   huntAgainWords,
+  leadDismissedWords,
 } from '../lib/leadWords';
 import { plural } from '../lib/plural';
-import { chipProps, huntOutcome, huntStopLabel, outcomeLabel, outcomeMeta, statusLabel } from '../lib/labels';
-import { ago, timeTitle } from '../lib/timeRange';
+import { huntOutcome, huntStopLabel, outcomeLabel, outcomeMeta, statusLabel } from '../lib/labels';
 import {
   ACTION_HUNT,
   ACTION_HUNT_NOW,
@@ -80,7 +101,6 @@ import {
   CHIP_TYPE,
   INVESTIGATION_GONE,
   LEAD_ACTION_EFFECT,
-  LEAD_VERDICT_EFFECT,
   RELATED_REASON,
   REPEATS_AFTER_CLOSE,
   WEIGHT_AT_FORMATION,
@@ -91,7 +111,9 @@ import {
 } from '../lib/tooltips';
 import { useAsync } from '../lib/useAsync';
 import { useChatScope } from '../lib/chatScope';
-import { RelTime } from '../components/RelTime';
+import { RelTime, UtcTime } from '../components/RelTime';
+import { ToolText } from '../components/ToolText';
+import { pageFrame } from '../components/ui/PageFrame';
 
 // ---------------------------------------------------------------------------
 // Lead detail — one lead, its timeline and its actions.
@@ -163,6 +185,7 @@ const COUNTED_OUTCOMES: ReadonlySet<string> = new Set([
   'investigating',
   'threats_confirmed',
   'no_threat_confirmed',
+  'not_confirmed',
 ]);
 
 /** The words that name one hunt in a sentence or a link. */
@@ -174,6 +197,17 @@ export function LeadDetail() {
   const { id = '' } = useParams();
   const leadId = Number(id);
   const navigate = useNavigate();
+  // The way back is the page the analyst came from: Needs you, a hunt, a
+  // host. The top bar crumb is no link, and the page had no way back
+  // (review 2026-12-05, hunt-18). A previous page that is this lead is none.
+  // The default link names the page it opens, as the crumb does: "Hunts".
+  // It read "Leads" over the address /hunts (round 3, H10).
+  const prev = useOptionalShell()?.previousPage ?? null;
+  const back =
+    prev && !prev.path.split(/[?#]/, 1)[0].endsWith(`/leads/${id}`) ? prev : { path: '/hunts', label: 'Hunts' };
+  // The link goes one step back in the history when it names the page the
+  // analyst came from, so the list opens at its place (hunt-x12).
+  const onBack = useBackLinkClick(back === prev);
   const [dismissing, setDismissing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -181,10 +215,18 @@ export function LeadDetail() {
   // Escape closes the Hunt again confirm, and the focus goes back to its
   // button (V1-H4).
   const huntAgainRef = useRef<HTMLButtonElement>(null);
+  // The confirm opens in place of the buttons, so Hunt again is back in the
+  // page only after the render that closes the confirm.
+  const refocus = useRef(false);
   const closeConfirm = () => {
+    refocus.current = true;
     setConfirmAgain(false);
-    huntAgainRef.current?.focus();
   };
+  useEffect(() => {
+    if (confirmAgain || !refocus.current) return;
+    refocus.current = false;
+    huntAgainRef.current?.focus();
+  }, [confirmAgain]);
   // C2: the weights and the z scores sit behind this toggle.
   const [scoring, setScoring] = useState(false);
   // A lead id is an integer. Anything else in the address is a wrong link,
@@ -251,17 +293,33 @@ export function LeadDetail() {
     [attachedHuntId, lead.data?.hunt_status],
   );
 
-  if (lead.loading && !lead.data) return <LoadingState label="Reading the lead" />;
+  // The place of the page on Back (lib/pageScroll.ts).
+  const pageScrollRef = usePageScroll(!!lead.data);
+
+  // The skeleton of the page: the h1 stands at its y before and after the
+  // load (review 2026-12-06, shell-w2).
+  if (lead.loading && !lead.data) {
+    return (
+      <div className={pageFrame('object')}>
+        <ObjectSkeleton label="Reading the lead" />
+      </div>
+    );
+  }
   // A 404 is an answer, and retrying one fails again. Any other failure keeps
   // the error card and its Retry: the page answered every failure with "does
   // not exist", so a grid outage read as a deleted record. Both branches wait
   // on `!data`, the way the hunt and host pages do: the re-read behind
   // Reopen and Dismiss keeps the lead on screen when it fails.
   if (lead.error && !lead.data) {
-    return isNotFound(lead.error) ? (
-      <NotFoundState what="lead" id={id} backTo="/hunts#leads" backLabel="Back to leads" />
-    ) : (
-      <ErrorState error={lead.error} onRetry={lead.refetch} label="this lead" />
+    // The card keeps the page gutter. It ran edge to edge.
+    return (
+      <div className={pageFrame('object')}>
+        {isNotFound(lead.error) ? (
+          <NotFoundState what="lead" id={id} backTo="/hunts#leads" backLabel="Back to leads" />
+        ) : (
+          <ErrorState error={lead.error} onRetry={lead.refetch} label="this lead" />
+        )}
+      </div>
     );
   }
   if (!lead.data) return null;
@@ -270,6 +328,32 @@ export function LeadDetail() {
   // hunt that had already finished, and the strip said "Hunted".
   const state = leadState(d);
   const closed = state === 'dismissed' || state === 'promoted';
+  // An analyst dismissed the lead. The page states it in the chip, in one
+  // receipt with the reason, the UTC time and the undo, and in the
+  // timeline. It stated the dismissal five times (round 3, H9).
+  const analystDismissed =
+    state === 'dismissed' && !closedByHunt(d) && !((d.dismissed_reason ?? '') in CAMPAIGN_REASON_LABEL);
+  // soc-ai closed the lead on its hunt: the clean-hunt rule or the verdicts
+  // of the hunt findings. The aside states the close as a receipt: who,
+  // what, the UTC time and the undo, as a dismissal does (review
+  // 2026-12-06, L-H2). The time is the newest close decision on record.
+  const socAiClose = closed && !analystDismissed && (closedByHunt(d) || closedOnVerdicts(d));
+  const closeAt = socAiClose
+    ? ([...(d.decisions ?? [])].reverse().find((x) => x.action === 'promoted' || x.action === 'dismissed')?.at ??
+      (state === 'dismissed' ? d.dismissed_at : null) ??
+      null)
+    : null;
+  // A closed lead that no dismissal receipt and no close of soc-ai states:
+  // an analyst promoted it, or a campaign closed it. The aside states the
+  // close as the same receipt, with the newest close decision on record. It
+  // held a plain sentence and an inline Reopen: a third recipe for one state
+  // (review 2026-12-06, hunt-x3).
+  const otherClose = closed && !analystDismissed && !socAiClose;
+  const otherCloseDecision = otherClose
+    ? [...(d.decisions ?? [])].reverse().find((x) => x.action === 'promoted' || x.action === 'dismissed')
+    : undefined;
+  const otherCloseBy = otherCloseDecision?.by && !otherCloseDecision.by.startsWith('system:') ? otherCloseDecision.by : null;
+  const otherCloseAt = otherCloseDecision?.at ?? (state === 'dismissed' ? d.dismissed_at : null) ?? null;
   const hunted = state === 'hunted';
   // The loop owns this lead's next move. The page reads the strip's words for
   // it: the same pill, the same secondary Hunt, the same legend sentence.
@@ -293,45 +377,25 @@ export function LeadDetail() {
     resolved && (resolved.role.state === 'declared' || resolved.role.state === 'inferred')
       ? (resolved.role.label ?? resolved.role.value)
       : null;
-  // The verdict of a promoted finding the analyst has not answered yet.
-  const ask = verdictToDecide(d);
+  // The verdict of a promoted finding the analyst has not answered yet. A
+  // campaign that holds the lead owns the decision, so the page asks no
+  // close, as the hunt page and leadPrimary do (review hunt-r7).
+  const ask = held ? null : verdictToDecide(d);
   // R3-I4: the Dismiss form names the open threat findings of the lead's
   // hunt. The page holds the hunt when it could read it, and the lead record
   // says whether a hunt found a threat when it could not.
   const threatTitles = flowHunt.data ? openThreatTitles(flowHunt.data.findings) : [];
   const dismissThreat =
     threatTitles.length > 0 || leadFoundThreat(d)
-      ? { huntId: d.hunt_id ?? null, titles: threatTitles }
+      ? { huntId: d.hunt_id ?? null, titles: threatTitles, earlier: threatTitles.length === 0 && leadThreatIsEarlier(d) }
       : null;
   const attached = hunts[0] ?? null;
   // The hunt the actions point at. A link goes to the hunt page, so the
   // address is written once.
   const huntHref = attached ? `/hunts/${attached.id}` : d.hunt_id ? `/hunts/${d.hunt_id}` : null;
-  // F5: the buttons the header shows for this state, in the order it shows
-  // them. The page prints one effect line for each, so no line names a button
-  // the lead does not offer.
-  const viewsInvestigation =
-    state === 'promoted' && Boolean(d.investigation_id) && d.investigation_exists !== false;
-  const shownActions: (keyof typeof LEAD_ACTION_EFFECT)[] =
-    state === 'new'
-      ? queued
-        ? ['dismiss', 'huntNow']
-        : ['hunt', 'dismiss']
-      : state === 'fleet_condition'
-        ? ['hunt', 'dismiss']
-        : state === 'in_progress'
-          ? huntHref
-            ? ['viewHunt']
-            : []
-          : state === 'hunted'
-            ? [...(huntHref ? (['readHunt'] as const) : []), 'dismiss', 'huntAgain']
-            : ['reopen', ...(viewsInvestigation ? (['viewInvestigation'] as const) : [])];
   // F5: the live weight fell under the weight a lead forms at. A closed lead
   // states no live weight, so it carries no mark.
   const weightDecayed = liveWeight && d.weight_now < LEAD_FORMS_AT;
-  const linkClass = 'text-[12px] font-semibold text-accent hover:underline';
-  const buttonClass =
-    'rounded-control border border-border-strong px-3 py-1.5 text-[12px] font-semibold disabled:opacity-50';
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -356,8 +420,272 @@ export function LeadDetail() {
     navigate(`/hunts/${r.hunt_id}`);
   };
 
+  // The flow strip of the lead. A lead offers no "Open an investigation"
+  // (owner, 2026-10-07), and the accent words of that control did nothing on
+  // this page (review 2026-12-05, hunt-9). The step names Read hunt, the
+  // control the brief holds, and links to the hunt.
+  // Under the question of a verdict, the question holds the one primary and
+  // the aside holds Read hunt. The strip keeps the note of each step and
+  // names no second next step (review 2026-12-06, hunt-x6).
+  const flow = leadFlow(d, flowHunt.data ?? null).map((s) => {
+    if (ask && s.state === 'next') {
+      const { control: _control, ...rest } = s;
+      void _control;
+      return { ...rest, state: 'not_yet' as const };
+    }
+    return s.state === 'next' && s.control === 'Open an investigation'
+      ? { ...s, control: ACTIONS.readHunt, to: huntHref ?? s.to }
+      : s;
+  });
+
+  // The rail of the brief: red when the hunt of the lead holds a threat,
+  // amber when a decision of the analyst waits, grey otherwise. A hunt answer
+  // that the verdicts oppose wears no red (review 2026-12-05, hunt-1).
+  const huntKey = huntOutcome({ status: d.hunt_status, outcome: d.hunt_outcome });
+  const worstOnRecord = hunted && earlierThreat(d);
+  const split = !worstOnRecord && leadAnswerSplit(d);
+  // The answer of the hunt states the opposite of its outcome. The outcome
+  // stays the answer line, and the hunt answer follows as a named, dim
+  // source. Display only: the tone does not change (review 2026-12-06,
+  // hunt-w3, LEAD RULING).
+  const answerOpposes = !worstOnRecord && leadAnswerOpposes(d);
+  // A confirmed threat keeps the red rail over an answer of no threat
+  // (round 3, H8). Only verdicts that found no threat leave the tone to
+  // the answer.
+  const answerTone = !worstOnRecord && leadAnswerSetsTone(d);
+  const threat =
+    (hunted || closedOnVerdicts(d)) && !answerTone && (worstOnRecord || (huntKey !== null && outcomeMeta(huntKey).tone === 'danger'));
+  const waits = !held && !queued && (state === 'new' || hunted || Boolean(ask));
+  const briefTone = threat ? 'threat' : waits ? 'waits' : 'neutral';
+
+  // The one primary of the brief, chosen by the state. A verdict to answer
+  // wins. A hunted lead reads its hunt. A new lead is hunted.
+  // The one function that the Leads row and the hunt page call too
+  // (lib/leadWords.ts leadPrimary, round 3, H5). The verdict question holds
+  // its own primary, Close the lead.
+  const primary = leadPrimary({ state, queued, held, verdictToDecide: Boolean(ask), huntOutcome: huntKey });
+  const primaryKey: keyof typeof LEAD_ACTION_EFFECT | null =
+    primary === 'hunt'
+      ? 'hunt'
+      : primary === 'hunt-again'
+        ? 'huntAgain'
+        : primary === 'read-hunt' && huntHref
+          ? 'readHunt'
+          : null;
+  const quietButton = (key: keyof typeof LEAD_ACTION_EFFECT, label: string, onClick: () => void, ref?: React.Ref<HTMLButtonElement>) => (
+    <Button ref={ref} variant="quiet" size="sm" disabled={busy} title={LEAD_ACTION_EFFECT[key]} onClick={onClick}>
+      {label}
+    </Button>
+  );
+  const openDismiss = () => {
+    setConfirmAgain(false);
+    setDismissing((v) => !v);
+  };
+  const openHuntAgain = () => {
+    setDismissing(false);
+    setConfirmAgain(true);
+  };
+  const reopen = () =>
+    run(async () => {
+      await reopenLead(d.id);
+      lead.refetch();
+    });
+
+  // One set of actions per state, in the words of the strip. A closed lead
+  // offers one act: every other act answers 409 from the server. A lead under
+  // a running hunt offers one act: follow the hunt.
+  const actions = (
+    <>
+      {state === 'new' && !queued && (
+        <Button
+          variant={primaryKey === 'hunt' ? 'primary' : 'quiet'}
+          size="sm"
+          disabled={busy}
+          title={ACTION_HUNT}
+          onClick={() => run(startHunt)}
+        >
+          {ACTIONS.hunt}
+        </Button>
+      )}
+      {state === 'fleet_condition' &&
+        quietButton('hunt', ACTIONS.hunt, () => void run(startHunt))}
+      {(state === 'new' || state === 'fleet_condition') && quietButton('dismiss', ACTIONS.dismiss, openDismiss)}
+      {state === 'new' && queued && (
+        <Button variant="quiet" size="sm" disabled={busy} title={ACTION_HUNT_NOW} onClick={() => run(startHunt)}>
+          {ACTIONS.huntNow}
+        </Button>
+      )}
+      {state === 'in_progress' && huntHref && (
+        <NavArrow to={huntHref} title={LEAD_ACTION_EFFECT.viewHunt}>
+          {ACTIONS.viewHunt}
+        </NavArrow>
+      )}
+      {hunted && (
+        <>
+          {/* Under the question of a verdict, the flow strip holds Read
+              hunt: the aside named it beside the strip (review 2026-12-06,
+              lead 16). A hunt with no answer asks for Hunt again first,
+              and Read hunt is the link after the acts (round 3, H5). */}
+          {primaryKey === 'huntAgain' ? (
+            <>
+              <Button
+                ref={huntAgainRef}
+                variant="primary"
+                size="sm"
+                disabled={busy}
+                title={LEAD_ACTION_EFFECT.huntAgain}
+                onClick={openHuntAgain}
+              >
+                {ACTIONS.huntAgain}
+              </Button>
+              {quietButton('dismiss', ACTIONS.dismiss, openDismiss)}
+              {huntHref && (
+                <NavArrow to={huntHref} title={LEAD_ACTION_EFFECT.readHunt}>
+                  {ACTIONS.readHunt}
+                </NavArrow>
+              )}
+            </>
+          ) : (
+            <>
+              {huntHref &&
+                (primaryKey === 'readHunt' && !ask ? (
+                  <ButtonLink to={huntHref} variant="primary" size="sm" title={LEAD_ACTION_EFFECT.readHunt}>
+                    {ACTIONS.readHunt}
+                  </ButtonLink>
+                ) : (
+                  <NavArrow to={huntHref} title={LEAD_ACTION_EFFECT.readHunt}>
+                    {ACTIONS.readHunt}
+                  </NavArrow>
+                ))}
+              {quietButton('dismiss', ACTIONS.dismiss, openDismiss)}
+              {quietButton('huntAgain', ACTIONS.huntAgain, openHuntAgain, huntAgainRef)}
+            </>
+          )}
+        </>
+      )}
+      {/* A link goes to a page. This lead kept the id of an investigation the
+          store no longer holds, so the link promised a page and landed on "No
+          such investigation". */}
+      {state === 'promoted' &&
+        d.investigation_id &&
+        (d.investigation_exists === false ? (
+          <span className="text-meta text-dim" title={INVESTIGATION_GONE}>
+            {INVESTIGATION_GONE_LABEL}
+          </span>
+        ) : (
+          <NavArrow
+            to={`/investigation/${encodeURIComponent(d.investigation_id)}`}
+            title={LEAD_ACTION_EFFECT.viewInvestigation}
+          >
+            {ACTIONS.viewInvestigation}
+          </NavArrow>
+        ))}
+    </>
+  );
+
+  // The confirm of Hunt again and the Dismiss form open in place of the
+  // buttons, where the pointer is (finding system-18).
+  const decision = confirmAgain ? (
+    // A second hunt on one lead is a real thing to want and a common
+    // mis-click. The confirm names the hunt that already exists.
+    <div
+      className="flex flex-col gap-2"
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return;
+        e.stopPropagation();
+        closeConfirm();
+      }}
+    >
+      <p data-testid="lead-hunt-again-confirm" className="text-body text-text">
+        {/* R3-I5: when the hunt on record ran, how long it took, and the
+            close that follows the new hunt. */}
+        {huntAgainWords(attached).head} Read{' '}
+        {attached ? (
+          <Link to={`/hunts/${attached.id}`} className="text-accent hover:underline" title={`${huntName(attached)}, hunt ${attached.id}`}>
+            that hunt
+          </Link>
+        ) : (
+          'that hunt'
+        )}{' '}
+        first.
+        {huntAgainWords(attached).run ? ` ${huntAgainWords(attached).run}` : ''} {huntAgainClose(d)}
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={busy}
+          onClick={() =>
+            run(async () => {
+              const r = await huntLead(d.id);
+              setConfirmAgain(false);
+              navigate(`/hunts/${r.hunt_id}`);
+            })
+          }
+        >
+          Start another hunt
+        </Button>
+        {/* The keyboard lands on Cancel, so Enter starts nothing and Escape
+            closes the confirm. */}
+        <Button variant="quiet" size="sm" autoFocus onClick={closeConfirm}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  ) : dismissing && !closed ? (
+    // The same form the leads strip mounts, so one dismissal reads the same
+    // wherever an analyst takes it.
+    <DismissLeadForm
+      leadId={d.id}
+      reasons={d.dismiss_reasons}
+      threat={dismissThreat}
+      onCancel={() => setDismissing(false)}
+      onDone={() => {
+        setDismissing(false);
+        lead.refetch();
+      }}
+    />
+  ) : (
+    <div className="flex flex-wrap items-center gap-2" data-tour="lead-actions">
+      {actions}
+    </div>
+  );
+
+  const stale = !closed ? staleHuntSentence(d.hunts?.[0], d.observations) : null;
+  // The found line above states the newest hunt, so the record states the
+  // count alone (round 3, H4).
+  const record = huntRecordSentence(d.hunts ?? [], { newest: false });
+  // An earlier threat reads in the pill and in one support line: the record
+  // of the hunts, or the found line when there is no record. The aside states
+  // the decision alone (review 2026-12-06, N6: Lead 8 said it four times).
+  const holdRaw = hunted ? holdSentence(d) : null;
+  const hold = holdRaw && worstOnRecord && /earlier hunt found a threat/i.test(holdRaw) ? null : holdRaw;
+  const repeats = repeatsAfterCloseLine(d);
+  const whyLine = leadSeenSentence(d, machineName);
+  const waitLine = leadWaitSentence({
+    state,
+    queued,
+    verdictToDecide: Boolean(ask),
+    closedBySocAi: closedByHunt(d) || closedOnVerdicts(d),
+    campaignTitle: held ? d.campaign?.title : null,
+    dismissedReason: d.dismissed_reason,
+    campaignReopened: Boolean(d.campaign_context?.closed_with_campaign && d.campaign_context.reopened_at),
+    primary,
+  });
+  // What the hunt found: the result of the newest hunt, then its answer. With
+  // an answer split the two come from two sources, and each is named.
+  const foundLine = split
+    ? leadSplitVerdicts(d.hunt_outcome)
+    : leadHuntSentence(record ? { ...d, hunt_threat_count: 0 } : d);
+  const newestAnswer = attached?.answer?.trim() ?? '';
+  const facts = [
+    ...d.kinds.map((k, i) => ({ key: `kind-${k}`, text: kindLabel(k, d.kind_labels?.[i]), title: CHIP_TYPE })),
+    ...(d.single_signal ? [{ key: 'one', text: 'one signal, repeated', title: CHIP_ONE_SIGNAL }] : []),
+    ...(d.shadow ? [{ key: 'shadow', text: 'shadow', title: CHIP_SHADOW_LEAD }] : []),
+  ];
+
   return (
-    <div className="p-5">
+    <div ref={pageScrollRef} className={pageFrame('object')}>
       {/* The re-read failed and the page still shows the record it read
           before. Nothing polls underneath, so the line offers the refresh. */}
       {lead.error && (
@@ -368,603 +696,448 @@ export function LeadDetail() {
           className="mb-3"
         />
       )}
-      <div className="flex flex-wrap items-center gap-3" data-tour="lead-header">
-        <h1 className="text-[19px] font-semibold">
-          Lead {d.id} ·{' '}
-          {/* W7: the machine name first, then the address, then the role. */}
-          {machineName && (
-            <span data-testid="lead-machine-name">
-              <Link to={entityPath(d.entities[0][0], d.entities[0][1])} className="text-accent hover:underline">
-                {machineName}
-              </Link>
-              <span className="text-dim">{' · '}</span>
-            </span>
-          )}
-          {d.entities.map((e, i) => (
-            <span key={e[1]}>
-              {/* The dot carries a space on each side. A margin is not a
-                  space: the two names ran together under one dot. */}
-              {i > 0 && <span className="text-dim">{' · '}</span>}
-              <Link to={entityPath(e[0], e[1])} className="font-mono text-accent hover:underline">
-                {e[1]}
-              </Link>
-              {i === 0 && machineRole && (
-                <span data-testid="lead-machine-role" className="font-normal text-text-2">
-                  {' · '}
-                  {machineRole}
+      <div className="mx-auto max-w-workstation">
+        <Link
+          to={back.path}
+          onClick={onBack}
+          // The link means Back: the list opens at the place that the
+          // analyst left (lib/pageScroll.ts, triage-x4).
+          state={{ back: true }}
+          data-testid="lead-back"
+          className="mb-3 inline-flex items-center gap-1.5 text-body text-dim hover:text-text"
+        >
+          <ChevronLeft size={13} /> {back.label}
+        </Link>
+        {/* The brief of the lead (components/ui/Brief, review 2026-12-05,
+            hunt-4 and system-18): why the lead formed, what the hunt found,
+            and what waits on the analyst with one primary, in one framed
+            block. The flow strip closes it. */}
+        <Brief
+          testId="lead-brief"
+          tour="lead-header"
+          ariaLabel="Lead brief"
+          tone={briefTone}
+          busy={state === 'in_progress'}
+          titleTestId="lead-title"
+          title={
+            <>
+              Lead {d.id} ·{' '}
+              {/* W7: the machine name first, then the address, then the role. */}
+              {machineName && (
+                <span data-testid="lead-machine-name">
+                  <Link to={entityPath(d.entities[0][0], d.entities[0][1])} className="text-text hover:text-accent hover:underline">
+                    {machineName}
+                  </Link>
+                  <span className="text-dim">{' · '}</span>
                 </span>
               )}
-            </span>
-          ))}
-        </h1>
-        {/* The pill the strip wears. The page and the strip read one word for
-            one state, and the outcome of a finished hunt rides in the pill. */}
-        <LeadStatePill lead={d} />
-        {/* The campaign that holds the lead. The analyst decides on it. */}
-        <CampaignChip campaign={d.campaign} testId="lead-campaign-chip" />
-        {formedFromBacktest(d) && <FormedFromBacktestChip />}
-        {/* The loop starts a hunt on every new lead but three: a shadow lead,
-            a reopened lead and a lead with no documents. This is one of the
-            three, and without the chip the analyst waits for a hunt that
-            never comes. */}
-        {leftToYou(d, autoHunt) && (
-          <span
-            data-testid="lead-left-to-you"
-            className="rounded-chip border border-border-faint px-1.5 py-px text-[10.5px] text-faint"
-            title={CHIP_LEFT_TO_YOU}
-          >
-            {LEFT_TO_YOU_LABEL}
-          </span>
-        )}
-        {/* A closed lead states why it was closed beside its status. The
-            reason sat on the timeline alone, below every observation. The word
-            is the strip's word: one dismissal read "reason:" there and
-            "Closed:" here, which is two names for one fact. */}
-        {closedByHunt(d) || closedOnVerdicts(d) ? (
-          <span
-            data-testid="lead-closed-reason"
-            className="text-[11.5px] text-dim"
-            title={closedByHunt(d) ? CHIP_CLOSED_BY_HUNT : CHIP_CLOSED_ON_VERDICTS}
-          >
-            closed by {HUNT_CLOSED_ACTOR}
-          </span>
-        ) : (
-          closed &&
-          d.dismissed_reason && (
-            <span
-              data-testid="lead-closed-reason"
-              className="text-[11.5px] text-dim"
-              title={CHIP_DISMISS_REASON}
-            >
-              reason: {campaignCloseReasonWords(dismissReasonLabel(d.dismissed_reason), d.campaign_context)}
-            </span>
-          )
-        )}
-        {d.kinds.map((k, i) => (
-          <span
-            key={k}
-            className="rounded-chip border border-border-strong bg-surface-2 px-1.5 py-px text-[10.5px] text-text-2"
-            title={CHIP_TYPE}
-          >
-            {kindLabel(k, d.kind_labels?.[i])}
-          </span>
-        ))}
-        {d.single_signal && (
-          <span
-            className="rounded-chip border border-border-strong px-1.5 py-px text-[10.5px] text-dim"
-            title={CHIP_ONE_SIGNAL}
-          >
-            one signal, repeated
-          </span>
-        )}
-        {d.shadow && (
-          <span
-            className="rounded-chip border px-1.5 py-px text-[10.5px]"
-            style={{ color: '#d29922', borderColor: 'rgba(210,153,34,.35)' }}
-            title={CHIP_SHADOW_LEAD}
-          >
-            shadow
-          </span>
-        )}
-        {/* F5: "weight now 0.32" sat behind Scoring, and a lead forms at 0.85.
-            The mark is in plain view. Neutral: a decayed weight is a fact
-            about age, and it is no alarm. */}
-        {weightDecayed && (
-          <span
-            data-testid="lead-weight-decayed"
-            title={WEIGHT_DECAYED}
-            className="inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-chip border border-border-strong bg-surface-2 px-1.5 py-px font-mono text-[10.5px] text-text-2"
-          >
-            <TrendingDown size={11} strokeWidth={2.5} aria-hidden="true" />
-            {`weight decayed to ${d.weight_now.toFixed(2)} · a lead forms at ${LEAD_FORMS_AT.toFixed(2)}`}
-          </span>
-        )}
-        {/* One set of actions per state, in the words of the strip. A closed
-            lead offers one act: every other act answers 409 from the server. A
-            lead under a running hunt offers one act: follow the hunt. */}
-        <span className="ml-auto flex flex-wrap items-center gap-2.5" data-tour="lead-actions">
-          {(state === 'new' || state === 'fleet_condition') && (
-            <>
-              {/* A queued lead already has a hunt coming, so the word on the
-                  button is the word for jumping the queue. A fleet condition
-                  waits on no decision, so its Hunt is no primary act. */}
-              {!queued && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  title={ACTION_HUNT}
-                  className={
-                    state === 'fleet_condition' || held
-                      ? buttonClass
-                      : 'rounded-control bg-accent px-3 py-1.5 text-[12px] font-semibold text-white disabled:opacity-50'
-                  }
-                  onClick={() => run(startHunt)}
-                >
-                  {ACTIONS.hunt}
-                </button>
-              )}
-              <button
-                type="button"
-                disabled={busy}
-                className={`${buttonClass} text-dim`}
-                onClick={() => setDismissing((v) => !v)}
-              >
-                {ACTIONS.dismiss}
-              </button>
-              {queued && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  title={ACTION_HUNT_NOW}
-                  className={buttonClass}
-                  onClick={() => run(startHunt)}
-                >
-                  {ACTIONS.huntNow}
-                </button>
-              )}
+              {d.entities.map((e, i) => (
+                <span key={e[1]}>
+                  {/* The dot carries a space on each side. A margin is not a
+                      space: the two names ran together under one dot. */}
+                  {i > 0 && <span className="text-dim">{' · '}</span>}
+                  <Link to={entityPath(e[0], e[1])} className="font-mono text-text hover:text-accent hover:underline">
+                    {e[1]}
+                  </Link>
+                  {i === 0 && machineRole && (
+                    <span data-testid="lead-machine-role" className="font-normal text-text-2">
+                      {' · '}
+                      {machineRole}
+                    </span>
+                  )}
+                </span>
+              ))}
             </>
-          )}
-          {state === 'in_progress' && huntHref && (
-            <Link to={huntHref} className={linkClass}>
-              {ACTIONS.viewHunt}
-            </Link>
-          )}
-          {state === 'hunted' && (
-            <>
-              {huntHref && (
-                <Link to={huntHref} className={linkClass}>
-                  {ACTIONS.readHunt}
-                </Link>
-              )}
-              <button
-                type="button"
-                disabled={busy}
-                className={`${buttonClass} text-dim`}
-                onClick={() => setDismissing((v) => !v)}
-              >
-                {ACTIONS.dismiss}
-              </button>
-              <button
-                ref={huntAgainRef}
-                type="button"
-                disabled={busy}
-                className={buttonClass}
-                onClick={() => setConfirmAgain(true)}
-              >
-                {ACTIONS.huntAgain}
-              </button>
-            </>
-          )}
-          {closed && (
-            <button
-              type="button"
-              disabled={busy}
-              className={buttonClass}
-              title={ACTION_REOPEN}
-              onClick={() =>
-                run(async () => {
-                  await reopenLead(d.id);
-                  lead.refetch();
-                })
-              }
-            >
-              {ACTIONS.reopen}
-            </button>
-          )}
-          {/* A link goes to a page. This lead kept the id of an investigation
-              the store no longer holds, so the link promised a page and landed
-              on "No such investigation". */}
-          {state === 'promoted' &&
-            d.investigation_id &&
-            (d.investigation_exists === false ? (
-              <span className="text-[12px] text-dim" title={INVESTIGATION_GONE}>
-                {INVESTIGATION_GONE_LABEL}
+          }
+          metaTestId="lead-meta-line"
+          meta={
+            <span className="inline-flex flex-wrap items-baseline gap-x-2 gap-y-0.5" data-tour="lead-weight">
+              {/* A time that dates the record reads in UTC, with the age in
+                  the hover (round 3, H2). */}
+              <span data-testid="lead-formed">
+                formed{' '}
+                <UtcTime iso={d.formed_at} className="whitespace-nowrap font-mono text-text-2" />
               </span>
-            ) : (
-              <Link
-                to={`/investigation/${encodeURIComponent(d.investigation_id)}`}
-                className={linkClass}
-              >
-                {ACTIONS.viewInvestigation}
-              </Link>
-            ))}
-        </span>
-      </div>
-      {/* F5: the state of the lead in one line, first under the header: what
-          soc-ai saw and on which host, what the hunt concluded, and what the
-          lead waits on. The analyst read a pill, a helper line, two banners
-          and a weight behind a toggle to learn the same. */}
-      <div data-testid="lead-state-sentence" className="mt-2 text-[13px] text-text">
-        {leadStateSentence(d, {
-          state,
-          queued,
-          verdictToDecide: Boolean(ask),
-          closedBySocAi: closedByHunt(d) || closedOnVerdicts(d),
-          campaignTitle: held ? d.campaign?.title : null,
-          dismissedReason: d.dismissed_reason,
-          campaignReopened: Boolean(d.campaign_context?.closed_with_campaign && d.campaign_context.reopened_at),
-          machineName,
-        })}
-      </div>
-      {/* LH4 and LH3: the campaign of the lead and its decision, the
-          authorized observations, and the newest answer of a hunt that read
-          the lead. */}
-      <LeadCampaignContext lead={d} />
-      {/* C8 and F5: what each button does, in plain view, and the meaning of
-          "left to you". The page printed the hunt line over every open lead,
-          so a hunted lead read "Hunt this lead." and offered no such button.
-          Each line here belongs to a button the header shows. */}
-      {(shownActions.length > 0 || leftToYou(d, autoHunt)) && (
-        <div data-testid="lead-action-notes" className="mt-1.5 text-[12px] text-dim">
-          {shownActions.length > 0 && (
-            <div data-testid="lead-action-effects">
-              {shownActions.map((key) => (
-                <div key={key} data-testid={`lead-action-effect-${key}`}>
-                  {LEAD_ACTION_EFFECT[key]}
-                </div>
+              {facts.map((f) => (
+                <span key={f.key} className="inline-flex items-baseline gap-x-2">
+                  <span className="text-ghost">·</span>
+                  <span title={f.title}>{f.text}</span>
+                </span>
               ))}
-            </div>
-          )}
-          {leftToYou(d, autoHunt) && (
-            <div data-testid="lead-left-to-you-reason">{CHIP_LEFT_TO_YOU}</div>
-          )}
-        </div>
-      )}
-      {/* The flow, under the header (owner, 2026-10-07): Hit, Lead, Hunt,
-          Investigations, Verdicts, Actions. The lead is the current step. */}
-      <FlowStrip steps={leadFlow(d, flowHunt.data ?? null)} className="mt-2" />
-      {/* S2: a finding of this lead's hunt has an investigation, and the
-          investigation reached a verdict. The lead stayed in Needs you, so a
-          second analyst could start a second investigation of the same
-          evidence. The strip asks once per investigation. */}
-      {ask && (
-        <div
-          data-testid="lead-verdict-strip"
-          data-tour="lead-verdict"
-          className="mt-2 flex flex-wrap items-center gap-2.5 rounded-panel border px-3 py-2 text-[12.5px]"
-          style={{ borderColor: 'rgba(163,113,247,.45)', background: 'rgba(163,113,247,.08)' }}
-        >
-          <span className="text-text-2">
-            {`An investigation holds this lead's evidence. Verdict: ${verdictWords(
-              ask.verdict,
-              ask.confidence,
-            )}. Close the lead on this investigation?`}
-          </span>
-          <Link
-            to={`/investigation/${encodeURIComponent(ask.investigation_id)}`}
-            className={linkClass}
-            title={`Investigation ${ask.investigation_id}`}
-          >
-            {ACTIONS.viewInvestigation}
-          </Link>
-          <button
-            type="button"
-            disabled={busy}
-            className="rounded-control bg-accent px-3 py-1 text-[12px] font-semibold text-white disabled:opacity-50"
-            onClick={() =>
-              run(async () => {
-                await closeLeadAsPromoted(d.id, ask.investigation_id);
-                lead.refetch();
-              })
-            }
-          >
-            Close the lead
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            className={buttonClass}
-            onClick={() =>
-              run(async () => {
-                await keepLeadOpen(d.id, ask.investigation_id);
-                lead.refetch();
-              })
-            }
-          >
-            Keep open
-          </button>
-          <span data-testid="lead-verdict-effects" className="basis-full text-[12px] text-dim">
-            {`${LEAD_VERDICT_EFFECT.close} ${LEAD_VERDICT_EFFECT.keep}`}
-          </span>
-        </div>
-      )}
-      {/* C2: why this is a lead is the first sentence of the state line at
-          the top. The header read the numbers of the scoring, and the analyst
-          asked what happened. */}
-      <div
-        className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px] text-dim"
-        data-tour="lead-weight"
-      >
-        <span title={timeTitle(d.formed_at)}>formed {ago(d.formed_at)}</span>
-        <span className="text-faint">·</span>
-        <button
-          type="button"
-          aria-expanded={scoring}
-          aria-controls="lead-scoring"
-          onClick={() => setScoring((v) => !v)}
-          className="text-accent hover:underline"
-          title="Show the weights and the statistics that formed this lead."
-        >
-          {scoring ? 'Hide scoring' : 'Scoring'}
-        </button>
-      </div>
-      {/* Two weights, two sentences. One decays and one is the record of a
-          moment, and the line carried the decay sentence over both. The
-          weights are the numbers of the scoring, so they sit behind it. */}
-      {scoring && (
-      <div id="lead-scoring" data-testid="lead-meta" className="mt-1 text-[12.5px] text-dim">
-        {liveWeight && (
-          <>
-            <b className="text-text-2" title={WEIGHT_NOW}>
-              weight now {d.weight_now.toFixed(2)}
-            </b>{' '}
-            ·{' '}
-          </>
-        )}
-        <span title={WEIGHT_AT_FORMATION}>
-          at formation {d.weight_at_formation.toFixed(2)}
-        </span>{' '}
-        {/* One line per type, each against the cap one type can reach. A
-            lead read "weight now 25.00" over one type repeated, and 25 ranked
-            nothing. "1.70 of 1.70, saturated" says what the number is. */}
-        {liveWeight &&
-          (d.weight_by_kind ?? []).map((k) => (
-            <span
-              key={k.kind}
-              className="ml-1 font-mono text-[11px]"
-              title={WEIGHT_BY_TYPE}
-              data-testid={`weight-kind-${k.kind}`}
-            >
-              {kindLabel(k.kind, k.kind_label)} {k.weight.toFixed(2)} of {k.cap.toFixed(2)}
-              {k.saturated ? ', saturated' : ''}
+              {/* A closed lead states why it was closed beside its status.
+                  The word is the strip's word. */}
+              {closedByHunt(d) || closedOnVerdicts(d) ? (
+                <>
+                  <span className="text-ghost">·</span>
+                  <span
+                    data-testid="lead-closed-reason"
+                    title={closedByHunt(d) ? CHIP_CLOSED_BY_HUNT : CHIP_CLOSED_ON_VERDICTS}
+                  >
+                    closed by {HUNT_CLOSED_ACTOR}
+                  </span>
+                </>
+              ) : (
+                closed &&
+                !analystDismissed &&
+                d.dismissed_reason && (
+                  <>
+                    <span className="text-ghost">·</span>
+                    <span data-testid="lead-closed-reason" title={CHIP_DISMISS_REASON}>
+                      reason: {campaignCloseReasonWords(dismissReasonLabel(d.dismissed_reason), d.campaign_context)}
+                    </span>
+                  </>
+                )
+              )}
+              {/* The loop starts a hunt on every new lead but three: a shadow
+                  lead, a reopened lead and a lead with no documents. This is
+                  one of the three. */}
+              {leftToYou(d, autoHunt) && (
+                <>
+                  <span className="text-ghost">·</span>
+                  <span data-testid="lead-left-to-you" title={CHIP_LEFT_TO_YOU}>
+                    {LEFT_TO_YOU_LABEL}
+                  </span>
+                </>
+              )}
+              {/* F5: a lead that has gone quiet says so in plain view, in
+                  words. Neutral: a decayed weight is a fact about age, and it
+                  is no alarm (review 2026-12-05, hunt-8). */}
+              {weightDecayed && (
+                <>
+                  <span className="text-ghost">·</span>
+                  <span data-testid="lead-weight-decayed" title={WEIGHT_DECAYED}>
+                    {`The weight fell to ${d.weight_now.toFixed(2)}. A lead forms at ${LEAD_FORMS_AT.toFixed(2)}.`}
+                  </span>
+                </>
+              )}
+              <span className="text-ghost">·</span>
+              {/* A chevron marks the word as a control that opens a
+                  section. The bold word read as a state beside the chips
+                  (review 2026-12-06, shell-w11). */}
+              <Button
+                variant="quiet"
+                size="sm"
+                aria-expanded={scoring}
+                aria-controls="lead-scoring"
+                data-testid="lead-scoring-toggle"
+                onClick={() => setScoring((v) => !v)}
+                icon={
+                  <ChevronRight
+                    size={12}
+                    aria-hidden
+                    className={scoring ? 'rotate-90 transition-transform' : 'transition-transform'}
+                  />
+                }
+                className="-my-1 -ml-2"
+                title="Show the weights and the statistics that formed this lead."
+              >
+                {scoring ? 'Hide scoring' : 'Scoring'}
+              </Button>
             </span>
-          ))}{' '}
-        · {plural(d.kinds.length, 'type')} · {entityCountWords(d.entities)}
-      </div>
-      )}
-      {/* What the dismissal does next. The page said nothing, so an analyst
-          could not tell whether the same observations form a lead tomorrow. */}
-      {state === 'dismissed' && !closedByHunt(d) && (
-        <div data-testid="lead-dismiss-effect" className="mt-2 text-[12.5px] text-text-2">
-          {`Dismissed. ${dismissEffect(d.entities[0]?.[1] ?? null)}`}
-        </div>
-      )}
-      {/* A true-positive alert of a rule this lead held joins the closed lead
-          and starts no hunt. The page did not state the repeats. */}
-      {repeatsAfterCloseLine(d) && (
-        <div
-          data-testid="lead-repeats-after-close"
-          className="mt-2 text-[12.5px] text-text-2"
-          title={REPEATS_AFTER_CLOSE}
-        >
-          {repeatsAfterCloseLine(d)}
-        </div>
-      )}
-      {/* S3: the record of every hunt, beside the newest answer. The pill read
-          the newest hunt alone and the timeline read "found no threat" over
-          three earlier hunts that found one. */}
-      {huntRecordSentence(d.hunts ?? []) && (
-        <div data-testid="lead-hunt-record" className="mt-2 text-[12.5px] text-text-2">
-          {huntRecordSentence(d.hunts ?? [])}
-        </div>
-      )}
-      {/* W5: the newest hunt ran before some of the evidence arrived. The
-          hold banner said the hunt could not read all evidence and did not
-          say why. A closed lead offers no hunt, so it carries no line. */}
-      {!closed && staleHuntSentence(d.hunts?.[0], d.observations) && (
-        <div
-          data-testid="lead-stale-hunt"
-          className="mt-2 rounded-panel border px-3 py-2 text-[12.5px] text-warn"
-          style={{ borderColor: 'rgba(210,153,34,.35)', background: 'rgba(210,153,34,.06)' }}
-        >
-          {staleHuntSentence(d.hunts?.[0], d.observations)}
-        </div>
-      )}
-      {/* RH1: a hunt that answered clean and did not close the lead. The
-          range closed a lead as clean after a re-hunt that could not read the
-          alert documents, over two earlier hunts that found a threat. The
-          lead now waits, and this line says why. */}
-      {hunted && holdSentence(d) && (
-        <div
-          data-testid="lead-hold-reason"
-          className="mt-2 rounded-panel border px-3 py-2 text-[12.5px] text-warn"
-          style={{ borderColor: 'rgba(210,153,34,.35)', background: 'rgba(210,153,34,.06)' }}
-        >
-          {`The hunt did not close this lead. ${holdSentence(d)} Decide on the lead.`}
-        </div>
-      )}
-      {/* What a lead is, the four states and who starts a hunt, behind one
-          closed disclosure after the facts of the lead (dogfood 2026-11-17,
-          N8). The strip of the Hunts page and the host page carries the same
-          disclosure, so a state means one thing on each. */}
-      <HowLeadsWork autoHunt={autoHunt} className="mt-2" legendTestId="lead-legend" noteTestId="lead-note" />
-      {/* A second hunt on one lead is a real thing to want and a common
-          mis-click. The confirm names the hunt that already exists. */}
-      {confirmAgain && (
-        <div
-          className="mt-3 flex flex-wrap items-center gap-2 rounded-panel border border-border bg-surface-1 p-3 text-[12.5px]"
-          onKeyDown={(e) => {
-            if (e.key !== 'Escape') return;
-            e.stopPropagation();
-            closeConfirm();
-          }}
-        >
-          <span data-testid="lead-hunt-again-confirm">
-            {/* R3-I5: when the hunt on record ran, how long it took, and the
-                close that follows the new hunt. */}
-            {huntAgainWords(attached).head} Read{' '}
-            {attached ? (
-              <Link
-                to={`/hunts/${attached.id}`}
-                className="text-accent hover:underline"
-                title={`${huntName(attached)}, hunt ${attached.id}`}
-              >
-                that hunt
-              </Link>
-            ) : (
-              'that hunt'
-            )}{' '}
-            first.
-            {huntAgainWords(attached).run ? ` ${huntAgainWords(attached).run}` : ''}{' '}
-            {HUNT_AGAIN_CLOSE}
-          </span>
-          <button
-            type="button"
-            disabled={busy}
-            className="rounded-control bg-accent px-3 py-1 font-semibold text-white disabled:opacity-50"
-            onClick={() =>
-              run(async () => {
-                const r = await huntLead(d.id);
-                setConfirmAgain(false);
-                navigate(`/hunts/${r.hunt_id}`);
-              })
-            }
-          >
-            Start another hunt
-          </button>
-          {/* The keyboard lands on Cancel, so Enter starts nothing and
-              Escape closes the confirm. */}
-          <button type="button" autoFocus className="text-dim" onClick={closeConfirm}>
-            Cancel
-          </button>
-        </div>
-      )}
-      {/* The same form the leads strip mounts, so one dismissal reads the same
-          wherever an analyst takes it. */}
-      {dismissing && !closed && (
-        <div className="mt-3 rounded-panel border border-border bg-surface-1 p-3">
-          <DismissLeadForm
-            leadId={d.id}
-            reasons={d.dismiss_reasons}
-            threat={dismissThreat}
-            onCancel={() => setDismissing(false)}
-            onDone={() => {
-              setDismissing(false);
-              lead.refetch();
-            }}
-          />
-        </div>
-      )}
-      {error && <div className="mt-2 text-[12px] text-danger">{error}</div>}
-
-      {/* Every hunt this lead started. The page named one, from `hunt_id`, so a
-          lead hunted twice showed the first hunt forever.
-
-          The tour anchor wraps the panel. A plain block with no border or
-          padding lets the top margin of the panel pass through, so the page
-          lays out the same. The timeline below is wrapped the same way. */}
-      {hunts.length > 0 && (
-        <div data-tour="lead-hunts">
-          <Panel className="mt-4">
-            <PanelHeader title={`Hunts on this lead · ${hunts.length}`} />
-            <ul data-testid="lead-hunts" className="divide-y divide-border-faint">
-              {hunts.map((h) => (
-                <li
-                  key={h.id}
-                  data-testid={`lead-hunt-${h.id}`}
-                  className="px-[15px] py-2.5 text-[12.5px]"
+          }
+          chips={
+            <>
+              {/* The pill the strip wears. The page and the strip read one
+                  word for one state. */}
+              <LeadStatePill lead={d} />
+              {/* The campaign that holds the lead. The analyst decides on it. */}
+              <CampaignChip campaign={d.campaign} testId="lead-campaign-chip" />
+              {formedFromBacktest(d) && <FormedFromBacktestChip />}
+            </>
+          }
+          asideTestId="lead-next"
+          // Each closed lead labels its aside the same way: the aside holds
+          // the receipt of the close (review 2026-12-06, hunt-x3).
+          asideLabel={closed ? 'Decision' : 'What waits on you'}
+          asideWaits={waits}
+          aside={
+            <div className="flex flex-col gap-3">
+              {/* S2: a finding of this lead's hunt has an investigation, and
+                  the investigation reached a verdict. The question waits on
+                  the analyst, so it is the primary of the brief. */}
+              {/* The question of a verdict states the wait itself, so the
+                  wait sentence would say it twice. */}
+              {!(ask && !confirmAgain && !dismissing) && !closed && (
+                <p data-testid="lead-wait-sentence" className="text-body text-text">
+                  {waitLine}
+                </p>
+              )}
+              {otherClose && (
+                <Receipt
+                  testId="lead-close-receipt"
+                  who={state === 'promoted' ? (otherCloseBy ?? 'An analyst') : 'soc-ai'}
+                  at={otherCloseAt}
+                  undo={{
+                    label: 'Reopen the lead',
+                    onUndo: () => reopen(),
+                    title: ACTION_REOPEN,
+                    testId: 'lead-reopen',
+                  }}
                 >
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    {/* K5: the label states the type, the steps, the run time
-                        and the threat findings. The id alone said nothing an
-                        analyst can use, so it moves to the hover. */}
-                    <Link
-                      to={`/hunts/${h.id}`}
-                      className="text-accent hover:underline"
-                      title={`Open hunt ${h.id}.`}
-                    >
-                      {huntName(h)}
-                    </Link>
-                    {/* A hunt that stopped says so in one chip, in the
-                        words of the list, the hunt page and the campaign
-                        fold. "Could not run" is for a hunt with no step
-                        (dogfood 2026-11-17, b08 and F5). */}
-                    {huntStopLabel(h) ? (
-                      <span
-                        data-testid={`lead-hunt-stopped-${h.id}`}
-                        title={huntStatusTitle(h.status, 'row')}
-                        {...chipProps(outcomeMeta('could_not_run'))}
-                      >
-                        {huntStopLabel(h)}
-                      </span>
-                    ) : (
-                      /* The screen word, with the sentence that states it. The
-                         row printed the raw API word and explained nothing. */
-                      <span className="text-dim" title={huntStatusTitle(h.status, 'row')}>
-                        {statusLabel(h.status)}
-                      </span>
-                    )}
-                    {/* The outcome, in the words and the colour of the one
-                        label map. A threat is never green. */}
-                    {!huntStopLabel(h) && rowOutcome(h, d) && (
-                      <span
-                        data-testid={`lead-hunt-outcome-${h.id}`}
-                        {...chipProps(outcomeMeta(rowOutcome(h, d)))}
-                      >
-                        {rowOutcomeLabel(h, d)}
-                      </span>
-                    )}
-                    {h.started_at && (
-                      <span className="text-[11.5px] text-faint" title={timeTitle(h.started_at)}>
-                        started {ago(h.started_at)}
-                      </span>
-                    )}
-                  </div>
-                  {/* W3: the hunt's answer, and what it could not check. The
-                      analyst read a long narrative on the hunt page to decide. */}
-                  {h.answer && (
-                    <div data-testid={`lead-hunt-answer-${h.id}`} className="mt-1 text-text-2">
-                      <span className="font-semibold">Answer: </span>
-                      {h.answer}
-                    </div>
-                  )}
-                  {h.not_checked.length > 0 && (
-                    <div data-testid={`lead-hunt-gaps-${h.id}`} className="mt-0.5 text-dim">
-                      <span className="font-semibold">Not checked: </span>
-                      {h.not_checked.join(' ')}
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </Panel>
+                  <span data-testid="lead-wait-sentence">
+                    {state === 'promoted'
+                      ? 'closed the lead with an investigation. It waits on nothing.'
+                      : waitLine.replace(/^soc-ai /, '')}
+                  </span>
+                </Receipt>
+              )}
+              {socAiClose && (
+                // lead-wait-sentence stays the id of the sentence, inside
+                // the receipt.
+                <Receipt
+                  testId="lead-close-receipt"
+                  who="soc-ai"
+                  at={closeAt}
+                  undo={{
+                    label: 'Reopen the lead',
+                    onUndo: () => reopen(),
+                    title: ACTION_REOPEN,
+                    testId: 'lead-reopen',
+                  }}
+                >
+                  <span data-testid="lead-wait-sentence">{waitLine.replace(/^soc-ai /, '')}</span>
+                </Receipt>
+              )}
+              {analystDismissed && (
+                // The hover states what the dismissal does next (C9). The
+                // paragraph stated it under the receipt (round 3, H9).
+                <div data-testid="lead-dismiss-effect" title={dismissEffect(d.entities[0]?.[1] ?? null, { undo: false })}>
+                <Receipt
+                  testId="lead-dismiss-receipt"
+                  undo={{
+                    label: 'Reopen the lead',
+                    onUndo: () => reopen(),
+                    title: ACTION_REOPEN,
+                    testId: 'lead-reopen',
+                  }}
+                >
+                  {/* The Leads tab and Needs you state a dismissal in the
+                      same form: who, what, and when in UTC (seams Y2). */}
+                  {`${leadDismissedWords(d.id, d.dismissed_reason, d.dismissed_by || 'An analyst', d.dismissed_at)}${
+                    d.dismissed_note ? ` ${withStop(d.dismissed_note)}` : ''
+                  }`}
+                </Receipt>
+                </div>
+              )}
+              {ask && !confirmAgain && !dismissing && (
+                // The one block of the question: the hunt page and the list
+                // row of this lead ask it in the same words (hunt-f2).
+                <LeadVerdictAsk
+                  leadId={d.id}
+                  ask={ask}
+                  disabled={busy}
+                  tour="lead-verdict"
+                  onChanged={lead.refetch}
+                />
+              )}
+              {/* W5: the newest hunt ran before some of the evidence arrived.
+                  RH1: a hunt that answered clean and did not close the lead.
+                  Each line says why the lead waits. */}
+              {stale && (
+                <p data-testid="lead-stale-hunt" className="text-body text-text-2">
+                  {stale}
+                </p>
+              )}
+              {hold && (
+                <p data-testid="lead-hold-reason" className="text-body text-text-2">
+                  {`The hunt did not close this lead. ${hold} Decide on the lead.`}
+                </p>
+              )}
+              {/* What the dismissal does next rides in the hover of the
+                  undo of the receipt (round 3, H9). */}
+              {/* A true-positive alert of a rule this lead held joins the
+                  closed lead and starts no hunt. */}
+              {repeats && (
+                <p data-testid="lead-repeats-after-close" className="text-body text-text-2" title={REPEATS_AFTER_CLOSE}>
+                  {repeats}
+                </p>
+              )}
+              {decision}
+              {/* The consequence of the primary, before the click (C8, F5).
+                  Each other button states its effect in its hover, and the
+                  Dismiss form and the Hunt again confirm state theirs. */}
+              {primaryKey === 'hunt' && !confirmAgain && !dismissing && (
+                <p data-testid="lead-action-effect-hunt" className="text-meta text-dim">
+                  {LEAD_ACTION_EFFECT.hunt}
+                </p>
+              )}
+              {leftToYou(d, autoHunt) && (
+                <p data-testid="lead-left-to-you-reason" className="text-meta text-dim">
+                  {CHIP_LEFT_TO_YOU}
+                </p>
+              )}
+              {error && (
+                <p role="alert" className="text-meta text-danger">
+                  {error}
+                </p>
+              )}
+            </div>
+          }
+          footer={<FlowStrip steps={flow} />}
+        >
+          <BriefSection label="Why this lead formed" testId="lead-why">
+            <p data-testid="lead-why-sentence" className="text-body text-text">
+              {whyLine}
+            </p>
+          </BriefSection>
+          <BriefSection label="What the hunt found" testId="lead-found">
+            {/* lead-state-sentence is the id that the browser walk reads
+                (tests/browser/test_demo_content.py). It holds the state of
+                the newest hunt in words (review 2026-12-06, N5). */}
+            <div data-testid="lead-state-sentence">
+              <p data-testid="lead-found-sentence" className="text-body text-text-2">
+                {foundLine}
+              </p>
+            </div>
+            {newestAnswer && (
+              <p
+                data-testid="lead-found-answer"
+                data-weight={answerOpposes ? 'source' : 'answer'}
+                className={answerOpposes ? 'mt-1.5 max-w-[80ch] text-body text-dim' : 'mt-1.5 text-lead text-text'}
+              >
+                {/* A tool id that the model named reads in plain words, and
+                    the hover keeps the id (review 2026-12-05, hunt-20). */}
+                <ToolText text={answerOpposes ? `Hunt answer: ${newestAnswer}` : newestAnswer} />
+              </p>
+            )}
+            {/* S3: the record of every hunt, beside the newest answer. */}
+            {record && (
+              <p data-testid="lead-hunt-record" className="mt-1.5 text-body text-dim">
+                {record}
+              </p>
+            )}
+          </BriefSection>
+          {/* Two weights, two sentences. One decays and one is the record of
+              a moment. The weights are the numbers of the scoring, so they
+              sit behind it. */}
+          {scoring && (
+            <BriefSection label="Scoring" testId="lead-scoring-section">
+              <div id="lead-scoring" data-testid="lead-meta" className="text-body text-dim">
+                {liveWeight && (
+                  <>
+                    <b className="font-medium text-text-2" title={WEIGHT_NOW}>
+                      weight now {d.weight_now.toFixed(2)}
+                    </b>{' '}
+                    ·{' '}
+                  </>
+                )}
+                <span title={WEIGHT_AT_FORMATION}>at formation {d.weight_at_formation.toFixed(2)}</span>{' '}
+                {/* One line per type, each against the cap one type can
+                    reach. */}
+                {liveWeight &&
+                  (d.weight_by_kind ?? []).map((k) => (
+                    <span key={k.kind} className="ml-1 font-mono text-meta" title={WEIGHT_BY_TYPE} data-testid={`weight-kind-${k.kind}`}>
+                      {kindLabel(k.kind, k.kind_label)} {k.weight.toFixed(2)} of {k.cap.toFixed(2)}
+                      {k.saturated ? ', saturated' : ''}
+                    </span>
+                  ))}{' '}
+                · {plural(d.kinds.length, 'type')} · {entityCountWords(d.entities)}
+              </div>
+            </BriefSection>
+          )}
+        </Brief>
+
+        {/* The history of the lead leads the page, under the brief (owner
+            rule: graph and timeline lead an object page). The dismissal stays
+            on the record, and the timeline names the reopen. The hunt page
+            renders the same component, so the entry reads one way on both. */}
+        <div data-tour="lead-timeline" className="mt-6">
+          <LeadTimeline lead={d} scoring={scoring} />
         </div>
-      )}
-      {/* The other hunts that read this lead: the scheduled hunt reads the
-          open leads of its window. */}
-      <LeadOtherHunts answers={d.answers} />
 
-      {/* One entity is one lead. A coordinated attack across entities is
-          several leads, and no single one of them reads as a campaign. The
-          panel is the only place that joins them, and it joins them on read:
-          nothing here is stored. */}
-      <RelatedLeadsPanel related={d.related} />
+        {/* LH4 and LH3: the campaign of the lead and its decision, the
+            authorized observations, and the newest answer of a hunt that read
+            the lead. */}
+        <LeadCampaignContext lead={d} />
 
-      {/* The dismissal stays on the record, and the timeline names the
-          reopen. The hunt page renders the same component, so the entry
-          reads one way on both. */}
-      <div data-tour="lead-timeline">
-        <LeadTimeline lead={d} scoring={scoring} />
+        {/* Every hunt this lead started. The tour anchor wraps the panel. */}
+        {hunts.length > 0 && (
+          <div data-tour="lead-hunts">
+            <Panel className="mt-6">
+              <PanelHeader title="Hunts on this lead" count={hunts.length} />
+              <ul data-testid="lead-hunts" className="divide-y divide-border-2">
+                {hunts.map((h) => (
+                  <li key={h.id} data-testid={`lead-hunt-${h.id}`} className="px-4 py-3 text-body">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      {/* K5: the label states the type, the steps, the run
+                          time and the threat findings. The id moves to the
+                          hover. */}
+                      <Link to={`/hunts/${h.id}`} className="font-medium text-text hover:text-accent hover:underline" title={`Open hunt ${h.id}.`}>
+                        {huntName(h)}
+                      </Link>
+                      {/* A hunt that stopped says so in one chip, in the words
+                          of the list, the hunt page and the campaign fold. */}
+                      {huntStopLabel(h) ? (
+                        <StateChip
+                          testId={`lead-hunt-stopped-${h.id}`}
+                          title={huntStatusTitle(h.status, 'row')}
+                          tone={stateTone(outcomeMeta('could_not_run').tone)}
+                        >
+                          {huntStopLabel(h)}
+                        </StateChip>
+                      ) : (
+                        <span className="text-meta text-dim" title={huntStatusTitle(h.status, 'row')}>
+                          {statusLabel(h.status)}
+                        </span>
+                      )}
+                      {/* The outcome, in the words and the tone of the one
+                          label map. A threat is never green. */}
+                      {!huntStopLabel(h) && rowOutcome(h, d) && (
+                        <StateChip
+                          testId={`lead-hunt-outcome-${h.id}`}
+                          // An answer that the verdicts oppose wears no
+                          // colour of the verdicts (hunt-1).
+                          tone={
+                            answerSetsTone(rowOutcome(h, d), assessmentOfText(h.answer))
+                              ? 'neutral'
+                              : stateTone(outcomeMeta(rowOutcome(h, d)).tone)
+                          }
+                        >
+                          {rowOutcomeLabel(h, d)}
+                        </StateChip>
+                      )}
+                      {h.started_at && (
+                        <span className="text-meta text-faint" data-testid={`lead-hunt-started-${h.id}`}>
+                          started <UtcTime iso={h.started_at} className="whitespace-nowrap font-mono" />
+                        </span>
+                      )}
+                    </div>
+                    {/* W3: the hunt's answer, and what it could not check. */}
+                    {h.answer && (
+                      <div data-testid={`lead-hunt-answer-${h.id}`} className="mt-1 max-w-[80ch] text-text-2">
+                        <span className="font-medium">Answer: </span>
+                        <ToolText text={h.answer} />
+                      </div>
+                    )}
+                    {h.not_checked.length > 0 && (
+                      <div data-testid={`lead-hunt-gaps-${h.id}`} className="mt-0.5 max-w-[80ch] text-dim">
+                        <span className="font-medium">Not checked: </span>
+                        <ToolText text={flagWords(h.not_checked.join(' '))} />
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </Panel>
+          </div>
+        )}
+        {/* The other hunts that read this lead: the scheduled hunt reads the
+            open leads of its window. */}
+        <LeadOtherHunts answers={d.answers} />
+
+        {/* One entity is one lead. The panel joins the leads that relate, on
+            read: nothing here is stored. */}
+        <RelatedLeadsPanel related={d.related} />
+
+        {/* What a lead is, the four states and who starts a hunt, behind one
+            closed disclosure at the end of the page (dogfood 2026-11-17, N8;
+            review 2026-12-05, hunt-15). */}
+        <HowLeadsWork autoHunt={autoHunt} className="mt-6" legendTestId="lead-legend" noteTestId="lead-note" />
+        {/* After a decision on this lead: the next item that waits in Needs
+            you, or the way back to it, as the investigation page offers. The
+            bar stays hidden while this lead still waits (review 2026-12-05,
+            hunt-x1). */}
+        <NextWaitsBar currentId={String(d.id)} itemType="lead" />
       </div>
     </div>
   );
@@ -984,10 +1157,10 @@ export function LeadDetail() {
 function RelatedLeadsPanel({ related }: { related?: RelatedLeadT[] }) {
   if (!related) return null;
   return (
-    <Panel className="mt-4">
-      <PanelHeader title={`Related leads · ${related.length}`} />
+    <Panel className="mt-6">
+      <PanelHeader title="Related leads" count={related.length} />
       {related.length === 0 ? (
-        <div data-testid="lead-related" className="px-[15px] py-2.5 text-[12.5px] text-dim">
+        <div data-testid="lead-related" className="px-4 py-2.5 text-body text-dim">
           No related lead in the last 7 days.
         </div>
       ) : (
@@ -998,7 +1171,7 @@ function RelatedLeadsPanel({ related }: { related?: RelatedLeadT[] }) {
               <li
                 key={r.lead_id}
                 data-testid={`related-lead-${r.lead_id}`}
-                className="flex flex-wrap items-center gap-2.5 px-[15px] py-2.5 text-[12.5px]"
+                className="flex flex-wrap items-center gap-2.5 px-4 py-2.5 text-body"
               >
                 {primary && (
                   <Link
@@ -1020,7 +1193,7 @@ function RelatedLeadsPanel({ related }: { related?: RelatedLeadT[] }) {
                   {r.reason}
                 </span>
                 {r.formed_at && (
-                  <span className="text-[11.5px] text-faint">formed <RelTime iso={r.formed_at} /></span>
+                  <span className="text-meta text-faint">formed <RelTime iso={r.formed_at} /></span>
                 )}
               </li>
             );

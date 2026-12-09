@@ -10,7 +10,7 @@
 import { plural } from './plural';
 import { utcStamp } from './timeRange';
 import type { AuthorizationRef } from './types';
-import type { AuthorizedActivity, AuthorizedMachine } from './api';
+import type { AuthorizedActivity, AuthorizedMachine, AuthorizedParty } from './api';
 
 /** The mark on a run and on a row. */
 export const AUTHORIZED_MARK = 'Authorized activity';
@@ -94,11 +94,73 @@ export function recordTimeSentence(record: AuthorizedActivity, now = Date.now())
   return `${recorded} It expires ${ahead(left)}, on ${utcStamp(record.expires_at)}.`;
 }
 
+/** True for a campaign record: it lists the machines of a campaign and no rule. */
+export function isCampaignRecord(record: Pick<AuthorizedActivity, 'campaign_id' | 'parties'>): boolean {
+  return record.campaign_id != null || (record.parties?.length ?? 0) > 0;
+}
+
+const partyWords = (party: AuthorizedParty) => party.name?.trim() || party.addresses[0] || party.machine_key;
+const partyFull = (party: AuthorizedParty) => {
+  const name = party.name?.trim();
+  const address = party.addresses[0];
+  return name && address ? `${name} at ${address}` : name || address || party.machine_key;
+};
+const ofRole = (record: AuthorizedActivity, role: string) => (record.parties ?? []).filter((p) => p.role === role);
+
 /** The scope of a card on one line: the sources by name, and the target. A
- *  machine with no name reads as its address. */
+ *  machine with no name reads as its address. A campaign record states its
+ *  actors and its targets. A record with no machine on a side states no
+ *  scope: the line never reads "to" with an empty side. */
 export function scopeWords(record: AuthorizedActivity): string {
   const name = (machine: AuthorizedMachine) => machine.name?.trim() || machine.address;
-  return `${record.sources.map(name).join(', ')} to ${name(record.target)}`;
+  const from = isCampaignRecord(record) ? ofRole(record, 'actor').map(partyWords) : record.sources.map(name);
+  const to = isCampaignRecord(record) ? ofRole(record, 'target').map(partyWords) : [name(record.target)];
+  const left = from.filter(Boolean).join(', ');
+  const right = to.filter(Boolean).join(', ');
+  return left && right ? `${left} to ${right}` : '';
+}
+
+/** The whole scope of a card, for the hover text of its one line. */
+export function scopeTitle(record: AuthorizedActivity): string {
+  if (isCampaignRecord(record)) {
+    const actors = ofRole(record, 'actor').map(partyFull).join(', ');
+    const targets = ofRole(record, 'target').map(partyFull).join(', ');
+    return actors && targets ? `Actors: ${actors}. Targets: ${targets}.` : '';
+  }
+  if (record.sources.length === 0 || !record.target.address) return '';
+  return `Sources: ${record.sources.map((source) => machineWords(source)).join(', ')}. Target: ${machineWords(record.target)}.`;
+}
+
+/** The words of a campaign record in the place of its rules. */
+export const CAMPAIGN_RECORD_NOTE = 'This record lists the machines of a campaign and no rule.';
+export const OPEN_RECORD_CAMPAIGN = 'Open the campaign';
+
+/** The revoke control of a card: its label and what the revoke ends. Null
+ *  when the card shows no control: a revoked record, and an expired record
+ *  whose mark no investigation keeps. A mark holds after the expiry, so a
+ *  revoke of an expired record ends the marks that hold. */
+export function revokeControl(record: AuthorizedActivity): { label: string; note: string } | null {
+  if (record.state === 'revoked') return null;
+  const campaign = isCampaignRecord(record);
+  const after = campaign
+    ? 'The campaign then waits on your decision as one item.'
+    : 'Each one gets normal handling again, and each case request waits for you.';
+  if (record.state === 'expired') {
+    if (record.runs_total <= 0) return null;
+    const marks = `the mark of ${plural(record.runs_total, 'investigation')}`;
+    return {
+      label: `Revoke ${marks}`,
+      note:
+        `The record expired on ${utcStamp(record.expires_at)}, so it covers no new investigation. ` +
+        `A revoke ends ${marks}. ${after}`,
+    };
+  }
+  return {
+    label: 'Revoke',
+    note: campaign
+      ? `A revoke ends the record now and clears the mark of each investigation inside. ${after}`
+      : 'A revoke ends the record now. Its investigations get normal handling again: each case request waits for you.',
+  };
 }
 
 /** The expiry of a card in a few words, for its one row. */

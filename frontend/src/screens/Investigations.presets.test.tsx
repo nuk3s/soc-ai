@@ -68,7 +68,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getNeedsYouCount,
 }));
 
-import { activePreset, cmpImpact, filtersFromSearch, Investigations, presetFromSearch } from './Investigations';
+import { activePreset, filtersFromSearch, impactOrder, Investigations, presetFromSearch } from './Investigations';
 
 function Probe() {
   const location = useLocation();
@@ -136,7 +136,7 @@ describe('the preset views', () => {
     expect(listInvestigations.mock.calls[0][0].needsYou).toBe(true);
     expect(daysBack(listInvestigations.mock.calls[0][0].since)).toBeCloseTo(30, 0);
     expect(screen.getByTestId('investigations-count').textContent).toContain(
-      '2 investigations in the last 30 days',
+      '2 investigations match in the last 30 days',
     );
     await waitFor(() => expect(chip(/^Needs you/).textContent).toBe('Needs you2'));
     expect(chip(/^Needs you/).getAttribute('aria-pressed')).toBe('true');
@@ -147,6 +147,26 @@ describe('the preset views', () => {
     const note = await screen.findByTestId('needs-you-page-note');
     expect(note.textContent).toBe('This view lists the investigations that wait on you. The Needs you page lists all 3 decisions.');
     expect(within(note).getByRole('link', { name: 'Needs you page' }).getAttribute('href')).toBe('/needs-you');
+  });
+
+  // Review 2026-11-23, Y3: the top bar marks a floor of the count with "+",
+  // and the note stated "all 203 decisions".
+  it('states the total of the top bar as a floor when the grid stopped at its group limit', async () => {
+    getNeedsYouCount.mockResolvedValue({ ...COUNT, untriaged_groups: 200, decisions: 203, total: 203, alert_floor: true });
+    mount('/investigations?view=needs_you&range=30d');
+    const note = await screen.findByTestId('needs-you-page-note');
+    expect(note.textContent).toBe(
+      'This view lists the investigations that wait on you. The Needs you page lists at least 203 decisions.',
+    );
+  });
+
+  it('states the total of the top bar as a floor when a part of the count is not read', async () => {
+    getNeedsYouCount.mockResolvedValue({ ...COUNT, leads_needing_decision: null, unknown: ['leads_needing_decision'] });
+    mount('/investigations?view=needs_you&range=30d');
+    const note = await screen.findByTestId('needs-you-page-note');
+    expect(note.textContent).toBe(
+      'This view lists the investigations that wait on you. The Needs you page lists at least 3 decisions.',
+    );
   });
 
   it('states no Needs you note outside the Needs you view', async () => {
@@ -176,19 +196,29 @@ describe('the preset views', () => {
     await waitFor(() => expect(params().get('view')).toBe('failed'));
   });
 
-  it('puts the true positives with the worst impact first', async () => {
+  // WI7: the server sorts by impact across every page, the page keeps the
+  // server order, and the header names the sort.
+  it('asks the server for the impact order and names it in the header', async () => {
     const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
     listInvestigations.mockResolvedValue(
       list([
-        row({ id: 'INV-NEW', verdict: 'true_positive', alertId: 'a1', ts: hoursAgo(1) }),
-        { ...row({ id: 'INV-ATTEMPT', verdict: 'true_positive', alertId: 'a2', ts: hoursAgo(2) }), impact: 'attempted' } as InvestigationRow,
         { ...row({ id: 'INV-OWNED', verdict: 'true_positive', alertId: 'a3', ts: hoursAgo(3) }), impact: 'succeeded' } as InvestigationRow,
+        { ...row({ id: 'INV-ATTEMPT', verdict: 'true_positive', alertId: 'a2', ts: hoursAgo(2) }), impact: 'attempted' } as InvestigationRow,
+        row({ id: 'INV-NEW', verdict: 'true_positive', alertId: 'a1', ts: hoursAgo(1) }),
       ]),
     );
     mount('/investigations?view=true_positives');
     await screen.findByTestId('inv-name-INV-OWNED');
+    expect(lastQuery().sort).toBe('impact');
     const order = screen.getAllByTestId(/^inv-name-/).map((el) => el.getAttribute('data-testid'));
     expect(order).toEqual(['inv-name-INV-OWNED', 'inv-name-INV-ATTEMPT', 'inv-name-INV-NEW']);
+    // One line: the head reads "Impact", and the title holds the full words
+    // (triage-x15).
+    const head = screen.getByRole('button', { name: 'Sort by When' });
+    expect(head.textContent).toContain('Impact');
+    expect(head.textContent).not.toContain('then when');
+    expect(head.getAttribute('title')).toMatch(/^Impact, then when\./);
+    expect(head.className).toContain('whitespace-nowrap');
   });
 
   // NEGATIVE CONTROL. Outside the True positives view the list keeps its
@@ -205,6 +235,38 @@ describe('the preset views', () => {
     await screen.findByTestId('inv-name-INV-OWNED');
     const order = screen.getAllByTestId(/^inv-name-/).map((el) => el.getAttribute('data-testid'));
     expect(order).toEqual(['inv-name-INV-NEW', 'inv-name-INV-OWNED']);
+    expect(lastQuery().sort).toBeUndefined();
+    expect(screen.getByRole('button', { name: 'Sort by When' }).textContent).not.toContain('Impact');
+  });
+
+  // Review 2026-12-06, triage-y4: the Failed view moved the window to 30d,
+  // and a press on All kept 30d with no notice. The window of the analyst
+  // comes back when the analyst leaves the view.
+  it('puts the window of the analyst back when the analyst leaves Failed', async () => {
+    mount('/investigations?range=7d');
+    await screen.findByTestId('inv-name-INV-X');
+    fireEvent.click(chip(/^Failed/));
+    await waitFor(() => expect(daysBack(lastQuery().since)).toBeCloseTo(30, 0));
+    // Needs you owns a window too: the window of the analyst stays saved.
+    fireEvent.click(chip(/^Needs you/));
+    await waitFor(() => expect(lastQuery().needsYou).toBe(true));
+    fireEvent.click(chip(/^All/));
+    await waitFor(() => expect(lastQuery().needsYou).toBeUndefined());
+    await waitFor(() => expect(daysBack(lastQuery().since)).toBeCloseTo(7, 0));
+    expect(params().get('range')).toBe('7d');
+  });
+
+  it('keeps the window on screen when no view set it', async () => {
+    // NEGATIVE CONTROL: True positives owns no window, so All keeps 7d and
+    // puts back no earlier window.
+    mount('/investigations?range=7d');
+    await screen.findByTestId('inv-name-INV-X');
+    fireEvent.click(chip(/^True positives/));
+    await waitFor(() => expect(lastQuery().verdict).toEqual(['true_positive']));
+    fireEvent.click(chip(/^All/));
+    await waitFor(() => expect(lastQuery().verdict ?? []).toEqual([]));
+    await waitFor(() => expect(params().get('view')).toBeNull());
+    expect(daysBack(lastQuery().since)).toBeCloseTo(7, 0);
   });
 
   it('leaves the view with All, and keeps the window', async () => {
@@ -214,6 +276,35 @@ describe('the preset views', () => {
     await waitFor(() => expect(lastQuery().needsYou).toBeUndefined());
     await waitFor(() => expect(params().get('view')).toBeNull());
     expect(daysBack(lastQuery().since)).toBeCloseTo(30, 0);
+  });
+});
+
+// Review 2026-12-06, triage-y5: a true positive in the Needs you view with
+// no action that waits had no line that said what waits.
+describe('the step line of the Needs you view', () => {
+  const rows = () => [
+    row({ id: 'INV-TP', verdict: 'true_positive', pendingActions: 0, waitingActions: [] }),
+    row({ id: 'INV-NMI', verdict: 'needs_more_info', pendingActions: 0, waitingActions: [], alertId: 'ev-2' }),
+    row({ id: 'INV-NULL', verdict: 'true_positive', pendingActions: null, alertId: 'ev-3' }),
+  ];
+
+  it('names Mark as handled for a true positive with no action that waits', async () => {
+    listInvestigations.mockResolvedValue(list(rows()));
+    mount('/investigations?view=needs_you');
+    expect((await screen.findByTestId('needs-you-step-INV-TP')).textContent).toBe(
+      'Mark as handled on the investigation page.',
+    );
+    // NEGATIVE CONTROL: another verdict, and a count that the server did not
+    // read, prove no step.
+    expect(screen.queryByTestId('needs-you-step-INV-NMI')).toBeNull();
+    expect(screen.queryByTestId('needs-you-step-INV-NULL')).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: prints no step line outside the Needs you view', async () => {
+    listInvestigations.mockResolvedValue(list(rows()));
+    mount('/investigations?range=7d');
+    await screen.findByTestId('inv-name-INV-TP');
+    expect(screen.queryByTestId('needs-you-step-INV-TP')).toBeNull();
   });
 });
 
@@ -243,10 +334,13 @@ describe('the preset rules', () => {
     expect(activePreset({ ...off, verdicts: ['true_positive'], pendingOnly: true })).toBeNull();
   });
 
-  it('orders by impact and leaves a row with no impact last', () => {
-    const r = (impact?: string) => ({ ...row({}), ...(impact ? { impact } : {}) }) as InvestigationRow;
-    expect(cmpImpact(r('succeeded'), r('attempted'))).toBeLessThan(0);
-    expect(cmpImpact(r(), r('none'))).toBeGreaterThan(0);
-    expect(cmpImpact(r(), r())).toBe(0);
+  // WI7: the server sorts the true positives by impact across every page.
+  // The console sorted each page of 50 rows under a header that said "When".
+  it('reads the impact order of the server under the default time sort only', () => {
+    expect(impactOrder('true_positives', { key: 'when', dir: 'desc' })).toBe(true);
+    // NEGATIVE CONTROL: another sort, another direction or another view keeps its own order.
+    expect(impactOrder('true_positives', { key: 'when', dir: 'asc' })).toBe(false);
+    expect(impactOrder('true_positives', { key: 'name', dir: 'desc' })).toBe(false);
+    expect(impactOrder(null, { key: 'when', dir: 'desc' })).toBe(false);
   });
 });

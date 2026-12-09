@@ -1,8 +1,10 @@
-import { AtSign, Bell, BookOpen, ChevronsLeft, Crosshair, Globe, History, Inbox, Info, Keyboard, LayoutDashboard, Network, Search, Server, Settings, SlidersHorizontal, Triangle, User, Wrench, Zap } from 'lucide-react';
+import { AtSign, Bell, BookOpen, ChevronsLeft, Crosshair, Globe, History, Inbox, Info, Keyboard, Lightbulb, Network, Search, Server, Settings, SlidersHorizontal, Triangle, User, Wrench, Zap } from 'lucide-react';
+import { Button } from '../components/ui/Button';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getAbout, getAlerts, getConfig, getHealth, getInvestigations, listMachines, searchEntityIndex, signOut } from '../lib/api';
+import { getAbout, getAlerts, getCampaigns, getConfig, getHealth, getInvestigations, getLeads, listMachines, searchEntityIndex, signOut } from '../lib/api';
+import type { CampaignRow, Lead } from '../lib/api';
 import { releaseNotesUrl } from '../lib/docsSite';
 import { buildConfigLayout, keyToSectionId } from '../lib/configLayout';
 import type { ConfigParent } from '../lib/configLayout';
@@ -11,8 +13,11 @@ import {
   SERVER_HIT_GROUP,
   machineHitDetail,
   machineHitLabel,
+  queryWords,
   rowsFor,
+  searchCampaigns,
   searchEntities,
+  searchLeads,
   type QueryResult,
 } from '../lib/paletteSearch';
 import type { AlertGroup, EntitySearchHit, InvestigationRow, MachineRow } from '../lib/types';
@@ -39,6 +44,8 @@ interface Command {
     | 'Domains'
     | 'Addresses'
     | 'Hunts'
+    | 'Campaigns'
+    | 'Leads'
     | 'Rules';
   label: string;
   /** The second line. Two results with the same label read apart on it. */
@@ -48,6 +55,54 @@ interface Command {
 }
 
 const NO_RESULT: QueryResult<never> = { q: '', rows: [] };
+
+/** The first line of an empty list. */
+export const PALETTE_NO_RESULT = 'No result matches the search.';
+
+/** The second line of an empty list: what the search finds. */
+export const PALETTE_FINDS =
+  'The search finds pages, commands, settings, hosts, investigations, alerts, leads, campaigns, and hunts.';
+
+/** A detail part up to this length keeps to one line. A longer part wraps. */
+const DETAIL_PART_NOWRAP = 48;
+
+/**
+ * The second line of a result, one part at a time. A short part such as
+ * "Investigation 01M83KVFP28TV3EKQFS7CKZKBH" keeps to one line, and the line
+ * wraps between the parts. With break-all an id broke in the middle across
+ * two lines (review 2026-12-06, shell-w5).
+ */
+function detailParts(detail: string): ReactNode {
+  const parts = detail.split(' · ');
+  return parts.map((part, i) => (
+    <span key={i}>
+      {i > 0 && ' · '}
+      <span className={part.length <= DETAIL_PART_NOWRAP ? 'whitespace-nowrap' : undefined}>{dataInMono(part)}</span>
+    </span>
+  ));
+}
+
+/** An address, an id of 26 characters or a MAC: the data of a detail line. */
+const DETAIL_DATUM = /(\b\d{1,3}(?:\.\d{1,3}){3}\b|\b[0-9A-Z]{26}\b|\b[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}\b)/g;
+
+/**
+ * The words of a detail line in sans and its data in mono. The whole line
+ * was mono, so words such as "No answer" read as data (walk 3, 2026-12-06,
+ * shell-x15). Mono is for data only.
+ */
+function dataInMono(part: string): ReactNode {
+  const pieces = part.split(DETAIL_DATUM);
+  if (pieces.length === 1) return part;
+  return pieces.map((piece, i) =>
+    i % 2 === 1 ? (
+      <span key={i} data-testid="palette-detail-datum" className="font-mono">
+        {piece}
+      </span>
+    ) : (
+      piece
+    ),
+  );
+}
 
 const SERVER_HIT_ICON: Record<EntitySearchHit['type'], ReactNode> = {
   user: <User size={15} />,
@@ -82,26 +137,31 @@ const SETTINGS_MIN_QUERY = 2;
  * `/config#<id>` always agrees with the id the page actually renders.
  */
 function searchSettings(q: string, layout: ConfigParent[] | null): SettingHit[] {
-  const query = q.trim().toLowerCase();
-  if (!layout || query.length < SETTINGS_MIN_QUERY) return [];
+  if (!layout || q.trim().length < SETTINGS_MIN_QUERY) return [];
+  // Each word matches on its own. A leading "settings" names the page, so it
+  // goes: "settings agent" found nothing, because no row holds the two words
+  // side by side (review 2026-12-06, shell-w5).
+  const all = queryWords(q);
+  const words = all.length > 1 && /^settings?$/.test(all[0]) ? all.slice(1) : all;
+  if (words.length === 0) return [];
+  const has = (text: string) => {
+    const t = text.toLowerCase();
+    return words.every((w) => t.includes(w));
+  };
   const sectionOf = keyToSectionId(layout);
-  // 0 = setting label, 1 = section, 2 = setting key, 3 = help text only.
+  // 0 = setting label, 1 = section, 2 = label, key and section together,
+  // 3 = help text as well.
   const tiers: SettingHit[][] = [[], [], [], []];
   for (const parent of layout) {
     for (const child of parent.children) {
-      if (child.label.toLowerCase().includes(query)) {
+      if (has(child.label)) {
         tiers[1].push({ label: `${child.label} · section`, to: `/config#${child.id}` });
       }
       if (child.kind !== 'group') continue;
       for (const item of child.group.items) {
         const label = item.label || item.key;
-        const tier = label.toLowerCase().includes(query)
-          ? 0
-          : item.key.toLowerCase().includes(query)
-            ? 2
-            : (item.help || '').toLowerCase().includes(query)
-              ? 3
-              : -1;
+        const near = `${label} ${item.key} ${child.label}`;
+        const tier = has(label) ? 0 : has(near) ? 2 : has(`${near} ${item.help || ''}`) ? 3 : -1;
         if (tier < 0) continue;
         tiers[tier].push({
           label: `${label} · ${child.label}`,
@@ -183,20 +243,17 @@ export function CommandPalette() {
       navigate(to);
     };
     return [
-      // The first entry of the sidebar: the one list of every decision.
+      // The order of the sidebar. A new entry of the sidebar needs an entry
+      // here: the list is kept by hand.
       { group: 'Go to', label: 'Needs you', icon: <Inbox size={15} />, run: go('/needs-you') },
-      { group: 'Go to', label: 'Dashboard', icon: <LayoutDashboard size={15} />, run: go('/dashboard') },
+      { group: 'Go to', label: 'Campaigns', icon: <Network size={15} />, run: go('/campaigns') },
       { group: 'Go to', label: 'Alerts', icon: <Triangle size={15} />, run: go('/alerts') },
       { group: 'Go to', label: 'Investigations', icon: <Search size={15} />, run: go('/investigations') },
-      // Screens do not self-register here; the Go-to list is hand-kept in the
-      // sidebar's order, so a new nav entry has to be added in both places.
       { group: 'Go to', label: 'Hosts', icon: <Server size={15} />, run: go('/hosts') },
-      { group: 'Go to', label: 'Notifications', icon: <Bell size={15} />, run: go('/notifications') },
       { group: 'Go to', label: 'Hunts', icon: <Crosshair size={15} />, run: go('/hunts') },
-      // The campaign pages have no side item. The palette is a way in.
-      { group: 'Go to', label: 'Campaigns', icon: <Network size={15} />, run: go('/campaigns') },
-      // Operator group, sidebar order: the hub first, then its three items.
+      // The pages of the Operator entry.
       { group: 'Go to', label: 'Status', icon: <Wrench size={15} />, run: go('/operate') },
+      { group: 'Go to', label: 'Notifications', icon: <Bell size={15} />, run: go('/notifications') },
       { group: 'Go to', label: 'Runbooks', icon: <BookOpen size={15} />, run: go('/runbooks') },
       { group: 'Go to', label: 'Backtest', icon: <History size={15} />, run: go('/backtest') },
       { group: 'Go to', label: 'Settings', icon: <Settings size={15} />, run: go('/config') },
@@ -247,7 +304,15 @@ export function CommandPalette() {
           toggleNav();
         },
       },
-      { group: 'View', label: 'My queue', icon: <Triangle size={15} />, run: go('/alerts?view=mine') },
+      // The entry names the page and the view chip that it opens. "My queue"
+      // was on no page. With authentication off no session owns a group, so
+      // Alerts hides its Mine chip and the entry goes too (walk 3,
+      // 2026-12-06, shell-x9).
+      ...(signedOut
+        ? []
+        : ([
+            { group: 'View', label: 'Alerts: Mine', icon: <Triangle size={15} />, run: go('/alerts?view=mine') },
+          ] satisfies Command[])),
       { group: 'View', label: 'Critical alerts', icon: <Triangle size={15} />, run: go('/alerts?view=critical') },
       // The palette has one term for the decisions that wait: "Needs you"
       // (round "decide once" part 2, OW5). It held "Needs decision" too.
@@ -277,6 +342,11 @@ export function CommandPalette() {
   // The rules with open false positives and the standing rule decisions:
   // each opens the page of its rule decision.
   const [rules, setRules] = useState<RuleTarget[]>([]);
+  // The campaigns and the leads: the palette finds one by number, by title
+  // or by address (review 2026-12-06, shell-w5). Read on each open, as the
+  // investigations are. A failed read means no hit of that type.
+  const [campaigns, setCampaigns] = useState<CampaignRow[]>([]);
+  const [leads, setLeads] = useState<Lead[]>([]);
 
   // Config corpus for the Settings group. Unlike the entity corpus this is
   // fetched ONCE per mount, not per open: it's large, near-static, and
@@ -405,9 +475,21 @@ export function CommandPalette() {
         navigate(r.href);
       },
     }));
-    return [...base, ...hostCmds, ...investigations, ...ruleCmds, ...others, ...alerts, ...hunts, ...settings];
+    // Campaigns and leads sit after the hosts: an address finds its machine,
+    // then the campaign and the leads that name it.
+    const records = [...searchCampaigns(q, campaigns), ...searchLeads(q, leads)].map<Command>((h) => ({
+      group: h.group,
+      label: h.label,
+      detail: h.detail,
+      icon: h.group === 'Campaigns' ? <Network size={15} /> : <Lightbulb size={15} />,
+      run: () => {
+        closePalette();
+        navigate(h.to);
+      },
+    }));
+    return [...base, ...hostCmds, ...records, ...investigations, ...ruleCmds, ...others, ...alerts, ...hunts, ...settings];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, commands, hostResult, indexResult, invs, groups, layout, rules]);
+  }, [q, commands, hostResult, indexResult, invs, groups, layout, rules, campaigns, leads]);
 
   // reset query + selection on open; focus the input; refresh the entity corpus;
   // count into the shared modal stack and restore focus to the opener on close.
@@ -419,6 +501,12 @@ export function CommandPalette() {
     getInvestigations().then(setInvs).catch(() => {});
     getAlerts({ range: '7d' }).then((q) => setGroups(q.groups)).catch(() => {});
     paletteRules().then(setRules).catch(() => {});
+    getCampaigns()
+      .then((c) => setCampaigns(c.rows))
+      .catch(() => {});
+    getLeads('all', { limit: 200 })
+      .then(setLeads)
+      .catch(() => {});
     if (!versionRequested.current) {
       versionRequested.current = true;
       getAbout()
@@ -560,24 +648,24 @@ export function CommandPalette() {
 
   return (
     <>
-      <div onClick={closePalette} className="fixed inset-0 z-[60] bg-[rgba(4,6,9,.55)] backdrop-blur-[2px]" />
+      <div onClick={closePalette} className="fixed inset-0 z-[60] bg-bg/[0.55] backdrop-blur-[2px]" />
       <div
         ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
-        className="fixed left-1/2 top-[84px] z-[61] flex max-h-[calc(100vh-100px)] -translate-x-1/2 animate-fadeUp flex-col overflow-hidden rounded-panel-lg border border-border-input bg-surface-card shadow-palette"
+        className="fixed left-1/2 top-[84px] z-[61] flex max-h-[calc(100vh-100px)] -translate-x-1/2 animate-fadeUp flex-col overflow-hidden rounded-panel border border-border-input bg-surface-card shadow-palette"
         style={{ width: 'min(560px,92vw)' }}
       >
         {bulk ? (
           <div data-testid="palette-bulk-confirm" className="flex min-h-0 flex-col overflow-y-auto">
-            <div className="flex items-center gap-2.5 border-b border-border-2 px-4 py-[13px]">
+            <div className="flex items-center gap-2.5 border-b border-border-2 px-4 py-3">
               <span className="flex text-faint">
                 <Zap size={15} />
               </span>
-              <span className="text-[14px] font-semibold text-text">Investigate untriaged alerts</span>
+              <span className="text-body font-semibold text-text">Investigate untriaged alerts</span>
             </div>
-            <div className="flex flex-col gap-2 px-4 py-3.5 text-[13px] leading-[1.5] text-dim">
+            <div className="flex flex-col gap-2 px-4 py-3.5 text-body leading-[1.5] text-dim">
               <p>
                 soc-ai sweeps the alerts of the last 24 hours. The sweep covers the critical and high
                 alerts and the alerts with no severity.
@@ -593,29 +681,25 @@ export function CommandPalette() {
               ))}
             </div>
             <div className="flex items-center justify-end gap-2 border-t border-border-2 px-3.5 py-2.5">
-              <button
-                ref={cancelRef}
-                type="button"
-                onClick={cancelBulk}
-                className="rounded-control border border-border-2 px-3 py-1.5 text-[12.5px] font-semibold text-dim hover:border-border-strong hover:text-text"
-              >
+              <Button ref={cancelRef} variant="quiet" size="md" onClick={cancelBulk}>
                 Cancel
-              </button>
-              <button
+              </Button>
+              <Button
+                variant="primary"
+                size="md"
                 ref={confirmRef}
                 type="button"
                 onClick={startBulk}
                 disabled={bulk.checking || bulk.blocked.length > 0 || bulk.groups === 0}
                 title={bulk.groups === 0 ? BULK_NOTHING : undefined}
-                className="rounded-control border border-accent bg-accent px-3 py-1.5 text-[12.5px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Investigate
-              </button>
+              </Button>
             </div>
           </div>
         ) : (
         <>
-        <div className="flex items-center gap-2.5 border-b border-border-2 px-4 py-[13px]">
+        <div className="flex items-center gap-2.5 border-b border-border-2 px-4 py-3">
           <span className="flex text-faint">
             <Search size={15} />
           </span>
@@ -627,16 +711,18 @@ export function CommandPalette() {
               setIdx(0);
             }}
             placeholder="Search commands, screens, hosts"
-            className="flex-1 border-none bg-transparent text-[15px] text-text outline-none"
+            className="flex-1 border-none bg-transparent text-lead text-text outline-none"
             role="combobox"
             aria-autocomplete="list"
             aria-controls="palette-listbox"
             aria-expanded={filtered.length > 0}
             aria-activedescendant={filtered[idx] ? `palette-opt-${idx}` : undefined}
           />
-          <kbd className="rounded-[4px] border border-border-input px-1.5 py-px font-mono text-[10px] text-faint">esc</kbd>
+          <kbd className="rounded-chip border border-border-input px-1.5 py-px font-mono text-micro text-faint">esc</kbd>
         </div>
-        <div className="max-h-[344px] min-h-0 flex-1 overflow-y-auto p-1.5" role="listbox" id="palette-listbox" aria-label="Results">
+        {/* The list grows to 60 percent of the window height. Two hunt
+            results filled a list of 344 px (walk 3, 2026-12-06, shell-x15). */}
+        <div className="max-h-[60vh] min-h-0 flex-1 overflow-y-auto p-1.5" role="listbox" id="palette-listbox" aria-label="Results">
           {filtered.map((c, i) => (
             <button
               key={`${c.group}:${c.label}:${c.detail ?? ''}:${i}`}
@@ -645,32 +731,54 @@ export function CommandPalette() {
               aria-selected={i === idx}
               onClick={c.run}
               onMouseMove={() => setIdx(i)}
-              className="flex w-full items-center gap-[11px] rounded-control px-[11px] py-[9px] text-left"
-              style={{ background: i === idx ? '#141b25' : 'transparent' }}
+              className="relative flex w-full items-center gap-3 rounded-control px-3 py-2 text-left"
+              style={{ background: i === idx ? 'rgb(var(--surface-3))' : 'transparent' }}
             >
+              {/* The focus stays in the box, so the fill alone marked the
+                  option that Enter runs, at 1.04 to 1 on the panel. The rail
+                  of the active row marks it (review 2026-12-06, shell-r6). */}
+              {i === idx && (
+                <span
+                  aria-hidden
+                  data-testid="palette-active-rail"
+                  className="absolute inset-y-1.5 left-0 w-0.5 bg-accent"
+                />
+              )}
               <span className="flex w-4 justify-center text-dim">{c.icon}</span>
               <span className="min-w-0 flex-1">
-                <span className="block break-words text-[13.5px] text-text">{c.label}</span>
+                <span className="block break-words text-body text-text">{c.label}</span>
                 {c.detail && (
                   <span
                     data-testid="palette-detail"
-                    className="block break-all font-mono text-[11px] text-faint"
+                    className="block break-words text-meta text-faint"
                   >
-                    {c.detail}
+                    {detailParts(c.detail)}
                   </span>
                 )}
               </span>
-              <span className="rounded-chip border border-border-2 bg-surface-3 px-[7px] py-px font-mono text-[10px] text-faint">
-                {c.group}
-              </span>
+              <span className="flex-none text-meta text-faint">{c.group}</span>
             </button>
           ))}
-          {filtered.length === 0 && <div className="p-[26px] text-center text-[13px] text-faint">No matches</div>}
+          {/* The empty list names what the search finds (walk 3,
+              2026-12-06, shell-x15). */}
+          {filtered.length === 0 && (
+            <div data-testid="palette-empty" className="p-6 text-center text-body text-faint">
+              <p>{PALETTE_NO_RESULT}</p>
+              <p className="mt-1 text-meta">{PALETTE_FINDS}</p>
+            </div>
+          )}
         </div>
-        <div className="flex items-center gap-4 border-t border-border-2 px-3.5 py-[9px] font-mono text-[10.5px] text-faint">
-          <span>↑↓ navigate</span>
-          <span>↵ select</span>
-          <span>esc close</span>
+        {/* The keys are key caps in mono. The words are sans (B4). */}
+        <div className="flex items-center gap-4 border-t border-border-2 px-3.5 py-2 text-meta text-faint">
+          <span>
+            <kbd className="font-mono">↑↓</kbd> navigate
+          </span>
+          <span>
+            <kbd className="font-mono">↵</kbd> select
+          </span>
+          <span>
+            <kbd className="font-mono">esc</kbd> close
+          </span>
         </div>
         </>
         )}

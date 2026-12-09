@@ -49,6 +49,7 @@ ROW_KEYS = {
     "lastEvent",
     "members",
     "alerts",
+    "partyAlerts",
     "decision",
     "waitsSince",
     "state",
@@ -60,6 +61,8 @@ ROW_KEYS = {
     "alertsBehind",
     "lastAlertAt",
     "lastActivity",
+    "endsAt",
+    "decided",
 }
 BRIEF_KEYS = {"machineKey", "name", "address"}
 CAMPAIGN_KEYS = {
@@ -96,6 +99,8 @@ CAMPAIGN_KEYS = {
     "answers",
     "sinceDecision",
     "lastActivity",
+    "endsAt",
+    "huntDue",
 }
 STEP_KEYS = {
     "stage",
@@ -489,6 +494,49 @@ def test_a_grid_read_gives_the_grid_events_and_the_list_row_alerts(client: TestC
     # The arrow counts events, and the investigations stay in runs.
     assert (edge["runs"], edge["alerts"]) == (3, 1072)
     assert _list(client)["rows"][0]["alerts"] == 1072
+    # Both ends of the one pair are parties, so each alert is a party alert.
+    assert _list(client)["rows"][0]["partyAlerts"] == 1072
+
+
+def test_the_list_row_counts_apart_the_alerts_to_a_machine_that_is_no_party(
+    client: TestClient,
+) -> None:
+    """Walk 2026-12-06, objects-w3: a stored read of an earlier set of parties.
+
+    The row said "903 alerts" for a campaign whose alerts all went to a
+    machine that a rebuild dropped. The row now sends the party alerts apart.
+    """
+    _seed_three(client)
+    (row,) = _list(client)["rows"]
+    client.app.state.elastic = _Grid(_grid_answer())
+    _campaign(client, row["id"])
+
+    async def move(db: Any) -> None:
+        held = await db.get(Campaign, row["id"])
+        pairs = [dict(p) for p in held.events["pairs"]]
+        pairs[0]["target"] = "ip:10.99.0.50"
+        held.events = {**held.events, "pairs": pairs}
+        await db.commit()
+
+    _do(client, move)
+    listed = _list(client)["rows"][0]
+    # The count of the read stays, because the close and the case read it.
+    assert listed["alerts"] == 1072
+    assert listed["partyAlerts"] == 0
+
+
+def test_party_alerts_reads_only_a_grid_read() -> None:
+    pairs = [
+        {"source": "ip:a", "target": "ip:b", "alerts": 5},
+        {"source": "ip:a", "target": "ip:x", "alerts": 7},
+        "not a pair",
+    ]
+    grid = {"source": "grid", "alerts": 12, "pairs": pairs}
+    assert service.party_alerts(grid, ["ip:a", "ip:b"]) == 5
+    # NEGATIVE CONTROLS: every end a party, no party row, and no grid read.
+    assert service.party_alerts(grid, ["ip:a", "ip:b", "ip:x"]) == 12
+    assert service.party_alerts(grid, []) == 12
+    assert service.party_alerts({"source": "stored", "alerts": 12}, ["ip:a"]) is None
 
 
 def test_a_rule_that_is_no_confirmed_rule_takes_its_verdict_from_the_store(

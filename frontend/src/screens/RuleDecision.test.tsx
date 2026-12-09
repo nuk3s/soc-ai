@@ -2,7 +2,7 @@
 // the events for each UTC day with the two groups stacked, then the machines,
 // then the two groups with their hold reasons and their samples.
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RuleDecision } from './RuleDecision';
 
@@ -140,7 +140,8 @@ describe('RuleDecision', () => {
     mount();
     const alarm = await screen.findByTestId('rule-true-positives');
     expect(alarm).toHaveTextContent('This rule also holds 1 true positive verdict. Read it before a decision.');
-    expect(alarm.className).toContain('border-danger');
+    // The brief of the page takes the red rail of a threat.
+    expect(screen.getByTestId('rule-brief')).toHaveAttribute('data-tone', 'threat');
     expect(within(alarm).getByRole('link', { name: /Open the investigation/ })).toHaveAttribute(
       'href',
       '/investigation/inv-tp',
@@ -170,6 +171,50 @@ describe('RuleDecision', () => {
     expect(await screen.findByTestId('rule-grid-read')).toHaveTextContent(
       'soc-ai did not read the grid for these alerts yet. Each alert counts as open.',
     );
+  });
+
+  // Finding queue-14: after the last acknowledge the page said "did not read
+  // the grid" and "Unknown" severity about a rule with nothing open.
+  it('states no grid read and no severity when no false positive is open', async () => {
+    const EMPTY = { count: 0, reasons: [], sources: 0, destinations: 0, firstEvent: null, lastEvent: null };
+    vi.mocked(getRuleDecision).mockResolvedValue(
+      ruleDetail({ readAt: null, severity: null, confident: EMPTY, weak: EMPTY }),
+    );
+    mount();
+    await screen.findByTestId('rule-brief');
+    expect(screen.queryByTestId('rule-grid-read')).toBeNull();
+    expect(screen.queryByTestId('severity-tag')).toBeNull();
+    expect(screen.getByTestId('rule-summary')).toHaveTextContent('No open false positive of this rule waits on you.');
+    expect(screen.getByTestId('rule-brief')).toHaveAttribute('data-tone', 'neutral');
+    // The brief states the fact once. The chart, the machines and the two
+    // groups each stated one empty sentence (review 2026-12-06, decide-f12).
+    expect(screen.queryByTestId('rule-day-bars')).toBeNull();
+    expect(screen.queryByTestId('rule-machines')).toBeNull();
+    expect(screen.queryByTestId('rule-group-confident')).toBeNull();
+    expect(screen.queryByTestId('rule-group-weak')).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: a rule with a true positive and no open false positive keeps the chart', async () => {
+    const EMPTY = { count: 0, reasons: [], sources: 0, destinations: 0, firstEvent: null, lastEvent: null };
+    vi.mocked(getRuleDecision).mockResolvedValue(
+      ruleDetail({
+        confident: EMPTY,
+        weak: EMPTY,
+        truePositives: [{ id: 'inv-tp', eventAt: '2026-11-13T22:00:00Z', title: 'ET POLICY Example TLS client' }],
+      }),
+    );
+    mount();
+    expect(await screen.findByTestId('rule-day-bars')).toBeInTheDocument();
+    expect(screen.getByTestId('rule-true-positives')).toBeInTheDocument();
+  });
+
+  // Finding queue-14: the rule page had no way back.
+  it('offers the way back to Needs you above the brief', async () => {
+    mount();
+    const back = await screen.findByTestId('rule-back');
+    expect(back).toHaveAttribute('href', '/needs-you');
+    expect(back).toHaveTextContent(/^Needs you$/);
+    expect(screen.getByTestId('rule-brief')).toHaveAttribute('data-tone', 'waits');
   });
 
   // NEGATIVE CONTROL: a good read states no read time.
@@ -278,5 +323,63 @@ describe('RuleDecision', () => {
     expect(container.querySelector('.truncate, [class*="line-clamp"], .text-ellipsis')).toBeNull();
     expect(forbiddenWords(container)).toEqual([]);
     expect(container.textContent).not.toMatch(/\bkinds?\b/i);
+  });
+});
+
+// Walk 3 2026-12-06, decide-x15: the brief mixed a caps label and a
+// sentence-case head, and the section "Decision" held only the Mute control
+// on a page whose answer is that no decision waits.
+describe('the sections of the rule brief', () => {
+  const EMPTY = { count: 0, reasons: [], sources: 0, destinations: 0, firstEvent: null, lastEvent: null };
+  const DONE = {
+    id: 9,
+    decision: 'acknowledge' as const,
+    by: 'ana',
+    at: '2026-11-14T12:00:00Z',
+    note: null,
+    state: 'done' as const,
+    alerts: 12,
+    failed: 0,
+    endedAt: null,
+    endCause: null,
+  };
+
+  it('names the section Mute when no false positive is open and no decision is in force, and gives the history its own section', async () => {
+    vi.mocked(getRuleDecision).mockResolvedValue(ruleDetail({ confident: EMPTY, weak: EMPTY, history: [DONE] }));
+    mount();
+    const section = await screen.findByTestId('rule-decision-section');
+    expect(section.firstElementChild).toHaveTextContent(/^Mute$/);
+    expect(screen.getByText('Earlier decisions')).toHaveClass('label-caps');
+    expect(screen.getByTestId('rule-history')).toHaveTextContent('ana acknowledged');
+    expect(screen.queryByText('Decisions on this rule')).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: a rule with open false positives keeps the section name Decision', async () => {
+    mount();
+    const section = await screen.findByTestId('rule-decision-section');
+    expect(section.firstElementChild).toHaveTextContent(/^Decision$/);
+    expect(screen.queryByText('Earlier decisions')).toBeNull();
+  });
+});
+
+/** The page that a link opens: it states the path and the router state that
+ *  the link carried (triage-x4). */
+function BackProbe() {
+  const location = useLocation();
+  return <div data-testid="back-probe">{`${location.pathname}|${JSON.stringify(location.state ?? null)}`}</div>;
+}
+
+describe('the back link of the rule page (triage-x4)', () => {
+  it('carries the state of a Back, so the list opens at its place', async () => {
+    render(
+      <MemoryRouter initialEntries={[`/needs-you/rule/${RULE_KEY}`]}>
+        <Routes>
+          <Route path="/needs-you/rule/:ruleKey" element={<RuleDecision />} />
+          <Route path="/needs-you" element={<BackProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByTestId('rule-back'));
+    expect(await screen.findByTestId('back-probe')).toHaveTextContent('/needs-you|{"back":true}');
   });
 });

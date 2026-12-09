@@ -1,20 +1,27 @@
 // Exclude, Include and Undo on the folds of the campaign page. Each row of
 // Investigations has Exclude and an Authorized or an Included chip. Each
 // investigation of "Related, not proven" has Include. The fold Excluded lists
-// the excluded investigations with Undo. Each write states what it writes
-// before the press.
+// the excluded investigations with Include. Each write states what it writes
+// before the press. A withdrawn campaign keeps the fold Excluded (w1, w18).
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../lib/api')>()),
   excludeFromCampaign: vi.fn(),
+  getCampaignExcludeScope: vi.fn(),
   includeInCampaign: vi.fn(),
   undoCampaignOverride: vi.fn(),
 }));
 
-import { excludeFromCampaign, includeInCampaign, undoCampaignOverride, type CampaignDetail } from '../../lib/api';
+import {
+  excludeFromCampaign,
+  getCampaignExcludeScope,
+  includeInCampaign,
+  undoCampaignOverride,
+  type CampaignDetail,
+} from '../../lib/api';
 import { forbiddenWords } from '../../test/analystWords';
 import { CAMPAIGN_AUTHORIZED, CAMPAIGN_WAITS, EXCLUDED_RUN } from '../../test/campaign';
 import { CampaignView } from './CampaignView';
@@ -40,7 +47,12 @@ const openFold = (testId: string, title: string) => {
   return screen.getByTestId(testId);
 };
 
+beforeEach(() => {
+  vi.mocked(getCampaignExcludeScope).mockResolvedValue({ withdraws: false, only: false });
+});
+
 afterEach(() => {
+  vi.mocked(getCampaignExcludeScope).mockReset();
   vi.mocked(excludeFromCampaign).mockReset();
   vi.mocked(includeInCampaign).mockReset();
   vi.mocked(undoCampaignOverride).mockReset();
@@ -71,9 +83,57 @@ describe('the rows of the Investigations fold', () => {
     // NEGATIVE CONTROL: no reason, no request.
     expect(press).toBeDisabled();
     fireEvent.change(within(confirm).getByLabelText('Reason'), { target: { value: ' A backup job. ' } });
+    await waitFor(() => expect(press).toBeEnabled());
+    // NEGATIVE CONTROL: a campaign that other investigations hold gets no withdraw sentence.
+    expect(getCampaignExcludeScope).toHaveBeenCalledWith(CAMPAIGN.id, 'run-seed');
+    expect(screen.queryByTestId('member-exclude-confirm-note')).toBeNull();
     fireEvent.click(press);
     await waitFor(() => expect(onDecided).toHaveBeenCalledWith(CAMPAIGN_WAITS));
     expect(excludeFromCampaign).toHaveBeenCalledWith(CAMPAIGN.id, { runId: 'run-seed', reason: 'A backup job.' });
+  });
+
+  it('states before the press that the exclude withdraws the campaign', async () => {
+    let answer: (s: { withdraws: boolean; only: boolean }) => void = () => {};
+    vi.mocked(getCampaignExcludeScope).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    mount();
+    openFold('fold-investigations', 'Investigations');
+    fireEvent.click(within(screen.getByTestId('member-run-seed')).getByRole('button', { name: /^Exclude/ }));
+    const confirm = screen.getByTestId('member-exclude-confirm');
+    fireEvent.change(within(confirm).getByLabelText('Reason'), { target: { value: 'A test.' } });
+    // The press waits for the scope of the server.
+    expect(within(confirm).getByTestId('member-exclude-confirm-note')).toHaveTextContent(
+      'soc-ai checks what the exclude does to the campaign.',
+    );
+    expect(within(confirm).getByRole('button', { name: 'Exclude' })).toBeDisabled();
+    answer({ withdraws: true, only: true });
+    expect(await within(confirm).findByText('This is the only investigation of the campaign. The campaign is then withdrawn.')).toBeVisible();
+    expect(within(confirm).getByRole('button', { name: 'Exclude' })).toBeEnabled();
+  });
+
+  it('states that the decision then covers no investigation, and that no undo exists', async () => {
+    vi.mocked(getCampaignExcludeScope).mockResolvedValue({ withdraws: true, only: true, decided: true });
+    mount();
+    openFold('fold-investigations', 'Investigations');
+    fireEvent.click(within(screen.getByTestId('member-run-seed')).getByRole('button', { name: /^Exclude/ }));
+    // The note states the read of the scope first, and the answer then
+    // takes its place. The test waits for the answer.
+    await waitFor(() =>
+      expect(within(screen.getByTestId('member-exclude-confirm')).getByTestId('member-exclude-confirm-note')).toHaveTextContent(
+        'This is the only investigation of the campaign. The campaign is then withdrawn. The decision on the campaign then covers no investigation. soc-ai has no undo for a withdrawal.',
+      ),
+    );
+  });
+
+  it('states a withdraw when the other investigations do not hold the campaign', async () => {
+    vi.mocked(getCampaignExcludeScope).mockResolvedValue({ withdraws: true, only: false });
+    mount();
+    openFold('fold-investigations', 'Investigations');
+    fireEvent.click(within(screen.getByTestId('member-run-seed')).getByRole('button', { name: /^Exclude/ }));
+    expect(
+      await within(screen.getByTestId('member-exclude-confirm')).findByText(
+        'No other investigation holds the campaign. The campaign is then withdrawn.',
+      ),
+    ).toBeVisible();
   });
 
   it('offers Undo on an included investigation, with no reason', async () => {
@@ -96,6 +156,7 @@ describe('the rows of the Investigations fold', () => {
     fireEvent.click(within(screen.getByTestId('member-run-seed')).getByRole('button', { name: /^Exclude/ }));
     const confirm = screen.getByTestId('member-exclude-confirm');
     fireEvent.change(within(confirm).getByLabelText('Reason'), { target: { value: 'Noise.' } });
+    await waitFor(() => expect(within(confirm).getByRole('button', { name: 'Exclude' })).toBeEnabled());
     fireEvent.click(within(confirm).getByRole('button', { name: 'Exclude' }));
     expect(await within(confirm).findByRole('alert')).toHaveTextContent('The investigation is already excluded.');
     expect(onDecided).not.toHaveBeenCalled();
@@ -130,7 +191,7 @@ describe('Include and the Excluded fold', () => {
     expect(within(screen.getByTestId('related-session')).queryByRole('button')).toBeNull();
   });
 
-  it('lists the excluded investigations with who, when and the reason, and undoes one', async () => {
+  it('lists the excluded investigations with who, when and the reason, and includes one again', async () => {
     vi.mocked(undoCampaignOverride).mockResolvedValue(CAMPAIGN_WAITS);
     const onDecided = mount();
     const fold = openFold('fold-excluded', 'Excluded');
@@ -139,11 +200,155 @@ describe('Include and the Excluded fold', () => {
     expect(within(row).getByTestId('excluded-words')).toHaveTextContent(
       'analyst-2 excluded it on 2026-11-14 21:30 UTC. Reason: A backup job of the operator.',
     );
-    fireEvent.click(within(row).getByRole('button', { name: /^Undo/ }));
-    expect(screen.getByTestId('excluded-undo-confirm')).toHaveTextContent('Undo clears the exclude.');
-    fireEvent.click(within(screen.getByTestId('excluded-undo-confirm')).getByRole('button', { name: 'Undo' }));
+    // The control reads Include (w18). NEGATIVE CONTROL: no Undo on the row.
+    expect(within(row).queryByRole('button', { name: /^Undo/ })).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: /^Include/ }));
+    expect(screen.getByTestId('excluded-include-confirm')).toHaveTextContent('Include clears the exclude.');
+    fireEvent.click(within(screen.getByTestId('excluded-include-confirm')).getByRole('button', { name: 'Include' }));
     await waitFor(() => expect(onDecided).toHaveBeenCalledWith(CAMPAIGN_WAITS));
     expect(undoCampaignOverride).toHaveBeenCalledWith(CAMPAIGN.id, EXCLUDED_RUN.runId);
     expect(forbiddenWords(fold)).toEqual([]);
+  });
+
+  it('keeps the excluded investigation on a withdrawn campaign as a record, with no Include', () => {
+    const withdrawn: CampaignDetail = {
+      ...CAMPAIGN_WAITS,
+      status: 'withdrawn',
+      state: 'withdrawn',
+      members: [],
+      parties: [],
+      excluded: [EXCLUDED_RUN],
+      changes: [{ id: 4, type: 'excluded', at: EXCLUDED_RUN.at, detail: { runId: EXCLUDED_RUN.runId, by: 'analyst-2' } }],
+    };
+    mount(withdrawn);
+    // The line states the facts and no way back: the server refuses an
+    // Include on a withdrawn campaign (Y1).
+    expect(screen.getByTestId('campaign-withdrawn')).toHaveTextContent(
+      'soc-ai withdrew this campaign. No investigation holds it. soc-ai handles each excluded investigation as an investigation of its own. A new true positive between these machines forms a new campaign.',
+    );
+    expect(screen.getByTestId('campaign-withdrawn')).not.toHaveTextContent('The decision on this campaign');
+    // The fold starts open: it holds the record of who excluded which
+    // investigation, when and why, with a link to the investigation.
+    const fold = screen.getByTestId('fold-excluded');
+    const row = within(fold).getByTestId(`excluded-${EXCLUDED_RUN.runId}`);
+    expect(within(row).getByTestId('excluded-words')).toHaveTextContent(
+      'analyst-2 excluded it on 2026-11-14 21:30 UTC. Reason: A backup job of the operator.',
+    );
+    expect(within(row).getByRole('link', { name: EXCLUDED_RUN.label })).toBeVisible();
+    // No Include and no other control on the record.
+    expect(within(screen.getByTestId('campaign-excluded')).queryByRole('button')).toBeNull();
+    expect(within(fold).queryByTestId('excluded-include')).toBeNull();
+    expect(screen.getByTestId('fold-changes')).toBeInTheDocument();
+    // NEGATIVE CONTROL: a withdrawn campaign draws no graph and no Investigations fold.
+    expect(screen.queryByTestId('fold-investigations')).toBeNull();
+    expect(undoCampaignOverride).not.toHaveBeenCalled();
+  });
+
+  it('states that the decision of a withdrawn campaign covers no investigation', () => {
+    mount({
+      ...CAMPAIGN_AUTHORIZED,
+      status: 'withdrawn',
+      state: 'withdrawn',
+      members: [],
+      parties: [],
+      excluded: [EXCLUDED_RUN],
+    });
+    // The row of the decision states it, beside the stored decision (review
+    // of the design refresh, M6). The line of the withdrawal states the facts.
+    expect(within(screen.getByTestId('campaign-row-decision')).getByTestId('campaign-stored-decision')).toHaveTextContent(
+      'The decision on this campaign covers no investigation.',
+    );
+    expect(screen.getByTestId('campaign-withdrawn')).toHaveTextContent(
+      'soc-ai withdrew this campaign. No investigation holds it. soc-ai handles each excluded investigation as an investigation of its own. A new true positive between these machines forms a new campaign.',
+    );
+    expect(screen.getAllByText(/The decision on this campaign covers no investigation\./)).toHaveLength(1);
+    expect(within(screen.getByTestId('campaign-excluded')).queryByRole('button')).toBeNull();
+  });
+
+  it('states the facts for a withdrawn campaign with no excluded investigation', () => {
+    // NEGATIVE CONTROL: no excluded investigation, no Excluded fold and no Include.
+    mount({ ...CAMPAIGN_WAITS, status: 'withdrawn', state: 'withdrawn', members: [], parties: [], excluded: [] });
+    const line = screen.getByTestId('campaign-withdrawn');
+    expect(line).toHaveTextContent('soc-ai withdrew this campaign. No investigation holds it.');
+    expect(line).not.toHaveTextContent('Include');
+    expect(screen.queryByTestId('fold-excluded')).toBeNull();
+  });
+
+  // The header of the design refresh has a row "Decision in force". A
+  // withdrawn campaign keeps its stored decision, and that row stated "None"
+  // beside the line that the decision covers no investigation.
+  it('names the stored decision of a withdrawn campaign in the row of the decision', () => {
+    mount({
+      ...CAMPAIGN_AUTHORIZED,
+      status: 'withdrawn',
+      state: 'withdrawn',
+      members: [],
+      parties: [],
+      excluded: [EXCLUDED_RUN],
+    });
+    const row = screen.getByTestId('campaign-row-decision');
+    // The row answers what holds now. The stored decision covers no
+    // investigation, and the row states it (review of the design refresh, M6).
+    expect(within(row).getByTestId('campaign-stored-decision').textContent).toBe(
+      'admin authorized this campaign on 2026-11-14 21:00 UTC. The decision on this campaign covers no investigation.',
+    );
+    expect(row).not.toHaveTextContent('None.');
+    // The line of the withdrawal and the bottom line stand once, above the rows.
+    expect(screen.getAllByTestId('campaign-withdrawn')).toHaveLength(1);
+    expect(screen.getByTestId('campaign-rows').contains(screen.getByTestId('campaign-withdrawn'))).toBe(false);
+    expect(screen.queryAllByTestId('campaign-bottom-line').length).toBeLessThanOrEqual(1);
+  });
+
+  it('NEGATIVE CONTROL: the decision of an active campaign states no qualifier', () => {
+    mount(CAMPAIGN_AUTHORIZED);
+    expect(screen.getByTestId('campaign-row-decision')).not.toHaveTextContent('covers no investigation');
+    expect(screen.queryByTestId('campaign-stored-decision')).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: states None for a withdrawn campaign with no decision', () => {
+    mount({ ...CAMPAIGN_WAITS, status: 'withdrawn', state: 'withdrawn', members: [], parties: [], excluded: [] });
+    expect(within(screen.getByTestId('campaign-row-decision')).getByTestId('campaign-no-decision')).toHaveTextContent(
+      'None. The campaign is not active.',
+    );
+    expect(screen.queryByTestId('campaign-stored-decision')).toBeNull();
+  });
+
+  it('keeps empty sections on a merged campaign', () => {
+    // NEGATIVE CONTROL: a merged campaign names the campaign that took it.
+    mount({ ...CAMPAIGN_WAITS, status: 'merged', state: 'merged', mergedInto: 7, excluded: [EXCLUDED_RUN] });
+    expect(screen.queryByTestId('fold-excluded')).toBeNull();
+    expect(screen.queryByTestId('campaign-withdrawn')).toBeNull();
+  });
+});
+
+describe('the hunt that a decision starts', () => {
+  it('states the hunt of the next wake of the loop', () => {
+    mount({ ...CAMPAIGN_WAITS, huntDue: true });
+    expect(screen.getByTestId('campaign-hunt-due')).toHaveTextContent('soc-ai starts a hunt on this campaign.');
+  });
+
+  // The design refresh moved the decision bar into the row of its state. The
+  // line of the hunt goes with the bar, once.
+  it('puts the line under the bar of a campaign that waits, in the row of the wait', () => {
+    mount({ ...CAMPAIGN_WAITS, huntDue: true });
+    expect(within(screen.getByTestId('campaign-row-waits')).getByTestId('campaign-hunt-due')).toBeInTheDocument();
+    expect(screen.getAllByTestId('campaign-hunt-due')).toHaveLength(1);
+    expect(screen.getAllByTestId('campaign-decision')).toHaveLength(1);
+  });
+
+  it('states the hunt of a campaign with a decision in force, in the row of the decision', () => {
+    // A change beyond the authorization starts a hunt that the decision does
+    // not stop (campaign_hunt.refusal).
+    mount({ ...CAMPAIGN_AUTHORIZED, huntDue: true });
+    expect(within(screen.getByTestId('campaign-row-decision')).getByTestId('campaign-hunt-due')).toHaveTextContent(
+      'soc-ai starts a hunt on this campaign.',
+    );
+    expect(screen.getAllByTestId('campaign-hunt-due')).toHaveLength(1);
+  });
+
+  it('states no hunt when none is due, and for an earlier server', () => {
+    // NEGATIVE CONTROL: no due hunt, no line.
+    mount({ ...CAMPAIGN_WAITS, huntDue: false });
+    expect(screen.queryByTestId('campaign-hunt-due')).toBeNull();
   });
 });

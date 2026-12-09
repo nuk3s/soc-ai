@@ -84,9 +84,12 @@ beforeEach(() => {
 describe('HostObservations', () => {
   it('lists every source with its kind, its weight and its lead', async () => {
     mount();
-    await screen.findByText('Observations on this host · last 7 days · 3');
+    await screen.findByRole('heading', { name: 'Observations on this host' });
+    expect(screen.getByText('Last 7d')).toBeTruthy();
 
-    const catalog = screen.getByTestId('observation-1');
+    // The head shows before the read of the rows ends: its name holds no
+    // count since f8ac87d5. The test waits for the first row.
+    const catalog = await screen.findByTestId('observation-1');
     expect(within(catalog).getByText('catalog')).toBeTruthy();
     expect(within(catalog).getByText('no benign baseline')).toBeTruthy();
     expect(within(catalog).getByText('weight 0.94')).toBeTruthy();
@@ -246,5 +249,39 @@ describe('a rate departure', () => {
     expect(screen.getByTestId('observation-statistic-22').textContent).toBe(
       '0 documents from the log source in the hours it stopped. The baseline expects 412 in those hours.',
     );
+  });
+});
+
+// The host page holds the same rows for its header (host page speed,
+// 2026-11-24). The panel sent the same read a second time.
+describe('the read of the page', () => {
+  it('shows the rows of the page and sends no read of its own', async () => {
+    render(
+      <MemoryRouter>
+        <HostObservations entityKey="10.1.2.3" days={1} read={{ data: { days: 1, observations: ROWS }, error: null }} />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole('heading', { name: 'Observations on this host' })).toBeTruthy();
+    expect(screen.getByText('Last 24h')).toBeTruthy();
+    expect(screen.getByTestId('observation-1')).toBeTruthy();
+    expect(getObservations).not.toHaveBeenCalled();
+  });
+
+  it('states the failure of the read of the page', async () => {
+    render(
+      <MemoryRouter>
+        <HostObservations entityKey="10.1.2.3" read={{ data: null, error: new Error('offline') }} />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('Could not read the observations.')).toBeTruthy();
+    expect(getObservations).not.toHaveBeenCalled();
+  });
+
+  it('reads the rows itself with no read of a page', async () => {
+    // NEGATIVE CONTROL: the entity page passes no read, and the panel reads.
+    mount();
+    await screen.findByRole('heading', { name: 'Observations on this host' });
+    expect(screen.getByText('Last 7d')).toBeTruthy();
+    expect(getObservations).toHaveBeenCalledWith('10.1.2.3', 7);
   });
 });

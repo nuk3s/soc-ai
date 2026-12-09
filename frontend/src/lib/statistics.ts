@@ -152,7 +152,7 @@ export function rerunHref(
   entity: string,
   departure: { dimension?: string | null; member?: string | null } = {},
 ): string {
-  return `/hunts?new=1&objective=${encodeURIComponent(rerunObjective(query, entity, departure))}`;
+  return `/hunts?tab=hunts&new=1&objective=${encodeURIComponent(rerunObjective(query, entity, departure))}`;
 }
 
 const QUERY_TIME_RANGE = /@timestamp:\["([^"]+)" TO "([^"]+)"\]/;

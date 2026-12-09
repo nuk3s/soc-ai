@@ -176,6 +176,10 @@ class RunFacts:
     target: str | None = None
     source_address: str | None = None
     target_address: str | None = None
+    # The relay of the activity, for display (:mod:`soc_ai.store.relay`). A
+    # lookup through an internal DNS server has the server here and no
+    # target: the relay is never a party.
+    relay_address: str | None = None
     source_name: str | None = None
     target_name: str | None = None
     source_join: str | None = None
@@ -269,6 +273,7 @@ class RunFacts:
             target=_text(data.get("target")),
             source_address=_text(data.get("source_address")),
             target_address=_text(data.get("target_address")),
+            relay_address=_text(data.get("relay_address")),
             source_name=_text(data.get("source_name")),
             target_name=_text(data.get("target_name")),
             source_join=_text(data.get("source_join")),

@@ -48,7 +48,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 
-from sqlalchemy import Table, bindparam, select, update
+from sqlalchemy import String, Table, bindparam, or_, select, update
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.dossier.resolve import resolve_field
@@ -1067,6 +1068,14 @@ class Membership:
                 out.setdefault(label, None)
         return list(out)
 
+    def labels(self) -> list[str]:
+        """The first label of each name that has more than one label.
+
+        These are the labels that :meth:`entity_keys` asks *label_is_unique*
+        about, by the same rule.
+        """
+        return [label for name in self.names if (label := name.split(".", 1)[0]) and label != name]
+
 
 async def _membership(db: AsyncSession, row: HostMachine, matched: Matched) -> Membership:
     held = (
@@ -1123,19 +1132,24 @@ def _fold(value: str) -> str:
     return value.strip().rstrip(".").casefold()
 
 
+def _row_names(names_json: Any, agent_name: str | None) -> set[str]:
+    """The folded names one machine row answers to: its names and its agent's name."""
+    names = {
+        _fold(str(entry.get("value") or ""))
+        for entry in (names_json or [])
+        if isinstance(entry, dict) and entry.get("value")
+    }
+    if agent_name:
+        names.add(_fold(agent_name))
+    return names
+
+
 async def _live_names(db: AsyncSession) -> dict[int, tuple[HostMachine, set[str]]]:
     """Every live machine with the folded names it answers to, declared ones too."""
     rows = (await db.scalars(select(HostMachine).where(HostMachine.address_count > 0))).all()
     out: dict[int, tuple[HostMachine, set[str]]] = {}
     for row in rows:
-        names = {
-            _fold(str(entry.get("value") or ""))
-            for entry in (row.names_json or [])
-            if isinstance(entry, dict) and entry.get("value")
-        }
-        if row.agent_name:
-            names.add(_fold(row.agent_name))
-        out[row.id] = (row, names)
+        out[row.id] = (row, _row_names(row.names_json, row.agent_name))
     declared = (
         await db.execute(
             select(HostDossier.machine_id, HostDossierField.operator_value)
@@ -1286,12 +1300,105 @@ async def names_held_elsewhere(
     return out
 
 
-async def label_owners(db: AsyncSession) -> dict[str, set[str]]:
-    """Short label -> the live machine keys that answer to it."""
+# The characters outside ASCII whose case fold is ASCII alone: the sharp s
+# folds to "ss", the Kelvin sign to "k", the ligature fi to "fi". A name that
+# holds one answers to an ASCII label that its stored text does not hold, so the
+# filter of :func:`label_owners` asks for each of them. A test derives the set
+# from the Unicode table of the running Python.
+_ASCII_FOLDS = "\u00df\u017f\u1e9e\u212a\ufb00\ufb01\ufb02\ufb03\ufb04\ufb05\ufb06"
+
+
+# The most labels of one machine that the candidate filter of label_owners takes.
+_LABEL_FILTER_MAX = 100
+
+
+def _filterable(label: str) -> bool:
+    """Whether a LIKE on the stored text finds each name whose first label is *label*.
+
+    True for a folded label of printable ASCII. A name that folds to it holds
+    it as text in some case, or holds a character of ``_ASCII_FOLDS``. The JSON
+    text escapes a quote and a backslash, and a list or an object value reads
+    as its Python form: a label with one of those takes the full read.
+    """
+    return (
+        bool(label)
+        and all(" " <= ch <= "~" for ch in label)
+        and '"' not in label
+        and "\\" not in label
+        and label[0] not in "[{"
+    )
+
+
+def _holds_label(column: Any, labels: Iterable[str], *, json_text: bool) -> Any:
+    """SQL: *column* holds one of *labels* in any ASCII case, or a fold character."""
+    terms = [column.icontains(label, autoescape=True) for label in labels]
+    terms += [column.contains(ch, autoescape=True) for ch in _ASCII_FOLDS]
+    if json_text:
+        # The JSON writer escapes a character outside ASCII, as "\u00df".
+        terms += [column.icontains(f"\\u{ord(ch):04x}", autoescape=True) for ch in _ASCII_FOLDS]
+    return or_(*terms)
+
+
+async def label_owners(db: AsyncSession, labels: Iterable[str]) -> dict[str, set[str]]:
+    """Short label -> the live machine keys that answer to it, for *labels* only.
+
+    Each key is a case-folded label of *labels*. A label that no live machine
+    answers to has no key. The store returns the rows whose text holds one of
+    the labels, and the exact rule of :func:`_live_names` and
+    :func:`short_name` runs on those rows. A host page sends twelve entity
+    reads at once. A read of every machine row in each of them took about 6 s
+    on a store of 1866 machines.
+    """
+    wanted = {label.casefold() for label in labels}
+    if not wanted:
+        return {}
+    held: list[tuple[str, set[str]]] = []
+    # Each label adds two LIKE terms to one OR. SQLite refuses an expression
+    # tree deeper than 1000, so a machine with about 490 names made each
+    # entity read of it fail (review 2026-11-25). Such a machine takes the
+    # read of every row.
+    if len(wanted) <= _LABEL_FILTER_MAX and all(_filterable(label) for label in wanted):
+        names_text = sql_cast(HostMachine.names_json, String)
+        rows = (
+            await db.execute(
+                select(
+                    HostMachine.machine_key, HostMachine.names_json, HostMachine.agent_name
+                ).where(
+                    HostMachine.address_count > 0,
+                    or_(
+                        _holds_label(names_text, wanted, json_text=True),
+                        _holds_label(HostMachine.agent_name, wanted, json_text=False),
+                    ),
+                )
+            )
+        ).all()
+        held += [(key, _row_names(names, agent)) for key, names, agent in rows]
+        declared = (
+            await db.execute(
+                select(HostMachine.machine_key, HostDossierField.operator_value)
+                .join(HostDossier, HostDossier.machine_id == HostMachine.id)
+                .join(HostDossierField, HostDossierField.dossier_id == HostDossier.id)
+                .where(
+                    HostMachine.address_count > 0,
+                    HostDossierField.field == "hostname",
+                    HostDossierField.operator_value.is_not(None),
+                    _holds_label(HostDossierField.operator_value, wanted, json_text=False),
+                )
+            )
+        ).all()
+        held += [
+            (key, {_fold(value)})
+            for key, value in declared
+            if isinstance(value, str) and value.strip()
+        ]
+    else:
+        held = [(row.machine_key, names) for row, names in (await _live_names(db)).values()]
     out: dict[str, set[str]] = {}
-    for row, names in (await _live_names(db)).values():
+    for key, names in held:
         for name in names:
-            out.setdefault(short_name(name), set()).add(row.machine_key)
+            label = short_name(name)
+            if label in wanted:
+                out.setdefault(label, set()).add(key)
     return out
 
 
@@ -1308,7 +1415,7 @@ async def entity_expansion(db: AsyncSession, value: str) -> list[str]:
     membership = await resolve_membership(db, text)
     if membership is None:
         return [text]
-    owners = await label_owners(db)
+    owners = await label_owners(db, membership.labels())
 
     def unique(label: str) -> bool:
         return owners.get(label.casefold(), set()) <= {membership.key}

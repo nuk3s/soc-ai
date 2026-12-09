@@ -65,7 +65,7 @@ const CAMPAIGN_ROW = {
   campaign: LINK,
 } as HuntRow;
 
-function renderHunts(at = '/hunts') {
+function renderHunts(at = '/hunts?tab=hunts') {
   return render(
     <MemoryRouter initialEntries={[at]}>
       <DemoProvider demo={false}>

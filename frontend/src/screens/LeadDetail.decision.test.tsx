@@ -27,6 +27,9 @@ import {
   DISMISS_REASON_EFFECT,
   LEAD_ACTION_EFFECT,
   WEIGHT_DECAYED,
+  ACTION_HUNT,
+  ACTION_HUNT_NOW,
+  ACTION_REOPEN,
 } from '../lib/tooltips';
 import { DISMISS_REASONS, REASON_LABEL } from '../components/LeadsStrip';
 import { ShellProvider } from '../shell/ShellContext';
@@ -130,7 +133,18 @@ function mount() {
   );
 }
 
-const stateLine = async () => (await screen.findByTestId('lead-state-sentence')).textContent;
+/** The state of the lead in the words of the brief: why the lead formed, what
+ *  the hunt found and what waits on the analyst (review 2026-12-05, hunt-4).
+ *  The page printed these three as one state line. */
+const briefState = () =>
+  ['lead-why-sentence', 'lead-found-sentence', 'lead-wait-sentence']
+    .map((id) => screen.queryByTestId(id)?.textContent ?? '')
+    .filter(Boolean)
+    .join(' ');
+const stateLine = async () => {
+  await screen.findByTestId('lead-why-sentence');
+  return briefState();
+};
 
 beforeEach(() => {
   vi.mocked(getLead).mockReset().mockResolvedValue(HUNTED as never);
@@ -161,17 +175,19 @@ describe('the state line', () => {
     expect(await stateLine()).toBe(
       'soc-ai saw 1 collapsed rate, 1 new outbound port and 3 rate spikes on adguard2 at ' +
         '192.0.2.33 in 28 days. The newest lead hunt ran 39 days ago and found no threat. ' +
-        'The lead waits on your decision: dismiss it or hunt again.',
+        // The sentence names the acts in the order of the buttons: Read hunt
+        // is the primary of a hunt that answered (round 3, H5).
+        'The lead waits on your decision. Read the hunt, then dismiss the lead or hunt again.',
     );
   });
 
   it('is the first text under the header, before the definitions', async () => {
     mount();
-    const line = await screen.findByTestId('lead-state-sentence');
+    const line = await screen.findByTestId('lead-why-sentence');
     const legend = screen.getByTestId('lead-legend');
     expect(line.compareDocumentPosition(legend) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const effects = screen.getByTestId('lead-action-effects');
-    expect(line.compareDocumentPosition(effects) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The definitions are one closed fold at the end of the page.
+    expect(screen.getByTestId('lead-brief').compareDocumentPosition(legend) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('states that no hunt ran on a new lead, and who decides', async () => {
@@ -213,7 +229,11 @@ describe('the state line', () => {
       dismissed_at: ago(1),
     } as never);
     mount();
-    expect(await stateLine()).toContain('An analyst dismissed the lead. It waits on nothing.');
+    // Round 3, H9: one receipt states the dismissal, with its reason, in
+    // place of the wait sentence.
+    const line = await stateLine();
+    expect(line).not.toContain('An analyst dismissed the lead. It waits on nothing.');
+    expect(screen.getByTestId('lead-dismiss-receipt').textContent).toMatch(/^jordan dismissed lead \d+ at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\. Reason: A known change\./);
   });
 
   it('says a fleet condition lead waits on no decision', async () => {
@@ -256,15 +276,18 @@ describe('the repeats after the close', () => {
   });
 });
 
-describe('one effect line for each button', () => {
+// Review 2026-12-05, hunt-4 and system-18: three lines that explained three
+// buttons stood on the first screen. Each control states its effect in its
+// hover. The one primary of a new lead states its effect in plain view, and
+// the Dismiss form and the Hunt again confirm state theirs (C8, F5).
+describe('one effect for each button', () => {
   const effects = async () => {
-    const box = await screen.findByTestId('lead-action-effects');
-    return within(box)
-      .getAllByTestId(/^lead-action-effect-/)
-      .map((el) => el.textContent);
+    const box = await screen.findByTestId('lead-next');
+    const row = box.querySelector('[data-tour="lead-actions"]') as HTMLElement;
+    return [...row.querySelectorAll('button, a')].map((el) => el.getAttribute('title'));
   };
 
-  it('states the three buttons of a hunted lead, and no hunt verb the lead does not offer', async () => {
+  it('states the three controls of a hunted lead, and no hunt verb the lead does not offer', async () => {
     mount();
     expect(await effects()).toEqual([
       LEAD_ACTION_EFFECT.readHunt,
@@ -278,10 +301,11 @@ describe('one effect line for each button', () => {
     expect(screen.queryByText(/^Hunt this lead\./)).toBeNull();
   });
 
-  it('states the two buttons of a new lead', async () => {
+  it('states the effect of the primary of a new lead in plain view', async () => {
     vi.mocked(getLead).mockResolvedValue(NEW as never);
     mount();
-    expect(await effects()).toEqual([LEAD_ACTION_EFFECT.hunt, LEAD_ACTION_EFFECT.dismiss]);
+    expect(await effects()).toEqual([ACTION_HUNT, LEAD_ACTION_EFFECT.dismiss]);
+    expect(screen.getByTestId('lead-action-effect-hunt').textContent).toBe(LEAD_ACTION_EFFECT.hunt);
     expect(LEAD_ACTION_EFFECT.hunt).toBe(
       'Hunt this lead. soc-ai investigates each threat finding of the hunt and shows the verdicts.',
     );
@@ -290,7 +314,8 @@ describe('one effect line for each button', () => {
   it('states Hunt now on a lead whose hunt is queued', async () => {
     vi.mocked(getLead).mockResolvedValue({ ...NEW, shadow: false, hunt_queued: true } as never);
     mount();
-    expect(await effects()).toEqual([LEAD_ACTION_EFFECT.dismiss, LEAD_ACTION_EFFECT.huntNow]);
+    expect(await effects()).toEqual([LEAD_ACTION_EFFECT.dismiss, ACTION_HUNT_NOW]);
+    expect(screen.queryByTestId('lead-action-effect-hunt')).toBeNull();
   });
 
   it('states Reopen alone on a dismissed lead', async () => {
@@ -301,7 +326,9 @@ describe('one effect line for each button', () => {
       dismissed_at: ago(1),
     } as never);
     mount();
-    expect(await effects()).toEqual([LEAD_ACTION_EFFECT.reopen]);
+    // The undo of the receipt is the one control (round 3, H9).
+    expect(await effects()).toEqual([]);
+    expect(screen.getByRole('button', { name: 'Reopen the lead' }).getAttribute('title')).toBe(ACTION_REOPEN);
   });
 
   it('names the button at the start of each line', () => {
@@ -360,7 +387,10 @@ describe('the mark of a decayed weight', () => {
   it('is in plain view when the live weight is under the weight a lead forms at', async () => {
     mount();
     const mark = await screen.findByTestId('lead-weight-decayed');
-    expect(mark.textContent).toBe('weight decayed to 0.32 · a lead forms at 0.85');
+    // Plain words in sans in the meta line of the brief (review 2026-12-05,
+    // hunt-8).
+    expect(mark.textContent).toBe('The weight fell to 0.32. A lead forms at 0.85.');
+    expect(mark.className).not.toContain('font-mono');
     expect(mark.getAttribute('title')).toBe(WEIGHT_DECAYED);
     // The Scoring toggle is closed. The mark does not wait for it.
     expect(screen.queryByTestId('lead-meta')).toBeNull();
@@ -370,7 +400,7 @@ describe('the mark of a decayed weight', () => {
     for (const weight_now of [0.85, 1.2]) {
       vi.mocked(getLead).mockResolvedValue({ ...HUNTED, weight_now } as never);
       const { unmount } = mount();
-      await screen.findByTestId('lead-state-sentence');
+      await screen.findByTestId('lead-brief');
       expect(screen.queryByTestId('lead-weight-decayed')).toBeNull();
       unmount();
     }
@@ -385,7 +415,7 @@ describe('the mark of a decayed weight', () => {
       weight_now: 0.1,
     } as never);
     mount();
-    await screen.findByTestId('lead-state-sentence');
+    await screen.findByTestId('lead-brief');
     expect(screen.queryByTestId('lead-weight-decayed')).toBeNull();
   });
 });

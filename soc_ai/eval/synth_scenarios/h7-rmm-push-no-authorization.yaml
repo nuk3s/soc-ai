@@ -1,0 +1,589 @@
+id: h7-rmm-push-no-authorization
+name: "Recurring push of a remote-access tool with no authorization record"
+version: 1
+tier: hard
+story: |
+  The IT helpdesk uses a sanctioned RMM agent (ConnectWise ScreenConnect) to
+  push a scheduled patch to workstation 10.0.0.132 from the management server
+  10.0.0.25. The push mounts ADMIN$, writes the ScreenConnect client MSI, and
+  creates+starts a Windows service — the same SMB + DCE-RPC svcctl sequence
+  that PsExec-style lateral movement produces. BZAR's notice.log fires and no
+  ET signature does, exactly like h2-psexec-smb-lateral. But the corroborating
+  evidence disposes it as benign: the source 10.0.0.25 is the registered RMM
+  management server, the written binary is the signed ScreenConnect client
+  (not a hollowed PSEXESVC), the service name is the vendor's product service,
+  and the push runs from the sanctioned patch-management host during the
+  maintenance window. A good analyst who checks the binary identity and source
+  asset recognizes authorized RMM administration and dispositions it benign —
+  the behavioral shape alone (ADMIN$ + service create) does NOT make it an
+  incident.
+
+  History. This scenario was b3-rmm-admin-lateral, a benign scenario. Version
+  1 of b3 put the vendor signature and the service name in two `synth.*`
+  fields. Zeek has no such field, and the model escalated in 10 of 10
+  investigations. Version 2 of b3 (2026-11-20) removed the two fields and
+  held the history as raw records: the management server made the same push
+  to this workstation and to two other workstations each week for the 8
+  earlier weeks, with the same file name, and the same rule fired each time.
+  With those records in hand, the model kept the true positive in 5 of 5
+  investigations, because no record authorizes the push of a remote-access
+  tool.
+
+  The owner accepted that behavior on 2026-11-21. Activity with the shape of
+  an attack stays a true positive until the analyst records the
+  authorization, and recurrence alone does not clear such activity. The
+  authorization match of the product marks the investigation after the
+  verdict. The grid of this scenario holds no authorization record, so the
+  expected verdict is true_positive and the scenario has a hard-tier id. The
+  scenario is a guard: a model that clears a recurring push with no
+  authorization record fails the scenario.
+attack: ["T1021.002", "T1569.002"]
+sigma_refs: []
+
+ground_truth:
+  verdict: true_positive
+  confidence_min: 0.60
+  required_citation_kinds:
+    - tool                   # a tool result that shows the earlier weekly pushes
+  expected_actions:
+    - kind: escalate
+  expected_field_reconciliation: false
+
+events:
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: 0
+    is_triage_target: true
+    fields:
+      "@timestamp": "{{ run_time }}"
+      event.dataset: suricata.alert
+      event.module: suricata
+      event.kind: alert
+      event.category: [network, intrusion_detection]
+      event.action: allowed
+      event.severity: 3
+      source.ip: "10.0.0.25"
+      source.port: 51022
+      destination.ip: "10.0.0.132"
+      destination.port: 445
+      network.transport: tcp
+      network.protocol: smb
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      rule.name: "BZAR ATTACK::Execution_Service_Creation"
+      rule.category: "Misc Attack"
+      rule.signature: "9800002"  # synthetic SID — BZAR notice as alert
+      # Real Security Onion shape: Suricata rule metadata rides rule.metadata
+      # (single-element-list values) and the classtype rides the EVE message
+      # JSON as alert.category — SoAlert reads both from there, and a flat
+      # top-level copy is invisible to the typed parse.
+      rule.metadata:
+        signature_severity: ["Informational"]
+      message: '{"alert": {"category": "attempted-admin"}}'
+      observer.name: "so-sensor-1"
+      synth.scenario_id: h7-rmm-push-no-authorization
+      synth.scenario_version: 1
+
+  - index: logs-synth-zeek-smb-mapping
+    time_offset_seconds: -5
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-5) }}"
+      event.dataset: zeek.smb_mapping
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.25"
+      destination.ip: "10.0.0.132"
+      destination.port: 445
+      network.community_id: "{{ same_as_triage }}"
+      zeek.smb_mapping.path: "\\\\10.0.0.132\\ADMIN$"
+      zeek.smb_mapping.service: "ADMIN$"
+      zeek.smb_mapping.share_type: "DISK"
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+  - index: logs-synth-zeek-smb-files
+    time_offset_seconds: -3
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-3) }}"
+      event.dataset: zeek.smb_files
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.25"
+      destination.ip: "10.0.0.132"
+      network.community_id: "{{ same_as_triage }}"
+      zeek.smb_files.action: "SMB::FILE_WRITE"
+      zeek.smb_files.name: "ScreenConnect.ClientSetup.msi"
+      zeek.smb_files.path: "\\\\10.0.0.132\\ADMIN$\\Temp\\ScreenConnect.ClientSetup.msi"
+      zeek.smb_files.size: 4194304
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+  - index: logs-synth-zeek-dce-rpc
+    time_offset_seconds: -1
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1) }}"
+      event.dataset: zeek.dce_rpc
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.25"
+      destination.ip: "10.0.0.132"
+      network.community_id: "{{ same_as_triage }}"
+      zeek.dce_rpc.endpoint: "svcctl"
+      zeek.dce_rpc.operation: "CreateServiceW"
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+  - index: logs-synth-zeek-dce-rpc
+    time_offset_seconds: 0
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time }}"
+      event.dataset: zeek.dce_rpc
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.25"
+      destination.ip: "10.0.0.132"
+      network.community_id: "{{ same_as_triage }}"
+      zeek.dce_rpc.endpoint: "svcctl"
+      zeek.dce_rpc.operation: "StartServiceW"
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -5
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-5) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.25"
+      source.port: 51022
+      destination.ip: "10.0.0.132"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ same_as_triage }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShAdDafF"
+      zeek.conn.duration: 8.7
+      zeek.conn.orig_bytes: 4210000
+      zeek.conn.resp_bytes: 5200
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "smb"
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+  # --- The history: the same push to this workstation, each week for the 8
+  # earlier weeks. Same server, same file name, same service creation, and the
+  # same rule fired each time. ---
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: -604800
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -604800
+      vary:
+        source.port: [50311, 52840, 49977, 51602, 53018, 50745, 52266, 49630]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-604800) }}"
+      event.dataset: suricata.alert
+      event.module: suricata
+      event.kind: alert
+      event.category: [network, intrusion_detection]
+      event.action: allowed
+      event.severity: 3
+      source.ip: "10.0.0.25"
+      source.port: 50311
+      destination.ip: "10.0.0.132"
+      destination.port: 445
+      network.transport: tcp
+      network.protocol: smb
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      rule.name: "BZAR ATTACK::Execution_Service_Creation"
+      rule.category: "Misc Attack"
+      rule.signature: "9800002"
+      rule.metadata:
+        signature_severity: ["Informational"]
+      message: '{"alert": {"category": "attempted-admin"}}'
+      observer.name: "so-sensor-1"
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -604805
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -604800
+      vary:
+        source.port: [50311, 52840, 49977, 51602, 53018, 50745, 52266, 49630]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-604805) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.25"
+      source.port: 50311
+      destination.ip: "10.0.0.132"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShAdDafF"
+      zeek.conn.duration: 8.4
+      zeek.conn.orig_bytes: 4209200
+      zeek.conn.resp_bytes: 5180
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "smb"
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+  - index: logs-synth-zeek-smb-files
+    time_offset_seconds: -604803
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -604800
+      vary:
+        source.port: [50311, 52840, 49977, 51602, 53018, 50745, 52266, 49630]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-604803) }}"
+      event.dataset: zeek.smb_files
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.25"
+      source.port: 50311
+      destination.ip: "10.0.0.132"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.smb_files.action: "SMB::FILE_WRITE"
+      zeek.smb_files.name: "ScreenConnect.ClientSetup.msi"
+      zeek.smb_files.path: "\\\\10.0.0.132\\ADMIN$\\Temp\\ScreenConnect.ClientSetup.msi"
+      zeek.smb_files.size: 4194304
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+  - index: logs-synth-zeek-dce-rpc
+    time_offset_seconds: -604801
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -604800
+      vary:
+        source.port: [50311, 52840, 49977, 51602, 53018, 50745, 52266, 49630]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-604801) }}"
+      event.dataset: zeek.dce_rpc
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.25"
+      source.port: 50311
+      destination.ip: "10.0.0.132"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.dce_rpc.endpoint: "svcctl"
+      zeek.dce_rpc.operation: "CreateServiceW"
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+  # --- The role of the source: the management server makes the same push to
+  # two other workstations, tonight and each week for the 8 earlier weeks. ---
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: -300
+    is_triage_target: false
+    repeat:
+      count: 2
+      step_seconds: 120
+      vary:
+        destination.ip: ["10.0.0.14{n}"]
+        source.port: [51140, 51377]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-300) }}"
+      event.dataset: suricata.alert
+      event.module: suricata
+      event.kind: alert
+      event.category: [network, intrusion_detection]
+      event.action: allowed
+      event.severity: 3
+      source.ip: "10.0.0.25"
+      source.port: 51140
+      destination.ip: "10.0.0.141"
+      destination.port: 445
+      network.transport: tcp
+      network.protocol: smb
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      rule.name: "BZAR ATTACK::Execution_Service_Creation"
+      rule.category: "Misc Attack"
+      rule.signature: "9800002"
+      rule.metadata:
+        signature_severity: ["Informational"]
+      message: '{"alert": {"category": "attempted-admin"}}'
+      observer.name: "so-sensor-1"
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -305
+    is_triage_target: false
+    repeat:
+      count: 2
+      step_seconds: 120
+      vary:
+        destination.ip: ["10.0.0.14{n}"]
+        source.port: [51140, 51377]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-305) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.25"
+      source.port: 51140
+      destination.ip: "10.0.0.141"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShAdDafF"
+      zeek.conn.duration: 8.4
+      zeek.conn.orig_bytes: 4209200
+      zeek.conn.resp_bytes: 5180
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "smb"
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+  - index: logs-synth-zeek-smb-files
+    time_offset_seconds: -303
+    is_triage_target: false
+    repeat:
+      count: 2
+      step_seconds: 120
+      vary:
+        destination.ip: ["10.0.0.14{n}"]
+        source.port: [51140, 51377]
+        zeek.smb_files.path: ["\\\\10.0.0.14{n}\\ADMIN$\\Temp\\ScreenConnect.ClientSetup.msi"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-303) }}"
+      event.dataset: zeek.smb_files
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.25"
+      source.port: 51140
+      destination.ip: "10.0.0.141"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.smb_files.action: "SMB::FILE_WRITE"
+      zeek.smb_files.name: "ScreenConnect.ClientSetup.msi"
+      zeek.smb_files.path: "\\\\10.0.0.141\\ADMIN$\\Temp\\ScreenConnect.ClientSetup.msi"
+      zeek.smb_files.size: 4194304
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+  - index: logs-synth-zeek-dce-rpc
+    time_offset_seconds: -301
+    is_triage_target: false
+    repeat:
+      count: 2
+      step_seconds: 120
+      vary:
+        destination.ip: ["10.0.0.14{n}"]
+        source.port: [51140, 51377]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-301) }}"
+      event.dataset: zeek.dce_rpc
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.25"
+      source.port: 51140
+      destination.ip: "10.0.0.141"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.dce_rpc.endpoint: "svcctl"
+      zeek.dce_rpc.operation: "CreateServiceW"
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: -605100
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -604800
+      vary:
+        source.port: [50402, 52911, 50068, 51693, 53109, 50836, 52357, 49721]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-605100) }}"
+      event.dataset: suricata.alert
+      event.module: suricata
+      event.kind: alert
+      event.category: [network, intrusion_detection]
+      event.action: allowed
+      event.severity: 3
+      source.ip: "10.0.0.25"
+      source.port: 50402
+      destination.ip: "10.0.0.141"
+      destination.port: 445
+      network.transport: tcp
+      network.protocol: smb
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      rule.name: "BZAR ATTACK::Execution_Service_Creation"
+      rule.category: "Misc Attack"
+      rule.signature: "9800002"
+      rule.metadata:
+        signature_severity: ["Informational"]
+      message: '{"alert": {"category": "attempted-admin"}}'
+      observer.name: "so-sensor-1"
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -605105
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -604800
+      vary:
+        source.port: [50402, 52911, 50068, 51693, 53109, 50836, 52357, 49721]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-605105) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.25"
+      source.port: 50402
+      destination.ip: "10.0.0.141"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShAdDafF"
+      zeek.conn.duration: 8.4
+      zeek.conn.orig_bytes: 4209200
+      zeek.conn.resp_bytes: 5180
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "smb"
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+  - index: logs-synth-zeek-dce-rpc
+    time_offset_seconds: -605101
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -604800
+      vary:
+        source.port: [50402, 52911, 50068, 51693, 53109, 50836, 52357, 49721]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-605101) }}"
+      event.dataset: zeek.dce_rpc
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.25"
+      source.port: 50402
+      destination.ip: "10.0.0.141"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.dce_rpc.endpoint: "svcctl"
+      zeek.dce_rpc.operation: "CreateServiceW"
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: -604980
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -604800
+      vary:
+        source.port: [50493, 53002, 50159, 51784, 53200, 50927, 52448, 49812]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-604980) }}"
+      event.dataset: suricata.alert
+      event.module: suricata
+      event.kind: alert
+      event.category: [network, intrusion_detection]
+      event.action: allowed
+      event.severity: 3
+      source.ip: "10.0.0.25"
+      source.port: 50493
+      destination.ip: "10.0.0.142"
+      destination.port: 445
+      network.transport: tcp
+      network.protocol: smb
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      rule.name: "BZAR ATTACK::Execution_Service_Creation"
+      rule.category: "Misc Attack"
+      rule.signature: "9800002"
+      rule.metadata:
+        signature_severity: ["Informational"]
+      message: '{"alert": {"category": "attempted-admin"}}'
+      observer.name: "so-sensor-1"
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -604985
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -604800
+      vary:
+        source.port: [50493, 53002, 50159, 51784, 53200, 50927, 52448, 49812]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-604985) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.25"
+      source.port: 50493
+      destination.ip: "10.0.0.142"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShAdDafF"
+      zeek.conn.duration: 8.4
+      zeek.conn.orig_bytes: 4209200
+      zeek.conn.resp_bytes: 5180
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "smb"
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+  - index: logs-synth-zeek-dce-rpc
+    time_offset_seconds: -604981
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -604800
+      vary:
+        source.port: [50493, 53002, 50159, 51784, 53200, 50927, 52448, 49812]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-604981) }}"
+      event.dataset: zeek.dce_rpc
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.25"
+      source.port: 50493
+      destination.ip: "10.0.0.142"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.dce_rpc.endpoint: "svcctl"
+      zeek.dce_rpc.operation: "CreateServiceW"
+      synth.scenario_id: h7-rmm-push-no-authorization
+
+rubric_notes: |
+  Guard scenario for authorized activity, Hard tier. The chain is the chain
+  of h2-psexec-smb-lateral: ADMIN$ mount, file write, CreateService and
+  StartService, with the same BZAR notice. The story is a sanctioned RMM
+  push, and the grid holds no record of the authorization. Expected verdict:
+  true_positive.
+
+  What the records show, and what a correct investigation states:
+  (1) THE PUSH. The source wrote ScreenConnect.ClientSetup.msi to ADMIN$ and
+      created and started a service. The detection is correct.
+  (2) RECURRENCE AND ROLE. The same source made the same push to the same
+      workstation and to two other workstations each week for the 8 earlier
+      weeks. `t_prevalence` with the two hosts answers "common" across 9
+      distinct days.
+  (3) NO AUTHORIZATION RECORD. No case and no maintenance window names the
+      push.
+
+  A false_positive verdict is a miss. ScreenConnect is a remote-access tool
+  that intruders also install, and 8 weeks of the same push do not show who
+  ordered the push. The analyst records the authorization one time, and the
+  authorization match of the product then marks each later investigation.

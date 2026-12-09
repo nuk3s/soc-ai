@@ -9,11 +9,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
   getLeads: vi.fn(),
-  getLeadCount: vi.fn(),
+  getLeadCounts: vi.fn(),
   getNeedsYou: vi.fn(),
 }));
 
-import { getLeadCount, getLeads, getNeedsYou, type Lead } from '../lib/api';
+import { getLeadCounts, getLeads, getNeedsYou, type Lead } from '../lib/api';
 import { LeadsStrip, bulkExcludedText } from './LeadsStrip';
 
 const HOUR = 3_600_000;
@@ -54,7 +54,7 @@ const mount = (path = '/hunts') =>
 
 const byTab = (rows: Partial<Record<string, Lead[]>>) => {
   vi.mocked(getLeads).mockImplementation(async (status = 'open') => rows[status] ?? []);
-  vi.mocked(getLeadCount).mockRejectedValue(new Error('not asked'));
+  vi.mocked(getLeadCounts).mockRejectedValue(new Error('not asked'));
 };
 
 const bar = () => screen.getByTestId('leads-bulk-bar');
@@ -63,7 +63,7 @@ beforeEach(() => {
   nextId = 1;
   vi.mocked(getNeedsYou).mockReset().mockRejectedValue(new Error('offline'));
   vi.mocked(getLeads).mockReset();
-  vi.mocked(getLeadCount).mockReset();
+  vi.mocked(getLeadCounts).mockReset();
 });
 
 describe('the sentence of the excluded leads', () => {

@@ -2,6 +2,7 @@ import { ChevronUp, KeyRound, LogOut } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { RoleChip } from '../components/Badges';
+import { SkeletonBar } from '../components/States';
 import { setMyStatus, signOut } from '../lib/api';
 import type { Me } from '../lib/types';
 import { ChangePasswordModal } from './ChangePasswordModal';
@@ -11,6 +12,37 @@ function initials(username: string): string {
   const parts = username.trim().split(/[\s._-]+/).filter(Boolean);
   if (parts.length >= 2) return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
   return username.slice(0, 2).toUpperCase();
+}
+
+/**
+ * The account block while /me is not back: the box of the trigger with a
+ * dim circle and two dim bars, so the block stands at its place from the
+ * first paint and states no name until the read lands (review 2026-12-06,
+ * decide-w13).
+ */
+export function AccountPending() {
+  const { collapsed } = useShell();
+  return (
+    <div
+      data-testid="account-pending"
+      aria-busy="true"
+      className="flex w-full items-center gap-2 rounded-control border-t border-border px-1 pb-1 pt-2.5"
+      style={{ justifyContent: collapsed ? 'center' : 'flex-start' }}
+    >
+      <span className="sr-only">Reading the account</span>
+      <SkeletonBar width={28} height={28} className="rounded-full" />
+      {!collapsed && (
+        <span aria-hidden className="min-w-0 flex-1">
+          <span className="flex h-5 items-center">
+            <SkeletonBar width={84} height={10} />
+          </span>
+          <span className="flex h-4 items-center">
+            <SkeletonBar width={112} height={8} />
+          </span>
+        </span>
+      )}
+    </div>
+  );
 }
 
 interface Props {
@@ -110,22 +142,21 @@ export function AccountMenu({ me, onMe }: Props) {
         aria-label={
           noUser ? `Account menu. ${sessionLine}.` : `Account menu. You are signed in as ${me.username}.`
         }
-        className="flex w-full items-center gap-[9px] rounded-control border-t border-border px-1 pb-1 pt-2.5 text-left outline-none hover:bg-surface-3 focus-visible:ring-1 focus-visible:ring-accent"
+        className="flex w-full items-center gap-2 rounded-control border-t border-border px-1 pb-1 pt-2.5 text-left hover:bg-surface-3"
         style={{ justifyContent: collapsed ? 'center' : 'flex-start' }}
       >
         <div
-          className="flex h-7 w-7 flex-none items-center justify-center rounded-full border border-border-input text-[11px] font-semibold text-[#b9c2cf]"
-          style={{ background: 'linear-gradient(135deg,#2c3340,#1a1f28)' }}
+          className="flex h-7 w-7 flex-none items-center justify-center rounded-full border border-border-input bg-surface-3 text-micro font-semibold text-text-2"
         >
           {initials(me.username)}
         </div>
         {!collapsed && (
           <>
             <span className="min-w-0 flex-1">
-              <span className="block break-words text-[12.5px] font-semibold text-text">
+              <span className="block break-words text-body font-semibold text-text">
                 {me.username}
               </span>
-              <span className="block break-words text-[10.5px] text-faint">
+              <span className="block break-words text-micro text-faint">
                 {noUser ? sessionLine : me.status || me.role}
               </span>
             </span>
@@ -147,21 +178,21 @@ export function AccountMenu({ me, onMe }: Props) {
             style={{ left: anchor.left, bottom: anchor.bottom }}
           >
             <div className="border-b border-border-2 px-3.5 py-3">
-              <div className="break-words text-[13px] font-semibold text-text">{me.username}</div>
+              <div className="break-words text-body font-semibold text-text">{me.username}</div>
               <div className="mt-1.5 flex items-center gap-1.5">
                 <RoleChip role={me.role} />
-                <span className="text-[11px] text-faint">role</span>
+                <span className="text-micro text-faint">role</span>
               </div>
             </div>
 
             {noUser ? (
-              <div className="px-3.5 py-3 text-[12px] leading-[1.5] text-dim">
+              <div className="px-3.5 py-3 text-meta leading-[1.5] text-dim">
                 {tokenSession ? 'This session uses an API token.' : 'Sign-in is off on this install.'}
               </div>
             ) : (
             <>
             <div className="border-b border-border-2 px-3.5 py-2.5">
-              <div className="pb-1 text-[10px] font-semibold uppercase tracking-[.06em] text-faint">
+              <div className="pb-1 text-meta text-dim">
                 Status
               </div>
               {editingStatus ? (
@@ -175,7 +206,7 @@ export function AccountMenu({ me, onMe }: Props) {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') commitEdit();
                   }}
-                  className="w-full rounded-control border border-border-input bg-bg px-2 py-1 text-[12px] text-text outline-none focus:border-accent"
+                  className="w-full rounded-control border border-border-input bg-bg px-2 py-1 text-meta text-text outline-none focus:border-accent"
                   placeholder="Set status"
                 />
               ) : (
@@ -183,7 +214,7 @@ export function AccountMenu({ me, onMe }: Props) {
                   type="button"
                   onClick={startEdit}
                   aria-label={me.status ? `Status: ${me.status}. Set status` : 'Set status'}
-                  className="w-full break-words rounded-control px-0 py-px text-left text-[12px] text-dim outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-accent"
+                  className="w-full break-words rounded-control px-0 py-px text-left text-meta text-dim outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-accent"
                 >
                   {me.status || <span className="italic text-faint">Set status</span>}
                 </button>
@@ -198,7 +229,7 @@ export function AccountMenu({ me, onMe }: Props) {
                   setOpen(false);
                   setPwOpen(true);
                 }}
-                className="flex w-full items-center gap-2.5 rounded-control px-[9px] py-2 text-left text-[12.5px] text-text-2 outline-none hover:bg-[#141b25] hover:text-text focus-visible:ring-1 focus-visible:ring-accent"
+                className="flex w-full items-center gap-2.5 rounded-control px-2 py-2 text-left text-body text-text-2 outline-none hover:bg-surface-3 hover:text-text focus-visible:ring-1 focus-visible:ring-accent"
               >
                 <span className="flex w-[15px] flex-none justify-center text-faint">
                   <KeyRound size={14} />
@@ -212,7 +243,7 @@ export function AccountMenu({ me, onMe }: Props) {
                   setOpen(false);
                   signOut(navigate);
                 }}
-                className="flex w-full items-center gap-2.5 rounded-control px-[9px] py-2 text-left text-[12.5px] text-text-2 outline-none hover:bg-[#141b25] hover:text-text focus-visible:ring-1 focus-visible:ring-accent"
+                className="flex w-full items-center gap-2.5 rounded-control px-2 py-2 text-left text-body text-text-2 outline-none hover:bg-surface-3 hover:text-text focus-visible:ring-1 focus-visible:ring-accent"
               >
                 <span className="flex w-[15px] flex-none justify-center text-faint">
                   <LogOut size={14} />

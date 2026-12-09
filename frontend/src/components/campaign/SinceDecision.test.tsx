@@ -155,17 +155,20 @@ describe('the authorization and the hunt of a reopen (W1)', () => {
       id: 'hunt-reopen',
       startedAt: '2026-11-18T13:05:00Z',
       status: 'complete',
-      outcome: '1 confirmed · 1 false positive · 0 not judged · of 2 threat findings',
+      outcome: '1 confirmed · 1 false positive · 0 need more info · of 2 threat findings',
     };
     expect(sinceReopenHuntSentence(hunt)).toBe(
-      'The reopen started the hunt of 2026-11-18 13:05 UTC: 1 confirmed · 1 false positive · 0 not judged · of 2 threat findings.',
+      'The reopen started the hunt of 2026-11-18 13:05 UTC: 1 confirmed · 1 false positive · 0 need more info · of 2 threat findings.',
     );
     expect(sinceReopenHuntSentence({ ...hunt, status: 'running', outcome: null })).toBe(
       'The reopen started the hunt of 2026-11-18 13:05 UTC. The hunt runs.',
     );
     const answer = { huntId: 'hunt-schedule', huntAt: '2026-11-18T18:41:00Z', starter: 'schedule', outcome: 'no_new_event' as const, findingOrdinal: null, findingTitle: null };
     view(<CampaignView campaign={{ ...REOPENED, sinceDecision: { ...SINCE, reopenHunt: hunt }, answers: [answer] }} />);
-    const bar = screen.getByTestId('campaign-decision');
+    // The lines of the earlier decision sit in the part "Decision in force"
+    // of the header (review 2026-12-06: the aside stood twice as tall as the
+    // main column).
+    const bar = screen.getByTestId('campaign-row-decision');
     const line = within(bar).getByTestId('campaign-since-reopen-hunt');
     expect(line).toHaveTextContent(sinceReopenHuntSentence(hunt));
     expect(within(line).getByRole('link', { name: 'Open the hunt' })).toHaveAttribute('href', '/hunts/hunt-reopen');
@@ -185,21 +188,40 @@ describe('the authorization and the hunt of a reopen (W1)', () => {
 });
 
 describe('the campaign page of a campaign that opened again', () => {
-  it('states the earlier decision and the new facts above the line of the wait', () => {
+  it('states the earlier decision and the new facts under the line of the wait and the decisions', () => {
     view(<CampaignView campaign={REOPENED} />);
+    // The lines of the earlier decision sit in the part "Decision in force",
+    // and the line of the wait and the decisions sit in the aside (review
+    // 2026-12-06).
+    const part = screen.getByTestId('campaign-row-decision');
     const bar = screen.getByTestId('campaign-decision');
-    const since = within(bar).getByTestId('campaign-since');
+    expect(screen.getByTestId('campaign-row-waits').contains(bar)).toBe(true);
+    const since = within(part).getByTestId('campaign-since');
+    expect(within(bar).queryByTestId('campaign-since')).toBeNull();
     expect(within(since).getByTestId('campaign-since-chip')).toHaveTextContent('Opened again');
     expect(within(since).getByTestId('campaign-since-earlier')).toHaveTextContent(
       'Opened again on 2026-11-18 13:02 UTC by new activity. casey closed it on 2026-11-15: Test that is over. Note of the decision: The red team ended the test.',
     );
     expect(within(since).getByTestId('campaign-since-new')).toHaveTextContent(sinceNewSentence(SINCE));
     expect(within(since).getByTestId('campaign-since-stage')).toHaveTextContent('The stage did not change.');
-    // The facts come before the line of the wait.
+    // The chip states the cause of the wait in the neutral tone: the rail
+    // and the aside carry the wait (objects-r3).
+    expect(within(since).getByTestId('campaign-since-chip')).toHaveAttribute('data-tone', 'neutral');
     const wait = within(bar).getByTestId('campaign-decision-state');
-    expect(since.compareDocumentPosition(wait) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(wait).toHaveTextContent('This campaign waits on your decision since 2026-11-18 13:02 UTC.');
+    expect(within(bar).getByTestId('campaign-decisions')).toBeInTheDocument();
+    // The wait starts at the reopen, and the line "Opened again on ..."
+    // states that time. The wait line states no second copy (walk
+    // 2026-12-06, objects-w5 and shell-w7).
+    expect(wait.textContent).toBe('This campaign waits on your decision.');
     expect(forbiddenWords(bar)).toEqual([]);
+  });
+
+  it('keeps the time of a wait that starts before the reopen', () => {
+    // NEGATIVE CONTROL: a wait that does not start at the reopen states its time.
+    view(<CampaignView campaign={{ ...REOPENED, waitsSince: '2026-11-18T12:00:00Z' }} />);
+    expect(screen.getByTestId('campaign-decision-state')).toHaveTextContent(
+      'This campaign waits on your decision since 2026-11-18 12:00 UTC.',
+    );
   });
 
   it('opens exactly the new investigations, each with the chip New', () => {

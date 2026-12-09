@@ -20,7 +20,7 @@ export function AnalyticPins({
     <div
       data-testid={testId}
       role="alert"
-      className="mt-1.5 rounded-control border px-2.5 py-1.5 text-[11.5px] text-warn"
+      className="mt-1.5 rounded-control border px-2.5 py-1.5 text-meta text-warn"
       style={{ borderColor: 'rgba(245,166,35,.35)', background: 'rgba(245,166,35,.06)' }}
     >
       <div className="font-semibold">{label}</div>

@@ -100,7 +100,7 @@ export function TourProvider({
   children: ReactNode;
   timings?: TourTimings;
 }) {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const session = useSession();
   const demo = useDemo();
   const shell = useOptionalShell();
@@ -121,6 +121,9 @@ export function TourProvider({
   runningRef.current = running;
   const pathRef = useRef(pathname);
   pathRef.current = pathname;
+  // The tab of a page with tabs is in the address. Each tab has its own tour.
+  const searchRef = useRef(search);
+  searchRef.current = search;
   const stepRef = useRef<TourStep | null>(null);
   const loading = useRef<Promise<void> | null>(null);
   const writes = useRef<Promise<unknown>>(Promise.resolve());
@@ -129,7 +132,7 @@ export function TourProvider({
   // until the route changes.
   const exhausted = useRef(new Set<string>());
 
-  const pageTour = pageTourFor(pathname);
+  const pageTour = pageTourFor(pathname, search);
 
   // The state is read on first need: the auto-start, the menu, or the end of
   // a tour. A need before /me answers waits for it.
@@ -227,7 +230,7 @@ export function TourProvider({
   const startPageTour = useCallback(
     (returnFocus: HTMLElement | null = null) => {
       ensureLoaded();
-      const tour = pageTourFor(pathRef.current);
+      const tour = pageTourFor(pathRef.current, searchRef.current);
       if (tour) openNow(tour, returnFocus);
     },
     [ensureLoaded, openNow],

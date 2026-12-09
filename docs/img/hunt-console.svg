@@ -17,7 +17,7 @@
 
   <!-- title -->
   <circle cx="34" cy="34" r="6" fill="#4b8bf5"/>
-  <text x="50" y="38" class="h" font-size="16">Hunt Console</text>
+  <text x="50" y="38" class="h" font-size="16">Hunts</text>
   <text x="182" y="38" class="dim">a hunt is broader than one alert — objective in, findings + narrative out</text>
 
   <!-- Stage 1: objective -->

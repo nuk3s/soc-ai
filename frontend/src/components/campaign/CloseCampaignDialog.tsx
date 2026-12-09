@@ -1,5 +1,5 @@
-import { useEffect, useId, useState } from 'react';
-import { AlertTriangle, X } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import {
   closeCampaign,
   getCampaignCloseScope,
@@ -21,12 +21,18 @@ import {
   acknowledgeLabel,
   closeReasonLabel,
   closeWritesSentence,
+  alertCounts,
+  outsideMachines,
   scopeCappedSentence,
+  scopeGapSentence,
+  scopeOutsideSentence,
 } from '../../lib/campaignWords';
 import { demoBlocked, useDemo } from '../../lib/demo';
 import { Spinner } from '../States';
+import { Button } from '../ui/Button';
+import { useModalSurface } from '../../lib/useModalSurface';
 
-const LABEL = 'mb-1.5 block text-[12px] font-semibold text-dim';
+const LABEL = 'mb-1.5 block text-meta font-semibold text-dim';
 /** The scope of a failed read: an unknown count, never a zero. */
 const UNREAD: CampaignCloseScope = { alerts: null, rules: null, capped: false };
 
@@ -42,13 +48,22 @@ const UNREAD: CampaignCloseScope = { alerts: null, rules: null, capped: false };
  * The dialog states what the press writes, and that new activity opens the
  * campaign again. The press waits for a reason and for the count.
  */
+
+/** A radio mark of the tokens: a round control border, the accent when
+ *  chosen, and a round focus ring. The native grey marks read as disabled
+ *  and drew a square focus ring (walk 3, objects-x12). */
+const RADIO =
+  'h-4 w-4 flex-none cursor-pointer appearance-none rounded-full border border-border-strong bg-surface-3 transition-colors duration-120 ease-out checked:border-accent checked:bg-accent checked:shadow-[inset_0_0_0_3px_rgb(var(--surface-3))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface-card';
 export function CloseCampaignDialog({
   campaign,
   open,
   onClose,
   onClosed,
 }: {
-  campaign: Pick<CampaignDetail, 'id' | 'title'>;
+  campaign: Pick<CampaignDetail, 'id' | 'title'> & {
+    events?: CampaignDetail['events'];
+    parties?: CampaignDetail['parties'];
+  };
   open: boolean;
   onClose: () => void;
   onClosed: (next: CampaignDetail) => void;
@@ -86,20 +101,35 @@ export function CloseCampaignDialog({
     };
   }, [open, campaign.id]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  // The dialog keeps the modal contract: the row keys of the page under it
+  // stop, focus moves in and comes back, Tab stays inside, Escape closes it
+  // (review 2026-12-06, shell-r2).
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalSurface({ open, onClose, containerRef: dialogRef });
 
   if (!open) return null;
 
   // A count of zero offers no acknowledgement. An unknown count keeps the box.
   const offered = scope !== null && scope.alerts !== 0;
   const willAcknowledge = offered && acknowledge;
+  // The header counts the confirmed alerts of the grid read. A capped count
+  // is no total, so it gets no gap sentence.
+  const headerAlerts = campaign.events?.source === 'grid' ? alertCounts(campaign.events).confirmedAlerts : null;
+  // A grid read of an earlier set of parties can put alerts on a machine
+  // that is no party. The close reads the pairs of the parties, so it takes
+  // none of those alerts. The gap sentence then gave a false reason: alerts
+  // that are acknowledged or on a case (review 2026-12-06, objects-r1). The
+  // dialog names the machine in its place.
+  const outside =
+    campaign.events?.source === 'grid' && (campaign.parties?.length ?? 0) > 0
+      ? outsideMachines(campaign.events.pairs ?? [], (campaign.parties ?? []).map((p) => p.machineKey))
+      : [];
+  const gap =
+    outside.length > 0
+      ? scopeOutsideSentence(outside)
+      : scope && !scope.capped
+        ? scopeGapSentence(scope.alerts, headerAlerts)
+        : '';
   const canSave = reason !== null && scope !== null && !saving;
 
   const save = () => {
@@ -133,28 +163,30 @@ export function CloseCampaignDialog({
         aria-modal="true"
         aria-labelledby={titleId}
         data-testid="close-campaign-dialog"
-        className="relative max-h-[calc(100vh-48px)] w-[540px] max-w-[calc(100vw-32px)] overflow-y-auto rounded-panel-lg border p-6"
-        style={{ background: '#0e1117', borderColor: '#1c232e' }}
+        ref={dialogRef}
+        className="relative max-h-[calc(100vh-48px)] w-[540px] max-w-[calc(100vw-32px)] overflow-y-auto rounded-panel border p-6"
+        style={{ background: 'rgb(var(--surface-card))', borderColor: 'rgb(var(--border-2))' }}
       >
-        <button onClick={onClose} className="absolute right-4 top-4 text-ghost hover:text-text" aria-label="Close">
-          <X size={16} />
-        </button>
-        <div id={titleId} className="mb-1 pr-6 text-[14px] font-semibold">
+        <Button variant="quiet" onClick={onClose} className="absolute right-3 top-3 w-7 px-0" aria-label="Close">
+          <X size={16} aria-hidden />
+        </Button>
+        <div id={titleId} className="mb-1 pr-6 text-body font-semibold">
           {CLOSE_TITLE}
         </div>
-        <p className="mb-4 break-words pr-6 text-[12.5px] leading-[1.5] text-dim">{campaign.title}</p>
+        <p className="mb-4 break-words pr-6 text-body leading-[1.5] text-dim">{campaign.title}</p>
 
         <fieldset className="mb-4">
           <legend className={LABEL}>Reason</legend>
           <div className="flex flex-col gap-1.5">
             {CLOSE_REASONS.map((r) => (
-              <label key={r} className="flex cursor-pointer items-center gap-2 text-[13px] text-text">
+              <label key={r} className="flex cursor-pointer items-center gap-2 text-body text-text">
                 <input
                   type="radio"
                   name={`close-reason-${campaign.id}`}
                   value={r}
                   checked={reason === r}
                   onChange={() => setReason(r)}
+                  className={RADIO}
                 />
                 {closeReasonLabel(r)}
               </label>
@@ -172,12 +204,12 @@ export function CloseCampaignDialog({
             maxLength={2000}
             rows={3}
             onChange={(e) => setNote(e.target.value)}
-            className="w-full rounded-control border border-border-input bg-bg px-3 py-2 text-[13px] text-text outline-none focus:border-accent"
+            className="w-full rounded-control border border-border-input bg-bg px-3 py-2 text-body text-text outline-none focus:border-accent"
           />
-          <div className="mt-1 text-[11.5px] text-faint">{NOTE_OPTIONAL}</div>
+          <div className="mt-1 text-meta text-faint">{NOTE_OPTIONAL}</div>
         </div>
 
-        <div className="mb-4 text-[12.5px] leading-[1.5]">
+        <div className="mb-4 text-body leading-[1.5]">
           {scope === null ? (
             <div className="flex items-center gap-2 text-dim">
               <Spinner size={13} /> {SCOPE_COUNTING}
@@ -191,58 +223,61 @@ export function CloseCampaignDialog({
               <label className="flex cursor-pointer items-start gap-2 text-text">
                 <input
                   type="checkbox"
-                  className="mt-[3px]"
+                  className="mt-1"
                   checked={acknowledge}
                   onChange={(e) => setAcknowledge(e.target.checked)}
                 />
                 <span className="min-w-0 break-words">{acknowledgeLabel(scope)}</span>
               </label>
               {scope.alerts === null && (
-                <div data-testid="close-scope-unread" className="mt-1 pl-[22px] text-warn">
+                <div data-testid="close-scope-unread" className="mt-1 pl-6 text-warn">
                   {SCOPE_UNREAD}
                 </div>
               )}
               {scope.capped && typeof scope.alerts === 'number' && (
-                <div data-testid="close-scope-capped" className="mt-1 pl-[22px] text-dim">
+                <div data-testid="close-scope-capped" className="mt-1 pl-6 text-dim">
                   {scopeCappedSentence(scope.alerts)}
+                </div>
+              )}
+              {gap && (
+                <div data-testid="close-scope-gap" className="mt-1 break-words pl-6 text-dim">
+                  {gap}
                 </div>
               )}
             </>
           )}
         </div>
 
-        <div className="mb-4 rounded-[7px] border border-warn/35 bg-warn/[.07] px-3 py-2.5 text-[12.5px] leading-[1.5] text-text-2">
-          <div className="flex items-start gap-2">
-            <AlertTriangle size={13} aria-hidden className="mt-[3px] flex-none text-warn" />
-            <div className="min-w-0 break-words">
-              <div data-testid="close-writes">{closeWritesSentence(willAcknowledge, scope?.alerts ?? null)}</div>
-              <div>{REOPENS_SENTENCE}</div>
-              <div>{NO_VERDICT_CHANGE}</div>
-            </div>
-          </div>
+        {/* The consequence of the press, in plain dim text above the
+            buttons. Amber is for what waits on the analyst, and a write
+            consequence waits on nobody (review 2026-12-06, objects-f6). */}
+        <div data-testid="close-consequence" className="mb-4 min-w-0 break-words text-meta text-dim">
+          <div data-testid="close-writes">{closeWritesSentence(willAcknowledge, scope?.alerts ?? null)}</div>
+          <div>{REOPENS_SENTENCE}</div>
+          <div>{NO_VERDICT_CHANGE}</div>
         </div>
 
         {error && (
-          <div role="alert" className="mb-3 break-words text-[12.5px] text-danger">
+          <div role="alert" className="mb-3 break-words text-body text-danger">
             {error}
           </div>
         )}
 
-        <div className="flex flex-wrap justify-end gap-2">
-          <button
-            onClick={onClose}
-            className="rounded-control border border-border-strong bg-surface-3 px-4 py-2 text-[13px] font-semibold text-text-2 hover:text-text"
-          >
+        {/* The buttons stay in view at the foot of a dialog that scrolls.
+            At 1100 by 800 the primary sat under the visible area (walk 3,
+            objects-x12). The DOM order does not change. */}
+        <div
+          data-testid="dialog-footer"
+          className="sticky -bottom-6 -mx-6 -mb-6 flex flex-wrap justify-end gap-2 border-t border-border-2 bg-surface-card px-6 pb-6 pt-3"
+        >
+          <Button variant="quiet" size="md" onClick={onClose}>
             Cancel
-          </button>
-          <button
-            disabled={!canSave}
-            onClick={save}
-            className="flex items-center gap-1.5 rounded-control border border-accent bg-[rgba(75,139,245,.14)] px-4 py-2 text-[13px] font-semibold text-accent hover:bg-[rgba(75,139,245,.22)] disabled:opacity-60"
-          >
-            {saving && <Spinner size={13} />}
+          </Button>
+          {/* The spinner keeps the width of the button, so Cancel does not
+              move (walk 3, objects-x12). */}
+          <Button variant="primary" size="md" disabled={!canSave} loading={saving} onClick={save}>
             {CLOSE_SUBMIT}
-          </button>
+          </Button>
         </div>
       </div>
     </div>

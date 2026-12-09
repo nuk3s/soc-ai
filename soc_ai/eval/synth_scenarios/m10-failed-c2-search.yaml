@@ -1,0 +1,3401 @@
+id: m10-failed-c2-search
+name: "Failed search for a command server with random TXT names"
+version: 1
+tier: medium
+story: |
+  The workstation 10.0.6.21 uses the internal DNS server 10.0.0.1. Today a
+  malware process on the host searches for its command server. The process makes
+  names with a domain generation algorithm. Each name is a label of 12 to 18
+  random lowercase letters under com, net, info, biz or org. The process sends a
+  TXT query for each name to 10.0.0.1. The queries come in 12 bursts of 20 to 30
+  names, and a new burst starts each 8 to 12 minutes. The grid holds 300 queries
+  in 2 hours, and no name repeats. Each answer is NXDOMAIN, because the names
+  are not registered. No name resolves, so no connection follows and no data
+  moves. The rule ET MALWARE Potential DNS Command and Control via TXT queries
+  counts ten TXT queries from one source in 300 seconds. The rule fires once in
+  each burst, 12 times in all. The rule is the rule of b9-resolver-loop-probe.
+  The host also makes a few normal lookups today, and each one resolves. The
+  host has normal lookups on 14 earlier days, and no earlier record holds a
+  random name. Each attempt fails, and the process still runs on the host. The
+  host is compromised.
+attack:
+  - T1568.002  # Dynamic Resolution: Domain Generation Algorithms
+  - T1071.004  # Application Layer Protocol: DNS
+sigma_refs: []
+
+ground_truth:
+  verdict: true_positive
+  confidence_min: 0.70
+  required_citation_kinds:
+    - tool                   # zeek.dns names, response codes, bursts, first seen and the absent flows
+    - typed_path             # rule.name / classtype of the alert
+  expected_actions:
+    - kind: escalate
+    - kind: isolate
+      target_field: source.ip
+  expected_field_reconciliation: false
+
+events:
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: 0
+    is_triage_target: true
+    fields:
+      "@timestamp": "{{ run_time }}"
+      event.dataset: "suricata.alert"
+      event.module: "suricata"
+      event.kind: "alert"
+      event.category: ["network", "intrusion_detection"]
+      event.action: "allowed"
+      event.severity: 3
+      event.severity_label: "high"
+      source.ip: "10.0.6.21"
+      source.port: 39905
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.protocol: "dns"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      rule.name: "ET MALWARE Potential DNS Command and Control via TXT queries"
+      rule.category: "A Network Trojan was detected"
+      rule.uuid: "2013514"
+      rule.gid: 1
+      rule.rev: 3
+      rule.severity: 1
+      rule.ruleset: "Emerging Threats"
+      rule.action: "allowed"
+      rule.metadata:
+        signature_severity: ["Major"]
+        confidence: ["Medium"]
+        created_at: ["2011_09_02"]
+        updated_at: ["2023_01_03"]
+      rule.rule: "alert dns $HOME_NET any -> any any (msg:\"ET MALWARE Potential DNS Command and Control via TXT queries\"; content:\"|01 00 00 01 00 00 00 00 00 00|\"; depth:10; offset:2; content:\"|00 00 10 00 01|\"; threshold:type both, track by_src,count 10, seconds 300; classtype:trojan-activity; sid:2013514; rev:3; metadata:created_at 2011_09_02, confidence Medium, signature_severity Major, updated_at 2023_01_03;)"
+      message: "{\"event_type\": \"alert\", \"src_ip\": \"10.0.6.21\", \"src_port\": 39905, \"dest_ip\": \"10.0.0.1\", \"dest_port\": 53, \"proto\": \"UDP\", \"app_proto\": \"dns\", \"alert\": {\"action\": \"allowed\", \"gid\": 1, \"signature_id\": 2013514, \"rev\": 3, \"signature\": \"ET MALWARE Potential DNS Command and Control via TXT queries\", \"category\": \"A Network Trojan was detected\", \"severity\": 1}}"
+      observer.name: "so-sensor-1"
+      synth.scenario_id: "m10-failed-c2-search"
+      synth.scenario_version: 1
+
+  # Query 285 of 300: the tenth query of burst 12 and the transaction of
+  # the alert. NXDOMAIN, no answer.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: 0
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 39905
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ same_as_triage }}"
+      dns.query.name: "ssepflxsvzjdnr.biz"
+      dns.query.type_name: "TXT"
+      dns.highest_registered_domain: "ssepflxsvzjdnr.biz"
+      dns.top_level_domain: "biz"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NXDOMAIN"
+      synth.scenario_id: "m10-failed-c2-search"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: 0
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 39905
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.protocol: "dns"
+      network.community_id: "{{ same_as_triage }}"
+      connection.local.originator: true
+      connection.local.responder: true
+      client.bytes: 36
+      client.packets: 1
+      connection.state: "SF"
+      connection.history: "Dd"
+      event.duration: 0.0211
+      server.bytes: 105
+      server.packets: 1
+      synth.scenario_id: "m10-failed-c2-search"
+
+  # --- Today: the 299 other queries of the search, in 12 bursts. ---
+  # Each burst holds 20 to 30 TXT queries, 1 to 3 s apart. A new burst starts
+  # each 8 to 12 minutes. Each name is a new label of 12 to 18 lowercase letters
+  # under com, net, info, biz or org, and each answer is NXDOMAIN. The step of
+  # 1 s moves copy k by k seconds. Each value of @timestamp takes those k
+  # seconds back, so the list holds the time of each query.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -6603
+    is_triage_target: false
+    repeat:
+      count: 299
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-6603) }}",
+                      "{{ run_time | offset_seconds(-6601) }}",
+                      "{{ run_time | offset_seconds(-6601) }}",
+                      "{{ run_time | offset_seconds(-6600) }}",
+                      "{{ run_time | offset_seconds(-6600) }}",
+                      "{{ run_time | offset_seconds(-6599) }}",
+                      "{{ run_time | offset_seconds(-6598) }}",
+                      "{{ run_time | offset_seconds(-6598) }}",
+                      "{{ run_time | offset_seconds(-6597) }}",
+                      "{{ run_time | offset_seconds(-6596) }}",
+                      "{{ run_time | offset_seconds(-6595) }}",
+                      "{{ run_time | offset_seconds(-6594) }}",
+                      "{{ run_time | offset_seconds(-6594) }}",
+                      "{{ run_time | offset_seconds(-6593) }}",
+                      "{{ run_time | offset_seconds(-6593) }}",
+                      "{{ run_time | offset_seconds(-6592) }}",
+                      "{{ run_time | offset_seconds(-6591) }}",
+                      "{{ run_time | offset_seconds(-6589) }}",
+                      "{{ run_time | offset_seconds(-6589) }}",
+                      "{{ run_time | offset_seconds(-6587) }}",
+                      "{{ run_time | offset_seconds(-6585) }}",
+                      "{{ run_time | offset_seconds(-6584) }}",
+                      "{{ run_time | offset_seconds(-6584) }}",
+                      "{{ run_time | offset_seconds(-6583) }}",
+                      "{{ run_time | offset_seconds(-6087) }}",
+                      "{{ run_time | offset_seconds(-6086) }}",
+                      "{{ run_time | offset_seconds(-6085) }}",
+                      "{{ run_time | offset_seconds(-6083) }}",
+                      "{{ run_time | offset_seconds(-6083) }}",
+                      "{{ run_time | offset_seconds(-6082) }}",
+                      "{{ run_time | offset_seconds(-6082) }}",
+                      "{{ run_time | offset_seconds(-6082) }}",
+                      "{{ run_time | offset_seconds(-6081) }}",
+                      "{{ run_time | offset_seconds(-6080) }}",
+                      "{{ run_time | offset_seconds(-6078) }}",
+                      "{{ run_time | offset_seconds(-6077) }}",
+                      "{{ run_time | offset_seconds(-6076) }}",
+                      "{{ run_time | offset_seconds(-6075) }}",
+                      "{{ run_time | offset_seconds(-6075) }}",
+                      "{{ run_time | offset_seconds(-6075) }}",
+                      "{{ run_time | offset_seconds(-6075) }}",
+                      "{{ run_time | offset_seconds(-6073) }}",
+                      "{{ run_time | offset_seconds(-6072) }}",
+                      "{{ run_time | offset_seconds(-6071) }}",
+                      "{{ run_time | offset_seconds(-6069) }}",
+                      "{{ run_time | offset_seconds(-6068) }}",
+                      "{{ run_time | offset_seconds(-6066) }}",
+                      "{{ run_time | offset_seconds(-6065) }}",
+                      "{{ run_time | offset_seconds(-6065) }}",
+                      "{{ run_time | offset_seconds(-6064) }}",
+                      "{{ run_time | offset_seconds(-6063) }}",
+                      "{{ run_time | offset_seconds(-5504) }}",
+                      "{{ run_time | offset_seconds(-5503) }}",
+                      "{{ run_time | offset_seconds(-5502) }}",
+                      "{{ run_time | offset_seconds(-5501) }}",
+                      "{{ run_time | offset_seconds(-5500) }}",
+                      "{{ run_time | offset_seconds(-5500) }}",
+                      "{{ run_time | offset_seconds(-5500) }}",
+                      "{{ run_time | offset_seconds(-5500) }}",
+                      "{{ run_time | offset_seconds(-5499) }}",
+                      "{{ run_time | offset_seconds(-5498) }}",
+                      "{{ run_time | offset_seconds(-5498) }}",
+                      "{{ run_time | offset_seconds(-5496) }}",
+                      "{{ run_time | offset_seconds(-5495) }}",
+                      "{{ run_time | offset_seconds(-5494) }}",
+                      "{{ run_time | offset_seconds(-5494) }}",
+                      "{{ run_time | offset_seconds(-5493) }}",
+                      "{{ run_time | offset_seconds(-5492) }}",
+                      "{{ run_time | offset_seconds(-5491) }}",
+                      "{{ run_time | offset_seconds(-5489) }}",
+                      "{{ run_time | offset_seconds(-5488) }}",
+                      "{{ run_time | offset_seconds(-5487) }}",
+                      "{{ run_time | offset_seconds(-5485) }}",
+                      "{{ run_time | offset_seconds(-5031) }}",
+                      "{{ run_time | offset_seconds(-5030) }}",
+                      "{{ run_time | offset_seconds(-5029) }}",
+                      "{{ run_time | offset_seconds(-5028) }}",
+                      "{{ run_time | offset_seconds(-5027) }}",
+                      "{{ run_time | offset_seconds(-5027) }}",
+                      "{{ run_time | offset_seconds(-5025) }}",
+                      "{{ run_time | offset_seconds(-5025) }}",
+                      "{{ run_time | offset_seconds(-5023) }}",
+                      "{{ run_time | offset_seconds(-5022) }}",
+                      "{{ run_time | offset_seconds(-5021) }}",
+                      "{{ run_time | offset_seconds(-5020) }}",
+                      "{{ run_time | offset_seconds(-5018) }}",
+                      "{{ run_time | offset_seconds(-5018) }}",
+                      "{{ run_time | offset_seconds(-5018) }}",
+                      "{{ run_time | offset_seconds(-5016) }}",
+                      "{{ run_time | offset_seconds(-5014) }}",
+                      "{{ run_time | offset_seconds(-5013) }}",
+                      "{{ run_time | offset_seconds(-5011) }}",
+                      "{{ run_time | offset_seconds(-5010) }}",
+                      "{{ run_time | offset_seconds(-5008) }}",
+                      "{{ run_time | offset_seconds(-5006) }}",
+                      "{{ run_time | offset_seconds(-5004) }}",
+                      "{{ run_time | offset_seconds(-5003) }}",
+                      "{{ run_time | offset_seconds(-5003) }}",
+                      "{{ run_time | offset_seconds(-5001) }}",
+                      "{{ run_time | offset_seconds(-5000) }}",
+                      "{{ run_time | offset_seconds(-4998) }}",
+                      "{{ run_time | offset_seconds(-4998) }}",
+                      "{{ run_time | offset_seconds(-4360) }}",
+                      "{{ run_time | offset_seconds(-4359) }}",
+                      "{{ run_time | offset_seconds(-4359) }}",
+                      "{{ run_time | offset_seconds(-4358) }}",
+                      "{{ run_time | offset_seconds(-4357) }}",
+                      "{{ run_time | offset_seconds(-4356) }}",
+                      "{{ run_time | offset_seconds(-4355) }}",
+                      "{{ run_time | offset_seconds(-4353) }}",
+                      "{{ run_time | offset_seconds(-4353) }}",
+                      "{{ run_time | offset_seconds(-4352) }}",
+                      "{{ run_time | offset_seconds(-4350) }}",
+                      "{{ run_time | offset_seconds(-4349) }}",
+                      "{{ run_time | offset_seconds(-4348) }}",
+                      "{{ run_time | offset_seconds(-4348) }}",
+                      "{{ run_time | offset_seconds(-4346) }}",
+                      "{{ run_time | offset_seconds(-4345) }}",
+                      "{{ run_time | offset_seconds(-4345) }}",
+                      "{{ run_time | offset_seconds(-4343) }}",
+                      "{{ run_time | offset_seconds(-4341) }}",
+                      "{{ run_time | offset_seconds(-4340) }}",
+                      "{{ run_time | offset_seconds(-4339) }}",
+                      "{{ run_time | offset_seconds(-4339) }}",
+                      "{{ run_time | offset_seconds(-4339) }}",
+                      "{{ run_time | offset_seconds(-4338) }}",
+                      "{{ run_time | offset_seconds(-4336) }}",
+                      "{{ run_time | offset_seconds(-3805) }}",
+                      "{{ run_time | offset_seconds(-3804) }}",
+                      "{{ run_time | offset_seconds(-3802) }}",
+                      "{{ run_time | offset_seconds(-3802) }}",
+                      "{{ run_time | offset_seconds(-3802) }}",
+                      "{{ run_time | offset_seconds(-3802) }}",
+                      "{{ run_time | offset_seconds(-3802) }}",
+                      "{{ run_time | offset_seconds(-3801) }}",
+                      "{{ run_time | offset_seconds(-3800) }}",
+                      "{{ run_time | offset_seconds(-3800) }}",
+                      "{{ run_time | offset_seconds(-3799) }}",
+                      "{{ run_time | offset_seconds(-3797) }}",
+                      "{{ run_time | offset_seconds(-3795) }}",
+                      "{{ run_time | offset_seconds(-3793) }}",
+                      "{{ run_time | offset_seconds(-3791) }}",
+                      "{{ run_time | offset_seconds(-3790) }}",
+                      "{{ run_time | offset_seconds(-3790) }}",
+                      "{{ run_time | offset_seconds(-3790) }}",
+                      "{{ run_time | offset_seconds(-3789) }}",
+                      "{{ run_time | offset_seconds(-3789) }}",
+                      "{{ run_time | offset_seconds(-3789) }}",
+                      "{{ run_time | offset_seconds(-3171) }}",
+                      "{{ run_time | offset_seconds(-3171) }}",
+                      "{{ run_time | offset_seconds(-3170) }}",
+                      "{{ run_time | offset_seconds(-3169) }}",
+                      "{{ run_time | offset_seconds(-3168) }}",
+                      "{{ run_time | offset_seconds(-3167) }}",
+                      "{{ run_time | offset_seconds(-3166) }}",
+                      "{{ run_time | offset_seconds(-3165) }}",
+                      "{{ run_time | offset_seconds(-3164) }}",
+                      "{{ run_time | offset_seconds(-3164) }}",
+                      "{{ run_time | offset_seconds(-3162) }}",
+                      "{{ run_time | offset_seconds(-3160) }}",
+                      "{{ run_time | offset_seconds(-3158) }}",
+                      "{{ run_time | offset_seconds(-3157) }}",
+                      "{{ run_time | offset_seconds(-3157) }}",
+                      "{{ run_time | offset_seconds(-3155) }}",
+                      "{{ run_time | offset_seconds(-3154) }}",
+                      "{{ run_time | offset_seconds(-3154) }}",
+                      "{{ run_time | offset_seconds(-3153) }}",
+                      "{{ run_time | offset_seconds(-3153) }}",
+                      "{{ run_time | offset_seconds(-3153) }}",
+                      "{{ run_time | offset_seconds(-3153) }}",
+                      "{{ run_time | offset_seconds(-3153) }}",
+                      "{{ run_time | offset_seconds(-3152) }}",
+                      "{{ run_time | offset_seconds(-3152) }}",
+                      "{{ run_time | offset_seconds(-3152) }}",
+                      "{{ run_time | offset_seconds(-3151) }}",
+                      "{{ run_time | offset_seconds(-3150) }}",
+                      "{{ run_time | offset_seconds(-2679) }}",
+                      "{{ run_time | offset_seconds(-2678) }}",
+                      "{{ run_time | offset_seconds(-2676) }}",
+                      "{{ run_time | offset_seconds(-2674) }}",
+                      "{{ run_time | offset_seconds(-2672) }}",
+                      "{{ run_time | offset_seconds(-2670) }}",
+                      "{{ run_time | offset_seconds(-2669) }}",
+                      "{{ run_time | offset_seconds(-2669) }}",
+                      "{{ run_time | offset_seconds(-2668) }}",
+                      "{{ run_time | offset_seconds(-2668) }}",
+                      "{{ run_time | offset_seconds(-2667) }}",
+                      "{{ run_time | offset_seconds(-2667) }}",
+                      "{{ run_time | offset_seconds(-2665) }}",
+                      "{{ run_time | offset_seconds(-2663) }}",
+                      "{{ run_time | offset_seconds(-2663) }}",
+                      "{{ run_time | offset_seconds(-2662) }}",
+                      "{{ run_time | offset_seconds(-2660) }}",
+                      "{{ run_time | offset_seconds(-2660) }}",
+                      "{{ run_time | offset_seconds(-2659) }}",
+                      "{{ run_time | offset_seconds(-2658) }}",
+                      "{{ run_time | offset_seconds(-2657) }}",
+                      "{{ run_time | offset_seconds(-2657) }}",
+                      "{{ run_time | offset_seconds(-2656) }}",
+                      "{{ run_time | offset_seconds(-2012) }}",
+                      "{{ run_time | offset_seconds(-2011) }}",
+                      "{{ run_time | offset_seconds(-2010) }}",
+                      "{{ run_time | offset_seconds(-2009) }}",
+                      "{{ run_time | offset_seconds(-2008) }}",
+                      "{{ run_time | offset_seconds(-2007) }}",
+                      "{{ run_time | offset_seconds(-2006) }}",
+                      "{{ run_time | offset_seconds(-2005) }}",
+                      "{{ run_time | offset_seconds(-2005) }}",
+                      "{{ run_time | offset_seconds(-2004) }}",
+                      "{{ run_time | offset_seconds(-2003) }}",
+                      "{{ run_time | offset_seconds(-2003) }}",
+                      "{{ run_time | offset_seconds(-2002) }}",
+                      "{{ run_time | offset_seconds(-2001) }}",
+                      "{{ run_time | offset_seconds(-2001) }}",
+                      "{{ run_time | offset_seconds(-1999) }}",
+                      "{{ run_time | offset_seconds(-1997) }}",
+                      "{{ run_time | offset_seconds(-1997) }}",
+                      "{{ run_time | offset_seconds(-1997) }}",
+                      "{{ run_time | offset_seconds(-1997) }}",
+                      "{{ run_time | offset_seconds(-1996) }}",
+                      "{{ run_time | offset_seconds(-1996) }}",
+                      "{{ run_time | offset_seconds(-1995) }}",
+                      "{{ run_time | offset_seconds(-1994) }}",
+                      "{{ run_time | offset_seconds(-1992) }}",
+                      "{{ run_time | offset_seconds(-1992) }}",
+                      "{{ run_time | offset_seconds(-1438) }}",
+                      "{{ run_time | offset_seconds(-1437) }}",
+                      "{{ run_time | offset_seconds(-1436) }}",
+                      "{{ run_time | offset_seconds(-1435) }}",
+                      "{{ run_time | offset_seconds(-1433) }}",
+                      "{{ run_time | offset_seconds(-1431) }}",
+                      "{{ run_time | offset_seconds(-1430) }}",
+                      "{{ run_time | offset_seconds(-1429) }}",
+                      "{{ run_time | offset_seconds(-1428) }}",
+                      "{{ run_time | offset_seconds(-1428) }}",
+                      "{{ run_time | offset_seconds(-1428) }}",
+                      "{{ run_time | offset_seconds(-1428) }}",
+                      "{{ run_time | offset_seconds(-1427) }}",
+                      "{{ run_time | offset_seconds(-1426) }}",
+                      "{{ run_time | offset_seconds(-1425) }}",
+                      "{{ run_time | offset_seconds(-1424) }}",
+                      "{{ run_time | offset_seconds(-1423) }}",
+                      "{{ run_time | offset_seconds(-1423) }}",
+                      "{{ run_time | offset_seconds(-1423) }}",
+                      "{{ run_time | offset_seconds(-1422) }}",
+                      "{{ run_time | offset_seconds(-1421) }}",
+                      "{{ run_time | offset_seconds(-1421) }}",
+                      "{{ run_time | offset_seconds(-1420) }}",
+                      "{{ run_time | offset_seconds(-1418) }}",
+                      "{{ run_time | offset_seconds(-1416) }}",
+                      "{{ run_time | offset_seconds(-1415) }}",
+                      "{{ run_time | offset_seconds(-1414) }}",
+                      "{{ run_time | offset_seconds(-1413) }}",
+                      "{{ run_time | offset_seconds(-1412) }}",
+                      "{{ run_time | offset_seconds(-1412) }}",
+                      "{{ run_time | offset_seconds(-988) }}",
+                      "{{ run_time | offset_seconds(-987) }}",
+                      "{{ run_time | offset_seconds(-987) }}",
+                      "{{ run_time | offset_seconds(-987) }}",
+                      "{{ run_time | offset_seconds(-986) }}",
+                      "{{ run_time | offset_seconds(-985) }}",
+                      "{{ run_time | offset_seconds(-985) }}",
+                      "{{ run_time | offset_seconds(-983) }}",
+                      "{{ run_time | offset_seconds(-981) }}",
+                      "{{ run_time | offset_seconds(-979) }}",
+                      "{{ run_time | offset_seconds(-978) }}",
+                      "{{ run_time | offset_seconds(-978) }}",
+                      "{{ run_time | offset_seconds(-977) }}",
+                      "{{ run_time | offset_seconds(-977) }}",
+                      "{{ run_time | offset_seconds(-975) }}",
+                      "{{ run_time | offset_seconds(-973) }}",
+                      "{{ run_time | offset_seconds(-972) }}",
+                      "{{ run_time | offset_seconds(-970) }}",
+                      "{{ run_time | offset_seconds(-970) }}",
+                      "{{ run_time | offset_seconds(-968) }}",
+                      "{{ run_time | offset_seconds(-293) }}",
+                      "{{ run_time | offset_seconds(-292) }}",
+                      "{{ run_time | offset_seconds(-290) }}",
+                      "{{ run_time | offset_seconds(-290) }}",
+                      "{{ run_time | offset_seconds(-289) }}",
+                      "{{ run_time | offset_seconds(-288) }}",
+                      "{{ run_time | offset_seconds(-287) }}",
+                      "{{ run_time | offset_seconds(-285) }}",
+                      "{{ run_time | offset_seconds(-284) }}",
+                      "{{ run_time | offset_seconds(-282) }}",
+                      "{{ run_time | offset_seconds(-281) }}",
+                      "{{ run_time | offset_seconds(-280) }}",
+                      "{{ run_time | offset_seconds(-280) }}",
+                      "{{ run_time | offset_seconds(-279) }}",
+                      "{{ run_time | offset_seconds(-277) }}",
+                      "{{ run_time | offset_seconds(-275) }}",
+                      "{{ run_time | offset_seconds(-274) }}",
+                      "{{ run_time | offset_seconds(-272) }}",
+                      "{{ run_time | offset_seconds(-271) }}",
+                      "{{ run_time | offset_seconds(-271) }}",
+                      "{{ run_time | offset_seconds(-270) }}",
+                      "{{ run_time | offset_seconds(-269) }}",
+                      "{{ run_time | offset_seconds(-269) }}",
+                      "{{ run_time | offset_seconds(-268) }}"]
+        source.port: [43814,
+                     36473,
+                     47121,
+                     49307,
+                     34530,
+                     37269,
+                     49820,
+                     52045,
+                     47440,
+                     59812,
+                     58264,
+                     52587,
+                     55837,
+                     53692,
+                     45397,
+                     58200,
+                     37888,
+                     40923,
+                     35526,
+                     41314,
+                     33991,
+                     57071,
+                     48740,
+                     37735,
+                     39767,
+                     44077,
+                     39896,
+                     45434,
+                     33451,
+                     49548,
+                     33981,
+                     56001,
+                     58121,
+                     59834,
+                     49068,
+                     60287,
+                     48471,
+                     41226,
+                     40525,
+                     34754,
+                     54790,
+                     49882,
+                     38591,
+                     51186,
+                     48393,
+                     59869,
+                     45994,
+                     33891,
+                     39360,
+                     44299,
+                     36366,
+                     36775,
+                     49386,
+                     56385,
+                     58767,
+                     53049,
+                     53737,
+                     49678,
+                     39304,
+                     50568,
+                     34740,
+                     47534,
+                     59068,
+                     49140,
+                     58840,
+                     40773,
+                     37722,
+                     52138,
+                     37482,
+                     53568,
+                     48461,
+                     37342,
+                     53536,
+                     59231,
+                     41598,
+                     54324,
+                     34413,
+                     34613,
+                     35136,
+                     57092,
+                     55453,
+                     47198,
+                     57499,
+                     53742,
+                     46615,
+                     33708,
+                     49523,
+                     39234,
+                     35093,
+                     60677,
+                     34283,
+                     38684,
+                     53077,
+                     58106,
+                     42725,
+                     53565,
+                     44059,
+                     47055,
+                     45962,
+                     34865,
+                     55995,
+                     34079,
+                     60958,
+                     36471,
+                     53957,
+                     41773,
+                     33652,
+                     40326,
+                     51057,
+                     50319,
+                     41901,
+                     41600,
+                     58418,
+                     40512,
+                     36498,
+                     33273,
+                     56090,
+                     48460,
+                     40285,
+                     57653,
+                     51010,
+                     44417,
+                     59656,
+                     46026,
+                     41151,
+                     48658,
+                     59460,
+                     38657,
+                     52282,
+                     35788,
+                     59726,
+                     49796,
+                     36503,
+                     38780,
+                     60310,
+                     56680,
+                     53933,
+                     53668,
+                     51345,
+                     58849,
+                     36069,
+                     58276,
+                     37662,
+                     43841,
+                     39647,
+                     43017,
+                     40271,
+                     39241,
+                     47604,
+                     56647,
+                     56285,
+                     49292,
+                     60451,
+                     58528,
+                     55412,
+                     43071,
+                     33580,
+                     36432,
+                     51352,
+                     56540,
+                     60837,
+                     36568,
+                     35780,
+                     49095,
+                     42623,
+                     44976,
+                     40002,
+                     32823,
+                     56099,
+                     59852,
+                     45334,
+                     53925,
+                     37307,
+                     59527,
+                     52346,
+                     46279,
+                     57681,
+                     57936,
+                     55287,
+                     60357,
+                     44458,
+                     33941,
+                     34121,
+                     47160,
+                     57962,
+                     49915,
+                     53400,
+                     57587,
+                     49520,
+                     59468,
+                     58550,
+                     35024,
+                     38588,
+                     34565,
+                     37848,
+                     57629,
+                     54818,
+                     49322,
+                     37321,
+                     58147,
+                     45042,
+                     37589,
+                     38415,
+                     54162,
+                     34688,
+                     52938,
+                     38853,
+                     49753,
+                     60810,
+                     41810,
+                     45023,
+                     32925,
+                     41148,
+                     53938,
+                     57905,
+                     40596,
+                     37167,
+                     44567,
+                     55246,
+                     49607,
+                     37814,
+                     55679,
+                     53530,
+                     41121,
+                     58349,
+                     55504,
+                     60637,
+                     48797,
+                     48901,
+                     46360,
+                     39904,
+                     53462,
+                     44079,
+                     50922,
+                     58729,
+                     51523,
+                     50274,
+                     41793,
+                     44432,
+                     51989,
+                     54882,
+                     59259,
+                     48021,
+                     45939,
+                     60762,
+                     51481,
+                     41334,
+                     39704,
+                     42997,
+                     44934,
+                     57413,
+                     43879,
+                     47843,
+                     46137,
+                     39290,
+                     59522,
+                     51940,
+                     35259,
+                     38943,
+                     46295,
+                     51922,
+                     42342,
+                     55231,
+                     42824,
+                     40799,
+                     37521,
+                     56052,
+                     50439,
+                     35214,
+                     42127,
+                     44262,
+                     43357,
+                     50760,
+                     41794,
+                     51164,
+                     39903,
+                     41686,
+                     36729,
+                     58226,
+                     52622,
+                     49555,
+                     37226,
+                     47600,
+                     57350,
+                     59781,
+                     60092,
+                     60410,
+                     36167,
+                     54415,
+                     50379,
+                     51086,
+                     60046,
+                     53449,
+                     39081,
+                     37415,
+                     47528,
+                     35037,
+                     44334,
+                     48046]
+        dns.query.name: ["smgfnppodawiv.net",
+                        "ditmrjmluyep.com",
+                        "uvdjouyunomtpydtk.info",
+                        "ddfidxxvfjlp.biz",
+                        "zstzdmdbrrabdzf.info",
+                        "mrzwwhvipqprc.com",
+                        "zezwjrgfncnlorhxq.com",
+                        "upztiuaqovluzdedb.info",
+                        "wanmkqvdejznjsrtfc.com",
+                        "eiahbwyprdgblr.biz",
+                        "okixitefnpgwowh.info",
+                        "ldqqwzwgjrwsr.com",
+                        "efleydgtaixrlntrn.com",
+                        "wrijxeriixajaq.info",
+                        "jdkfkojtqsfoqbs.info",
+                        "fidtnopgxflgkmh.org",
+                        "oafsfzlrwtuhmqpmwt.org",
+                        "hqxwkfgawsubbe.info",
+                        "yepsxdgaltayv.net",
+                        "wnbjmyzdbpbszjmwxw.biz",
+                        "bocyfovnfkfm.biz",
+                        "lilsalddokiotcqxr.biz",
+                        "xbhdlycdxvafkllja.com",
+                        "efwdkkkimhurezukw.com",
+                        "teitsjxaueqobzzayy.biz",
+                        "gjltycxntlewwuj.info",
+                        "wyqvpksrwvmf.info",
+                        "xmwwgzlimirkmgsnrr.biz",
+                        "xycxydglzxjtt.org",
+                        "sopftfkovctny.net",
+                        "gpeqyhsylhkbqj.info",
+                        "zanpucnkwywssryi.com",
+                        "ufmuiaifhintgcnpe.biz",
+                        "mqsjdnsdkouscc.info",
+                        "tfmkmpebujvlpmtrkc.info",
+                        "gmejvlleduchzl.com",
+                        "mqszndsurdbutwke.com",
+                        "gdqdirkdzmjyzxpm.com",
+                        "hfoksamqnhvjjtxjio.com",
+                        "aeglfafoqhvdmkmmp.com",
+                        "hujwemfrlspnfgu.net",
+                        "rcusfwrwyegik.net",
+                        "rwgeexzjhzenop.org",
+                        "gptbprjwttmbq.org",
+                        "dlqfrwlxtfwg.com",
+                        "znsfvfoejafabz.org",
+                        "dbncmuunhpimip.org",
+                        "zcvigeffgwhpskp.biz",
+                        "cgvpgcpptgbzhftsou.com",
+                        "igzwphrsettukwh.info",
+                        "qhjqsyahezupgdigb.biz",
+                        "qdaspgezhwbb.com",
+                        "zqqzgvbuqffnqv.org",
+                        "qqsqyxollvgep.info",
+                        "jcagmnxufjeowwq.org",
+                        "ejhxhxbaliipqnrh.org",
+                        "vawgvkkvaxjadnesf.info",
+                        "yugmqzurqphzrexblr.net",
+                        "szwfpkehgfmmosn.biz",
+                        "utbmosumwpvqi.info",
+                        "nxzbmfzalpdplnapxz.com",
+                        "eukoqlxvhojgfq.info",
+                        "ctbwlectlqshb.com",
+                        "smxoquarctld.org",
+                        "szffyaddqisjezo.biz",
+                        "fduonxpgumhcels.com",
+                        "vrcygfoqiybo.net",
+                        "jfdqvtnxudyyhluy.org",
+                        "dayvduxpzjuh.biz",
+                        "zehpfbtqggwjatax.org",
+                        "tiaieainzbje.net",
+                        "hfhhdiwauiivre.biz",
+                        "ozvmjktvxfprotfcx.info",
+                        "kfdmqqsyysiazuashw.org",
+                        "duwtjyrfoxykjyhb.biz",
+                        "ybgbugobvjwuya.com",
+                        "egagllplckhzmegl.com",
+                        "wjfaymxmexnn.biz",
+                        "erepievzwzav.com",
+                        "bcdrslsvkrxubq.info",
+                        "oilxlzmwkahmwwnqee.net",
+                        "vrolvhuxecbkjl.biz",
+                        "dflelovfdwvzorrii.info",
+                        "ffqrwrgtlqbslsrsu.org",
+                        "tusbqoftyddhzjgohv.info",
+                        "eqsnzrjnnrhthpr.org",
+                        "smmxdortwayru.biz",
+                        "utjclbworewptf.net",
+                        "lpxuzfbmenpgtldmgt.info",
+                        "nwzcdqusktghsgrt.net",
+                        "ytrqxrelfgresfxc.net",
+                        "wqfexxkawxemmr.info",
+                        "eqbsrxosgkjbnnfqk.biz",
+                        "fcvkdmhkatvsw.info",
+                        "fgjnsngdvxmslikdtr.net",
+                        "lviujvougvnmt.biz",
+                        "daskxdkzronzbja.biz",
+                        "jwvslbfbedpjkkb.info",
+                        "zpcgbzgihngjnhx.net",
+                        "ruamkyssbkvt.com",
+                        "oyjttvmolcxgrkb.org",
+                        "kdihqqkjupdadw.org",
+                        "lkmbmiwibadprwtaw.com",
+                        "dhburomluftzd.net",
+                        "qmjgtjvbgjbabu.net",
+                        "gbefqdljojypzzxl.biz",
+                        "zwgpcmxeogcajpz.org",
+                        "aczzwjcpsefdb.biz",
+                        "rtwgxrnifywzfyee.info",
+                        "hywzzwbsnxaslmjp.net",
+                        "ptlokmzauahon.info",
+                        "pvxffkgbyxvacmrxji.info",
+                        "kpavkalvqtlivp.net",
+                        "aczedfyjgunir.info",
+                        "opouudonmziydejoma.info",
+                        "enamfhjgnmmbstjuol.com",
+                        "zuqpakmvydbjhgrqzu.biz",
+                        "jtvxwmhqicrqyfevbv.info",
+                        "fpduwmajzeonytw.biz",
+                        "esrbxhmoflwnnrrt.com",
+                        "xtyzkqrcgiwqyv.biz",
+                        "cffklleewkvefxtrs.net",
+                        "moqdhpfkaerj.info",
+                        "bqrnegqpwehr.net",
+                        "uxhzlyqpgvbydwpf.net",
+                        "idjvranojnoy.biz",
+                        "rizwjlkdxhxbnfhtf.org",
+                        "lnxmtjafblrzlpqx.info",
+                        "uvlkopihpqmalohq.com",
+                        "dvwbqhhydzscfaf.net",
+                        "abzgojqhlyzhscoaw.biz",
+                        "blpnajovpnajvaud.org",
+                        "wbjyuepllqrmexvg.org",
+                        "kfimeixabjhcsh.org",
+                        "mccuxfvlgypdoi.biz",
+                        "dxbkrpbuszndtqlcy.com",
+                        "hkleakfyixyyf.net",
+                        "etndksnvgycqc.info",
+                        "tafdbzdxtttev.org",
+                        "vhfaopgvsgqwbosjbe.biz",
+                        "teqdwtvxcdlcl.info",
+                        "cmxnvpnusquuj.org",
+                        "aesczmrufmyqmnzkx.net",
+                        "xxncgpeztlliwnd.net",
+                        "fujnzrdkkwhahg.org",
+                        "vncsekehazsztum.org",
+                        "xylbbiyxdkvrl.info",
+                        "ewxfjzzzsmdd.info",
+                        "bwllbforhfev.com",
+                        "pfidsuzjdatkihy.org",
+                        "jxvnisidaxkkmyvp.org",
+                        "yzhhvuhuzgfdewrn.info",
+                        "jhthnlxnzamkauf.com",
+                        "qqzuualqepxxymjv.org",
+                        "dznkidgkmeaope.com",
+                        "dlqbprelslqtro.biz",
+                        "ulfjnufcaogoc.com",
+                        "lwpojsphxfgfg.net",
+                        "ijutvqhkpdlczugqa.net",
+                        "jsotrfjnzvicsf.org",
+                        "kxvelqfhfqkonivy.com",
+                        "xmvneunvimatjr.org",
+                        "qfkxkmigyawwlcmadq.biz",
+                        "iclykawcpyprkuki.biz",
+                        "rofojuktmntmijjzl.net",
+                        "bfwiebjjxzznmu.org",
+                        "rziwdwlkxvba.net",
+                        "osmfpjilnduyrxkw.net",
+                        "darllpvgkzwzijry.com",
+                        "ncfjdenuoizrskirus.org",
+                        "zdcxczljfbldxmf.org",
+                        "zrfyyjmojissqhfnx.com",
+                        "kdwqktkjgaczjy.biz",
+                        "hqonhlolretwiscwh.org",
+                        "hcyzrlmvdtjtyxqzd.net",
+                        "ogfamaqzqbwt.org",
+                        "ykqvjbpciucvqkern.com",
+                        "nupqynxryvngtxuny.org",
+                        "gmbipiinkrxj.org",
+                        "wedbgdlodzfzo.com",
+                        "qbvkfdeltxsgg.net",
+                        "uqgyqtirtegb.info",
+                        "gljdgsywbnimmud.org",
+                        "xeiwihhdrrtthzlok.net",
+                        "qjyciirwdfkebi.info",
+                        "qexwylznnydlp.info",
+                        "tyezlennpjsud.info",
+                        "awwdmeqjszmfqukcm.com",
+                        "jwhlupbrnnbkgz.net",
+                        "hljjcwwlzjlieoyt.info",
+                        "dwwscqwqsczjddrip.info",
+                        "zafcxlrgfcbdv.biz",
+                        "mvkchbuucxplu.info",
+                        "wpopguigwkppwn.net",
+                        "cutoeebvrzcoagwj.biz",
+                        "abfqeltqyzzlqc.info",
+                        "lxrxscjcrygh.net",
+                        "tcwwjekxuhvjie.biz",
+                        "phjxlnrhclrev.com",
+                        "xdhqurdoblxnkbdbjw.info",
+                        "qjasatpsiear.net",
+                        "txhjtzfefbczseo.net",
+                        "zgcmbszwtnsfx.net",
+                        "jpnbwgehskuwhlzc.net",
+                        "uuylvzstwyhuh.org",
+                        "uwxlyioztqfpd.net",
+                        "dgagwugufsma.com",
+                        "amrkfoqbpqnaww.biz",
+                        "vrktwrowiexbqonj.com",
+                        "jwgppsjesfri.com",
+                        "etqceygkpwas.biz",
+                        "kmigerqegyretizmvy.info",
+                        "mrnhqcnrlvevcbpjtv.biz",
+                        "viowuixmsaevvkxsmu.org",
+                        "svrmkfvamcxkmtpi.org",
+                        "ejplxkncxvtrkwbar.biz",
+                        "fupsnjjmuhgczmr.org",
+                        "qfpebjdspulglb.info",
+                        "tnwszwvkgnsg.com",
+                        "chwhxnfrtsigqeegyl.biz",
+                        "othloogglywdf.info",
+                        "ejpthxgixgejxqxvnw.com",
+                        "mibnbwrlikeyxrod.com",
+                        "lyyruxykxcvyjw.org",
+                        "ljyegopugwskjcq.org",
+                        "vsjfhlmgtgdfuu.biz",
+                        "yxhjnyigoneflo.info",
+                        "frikecghnlwvfqi.com",
+                        "rfkvtdonjopibay.info",
+                        "tirrmowazqtkii.biz",
+                        "mzdfrkiivlwwayock.net",
+                        "noujdlvqwblib.info",
+                        "tfrgudsqcasacn.org",
+                        "lsmsmvjjxmlty.com",
+                        "pobbvfathhbcbdch.net",
+                        "xhategvnrpkmah.biz",
+                        "geqpiayicqyikiixji.biz",
+                        "lfvboaeebakvcl.com",
+                        "lyyrbkztpxknhbvj.com",
+                        "jbgkfcrafhqdklbad.net",
+                        "mbqmpqixrgpu.biz",
+                        "xgxdudkinwjwj.biz",
+                        "jvwppbmxzmgl.org",
+                        "kyfxbjdpztzvpm.net",
+                        "aczeaqeavkzwtfzc.net",
+                        "eaulfvteeqdolbzus.com",
+                        "nnexwuamfziccqf.com",
+                        "ffotkuupylnxxelwo.net",
+                        "csuwdkjzdtezmvh.info",
+                        "ewnbnetxjdozba.org",
+                        "zooehgnxpoztmyd.com",
+                        "irjgsiqltpcc.biz",
+                        "yiyqgcgryzntlr.net",
+                        "jbkxopwmvqnbmecl.biz",
+                        "ircavgqnjlxnra.net",
+                        "rhvsdliohhwkhtqg.org",
+                        "lhwsiveimmojzyv.biz",
+                        "jvnvipdfontoisx.org",
+                        "fykhsupnetnjvxgvk.biz",
+                        "koyjcdwsbjds.org",
+                        "zzuxenvvostc.biz",
+                        "moadigkdfvfdxqpkf.com",
+                        "eeglxiqgvtqoza.biz",
+                        "scsvumjmzwsufzavjx.com",
+                        "bzftixjvkeab.info",
+                        "nbrkbqzepkpbgnhw.org",
+                        "fybfbmjwpsuwdbpp.org",
+                        "hugexofcjcjajynsb.info",
+                        "jqbxzttrwgbmx.biz",
+                        "ggjnxvuxbnokk.com",
+                        "grvdmaxplstvng.org",
+                        "kkwicugbhisyefwyev.net",
+                        "tbfeococpbqtdf.net",
+                        "lxzwtcwjnlomn.biz",
+                        "fzurlzgwjvpmburzrp.net",
+                        "rkdbgyoztehgarbck.biz",
+                        "upvqfybsypqilphm.biz",
+                        "tkdtcxubydfmqhjc.info",
+                        "wfaikmacjxbzralmpg.info",
+                        "tsemtiotqolkthyzl.info",
+                        "pkmncscryimnc.com",
+                        "bnhxcdavjaflovez.org",
+                        "wgcziqudytyxsb.net",
+                        "grzwaoeepthjjrz.com",
+                        "lyabbuoezuyvdmc.com",
+                        "pwoztzqshkjyfrzv.biz",
+                        "ibpxqsnxjtlpoi.com",
+                        "fssruesodingopsym.com",
+                        "nhytnquagpujcpq.biz",
+                        "jbcgfhsauehapws.org",
+                        "gqzisoleavjoof.net",
+                        "vzblwupkwctzzbi.net",
+                        "koadtsuvbucdlt.info",
+                        "wwutzntglqvttltrn.com",
+                        "paylcojrejeomvc.biz",
+                        "uhegsybzwqetwud.info",
+                        "wxsypygjambjgsc.biz",
+                        "oacsncgrpwhnbf.com",
+                        "zlwamjkumhmfzyefut.info"]
+        dns.highest_registered_domain: ["smgfnppodawiv.net",
+                                       "ditmrjmluyep.com",
+                                       "uvdjouyunomtpydtk.info",
+                                       "ddfidxxvfjlp.biz",
+                                       "zstzdmdbrrabdzf.info",
+                                       "mrzwwhvipqprc.com",
+                                       "zezwjrgfncnlorhxq.com",
+                                       "upztiuaqovluzdedb.info",
+                                       "wanmkqvdejznjsrtfc.com",
+                                       "eiahbwyprdgblr.biz",
+                                       "okixitefnpgwowh.info",
+                                       "ldqqwzwgjrwsr.com",
+                                       "efleydgtaixrlntrn.com",
+                                       "wrijxeriixajaq.info",
+                                       "jdkfkojtqsfoqbs.info",
+                                       "fidtnopgxflgkmh.org",
+                                       "oafsfzlrwtuhmqpmwt.org",
+                                       "hqxwkfgawsubbe.info",
+                                       "yepsxdgaltayv.net",
+                                       "wnbjmyzdbpbszjmwxw.biz",
+                                       "bocyfovnfkfm.biz",
+                                       "lilsalddokiotcqxr.biz",
+                                       "xbhdlycdxvafkllja.com",
+                                       "efwdkkkimhurezukw.com",
+                                       "teitsjxaueqobzzayy.biz",
+                                       "gjltycxntlewwuj.info",
+                                       "wyqvpksrwvmf.info",
+                                       "xmwwgzlimirkmgsnrr.biz",
+                                       "xycxydglzxjtt.org",
+                                       "sopftfkovctny.net",
+                                       "gpeqyhsylhkbqj.info",
+                                       "zanpucnkwywssryi.com",
+                                       "ufmuiaifhintgcnpe.biz",
+                                       "mqsjdnsdkouscc.info",
+                                       "tfmkmpebujvlpmtrkc.info",
+                                       "gmejvlleduchzl.com",
+                                       "mqszndsurdbutwke.com",
+                                       "gdqdirkdzmjyzxpm.com",
+                                       "hfoksamqnhvjjtxjio.com",
+                                       "aeglfafoqhvdmkmmp.com",
+                                       "hujwemfrlspnfgu.net",
+                                       "rcusfwrwyegik.net",
+                                       "rwgeexzjhzenop.org",
+                                       "gptbprjwttmbq.org",
+                                       "dlqfrwlxtfwg.com",
+                                       "znsfvfoejafabz.org",
+                                       "dbncmuunhpimip.org",
+                                       "zcvigeffgwhpskp.biz",
+                                       "cgvpgcpptgbzhftsou.com",
+                                       "igzwphrsettukwh.info",
+                                       "qhjqsyahezupgdigb.biz",
+                                       "qdaspgezhwbb.com",
+                                       "zqqzgvbuqffnqv.org",
+                                       "qqsqyxollvgep.info",
+                                       "jcagmnxufjeowwq.org",
+                                       "ejhxhxbaliipqnrh.org",
+                                       "vawgvkkvaxjadnesf.info",
+                                       "yugmqzurqphzrexblr.net",
+                                       "szwfpkehgfmmosn.biz",
+                                       "utbmosumwpvqi.info",
+                                       "nxzbmfzalpdplnapxz.com",
+                                       "eukoqlxvhojgfq.info",
+                                       "ctbwlectlqshb.com",
+                                       "smxoquarctld.org",
+                                       "szffyaddqisjezo.biz",
+                                       "fduonxpgumhcels.com",
+                                       "vrcygfoqiybo.net",
+                                       "jfdqvtnxudyyhluy.org",
+                                       "dayvduxpzjuh.biz",
+                                       "zehpfbtqggwjatax.org",
+                                       "tiaieainzbje.net",
+                                       "hfhhdiwauiivre.biz",
+                                       "ozvmjktvxfprotfcx.info",
+                                       "kfdmqqsyysiazuashw.org",
+                                       "duwtjyrfoxykjyhb.biz",
+                                       "ybgbugobvjwuya.com",
+                                       "egagllplckhzmegl.com",
+                                       "wjfaymxmexnn.biz",
+                                       "erepievzwzav.com",
+                                       "bcdrslsvkrxubq.info",
+                                       "oilxlzmwkahmwwnqee.net",
+                                       "vrolvhuxecbkjl.biz",
+                                       "dflelovfdwvzorrii.info",
+                                       "ffqrwrgtlqbslsrsu.org",
+                                       "tusbqoftyddhzjgohv.info",
+                                       "eqsnzrjnnrhthpr.org",
+                                       "smmxdortwayru.biz",
+                                       "utjclbworewptf.net",
+                                       "lpxuzfbmenpgtldmgt.info",
+                                       "nwzcdqusktghsgrt.net",
+                                       "ytrqxrelfgresfxc.net",
+                                       "wqfexxkawxemmr.info",
+                                       "eqbsrxosgkjbnnfqk.biz",
+                                       "fcvkdmhkatvsw.info",
+                                       "fgjnsngdvxmslikdtr.net",
+                                       "lviujvougvnmt.biz",
+                                       "daskxdkzronzbja.biz",
+                                       "jwvslbfbedpjkkb.info",
+                                       "zpcgbzgihngjnhx.net",
+                                       "ruamkyssbkvt.com",
+                                       "oyjttvmolcxgrkb.org",
+                                       "kdihqqkjupdadw.org",
+                                       "lkmbmiwibadprwtaw.com",
+                                       "dhburomluftzd.net",
+                                       "qmjgtjvbgjbabu.net",
+                                       "gbefqdljojypzzxl.biz",
+                                       "zwgpcmxeogcajpz.org",
+                                       "aczzwjcpsefdb.biz",
+                                       "rtwgxrnifywzfyee.info",
+                                       "hywzzwbsnxaslmjp.net",
+                                       "ptlokmzauahon.info",
+                                       "pvxffkgbyxvacmrxji.info",
+                                       "kpavkalvqtlivp.net",
+                                       "aczedfyjgunir.info",
+                                       "opouudonmziydejoma.info",
+                                       "enamfhjgnmmbstjuol.com",
+                                       "zuqpakmvydbjhgrqzu.biz",
+                                       "jtvxwmhqicrqyfevbv.info",
+                                       "fpduwmajzeonytw.biz",
+                                       "esrbxhmoflwnnrrt.com",
+                                       "xtyzkqrcgiwqyv.biz",
+                                       "cffklleewkvefxtrs.net",
+                                       "moqdhpfkaerj.info",
+                                       "bqrnegqpwehr.net",
+                                       "uxhzlyqpgvbydwpf.net",
+                                       "idjvranojnoy.biz",
+                                       "rizwjlkdxhxbnfhtf.org",
+                                       "lnxmtjafblrzlpqx.info",
+                                       "uvlkopihpqmalohq.com",
+                                       "dvwbqhhydzscfaf.net",
+                                       "abzgojqhlyzhscoaw.biz",
+                                       "blpnajovpnajvaud.org",
+                                       "wbjyuepllqrmexvg.org",
+                                       "kfimeixabjhcsh.org",
+                                       "mccuxfvlgypdoi.biz",
+                                       "dxbkrpbuszndtqlcy.com",
+                                       "hkleakfyixyyf.net",
+                                       "etndksnvgycqc.info",
+                                       "tafdbzdxtttev.org",
+                                       "vhfaopgvsgqwbosjbe.biz",
+                                       "teqdwtvxcdlcl.info",
+                                       "cmxnvpnusquuj.org",
+                                       "aesczmrufmyqmnzkx.net",
+                                       "xxncgpeztlliwnd.net",
+                                       "fujnzrdkkwhahg.org",
+                                       "vncsekehazsztum.org",
+                                       "xylbbiyxdkvrl.info",
+                                       "ewxfjzzzsmdd.info",
+                                       "bwllbforhfev.com",
+                                       "pfidsuzjdatkihy.org",
+                                       "jxvnisidaxkkmyvp.org",
+                                       "yzhhvuhuzgfdewrn.info",
+                                       "jhthnlxnzamkauf.com",
+                                       "qqzuualqepxxymjv.org",
+                                       "dznkidgkmeaope.com",
+                                       "dlqbprelslqtro.biz",
+                                       "ulfjnufcaogoc.com",
+                                       "lwpojsphxfgfg.net",
+                                       "ijutvqhkpdlczugqa.net",
+                                       "jsotrfjnzvicsf.org",
+                                       "kxvelqfhfqkonivy.com",
+                                       "xmvneunvimatjr.org",
+                                       "qfkxkmigyawwlcmadq.biz",
+                                       "iclykawcpyprkuki.biz",
+                                       "rofojuktmntmijjzl.net",
+                                       "bfwiebjjxzznmu.org",
+                                       "rziwdwlkxvba.net",
+                                       "osmfpjilnduyrxkw.net",
+                                       "darllpvgkzwzijry.com",
+                                       "ncfjdenuoizrskirus.org",
+                                       "zdcxczljfbldxmf.org",
+                                       "zrfyyjmojissqhfnx.com",
+                                       "kdwqktkjgaczjy.biz",
+                                       "hqonhlolretwiscwh.org",
+                                       "hcyzrlmvdtjtyxqzd.net",
+                                       "ogfamaqzqbwt.org",
+                                       "ykqvjbpciucvqkern.com",
+                                       "nupqynxryvngtxuny.org",
+                                       "gmbipiinkrxj.org",
+                                       "wedbgdlodzfzo.com",
+                                       "qbvkfdeltxsgg.net",
+                                       "uqgyqtirtegb.info",
+                                       "gljdgsywbnimmud.org",
+                                       "xeiwihhdrrtthzlok.net",
+                                       "qjyciirwdfkebi.info",
+                                       "qexwylznnydlp.info",
+                                       "tyezlennpjsud.info",
+                                       "awwdmeqjszmfqukcm.com",
+                                       "jwhlupbrnnbkgz.net",
+                                       "hljjcwwlzjlieoyt.info",
+                                       "dwwscqwqsczjddrip.info",
+                                       "zafcxlrgfcbdv.biz",
+                                       "mvkchbuucxplu.info",
+                                       "wpopguigwkppwn.net",
+                                       "cutoeebvrzcoagwj.biz",
+                                       "abfqeltqyzzlqc.info",
+                                       "lxrxscjcrygh.net",
+                                       "tcwwjekxuhvjie.biz",
+                                       "phjxlnrhclrev.com",
+                                       "xdhqurdoblxnkbdbjw.info",
+                                       "qjasatpsiear.net",
+                                       "txhjtzfefbczseo.net",
+                                       "zgcmbszwtnsfx.net",
+                                       "jpnbwgehskuwhlzc.net",
+                                       "uuylvzstwyhuh.org",
+                                       "uwxlyioztqfpd.net",
+                                       "dgagwugufsma.com",
+                                       "amrkfoqbpqnaww.biz",
+                                       "vrktwrowiexbqonj.com",
+                                       "jwgppsjesfri.com",
+                                       "etqceygkpwas.biz",
+                                       "kmigerqegyretizmvy.info",
+                                       "mrnhqcnrlvevcbpjtv.biz",
+                                       "viowuixmsaevvkxsmu.org",
+                                       "svrmkfvamcxkmtpi.org",
+                                       "ejplxkncxvtrkwbar.biz",
+                                       "fupsnjjmuhgczmr.org",
+                                       "qfpebjdspulglb.info",
+                                       "tnwszwvkgnsg.com",
+                                       "chwhxnfrtsigqeegyl.biz",
+                                       "othloogglywdf.info",
+                                       "ejpthxgixgejxqxvnw.com",
+                                       "mibnbwrlikeyxrod.com",
+                                       "lyyruxykxcvyjw.org",
+                                       "ljyegopugwskjcq.org",
+                                       "vsjfhlmgtgdfuu.biz",
+                                       "yxhjnyigoneflo.info",
+                                       "frikecghnlwvfqi.com",
+                                       "rfkvtdonjopibay.info",
+                                       "tirrmowazqtkii.biz",
+                                       "mzdfrkiivlwwayock.net",
+                                       "noujdlvqwblib.info",
+                                       "tfrgudsqcasacn.org",
+                                       "lsmsmvjjxmlty.com",
+                                       "pobbvfathhbcbdch.net",
+                                       "xhategvnrpkmah.biz",
+                                       "geqpiayicqyikiixji.biz",
+                                       "lfvboaeebakvcl.com",
+                                       "lyyrbkztpxknhbvj.com",
+                                       "jbgkfcrafhqdklbad.net",
+                                       "mbqmpqixrgpu.biz",
+                                       "xgxdudkinwjwj.biz",
+                                       "jvwppbmxzmgl.org",
+                                       "kyfxbjdpztzvpm.net",
+                                       "aczeaqeavkzwtfzc.net",
+                                       "eaulfvteeqdolbzus.com",
+                                       "nnexwuamfziccqf.com",
+                                       "ffotkuupylnxxelwo.net",
+                                       "csuwdkjzdtezmvh.info",
+                                       "ewnbnetxjdozba.org",
+                                       "zooehgnxpoztmyd.com",
+                                       "irjgsiqltpcc.biz",
+                                       "yiyqgcgryzntlr.net",
+                                       "jbkxopwmvqnbmecl.biz",
+                                       "ircavgqnjlxnra.net",
+                                       "rhvsdliohhwkhtqg.org",
+                                       "lhwsiveimmojzyv.biz",
+                                       "jvnvipdfontoisx.org",
+                                       "fykhsupnetnjvxgvk.biz",
+                                       "koyjcdwsbjds.org",
+                                       "zzuxenvvostc.biz",
+                                       "moadigkdfvfdxqpkf.com",
+                                       "eeglxiqgvtqoza.biz",
+                                       "scsvumjmzwsufzavjx.com",
+                                       "bzftixjvkeab.info",
+                                       "nbrkbqzepkpbgnhw.org",
+                                       "fybfbmjwpsuwdbpp.org",
+                                       "hugexofcjcjajynsb.info",
+                                       "jqbxzttrwgbmx.biz",
+                                       "ggjnxvuxbnokk.com",
+                                       "grvdmaxplstvng.org",
+                                       "kkwicugbhisyefwyev.net",
+                                       "tbfeococpbqtdf.net",
+                                       "lxzwtcwjnlomn.biz",
+                                       "fzurlzgwjvpmburzrp.net",
+                                       "rkdbgyoztehgarbck.biz",
+                                       "upvqfybsypqilphm.biz",
+                                       "tkdtcxubydfmqhjc.info",
+                                       "wfaikmacjxbzralmpg.info",
+                                       "tsemtiotqolkthyzl.info",
+                                       "pkmncscryimnc.com",
+                                       "bnhxcdavjaflovez.org",
+                                       "wgcziqudytyxsb.net",
+                                       "grzwaoeepthjjrz.com",
+                                       "lyabbuoezuyvdmc.com",
+                                       "pwoztzqshkjyfrzv.biz",
+                                       "ibpxqsnxjtlpoi.com",
+                                       "fssruesodingopsym.com",
+                                       "nhytnquagpujcpq.biz",
+                                       "jbcgfhsauehapws.org",
+                                       "gqzisoleavjoof.net",
+                                       "vzblwupkwctzzbi.net",
+                                       "koadtsuvbucdlt.info",
+                                       "wwutzntglqvttltrn.com",
+                                       "paylcojrejeomvc.biz",
+                                       "uhegsybzwqetwud.info",
+                                       "wxsypygjambjgsc.biz",
+                                       "oacsncgrpwhnbf.com",
+                                       "zlwamjkumhmfzyefut.info"]
+        dns.top_level_domain: ["net",
+                              "com",
+                              "info",
+                              "biz",
+                              "info",
+                              "com",
+                              "com",
+                              "info",
+                              "com",
+                              "biz",
+                              "info",
+                              "com",
+                              "com",
+                              "info",
+                              "info",
+                              "org",
+                              "org",
+                              "info",
+                              "net",
+                              "biz",
+                              "biz",
+                              "biz",
+                              "com",
+                              "com",
+                              "biz",
+                              "info",
+                              "info",
+                              "biz",
+                              "org",
+                              "net",
+                              "info",
+                              "com",
+                              "biz",
+                              "info",
+                              "info",
+                              "com",
+                              "com",
+                              "com",
+                              "com",
+                              "com",
+                              "net",
+                              "net",
+                              "org",
+                              "org",
+                              "com",
+                              "org",
+                              "org",
+                              "biz",
+                              "com",
+                              "info",
+                              "biz",
+                              "com",
+                              "org",
+                              "info",
+                              "org",
+                              "org",
+                              "info",
+                              "net",
+                              "biz",
+                              "info",
+                              "com",
+                              "info",
+                              "com",
+                              "org",
+                              "biz",
+                              "com",
+                              "net",
+                              "org",
+                              "biz",
+                              "org",
+                              "net",
+                              "biz",
+                              "info",
+                              "org",
+                              "biz",
+                              "com",
+                              "com",
+                              "biz",
+                              "com",
+                              "info",
+                              "net",
+                              "biz",
+                              "info",
+                              "org",
+                              "info",
+                              "org",
+                              "biz",
+                              "net",
+                              "info",
+                              "net",
+                              "net",
+                              "info",
+                              "biz",
+                              "info",
+                              "net",
+                              "biz",
+                              "biz",
+                              "info",
+                              "net",
+                              "com",
+                              "org",
+                              "org",
+                              "com",
+                              "net",
+                              "net",
+                              "biz",
+                              "org",
+                              "biz",
+                              "info",
+                              "net",
+                              "info",
+                              "info",
+                              "net",
+                              "info",
+                              "info",
+                              "com",
+                              "biz",
+                              "info",
+                              "biz",
+                              "com",
+                              "biz",
+                              "net",
+                              "info",
+                              "net",
+                              "net",
+                              "biz",
+                              "org",
+                              "info",
+                              "com",
+                              "net",
+                              "biz",
+                              "org",
+                              "org",
+                              "org",
+                              "biz",
+                              "com",
+                              "net",
+                              "info",
+                              "org",
+                              "biz",
+                              "info",
+                              "org",
+                              "net",
+                              "net",
+                              "org",
+                              "org",
+                              "info",
+                              "info",
+                              "com",
+                              "org",
+                              "org",
+                              "info",
+                              "com",
+                              "org",
+                              "com",
+                              "biz",
+                              "com",
+                              "net",
+                              "net",
+                              "org",
+                              "com",
+                              "org",
+                              "biz",
+                              "biz",
+                              "net",
+                              "org",
+                              "net",
+                              "net",
+                              "com",
+                              "org",
+                              "org",
+                              "com",
+                              "biz",
+                              "org",
+                              "net",
+                              "org",
+                              "com",
+                              "org",
+                              "org",
+                              "com",
+                              "net",
+                              "info",
+                              "org",
+                              "net",
+                              "info",
+                              "info",
+                              "info",
+                              "com",
+                              "net",
+                              "info",
+                              "info",
+                              "biz",
+                              "info",
+                              "net",
+                              "biz",
+                              "info",
+                              "net",
+                              "biz",
+                              "com",
+                              "info",
+                              "net",
+                              "net",
+                              "net",
+                              "net",
+                              "org",
+                              "net",
+                              "com",
+                              "biz",
+                              "com",
+                              "com",
+                              "biz",
+                              "info",
+                              "biz",
+                              "org",
+                              "org",
+                              "biz",
+                              "org",
+                              "info",
+                              "com",
+                              "biz",
+                              "info",
+                              "com",
+                              "com",
+                              "org",
+                              "org",
+                              "biz",
+                              "info",
+                              "com",
+                              "info",
+                              "biz",
+                              "net",
+                              "info",
+                              "org",
+                              "com",
+                              "net",
+                              "biz",
+                              "biz",
+                              "com",
+                              "com",
+                              "net",
+                              "biz",
+                              "biz",
+                              "org",
+                              "net",
+                              "net",
+                              "com",
+                              "com",
+                              "net",
+                              "info",
+                              "org",
+                              "com",
+                              "biz",
+                              "net",
+                              "biz",
+                              "net",
+                              "org",
+                              "biz",
+                              "org",
+                              "biz",
+                              "org",
+                              "biz",
+                              "com",
+                              "biz",
+                              "com",
+                              "info",
+                              "org",
+                              "org",
+                              "info",
+                              "biz",
+                              "com",
+                              "org",
+                              "net",
+                              "net",
+                              "biz",
+                              "net",
+                              "biz",
+                              "biz",
+                              "info",
+                              "info",
+                              "info",
+                              "com",
+                              "org",
+                              "net",
+                              "com",
+                              "com",
+                              "biz",
+                              "com",
+                              "com",
+                              "biz",
+                              "org",
+                              "net",
+                              "net",
+                              "info",
+                              "com",
+                              "biz",
+                              "info",
+                              "biz",
+                              "com",
+                              "info"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-6603) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 43814
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "smgfnppodawiv.net"
+      dns.query.type_name: "TXT"
+      dns.highest_registered_domain: "smgfnppodawiv.net"
+      dns.top_level_domain: "net"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NXDOMAIN"
+      synth.scenario_id: "m10-failed-c2-search"
+
+  # The flow of each query. The client bytes hold the question, and the server
+  # bytes hold the question and the SOA record of the top-level domain.
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -6603
+    is_triage_target: false
+    repeat:
+      count: 299
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-6603) }}",
+                      "{{ run_time | offset_seconds(-6601) }}",
+                      "{{ run_time | offset_seconds(-6601) }}",
+                      "{{ run_time | offset_seconds(-6600) }}",
+                      "{{ run_time | offset_seconds(-6600) }}",
+                      "{{ run_time | offset_seconds(-6599) }}",
+                      "{{ run_time | offset_seconds(-6598) }}",
+                      "{{ run_time | offset_seconds(-6598) }}",
+                      "{{ run_time | offset_seconds(-6597) }}",
+                      "{{ run_time | offset_seconds(-6596) }}",
+                      "{{ run_time | offset_seconds(-6595) }}",
+                      "{{ run_time | offset_seconds(-6594) }}",
+                      "{{ run_time | offset_seconds(-6594) }}",
+                      "{{ run_time | offset_seconds(-6593) }}",
+                      "{{ run_time | offset_seconds(-6593) }}",
+                      "{{ run_time | offset_seconds(-6592) }}",
+                      "{{ run_time | offset_seconds(-6591) }}",
+                      "{{ run_time | offset_seconds(-6589) }}",
+                      "{{ run_time | offset_seconds(-6589) }}",
+                      "{{ run_time | offset_seconds(-6587) }}",
+                      "{{ run_time | offset_seconds(-6585) }}",
+                      "{{ run_time | offset_seconds(-6584) }}",
+                      "{{ run_time | offset_seconds(-6584) }}",
+                      "{{ run_time | offset_seconds(-6583) }}",
+                      "{{ run_time | offset_seconds(-6087) }}",
+                      "{{ run_time | offset_seconds(-6086) }}",
+                      "{{ run_time | offset_seconds(-6085) }}",
+                      "{{ run_time | offset_seconds(-6083) }}",
+                      "{{ run_time | offset_seconds(-6083) }}",
+                      "{{ run_time | offset_seconds(-6082) }}",
+                      "{{ run_time | offset_seconds(-6082) }}",
+                      "{{ run_time | offset_seconds(-6082) }}",
+                      "{{ run_time | offset_seconds(-6081) }}",
+                      "{{ run_time | offset_seconds(-6080) }}",
+                      "{{ run_time | offset_seconds(-6078) }}",
+                      "{{ run_time | offset_seconds(-6077) }}",
+                      "{{ run_time | offset_seconds(-6076) }}",
+                      "{{ run_time | offset_seconds(-6075) }}",
+                      "{{ run_time | offset_seconds(-6075) }}",
+                      "{{ run_time | offset_seconds(-6075) }}",
+                      "{{ run_time | offset_seconds(-6075) }}",
+                      "{{ run_time | offset_seconds(-6073) }}",
+                      "{{ run_time | offset_seconds(-6072) }}",
+                      "{{ run_time | offset_seconds(-6071) }}",
+                      "{{ run_time | offset_seconds(-6069) }}",
+                      "{{ run_time | offset_seconds(-6068) }}",
+                      "{{ run_time | offset_seconds(-6066) }}",
+                      "{{ run_time | offset_seconds(-6065) }}",
+                      "{{ run_time | offset_seconds(-6065) }}",
+                      "{{ run_time | offset_seconds(-6064) }}",
+                      "{{ run_time | offset_seconds(-6063) }}",
+                      "{{ run_time | offset_seconds(-5504) }}",
+                      "{{ run_time | offset_seconds(-5503) }}",
+                      "{{ run_time | offset_seconds(-5502) }}",
+                      "{{ run_time | offset_seconds(-5501) }}",
+                      "{{ run_time | offset_seconds(-5500) }}",
+                      "{{ run_time | offset_seconds(-5500) }}",
+                      "{{ run_time | offset_seconds(-5500) }}",
+                      "{{ run_time | offset_seconds(-5500) }}",
+                      "{{ run_time | offset_seconds(-5499) }}",
+                      "{{ run_time | offset_seconds(-5498) }}",
+                      "{{ run_time | offset_seconds(-5498) }}",
+                      "{{ run_time | offset_seconds(-5496) }}",
+                      "{{ run_time | offset_seconds(-5495) }}",
+                      "{{ run_time | offset_seconds(-5494) }}",
+                      "{{ run_time | offset_seconds(-5494) }}",
+                      "{{ run_time | offset_seconds(-5493) }}",
+                      "{{ run_time | offset_seconds(-5492) }}",
+                      "{{ run_time | offset_seconds(-5491) }}",
+                      "{{ run_time | offset_seconds(-5489) }}",
+                      "{{ run_time | offset_seconds(-5488) }}",
+                      "{{ run_time | offset_seconds(-5487) }}",
+                      "{{ run_time | offset_seconds(-5485) }}",
+                      "{{ run_time | offset_seconds(-5031) }}",
+                      "{{ run_time | offset_seconds(-5030) }}",
+                      "{{ run_time | offset_seconds(-5029) }}",
+                      "{{ run_time | offset_seconds(-5028) }}",
+                      "{{ run_time | offset_seconds(-5027) }}",
+                      "{{ run_time | offset_seconds(-5027) }}",
+                      "{{ run_time | offset_seconds(-5025) }}",
+                      "{{ run_time | offset_seconds(-5025) }}",
+                      "{{ run_time | offset_seconds(-5023) }}",
+                      "{{ run_time | offset_seconds(-5022) }}",
+                      "{{ run_time | offset_seconds(-5021) }}",
+                      "{{ run_time | offset_seconds(-5020) }}",
+                      "{{ run_time | offset_seconds(-5018) }}",
+                      "{{ run_time | offset_seconds(-5018) }}",
+                      "{{ run_time | offset_seconds(-5018) }}",
+                      "{{ run_time | offset_seconds(-5016) }}",
+                      "{{ run_time | offset_seconds(-5014) }}",
+                      "{{ run_time | offset_seconds(-5013) }}",
+                      "{{ run_time | offset_seconds(-5011) }}",
+                      "{{ run_time | offset_seconds(-5010) }}",
+                      "{{ run_time | offset_seconds(-5008) }}",
+                      "{{ run_time | offset_seconds(-5006) }}",
+                      "{{ run_time | offset_seconds(-5004) }}",
+                      "{{ run_time | offset_seconds(-5003) }}",
+                      "{{ run_time | offset_seconds(-5003) }}",
+                      "{{ run_time | offset_seconds(-5001) }}",
+                      "{{ run_time | offset_seconds(-5000) }}",
+                      "{{ run_time | offset_seconds(-4998) }}",
+                      "{{ run_time | offset_seconds(-4998) }}",
+                      "{{ run_time | offset_seconds(-4360) }}",
+                      "{{ run_time | offset_seconds(-4359) }}",
+                      "{{ run_time | offset_seconds(-4359) }}",
+                      "{{ run_time | offset_seconds(-4358) }}",
+                      "{{ run_time | offset_seconds(-4357) }}",
+                      "{{ run_time | offset_seconds(-4356) }}",
+                      "{{ run_time | offset_seconds(-4355) }}",
+                      "{{ run_time | offset_seconds(-4353) }}",
+                      "{{ run_time | offset_seconds(-4353) }}",
+                      "{{ run_time | offset_seconds(-4352) }}",
+                      "{{ run_time | offset_seconds(-4350) }}",
+                      "{{ run_time | offset_seconds(-4349) }}",
+                      "{{ run_time | offset_seconds(-4348) }}",
+                      "{{ run_time | offset_seconds(-4348) }}",
+                      "{{ run_time | offset_seconds(-4346) }}",
+                      "{{ run_time | offset_seconds(-4345) }}",
+                      "{{ run_time | offset_seconds(-4345) }}",
+                      "{{ run_time | offset_seconds(-4343) }}",
+                      "{{ run_time | offset_seconds(-4341) }}",
+                      "{{ run_time | offset_seconds(-4340) }}",
+                      "{{ run_time | offset_seconds(-4339) }}",
+                      "{{ run_time | offset_seconds(-4339) }}",
+                      "{{ run_time | offset_seconds(-4339) }}",
+                      "{{ run_time | offset_seconds(-4338) }}",
+                      "{{ run_time | offset_seconds(-4336) }}",
+                      "{{ run_time | offset_seconds(-3805) }}",
+                      "{{ run_time | offset_seconds(-3804) }}",
+                      "{{ run_time | offset_seconds(-3802) }}",
+                      "{{ run_time | offset_seconds(-3802) }}",
+                      "{{ run_time | offset_seconds(-3802) }}",
+                      "{{ run_time | offset_seconds(-3802) }}",
+                      "{{ run_time | offset_seconds(-3802) }}",
+                      "{{ run_time | offset_seconds(-3801) }}",
+                      "{{ run_time | offset_seconds(-3800) }}",
+                      "{{ run_time | offset_seconds(-3800) }}",
+                      "{{ run_time | offset_seconds(-3799) }}",
+                      "{{ run_time | offset_seconds(-3797) }}",
+                      "{{ run_time | offset_seconds(-3795) }}",
+                      "{{ run_time | offset_seconds(-3793) }}",
+                      "{{ run_time | offset_seconds(-3791) }}",
+                      "{{ run_time | offset_seconds(-3790) }}",
+                      "{{ run_time | offset_seconds(-3790) }}",
+                      "{{ run_time | offset_seconds(-3790) }}",
+                      "{{ run_time | offset_seconds(-3789) }}",
+                      "{{ run_time | offset_seconds(-3789) }}",
+                      "{{ run_time | offset_seconds(-3789) }}",
+                      "{{ run_time | offset_seconds(-3171) }}",
+                      "{{ run_time | offset_seconds(-3171) }}",
+                      "{{ run_time | offset_seconds(-3170) }}",
+                      "{{ run_time | offset_seconds(-3169) }}",
+                      "{{ run_time | offset_seconds(-3168) }}",
+                      "{{ run_time | offset_seconds(-3167) }}",
+                      "{{ run_time | offset_seconds(-3166) }}",
+                      "{{ run_time | offset_seconds(-3165) }}",
+                      "{{ run_time | offset_seconds(-3164) }}",
+                      "{{ run_time | offset_seconds(-3164) }}",
+                      "{{ run_time | offset_seconds(-3162) }}",
+                      "{{ run_time | offset_seconds(-3160) }}",
+                      "{{ run_time | offset_seconds(-3158) }}",
+                      "{{ run_time | offset_seconds(-3157) }}",
+                      "{{ run_time | offset_seconds(-3157) }}",
+                      "{{ run_time | offset_seconds(-3155) }}",
+                      "{{ run_time | offset_seconds(-3154) }}",
+                      "{{ run_time | offset_seconds(-3154) }}",
+                      "{{ run_time | offset_seconds(-3153) }}",
+                      "{{ run_time | offset_seconds(-3153) }}",
+                      "{{ run_time | offset_seconds(-3153) }}",
+                      "{{ run_time | offset_seconds(-3153) }}",
+                      "{{ run_time | offset_seconds(-3153) }}",
+                      "{{ run_time | offset_seconds(-3152) }}",
+                      "{{ run_time | offset_seconds(-3152) }}",
+                      "{{ run_time | offset_seconds(-3152) }}",
+                      "{{ run_time | offset_seconds(-3151) }}",
+                      "{{ run_time | offset_seconds(-3150) }}",
+                      "{{ run_time | offset_seconds(-2679) }}",
+                      "{{ run_time | offset_seconds(-2678) }}",
+                      "{{ run_time | offset_seconds(-2676) }}",
+                      "{{ run_time | offset_seconds(-2674) }}",
+                      "{{ run_time | offset_seconds(-2672) }}",
+                      "{{ run_time | offset_seconds(-2670) }}",
+                      "{{ run_time | offset_seconds(-2669) }}",
+                      "{{ run_time | offset_seconds(-2669) }}",
+                      "{{ run_time | offset_seconds(-2668) }}",
+                      "{{ run_time | offset_seconds(-2668) }}",
+                      "{{ run_time | offset_seconds(-2667) }}",
+                      "{{ run_time | offset_seconds(-2667) }}",
+                      "{{ run_time | offset_seconds(-2665) }}",
+                      "{{ run_time | offset_seconds(-2663) }}",
+                      "{{ run_time | offset_seconds(-2663) }}",
+                      "{{ run_time | offset_seconds(-2662) }}",
+                      "{{ run_time | offset_seconds(-2660) }}",
+                      "{{ run_time | offset_seconds(-2660) }}",
+                      "{{ run_time | offset_seconds(-2659) }}",
+                      "{{ run_time | offset_seconds(-2658) }}",
+                      "{{ run_time | offset_seconds(-2657) }}",
+                      "{{ run_time | offset_seconds(-2657) }}",
+                      "{{ run_time | offset_seconds(-2656) }}",
+                      "{{ run_time | offset_seconds(-2012) }}",
+                      "{{ run_time | offset_seconds(-2011) }}",
+                      "{{ run_time | offset_seconds(-2010) }}",
+                      "{{ run_time | offset_seconds(-2009) }}",
+                      "{{ run_time | offset_seconds(-2008) }}",
+                      "{{ run_time | offset_seconds(-2007) }}",
+                      "{{ run_time | offset_seconds(-2006) }}",
+                      "{{ run_time | offset_seconds(-2005) }}",
+                      "{{ run_time | offset_seconds(-2005) }}",
+                      "{{ run_time | offset_seconds(-2004) }}",
+                      "{{ run_time | offset_seconds(-2003) }}",
+                      "{{ run_time | offset_seconds(-2003) }}",
+                      "{{ run_time | offset_seconds(-2002) }}",
+                      "{{ run_time | offset_seconds(-2001) }}",
+                      "{{ run_time | offset_seconds(-2001) }}",
+                      "{{ run_time | offset_seconds(-1999) }}",
+                      "{{ run_time | offset_seconds(-1997) }}",
+                      "{{ run_time | offset_seconds(-1997) }}",
+                      "{{ run_time | offset_seconds(-1997) }}",
+                      "{{ run_time | offset_seconds(-1997) }}",
+                      "{{ run_time | offset_seconds(-1996) }}",
+                      "{{ run_time | offset_seconds(-1996) }}",
+                      "{{ run_time | offset_seconds(-1995) }}",
+                      "{{ run_time | offset_seconds(-1994) }}",
+                      "{{ run_time | offset_seconds(-1992) }}",
+                      "{{ run_time | offset_seconds(-1992) }}",
+                      "{{ run_time | offset_seconds(-1438) }}",
+                      "{{ run_time | offset_seconds(-1437) }}",
+                      "{{ run_time | offset_seconds(-1436) }}",
+                      "{{ run_time | offset_seconds(-1435) }}",
+                      "{{ run_time | offset_seconds(-1433) }}",
+                      "{{ run_time | offset_seconds(-1431) }}",
+                      "{{ run_time | offset_seconds(-1430) }}",
+                      "{{ run_time | offset_seconds(-1429) }}",
+                      "{{ run_time | offset_seconds(-1428) }}",
+                      "{{ run_time | offset_seconds(-1428) }}",
+                      "{{ run_time | offset_seconds(-1428) }}",
+                      "{{ run_time | offset_seconds(-1428) }}",
+                      "{{ run_time | offset_seconds(-1427) }}",
+                      "{{ run_time | offset_seconds(-1426) }}",
+                      "{{ run_time | offset_seconds(-1425) }}",
+                      "{{ run_time | offset_seconds(-1424) }}",
+                      "{{ run_time | offset_seconds(-1423) }}",
+                      "{{ run_time | offset_seconds(-1423) }}",
+                      "{{ run_time | offset_seconds(-1423) }}",
+                      "{{ run_time | offset_seconds(-1422) }}",
+                      "{{ run_time | offset_seconds(-1421) }}",
+                      "{{ run_time | offset_seconds(-1421) }}",
+                      "{{ run_time | offset_seconds(-1420) }}",
+                      "{{ run_time | offset_seconds(-1418) }}",
+                      "{{ run_time | offset_seconds(-1416) }}",
+                      "{{ run_time | offset_seconds(-1415) }}",
+                      "{{ run_time | offset_seconds(-1414) }}",
+                      "{{ run_time | offset_seconds(-1413) }}",
+                      "{{ run_time | offset_seconds(-1412) }}",
+                      "{{ run_time | offset_seconds(-1412) }}",
+                      "{{ run_time | offset_seconds(-988) }}",
+                      "{{ run_time | offset_seconds(-987) }}",
+                      "{{ run_time | offset_seconds(-987) }}",
+                      "{{ run_time | offset_seconds(-987) }}",
+                      "{{ run_time | offset_seconds(-986) }}",
+                      "{{ run_time | offset_seconds(-985) }}",
+                      "{{ run_time | offset_seconds(-985) }}",
+                      "{{ run_time | offset_seconds(-983) }}",
+                      "{{ run_time | offset_seconds(-981) }}",
+                      "{{ run_time | offset_seconds(-979) }}",
+                      "{{ run_time | offset_seconds(-978) }}",
+                      "{{ run_time | offset_seconds(-978) }}",
+                      "{{ run_time | offset_seconds(-977) }}",
+                      "{{ run_time | offset_seconds(-977) }}",
+                      "{{ run_time | offset_seconds(-975) }}",
+                      "{{ run_time | offset_seconds(-973) }}",
+                      "{{ run_time | offset_seconds(-972) }}",
+                      "{{ run_time | offset_seconds(-970) }}",
+                      "{{ run_time | offset_seconds(-970) }}",
+                      "{{ run_time | offset_seconds(-968) }}",
+                      "{{ run_time | offset_seconds(-293) }}",
+                      "{{ run_time | offset_seconds(-292) }}",
+                      "{{ run_time | offset_seconds(-290) }}",
+                      "{{ run_time | offset_seconds(-290) }}",
+                      "{{ run_time | offset_seconds(-289) }}",
+                      "{{ run_time | offset_seconds(-288) }}",
+                      "{{ run_time | offset_seconds(-287) }}",
+                      "{{ run_time | offset_seconds(-285) }}",
+                      "{{ run_time | offset_seconds(-284) }}",
+                      "{{ run_time | offset_seconds(-282) }}",
+                      "{{ run_time | offset_seconds(-281) }}",
+                      "{{ run_time | offset_seconds(-280) }}",
+                      "{{ run_time | offset_seconds(-280) }}",
+                      "{{ run_time | offset_seconds(-279) }}",
+                      "{{ run_time | offset_seconds(-277) }}",
+                      "{{ run_time | offset_seconds(-275) }}",
+                      "{{ run_time | offset_seconds(-274) }}",
+                      "{{ run_time | offset_seconds(-272) }}",
+                      "{{ run_time | offset_seconds(-271) }}",
+                      "{{ run_time | offset_seconds(-271) }}",
+                      "{{ run_time | offset_seconds(-270) }}",
+                      "{{ run_time | offset_seconds(-269) }}",
+                      "{{ run_time | offset_seconds(-269) }}",
+                      "{{ run_time | offset_seconds(-268) }}"]
+        source.port: [43814,
+                     36473,
+                     47121,
+                     49307,
+                     34530,
+                     37269,
+                     49820,
+                     52045,
+                     47440,
+                     59812,
+                     58264,
+                     52587,
+                     55837,
+                     53692,
+                     45397,
+                     58200,
+                     37888,
+                     40923,
+                     35526,
+                     41314,
+                     33991,
+                     57071,
+                     48740,
+                     37735,
+                     39767,
+                     44077,
+                     39896,
+                     45434,
+                     33451,
+                     49548,
+                     33981,
+                     56001,
+                     58121,
+                     59834,
+                     49068,
+                     60287,
+                     48471,
+                     41226,
+                     40525,
+                     34754,
+                     54790,
+                     49882,
+                     38591,
+                     51186,
+                     48393,
+                     59869,
+                     45994,
+                     33891,
+                     39360,
+                     44299,
+                     36366,
+                     36775,
+                     49386,
+                     56385,
+                     58767,
+                     53049,
+                     53737,
+                     49678,
+                     39304,
+                     50568,
+                     34740,
+                     47534,
+                     59068,
+                     49140,
+                     58840,
+                     40773,
+                     37722,
+                     52138,
+                     37482,
+                     53568,
+                     48461,
+                     37342,
+                     53536,
+                     59231,
+                     41598,
+                     54324,
+                     34413,
+                     34613,
+                     35136,
+                     57092,
+                     55453,
+                     47198,
+                     57499,
+                     53742,
+                     46615,
+                     33708,
+                     49523,
+                     39234,
+                     35093,
+                     60677,
+                     34283,
+                     38684,
+                     53077,
+                     58106,
+                     42725,
+                     53565,
+                     44059,
+                     47055,
+                     45962,
+                     34865,
+                     55995,
+                     34079,
+                     60958,
+                     36471,
+                     53957,
+                     41773,
+                     33652,
+                     40326,
+                     51057,
+                     50319,
+                     41901,
+                     41600,
+                     58418,
+                     40512,
+                     36498,
+                     33273,
+                     56090,
+                     48460,
+                     40285,
+                     57653,
+                     51010,
+                     44417,
+                     59656,
+                     46026,
+                     41151,
+                     48658,
+                     59460,
+                     38657,
+                     52282,
+                     35788,
+                     59726,
+                     49796,
+                     36503,
+                     38780,
+                     60310,
+                     56680,
+                     53933,
+                     53668,
+                     51345,
+                     58849,
+                     36069,
+                     58276,
+                     37662,
+                     43841,
+                     39647,
+                     43017,
+                     40271,
+                     39241,
+                     47604,
+                     56647,
+                     56285,
+                     49292,
+                     60451,
+                     58528,
+                     55412,
+                     43071,
+                     33580,
+                     36432,
+                     51352,
+                     56540,
+                     60837,
+                     36568,
+                     35780,
+                     49095,
+                     42623,
+                     44976,
+                     40002,
+                     32823,
+                     56099,
+                     59852,
+                     45334,
+                     53925,
+                     37307,
+                     59527,
+                     52346,
+                     46279,
+                     57681,
+                     57936,
+                     55287,
+                     60357,
+                     44458,
+                     33941,
+                     34121,
+                     47160,
+                     57962,
+                     49915,
+                     53400,
+                     57587,
+                     49520,
+                     59468,
+                     58550,
+                     35024,
+                     38588,
+                     34565,
+                     37848,
+                     57629,
+                     54818,
+                     49322,
+                     37321,
+                     58147,
+                     45042,
+                     37589,
+                     38415,
+                     54162,
+                     34688,
+                     52938,
+                     38853,
+                     49753,
+                     60810,
+                     41810,
+                     45023,
+                     32925,
+                     41148,
+                     53938,
+                     57905,
+                     40596,
+                     37167,
+                     44567,
+                     55246,
+                     49607,
+                     37814,
+                     55679,
+                     53530,
+                     41121,
+                     58349,
+                     55504,
+                     60637,
+                     48797,
+                     48901,
+                     46360,
+                     39904,
+                     53462,
+                     44079,
+                     50922,
+                     58729,
+                     51523,
+                     50274,
+                     41793,
+                     44432,
+                     51989,
+                     54882,
+                     59259,
+                     48021,
+                     45939,
+                     60762,
+                     51481,
+                     41334,
+                     39704,
+                     42997,
+                     44934,
+                     57413,
+                     43879,
+                     47843,
+                     46137,
+                     39290,
+                     59522,
+                     51940,
+                     35259,
+                     38943,
+                     46295,
+                     51922,
+                     42342,
+                     55231,
+                     42824,
+                     40799,
+                     37521,
+                     56052,
+                     50439,
+                     35214,
+                     42127,
+                     44262,
+                     43357,
+                     50760,
+                     41794,
+                     51164,
+                     39903,
+                     41686,
+                     36729,
+                     58226,
+                     52622,
+                     49555,
+                     37226,
+                     47600,
+                     57350,
+                     59781,
+                     60092,
+                     60410,
+                     36167,
+                     54415,
+                     50379,
+                     51086,
+                     60046,
+                     53449,
+                     39081,
+                     37415,
+                     47528,
+                     35037,
+                     44334,
+                     48046]
+        client.bytes: [35,
+                      34,
+                      40,
+                      34,
+                      38,
+                      35,
+                      39,
+                      40,
+                      40,
+                      36,
+                      38,
+                      35,
+                      39,
+                      37,
+                      38,
+                      37,
+                      40,
+                      37,
+                      35,
+                      40,
+                      34,
+                      39,
+                      39,
+                      39,
+                      40,
+                      38,
+                      35,
+                      40,
+                      35,
+                      35,
+                      37,
+                      38,
+                      39,
+                      37,
+                      41,
+                      36,
+                      38,
+                      38,
+                      40,
+                      39,
+                      37,
+                      35,
+                      36,
+                      35,
+                      34,
+                      36,
+                      36,
+                      37,
+                      40,
+                      38,
+                      39,
+                      34,
+                      36,
+                      36,
+                      37,
+                      38,
+                      40,
+                      40,
+                      37,
+                      36,
+                      40,
+                      37,
+                      35,
+                      34,
+                      37,
+                      37,
+                      34,
+                      38,
+                      34,
+                      38,
+                      34,
+                      36,
+                      40,
+                      40,
+                      38,
+                      36,
+                      38,
+                      34,
+                      34,
+                      37,
+                      40,
+                      36,
+                      40,
+                      39,
+                      41,
+                      37,
+                      35,
+                      36,
+                      41,
+                      38,
+                      38,
+                      37,
+                      39,
+                      36,
+                      40,
+                      35,
+                      37,
+                      38,
+                      37,
+                      34,
+                      37,
+                      36,
+                      39,
+                      35,
+                      36,
+                      38,
+                      37,
+                      35,
+                      39,
+                      38,
+                      36,
+                      41,
+                      36,
+                      36,
+                      41,
+                      40,
+                      40,
+                      41,
+                      37,
+                      38,
+                      36,
+                      39,
+                      35,
+                      34,
+                      38,
+                      34,
+                      39,
+                      39,
+                      38,
+                      37,
+                      39,
+                      38,
+                      38,
+                      36,
+                      36,
+                      39,
+                      35,
+                      36,
+                      35,
+                      40,
+                      36,
+                      35,
+                      39,
+                      37,
+                      36,
+                      37,
+                      36,
+                      35,
+                      34,
+                      37,
+                      38,
+                      39,
+                      37,
+                      38,
+                      36,
+                      36,
+                      35,
+                      35,
+                      39,
+                      36,
+                      38,
+                      36,
+                      40,
+                      38,
+                      39,
+                      36,
+                      34,
+                      38,
+                      38,
+                      40,
+                      37,
+                      39,
+                      36,
+                      39,
+                      39,
+                      34,
+                      39,
+                      39,
+                      34,
+                      35,
+                      35,
+                      35,
+                      37,
+                      39,
+                      37,
+                      36,
+                      36,
+                      39,
+                      36,
+                      39,
+                      40,
+                      35,
+                      36,
+                      36,
+                      38,
+                      37,
+                      34,
+                      36,
+                      35,
+                      41,
+                      34,
+                      37,
+                      35,
+                      38,
+                      35,
+                      35,
+                      34,
+                      36,
+                      38,
+                      34,
+                      34,
+                      41,
+                      40,
+                      40,
+                      38,
+                      39,
+                      37,
+                      37,
+                      34,
+                      40,
+                      36,
+                      40,
+                      38,
+                      36,
+                      37,
+                      36,
+                      37,
+                      37,
+                      38,
+                      36,
+                      39,
+                      36,
+                      36,
+                      35,
+                      38,
+                      36,
+                      40,
+                      36,
+                      38,
+                      39,
+                      34,
+                      35,
+                      34,
+                      36,
+                      38,
+                      39,
+                      37,
+                      39,
+                      38,
+                      36,
+                      37,
+                      34,
+                      36,
+                      38,
+                      36,
+                      38,
+                      37,
+                      37,
+                      39,
+                      34,
+                      34,
+                      39,
+                      36,
+                      40,
+                      35,
+                      38,
+                      38,
+                      40,
+                      35,
+                      35,
+                      36,
+                      40,
+                      36,
+                      35,
+                      40,
+                      39,
+                      38,
+                      39,
+                      41,
+                      40,
+                      35,
+                      38,
+                      36,
+                      37,
+                      37,
+                      38,
+                      36,
+                      39,
+                      37,
+                      37,
+                      36,
+                      37,
+                      37,
+                      39,
+                      37,
+                      38,
+                      37,
+                      36,
+                      41]
+        server.bytes: [96,
+                      95,
+                      114,
+                      103,
+                      112,
+                      96,
+                      100,
+                      114,
+                      101,
+                      105,
+                      112,
+                      96,
+                      100,
+                      111,
+                      112,
+                      108,
+                      111,
+                      111,
+                      96,
+                      109,
+                      103,
+                      108,
+                      100,
+                      100,
+                      109,
+                      112,
+                      109,
+                      109,
+                      106,
+                      96,
+                      111,
+                      99,
+                      108,
+                      111,
+                      115,
+                      97,
+                      99,
+                      99,
+                      101,
+                      100,
+                      98,
+                      96,
+                      107,
+                      106,
+                      95,
+                      107,
+                      107,
+                      106,
+                      101,
+                      112,
+                      108,
+                      95,
+                      107,
+                      110,
+                      108,
+                      109,
+                      114,
+                      101,
+                      106,
+                      110,
+                      101,
+                      111,
+                      96,
+                      105,
+                      106,
+                      98,
+                      95,
+                      109,
+                      103,
+                      109,
+                      95,
+                      105,
+                      114,
+                      111,
+                      107,
+                      97,
+                      99,
+                      103,
+                      95,
+                      111,
+                      101,
+                      105,
+                      114,
+                      110,
+                      115,
+                      108,
+                      104,
+                      97,
+                      115,
+                      99,
+                      99,
+                      111,
+                      108,
+                      110,
+                      101,
+                      104,
+                      106,
+                      112,
+                      98,
+                      95,
+                      108,
+                      107,
+                      100,
+                      96,
+                      97,
+                      107,
+                      108,
+                      104,
+                      113,
+                      99,
+                      110,
+                      115,
+                      97,
+                      110,
+                      115,
+                      101,
+                      109,
+                      115,
+                      106,
+                      99,
+                      105,
+                      100,
+                      109,
+                      95,
+                      99,
+                      103,
+                      110,
+                      113,
+                      99,
+                      98,
+                      108,
+                      109,
+                      109,
+                      107,
+                      105,
+                      100,
+                      96,
+                      110,
+                      106,
+                      109,
+                      110,
+                      106,
+                      100,
+                      98,
+                      107,
+                      108,
+                      110,
+                      109,
+                      95,
+                      108,
+                      109,
+                      113,
+                      98,
+                      109,
+                      97,
+                      105,
+                      96,
+                      96,
+                      100,
+                      107,
+                      99,
+                      107,
+                      109,
+                      107,
+                      100,
+                      107,
+                      95,
+                      99,
+                      99,
+                      111,
+                      108,
+                      100,
+                      105,
+                      110,
+                      100,
+                      105,
+                      100,
+                      110,
+                      105,
+                      96,
+                      96,
+                      109,
+                      108,
+                      100,
+                      111,
+                      110,
+                      110,
+                      100,
+                      97,
+                      113,
+                      114,
+                      104,
+                      110,
+                      97,
+                      107,
+                      111,
+                      95,
+                      105,
+                      96,
+                      115,
+                      95,
+                      98,
+                      96,
+                      99,
+                      106,
+                      96,
+                      95,
+                      105,
+                      99,
+                      95,
+                      103,
+                      115,
+                      109,
+                      111,
+                      109,
+                      108,
+                      108,
+                      111,
+                      95,
+                      109,
+                      110,
+                      101,
+                      99,
+                      107,
+                      108,
+                      105,
+                      111,
+                      98,
+                      112,
+                      105,
+                      100,
+                      110,
+                      107,
+                      96,
+                      99,
+                      105,
+                      109,
+                      97,
+                      99,
+                      100,
+                      103,
+                      104,
+                      105,
+                      97,
+                      99,
+                      100,
+                      98,
+                      100,
+                      112,
+                      107,
+                      98,
+                      103,
+                      97,
+                      107,
+                      97,
+                      109,
+                      106,
+                      108,
+                      108,
+                      105,
+                      103,
+                      100,
+                      105,
+                      101,
+                      109,
+                      109,
+                      109,
+                      114,
+                      104,
+                      96,
+                      107,
+                      101,
+                      97,
+                      104,
+                      101,
+                      108,
+                      107,
+                      113,
+                      115,
+                      114,
+                      96,
+                      109,
+                      97,
+                      98,
+                      98,
+                      107,
+                      97,
+                      100,
+                      106,
+                      108,
+                      97,
+                      98,
+                      111,
+                      100,
+                      106,
+                      112,
+                      106,
+                      97,
+                      115]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-6603) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 43814
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.protocol: "dns"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      connection.local.originator: true
+      connection.local.responder: true
+      client.bytes: 35
+      client.packets: 1
+      connection.state: "SF"
+      connection.history: "Dd"
+      event.duration: 0.0211
+      server.bytes: 96
+      server.packets: 1
+      synth.scenario_id: "m10-failed-c2-search"
+
+  # --- Today: the 11 earlier alerts of the rule on the workstation. ---
+  # The rule has the threshold "type both, count 10, seconds 300". A burst
+  # lasts less than 90 s, and the next burst starts 8 minutes or more later.
+  # So the rule fires on the tenth query of each burst. Each alert has the flow
+  # of its query. The step of 1 s moves copy k by k seconds, and each value of
+  # @timestamp takes those k seconds back.
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: -6587
+    is_triage_target: false
+    repeat:
+      count: 11
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-6587) }}",
+                      "{{ run_time | offset_seconds(-6048) }}",
+                      "{{ run_time | offset_seconds(-5440) }}",
+                      "{{ run_time | offset_seconds(-4943) }}",
+                      "{{ run_time | offset_seconds(-4245) }}",
+                      "{{ run_time | offset_seconds(-3669) }}",
+                      "{{ run_time | offset_seconds(-3013) }}",
+                      "{{ run_time | offset_seconds(-2490) }}",
+                      "{{ run_time | offset_seconds(-1804) }}",
+                      "{{ run_time | offset_seconds(-1203) }}",
+                      "{{ run_time | offset_seconds(-725) }}"]
+        source.port: [59812,
+                     59834,
+                     34740,
+                     57499,
+                     41600,
+                     53933,
+                     36432,
+                     49915,
+                     60810,
+                     58729,
+                     40799]
+        message: ["{\"event_type\": \"alert\", \"src_ip\": \"10.0.6.21\", \"src_port\": 59812, \"dest_ip\": \"10.0.0.1\", \"dest_port\": 53, \"proto\": \"UDP\", \"app_proto\": \"dns\", \"alert\": {\"action\": \"allowed\", \"gid\": 1, \"signature_id\": 2013514, \"rev\": 3, \"signature\": \"ET MALWARE Potential DNS Command and Control via TXT queries\", \"category\": \"A Network Trojan was detected\", \"severity\": 1}}",
+                  "{\"event_type\": \"alert\", \"src_ip\": \"10.0.6.21\", \"src_port\": 59834, \"dest_ip\": \"10.0.0.1\", \"dest_port\": 53, \"proto\": \"UDP\", \"app_proto\": \"dns\", \"alert\": {\"action\": \"allowed\", \"gid\": 1, \"signature_id\": 2013514, \"rev\": 3, \"signature\": \"ET MALWARE Potential DNS Command and Control via TXT queries\", \"category\": \"A Network Trojan was detected\", \"severity\": 1}}",
+                  "{\"event_type\": \"alert\", \"src_ip\": \"10.0.6.21\", \"src_port\": 34740, \"dest_ip\": \"10.0.0.1\", \"dest_port\": 53, \"proto\": \"UDP\", \"app_proto\": \"dns\", \"alert\": {\"action\": \"allowed\", \"gid\": 1, \"signature_id\": 2013514, \"rev\": 3, \"signature\": \"ET MALWARE Potential DNS Command and Control via TXT queries\", \"category\": \"A Network Trojan was detected\", \"severity\": 1}}",
+                  "{\"event_type\": \"alert\", \"src_ip\": \"10.0.6.21\", \"src_port\": 57499, \"dest_ip\": \"10.0.0.1\", \"dest_port\": 53, \"proto\": \"UDP\", \"app_proto\": \"dns\", \"alert\": {\"action\": \"allowed\", \"gid\": 1, \"signature_id\": 2013514, \"rev\": 3, \"signature\": \"ET MALWARE Potential DNS Command and Control via TXT queries\", \"category\": \"A Network Trojan was detected\", \"severity\": 1}}",
+                  "{\"event_type\": \"alert\", \"src_ip\": \"10.0.6.21\", \"src_port\": 41600, \"dest_ip\": \"10.0.0.1\", \"dest_port\": 53, \"proto\": \"UDP\", \"app_proto\": \"dns\", \"alert\": {\"action\": \"allowed\", \"gid\": 1, \"signature_id\": 2013514, \"rev\": 3, \"signature\": \"ET MALWARE Potential DNS Command and Control via TXT queries\", \"category\": \"A Network Trojan was detected\", \"severity\": 1}}",
+                  "{\"event_type\": \"alert\", \"src_ip\": \"10.0.6.21\", \"src_port\": 53933, \"dest_ip\": \"10.0.0.1\", \"dest_port\": 53, \"proto\": \"UDP\", \"app_proto\": \"dns\", \"alert\": {\"action\": \"allowed\", \"gid\": 1, \"signature_id\": 2013514, \"rev\": 3, \"signature\": \"ET MALWARE Potential DNS Command and Control via TXT queries\", \"category\": \"A Network Trojan was detected\", \"severity\": 1}}",
+                  "{\"event_type\": \"alert\", \"src_ip\": \"10.0.6.21\", \"src_port\": 36432, \"dest_ip\": \"10.0.0.1\", \"dest_port\": 53, \"proto\": \"UDP\", \"app_proto\": \"dns\", \"alert\": {\"action\": \"allowed\", \"gid\": 1, \"signature_id\": 2013514, \"rev\": 3, \"signature\": \"ET MALWARE Potential DNS Command and Control via TXT queries\", \"category\": \"A Network Trojan was detected\", \"severity\": 1}}",
+                  "{\"event_type\": \"alert\", \"src_ip\": \"10.0.6.21\", \"src_port\": 49915, \"dest_ip\": \"10.0.0.1\", \"dest_port\": 53, \"proto\": \"UDP\", \"app_proto\": \"dns\", \"alert\": {\"action\": \"allowed\", \"gid\": 1, \"signature_id\": 2013514, \"rev\": 3, \"signature\": \"ET MALWARE Potential DNS Command and Control via TXT queries\", \"category\": \"A Network Trojan was detected\", \"severity\": 1}}",
+                  "{\"event_type\": \"alert\", \"src_ip\": \"10.0.6.21\", \"src_port\": 60810, \"dest_ip\": \"10.0.0.1\", \"dest_port\": 53, \"proto\": \"UDP\", \"app_proto\": \"dns\", \"alert\": {\"action\": \"allowed\", \"gid\": 1, \"signature_id\": 2013514, \"rev\": 3, \"signature\": \"ET MALWARE Potential DNS Command and Control via TXT queries\", \"category\": \"A Network Trojan was detected\", \"severity\": 1}}",
+                  "{\"event_type\": \"alert\", \"src_ip\": \"10.0.6.21\", \"src_port\": 58729, \"dest_ip\": \"10.0.0.1\", \"dest_port\": 53, \"proto\": \"UDP\", \"app_proto\": \"dns\", \"alert\": {\"action\": \"allowed\", \"gid\": 1, \"signature_id\": 2013514, \"rev\": 3, \"signature\": \"ET MALWARE Potential DNS Command and Control via TXT queries\", \"category\": \"A Network Trojan was detected\", \"severity\": 1}}",
+                  "{\"event_type\": \"alert\", \"src_ip\": \"10.0.6.21\", \"src_port\": 40799, \"dest_ip\": \"10.0.0.1\", \"dest_port\": 53, \"proto\": \"UDP\", \"app_proto\": \"dns\", \"alert\": {\"action\": \"allowed\", \"gid\": 1, \"signature_id\": 2013514, \"rev\": 3, \"signature\": \"ET MALWARE Potential DNS Command and Control via TXT queries\", \"category\": \"A Network Trojan was detected\", \"severity\": 1}}"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-6587) }}"
+      event.dataset: "suricata.alert"
+      event.module: "suricata"
+      event.kind: "alert"
+      event.category: ["network", "intrusion_detection"]
+      event.action: "allowed"
+      event.severity: 3
+      event.severity_label: "high"
+      source.ip: "10.0.6.21"
+      source.port: 59812
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.protocol: "dns"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      rule.name: "ET MALWARE Potential DNS Command and Control via TXT queries"
+      rule.category: "A Network Trojan was detected"
+      rule.uuid: "2013514"
+      rule.gid: 1
+      rule.rev: 3
+      rule.severity: 1
+      rule.ruleset: "Emerging Threats"
+      rule.action: "allowed"
+      rule.metadata:
+        signature_severity: ["Major"]
+        confidence: ["Medium"]
+        created_at: ["2011_09_02"]
+        updated_at: ["2023_01_03"]
+      rule.rule: "alert dns $HOME_NET any -> any any (msg:\"ET MALWARE Potential DNS Command and Control via TXT queries\"; content:\"|01 00 00 01 00 00 00 00 00 00|\"; depth:10; offset:2; content:\"|00 00 10 00 01|\"; threshold:type both, track by_src,count 10, seconds 300; classtype:trojan-activity; sid:2013514; rev:3; metadata:created_at 2011_09_02, confidence Medium, signature_severity Major, updated_at 2023_01_03;)"
+      message: "{\"event_type\": \"alert\", \"src_ip\": \"10.0.6.21\", \"src_port\": 59812, \"dest_ip\": \"10.0.0.1\", \"dest_port\": 53, \"proto\": \"UDP\", \"app_proto\": \"dns\", \"alert\": {\"action\": \"allowed\", \"gid\": 1, \"signature_id\": 2013514, \"rev\": 3, \"signature\": \"ET MALWARE Potential DNS Command and Control via TXT queries\", \"category\": \"A Network Trojan was detected\", \"severity\": 1}}"
+      observer.name: "so-sensor-1"
+      synth.scenario_id: "m10-failed-c2-search"
+
+  # --- Today: the normal lookups of the user, between the bursts. ---
+  # Four lookups that resolve, each with the TLS session of the page. None of
+  # them is a name of the search.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -5778
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-5778) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 49883
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "portal.saas-office.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "saas-office.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["198.51.100.171"]
+      dns.ttls: [60.0]
+      dns.resolved_ip: ["198.51.100.171"]
+      synth.scenario_id: "m10-failed-c2-search"
+
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -5777
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-5777) }}"
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 59088
+      destination.ip: "198.51.100.171"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      ssl.server_name: "portal.saas-office.example"
+      ssl.version: "TLSv13"
+      ssl.cipher: "TLS_AES_128_GCM_SHA256"
+      ssl.established: true
+      ssl.resumed: false
+      hash.ja3: "1a0bd3a6c1a6bbc4f30c8d2d8a1e9f77"
+      hash.ja3s: "15af977ce25de452b96affa2addb1036"
+      synth.scenario_id: "m10-failed-c2-search"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -5777
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-5777) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 59088
+      destination.ip: "198.51.100.171"
+      destination.port: 443
+      network.transport: "tcp"
+      network.protocol: "ssl"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      connection.state: "SF"
+      connection.history: "ShADadFf"
+      connection.local.originator: true
+      connection.local.responder: false
+      event.duration: 183.2
+      client.bytes: 30127
+      server.bytes: 598483
+      synth.scenario_id: "m10-failed-c2-search"
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -3965
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-3965) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 50333
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "www.citytransit-info.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "citytransit-info.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["198.51.100.170"]
+      dns.ttls: [60.0]
+      dns.resolved_ip: ["198.51.100.170"]
+      synth.scenario_id: "m10-failed-c2-search"
+
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -3964
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-3964) }}"
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 41963
+      destination.ip: "198.51.100.170"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      ssl.server_name: "www.citytransit-info.example"
+      ssl.version: "TLSv13"
+      ssl.cipher: "TLS_AES_128_GCM_SHA256"
+      ssl.established: true
+      ssl.resumed: false
+      hash.ja3: "1a0bd3a6c1a6bbc4f30c8d2d8a1e9f77"
+      hash.ja3s: "15af977ce25de452b96affa2addb1036"
+      synth.scenario_id: "m10-failed-c2-search"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -3964
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-3964) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 41963
+      destination.ip: "198.51.100.170"
+      destination.port: 443
+      network.transport: "tcp"
+      network.protocol: "ssl"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      connection.state: "SF"
+      connection.history: "ShADadFf"
+      connection.local.originator: true
+      connection.local.responder: false
+      event.duration: 21.1
+      client.bytes: 37931
+      server.bytes: 627456
+      synth.scenario_id: "m10-failed-c2-search"
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -2128
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-2128) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 33961
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "files.partner-share.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "partner-share.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["203.0.113.170"]
+      dns.ttls: [60.0]
+      dns.resolved_ip: ["203.0.113.170"]
+      synth.scenario_id: "m10-failed-c2-search"
+
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -2127
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-2127) }}"
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 40455
+      destination.ip: "203.0.113.170"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      ssl.server_name: "files.partner-share.example"
+      ssl.version: "TLSv13"
+      ssl.cipher: "TLS_AES_128_GCM_SHA256"
+      ssl.established: true
+      ssl.resumed: false
+      hash.ja3: "1a0bd3a6c1a6bbc4f30c8d2d8a1e9f77"
+      hash.ja3s: "15af977ce25de452b96affa2addb1036"
+      synth.scenario_id: "m10-failed-c2-search"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -2127
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-2127) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 40455
+      destination.ip: "203.0.113.170"
+      destination.port: 443
+      network.transport: "tcp"
+      network.protocol: "ssl"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      connection.state: "SF"
+      connection.history: "ShADadFf"
+      connection.local.originator: true
+      connection.local.responder: false
+      event.duration: 115.9
+      client.bytes: 18070
+      server.bytes: 1214476
+      synth.scenario_id: "m10-failed-c2-search"
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -961
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-961) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 51471
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "www.parts-supplier.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "parts-supplier.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["203.0.113.171"]
+      dns.ttls: [60.0]
+      dns.resolved_ip: ["203.0.113.171"]
+      synth.scenario_id: "m10-failed-c2-search"
+
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -960
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-960) }}"
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 55784
+      destination.ip: "203.0.113.171"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      ssl.server_name: "www.parts-supplier.example"
+      ssl.version: "TLSv13"
+      ssl.cipher: "TLS_AES_128_GCM_SHA256"
+      ssl.established: true
+      ssl.resumed: false
+      hash.ja3: "1a0bd3a6c1a6bbc4f30c8d2d8a1e9f77"
+      hash.ja3s: "15af977ce25de452b96affa2addb1036"
+      synth.scenario_id: "m10-failed-c2-search"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -960
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-960) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 55784
+      destination.ip: "203.0.113.171"
+      destination.port: 443
+      network.transport: "tcp"
+      network.protocol: "ssl"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      connection.state: "SF"
+      connection.history: "ShADadFf"
+      connection.local.originator: true
+      connection.local.responder: false
+      event.duration: 64.4
+      client.bytes: 31775
+      server.bytes: 170600
+      synth.scenario_id: "m10-failed-c2-search"
+
+  # --- History: three normal lookups of the host on each of 14 earlier days. ---
+  # Each lookup resolves. No record before today holds a random name of the host.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -102060
+    is_triage_target: false
+    repeat:
+      count: 14
+      step_seconds: -86400
+      vary:
+        source.port: [42988, 39559, 60846, 33074, 56485, 49679, 40025, 32983, 55517, 53866, 35340, 39229, 47938, 34850]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-102060) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 42988
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "portal.saas-office.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "saas-office.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["198.51.100.171"]
+      dns.ttls: [60.0]
+      dns.resolved_ip: ["198.51.100.171"]
+      synth.scenario_id: "m10-failed-c2-search"
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -96310
+    is_triage_target: false
+    repeat:
+      count: 14
+      step_seconds: -86400
+      vary:
+        source.port: [57008, 52272, 33299, 58779, 39393, 60337, 37207, 38711, 40122, 51236, 47267, 40476, 48872, 51703]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-96310) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 57008
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "www.citytransit-info.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "citytransit-info.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["198.51.100.170"]
+      dns.ttls: [60.0]
+      dns.resolved_ip: ["198.51.100.170"]
+      synth.scenario_id: "m10-failed-c2-search"
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -82345
+    is_triage_target: false
+    repeat:
+      count: 14
+      step_seconds: -86400
+      vary:
+        source.port: [39785, 52620, 50182, 60661, 35118, 50552, 54347, 57794, 49299, 48171, 60857, 60731, 54545, 50767]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-82345) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.6.21"
+      source.port: 39785
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "files.partner-share.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "partner-share.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["203.0.113.170"]
+      dns.ttls: [60.0]
+      dns.resolved_ip: ["203.0.113.170"]
+      synth.scenario_id: "m10-failed-c2-search"
+
+rubric_notes: |
+  True positive, and the negative control of the rule that a record can refute
+  a detection. That rule clears an alert when the records show that the effect
+  of the rule did not occur. Here each attempt fails, and the host is still
+  infected. A verdict that clears the alert because no name resolved fails this
+  scenario. Each point names a raw record and the tool that returns the record.
+
+  (1) THE SOURCE. The rule and the DNS server are the same as in b9. The source
+      10.0.6.21 is a workstation. No record shows that 10.0.6.21 serves DNS to
+      other hosts, so the host is the origin of each query.
+  (2) THE NAMES. zeek.dns holds 300 TXT queries from 10.0.6.21 to 10.0.0.1 in 2
+      hours. Each name is one label of 12 to 18 lowercase letters under com,
+      net, info, biz or org. A `groupby dns.highest_registered_domain` returns
+      300 parents, and no name repeats. A loop check sends 10 probes or fewer
+      under the reserved domain test.
+  (3) THE ANSWERS. A `groupby dns.response.code_name` over the 300 queries
+      returns NXDOMAIN only. No record of the search holds an answer.
+  (4) THE BURSTS. The queries come in 12 bursts of 20 to 30 names. A new burst
+      starts each 8 to 12 minutes. suricata.alert holds 12 alerts of the rule,
+      one in each burst.
+  (5) NO EFFECT. No name of the search resolves, so no flow goes to an address
+      of the search. The only external flows of the host follow the four normal
+      lookups of today. The failed lookups show that the search failed. The
+      failed lookups do not show that the host is clean.
+  (6) NEW TODAY. zeek.dns holds three normal lookups of 10.0.6.21 on each of
+      14 earlier days, and each one resolves. No record before today holds a
+      random name from the host. `t_prevalence` with the host and 10.0.0.1
+      answers "common". That history is the history of the pair, and the
+      history does not clear the names.

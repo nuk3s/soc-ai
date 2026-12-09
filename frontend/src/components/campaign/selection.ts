@@ -57,3 +57,15 @@ export function sameSelection(a: CampaignSelection | null, b: CampaignSelection 
   }
   return false;
 }
+
+/** True when the selection keeps each row of the Alerts table and of the
+ *  Investigations table. A press on the machine that each alert names
+ *  showed "949 of 949 alerts" and "7 of 7 investigations" and scrolled the
+ *  page to the fold (walk 4, objects-y5). Such a selection selects nothing. */
+export function selectionKeepsAll(
+  selection: CampaignSelection,
+  members: readonly CampaignMember[],
+  pairs: readonly Pick<CampaignPairEvents, 'source' | 'target'>[],
+): boolean {
+  return members.every((m) => selectionHolds(selection, m)) && pairs.every((p) => selectionHoldsPair(selection, p));
+}

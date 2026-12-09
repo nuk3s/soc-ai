@@ -77,7 +77,9 @@ describe('the runs with a pending action', () => {
     mount('/investigations?range=30d&actions=pending');
     await waitFor(() => expect(lastQuery().pendingAction).toBe(true));
     const chip = await screen.findByTestId('pending-actions-filter');
-    expect(chip.textContent).toBe('Action waits for you ✓');
+    // The accent border states the on state, so the label holds no check
+    // mark (review 2026-12-06, triage-y4).
+    expect(chip.textContent).toBe('Action waits for you');
     // The chip clears the filter.
     fireEvent.click(chip);
     await waitFor(() => expect(lastQuery().pendingAction).toBeUndefined());

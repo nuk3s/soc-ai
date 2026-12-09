@@ -1,4 +1,4 @@
-// The Hunts page tour: every anchor the tour names is on the page with data.
+// The Hunt Console tours: every anchor a tour names is on its tab with data.
 //
 // The grid gap strip shows only when a gap falls in the page window, so the
 // ledger holds one open gap that started six hours ago.
@@ -13,7 +13,7 @@ const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
 
 const ROW: HuntRow = {
   id: 'H1',
-  objective: 'Hunt for hosts beaconing to rare external IPs',
+  objective: 'Hosts beaconing to rare external IPs',
   kind: 'chat',
   status: 'complete',
   findingCount: 2,
@@ -74,7 +74,15 @@ vi.mock('../lib/api', async (importOriginal) => ({
     .fn()
     .mockResolvedValue({ unread_shadow_hits: 0, leads_needing_decision: 1, total: 1 }),
   getLeads: vi.fn(async () => [LEAD]),
-  getLeadCount: vi.fn(async (status = 'needs_decision') => ({ status, entity: null, total: 1 })),
+  getLeadCounts: vi.fn(async () => ({
+    entity: null,
+    counts: Object.fromEntries(
+      ['needs_decision', 'in_progress', 'closed', 'fleet_condition', 'all'].map((status) => [
+        status,
+        { status, entity: null, total: 1 },
+      ]),
+    ),
+  })),
   getGridGaps: vi.fn(async (window: { since: string; until?: string }) => ({
     since: window.since,
     until: window.until ?? new Date().toISOString(),
@@ -82,27 +90,62 @@ vi.mock('../lib/api', async (importOriginal) => ({
   })),
 }));
 
-import { HUNTS_TOUR } from '../tours/content';
+import { HUNTS_TOUR, pageTourFor } from '../tours/content';
 import { missingAnchors } from '../tours/testing';
 import { ShellProvider } from '../shell/ShellContext';
 import { Hunts } from './Hunts';
 
-describe('the Hunts page tour', () => {
-  it('finds every anchor it names on the page', async () => {
-    render(
-      <MemoryRouter initialEntries={['/hunts']}>
-        <DemoProvider demo={false}>
-          <ShellProvider>
-            <Routes>
-              <Route path="/hunts" element={<Hunts />} />
-            </Routes>
-          </ShellProvider>
-        </DemoProvider>
-      </MemoryRouter>,
-    );
+const mountAt = (path: string) =>
+  render(
+    <MemoryRouter initialEntries={[path]}>
+      <DemoProvider demo={false}>
+        <ShellProvider>
+          <Routes>
+            <Route path="/hunts" element={<Hunts />} />
+          </Routes>
+        </ShellProvider>
+      </DemoProvider>
+    </MemoryRouter>,
+  );
+
+/** Wait until the panel of the tab holds its data. */
+async function loaded(search: string) {
+  if (search.includes('tab=hunts')) {
     await screen.findByText(ROW.objective);
     await screen.findByTestId('grid-gap-strip');
-    expect(await screen.findByTestId('leads-select-all')).toBeTruthy();
+  } else if (search.includes('tab=analytics')) {
+    await screen.findByTestId('define-hit');
+  } else {
+    await screen.findByTestId('leads-select-all');
+  }
+}
+
+// The page has three tabs, and a tour step whose anchor is not on screen is
+// skipped. The tour of the plain address held the steps of all three tabs,
+// so it showed 4 of its 7 steps there and the end marked it seen (design
+// refresh review, R13 and R41). Each tab now has its own tour, and the tour
+// that starts on a tab finds every anchor it names on that tab.
+describe('the Hunt Console tours', () => {
+  it.each([
+    ['', 'hunts'],
+    ['?tab=leads', 'hunts'],
+    ['?tab=hunts', 'hunts-tab-hunts'],
+    ['?tab=analytics', 'hunts-tab-analytics'],
+  ])('the tour of /hunts%s finds every anchor it names on its tab', async (search, id) => {
+    mountAt(`/hunts${search}`);
+    await loaded(search);
+    const tour = pageTourFor('/hunts', search);
+    expect(tour?.id).toBe(id);
+    expect(missingAnchors(tour!)).toEqual([]);
+  });
+
+  // NEGATIVE CONTROL. The check sees a step of another tab: the tour of the
+  // Hunts tab misses its hunt list on the Leads tab.
+  it('misses the anchors of another tab', async () => {
+    mountAt('/hunts');
+    await loaded('');
+    expect(missingAnchors(pageTourFor('/hunts', '?tab=hunts')!)).toContain('hunts-list');
+    expect(missingAnchors(pageTourFor('/hunts', '?tab=analytics')!)).toContain('hunts-hits');
     expect(missingAnchors(HUNTS_TOUR)).toEqual([]);
   });
 });

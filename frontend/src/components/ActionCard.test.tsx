@@ -4,15 +4,24 @@
 // first click never writes, and Cancel writes nothing.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RecommendedAction } from '../lib/types';
 
 const getActionScope = vi.fn();
+// The read of the Dismiss scope. The default answer: the investigation stays.
+const getDismissScope = vi.fn();
+const needsYouListeners = new Set<() => void>();
 vi.mock('../lib/api', () => ({
   getActionScope: (...a: unknown[]) => getActionScope(...a),
+  getDismissScope: (...a: unknown[]) => getDismissScope(...a),
+  onNeedsYouChanged: (listener: () => void) => {
+    needsYouListeners.add(listener);
+    return () => needsYouListeners.delete(listener);
+  },
 }));
 
-import { ActionCard, clockTime, confirmLabel } from './ActionCard';
+import { ACK_COUNTING, ACK_COUNT_FAILED, ACK_RULE_LABEL, ActionCard, UNDO_DISMISSAL, clockTime, confirmLabel } from './ActionCard';
+import { DISMISS_SCOPE_FAILED, DISMISS_SCOPE_READING } from '../lib/dismissScope';
 
 const ack: RecommendedAction = { id: 'a0', title: 'Acknowledge alert', tag: 'ack', rationale: 'Benign.' };
 const esc: RecommendedAction = { id: 'a1', title: 'Escalate to case', tag: 'escalate', rationale: 'Bad.' };
@@ -24,7 +33,7 @@ const GROUP_SCOPE = {
   hosts: 2,
   held: 0,
   rangeLabel: 'the last 7 days',
-  sentence: 'Acknowledge 9 alerts of this rule from the last 7 days, on 2 hosts.',
+  sentence: 'Acknowledge 9 alerts of this rule from the last 7 days on 2 machines.',
 };
 
 function mount(action: RecommendedAction, over: Partial<Parameters<typeof ActionCard>[0]> = {}) {
@@ -41,6 +50,14 @@ function mount(action: RecommendedAction, over: Partial<Parameters<typeof Action
   return props;
 }
 
+const confirmDismiss = () => screen.getByRole('button', { name: /Confirm dismiss/ }) as HTMLButtonElement;
+
+beforeEach(() => {
+  needsYouListeners.clear();
+  getDismissScope.mockReset();
+  getDismissScope.mockResolvedValue({ leaves: [] });
+});
+
 describe('ActionCard', () => {
   it('states the ack scope before the click and confirms before it writes', async () => {
     getActionScope.mockResolvedValueOnce(GROUP_SCOPE);
@@ -53,6 +70,10 @@ describe('ActionCard', () => {
     expect(p.onExecute).not.toHaveBeenCalled();
     const confirm = screen.getByTestId('action-confirm');
     expect(confirm.textContent).toContain('This writes to Security Onion.');
+    // RU3f: no route removes an acknowledge, and the form says so.
+    expect(screen.getByTestId('action-no-undo').textContent).toContain(
+      'soc-ai has no undo for this write. Change it in Security Onion.',
+    );
     fireEvent.click(screen.getByRole('button', { name: 'Acknowledge 9 alerts' }));
     expect(p.onExecute).toHaveBeenCalledWith('group');
   });
@@ -180,16 +201,89 @@ describe('ActionCard', () => {
     const blocked = { ...ack, blockedReason: 'A promoted finding has no Security Onion alert to act on.' };
     mount(blocked, { findingCase: true });
     expect(screen.getByTestId('action-blocked').textContent).toBe(blocked.blockedReason);
-    expect(screen.getByRole('button', { name: /^Acknowledge$/ })).toBeDisabled();
+    // A blocked write is no button: the reason states it (shell-f1).
+    expect(screen.queryByRole('button', { name: /^Acknowledge$/ })).toBeNull();
   });
 
-  it('confirms a dismissal before it stores it', () => {
+  it('confirms a dismissal before it stores it', async () => {
     const p = mount(esc);
     fireEvent.click(screen.getByRole('button', { name: /Dismiss/ }));
     expect(p.onDismiss).not.toHaveBeenCalled();
     expect(screen.getByTestId('dismiss-confirm').textContent).toContain('You can undo it.');
-    fireEvent.click(screen.getByRole('button', { name: /Confirm dismiss/ }));
+    await waitFor(() => expect(confirmDismiss().disabled).toBe(false));
+    // NEGATIVE CONTROL: the server states no queue effect, and the confirm adds none.
+    expect(screen.queryByTestId('dismiss-scope')).toBeNull();
+    expect(screen.getByTestId('dismiss-confirm').textContent).not.toContain('leaves Needs you');
+    fireEvent.click(confirmDismiss());
     expect(p.onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  // The range walk of 2026-11-22 (w4): the Dismiss took the true positive out
+  // of Needs you, and the confirm did not say so. The confirm asks the server
+  // when it opens: a flag of the loaded page was stale after one press (X3).
+  it('reads the scope when the confirm opens, holds the press, then states the leave', async () => {
+    let answer: (scope: { leaves: string[] }) => void = () => {};
+    getDismissScope.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const p = mount(esc, { index: 2 });
+    // The card asks nothing before the press on Dismiss.
+    expect(getDismissScope).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Dismiss/ }));
+    expect(getDismissScope).toHaveBeenCalledWith([{ id: 'INV-1', index: 2 }]);
+    // The answer is on its way: the confirm says so and holds the press.
+    expect(screen.getByTestId('dismiss-scope').textContent).toContain(DISMISS_SCOPE_READING);
+    expect(confirmDismiss().disabled).toBe(true);
+    fireEvent.click(confirmDismiss());
+    expect(p.onDismiss).not.toHaveBeenCalled();
+    await act(async () => answer({ leaves: ['INV-1'] }));
+    expect(screen.getByTestId('dismiss-confirm').textContent).toContain(
+      'You can undo it. The investigation then leaves Needs you.',
+    );
+    fireEvent.click(confirmDismiss());
+    expect(p.onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('NEGATIVE CONTROL: the leave of another investigation adds no sentence', async () => {
+    getDismissScope.mockResolvedValueOnce({ leaves: ['INV-2'] });
+    mount(esc);
+    fireEvent.click(screen.getByRole('button', { name: /Dismiss/ }));
+    await waitFor(() => expect(confirmDismiss().disabled).toBe(false));
+    expect(screen.queryByTestId('dismiss-scope')).toBeNull();
+  });
+
+  it('states a failed read of the scope and holds the press no longer', async () => {
+    getDismissScope.mockRejectedValueOnce(new Error('The request did not return in 20 s.'));
+    const p = mount(esc);
+    fireEvent.click(screen.getByRole('button', { name: /Dismiss/ }));
+    await waitFor(() => expect(confirmDismiss().disabled).toBe(false));
+    expect(screen.getByTestId('dismiss-scope').textContent).toContain(DISMISS_SCOPE_FAILED);
+    expect(screen.getByTestId('dismiss-confirm').textContent).not.toContain('leaves Needs you');
+    fireEvent.click(confirmDismiss());
+    expect(p.onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the scope again at each open and when Needs you changes', async () => {
+    getDismissScope.mockResolvedValueOnce({ leaves: [] });
+    mount(esc);
+    fireEvent.click(screen.getByRole('button', { name: /Dismiss/ }));
+    await waitFor(() => expect(confirmDismiss().disabled).toBe(false));
+    expect(screen.queryByTestId('dismiss-scope')).toBeNull();
+    // A write of this tab changes Needs you while the confirm is open.
+    getDismissScope.mockResolvedValueOnce({ leaves: ['INV-1'] });
+    act(() => needsYouListeners.forEach((listener) => listener()));
+    expect(confirmDismiss().disabled).toBe(true);
+    await waitFor(() =>
+      expect(screen.getByTestId('dismiss-scope').textContent).toContain('The investigation then leaves Needs you.'),
+    );
+    // A closed confirm listens no more, and the next open asks again.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(needsYouListeners.size).toBe(0);
+    getDismissScope.mockResolvedValueOnce({ leaves: [] });
+    fireEvent.click(screen.getByRole('button', { name: /Dismiss/ }));
+    // The answer of the earlier open is no answer for this one.
+    expect(screen.getByTestId('dismiss-scope').textContent).toContain(DISMISS_SCOPE_READING);
+    await waitFor(() => expect(confirmDismiss().disabled).toBe(false));
+    expect(screen.queryByTestId('dismiss-scope')).toBeNull();
+    expect(getDismissScope).toHaveBeenCalledTimes(3);
   });
 
   it('shows who dismissed and when, with an undo', () => {
@@ -204,10 +298,13 @@ describe('ActionCard', () => {
     expect(screen.queryByRole('button', { name: /Escalate to case/ })).toBeNull();
   });
 
-  it('turns every button off when a newer run replaced the run', () => {
+  it('offers no button when a newer run replaced the run, and states the reason', () => {
     mount(esc, { lockedReason: 'A newer investigation replaced this one.' });
-    expect(screen.getByRole('button', { name: /Escalate to case/ })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /Dismiss/ })).toBeDisabled();
+    // The record states the reason in a neutral line, with no dimmed
+    // primary under it (triage-f2).
+    expect(screen.getByTestId('action-locked').textContent).toBe('A newer investigation replaced this one.');
+    expect(screen.queryByRole('button', { name: /Escalate to case/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Dismiss/ })).toBeNull();
   });
 
   // Dogfood 2026-10-19, R1-I1 follow-up. The card and the row of the
@@ -217,11 +314,9 @@ describe('ActionCard', () => {
     const reason =
       'ana set the verdict of this alert to false positive. This run reached true positive. Override the verdict of this run to act.';
     const p = mount({ ...esc, blockedReason: reason });
-    const write = screen.getByRole('button', { name: /Escalate to case/ });
-    expect(write).toBeDisabled();
-    expect(write.getAttribute('title')).toBe(reason);
+    // The write is no button. The reason line states why (shell-f1).
+    expect(screen.queryByRole('button', { name: /Escalate to case/ })).toBeNull();
     expect(screen.getByTestId('action-blocked').textContent).toBe(reason);
-    fireEvent.click(write);
     expect(screen.queryByTestId('action-confirm')).toBeNull();
     expect(p.onExecute).not.toHaveBeenCalled();
     // Dismiss writes nothing to Security Onion. It stays on.
@@ -235,8 +330,22 @@ describe('ActionCard', () => {
       blockedReason:
         'ana set the verdict of this alert to true positive. soc-ai does not acknowledge an alert with that verdict.',
     });
-    expect(screen.getByRole('button', { name: /^Acknowledge$/ })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /^Acknowledge$/ })).toBeNull();
     expect(getActionScope).not.toHaveBeenCalled();
+  });
+
+  // Review 2026-12-05, triage-f2: one primary at most in the block. The
+  // page draws the write of an action that waits on no one as secondary.
+  it('draws the write as a secondary button when the card is not the primary', () => {
+    mount(esc, { primary: false });
+    const write = screen.getByRole('button', { name: /Escalate to case/ });
+    expect(write).toBeEnabled();
+    expect(write).toHaveAttribute('data-variant', 'secondary');
+  });
+
+  it('NEGATIVE CONTROL: the card is the primary by default', () => {
+    mount(esc);
+    expect(screen.getByRole('button', { name: /Escalate to case/ })).toHaveAttribute('data-variant', 'primary');
   });
 
   it('NEGATIVE CONTROL: no reason from the server keeps the write on', () => {
@@ -285,6 +394,8 @@ describe('ActionCard', () => {
     const confirm = screen.getByTestId('action-confirm');
     // The press writes nothing to Security Onion, so the confirm says no write.
     expect(confirm.textContent).not.toContain('This writes to Security Onion.');
+    // NEGATIVE CONTROL (RU3f): a press that writes nothing states no undo.
+    expect(screen.queryByTestId('action-no-undo')).toBeNull();
     expect(confirm.textContent).toContain('The alert is already on cases case-a, case-b.');
     fireEvent.click(screen.getByRole('button', { name: 'Record as done' }));
     expect(p.onExecute).toHaveBeenCalledWith('group');
@@ -301,7 +412,7 @@ describe('ActionCard', () => {
     const reason =
       'A promoted lead uses this document as its anchor. The document is not a Security Onion alert.';
     mount({ ...esc, blockedReason: reason }, { cases: CASES, casesComplete: true });
-    expect(screen.getByRole('button', { name: /Escalate to case/ })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /Escalate to case/ })).toBeNull();
     expect(screen.getByTestId('action-blocked').textContent).toBe(reason);
     expect(screen.getByTestId('action-cases').textContent).toBe(
       'The alert is already on cases case-a, case-b.',
@@ -324,7 +435,10 @@ describe('ActionCard', () => {
 
   it('labels the confirm with the count', () => {
     expect(confirmLabel('ack', { ...GROUP_SCOPE, scope: 'group', count: 1 })).toBe('Acknowledge 1 alert');
-    expect(confirmLabel('ack', null)).toBe('Acknowledge this alert');
+    expect(confirmLabel('ack', null)).toBe(ACK_RULE_LABEL);
+    // The grid did not answer the group read: no count, the alerts of the rule.
+    expect(confirmLabel('ack', { ...GROUP_SCOPE, scope: 'group', count: null })).toBe(ACK_RULE_LABEL);
+    expect(confirmLabel('ack', { ...GROUP_SCOPE, scope: 'alert', count: 1 })).toBe('Acknowledge this alert');
     expect(confirmLabel('escalate', null)).toBe('Open the case');
   });
 });
@@ -506,11 +620,12 @@ describe('ActionCard case on the campaign', () => {
     expect(screen.getByRole('button', { name: /Escalate to case/ })).toBeEnabled();
   });
 
-  it('keeps a block of another rule as an off button with its reason', () => {
+  it('keeps a block of another rule as its reason, with Dismiss', () => {
     // NEGATIVE CONTROL: a verdict that differs waits under its own rules.
     routed({ ...esc, blockedReason: 'An analyst set the verdict to false positive.' }, { ...held, differs: true });
     expect(screen.queryByTestId('action-campaign-case')).toBeNull();
-    expect(screen.getByRole('button', { name: /Escalate to case/ })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /Escalate to case/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /Dismiss/ })).toBeEnabled();
     expect(screen.getByTestId('action-blocked')).toHaveTextContent('An analyst set the verdict to false positive.');
   });
 
@@ -519,5 +634,137 @@ describe('ActionCard case on the campaign', () => {
     routed({ ...ack, noteCode: 'campaign', note: blocked.note, noteHref: '/campaigns/7' }, held);
     expect(screen.queryByTestId('action-campaign-case')).toBeNull();
     expect(screen.getByRole('button', { name: /^Acknowledge$/ })).toBeEnabled();
+  });
+});
+
+// Review of the design refresh, N3, and the rule of the queue row (R22). The
+// confirm of an ack read "Acknowledge this alert" while soc-ai counted the
+// alerts and when the count failed. The press sent the group scope, and
+// Security Onion acknowledged the alerts of the rule. A label states what the
+// press writes.
+describe('the ack confirm of a card with no count', () => {
+  const press = () => within(screen.getByTestId('action-confirm')).getAllByRole('button')[0];
+  const ALERT_SCOPE = { ...GROUP_SCOPE, scope: 'alert', count: 1, hosts: 1, sentence: 'Acknowledge this alert in Security Onion.' };
+  const UNREAD_SCOPE = { ...GROUP_SCOPE, scope: 'group', count: null, hosts: null, sentence: ACK_COUNT_FAILED };
+
+  it('holds the press while soc-ai counts the alerts, and names no single alert', async () => {
+    let answer: (s: unknown) => void = () => {};
+    getActionScope.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const p = mount(ack);
+    fireEvent.click(screen.getByRole('button', { name: /^Acknowledge$/ }));
+    expect(screen.getByTestId('action-confirm')).toHaveTextContent(ACK_COUNTING);
+    expect(press()).toHaveTextContent(ACK_RULE_LABEL);
+    expect(screen.getByTestId('action-confirm')).not.toHaveTextContent('Acknowledge this alert');
+    expect(press()).toBeDisabled();
+    fireEvent.click(press());
+    expect(p.onExecute).not.toHaveBeenCalled();
+    await act(async () => answer(GROUP_SCOPE));
+    expect(press()).toBeEnabled();
+    expect(press()).toHaveTextContent('Acknowledge 9 alerts');
+  });
+
+  it('names the alerts of the rule when the count read fails, and the press writes the group', async () => {
+    getActionScope.mockRejectedValueOnce(new Error('grid down'));
+    const p = mount(ack);
+    fireEvent.click(screen.getByRole('button', { name: /^Acknowledge$/ }));
+    await waitFor(() => expect(screen.getByTestId('action-confirm')).toHaveTextContent(ACK_COUNT_FAILED));
+    expect(press()).toHaveTextContent(ACK_RULE_LABEL);
+    expect(press()).not.toHaveTextContent('Acknowledge this alert');
+    expect(press()).toBeEnabled();
+    fireEvent.click(press());
+    expect(p.onExecute).toHaveBeenCalledWith('group');
+  });
+
+  // Owner decision 2026-11-23: both states with no count offer the same
+  // buttons. A failed scope read offered no "Acknowledge this alert only".
+  it('offers "Acknowledge this alert only" when the scope read fails', async () => {
+    getActionScope.mockRejectedValueOnce(new Error('request failed'));
+    const p = mount(ack);
+    fireEvent.click(screen.getByRole('button', { name: /^Acknowledge$/ }));
+    await waitFor(() => expect(screen.getByTestId('action-confirm')).toHaveTextContent(ACK_COUNT_FAILED));
+    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge this alert only' }));
+    expect(p.onExecute).toHaveBeenCalledWith('alert');
+  });
+
+  // Owner decision 2026-11-23. The grid did not answer the group read, and the
+  // scope read answered "this alert". The press planned the group again and
+  // could acknowledge the alerts of the rule.
+  it('names the alerts of the rule when the grid did not answer the group read', async () => {
+    getActionScope.mockResolvedValueOnce(UNREAD_SCOPE);
+    const p = mount(ack);
+    await waitFor(() => expect(screen.getByTestId('action-scope')).toHaveTextContent(ACK_COUNT_FAILED));
+    fireEvent.click(screen.getByRole('button', { name: /^Acknowledge$/ }));
+    expect(press()).toHaveTextContent(ACK_RULE_LABEL);
+    expect(screen.getByTestId('action-confirm')).toHaveTextContent(`This writes to Security Onion. ${ACK_COUNT_FAILED}`);
+    expect(screen.getByTestId('action-confirm')).not.toHaveTextContent('Acknowledge this alert in Security Onion');
+    fireEvent.click(press());
+    expect(p.onExecute).toHaveBeenCalledWith('group');
+    fireEvent.click(screen.getByRole('button', { name: /^Acknowledge$/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge this alert only' }));
+    expect(p.onExecute).toHaveBeenLastCalledWith('alert');
+  });
+
+  // backend tests/test_dogfood_20261006_investigation.py pins the same words
+  // for _ACK_GROUP_UNREAD. The two sides stay the same.
+  it('keeps the words of the server for a failed count', () => {
+    expect(ACK_COUNT_FAILED).toBe(
+      'soc-ai could not count the alerts. The ack covers the unacknowledged alerts of this rule from the last 7 days. If the grid does not answer again, the ack covers this alert only.',
+    );
+  });
+
+  it('NEGATIVE CONTROL: an ack of one alert keeps "Acknowledge this alert"', async () => {
+    getActionScope.mockResolvedValueOnce(ALERT_SCOPE);
+    const p = mount(ack);
+    await waitFor(() => expect(screen.getByTestId('action-scope')).toHaveTextContent(ALERT_SCOPE.sentence));
+    fireEvent.click(screen.getByRole('button', { name: /^Acknowledge$/ }));
+    expect(press()).toHaveTextContent('Acknowledge this alert');
+    expect(press()).not.toHaveTextContent(ACK_RULE_LABEL);
+    expect(screen.queryByRole('button', { name: 'Acknowledge this alert only' })).toBeNull();
+    fireEvent.click(press());
+    expect(p.onExecute).toHaveBeenCalledWith('group');
+  });
+
+  it('NEGATIVE CONTROL: an escalate holds no press while nothing counts', () => {
+    const p = mount({ ...esc, blockedReason: null });
+    fireEvent.click(screen.getByRole('button', { name: /Escalate to case/ }));
+    expect(press()).toBeEnabled();
+    expect(press()).toHaveTextContent('Open the case');
+    fireEvent.click(press());
+    expect(p.onExecute).toHaveBeenCalledWith('group');
+  });
+});
+
+// decide-x11: the card stated a dismissal in its own style, with the undo
+// "Undo". Needs you states the same dismissal through the receipt, with the
+// undo "Undo the dismissal".
+describe('the dismissed action card (decide-x11)', () => {
+  const at = '2026-10-06T11:09:00+00:00';
+
+  it('states the dismissal through the receipt, with the undo words of Needs you', async () => {
+    const p = mount(esc, { dismissal: { by: 'alice', at } });
+    const line = screen.getByTestId('action-dismissed');
+    expect(line).toHaveAttribute('role', 'note');
+    expect(line.textContent).toContain(`Dismissed by alice at ${clockTime(at)}.`);
+    expect(line.textContent).not.toContain('\u2715');
+    const undo = within(line).getByRole('button', { name: UNDO_DISMISSAL });
+    expect(UNDO_DISMISSAL).toBe('Undo the dismissal');
+    expect(undo).toBeEnabled();
+    fireEvent.click(undo);
+    await waitFor(() => expect(p.onUndoDismiss).toHaveBeenCalledTimes(1));
+  });
+
+  it('holds the undo while the write runs', () => {
+    // NEGATIVE CONTROL: the receipt keeps the guards of the old button.
+    mount(esc, { dismissal: { by: 'alice', at }, decision: 'dismissing' });
+    expect(screen.getByRole('button', { name: UNDO_DISMISSAL })).toBeDisabled();
+  });
+
+  it('offers no write to a locked card, and names the lock on the undo', () => {
+    const p = mount(esc, { dismissal: { by: 'alice', at }, lockedReason: 'A newer investigation replaced this one.' });
+    const undo = screen.getByRole('button', { name: UNDO_DISMISSAL });
+    expect(undo).toBeDisabled();
+    expect(undo).toHaveAttribute('title', 'A newer investigation replaced this one.');
+    fireEvent.click(undo);
+    expect(p.onUndoDismiss).not.toHaveBeenCalled();
   });
 });

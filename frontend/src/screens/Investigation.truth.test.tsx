@@ -67,7 +67,7 @@ beforeEach(() => {
 describe('a needs_more_info verdict (P2)', () => {
   it('offers Request more info and Resolve in chat with no open questions', () => {
     mount({ verdict: 'needs_more_info', openQuestions: [] });
-    expect(screen.getByRole('button', { name: /request more info/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /investigate again with these questions/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: /resolve in chat/i })).toBeTruthy();
     expect(screen.queryByText('No automatic action')).toBeNull();
     expect(screen.queryByRole('button', { name: /^acknowledge$/i })).toBeNull();
@@ -77,7 +77,7 @@ describe('a needs_more_info verdict (P2)', () => {
     // Negative control: the fix must not take the bar off a real verdict.
     mount({ verdict: 'false_positive' });
     expect(screen.getByText('No automatic action')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /request more info/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /investigate again with these questions/i })).toBeNull();
   });
 });
 
@@ -88,8 +88,11 @@ describe('cited documents (P3)', () => {
       summary: [{ t: 'text', v: `See ${ES_ID} for the flow.` }],
       citations: [{ text: ES_ID, kind: 'id', target: ES_ID, resolved: true }],
     });
-    // Headline, summary and the cited-evidence row: three controls, no plain id.
-    expect(screen.getAllByRole('button', { name: ES_ID })).toHaveLength(3);
+    // The summary and the cited-evidence row: two controls, no plain id. The
+    // parenthesis of a cited id leaves the answer sentence, because the
+    // Cited evidence block holds the id (review 2026-12-06, triage-x7).
+    expect(screen.getAllByRole('button', { name: ES_ID })).toHaveLength(2);
+    expect(screen.getByTestId('verdict-headline').textContent).toBe('The scanner touched the host.');
     expect(within(screen.getByTestId('cited-evidence')).getByRole('button', { name: ES_ID })).toBeTruthy();
   });
 

@@ -1,55 +1,36 @@
 import { Disc, FlaskConical, Wrench } from 'lucide-react';
-import type { CSSProperties } from 'react';
 
 import { confidenceText, verdictMeta } from '../lib/labels';
-import { HUNT_KIND, KIND, SEVERITY, VERDICT } from '../lib/tokens';
+import { HUNT_KIND, SEVERITY } from '../lib/tokens';
 import { CHIP_RUN_CLASS, CHIP_RUN_CLASS_NONE, CHIP_RUN_CLASS_PENDING, detectionKindTitle, severityTitle } from '../lib/tooltips';
 import type { DetectionKind, HuntKind, Severity, Verdict } from '../lib/types';
+import { DataToken, StateChip, stateTone } from './ui/Chip';
 
 // ---- "In development" badge — marks features that aren't wired up yet -------
+// A state of the feature, so it is a neutral StateChip in sentence case.
 export function DevBadge({ label = 'In development' }: { label?: string }) {
-  return (
-    <span
-      className="inline-flex flex-none items-center rounded-chip border px-1.5 py-px text-[9.5px] font-semibold uppercase tracking-[.04em]"
-      style={{ color: '#f5a623', borderColor: 'rgba(245,166,35,.35)', background: 'rgba(245,166,35,.08)' }}
-    >
-      {label}
-    </span>
-  );
+  return <StateChip tone="neutral">{label}</StateChip>;
 }
 
 // ---- Account role chip -----------------------------------------------------
 // One definition for "what this account may do", shared by the admin Users
-// table and the sidebar account menu — the two places a role is stated. Blue
-// for admin (it is the privileged one), slate for everything else.
+// table and the sidebar account menu — the two places a role is stated. The
+// role is a datum of the account, so it is a DataToken. Colour states a
+// condition only, and a role is no condition (design system, 2026-12-05).
 export function RoleChip({ role }: { role: string }) {
-  return (
-    <span
-      className="inline-flex flex-none items-center rounded px-1.5 py-0.5 text-[10.5px] font-semibold"
-      style={
-        role === 'admin'
-          ? { background: 'rgba(99,180,255,.15)', color: '#63b4ff' }
-          : { background: 'rgba(148,163,184,.1)', color: '#94a3b8' }
-      }
-    >
-      {role}
-    </span>
-  );
+  return <DataToken className="flex-none">{role}</DataToken>;
 }
 
-// ---- Detection kind badge (mono uppercase pill) ----------------------------
+// ---- Detection kind -----------------------------------------------------------
+// The detector of a row is a fact, not a state: a DataToken in mono, in the
+// neutral text of the console. Each detector wore its own colour in a caps
+// pill, so a type read as loud as a verdict (design system, 2026-12-05,
+// finding system-3). An off-union kind prints its own word.
 export function KindBadge({ kind }: { kind: DetectionKind }) {
-  // Guarded for the same reason SeverityTag is: an off-union kind from the API
-  // should cost one odd badge, not the row it sits in.
-  const k = KIND[kind] ?? KIND.alert;
   return (
-    <span
-      title={detectionKindTitle(kind)}
-      className="flex-none rounded-chip border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase tracking-[.04em]"
-      style={{ color: k.color, background: k.bg, borderColor: k.border }}
-    >
+    <DataToken title={detectionKindTitle(kind)} className="flex-none">
       {kind}
-    </span>
+    </DataToken>
   );
 }
 
@@ -57,8 +38,14 @@ export function KindBadge({ kind }: { kind: DetectionKind }) {
 // The one severity chip. Alerts, the investigation header and the entity page
 // draw it, and a hunt finding draws it with `source="finding"`. The console
 // had three severity styles and none said whose level it showed. The tooltip
-// names it: rule severity, or finding severity.
-export function SeverityTag({ sev, source = 'rule' }: { sev: Severity; source?: 'rule' | 'finding' }) {
+// names it: rule severity, finding severity, or the level of an analytic.
+export function SeverityTag({
+  sev,
+  source = 'rule',
+}: {
+  sev: Severity;
+  source?: 'rule' | 'finding' | 'analytic';
+}) {
   // A value off the union renders as "unknown" rather than crashing the row it
   // sits in. `SEVERITY[sev]` was an unguarded index, so one unrecognized
   // severity from the API took out every alert row on the screen with it.
@@ -70,16 +57,16 @@ export function SeverityTag({ sev, source = 'rule' }: { sev: Severity; source?: 
     <span
       data-testid="severity-tag"
       title={severityTitle(s.label, source)}
-      className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold"
-      style={{ color: s.color }}
+      data-severity={sev}
+      className="inline-flex items-center gap-1.5 text-meta font-medium text-text-2"
     >
+      {/* The ramp lives in the 6 px square. The word is neutral, so a
+          severity never borrows the amber of a wait or the red of a threat
+          (design system, 2026-12-05, finding system-8). */}
       <span
-        className="h-[7px] w-[7px] rounded-[2px]"
-        style={
-          hollow
-            ? { border: `1.5px solid ${s.color}` }
-            : { background: s.color, boxShadow: `0 0 7px ${s.glow}` }
-        }
+        aria-hidden
+        className="h-1.5 w-1.5 flex-none rounded-none"
+        style={hollow ? { border: `1px solid ${s.color}` } : { background: s.color }}
       />
       {s.label}
     </span>
@@ -91,42 +78,42 @@ interface VerdictPillProps {
   verdict: Verdict;
   conf?: number | null;
   inherited?: boolean;
-  /** large = the verdict card hero pill (uppercase, glow) */
+  /** The verdict card hero. Kept for the callers: the chip is one shape on
+   *  every page, in sentence case (finding triage-10). */
   large?: boolean;
   /** set false to hide the inline confidence number (grid rows show conf in its own column) */
   showConf?: boolean;
-  /** set false to hide the inline " · inherited" text (compact list rows — dashed border + tooltip already convey it) */
+  /** set false to hide the inline " · inherited" text (compact list rows — the tooltip already conveys it) */
   showInherited?: boolean;
 }
-export function VerdictPill({ verdict, conf, inherited, large, showConf = true, showInherited = true }: VerdictPillProps) {
-  // The words and colours come from lib/labels.ts through VERDICT. A verdict
-  // off the union reads as its own words in grey and does not take the row
-  // down with it.
-  const v = VERDICT[verdict] ?? verdictMeta(verdict);
-  return (
-    <span
-      className={
-        'inline-flex items-center gap-1.5 whitespace-nowrap rounded-pill border font-semibold ' +
-        (large
-          ? 'px-3 py-[5px] text-[12.5px] uppercase tracking-[.01em]'
-          : 'px-[9px] py-[2.5px] text-[11.5px]')
-      }
-      style={{
-        color: v.color,
-        background: v.bg,
-        borderColor: v.border,
-        borderStyle: inherited ? 'dashed' : 'solid',
-      }}
+
+/** The verdict as a StateChip, and the confidence after it as plain faint
+ *  text: "True positive · 0.75". One fact has one shape on every page: Needs
+ *  you, Alerts, the drawer, the investigation page and the lists (design
+ *  system, 2026-12-05, findings system-3 and triage-10). */
+export function VerdictPill({ verdict, conf, inherited, showConf = true, showInherited = true }: VerdictPillProps) {
+  // The words and the tone come from lib/labels.ts. A verdict off the union
+  // reads as its own words in grey and does not take the row down with it.
+  const v = verdictMeta(verdict);
+  const conf_ = showConf && conf != null;
+  const inh = inherited && showInherited;
+  const chip = (
+    <StateChip
+      tone={stateTone(v.tone)}
+      data-verdict={verdict}
+      data-inherited={inherited || undefined}
+      title={inherited ? 'soc-ai inherited this verdict from an earlier investigation of the same activity.' : undefined}
+      className="whitespace-nowrap"
     >
-      <span
-        className="h-1.5 w-1.5 rounded-full"
-        style={{ background: v.color, boxShadow: large ? `0 0 8px ${v.color}` : undefined }}
-      />
       {v.label}
-      {inherited && showInherited && ' · inherited'}
-      {showConf && conf != null && (
-        <span className="font-mono opacity-80">{confidenceText(conf)}</span>
-      )}
+    </StateChip>
+  );
+  if (!conf_ && !inh) return chip;
+  return (
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+      {chip}
+      {inh && <span className="text-meta text-faint">· inherited</span>}
+      {conf_ && <span className="font-mono text-meta tabular-nums text-faint">{confidenceText(conf)}</span>}
     </span>
   );
 }
@@ -137,21 +124,24 @@ export function VerdictPill({ verdict, conf, inherited, large, showConf = true, 
 // wrench so an analyst reads it as "infra broke, retry", not "dig deeper". Used
 // in place of the amber Needs-info VerdictPill on the Alerts + Investigations
 // rows, and as a filterable status.
-export function PipelineErrorChip({ hint, large }: { hint?: string | null; large?: boolean }) {
+// A failure of soc-ai is no threat, so the chip is neutral: red is for a
+// threat only (design system, 2026-12-05). The wrench stays in the chip so
+// the row reads "infra broke" at a glance.
+export function PipelineErrorChip({ hint }: { hint?: string | null; large?: boolean }) {
   return (
-    <span
-      className={
-        'inline-flex items-center gap-1.5 whitespace-nowrap rounded-pill border font-semibold ' +
-        (large ? 'px-3 py-[5px] text-[12.5px] uppercase tracking-[.01em]' : 'px-[9px] py-[2.5px] text-[11.5px]')
-      }
-      style={{ color: '#fca5a5', background: 'rgba(240,68,56,.09)', borderColor: 'rgba(240,68,56,.35)' }}
+    <StateChip
+      tone="neutral"
+      data-testid="pipeline-error-chip"
+      className="whitespace-nowrap"
       title={hint ?? 'This investigation failed before it reached a verdict. Run it again.'}
     >
-      <Wrench size={large ? 12 : 10} strokeWidth={2.5} />
-      {/* One term for one state: the Failed view of the Investigations list
-          and the status read "Failed" (dogfood 2026-11-17, AB5). */}
-      Failed
-    </span>
+      <span className="inline-flex items-center gap-1">
+        <Wrench size={11} strokeWidth={2.25} aria-hidden />
+        {/* One term for one state: the Failed view of the Investigations list
+            and the status read "Failed" (dogfood 2026-11-17, AB5). */}
+        Failed
+      </span>
+    </StateChip>
   );
 }
 
@@ -163,16 +153,24 @@ export function PipelineErrorChip({ hint, large }: { hint?: string | null; large
 // English an analyst parses at a glance, never internal vocabulary ("synth",
 // "is_synth_eval"). Amber caution tone, same family as DevBadge: "true story,
 // staged network".
+//
+// The mark is a state of the data, so it is a StateChip. It is neutral: the
+// amber of a wait asked the analyst for a decision that the mark does not ask
+// for (design system, 2026-12-05).
+//
+// The label wraps in its cell. At 12 px with the dot and the icon the chip is
+// about 179 px wide, and the tags column is 160 px (review 2026-12-05, F4).
 export function SyntheticEvalBadge() {
   return (
-    <span
-      className="inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-chip border px-1.5 py-px text-[9.5px] font-semibold tracking-[.02em]"
-      style={{ color: '#f5a623', borderColor: 'rgba(245,166,35,.4)', background: 'rgba(245,166,35,.09)' }}
+    <StateChip
+      tone="neutral"
       title="This investigation used planted synthetic attack scenarios that measure verdict quality. Nothing in it describes real activity on your network."
     >
-      <FlaskConical size={9} strokeWidth={2.5} />
-      Synthetic evaluation data
-    </span>
+      <span className="inline-flex items-center gap-1">
+        <FlaskConical size={11} strokeWidth={2.25} aria-hidden />
+        Synthetic evaluation data
+      </span>
+    </StateChip>
   );
 }
 
@@ -207,30 +205,16 @@ export function RunClassChip({
     if (!placeholder) return null;
     const p = running ? CHIP_RUN_CLASS_PENDING : CHIP_RUN_CLASS_NONE;
     return (
-      <span
-        data-testid={testId ?? 'run-class-chip'}
-        title={p.title}
-        className="flex-none rounded-badge border border-dashed border-border-2 bg-transparent px-[6px] py-[2px] font-mono text-[10.5px] text-faint"
-      >
+      <span data-testid={testId ?? 'run-class-chip'} title={p.title} className="flex-none text-meta text-faint">
         {p.label}
       </span>
     );
   }
-  const c = known;
-  const tone =
-    runClass === 'rule_prior'
-      ? { color: '#f5a623', borderColor: 'rgba(245,166,35,.4)', background: 'rgba(245,166,35,.09)' }
-      : runClass === 'deep'
-        ? { color: '#63b4ff', borderColor: 'rgba(99,180,255,.4)', background: 'rgba(99,180,255,.08)' }
-        : undefined;
+  // The depth is a fact of the run: plain dim text with no box (design
+  // system, 2026-12-05, finding system-3).
   return (
-    <span
-      data-testid={testId ?? 'run-class-chip'}
-      title={c.title}
-      className="flex-none rounded-badge border border-border-2 bg-surface-2 px-[6px] py-[2px] font-mono text-[10.5px] text-dim"
-      style={tone}
-    >
-      {c.label}
+    <span data-testid={testId ?? 'run-class-chip'} title={known.title} className="flex-none text-meta text-dim">
+      {known.label}
     </span>
   );
 }
@@ -247,15 +231,14 @@ export function RunClassChip({
 // reads it as the same sort of fact.
 // A kind this build does not know (a newer backend, an older fixture) renders
 // nothing rather than throwing — one unknown row must not blank the list.
+//
+// The kind is a fact, so it prints as plain dim text with no box (design
+// system, 2026-12-05, finding hunt-16 and system-3).
 export function HuntKindBadge({ kind }: { kind: HuntKind }) {
   const k = HUNT_KIND[kind];
   if (!k || kind === 'chat') return null;
   return (
-    <span
-      className="flex-none rounded-chip border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase tracking-[.04em]"
-      style={{ color: k.color, background: k.bg, borderColor: k.border }}
-      title={k.title}
-    >
+    <span data-hunt-kind={kind} className="flex-none text-meta text-dim" title={k.title}>
       {k.label}
     </span>
   );
@@ -266,57 +249,49 @@ export function HuntKindBadge({ kind }: { kind: HuntKind }) {
 // — callers gate on useDemo() so it can never leak into a real deployment.
 export function RecordedRunChip() {
   return (
-    <span
-      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-pill border px-[9px] py-[2.5px] text-[11.5px] font-semibold"
-      style={{ color: '#8fb5f9', background: 'rgba(75,139,245,.09)', borderColor: 'rgba(75,139,245,.35)' }}
+    <StateChip
+      tone="neutral"
+      className="whitespace-nowrap"
       title="soc-ai ran this investigation earlier and recorded it. You are replaying the recording."
     >
-      <Disc size={10} strokeWidth={2.5} />
-      recorded investigation
-    </span>
+      <span className="inline-flex items-center gap-1">
+        <Disc size={11} strokeWidth={2.25} aria-hidden />
+        recorded investigation
+      </span>
+    </StateChip>
   );
 }
 
 // ---- source / apply badges (config) ---------------------------------------
 // The origin of a setting value. ENV read for a code default too, so a value
-// set in .env and a default looked the same (dogfood 2026-10-19, R5-D7).
-const SOURCE_STYLE: Record<'db' | 'env' | 'default', { style: CSSProperties; title: string }> = {
-  db: {
-    style: { color: '#4b8bf5', background: 'rgba(75,139,245,.1)', borderColor: 'rgba(75,139,245,.3)' },
-    title: 'You saved this value in the console. It wins over .env and the default.',
-  },
-  env: {
-    style: { color: '#f5a623', background: 'rgba(245,166,35,.1)', borderColor: 'rgba(245,166,35,.3)' },
-    title: 'This value comes from the environment or the .env file.',
-  },
-  default: {
-    style: { color: '#8b949e', background: 'rgba(139,148,158,.08)', borderColor: 'rgba(139,148,158,.3)' },
-    title: 'soc-ai uses its code default for this value.',
-  },
+// set in .env and a default looked the same (dogfood 2026-10-19, R5-D7). The
+// origin is a datum, so it is a DataToken in the neutral text: colour states a
+// condition only (design system, 2026-12-05). The origin and the apply
+// tokens are 11 px: at 12 px the apply token wrapped alone onto a second line
+// after a long title (review 2026-12-05, R7).
+const SOURCE_TITLE: Record<'db' | 'env' | 'default', string> = {
+  db: 'You saved this value in the console. It wins over .env and the default.',
+  env: 'This value comes from the environment or the .env file.',
+  default: 'soc-ai uses its code default for this value.',
 };
 
 export function SourceBadge({ source }: { source: 'db' | 'env' | 'default' }) {
-  const meta = SOURCE_STYLE[source] ?? SOURCE_STYLE.env;
   return (
-    <span
-      data-testid="source-badge"
-      title={meta.title}
-      className="rounded-chip border px-1.5 py-[1.5px] font-mono text-[9.5px] font-semibold uppercase"
-      style={meta.style}
-    >
+    <DataToken testId="source-badge" title={SOURCE_TITLE[source] ?? SOURCE_TITLE.env} size="micro" className="flex-none">
       {source}
-    </span>
+    </DataToken>
   );
 }
 
+// How a saved value applies. Both words are neutral. The badge shows on each
+// restart setting, with or without a saved change, so it states no wait. The
+// chip "Waits for restart" states the wait of a saved change in amber
+// (review 2026-12-06, shell S2).
 export function ApplyBadge({ apply }: { apply: 'hot-apply' | 'restart' }) {
   return (
-    <span
-      className="rounded-chip border border-border-input bg-surface-3 px-1.5 py-[1.5px] font-mono text-[9.5px] font-semibold uppercase"
-      style={{ color: apply === 'hot-apply' ? '#3fb950' : '#f5a623' }}
-    >
+    <DataToken size="micro" className="flex-none">
       {apply}
-    </span>
+    </DataToken>
   );
 }
 
@@ -328,7 +303,7 @@ interface StatusTagProps {
 }
 export function StatusTag({ color, label, pulse }: StatusTagProps) {
   return (
-    <span className="inline-flex items-center gap-1.5 text-[11.5px]" style={{ color }}>
+    <span className="inline-flex items-center gap-1.5 text-meta" style={{ color }}>
       <span
         className={'h-1.5 w-1.5 rounded-full ' + (pulse ? 'animate-pulseDot' : '')}
         style={{ background: color }}

@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowUpRight, Link2 } from 'lucide-react';
+import { AlertTriangle, ChevronRight, Link2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { plural } from '../lib/plural';
@@ -58,8 +58,10 @@ export function signalWords(signals: AlertSibling['signals']): string {
   return signals.includes('flow') ? 'Same community ID within 1 hour' : 'Same two hosts within 5 minutes';
 }
 
-const NEUTRAL = { borderColor: 'rgba(148,163,184,.32)', background: 'rgba(148,163,184,.08)', color: '#cbd5e1' };
-const WARNING = { borderColor: 'rgba(245,166,35,.45)', background: 'rgba(245,166,35,.12)', color: '#f5a623' };
+// No border: a quiet tag on the raised surface (B2). A flow that holds the
+// opposite verdict is a step that waits on the analyst, so it is amber text.
+const NEUTRAL_CLS = 'bg-surface-3 text-text-2';
+const WARNING_CLS = 'bg-warn/[0.12] text-warn';
 
 export interface SameFlowChipProps {
   /** The verdict the row shows. */
@@ -104,13 +106,14 @@ export function SameFlowChip({ verdict, siblings, count, partial = false, onShow
         aria-expanded={open}
         title={`${opposite ? `${opposite} ` : ''}${share}`}
         onClick={() => setOpen((o) => !o)}
-        className="inline-flex flex-none items-center gap-1 rounded-chip border px-[5px] py-[1px] font-sans text-[10.5px] font-semibold hover:brightness-125"
-        style={opposite ? WARNING : NEUTRAL}
+        className={`inline-flex flex-none items-center gap-1 rounded-chip px-1.5 font-sans text-meta transition-colors duration-120 ease-out hover:text-text ${
+          opposite ? WARNING_CLS : NEUTRAL_CLS
+        }`}
       >
-        {opposite ? <AlertTriangle size={10} /> : <Link2 size={10} />}
+        {opposite ? <AlertTriangle size={11} aria-hidden /> : <Link2 size={11} aria-hidden />}
         <span>{opposite ?? 'Same flow'}</span>
-        <span className="font-mono opacity-80">
-          · {count}
+        <span className="font-mono tabular-nums opacity-80">
+          {count}
           {partial ? '+' : ''}
         </span>
       </button>
@@ -124,22 +127,22 @@ export function SameFlowChip({ verdict, siblings, count, partial = false, onShow
             role="dialog"
             aria-label="Detections on the same flow"
             data-testid="same-flow-popover"
-            className="absolute left-0 top-[calc(100%+6px)] z-40 flex max-h-[min(440px,60vh)] w-[440px] max-w-[calc(100vw-48px)] animate-fadeUp flex-col whitespace-normal rounded-panel border border-border-2 bg-surface-1 p-3 font-sans text-[12px] text-text-2 shadow-[0_12px_40px_rgba(0,0,0,.5)]"
+            className="absolute left-0 top-[calc(100%+6px)] z-40 flex max-h-[min(440px,60vh)] w-[440px] max-w-[calc(100vw-48px)] animate-fadeUp flex-col whitespace-normal rounded-panel border border-border-2 bg-surface-1 p-3 font-sans text-meta text-text-2 shadow-[0_12px_40px_rgba(0,0,0,.5)]"
           >
             <div className="mb-2 flex-none text-text">{share}</div>
             {opposite && <div className="mb-2 flex-none font-semibold text-warn">{opposite}</div>}
-            <ul data-testid="same-flow-list" className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pr-1">
+            <ul data-testid="same-flow-list" className="flex min-h-0 flex-1 flex-col divide-y divide-border-2 overflow-y-auto pr-1">
               {siblings.map((s) => (
                 <li
                   key={`${s.kind}:${s.name}`}
                   data-testid="same-flow-sibling"
-                  className="flex flex-col gap-0.5 rounded-[5px] border border-border-faint px-2 py-1.5"
+                  className="flex flex-col gap-1 py-2"
                 >
                   <div className="flex min-w-0 items-center gap-2">
                     {s.verdict ? (
                       <VerdictPill verdict={s.verdict as Verdict} conf={s.conf} inherited={false} showConf={false} showInherited={false} />
                     ) : (
-                      <span className="flex-none font-mono text-[10.5px] text-danger">Failed</span>
+                      <span className="flex-none text-meta text-dim">Failed</span>
                     )}
                     <button
                       type="button"
@@ -148,25 +151,25 @@ export function SameFlowChip({ verdict, siblings, count, partial = false, onShow
                         setOpen(false);
                         onShow(s);
                       }}
-                      className="min-w-0 break-words text-left text-[12px] font-medium text-text hover:text-accent hover:underline"
+                      className="min-w-0 break-words text-left text-meta font-medium text-text hover:text-accent hover:underline"
                     >
                       {s.name}
                     </button>
                   </div>
-                  <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] text-faint">
-                    <span>{signalWords(s.signals)}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-meta text-dim">
+                    <span className="min-w-0">{signalWords(s.signals)}</span>
                     {s.invId && (
                       <button
                         type="button"
-                        aria-label={`Open the report of ${s.name}`}
+                        aria-label={`Open the investigation of ${s.name}`}
                         onClick={() => {
                           setOpen(false);
                           onOpen(s.invId as string);
                         }}
-                        className="inline-flex flex-none items-center gap-0.5 font-sans text-[11px] font-semibold text-accent hover:underline"
+                        className="inline-flex flex-none items-center gap-1 text-meta font-medium text-accent hover:underline"
                       >
-                        Open report
-                        <ArrowUpRight size={11} />
+                        Open investigation
+                        <ChevronRight size={12} aria-hidden />
                       </button>
                     )}
                   </div>
@@ -178,7 +181,7 @@ export function SameFlowChip({ verdict, siblings, count, partial = false, onShow
                 {plural(more, 'more detection')} {more === 1 ? 'shares' : 'share'} this flow.
               </div>
             )}
-            <div data-testid="same-flow-note" className="mt-2 flex-none text-[11px] text-faint">
+            <div data-testid="same-flow-note" className="mt-2 flex-none text-meta text-faint">
               Two detections share a flow when an alert of each has the same community ID within 1 hour of the
               other. They also share a flow when an alert of each runs between the same two hosts within 5 minutes
               of the other. soc-ai changes no verdict because of it.

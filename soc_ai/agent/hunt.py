@@ -32,6 +32,7 @@ from pydantic_ai.models import Model
 from soc_ai.agent.orchestrator import InvestigationContext
 from soc_ai.agent.prompts import EVENT_TIME_RULE, HOST_NAMING_RULE, WRITING_STYLE_RULE
 from soc_ai.agent.toolset import register_read_tools
+from soc_ai.hunting.assessment import Assessment, normalize_assessment
 from soc_ai.triage_models import Stage, _normalize_stage
 
 # =====================================================================
@@ -182,11 +183,11 @@ class HuntChart(BaseModel):
 
 
 class HuntReport(BaseModel):
-    """The hunt agent's final structured output — findings + a narrative.
+    """The final structured output of the hunt agent: findings and a narrative.
 
-    Constrained via ``output_type=HuntReport`` so PydanticAI ensures the model
-    emits valid JSON (or retries). Unlike :class:`~soc_ai.agent.triage.TriageReport`
-    there is no single verdict — a hunt reports what it found across the scope.
+    The agent runs with this output type, so the model writes valid JSON or
+    retries. A hunt reports what it found across its scope. The assessment
+    answers the objective of the hunt. It is no verdict on one alert.
     """
 
     findings: list[HuntFinding] = Field(
@@ -200,12 +201,31 @@ class HuntReport(BaseModel):
             "The FIRST sentence is the bottom line. It states the objective's "
             "assessment and what happened, in plain words, before any narrative "
             "detail. The four assessments are no malicious indication, "
-            "suspicious, malicious, and can't determine. If nothing notable was "
+            "suspicious, malicious and cannot determine. The `assessment` field "
+            "states the same assessment. If nothing notable was "
             "found, say so plainly in that first sentence. When the hunt found "
             "events, tell them in time order after the first sentence. Give their "
             "UTC times and name each wave."
         )
     )
+    # The answer of the hunt to its objective, as a value. The model picks it
+    # after it writes the first sentence and the findings. A word off the four
+    # folds to None, which costs no retry (soc_ai.hunting.assessment).
+    assessment: Assessment | None = Field(
+        default=None,
+        description=(
+            "The assessment of the objective. Give one of four values. "
+            "'no_malicious_indication': the hunt tested the objective and found no "
+            "malicious activity. 'suspicious': activity stays unexplained, and no "
+            "record shows that it is malicious. 'malicious': a threat finding shows "
+            "malicious activity. 'cannot_determine': the hunt could not test the "
+            "objective. For example, the telemetry that the objective needs is "
+            "absent, stopped or unreadable. State the same assessment in the first "
+            "sentence of the narrative. Give 'malicious' only with a threat finding. "
+            "Give 'no_malicious_indication' only with no threat finding."
+        ),
+    )
+    _normalize_assessment_fmt = field_validator("assessment", mode="before")(normalize_assessment)
     affected_hosts: list[str] = Field(
         default_factory=list,
         description="The union of the internal hosts and IPs implicated across all findings.",
@@ -325,8 +345,13 @@ grounded detail, a severity, a `category`, the hosts involved, and citations. Th
 report carries a `narrative` that ties the findings together. The narrative's \
 FIRST SENTENCE is the bottom line. It states the objective's assessment and what \
 happened, in plain words, before any supporting detail. The four assessments are \
-no malicious indication, suspicious, malicious, and can't determine. The report \
-also carries the `affected_hosts`, the `mitre_techniques`, advisory \
+no malicious indication, suspicious, malicious and cannot determine. Set the \
+`assessment` field to the same assessment. Its values are \
+`no_malicious_indication`, `suspicious`, `malicious` and `cannot_determine`. Give \
+`cannot_determine` when the hunt could not test the objective. Absent, stopped or \
+unreadable telemetry is such a case. Give `suspicious` when activity stays \
+unexplained and no record shows that it is malicious. Give `malicious` only with a \
+threat finding. The report also carries the `affected_hosts`, the `mitre_techniques`, advisory \
 `recommended_actions`, and an overall `confidence`. Categorize honestly. Use \
 `"threat"` ONLY for activity you actually observed in tool results. Use \
 `"visibility_gap"` for telemetry that does not exist here. Use `"observation"` \
@@ -336,9 +361,9 @@ domain. A link between leads is not activity. State a link between leads in the 
 The time pattern of the activity is not activity. State the waves, their times and \
 the gaps in the `narrative`. Never write a finding whose only claim is a wave, a time \
 span or a count. \
-The console derives its headline from the worst THREAT \
-finding. A mis-tagged gap would tell the analyst "malicious activity found" when \
-nothing malicious was seen.
+The console derives its headline from the `assessment` and from the THREAT \
+findings. A mis-tagged gap would tell the analyst "threat found" when nothing \
+malicious was seen.
 
 ## Correlation patterns
 A hunt correlates. A hunt does not just list alerts.
@@ -434,8 +459,8 @@ as a `duplicate_call`. To re-check, VARY the query with a different time window,
 dataset or field. Do that at most once. If the grid keeps failing, the OUTAGE is \
 the result. Report it as a `category: "visibility_gap"` finding that says the \
 grid was unavailable and the objective could not be checked. Keep `confidence` \
-LOW. Say the same thing in the narrative. A hunt that could not read the grid has \
-not cleared the network of anything.
+LOW. Set `assessment` to `cannot_determine`. Say the same thing in the narrative. \
+A hunt that could not read the grid has not cleared the network of anything.
 
 ## HARD RULE: ground every fact. This is non-negotiable.
 State a concrete per-event fact ONLY if that exact fact appears in a tool result \
@@ -446,8 +471,9 @@ it, or offer an "example" value. An empty result is a real answer. Report an \
 absent or empty result as **absent**. For example: "no hosts matched that pattern \
 in the window". NEVER backfill it with a plausible-sounding story. A finding you \
 cannot cite is a hallucination. Do not report it as a hunt result. If the hunt \
-turns up nothing, say so plainly with a confidence and an empty `findings` list. \
-A clean hunt is a valid and valuable outcome.
+tested the objective and turned up nothing, say so plainly. Give a confidence, an \
+empty `findings` list and the assessment `no_malicious_indication`. A clean hunt is \
+a valid and valuable outcome.
 
 ## HARD RULE: a detector claim is not a threat. This is non-negotiable.
 An alert EXISTING is not the same as the alert's CLAIM being TRUE. State a \
@@ -514,7 +540,9 @@ user ONLY if it appears in a tool result above. Never invent a value. Never offe
 an "example" value. The `narrative`'s FIRST SENTENCE is the bottom line, even \
 when the hunt was cut short. It states the objective's assessment and what \
 happened, in plain words. The four assessments are no malicious indication, \
-suspicious, malicious, and can't determine. Say so plainly there. Keep `findings` \
+suspicious, malicious and cannot determine. Say so plainly there. Set the \
+`assessment` field to the same assessment. Give `cannot_determine` when the \
+evidence above does not test the objective. Keep `findings` \
 to what you can actually cite. Set a LOWER `confidence`. A short, honest, \
 grounded PARTIAL report is the goal. Never write a fabricated complete one. If \
 nothing was substantiated before the budget ran out, return an empty `findings` \

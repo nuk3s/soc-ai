@@ -349,12 +349,12 @@ function FreshnessLine({ freshness }: { freshness: QualityFreshness }) {
   return (
     <div
       data-testid="quality-freshness"
-      className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] text-faint"
+      className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-micro text-faint"
     >
       {freshness.stale && (
         <span
           data-testid="quality-stale"
-          className="inline-flex flex-none items-center whitespace-nowrap rounded-chip border px-1.5 py-px text-[9.5px] font-semibold tracking-[.02em]"
+          className="inline-flex flex-none items-center whitespace-nowrap rounded-chip border px-1.5 py-px text-micro font-semibold tracking-[.02em]"
           style={{ color: AMBER, borderColor: tint(AMBER, 0.4), background: tint(AMBER, 0.09) }}
           title={STALE_TITLE}
         >
@@ -374,13 +374,8 @@ function FreshnessLine({ freshness }: { freshness: QualityFreshness }) {
 function ModeBadge({ mode }: { mode: 'local' | 'graded' }) {
   const graded = mode === 'graded';
   return (
-    <span
-      className="rounded-pill border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[.05em]"
-      style={{
-        color: graded ? '#4b8bf5' : '#8b94a3',
-        borderColor: graded ? 'rgba(75,139,245,.4)' : 'rgba(139,148,163,.4)',
-      }}
-    >
+    // The mode is a fact: plain dim text with no box (design system).
+    <span data-mode={mode} className="text-meta text-dim first-letter:uppercase">
       {graded ? 'oracle graded' : 'locally measured'}
     </span>
   );
@@ -442,11 +437,11 @@ function EvidencePath({ path }: { path: string }) {
       className="mt-2 border-t pt-1.5"
       style={{ borderColor: 'rgba(240,68,56,.2)' }}
     >
-      <div className="text-[10.5px] text-faint">
+      <div className="text-micro text-faint">
         Oracle critiques behind this alarm. This is a path on the soc-ai host.
       </div>
       <div className="mt-0.5 flex items-start gap-1.5">
-        <code className="min-w-0 flex-1 break-all font-mono text-[11px] text-mono-amber">
+        <code className="min-w-0 flex-1 break-all font-mono text-meta text-text-2">
           {path}
         </code>
         {canCopy && (
@@ -454,7 +449,7 @@ function EvidencePath({ path }: { path: string }) {
             onClick={copy}
             aria-label="Copy path"
             title="Copy path"
-            className="flex flex-none items-center gap-1 text-[10.5px] text-accent hover:underline"
+            className="flex flex-none items-center gap-1 text-micro text-accent hover:underline"
           >
             <Copy size={11} />
             {copied ? 'Copied' : 'Copy'}
@@ -501,7 +496,7 @@ export function QualityCard({
 
   if (error) {
     return (
-      <div className="px-[15px] py-3.5 text-[12px] leading-[1.5] text-faint">
+      <div className="px-4 py-3.5 text-meta leading-[1.5] text-faint">
         {demo
           ? 'Quality history is an admin-only view. The demo does not show it.'
           : 'Sign in as an admin to view quality history.'}
@@ -512,7 +507,7 @@ export function QualityCard({
     return loading ? (
       <LoadingState label="Loading" />
     ) : (
-      <div className="px-[15px] py-3.5 text-[12.5px] leading-[1.6] text-dim">
+      <div className="px-4 py-3.5 text-body leading-[1.6] text-dim">
         {/* With the nightly already on, "enable it" sends the operator to a
             switch that is set; the line below says what the runs did instead. */}
         {freshness?.scheduled ? (
@@ -528,7 +523,7 @@ export function QualityCard({
         )}
         <span className="text-faint">
           A host cron job can also run{' '}
-          <code className="rounded bg-surface-3 px-1 font-mono text-[11px]">
+          <code className="rounded-chip bg-surface-3 px-1 font-mono text-micro">
             soc-ai eval-nightly
           </code>
           . See docs/DOCKER.md.
@@ -544,7 +539,7 @@ export function QualityCard({
             trusted: after a restart this rendered nothing at all rather than
             saying what it knew, which is the empty-reads-as-an-all-clear
             failure the whole card exists to avoid. */}
-        <div data-testid="quality-freshness" className="mt-1.5 text-[11.5px] text-faint">
+        <div data-testid="quality-freshness" className="mt-1.5 text-meta text-faint">
           {freshness?.last_attempt_at ? (
             <>
               Last attempt <RelTime iso={freshness.last_attempt_at} />
@@ -585,10 +580,10 @@ export function QualityCard({
       : { fg: '#f04438', border: 'rgba(240,68,56,.35)', bg: 'rgba(240,68,56,.08)' };
 
   return (
-    <div className="px-[15px] py-3.5">
+    <div className="px-4 py-3.5">
       <div className="flex items-center justify-between gap-2">
         <ModeBadge mode={latest.mode} />
-        <span className="flex items-center gap-1 text-[10.5px] text-faint">
+        <span className="flex items-center gap-1 text-micro text-faint">
           <Activity size={11} />
           {points.length} run{points.length === 1 ? '' : 's'}
         </span>
@@ -597,25 +592,25 @@ export function QualityCard({
 
       <div className="mt-2.5 flex items-baseline gap-2">
         <span
-          className="text-[24px] font-semibold leading-none tabular-nums"
-          style={{ color: latest.alarmed ? '#f04438' : '#e6e9ef' }}
+          className="text-numeral font-semibold leading-none tabular-nums"
+          style={{ color: latest.alarmed ? 'rgb(var(--danger))' : 'rgb(var(--text))' }}
         >
           {pct(headline)}
         </span>
-        <span className="text-[11.5px] text-dim">{headlineLabel}</span>
+        <span className="text-meta text-dim">{headlineLabel}</span>
       </div>
       {/* Directly under the rate, and absent (not blank) on rows that carry no
           counts — so a pre-0026 row keeps exactly the layout it had before. */}
       {breakdown && (
         <div
           data-testid="quality-grade-counts"
-          className="mt-1 text-[11.5px] text-dim"
+          className="mt-1 text-meta text-dim"
           title="A partial critique means a correct verdict with weak reasoning. It counts against the rate the same as a disagreement."
         >
           {breakdown}
         </div>
       )}
-      <div className="mt-1 text-[11.5px] text-dim">
+      <div className="mt-1 text-meta text-dim">
         {latest.n_ok} ok · {latest.n_error} err · error {pct(latest.error_rate)}
         {latest.mode === 'graded' && <> · fallback {pct(latest.fallback_rate)}</>}
       </div>
@@ -625,7 +620,7 @@ export function QualityCard({
       {measured && (
         <div
           data-testid="quality-measured-on"
-          className="mt-1 break-words text-[11px] text-faint"
+          className="mt-1 break-words text-micro text-faint"
           title={`Measured on: ${[latest.app_version && `soc-ai ${latest.app_version}`, latest.code_commit && `commit ${latest.code_commit}`, latest.analyst_model && `model ${latest.analyst_model}`].filter(Boolean).join(', ')}`}
         >
           {measured}
@@ -635,7 +630,7 @@ export function QualityCard({
       {series && series.values.length > 0 && (
         <>
           <Sparkline values={series.values} alarmed={latest.alarmed} />
-          <div className="mt-0.5 text-[10.5px] text-faint">
+          <div className="mt-0.5 text-micro text-faint">
             {series.label}
             {series.lowerIsBetter ? ' · lower is better' : ''} · fixed 0 to 100% scale
           </div>
@@ -648,7 +643,7 @@ export function QualityCard({
       {alarm && !alarmHidden && (
         <div
           role="alert"
-          className="mt-2.5 rounded-card border px-2.5 py-2 text-[11.5px] leading-[1.5]"
+          className="mt-2.5 rounded-panel border px-2.5 py-2 text-meta leading-[1.5]"
           style={{ borderColor: tone.border, background: tone.bg }}
         >
           <div className="flex items-start justify-between gap-2">

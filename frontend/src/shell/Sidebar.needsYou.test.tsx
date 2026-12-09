@@ -52,7 +52,7 @@ function count(parts: Partial<NeedsYouCount>): NeedsYouCount {
 
 function mount() {
   return render(
-    <MemoryRouter initialEntries={['/dashboard']}>
+    <MemoryRouter initialEntries={['/alerts']}>
       <ShellProvider>
         <Sidebar />
       </ShellProvider>
@@ -78,17 +78,18 @@ describe('Sidebar needs-you badges', () => {
     const badge = await screen.findByTestId('sidebar-needs-you');
     expect(badge.textContent).toBe('1');
     expect(badge.getAttribute('title')).toBe(
-      'Leads that wait on a decision. Select the badge to open them.',
+      'Leads that wait on a decision. Select the badge to open them in Needs you.',
     );
-    expect(badge.getAttribute('href')).toBe('/hunts?leads=needs_decision#leads');
-    expect(badge.getAttribute('style')).toContain('#d29922');
+    // QU3: a decision badge opens the queue with its type filter.
+    expect(badge.getAttribute('href')).toBe('/needs-you?type=lead');
+    expect(badge.getAttribute('data-tone')).toBe('waits');
     const hits = screen.getByTestId('sidebar-review-hits');
     expect(hits.textContent).toBe('236');
-    expect(hits.getAttribute('href')).toBe('/hunts?hits=unread#analytic-hits');
+    // NEGATIVE CONTROL. The review badge is no decision and keeps the Hunts page.
+    expect(hits.getAttribute('href')).toBe('/hunts?tab=analytics&hits=unread#analytic-hits');
     expect(hits.getAttribute('aria-label')).toBe('236 shadow hits to review in Hunts');
     // NEGATIVE CONTROL. The review badge never takes the decision color.
-    expect(hits.getAttribute('style')).not.toContain('#d29922');
-    expect(hits.getAttribute('style')).toContain('#8b949e');
+    expect(hits.getAttribute('data-tone')).toBe('neutral');
     // The badges sit beside the nav link. A link in a link is no link.
     expect(screen.getByText('Hunts').closest('a')!.contains(badge)).toBe(false);
   });
@@ -106,9 +107,9 @@ describe('Sidebar needs-you badges', () => {
     const badge = await screen.findByTestId('sidebar-needs-you-alerts');
     expect(badge.textContent).toBe('3');
     expect(badge.getAttribute('title')).toBe(
-      'Alert groups with no verdict in the last 7 days. The count hides acknowledged groups.',
+      'Alert groups with no verdict in the last 7 days. The count hides acknowledged groups. Select the badge to open them in Needs you.',
     );
-    expect(badge.getAttribute('href')).toBe('/alerts?range=7d&verdict=untriaged');
+    expect(badge.getAttribute('href')).toBe('/needs-you?type=alerts');
   });
 
   it('counts the runs of the Needs you view on the Investigations item, and opens it', async () => {
@@ -120,7 +121,7 @@ describe('Sidebar needs-you badges', () => {
     mount();
     const badge = await screen.findByTestId('sidebar-needs-you-investigations');
     expect(badge.textContent).toBe('2');
-    expect(badge.getAttribute('href')).toBe('/investigations?view=needs_you&range=30d');
+    expect(badge.getAttribute('href')).toBe('/needs-you?type=investigation');
     // Negative control: a window of days keeps its number of days.
     expect(badge.getAttribute('title')).toContain('waits for you, in the last 30 days.');
   });
@@ -149,11 +150,14 @@ describe('Sidebar needs-you badges', () => {
     mount();
     const badge = await screen.findByTestId('sidebar-needs-you-campaigns');
     expect(badge.textContent).toBe('2');
-    expect(badge.getAttribute('href')).toBe('/campaigns?decision=waits');
+    // The Campaigns filter "Waits on you" also holds an authorized campaign
+    // with an investigation beyond its authorization. The badge counts the
+    // campaigns with no decision, the list of the queue.
+    expect(badge.getAttribute('href')).toBe('/needs-you?type=campaign');
     expect(badge.getAttribute('title')).toBe(
-      'Campaigns that wait on your decision, at any age. Select the badge to open them.',
+      'Campaigns that wait on your decision, at any age. Select the badge to open them in Needs you.',
     );
-    expect(badge.getAttribute('style')).toContain('#d29922');
+    expect(badge.getAttribute('data-tone')).toBe('waits');
     expect(screen.getByText('Campaigns').closest('a')!.contains(badge)).toBe(false);
   });
 
@@ -187,6 +191,29 @@ describe('Sidebar needs-you badges', () => {
     expect(badge.textContent).toBe('?');
     expect(badge.getAttribute('title')).toBe('Could not read what needs you. Open the page to try again.');
     expect(screen.getByTestId('sidebar-needs-you-alerts').textContent).toBe('?');
+  });
+
+  // Walk 3 (2026-12-06, shell-x4): a failed read drew one "?" for each badge
+  // of an item, so Hunts read "? ?". One item shows one unknown mark.
+  it('shows one unknown mark for each item after a failed read', async () => {
+    vi.mocked(getNeedsYouCount).mockRejectedValue(new Error('500'));
+    mount();
+    const hunts = await screen.findByTestId('sidebar-needs-you');
+    expect(hunts.textContent).toBe('?');
+    expect(screen.queryByTestId('sidebar-review-hits')).toBeNull();
+    expect(hunts.parentElement!.textContent).toBe('?');
+  });
+
+  // NEGATIVE CONTROL: the counts that soc-ai did read stay beside the mark.
+  it('keeps a read count beside the one unknown mark of an item', async () => {
+    vi.mocked(getNeedsYouCount).mockResolvedValue({
+      ...count({ unread_shadow_hits: 4 }),
+      leads_needing_decision: null,
+      unknown: ['leads_needing_decision'],
+    });
+    mount();
+    expect((await screen.findByTestId('sidebar-needs-you')).textContent).toBe('?');
+    expect(screen.getByTestId('sidebar-review-hits').textContent).toBe('4');
   });
 
   // One part unknown: only its badge says so. The grid was down and the other
@@ -235,6 +262,19 @@ describe('Sidebar needs-you badges on the collapsed rail', () => {
     expect(screen.queryByTestId('sidebar-needs-you-investigations')).toBeNull();
   });
 
+  // Review 2026-12-05, system-21: the rail keeps the group structure.
+  it('draws a divider above the Operator icons on the collapsed rail only', async () => {
+    localStorage.setItem('soc-ai:navCollapsed', '1');
+    vi.mocked(getNeedsYouCount).mockResolvedValue(count({}));
+    const view = mount();
+    expect(await screen.findAllByTestId('rail-divider')).toHaveLength(1);
+    view.unmount();
+    localStorage.setItem('soc-ai:navCollapsed', '0');
+    mount();
+    await screen.findAllByRole('link');
+    expect(screen.queryByTestId('rail-divider')).toBeNull();
+  });
+
   it('shows the decision badge on the rail and names the hits on the link', async () => {
     localStorage.setItem('soc-ai:navCollapsed', '1');
     vi.mocked(getNeedsYouCount).mockResolvedValue(count({ leads_needing_decision: 1, unread_shadow_hits: 236 }));
@@ -257,7 +297,7 @@ describe('Sidebar needs-you badges on the collapsed rail', () => {
 });
 
 // NY4 (dogfood 2026-11-17). The one list has the first entry of the sidebar,
-// and its badge states the number of the top bar and the Dashboard tile.
+// and its badge states the number of the top bar.
 describe('Sidebar Needs you entry', () => {
   it('is the first entry and states the decision count', async () => {
     vi.mocked(getNeedsYouCount).mockResolvedValue({
@@ -271,8 +311,12 @@ describe('Sidebar Needs you entry', () => {
     expect(badge.textContent).toBe('15');
     expect(badge.getAttribute('href')).toBe('/needs-you');
     const names = screen.getAllByRole('link').map((l) => l.textContent ?? '');
-    expect(names.findIndex((t) => t === 'Needs you')).toBeLessThan(names.findIndex((t) => t === 'Dashboard'));
-    expect(screen.getByRole('link', { name: 'Needs you' }).getAttribute('href')).toBe('/needs-you');
+    // The first link of the nav list is the queue: the home page.
+    expect(names.findIndex((t) => t === 'Needs you')).toBeLessThan(names.findIndex((t) => t === 'Campaigns'));
+    expect(names).not.toContain('Dashboard');
+    // The nav link carries the count of its badge in its name, because the
+    // badge takes no Tab stop (review 2026-12-06, shell-w9).
+    expect(screen.getByRole('link', { name: 'Needs you, 15 decisions wait on you' }).getAttribute('href')).toBe('/needs-you');
   });
 
   // NEGATIVE CONTROL. A part that soc-ai could not read leaves a floor: "+".
@@ -288,3 +332,21 @@ describe('Sidebar Needs you entry', () => {
   });
 });
 
+
+// Review 2026-12-06, shell-w9. Each badge was a Tab stop of its own beside
+// its nav link, so the Tab key took 22 presses to reach the page.
+describe('Sidebar badges and the Tab key', () => {
+  it('takes no Tab stop for a badge and names the count on the nav link', async () => {
+    vi.mocked(getNeedsYouCount).mockResolvedValue(count({ untriaged_groups: 5 }));
+    mount();
+    const alerts = await screen.findByTestId('sidebar-needs-you-alerts');
+    expect(alerts.getAttribute('tabindex')).toBe('-1');
+    // The wide sidebar names the count on the nav link, as the rail does.
+    const link = screen.getByRole('link', { name: 'Alerts, 5 need you' });
+    expect(link.getAttribute('href')).toBe('/alerts');
+    expect(link.getAttribute('tabindex')).toBeNull();
+    // Negative control: an entry with no badge keeps its plain name.
+    const hosts = screen.getByRole('link', { name: 'Hosts' });
+    expect(hosts.getAttribute('aria-label')).toBeNull();
+  });
+});

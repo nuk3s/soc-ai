@@ -1251,7 +1251,9 @@ async def test_the_ingester_records_the_address_of_each_document_as_it_lands() -
     grid = SimpleNamespace(_client=_Client())
     written: list[tuple[str, str]] = []
     result = await ingest_scenario(scenario, elastic=grid, run_time=now, written=written)  # type: ignore[arg-type]
-    assert len(written) == len(scenario.events) == result.doc_count
+    # One document for each copy of each event: an event with `repeat` plants many.
+    planted = sum(e.repeat.count if e.repeat else 1 for e in scenario.events)
+    assert len(written) == planted == result.doc_count
     assert result.documents == tuple(written)
     # The address is the concrete index of the write response, with its id.
     assert all(index.startswith(".ds-logs-synth-") for index, _doc_id in written)
@@ -2445,7 +2447,7 @@ async def test_migration_adds_the_detail_column_and_removes_it(tmp_path: Path) -
     async with engine.connect() as conn:
         assert "detail" in await conn.run_sync(_columns)
         head = await conn.execute(text("SELECT version_num FROM alembic_version"))
-        assert head.scalar_one() == "0076"
+        assert head.scalar_one() == "0077"
     async with engine.begin() as conn:
         await conn.run_sync(_downgrade)
     async with engine.connect() as conn:

@@ -10,7 +10,6 @@ touched.
 
 from __future__ import annotations
 
-import ipaddress
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -32,6 +31,7 @@ from soc_ai.hunting.spec import HuntSpec
 from soc_ai.hunting.weight import DEFAULT_FLOOR, DEFAULT_HALF_LIFE_HOURS, Kind, alert_weight
 from soc_ai.store.hunt_spec_state import GAP_SCOPE
 from soc_ai.store.models import EntityObservation, Hunt, Lead
+from soc_ai.store.relay import is_internal
 
 __all__ = [
     "ALERT_SPEC_ID",
@@ -49,40 +49,23 @@ HUNT_SPEC_ID = "hunt"
 
 _SCOPE_TO_ENTITY = {"host": "host", "ip": "host", "user": "user"}
 
-# Python reports the IETF documentation and benchmarking ranges as private, so
-# ``is_private`` alone lets 198.51.100.7 and 203.0.113.9 into an estate. No
-# deployment numbers its hosts out of them. They appear in fixtures, in the
-# leak gate's substitutions and in this project's own tests, which is exactly
-# the traffic that must not become an observation about a host.
-_NOT_AN_ESTATE = (
-    ipaddress.ip_network("192.0.2.0/24"),
-    ipaddress.ip_network("198.51.100.0/24"),
-    ipaddress.ip_network("203.0.113.0/24"),
-    ipaddress.ip_network("198.18.0.0/15"),
-    ipaddress.ip_network("2001:db8::/32"),
-)
-
 
 def internal_hosts(values: Iterable[str | None]) -> list[str]:
     """The private unicast addresses in *values*, in order, without repeats.
 
-    The dossier sweep purges observations outside the configured estate later.
-    This function needs no settings, so the store can call it.
+    Python reports the IETF documentation and benchmarking ranges as private.
+    No deployment numbers its hosts out of them, and the fixtures and the
+    tests of this project use them, so they are no internal host
+    (:func:`soc_ai.store.relay.is_internal`). The dossier sweep purges
+    observations outside the configured ranges later. This function needs no
+    settings, so the store can call it.
     """
     out: list[str] = []
     for value in values:
         text = str(value or "").strip()
         if not text or text in out:
             continue
-        try:
-            addr = ipaddress.ip_address(text)
-        except ValueError:
-            continue
-        if any(addr in net for net in _NOT_AN_ESTATE if addr.version == net.version):
-            continue
-        if addr.is_private and not (
-            addr.is_loopback or addr.is_multicast or addr.is_link_local or addr.is_unspecified
-        ):
+        if is_internal(text):
             out.append(text)
     return out
 

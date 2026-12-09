@@ -75,6 +75,10 @@ _DECIDED_TYPES: frozenset[str] = frozenset({CHANGE_STAGE, CHANGE_PARTY})
 # campaign page, and the campaign waits on the analyst.
 CHANGE_HORIZON = timedelta(hours=24)
 
+# The sleep of the campaign hunt loop between two wakes (soc_ai.main). The
+# next wake is at most this far from any time.
+LOOP_WAKE = timedelta(seconds=60)
+
 # The hand the loop signs its hunts with.
 CAMPAIGN_HUNT_ACTOR = "campaign-hunt"
 KIND = "campaign"
@@ -358,6 +362,46 @@ async def running_campaign_hunts(db: AsyncSession) -> int:
     )
 
 
+def loop_cap(settings: Any) -> int:
+    """The cap of the hunts of the loop in flight: ``lead_auto_hunt_concurrency``, 1 at least."""
+    return max(1, int(getattr(settings, "lead_auto_hunt_concurrency", 2) or 1))
+
+
+async def hunt_due(
+    db: AsyncSession, campaign_id: int, *, cap: int, now: datetime | None = None
+) -> bool:
+    """Whether the next wake of the campaign hunt loop starts a hunt for the campaign.
+
+    The rule of :func:`start_due`, in the order of the loop. The loop takes
+    the due changes (:func:`due_changes`) with the oldest first. It starts a
+    hunt for each one that :func:`refusal` does not refuse, while the hunts
+    of the loop in flight are under ``cap``. A campaign behind a full cap is
+    not due: the loop starts nothing for it at this wake, and its change can
+    be older than :data:`CHANGE_HORIZON` before a slot is free (lab round,
+    X15). The next wake is at most :data:`LOOP_WAKE` from now, so a change
+    that leaves the horizon before that time is not due.
+
+    A full console can still delay the hunt: that limit is in the process,
+    and the store does not hold it. The campaign page states the hunt after
+    a decision: a reopen or a revoke can free a change that the decision
+    held back, and the range walk of 2026-11-22 saw two such hunts that no
+    page named (w15).
+    """
+    at = now or _naive_now()
+    free = cap - await running_campaign_hunts(db)
+    if free <= 0:
+        return False
+    for item in await due_changes(db, now=at + LOOP_WAKE):
+        if await refusal(db, item.campaign_id, now=at, change=item.type) is not None:
+            continue
+        if item.campaign_id == campaign_id:
+            return True
+        free -= 1
+        if free <= 0:
+            return False
+    return False
+
+
 async def start_due(state: Any, *, cap: int, now: datetime | None = None) -> list[str]:
     """Start one hunt for each campaign with a due change, up to ``cap`` in flight. The ids.
 
@@ -414,6 +458,7 @@ __all__ = [
     "CAMPAIGN_HUNT_WINDOW",
     "CHANGE_HORIZON",
     "KIND",
+    "LOOP_WAKE",
     "REFUSED_DECIDED",
     "REFUSED_HUNTED",
     "REFUSED_INACTIVE",
@@ -424,8 +469,10 @@ __all__ = [
     "decided",
     "due_changes",
     "family",
+    "hunt_due",
     "hunted_within",
     "last_hunt_at",
+    "loop_cap",
     "objective_for",
     "refusal",
     "running_campaign_hunts",

@@ -1,13 +1,13 @@
-import { Link2Off, Loader2 } from 'lucide-react';
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
 
 import { checkEscalationClaim, getStrandedEscalations, type StrandedClaim } from '../lib/api';
 import { agoWords, timeTitle } from '../lib/timeRange';
-import { tint } from '../lib/tokens';
 import { useAsync } from '../lib/useAsync';
 import { Panel, PanelHeader } from './Panel';
 import { EmptyState, Freshness, LoadingState } from './States';
+import { Button } from './ui/Button';
+import { DataToken, StateChip } from './ui/Chip';
+import { NavArrow } from './ui/NavArrow';
 
 // ---------------------------------------------------------------------------
 // Escalation ledger — the claims that never came back with a case id.
@@ -41,12 +41,6 @@ import { EmptyState, Freshness, LoadingState } from './States';
 // it. One check runs at a time, and the panel states its result in one
 // sentence.
 // ---------------------------------------------------------------------------
-
-// Amber, the same "true story, but not the one you think" tone the catalog's
-// blind and undecided markers wear. A stranded claim is not a failure of the
-// alert or of the analyst; it is a fact about the ledger that reads as nothing
-// at all until something says it.
-const AMBER = '#f5a623';
 
 const DAY_MS = 86_400_000;
 
@@ -98,7 +92,7 @@ function ClaimRow({ claim, check }: { claim: StrandedClaim; check: CheckState })
   // "claimed 5d ago" beside it, which names nothing an operator can act on
   // (dogfood 2026-10-06). The id stays in the tooltip for a search.
   return (
-    <li data-testid="stranded-claim" className="flex items-start gap-2.5 px-[15px] py-2.5 text-[13px]">
+    <li data-testid="stranded-claim" className="flex items-start gap-2.5 px-4 py-2.5 text-body">
       <div className="min-w-0 flex-1" title={`Alert ${claim.alert_id}`}>
         <div className="break-words text-text-2">
           {claim.rule_name ? (
@@ -108,39 +102,34 @@ function ClaimRow({ claim, check }: { claim: StrandedClaim; check: CheckState })
             </>
           ) : (
             <span className="text-dim">
-              An alert with no investigation, <span className="font-mono text-[11.5px]">{claim.alert_id}</span>
+              An alert with no investigation, <DataToken>{claim.alert_id}</DataToken>
             </span>
           )}
         </div>
         {/* The age is the fact: four minutes is a request in flight, and five
             days is an alert nobody can escalate. */}
-        <div className="mt-0.5 text-[12px] text-dim" title={timeTitle(claim.claimed_at)}>
+        <div className="mt-0.5 text-meta text-dim" title={timeTitle(claim.claimed_at)}>
           Escalation sent {agoWords(claim.claimed_at)}. Security Onion has not confirmed a case.
         </div>
       </div>
-      <span className="flex flex-none flex-col items-end gap-0.5 text-[12px]">
+      <span className="flex flex-none flex-col items-end gap-0.5 text-meta">
         <span className="text-dim">{claim.escalated_by}</span>
         {href && (
-          <Link
-            to={href}
-            aria-label={`Open alert ${claim.alert_id} in Alerts`}
-            className="text-accent hover:underline"
-          >
+          <NavArrow to={href} aria-label={`Open alert ${claim.alert_id} in Alerts`}>
             Open alert
-          </Link>
+          </NavArrow>
         )}
-        <button
-          type="button"
+        <Button
           onClick={() => check.onCheck(claim)}
           disabled={check.running !== null}
+          loading={mine}
+          className="mt-0.5"
           title={
             check.running !== null && !mine ? 'A check is running. Wait for its result.' : undefined
           }
-          className="mt-0.5 flex items-center gap-1 rounded-control border border-border-strong px-2 py-0.5 text-[11.5px] font-semibold text-dim hover:text-text disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {mine && <Loader2 size={11} className="animate-spin" />}
           {mine ? 'Checking Security Onion' : 'Check Security Onion now'}
-        </button>
+        </Button>
       </span>
     </li>
   );
@@ -153,13 +142,11 @@ function ClaimRow({ claim, check }: { claim: StrandedClaim; check: CheckState })
 function CountLine({ total, shown }: { total: number; shown: number }) {
   const cut = total > shown;
   return (
-    <span
-      className="inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-chip border px-1.5 py-px text-[9.5px] font-semibold tracking-[.02em]"
-      style={{
-        color: AMBER,
-        borderColor: tint(AMBER, 0.4),
-        background: tint(AMBER, 0.09),
-      }}
+    // The waits tone: each open claim blocks an escalation until the operator
+    // or the next group escalation settles it.
+    <StateChip
+      tone="waits"
+      className="whitespace-nowrap"
       title={
         cut
           ? `${total} claims are open. The panel lists the ${shown} oldest. Each open claim blocks a new escalation of its alert.`
@@ -167,7 +154,7 @@ function CountLine({ total, shown }: { total: number; shown: number }) {
       }
     >
       {total} unsettled{cut ? ` · ${shown} oldest shown` : ''}
-    </span>
+    </StateChip>
   );
 }
 
@@ -249,7 +236,6 @@ export function EscalationLedgerPanel() {
   return (
     <Panel className="md:col-span-2">
       <PanelHeader
-        icon={<Link2Off size={16} />}
         title="Escalations awaiting an answer"
         right={
           <span className="flex items-center gap-2">
@@ -262,7 +248,7 @@ export function EscalationLedgerPanel() {
         <div
           data-testid="escalation-check-result"
           role="status"
-          className={`border-b border-border px-[15px] py-2 text-[12px] ${OUTCOME_COLOR[outcome.tone]}`}
+          className={`border-b border-border px-4 py-2 text-meta ${OUTCOME_COLOR[outcome.tone]}`}
         >
           {outcome.label && <span className="font-semibold">{outcome.label}. </span>}
           <MessageWithCase outcome={outcome} />
@@ -274,7 +260,7 @@ export function EscalationLedgerPanel() {
           // failed read render the same on a panel that treats both as no
           // rows, and here the difference is the whole point: this surface
           // exists because an absence was being read as an all-clear.
-          <div className="px-[15px] py-3 text-[13px] text-dim">
+          <div className="px-4 py-3 text-body text-dim">
             Could not read the escalation ledger.
           </div>
         ) : (
@@ -298,14 +284,21 @@ export function EscalationLedgerPanel() {
               no sentence attached is a list an operator scrolls past; the
               actionable part is that each row is an alert that cannot be
               escalated, and that the fix is a press rather than a repair. */}
-          <div className="border-t border-border px-[15px] py-2.5 text-[11.5px] leading-[1.55] text-faint">
-            soc-ai claimed each of these alerts for an escalation. soc-ai does not know if
-            Security Onion opened a case. soc-ai refuses a new escalation of each alert until
-            Security Onion confirms the outcome. The next group escalation that covers an alert
-            compares the claim with the case links in Security Onion. Select Check Security Onion
-            now to compare one claim with Security Onion. The check also settles a claim whose
-            alert has left the queue.
-          </div>
+          {/* Closed at the end of the panel: the rows and their button
+              come first (design rule 3, review 2026-12-05). */}
+          <details data-testid="escalation-explainer" className="border-t border-border px-4 py-3">
+            <summary className="cursor-pointer text-meta font-medium text-dim hover:text-text">
+              How a row clears
+            </summary>
+            <p className="mt-2 max-w-[80ch] text-meta text-faint">
+              soc-ai claimed each of these alerts for an escalation. soc-ai does not know if
+              Security Onion opened a case. soc-ai refuses a new escalation of each alert until
+              Security Onion confirms the outcome. The next group escalation that covers an alert
+              compares the claim with the case links in Security Onion. Select Check Security Onion
+              now to compare one claim with Security Onion. The check also settles a claim whose
+              alert has left the queue.
+            </p>
+          </details>
         </>
       )}
     </Panel>

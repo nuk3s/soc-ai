@@ -5,12 +5,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
   getLeads: vi.fn(),
-  getLeadCount: vi.fn(),
+  getLeadCounts: vi.fn(),
   getNeedsYou: vi.fn(),
   huntLead: vi.fn(),
 }));
 
-import { getLeadCount, getLeads, getNeedsYou, huntLead, type Lead } from '../lib/api';
+import { getLeadCounts, getLeads, getNeedsYou, huntLead, type Lead } from '../lib/api';
+import { leadCountsOf } from '../test/leadCounts';
 import { FLEET_CONDITION_LINE, PILL_FLEET_CONDITION, TAB_FLEET_CONDITION } from '../lib/tooltips';
 import {
   LEAD_ACTION,
@@ -72,9 +73,9 @@ const mountBound = (path = '/hunts') =>
 
 beforeEach(() => {
   vi.mocked(getLeads).mockReset().mockResolvedValue([FLEET, NEW, HUNTED]);
-  vi.mocked(getLeadCount)
+  vi.mocked(getLeadCounts)
     .mockReset()
-    .mockImplementation(async (status = 'open') => ({ status, entity: null, total: COUNTS[status] ?? 0 }));
+    .mockImplementation(async () => leadCountsOf((status) => COUNTS[status] ?? 0));
   vi.mocked(getNeedsYou).mockReset().mockResolvedValue({
     unread_shadow_hits: 0,
     leads_needing_decision: 8,
@@ -102,7 +103,7 @@ describe('the state of a fleet condition lead', () => {
     mountBound('/hunts?leads=all');
     const row = await screen.findByTestId('lead-69');
     const pill = within(row).getByTestId('lead-status');
-    expect(pill.textContent).toBe('Fleet condition');
+    expect(pill.getAttribute('data-label')).toBe('Fleet condition');
     expect(pill.getAttribute('data-lead-state')).toBe('fleet_condition');
     expect(pill.getAttribute('title')).toBe(PILL_FLEET_CONDITION);
     expect(PILL_FLEET_CONDITION).toContain('waits on no decision');
@@ -113,10 +114,10 @@ describe('the state of a fleet condition lead', () => {
   it('NEGATIVE CONTROL: a new lead and a hunted lead keep their pills', async () => {
     mountBound('/hunts?leads=all');
     const fresh = await screen.findByTestId('lead-70');
-    expect(within(fresh).getByTestId('lead-status').textContent).toBe('New');
+    expect(within(fresh).getByTestId('lead-status').getAttribute('data-label')).toBe('New');
     expect(within(fresh).queryByTestId('lead-fleet-span-70')).toBeNull();
     const hunted = screen.getByTestId('lead-12');
-    expect(within(hunted).getByTestId('lead-status').textContent).toBe('Hunted · No threat found');
+    expect(within(hunted).getByTestId('lead-status').getAttribute('data-label')).toBe('Hunted · No threat found');
   });
 
   it('offers a hunt and a dismissal, and the hunt is no primary act', async () => {
@@ -189,17 +190,15 @@ describe('the tab counts', () => {
     expect(shown.reduce((a, b) => a + b, 0)).toBe(70);
     // Every lead is in a state tab, so no remainder is printed.
     expect(screen.queryByTestId('leads-queued-note')).toBeNull();
-    for (const tab of ['needs_decision', 'in_progress', 'closed', 'fleet_condition', 'all']) {
-      expect(getLeadCount).toHaveBeenCalledWith(tab);
-    }
+    // One read answers the five tabs.
+    expect(getLeadCounts).toHaveBeenCalledTimes(1);
+    expect(getLeadCounts).toHaveBeenCalledWith();
   });
 
   it('prints the leads that wait on auto-hunt, so the printed counts still sum to All', async () => {
-    vi.mocked(getLeadCount).mockImplementation(async (status = 'open') => ({
-      status,
-      entity: null,
-      total: status === 'all' ? 73 : (COUNTS[status] ?? 0),
-    }));
+    vi.mocked(getLeadCounts).mockImplementation(async () =>
+      leadCountsOf((status) => (status === 'all' ? 73 : (COUNTS[status] ?? 0))),
+    );
     mountBound();
     const note = await screen.findByTestId('leads-queued-note');
     expect(note.textContent).toBe('3 new leads wait on auto-hunt. The All tab lists them.');
@@ -212,10 +211,9 @@ describe('the tab counts', () => {
   });
 
   it('states no number on a tab whose count the server did not answer', async () => {
-    vi.mocked(getLeadCount).mockImplementation(async (status = 'open') => {
-      if (status === 'closed') throw new Error('offline');
-      return { status, entity: null, total: COUNTS[status] ?? 0 };
-    });
+    vi.mocked(getLeadCounts).mockImplementation(async () =>
+      leadCountsOf((status) => (status === 'closed' ? undefined : (COUNTS[status] ?? 0))),
+    );
     mountBound();
     await waitFor(() => expect(screen.getByTestId('leads-tab-count-all').textContent).toBe('70'));
     expect(screen.queryByTestId('leads-tab-count-closed')).toBeNull();

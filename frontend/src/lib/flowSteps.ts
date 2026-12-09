@@ -18,6 +18,7 @@
 
 import { LEAD_COVERED } from './campaignWords';
 import { DECIDE_ON_RULE, ruleDecisionHeadWords } from './ruleDecision';
+import { INVESTIGATE_AGAIN } from './writeWords';
 import { ACTION_VERB } from '../components/ActionCard';
 import type { LeadDetail } from './api';
 import {
@@ -163,7 +164,20 @@ export interface InvestigationFlowOptions {
    *  decision ("The analyst closed the campaign on {date}. No action
    *  waits."). The strip then names no write as the next step (OW4). */
   campaignDecided?: string | null;
+  /** The page offers "Mark as handled": a true positive that waits with no
+   *  step that the console can write (owner decision 2026-11-23). */
+  markHandled?: boolean;
+  /** The line of a mark of "Mark as handled" that holds the investigation
+   *  out of Needs you, or null. */
+  handled?: string | null;
 }
+
+/** The control and the words of "Mark as handled" in the strip. */
+export const MARK_HANDLED_CONTROL = 'Mark as handled';
+const MARK_HANDLED_STEP =
+  'soc-ai cannot execute an action for this investigation. Mark it as handled after the work by hand.';
+/** The label of the action step after a mark: the words of the card. */
+export const WORK_BY_HAND_STEP = 'Work by hand';
 
 /** The flow of one investigation, for the alert drawer and the page. */
 export function investigationFlow(
@@ -180,10 +194,17 @@ export function investigationFlow(
     | 'fallback'
     | 'id'
     | 'failure'
+    | 'resolution'
+    | 'openQuestions'
   >,
   opts: InvestigationFlowOptions = {},
 ): FlowStep[] {
   const fromHunt = inv.kind === 'hunt' || inv.subject?.type === 'hunt';
+  // An analyst verdict with no open question: the page offers no questions,
+  // so the strip names the Re-run (walk 2026-11-23, Q13).
+  const analystNoQuestion =
+    (inv.resolution?.resolved_via === 'manual' || inv.resolution?.resolved_via === 'chat') &&
+    (inv.openQuestions?.length ?? 0) === 0;
   const steps: FlowStep[] = [];
   if (fromHunt) {
     const leadId = inv.subject?.lead_id ?? null;
@@ -247,10 +268,13 @@ export function investigationFlow(
       ? // A newer run answered or replaced this one, and every action here is
         // off. The strip offered Request more info next to "Its actions are
         // off" (V1-A7).
+        // No step waits on this record, so the step is no next step. Its
+        // dashed frame read as a wait under "Nothing waits on you" (review
+        // 2026-12-06, triage extra to w3).
         {
           key: 'verdict',
           label: 'Verdict',
-          state: 'next',
+          state: 'not_yet',
           note: verdictNote(inv.verdict),
           title: 'A newer investigation replaced this one. Its actions are off.',
         }
@@ -259,7 +283,7 @@ export function investigationFlow(
           label: 'Verdict',
           state: 'next',
           note: verdictNote(inv.verdict),
-          control: fromHunt ? again : 'Request more info',
+          control: fromHunt || analystNoQuestion ? again : INVESTIGATE_AGAIN,
         };
   } else {
     verdict = { key: 'verdict', label: 'Verdict', state: 'done', note: verdictNote(inv.verdict) };
@@ -269,12 +293,19 @@ export function investigationFlow(
   const action: FlowStep = { key: 'action', label: 'Action in Security Onion', state: 'not_yet' };
   if (verdict.state === 'done') {
     const pending = inv.actions.filter((a) => a.applied !== true && a.dismissed !== true);
+    // The server states whether each action waits, by the rule of Needs you.
+    // An open action that waits on no one is no next step: the strip named
+    // "Acknowledge" beside "No action waits on you." (review 2026-12-05,
+    // triage-f2). An older server sends no `waits`, and every open action
+    // then counts.
+    const ruled = inv.actions.some((a) => a.waits !== undefined);
+    const waits = pending.filter((a) => !ruled || a.waits === true);
     const applied =
       opts.actedHere || inv.actions.some((a) => a.applied === true) || inv.alertAcked === true;
     // A write other than the ack still waits. An acknowledged alert does not
     // settle an escalate: after an override to true positive the strip read
     // the old auto-ack as the action (R2-D22).
-    const waiting = pending.filter((a) => a.tag !== 'ack');
+    const waiting = waits.filter((a) => a.tag !== 'ack');
     if (opts.campaignDecided && !applied) {
       // The analyst decided on the campaign that holds the run. No action
       // waits, and the strip asked for an escalate (dogfood 2026-11-17, N12).
@@ -287,6 +318,25 @@ export function investigationFlow(
       action.state = 'done';
       action.note = 'none requested';
       action.title = 'This investigation matches an authorized activity. It requests no case.';
+    } else if (opts.handled && !opts.actedHere) {
+      // The analyst did the work by hand and marked the investigation.
+      // Nothing went to Security Onion. The caller passes the line only while
+      // the mark stands and no write waits. An alert that Security Onion
+      // holds as acknowledged does not change the step: the strip named "Add
+      // comment" after such a mark (review of 2026-11-23).
+      // The step is the work by hand, by the card of the same name. The label
+      // "Action in Security Onion" claimed a write beside a receipt that says
+      // soc-ai wrote nothing to Security Onion (review 2026-12-06, decide-w7).
+      action.label = WORK_BY_HAND_STEP;
+      action.state = 'done';
+      action.note = 'handled';
+      action.title = opts.handled;
+    } else if (opts.markHandled && !opts.actedHere && !inv.supersededBy) {
+      // No step of the strip can write: the text action read "Add comment",
+      // a control that the page does not offer for it.
+      action.state = 'next';
+      action.control = MARK_HANDLED_CONTROL;
+      action.title = MARK_HANDLED_STEP;
     } else if (!opts.actedHere && !inv.supersededBy && waiting.length > 0) {
       action.state = 'next';
       action.control = controlWords(waiting.map((a) => a.tag));
@@ -302,9 +352,12 @@ export function investigationFlow(
       action.state = 'done';
     } else if (inv.supersededBy) {
       action.title = 'A newer investigation replaced this one. Its actions are off.';
-    } else if (pending.length > 0) {
+    } else if (waits.length > 0) {
       action.state = 'next';
-      action.control = controlWords(pending.map((a) => a.tag));
+      action.control = controlWords(waits.map((a) => a.tag));
+    } else if (pending.length > 0) {
+      action.note = 'none waits';
+      action.title = 'No action waits on you. The open actions stay on the page.';
     } else if (inv.actions.length > 0) {
       // Every recommendation was dismissed. The decision is made, and
       // nothing went to Security Onion.
@@ -325,8 +378,69 @@ export function investigationFlow(
 
 /** The subject findings of a hunt: the threat findings. A run failure and a
  *  visibility gap name no evidence to investigate. */
-function subjectFindings(findings: FlowFinding[]): FlowFinding[] {
+function subjectFindings(findings: readonly FlowFinding[]): FlowFinding[] {
   return findings.filter((f) => (f.category ?? 'threat') === 'threat');
+}
+
+/** True when the investigation phase of the server planned the hunt: the
+ *  server then counts the verdicts. A plan count of 0 beside threat findings
+ *  is a hunt the server did not plan, and the analyst opened each
+ *  investigation by hand. */
+function phasePlanned(hunt: Pick<FlowHunt, 'findingsTotal'>, subject: readonly FlowFinding[]): boolean {
+  return typeof hunt.findingsTotal === 'number' && (hunt.findingsTotal > 0 || subject.length === 0);
+}
+
+/** The count of threat findings that the strip and the verdict line divide
+ *  by. The plan count of the server can hold observation findings that the
+ *  investigation phase planned too. A hunt that the server counts with no
+ *  threat finding, and whose cards hold none, has no threat verdict to wait
+ *  on. Lead 19 read "Investigations 0 of 2 findings with a verdict" in amber
+ *  on a closed lead whose two findings were observations (review
+ *  2026-12-06, hunt-w1). */
+function threatTotal(
+  hunt: Pick<FlowHunt, 'findingsTotal' | 'threatFindingCount'>,
+  subject: readonly FlowFinding[],
+  planned: boolean,
+): number {
+  if (!planned) return subject.length;
+  const plan = hunt.findingsTotal as number;
+  if (typeof hunt.threatFindingCount !== 'number') return plan;
+  return Math.min(plan, Math.max(hunt.threatFindingCount, subject.length));
+}
+
+/** The verdict counts of the threat findings of a hunt. A planned hunt reads
+ *  the counts of the server. A hunt the server did not plan has no server
+ *  count, and the finding cards answer: each threat finding whose
+ *  investigation ended with a true positive or a false positive verdict.
+ *  The brief read "0 confirmed" beside a card that read "True positive 0.75"
+ *  (review 2026-12-05, hunt-f1). */
+export function huntVerdictCounts(
+  hunt: Pick<
+    FlowHunt,
+    'findings' | 'findingsTotal' | 'findingsConfirmed' | 'findingsFalsePositive' | 'threatFindingCount'
+  >,
+): ThreatCounts {
+  const subject = subjectFindings(hunt.findings ?? []);
+  const planned = phasePlanned(hunt, subject);
+  const done = subject
+    .map(findingInvestigation)
+    .filter((i): i is FindingInvestigation => i?.status === 'complete');
+  const cards = (verdict: string) => done.filter((i) => i.verdict === verdict).length;
+  const total = threatTotal(hunt, subject, planned);
+  // The threat findings whose card shows no verdict: no investigation, or
+  // one that has not ended with a verdict (round 3, H1).
+  const noVerdict = subject.filter((f) => {
+    const inv = findingInvestigation(f);
+    return !(inv?.status === 'complete' && inv.verdict);
+  }).length;
+  return {
+    noVerdict,
+    confirmed: planned ? (hunt.findingsConfirmed ?? cards('true_positive')) : cards('true_positive'),
+    falsePositives: planned
+      ? (hunt.findingsFalsePositive ?? cards('false_positive'))
+      : cards('false_positive'),
+    threatFindings: Math.max(hunt.threatFindingCount ?? subject.length, total),
+  };
 }
 
 const HUNT_STOPPED = new Set(['error', 'cancelled', 'interrupted']);
@@ -382,8 +496,11 @@ function huntTail(hunt: FlowHunt | null, retry: string): FlowStep[] {
   const actions: FlowStep = { key: 'actions', label: 'Actions', state: 'not_yet' };
   if (!hunt) return [investigations, verdicts, actions];
   if (HUNT_STOPPED.has(hunt.status) || (hunt.status === 'complete' && couldNotRun(hunt))) {
-    investigations.state = 'next';
-    investigations.control = retry;
+    // A hunt that stopped or could not run has no investigation to come.
+    // Hunt again belongs to the Hunt step, and the brief holds the button.
+    // The trail named "Investigations · Hunt again" (review 2026-12-06,
+    // hunt-x11).
+    void retry;
     return [investigations, verdicts, actions];
   }
   if (hunt.status === 'running') {
@@ -398,13 +515,20 @@ function huntTail(hunt: FlowHunt | null, retry: string): FlowStep[] {
   // A plan count of 0 beside threat findings is a hunt the server did not
   // plan: a hunt from before the phase, or one with the switch off. The
   // analyst opens each investigation by hand.
-  const phase =
-    typeof hunt.findingsTotal === 'number' && (hunt.findingsTotal > 0 || subject.length === 0);
-  const total = phase ? (hunt.findingsTotal as number) : subject.length;
+  const phase = phasePlanned(hunt, subject);
+  const total = threatTotal(hunt, subject, phase);
+  // The server count of investigated findings holds the observations too.
+  // When the plan holds observations, the cards count the ended threat
+  // investigations. An observation that ended first read "1 of 1" while the
+  // threat investigation still ran, and the strip turned amber with "Open an
+  // investigation" (skeptic round 4, hunt-w1).
+  const withObservations = phase && total < (hunt.findingsTotal as number);
   const investigated =
-    phase && typeof hunt.findingsInvestigated === 'number'
+    phase && typeof hunt.findingsInvestigated === 'number' && !withObservations
       ? hunt.findingsInvestigated
-      : invs.filter((i) => i?.status === 'complete').length;
+      : withObservations
+        ? invs.filter((i) => !!i && i.status !== 'running').length
+        : invs.filter((i) => i?.status === 'complete').length;
   if (total === 0) {
     // A finding that names no threat, an observation or a visibility gap,
     // gives the hunt nothing to investigate. The note says which case it is.
@@ -425,7 +549,7 @@ function huntTail(hunt: FlowHunt | null, retry: string): FlowStep[] {
       investigations.title = 'soc-ai investigates each threat finding.';
     } else if (subject.some((f) => !findingInvestigation(f) && (f.citations ?? []).length > 0)) {
       investigations.state = 'next';
-      investigations.control = 'Open an investigation';
+      investigations.control = OPEN_AN_INVESTIGATION;
     } else {
       // Every open threat finding cites no event, and its card turns the
       // control off. The step names the reason and offers no control.
@@ -435,12 +559,7 @@ function huntTail(hunt: FlowHunt | null, retry: string): FlowStep[] {
   }
   // The one threat count sentence. The server counts the verdicts the
   // outcome label reads. An older server sends no count, and the cards answer.
-  const sentence: ThreatCounts = {
-    confirmed: hunt.findingsConfirmed ?? done.filter((i) => i.verdict === 'true_positive').length,
-    falsePositives:
-      hunt.findingsFalsePositive ?? done.filter((i) => i.verdict === 'false_positive').length,
-    threatFindings: Math.max(hunt.threatFindingCount ?? subject.length, total),
-  };
+  const sentence: ThreatCounts = huntVerdictCounts(hunt);
   verdicts.note = threatCountSentence(sentence);
   // Every investigation ended, and the step is done only when each ended
   // with a verdict. The strip read "Investigations 4 of 4" with a check
@@ -478,7 +597,7 @@ function huntTail(hunt: FlowHunt | null, retry: string): FlowStep[] {
     verdicts.state = 'next';
     verdicts.tone = 'warn';
     verdicts.control = 'View investigation';
-    verdicts.title = 'A threat finding is not judged. Open its investigation and set the verdict.';
+    verdicts.title = 'A threat finding needs more info. Open its investigation and set the verdict.';
     return [investigations, verdicts, actions];
   }
   verdicts.state = 'done';
@@ -507,19 +626,38 @@ export function leadFlow(
   lead: Pick<
     LeadDetail,
     'status' | 'hunt_id' | 'hunt_status' | 'hunt_queued' | 'investigation_id' | 'dismissed_reason' | 'campaign'
-  >,
+  > &
+    Partial<Pick<LeadDetail, 'closed_by_hunt_verdicts' | 'investigation_exists'>> & {
+      decisions?: readonly { action: string; by?: string | null; reason?: string | null }[];
+    },
   hunt: FlowHunt | null,
 ): FlowStep[] {
   const closedByHunt = lead.status === 'dismissed' && lead.dismissed_reason === 'hunt_clean';
   const dismissed = lead.status === 'dismissed' && !closedByHunt;
   const promoted = lead.status === 'promoted';
+  // The Lead step states the word of the pill. A lead that soc-ai closed on
+  // the verdicts of its hunt reads "closed". A lead that an analyst promoted
+  // reads "promoted", as its pill does: the pill read "Promoted" and the step
+  // read "closed" for one lead (review 2026-12-06, hunt-w2). The rule is
+  // closedOnVerdicts of components/LeadsStrip.tsx.
+  const lastPromote = [...(lead.decisions ?? [])].reverse().find((d) => d.action === 'promoted');
+  const promotedBySocAi =
+    typeof lead.closed_by_hunt_verdicts === 'boolean'
+      ? lead.closed_by_hunt_verdicts
+      : lastPromote?.by === 'system:hunt' && lastPromote?.reason === 'finding_verdict';
   const steps: FlowStep[] = [
     { key: 'hit', label: 'Hit', state: 'done', title: 'The hits and observations that formed this lead.' },
     {
       key: 'lead',
       label: 'Lead',
       state: 'current',
-      note: dismissed ? 'dismissed' : closedByHunt || promoted ? 'closed' : undefined,
+      note: dismissed
+        ? 'dismissed'
+        : closedByHunt || (promoted && promotedBySocAi)
+          ? 'closed'
+          : promoted
+            ? 'promoted'
+            : undefined,
     },
   ];
   const huntTo = lead.hunt_id ? `/hunts/${encodeURIComponent(lead.hunt_id)}` : undefined;
@@ -562,23 +700,37 @@ export function leadFlow(
     // The hunt investigated its findings and their verdicts closed the lead.
     // The hunt states each verdict and the actions that wait.
     tail = huntTail(hunt, 'Hunt again');
+  } else if (promoted && lead.investigation_id && lead.investigation_exists === false) {
+    // The lead names an investigation that no longer exists: a retention
+    // purge or a delete removed it. The step states that and links nowhere.
+    // The trail offered "Verdicts · View investigation" beside the aside
+    // that read "The investigation no longer exists" (review 2026-12-06,
+    // hunt-w10). An older server sends no flag, and the link stays.
+    tail = [
+      {
+        key: 'investigations',
+        label: 'Investigations',
+        state: 'not_yet',
+        note: 'deleted',
+        title: 'The investigation of this lead no longer exists.',
+      },
+      { key: 'verdicts', label: 'Verdicts', state: 'not_yet' },
+      { key: 'actions', label: 'Actions', state: 'not_yet' },
+    ];
   } else if (promoted && lead.investigation_id) {
     // An analyst opened one investigation on the lead's hunt. The lead record
-    // names it and not its verdict.
+    // names it and not its verdict. The lead is closed and waits on nothing,
+    // so the trail names no next step, as for a dismissed lead. The
+    // Investigations step keeps its link (review 2026-12-06, hunt-x3).
     tail = [
       {
         key: 'investigations',
         label: 'Investigations',
         state: 'done',
         to: `/investigation/${encodeURIComponent(lead.investigation_id)}`,
-      },
-      {
-        key: 'verdicts',
-        label: 'Verdicts',
-        state: 'next',
-        control: 'View investigation',
         title: 'Open the investigation to read its verdict.',
       },
+      { key: 'verdicts', label: 'Verdicts', state: 'not_yet' },
       { key: 'actions', label: 'Actions', state: 'not_yet' },
     ];
   } else if (huntStep.state === 'done') {
@@ -600,13 +752,13 @@ export function leadFlow(
   }
   const chain = [...steps, ...tail];
   if (!dismissed) return settle(chain);
-  // A dismissed lead moves again only after Reopen. The first step after the
-  // lead that is not done is next, and it names Reopen. The steps after it
-  // wait.
+  // A dismissed lead names no next step. The steps after the lead that are
+  // not done wait. The receipt of the page holds Reopen the lead: the strip
+  // named "Investigations · Reopen" as a next step, and a dismissed lead
+  // waits on nothing (round 3, H9).
   const at = chain.findIndex((s, i) => i > 1 && s.state !== 'done');
   return chain.map((s, i) => {
     if (at < 0 || i < at) return s;
-    if (i === at) return { key: s.key, label: s.label, state: 'next', control: 'Reopen' };
     return { key: s.key, label: s.label, state: 'not_yet' };
   });
 }
@@ -616,8 +768,9 @@ export function leadFlow(
 /** The first step of a hunt: what started it. */
 function huntOrigin(hunt: Pick<FlowHunt, 'kind' | 'starter' | 'campaign'>, leadId: number | null): FlowStep[] {
   // A change of a campaign started the hunt. The starter names it, whatever
-  // kind the store gives the hunt.
-  if (hunt.starter === 'campaign') {
+  // kind the store gives the hunt. An older server sends no starter, and the
+  // stored kind `campaign` answers.
+  if (hunt.starter === 'campaign' || hunt.kind === 'campaign') {
     return [
       {
         key: 'campaign',
@@ -643,8 +796,12 @@ function huntOrigin(hunt: Pick<FlowHunt, 'kind' | 'starter' | 'campaign'>, leadI
   return [{ key: 'objective', label: 'Objective', state: 'done', title: 'The objective an analyst typed.' }];
 }
 
-/** The flow of one hunt, for the hunt page. */
-export function huntFlow(hunt: FlowHunt, leadId: number | null = null): FlowStep[] {
+/** The flow of one hunt, for the hunt page. `leadClosed` is true when the
+ *  lead of the hunt is closed or dismissed: the step "Open an investigation"
+ *  is then no next step, because nothing waits on the analyst (review
+ *  2026-12-07, hunt-y3). The step keeps its control, so the brief can name
+ *  the findings with no verdict in one dim line. */
+export function huntFlow(hunt: FlowHunt, leadId: number | null = null, opts: { leadClosed?: boolean } = {}): FlowStep[] {
   const stopped = HUNT_STOPPED.has(hunt.status);
   const noRun = !stopped && hunt.status === 'complete' && couldNotRun(hunt);
   const phase = typeof hunt.findingsTotal === 'number';
@@ -668,5 +825,13 @@ export function huntFlow(hunt: FlowHunt, leadId: number | null = null): FlowStep
               : undefined,
     title: 'This hunt. It returns findings. soc-ai investigates each threat finding when the hunt ends.',
   };
-  return settle([...huntOrigin(hunt, leadId), huntStep, ...huntTail(hunt, 'Hunt again')]);
+  const steps = settle([...huntOrigin(hunt, leadId), huntStep, ...huntTail(hunt, 'Hunt again')]);
+  if (!opts.leadClosed) return steps;
+  return steps.map((s) =>
+    s.state === 'next' && s.control === OPEN_AN_INVESTIGATION ? { ...s, state: 'not_yet' as const } : s,
+  );
 }
+
+/** The control of the Investigations step of a hunt whose threat findings
+ *  wait on an investigation that the analyst opens. */
+export const OPEN_AN_INVESTIGATION = 'Open an investigation';

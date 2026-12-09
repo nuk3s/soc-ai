@@ -74,6 +74,9 @@ HUNT_OUTCOME_TONE: dict[str, str] = {
     "could_not_run": "warn",
     # The hunt ran and did not test its objective, so the analyst has to act.
     "no_answer": "warn",
+    # The hunt states a suspicion and holds no threat finding. The analyst
+    # decides, so the row is no closure.
+    "suspicious": "warn",
     "no_threat_gap": "accent",
     "no_threat": "accent",
     "running": "accent",
@@ -81,6 +84,9 @@ HUNT_OUTCOME_TONE: dict[str, str] = {
     # them reads like a true positive.
     "threats_confirmed": "danger",
     "no_threat_confirmed": "accent",
+    # No true positive, and a threat finding needs more info. The analyst has
+    # to act, so the row is no closure.
+    "not_confirmed": "warn",
     "investigating": "accent",
 }
 
@@ -387,7 +393,9 @@ def event_for_hunt(
     ``verdicts`` is the summary of the investigations of the hunt's subject
     findings. When one of them reached a verdict, the verdicts decide: the
     notice fires on a true positive only, and its title states the count
-    ("Hunt finished: 2 confirmed · 1 not judged · of 3 threat findings").
+    ("Hunt finished: 2 confirmed · 1 needs more info · of 3 threat
+    findings"). A hunt that did not confirm a threat does not fire: the
+    webhook fires on a threat only, and the bell carries that hunt.
     """
     if not bool(getattr(settings, "notify_on_hunt_threat", False)):
         return None
@@ -455,9 +463,9 @@ def event_for_quality_regression(
     Returns None unless ``notify_on_quality_regression`` is on AND the detector
     produced at least one reason. The body carries the measurement mode (so
     on-call knows whether "agreement" even applies) plus the detector's own
-    reason strings — they already embed the numbers. Permalink is the dashboard
-    (the Quality card lives there); it doubles as the dedup entity, so repeated
-    nightly alarms collapse to one ping per hour.
+    reason strings — they already embed the numbers. Permalink is Status
+    (the Verdict quality panel lives there); it doubles as the dedup entity, so
+    repeated nightly alarms collapse to one ping per hour.
     """
     if not bool(getattr(settings, "notify_on_quality_regression", False)):
         return None
@@ -471,7 +479,7 @@ def event_for_quality_regression(
         kind="quality_regression",
         title="Verdict quality regression",
         body=body,
-        url="/app/",
+        url="/app/operate",
         severity="warning",
     )
 

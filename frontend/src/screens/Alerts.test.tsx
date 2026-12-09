@@ -185,7 +185,7 @@ describe('alerts grid background poll (F38)', () => {
       );
 
       // Initial foreground fetch, then the row is on screen.
-      await screen.findByLabelText('Open investigation');
+      await screen.findByRole('button', { name: 'Open investigation' });
       expect(getAlerts).toHaveBeenCalledTimes(1);
 
       const pollCall = intervalSpy.mock.calls.find((c) => c[1] === 10000);
@@ -197,7 +197,7 @@ describe('alerts grid background poll (F38)', () => {
       expect(getAlerts).toHaveBeenCalledTimes(2);
 
       // Open the drawer (no dep of the outer useAsync effect changes).
-      fireEvent.click(screen.getByLabelText('Open investigation'));
+      fireEvent.click(screen.getByRole('button', { name: 'Open investigation' }));
       await screen.findByLabelText('Close');
 
       // A poll tick while the drawer is open must be skipped.

@@ -33,6 +33,13 @@ ship endpoint/host-agent telemetry at all, recording
 the agent can stop distinguishing "no data yet" from "no coverage" by
 burning its tool budget on guaranteed-empty ``endpoint.events.*`` probes.
 
+A **target follow-on** pivot rides the fan-out too (:func:`_target_follow_on`).
+When both ends of the alert are different internal hosts, the pivot counts the
+records from the destination of the alert to each external address in the
+window after the alert. A second read counts the earlier days of each such
+address, and a third read gets the records to the addresses with no earlier
+day. Every other pivot reads the alert flow or the time before the alert.
+
 The ``community_id`` pivot is the one exception to strict chronological order:
 rare behavioral-summary docs (beacon / DNS-tunnel profiles) are prepended at its
 head so their decisive bullet surfaces first, so it reads decisive-first, not
@@ -60,7 +67,7 @@ import asyncio
 import ipaddress
 import logging
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -72,8 +79,10 @@ from soc_ai.errors import SoNotFoundError, SyntheticAnchorError
 from soc_ai.so_client import fields
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.so_client.models import SoAlert
+from soc_ai.tools._provenance import LIVE, provenance_must_not
 from soc_ai.tools._registry import tool
 from soc_ai.tools._synth_scope import SynthScope, scope_hidden_scenario, synth_scope_must_not
+from soc_ai.tools.analytics import _internal_dest_exclusion
 from soc_ai.tools.enrichment import (
     EnrichmentContext,
     IndicatorEnrichment,
@@ -117,6 +126,58 @@ class EndpointCoverage(BaseModel):
     # Which end of the FOCUS alert this host is: "source" or "destination".
     end: str
     coverage: HostCoverage
+
+
+class FollowOnDestination(BaseModel):
+    """One external address that the target contacted after the alert.
+
+    The target is the internal destination of an alert between two internal
+    hosts. ``prior_days`` is the count of distinct days in the look-back with a
+    record from the target to this address. The look-back ends at the alert
+    timestamp. 0 means that the target has no earlier record of the address.
+    None means that the history read failed, so the count is unknown.
+    """
+
+    ip: str
+    # The records from the target to this address in the window after the
+    # alert. The count covers every record, also the records that
+    # ``TargetFollowOn.events`` does not hold.
+    records: int
+    # The seconds from the alert to the first record to this address.
+    first_offset_seconds: float | None = None
+    prior_days: int | None = None
+    lookback_days: int
+
+
+class TargetFollowOn(BaseModel):
+    """What the target of an internal alert did right after the alert.
+
+    The prefetch counts the records from the target to each external address
+    in the window after the alert. Then the prefetch reads the history of each
+    address. ``events`` holds only the records to the addresses with no
+    earlier record, so routine egress of a busy target does not push the
+    record of a new address out of the list. Every other pivot reads the alert
+    flow or the time before the alert. A remote execution call has its effect
+    on the target, and the effect is often a fetch from an external address
+    (evaluation scenario h6, 2026-11-21).
+    """
+
+    target_ip: str
+    # The seconds after the alert that had passed when the prefetch read. The
+    # read always queries the full window, because a sensor clock can run
+    # ahead of the clock of soc-ai. A value below the window means that a
+    # record can still arrive.
+    window_seconds: int
+    # The records to the addresses with ``prior_days`` 0, oldest first, at
+    # most ``max_per_pivot``. When the history read failed, the records to all
+    # addresses. Routine destinations add no record here.
+    events: list[SoAlert] = Field(default_factory=list)
+    # At most ten external addresses. The entries with ``prior_days`` 0 come
+    # first, then the entries by first offset.
+    destinations: list[FollowOnDestination] = Field(default_factory=list)
+    # The count of distinct external addresses in the window. A value above
+    # the length of ``destinations`` means that the list is partial.
+    destinations_total: int = 0
 
 
 class AlertContext(BaseModel):
@@ -195,6 +256,14 @@ class AlertContext(BaseModel):
     # ``pivot_summary`` carries a ``host`` count only when a host pivot ran, so
     # a zero there is a pivot that ran and found nothing.
     host_pivot_note: str | None = None
+    # What the target did right after the alert. None when the pivot does not
+    # apply: the alert has no timestamp, or the two ends are not two different
+    # internal hosts. None also when the address read failed, and then
+    # ``prefetch_gaps["target.follow_on"]`` holds the exception class. A dump
+    # stored before the field existed also reads None. ``pivot_summary``
+    # carries the count of ``target_follow_on.events`` only when the pivot
+    # ran. A zero there means no record to an address with no earlier day.
+    target_follow_on: TargetFollowOn | None = None
 
 
 class EnrichedAlertContext(AlertContext):
@@ -320,15 +389,15 @@ async def get_alert_context(
     # window, so it catches a compromised host the narrow pivots miss. Gathered
     # in a separate inner call so the pivots keep return_exceptions semantics
     # while host-risk (which swallows its own failures) keeps its dict type.
-    internal_ends = _internal_endpoints(
-        alert, internal_cidrs if internal_cidrs is not None else settings.internal_cidrs
-    )
+    cidrs = internal_cidrs if internal_cidrs is not None else settings.internal_cidrs
+    internal_ends = _internal_endpoints(alert, cidrs)
     (
         raw_results,
         (host_alert_profile, host_alert_profiles),
         behavioral_summaries,
         endpoint_coverage_gap,
         endpoint_coverages,
+        (target_follow_on, target_follow_on_gap),
     ) = await asyncio.gather(
         asyncio.gather(*pivot_calls, return_exceptions=True),
         _host_risk(
@@ -359,6 +428,16 @@ async def get_alert_context(
             settings,
             include_synth=include_synth,
         ),
+        _target_follow_on(
+            alert,
+            internal_ends,
+            cidrs,
+            elastic,
+            settings,
+            window_seconds,
+            max_per_pivot,
+            include_synth=include_synth,
+        ),
     )
 
     events_by_key: dict[str, list[SoAlert]] = {}
@@ -367,6 +446,8 @@ async def get_alert_context(
         gaps["host.name"] = host_skip_reason
     if endpoint_coverage_gap is not None:
         gaps[ENDPOINT_COVERAGE_GAP_KEY] = endpoint_coverage_gap
+    if target_follow_on_gap is not None:
+        gaps[TARGET_FOLLOW_ON_GAP_KEY] = target_follow_on_gap
     for (key, _value, field_name), result in zip(pivot_specs, raw_results, strict=True):
         if isinstance(result, BaseException):
             gaps[field_name] = type(result).__name__
@@ -430,6 +511,17 @@ async def get_alert_context(
             fresh[:max_per_pivot] + existing[max(len(existing) - keep, 0) :]
         )
 
+    # ``host`` only when a host pivot ran. A zero for a pivot that never
+    # ran is the false absence this field must not carry. The same holds for
+    # ``target_follow_on``.
+    pivot_summary = {
+        k: len(events_by_key[k])
+        for k in ("community_id", "host", "user", "process", "file")
+        if k != "host" or host_pivot_ran
+    }
+    if target_follow_on is not None:
+        pivot_summary["target_follow_on"] = len(target_follow_on.events)
+
     return AlertContext(
         alert=alert,
         community_id_events=events_by_key["community_id"],
@@ -437,19 +529,14 @@ async def get_alert_context(
         user_events=events_by_key["user"],
         process_events=events_by_key["process"],
         file_events=events_by_key["file"],
-        # ``host`` only when a host pivot ran. A zero for a pivot that never
-        # ran is the false absence this field must not carry.
-        pivot_summary={
-            k: len(events_by_key[k])
-            for k in ("community_id", "host", "user", "process", "file")
-            if k != "host" or host_pivot_ran
-        },
+        pivot_summary=pivot_summary,
         host_alert_profile=host_alert_profile,
         host_alert_window_hours=settings.host_risk_window_hours,
         host_alert_profiles=host_alert_profiles,
         prefetch_gaps=gaps,
         host_coverage=endpoint_coverages,
         host_pivot_note=host_pivot_note,
+        target_follow_on=target_follow_on,
     )
 
 
@@ -570,6 +657,7 @@ async def get_enriched_alert_context(
         prefetch_gaps=base.prefetch_gaps,
         host_coverage=base.host_coverage,
         host_pivot_note=base.host_pivot_note,
+        target_follow_on=base.target_follow_on,
         typed_zeek=typed_zeek,
         enrichments=enrichments,
     )
@@ -1069,6 +1157,331 @@ async def _behavioral_summary_pivot(
         return []
 
 
+# ---------------------------------------------------------------------------
+# Target follow-on: what the target of an internal alert did after the alert.
+#
+# Evaluation scenario h6 (2026-11-21): host A calls WMI ExecMethod on host B,
+# and two seconds later B fetches a script from a new external address. In 5
+# of 5 investigations the model never read what B did after the call, because
+# every pivot above reads the alert flow or the time before the alert. This
+# pivot reads forward from the target. The trigger is the shape of the data:
+# two different internal ends and a timestamp. A rule name never decides.
+TARGET_FOLLOW_ON_GAP_KEY = "target.follow_on"
+# The look-back of the history read, in days. The look-back ends at the alert.
+TARGET_FOLLOW_ON_LOOKBACK_DAYS = 30
+# Alert documents of other rules are no follow-on record of the target.
+_ALERT_DOCUMENT_MUST_NOT: tuple[dict[str, Any], ...] = (
+    {"term": {"event.dataset": "suricata.alert"}},
+    {"term": {"event.kind": "alert"}},
+)
+
+
+def _utcnow() -> datetime:
+    """The current time. Tests replace this function."""
+    return datetime.now(UTC)
+
+
+def _follow_on_applies(alert: SoAlert, internal_ends: list[tuple[str, str]]) -> bool:
+    """Whether the alert has a timestamp and two different internal ends.
+
+    ``_internal_endpoints`` lists an address one time, so an alert with the
+    same address at both ends gives one entry and the pivot does not apply.
+    """
+    if alert.timestamp is None:
+        return False
+    return [end for _ip, end in internal_ends] == ["source", "destination"]
+
+
+# The most external addresses that the window read counts. The buckets come
+# in the order of the first record, so the addresses that the target contacted
+# first after the alert stay inside the cap.
+_FOLLOW_ON_ADDRESS_BUCKETS = 50
+# The most entries in ``TargetFollowOn.destinations``.
+_FOLLOW_ON_MAX_DESTINATIONS = 10
+
+
+def _follow_on_window_query(
+    alert: SoAlert,
+    target: str,
+    start: datetime,
+    window_seconds: int,
+    internal_cidrs: Sequence[Any],
+    settings: Settings,
+    include_synth: SynthScope,
+    *,
+    addresses: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """The filter of read 1 and read 3: the target to external, in the window.
+
+    The range is closed and always spans the full window. ``addresses``
+    narrows read 3 to the addresses that read 2 did not clear.
+    """
+    filters: list[dict[str, Any]] = [
+        {"term": {"source.ip": target}},
+        {"exists": {"field": "destination.ip"}},
+        {
+            "range": {
+                "@timestamp": {
+                    "gte": start.isoformat(),
+                    "lte": (start + timedelta(seconds=window_seconds)).isoformat(),
+                }
+            }
+        },
+        {
+            "bool": {
+                "should": [
+                    *({"prefix": {"event.dataset": p}} for p in _NETWORK_SENSOR_DATASET_PREFIXES),
+                    {"terms": {"event.module": sorted(_NETWORK_SENSOR_MODULES)}},
+                ],
+                "minimum_should_match": 1,
+            }
+        },
+    ]
+    if addresses is not None:
+        filters.append({"terms": {"destination.ip": list(addresses)}})
+    return {
+        "bool": {
+            "filter": filters,
+            "must_not": [
+                {"ids": {"values": [alert.id]}},
+                *synth_scope_must_not(include_synth),
+                _internal_dest_exclusion(settings, internal_cidrs),
+                *_ALERT_DOCUMENT_MUST_NOT,
+            ],
+        }
+    }
+
+
+async def _target_follow_on(
+    alert: SoAlert,
+    internal_ends: list[tuple[str, str]],
+    internal_cidrs: Sequence[Any],
+    elastic: ElasticClient,
+    settings: Settings,
+    window_seconds: int,
+    max_results: int,
+    *,
+    include_synth: SynthScope = False,
+) -> tuple[TargetFollowOn | None, str | None]:
+    """Read what the target did right after the alert. Returns ``(record, gap)``.
+
+    Three reads. Read 1 counts the network sensor records from the target to
+    each external address in the window after the alert, with the first
+    record of each address. Read 2 counts, for each address of read 1, the
+    distinct earlier days with a record from the target to the address. Read 3
+    gets the records to the addresses with no earlier record. The history
+    decides which records come back, so routine egress of a busy target does
+    not push the record of a new address out of the cap.
+
+    The record is None when the pivot does not apply or read 1 fails. ``gap``
+    is the exception class of the first failed read. When read 2 fails, each
+    ``prior_days`` stays None and read 3 gets the records to all addresses.
+    When read 3 fails, the destinations stay and ``events`` is empty. Never
+    raises.
+    """
+    start = alert.timestamp
+    target = alert.destination_ip
+    if start is None or not target or not _follow_on_applies(alert, internal_ends):
+        return None, None
+    elapsed = (_utcnow() - start).total_seconds()
+    covered = max(0, min(window_seconds, int(elapsed)))
+
+    def window_query(addresses: Sequence[str] | None = None) -> dict[str, Any]:
+        return _follow_on_window_query(
+            alert,
+            target,
+            start,
+            window_seconds,
+            internal_cidrs,
+            settings,
+            include_synth,
+            addresses=addresses,
+        )
+
+    def failed(read: str, exc: BaseException) -> str:
+        _LOGGER.warning(
+            "prefetch target follow-on %s for alert %s failed: %s",
+            read,
+            alert.id,
+            type(exc).__name__,
+        )
+        return type(exc).__name__
+
+    try:
+        destinations, total = await _follow_on_address_counts(
+            start, window_query(), elastic, settings
+        )
+    except Exception as exc:  # the other pivots survive one failed pivot
+        return None, failed("address read", exc)
+
+    gap: str | None = None
+    if destinations:
+        try:
+            prior = await _follow_on_prior_days(
+                start, target, [d.ip for d in destinations], elastic, settings, include_synth
+            )
+        except Exception as exc:  # the counts stay; the history is unknown
+            gap = failed("history read", exc)
+        else:
+            for d in destinations:
+                d.prior_days = prior.get(d.ip)
+
+    # The addresses with no earlier record, and the addresses whose history is
+    # unknown. A routine destination has prior_days above 0 and adds no record.
+    unknown = [d.ip for d in destinations if d.prior_days is None or d.prior_days == 0]
+    events: list[SoAlert] = []
+    if unknown:
+        try:
+            result = await elastic.search(
+                settings.events_index_pattern,
+                window_query(unknown),
+                size=max_results,
+                sort=[{"@timestamp": {"order": "asc"}}],
+            )
+            events = [SoAlert.from_es_hit(h) for h in result.hits]
+        except Exception as exc:  # the destinations stay; the records are unknown
+            gap = gap or failed("record read", exc)
+
+    destinations.sort(
+        key=lambda d: (
+            d.prior_days != 0,
+            d.first_offset_seconds if d.first_offset_seconds is not None else float("inf"),
+        )
+    )
+    return (
+        TargetFollowOn(
+            target_ip=target,
+            window_seconds=covered,
+            events=events,
+            destinations=destinations[:_FOLLOW_ON_MAX_DESTINATIONS],
+            destinations_total=total,
+        ),
+        gap,
+    )
+
+
+async def _follow_on_address_counts(
+    start: datetime,
+    query: dict[str, Any],
+    elastic: ElasticClient,
+    settings: Settings,
+) -> tuple[list[FollowOnDestination], int]:
+    """Read 1: one entry for each external address, and the count of addresses.
+
+    One ``size=0`` request. A ``terms`` aggregation on ``destination.ip``
+    gives the record count of each address, and a ``min`` of ``@timestamp``
+    in each bucket gives the first record. The buckets come in the order of
+    the first record. A ``cardinality`` aggregation counts the addresses
+    past the bucket cap. Raises on a failed read.
+    """
+    aggs: dict[str, Any] = {
+        "follow_on_destinations": {
+            "terms": {
+                "field": "destination.ip",
+                "size": _FOLLOW_ON_ADDRESS_BUCKETS,
+                "order": {"first_seen": "asc"},
+            },
+            "aggs": {"first_seen": {"min": {"field": "@timestamp"}}},
+        },
+        "follow_on_destination_count": {"cardinality": {"field": "destination.ip"}},
+    }
+    result = await elastic.search(settings.events_index_pattern, query, size=0, aggs=aggs)
+    aggregations = result.aggregations or {}
+    raw = (aggregations.get("follow_on_destinations") or {}).get("buckets") or []
+    destinations: list[FollowOnDestination] = []
+    for bucket in raw if isinstance(raw, list) else []:
+        if not isinstance(bucket, dict) or not bucket.get("key"):
+            continue
+        destinations.append(
+            FollowOnDestination(
+                ip=str(bucket["key"]),
+                records=int(bucket.get("doc_count") or 0),
+                first_offset_seconds=_offset_seconds(start, bucket.get("first_seen")),
+                lookback_days=TARGET_FOLLOW_ON_LOOKBACK_DAYS,
+            )
+        )
+    count = (aggregations.get("follow_on_destination_count") or {}).get("value")
+    # The cardinality is an estimate. It never reads below the buckets in hand.
+    total = max(int(count) if isinstance(count, int | float) else 0, len(destinations))
+    return destinations, total
+
+
+def _offset_seconds(start: datetime, agg: Any) -> float | None:
+    """Seconds from ``start`` to the value of a ``min`` aggregation on a date."""
+    if not isinstance(agg, dict):
+        return None
+    value = agg.get("value")
+    if isinstance(value, int | float):
+        return round(value / 1000 - start.timestamp(), 3)
+    text = agg.get("value_as_string")
+    if isinstance(text, str) and text:
+        try:
+            when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        return round((when - start).total_seconds(), 3)
+    return None
+
+
+async def _follow_on_prior_days(
+    end: datetime,
+    target: str,
+    ips: list[str],
+    elastic: ElasticClient,
+    settings: Settings,
+    include_synth: SynthScope,
+) -> dict[str, int]:
+    """``{ip: distinct days}`` with a record from ``target`` to ``ip`` before the alert.
+
+    Read 2. One ``size=0`` request. A ``filters`` aggregation names one bucket
+    for each address, and a day histogram inside each bucket counts the days.
+    The look-back is :data:`TARGET_FOLLOW_ON_LOOKBACK_DAYS` and ends at the
+    alert timestamp, which the range excludes. Imported and replayed records
+    are no history of the network, so the read leaves them out, the same as
+    ``t_prevalence``. An address with no bucket in the response is absent from
+    the result, so the caller reads its count as unknown. Raises on a failed
+    read.
+    """
+    since = end - timedelta(days=TARGET_FOLLOW_ON_LOOKBACK_DAYS)
+    query: dict[str, Any] = {
+        "bool": {
+            "filter": [
+                {"term": {"source.ip": target}},
+                {"terms": {"destination.ip": ips}},
+                {"range": {"@timestamp": {"gte": since.isoformat(), "lt": end.isoformat()}}},
+            ],
+            "must_not": [*synth_scope_must_not(include_synth), *provenance_must_not(LIVE)],
+        }
+    }
+    aggs: dict[str, Any] = {
+        "follow_on_history": {
+            "filters": {"filters": {ip: {"term": {"destination.ip": ip}} for ip in ips}},
+            "aggs": {
+                "days": {
+                    "date_histogram": {
+                        "field": "@timestamp",
+                        "calendar_interval": "day",
+                        "min_doc_count": 1,
+                    }
+                }
+            },
+        }
+    }
+    result = await elastic.search(settings.events_index_pattern, query, size=0, aggs=aggs)
+    raw = ((result.aggregations or {}).get("follow_on_history") or {}).get("buckets") or {}
+    buckets: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    out: dict[str, int] = {}
+    for ip in ips:
+        bucket = buckets.get(ip)
+        if not isinstance(bucket, dict):
+            continue
+        days = (bucket.get("days") or {}).get("buckets") or []
+        out[ip] = sum(1 for b in days if isinstance(b, dict) and int(b.get("doc_count") or 0) > 0)
+    return out
+
+
 def _end_key(side: str, ip: str) -> str:
     return f"{side}|{ip}"
 
@@ -1193,9 +1606,13 @@ __all__ = [
     "ENDPOINT_COVERAGE_GAP_KEY",
     "ENDPOINT_COVERAGE_HOST_UNCOVERED",
     "ENDPOINT_COVERAGE_WINDOW_MINUTES",
+    "TARGET_FOLLOW_ON_GAP_KEY",
+    "TARGET_FOLLOW_ON_LOOKBACK_DAYS",
     "AlertContext",
     "EnrichedAlertContext",
+    "FollowOnDestination",
     "HostAlertProfile",
+    "TargetFollowOn",
     "get_alert_context",
     "get_enriched_alert_context",
 ]

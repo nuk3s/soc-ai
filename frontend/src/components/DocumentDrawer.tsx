@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { X } from 'lucide-react';
 
 import { ApiError, getEvent, type EventDocument } from '../lib/api';
 import { citationWords } from '../lib/toolLabels';
 import { useAsync } from '../lib/useAsync';
 import { Drawer } from './Drawer';
 import { LoadingInline, Spinner } from './States';
+import { Button } from './ui/Button';
 
 // ---------------------------------------------------------------------------
 // One document from the grid, as the sensor wrote it.
@@ -68,9 +70,7 @@ function CopyJson({ source }: { source: Record<string, unknown> }) {
   const canCopy = typeof navigator !== 'undefined' && !!navigator.clipboard;
   if (!canCopy) return null;
   return (
-    <button
-      type="button"
-      className="rounded-control border border-border-strong px-2 py-0.5 text-[11px] font-semibold"
+    <Button
       onClick={() => {
         navigator.clipboard
           .writeText(JSON.stringify(source, null, 2))
@@ -82,7 +82,7 @@ function CopyJson({ source }: { source: Record<string, unknown> }) {
       }}
     >
       {copied ? 'Copied' : 'Copy JSON'}
-    </button>
+    </Button>
   );
 }
 
@@ -118,24 +118,24 @@ function CitedBlock({ cited }: { cited: CitedField }) {
   return (
     <div
       data-testid="document-cited"
-      className="mt-3 rounded-card border border-accent/40 bg-accent/[.06] px-3 py-2"
+      className="mt-3 rounded-panel border border-accent/40 bg-accent/[.06] px-3 py-2"
     >
-      <div className="text-[11px] text-faint">
+      <div className="text-micro text-faint">
         The report cites this field: <span className="font-semibold text-text-2">{cited.label}</span>
       </div>
-      <div className="mt-0.5 break-all font-mono text-[11px] text-faint">{cited.path}</div>
+      <div className="mt-0.5 break-all font-mono text-micro text-faint">{cited.path}</div>
       {cited.value != null && cited.value !== '' ? (
         <div
           data-testid="document-cited-value"
-          className="mt-1.5 max-h-[240px] overflow-auto whitespace-pre-wrap break-all font-mono text-[11.5px] text-text-2"
+          className="mt-1.5 max-h-[240px] overflow-auto whitespace-pre-wrap break-all font-mono text-meta text-text-2"
         >
           {cited.value}
         </div>
       ) : (
-        <div className="mt-1.5 text-[11.5px] text-dim">soc-ai stored no value for this field.</div>
+        <div className="mt-1.5 text-meta text-dim">soc-ai stored no value for this field.</div>
       )}
       {cited.value != null && cited.value !== '' && cited.valueTruncated && (
-        <div data-testid="document-cited-cut" className="mt-1 text-[11px] text-dim">
+        <div data-testid="document-cited-cut" className="mt-1 text-micro text-dim">
           {CITED_VALUE_CUT}
         </div>
       )}
@@ -152,15 +152,15 @@ function Body({ doc, cited }: { doc: EventDocument; cited?: CitedField }) {
   }, [doc]);
   const firstKey = rows.find(([key]) => marked.has(key))?.[0];
   return (
-    <div className="p-4 text-[12.5px]">
+    <div className="p-4 text-body">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
         <span className="inline-flex items-center gap-1.5">
-          <span className="text-[11px] text-faint">Dataset</span>
-          <span className="font-mono text-[11.5px] text-text-2">{doc.dataset ?? 'unknown'}</span>
+          <span className="text-micro text-faint">Dataset</span>
+          <span className="font-mono text-meta text-text-2">{doc.dataset ?? 'unknown'}</span>
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="text-[11px] text-faint">Timestamp</span>
-          <span className="font-mono text-[11.5px] text-text-2">{doc.timestamp ?? 'unknown'}</span>
+          <span className="text-micro text-faint">Timestamp</span>
+          <span className="font-mono text-meta text-text-2">{doc.timestamp ?? 'unknown'}</span>
         </span>
         <span className="ml-auto">
           <CopyJson source={doc.source} />
@@ -181,11 +181,11 @@ function Body({ doc, cited }: { doc: EventDocument; cited?: CitedField }) {
             >
               <span
                 data-testid="document-key"
-                className="break-all font-mono text-[11.5px] text-faint"
+                className="break-all font-mono text-meta text-faint"
               >
                 {key}
               </span>
-              <span className="whitespace-pre-wrap break-all font-mono text-[11.5px] text-text-2">
+              <span className="whitespace-pre-wrap break-all font-mono text-meta text-text-2">
                 {value}
               </span>
             </li>
@@ -247,24 +247,33 @@ export function DocumentDrawer({
     <Drawer
       open={documentId !== null}
       onClose={onClose}
+      // The name of the dialog is the word alone. The header holds the id
+      // and the Close button, which are no part of the name.
+      ariaLabel="Document"
       header={
-        <span className="min-w-0 flex-1">
-          <span className="block text-[13.5px] font-semibold">Document</span>
-          <span data-testid="document-id" className="block break-all font-mono text-[11px] text-faint">
-            {documentId ?? ''}
+        <>
+          <span className="min-w-0 flex-1">
+            <span className="block text-body font-semibold">Document</span>
+            <span data-testid="document-id" className="block break-all font-mono text-micro text-faint">
+              {documentId ?? ''}
+            </span>
           </span>
-        </span>
+          {/* The close button of the alert drawer. The drawer had none:
+              only Escape and a press outside closed it (review 2026-12-06,
+              triage-x13). */}
+          <Button variant="quiet" onClick={onClose} aria-label="Close" icon={<X size={16} />} />
+        </>
       }
     >
       {/* The cited field shows while the document loads, and when the grid
           no longer holds the document: the value is what the run read. */}
       {cited && (
-        <div className="px-4 pt-1 text-[12.5px]">
+        <div className="px-4 pt-1 text-body">
           <CitedBlock cited={cited} />
         </div>
       )}
       {!data ? (
-        <div className="p-4 text-[12.5px] text-dim">
+        <div className="p-4 text-body text-dim">
           {blank ? NO_ID : doc.error ? (gone ? NOT_FOUND : READ_FAILED) : <SlowRead key={documentId} />}
         </div>
       ) : (
@@ -276,20 +285,44 @@ export function DocumentDrawer({
 
 /** One evidence id, as a control that opens the document. Every surface that
  *  cites a document id mounts this, so one id behaves the same everywhere. */
-export function DocumentChip({ id, className }: { id: string; className?: string }) {
+export function DocumentChip({
+  id,
+  className,
+  label,
+  cited,
+  title,
+}: {
+  id: string;
+  className?: string;
+  /** The words of the control in place of the id, such as the name of a
+   *  cited field. The id stays in the drawer. */
+  label?: ReactNode;
+  /** The field that the record cites: the drawer shows it first. */
+  cited?: CitedField;
+  title?: string;
+}) {
   const [open, setOpen] = useState(false);
   // A model can cite a tool call, "t_query_events_oql BPFDoor groupby". It is
   // no document, so it reads in words from the one label map and opens
   // nothing. The tooltip keeps the tool name (dogfood 2026-11-17, AB5).
   const words = citationWords(id);
   if (words) {
+    // The tool word is a word, in sans. The argument is data, in mono
+    // (review 2026-12-06, L-H1). The chip row can set mono on its parent.
+    const at = words.indexOf(': ');
     return (
       <span
         data-testid="citation-words"
         title={`The record cites a tool result: ${id}`}
-        className="rounded-chip border border-border-2 bg-surface-3 px-1.5 py-px font-sans text-[11px] text-dim"
+        className="font-sans text-meta text-dim"
       >
-        {words}
+        {at > 0 ? (
+          <>
+            {words.slice(0, at + 1)} <span className="font-mono">{words.slice(at + 2)}</span>
+          </>
+        ) : (
+          words
+        )}
       </span>
     );
   }
@@ -297,19 +330,20 @@ export function DocumentChip({ id, className }: { id: string; className?: string
     <>
       <button
         type="button"
-        title={DOCUMENT_TITLE}
+        title={title ?? DOCUMENT_TITLE}
         onClick={() => setOpen(true)}
         className={
           className ??
-          'rounded-chip border border-border-strong bg-surface-2 px-1.5 py-px font-mono text-accent hover:bg-surface-3'
+          // The look of a DataToken that is a link (design system, 2026-12-05).
+          'rounded-chip bg-surface-3 px-1.5 font-mono text-meta text-text-2 transition-colors duration-120 ease-out hover:text-text hover:underline'
         }
       >
-        {id}
+        {label ?? id}
       </button>
       {/* Mounted only while it is open. `Drawer` registers with the modal stack
           before it renders, so a closed drawer left mounted would put every
           screen that cites a document inside the shell context. */}
-      {open && <DocumentDrawer documentId={id} onClose={() => setOpen(false)} />}
+      {open && <DocumentDrawer documentId={id} cited={cited} onClose={() => setOpen(false)} />}
     </>
   );
 }

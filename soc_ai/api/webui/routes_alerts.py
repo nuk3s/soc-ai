@@ -15,7 +15,7 @@ from elastic_transport import TransportError
 from elasticsearch import ApiError
 from fastapi import Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func, select
+from sqlalchemy import and_, case, func, select
 
 from soc_ai.api.deps import get_elastic, get_settings_dep
 from soc_ai.api.webui._campaign_link import CampaignLinkOut, link_for
@@ -289,6 +289,14 @@ class AlertEventOut(BaseModel):
     # is in flight and on an event no investigation covers.
     verdict: str | None = None
     conf: float | None = None
+    # What the document says Security Onion did to this alert, read from
+    # ``_source`` (see AlertEvent). The group row counted "4 acknowledged"
+    # from the aggregation while each event offered Acknowledge as open
+    # (review 2026-12-06, triage-w11). False means the grid states nothing:
+    # an index mapped without the field reads false, so the console keeps
+    # the button for it.
+    acknowledged: bool = False
+    escalated: bool = False
 
 
 class LastAttemptOut(BaseModel):
@@ -559,6 +567,15 @@ class AlertQueueOut(BaseModel):
     # the merge re-cut drops rows that WERE returned, whose documents are
     # already counted in the queue's totals.
     other_docs: int = 0
+    # The rules of the window whose groups the feed hides because an operator
+    # muted them. 0 with ``include_muted``. The page states the count and
+    # shows them on request (range walk 2026-11-22, w9).
+    mutedHidden: int = 0
+    # The rows of those rules. The browser applies the severity facet, the
+    # verdict facet and the tab, so the count of the page needs each row: it
+    # counts the hidden rules that the view shows after the press. Empty with
+    # ``include_muted``, where the rows are in ``groups``.
+    mutedGroups: list[AlertGroupOut] = []
 
 
 # The order of the verdicts, worst first. A group row names the worst verdict
@@ -634,7 +651,8 @@ async def _verdict_mix(
     """Per rule: the verdict counts over its alerts, and the worst run.
 
     Only runs whose event is in ``[since, until]`` count. One alert counts
-    once, with the verdict of its newest complete run. A pipeline
+    once, with the verdict of its standing run: the newest complete run of
+    the alert under any rule name, so a lead promotion counts. A pipeline
     fallback and a hunt-subject run decide nothing about an alert, so they
     are left out, as the verdict filter of the list leaves them out. A
     backtest replay is a measurement, and the standing verdict skips it too.
@@ -647,41 +665,75 @@ async def _verdict_mix(
     bounds = [Investigation.event_at >= since]
     if until is not None:
         bounds.append(Investigation.event_at <= until)
+    # The runs that can stand for an alert. A pipeline fallback, a hunt
+    # subject and a backtest decide nothing about an alert.
+    standing_runs = (
+        Investigation.status == "complete",
+        Investigation.verdict.is_not(None),
+        Investigation.is_fallback.isnot(True),
+        Investigation.alert_es_id != "",
+        inv_svc.not_hunt_subject(),
+        inv_svc.not_backtest(),
+    )
+    on_page = and_(Investigation.rule_name.in_(rule_names), *bounds)
+    # The alerts of the window: an alert with a run of a rule of the page
+    # whose event is in the window. A subquery, so the store binds no value
+    # for each alert.
+    window_alerts = select(Investigation.alert_es_id).where(on_page, *standing_runs)
+    # One pass over the runs of those alerts with two rankings. `rn` finds
+    # the standing run: the newest run of the alert under any rule name, so a
+    # lead promotion counts (review 2026-12-05, triage-f1). `rn_page` finds
+    # the newest run of a rule of the page in the window: its rule takes the
+    # count. An IN list over every alert of the window failed above 32766
+    # alerts with "too many SQL variables", and it loaded the full row of
+    # each run on every poll (skeptic round 4, backend-r1).
+    order = (Investigation.created_at.desc(), Investigation.id.desc())
+    page_first = case((on_page, 0), else_=1)
     ranked = (
         select(
             Investigation.id.label("id"),
+            Investigation.alert_es_id.label("alert_es_id"),
             Investigation.rule_name.label("rule_name"),
             Investigation.verdict.label("verdict"),
             Investigation.created_at.label("created_at"),
+            page_first.label("page_first"),
             func.row_number()
-            .over(
-                partition_by=Investigation.alert_es_id,
-                order_by=(Investigation.created_at.desc(), Investigation.id.desc()),
-            )
+            .over(partition_by=Investigation.alert_es_id, order_by=order)
             .label("rn"),
+            func.row_number()
+            .over(partition_by=Investigation.alert_es_id, order_by=(page_first, *order))
+            .label("rn_page"),
         )
-        .where(
-            Investigation.rule_name.in_(rule_names),
-            Investigation.status == "complete",
-            Investigation.verdict.is_not(None),
-            Investigation.is_fallback.isnot(True),
-            *bounds,
-            Investigation.alert_es_id != "",
-            inv_svc.not_hunt_subject(),
-            inv_svc.not_backtest(),
-        )
+        .where(Investigation.alert_es_id.in_(window_alerts), *standing_runs)
         .subquery()
     )
     rows = (
         await db.execute(
-            select(ranked.c.id, ranked.c.rule_name, ranked.c.verdict, ranked.c.created_at).where(
-                ranked.c.rn == 1
-            )
+            select(
+                ranked.c.alert_es_id,
+                ranked.c.id,
+                ranked.c.rule_name,
+                ranked.c.verdict,
+                ranked.c.created_at,
+                ranked.c.rn,
+                ranked.c.rn_page,
+                ranked.c.page_first,
+            ).where((ranked.c.rn == 1) | ((ranked.c.rn_page == 1) & (ranked.c.page_first == 0)))
         )
     ).all()
+    rule_of: dict[str, str | None] = {}
+    stands: dict[str, tuple[str, str | None, datetime]] = {}
+    for alert, run_id, rule, verdict, created, rn, rn_page, page_first_ in rows:
+        if rn_page == 1 and page_first_ == 0:
+            rule_of[alert] = rule
+        if rn == 1:
+            stands[alert] = (run_id, verdict, created)
     counts: dict[str, dict[str, int]] = {}
     worst_id: dict[str, tuple[int, datetime, str]] = {}
-    for run_id, rule, verdict, created in rows:
+    for alert, rule in rule_of.items():
+        if alert not in stands:
+            continue
+        run_id, verdict, created = stands[alert]
         if not rule or not verdict:
             continue
         bucket = counts.setdefault(rule, {})
@@ -831,15 +883,27 @@ async def _standing_verdicts(db: Any, rule_names: list[str]) -> dict[str, Invest
     2026-10-19, R2-D3). The row now names the run the alert stands on.
     """
     verdicts = await inv_svc.latest_complete_for_rules(db, rule_names)
-    alert_of = {rule: inv_svc.alert_group_id(inv) for rule, inv in verdicts.items()}
+    return await _to_standing(db, verdicts)
+
+
+async def _to_standing(db: Any, runs: dict[str, Investigation]) -> dict[str, Investigation]:
+    """Each run per rule, moved forward to the standing run of its alert.
+
+    A run moves only when the standing run of the same alert is newer. A run
+    of another alert never replaces it. The window verdict of a row makes the
+    same move inside :func:`_verdict_mix`, before its count and its ranking,
+    so neither opens a superseded record (review 2026-12-05, triage-f1).
+    """
+    moved = dict(runs)
+    alert_of = {rule: inv_svc.alert_group_id(inv) for rule, inv in moved.items()}
     standing = await inv_svc.standing_for_alerts(db, [a for a in alert_of.values() if a])
-    for rule, inv in list(verdicts.items()):
+    for rule, inv in list(moved.items()):
         newer = standing.get(alert_of.get(rule) or "")
         if newer is None or newer.id == inv.id:
             continue
         if (newer.created_at, newer.id) > (inv.created_at, inv.id):
-            verdicts[rule] = newer
-    return verdicts
+            moved[rule] = newer
+    return moved
 
 
 def _sibling_cache(request: Request) -> sib.SiblingCache:
@@ -1135,13 +1199,17 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
             badges[rule] = (_verdict(inv.verdict), inv.confidence, inherited, inv.id, pair)
 
     out: list[AlertGroupOut] = []
+    muted_hidden: set[str] = set()
+    muted_out: list[AlertGroupOut] = []
     for g in groups:
         is_muted = g.rule_name in muted_rules
         # Detection tuning: a muted rule is hidden from the default feed (a soft,
         # soc-ai-side suppression — SO is untouched). It only surfaces, flagged,
-        # when the caller explicitly asks to include muted rules.
-        if is_muted and not include_muted:
-            continue
+        # when the caller explicitly asks to include muted rules. The row of a
+        # hidden rule goes to ``mutedGroups``, apart from the list.
+        hidden = is_muted and not include_muted
+        if hidden:
+            muted_hidden.add(g.rule_name)
         verdict, conf, inherited, inv_id, pair = badges.get(
             g.rule_name, ("untriaged", None, False, "", "")
         )
@@ -1186,7 +1254,7 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
                 verdicts=verdicts,
                 window_runs=worst_runs,
             )
-        out.append(
+        (muted_out if hidden else out).append(
             AlertGroupOut(
                 id=g.latest_id or g.rule_name,
                 name=g.rule_name,
@@ -1247,7 +1315,13 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
                 windowDst=window_ends[1],
             )
         )
-    return AlertQueueOut(groups=out, truncated=page.truncated, other_docs=page.other_docs)
+    return AlertQueueOut(
+        groups=out,
+        truncated=page.truncated,
+        other_docs=page.other_docs,
+        mutedHidden=len(muted_hidden),
+        mutedGroups=muted_out,
+    )
 
 
 class InvestigationSiblingsOut(BaseModel):
@@ -1631,6 +1705,8 @@ async def list_group_events(
             port=e.dst_port,
             ts=e.timestamp,
             ago=_ago(e.timestamp),
+            acknowledged=e.acknowledged,
+            escalated=e.escalated,
         )
         direct_inv = direct.get(e.es_id)
         pair_inv = pair_map.get(inv_svc.pair_key(rule_name, e.src_ip, e.dst_ip, e.subject_host))

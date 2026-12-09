@@ -24,6 +24,12 @@ export default {
         // accent & status
         accent: 'rgb(var(--accent) / <alpha-value>)',
         'accent-deep': 'rgb(var(--accent-deep) / <alpha-value>)',
+        // The states of a control, mixed from the tokens above (review
+        // 2026-12-06, round 4, decide-w14). Hover lifts the fill, a press
+        // sinks it. Button.test.tsx measures the contrast of each label.
+        'accent-hover': 'color-mix(in srgb, rgb(var(--accent-deep)) 80%, rgb(var(--accent)))',
+        'accent-press': 'color-mix(in srgb, rgb(var(--accent-deep)) 80%, rgb(var(--bg)))',
+        'control-hover': 'color-mix(in srgb, rgb(var(--surface-3)) 94%, rgb(var(--text)))',
         focus: 'rgb(var(--focus) / <alpha-value>)',
         success: 'rgb(var(--success) / <alpha-value>)',
         'success-btn': 'rgb(var(--success-btn) / <alpha-value>)',
@@ -54,29 +60,37 @@ export default {
       },
       fontFamily: {
         sans: ['"IBM Plex Sans"', 'system-ui', 'sans-serif'],
-        mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
+        mono: ['"IBM Plex Mono"', 'ui-monospace', 'monospace'],
       },
       fontSize: {
-        // Named type roles (hard floor 11px). Adopt incrementally in place of the
-        // ad-hoc text-[Npx] values; 11px is only for uppercase-tracked labels and
-        // mono captions — anything read rather than glanced at is >=12px.
-        micro: ['11px', { lineHeight: '1.3', letterSpacing: '0.06em' }],
-        meta: ['12px', { lineHeight: '1.4' }],
-        ui: ['13px', { lineHeight: '1.45' }],
-        body: ['13px', { lineHeight: '1.55' }],
-        section: ['15px', { lineHeight: '1.35', fontWeight: '600' }],
-        title: ['20px', { lineHeight: '1.2', letterSpacing: '-0.015em', fontWeight: '600' }],
-        headline: ['21px', { lineHeight: '1.32', letterSpacing: '-0.015em', fontWeight: '600' }],
-        kpi: ['24px', { lineHeight: '1.1', fontWeight: '600' }],
+        // The six type roles of the design system (spec "calm instrument",
+        // 2026-12-05). A role sets the size and the line height only. The
+        // weight is a separate class: 400 body, 500 row headline and button,
+        // 600 page title and section title. Never below 11 px.
+        micro: ['11px', { lineHeight: '16px' }], // caps label, count badge, key cap
+        meta: ['12px', { lineHeight: '18px' }], // meta line, chip, small button, data cell
+        body: ['13px', { lineHeight: '20px' }], // default text, row headline, button, input
+        lead: ['15px', { lineHeight: '24px' }], // the answer sentence of a brief, section title
+        title: ['20px', { lineHeight: '28px', letterSpacing: '-0.015em' }], // the one h1 of a page
+        numeral: ['28px', { lineHeight: '32px' }], // a large count, mono with tabular-nums
+      },
+      letterSpacing: {
+        // The one letter spacing of a caps label (.label-caps in index.css).
+        caps: '0.06em',
       },
       borderRadius: {
-        chip: '5px',
-        badge: '6px',
+        // The three radius values: chip 4, control 8, panel 12. `rounded-full`
+        // is for a dot, an avatar, a toggle and a spinner only.
+        chip: '4px',
         control: '8px',
-        card: '11px',
         panel: '12px',
-        'panel-lg': '14px',
-        pill: '20px',
+      },
+      transitionDuration: {
+        // Motion: 120 ms for hover and focus colour, 160 ms for a popover and
+        // a dialog, 240 ms for a drawer and the Ask panel.
+        120: '120ms',
+        160: '160ms',
+        240: '240ms',
       },
       boxShadow: {
         drawer: '-30px 0 80px rgba(0,0,0,.5)',
@@ -92,6 +106,9 @@ export default {
         spin: { to: { transform: 'rotate(360deg)' } },
         pulseDot: { '0%,100%': { opacity: '1' }, '50%': { opacity: '.25' } },
         pulseRing: { '0%,100%': { opacity: '.45' }, '50%': { opacity: '.12' } },
+        // The dim bar of a skeleton (components/States.tsx). Only the
+        // opacity moves, so the bar keeps its place.
+        skeleton: { '0%,100%': { opacity: '1' }, '50%': { opacity: '.5' } },
         blink: { '0%,100%': { opacity: '.15' }, '50%': { opacity: '1' } },
         slideIn: { from: { transform: 'translateX(24px)', opacity: '0' }, to: { transform: 'translateX(0)', opacity: '1' } },
         // The individual `translate` property, never `transform`. The fill
@@ -111,6 +128,7 @@ export default {
         pulseDot: 'pulseDot 2s infinite',
         'pulseDot-slow': 'pulseDot 2.4s infinite',
         pulseRing: 'pulseRing 2s infinite',
+        skeleton: 'skeleton 1.6s ease-in-out infinite',
         blink: 'blink 1s infinite',
         slideIn: 'slideIn .26s cubic-bezier(.2,.8,.2,1) both',
         fadeUp: 'fadeUp .16s ease both',

@@ -2,7 +2,9 @@
 
 ``rule_decisions`` holds each decision of the analyst on the open false
 positives of a rule: ``acknowledge`` once, or ``standing``, which also lets
-soc-ai acknowledge each later false positive of the rule for a term.
+soc-ai acknowledge each later false positive of the rule for a term, or
+``leave_open``, which writes nothing and takes the rule out of the queue for
+the same term.
 
 The store cannot tell if the alert of an open false positive is still open:
 an acknowledge from another investigation, from the inherited fan-out or from
@@ -87,7 +89,25 @@ async def record_states(db: AsyncSession, answers: Mapping[str, str], *, at: dat
 
 DECISION_ACKNOWLEDGE = "acknowledge"
 DECISION_STANDING = "standing"
-DECISIONS: tuple[str, ...] = (DECISION_ACKNOWLEDGE, DECISION_STANDING)
+# The analyst leaves the false positives of the rule open (RU1). The decision
+# writes nothing to Security Onion. It takes the rule out of the queue for a
+# term and has no other effect: every reader that lifts a hold or starts an
+# acknowledge names ``DECISION_STANDING``, so none of them reads this row.
+DECISION_LEAVE_OPEN = "leave_open"
+DECISIONS: tuple[str, ...] = (DECISION_ACKNOWLEDGE, DECISION_STANDING, DECISION_LEAVE_OPEN)
+# The record of a mute and of an unmute of the rule (lab round 2026-11-22,
+# EX2). The mute itself lives in ``detection_override``. The record is a line
+# of the decisions of the rule and nothing more: every reader of a decision
+# names ``DECISION_STANDING`` or ``DECISION_LEAVE_OPEN``, or the state
+# ``acknowledging``, so none of them reads this row.
+DECISION_MUTE = "mute"
+DECISION_UNMUTE = "unmute"
+MUTE_RECORDS: tuple[str, ...] = (DECISION_MUTE, DECISION_UNMUTE)
+# The decisions whose background work acknowledges in Security Onion.
+WRITING_DECISIONS: tuple[str, ...] = (DECISION_ACKNOWLEDGE, DECISION_STANDING)
+# The decisions with a term: each ends after it, when the analyst ends it, or
+# when the rule gets a true positive.
+TERM_DECISIONS: tuple[str, ...] = (DECISION_STANDING, DECISION_LEAVE_OPEN)
 
 # The states of the background work of a decision.
 STATE_ACKNOWLEDGING = "acknowledging"
@@ -99,7 +119,8 @@ CAUSE_EXPIRED = "expired"
 CAUSE_ANALYST = "analyst"
 CAUSE_TRUE_POSITIVE = "true_positive"
 
-# The most decisions that the history of one rule lists.
+# The most decisions that the history of one rule lists. The lines of the
+# record of a mute have the same limit of their own (:func:`history`).
 HISTORY_MAX = 20
 
 # The key in ``detail`` of a decision that also acknowledges the open false
@@ -125,7 +146,12 @@ def new_decision(
     ends_at: datetime | None,
     include_true_positive_pairs: bool = False,
 ) -> RuleDecision:
-    """A new decision in the state ``acknowledging``. The caller adds and commits it."""
+    """A new decision in the state ``acknowledging``. The caller adds and commits it.
+
+    ``leave_open`` has no background work, so its state is ``done`` from the
+    start: it never holds the next decision of the rule (:func:`running`).
+    """
+    writes = decision in WRITING_DECISIONS
     return RuleDecision(
         detail={DETAIL_TP_PAIRS: True} if include_true_positive_pairs else None,
         rule_name=rule_name,
@@ -134,29 +160,80 @@ def new_decision(
         note=note,
         decided_by=by,
         decided_at=at,
-        state=STATE_ACKNOWLEDGING,
+        state=STATE_ACKNOWLEDGING if writes else STATE_DONE,
         alerts=0,
         failed=0,
         investigations=0,
         acknowledged=0,
-        ends_at=ends_at if decision == DECISION_STANDING else None,
+        finished_at=None if writes else at,
+        ends_at=ends_at if decision in TERM_DECISIONS else None,
     )
+
+
+def mute_record(
+    *, rule_name: str, decision: str, by: str, at: datetime, note: str = ""
+) -> RuleDecision:
+    """The record of a mute or an unmute, in the state ``done``. The caller adds and commits it.
+
+    A mute writes nothing to Security Onion, so the record counts no alert.
+    """
+    return RuleDecision(
+        rule_name=rule_name[:512],
+        decision=decision,
+        include_weak=False,
+        note=note,
+        decided_by=by[:64],
+        decided_at=at,
+        state=STATE_DONE,
+        alerts=0,
+        failed=0,
+        investigations=0,
+        acknowledged=0,
+        finished_at=at,
+    )
+
+
+async def last_mute_record(db: AsyncSession, rule_name: str) -> RuleDecision | None:
+    """The record of a mute or an unmute of the rule that the store wrote last, or None.
+
+    Only the mute store reads it, at an unmute
+    (:func:`soc_ai.store.detection_overrides.deactivate`). The answer decides
+    one thing: whether the record holds the mute line of the mute that ends.
+    It decides no hold, no acknowledge, no decision in force and no queue item.
+    """
+    found: RuleDecision | None = await db.scalar(
+        select(RuleDecision)
+        .where(RuleDecision.rule_name == rule_name, RuleDecision.decision.in_(MUTE_RECORDS))
+        .order_by(RuleDecision.id.desc())
+        .limit(1)
+    )
+    return found
 
 
 async def history(
     db: AsyncSession, rule_name: str, *, limit: int = HISTORY_MAX
 ) -> list[RuleDecision]:
-    """The decisions of one rule, the newest first."""
-    return list(
-        (
-            await db.scalars(
-                select(RuleDecision)
-                .where(RuleDecision.rule_name == rule_name)
-                .order_by(RuleDecision.decided_at.desc(), RuleDecision.id.desc())
-                .limit(max(1, limit))
-            )
-        ).all()
-    )
+    """The decisions of one rule and the lines of the record of its mutes, the newest first.
+
+    ``limit`` holds for the decisions, and it holds apart for the lines of
+    the record of a mute. A mute and an unmute have no condition. With one
+    limit for both, ten pairs pushed the decision that wrote to Security Onion
+    out of the list.
+    """
+    is_record = RuleDecision.decision.in_(MUTE_RECORDS)
+    rows: list[RuleDecision] = []
+    for part in (~is_record, is_record):
+        rows.extend(
+            (
+                await db.scalars(
+                    select(RuleDecision)
+                    .where(RuleDecision.rule_name == rule_name, part)
+                    .order_by(RuleDecision.decided_at.desc(), RuleDecision.id.desc())
+                    .limit(max(1, limit))
+                )
+            ).all()
+        )
+    return sorted(rows, key=lambda row: (row.decided_at, row.id), reverse=True)
 
 
 async def running(db: AsyncSession, rule_name: str, *, since: datetime) -> RuleDecision | None:
@@ -264,7 +341,7 @@ def _true_positive_since_sql(rule_name: str, since: datetime) -> Any:
 
 
 def end_decision(row: RuleDecision, *, cause: str, at: datetime, by: str | None = None) -> None:
-    """End a standing decision with its cause. The caller commits."""
+    """End a decision that has a term with its cause. The caller commits."""
     row.ended_at = at
     row.end_cause = cause
     row.ended_by = by
@@ -305,8 +382,58 @@ async def in_force(db: AsyncSession, rule_name: str, *, now: datetime) -> RuleDe
     return None
 
 
+async def left_open(
+    db: AsyncSession, rule_names: Iterable[str], *, now: datetime
+) -> dict[str, RuleDecision]:
+    """The decision ``leave_open`` in force for each rule that has one (RU1).
+
+    Only the queue and the page of the rule read it. It lifts no hold and
+    starts no acknowledge: :func:`in_force` and :func:`standing_rows` never
+    return such a row. The decision ends after its term and at once when the
+    rule gets a true positive, as a standing decision does, and this read
+    leaves out such a row before :func:`settle` states its end.
+    """
+    out: dict[str, RuleDecision] = {}
+    for names in chunked(sorted({r for r in rule_names if r})):
+        rows = await db.scalars(
+            select(RuleDecision)
+            .where(
+                RuleDecision.rule_name.in_(names),
+                RuleDecision.decision == DECISION_LEAVE_OPEN,
+                RuleDecision.ended_at.is_(None),
+            )
+            .order_by(RuleDecision.decided_at.desc(), RuleDecision.id.desc())
+        )
+        for row in rows.all():
+            if row.rule_name not in out and await _end_cause(db, row, now=now) is None:
+                out[row.rule_name] = row
+    return out
+
+
+async def left_open_rows(db: AsyncSession, *, now: datetime) -> list[RuleDecision]:
+    """Every decision ``leave_open`` whose term runs, the newest first.
+
+    The list of the console. It reads the term only, as :func:`standing_rows`
+    does: :func:`settle` ends the row of a rule that got a true positive.
+    """
+    return list(
+        (
+            await db.scalars(
+                select(RuleDecision)
+                .where(
+                    RuleDecision.decision == DECISION_LEAVE_OPEN,
+                    RuleDecision.ended_at.is_(None),
+                    RuleDecision.ends_at.is_not(None),
+                    RuleDecision.ends_at > now,
+                )
+                .order_by(RuleDecision.decided_at.desc(), RuleDecision.id.desc())
+            )
+        ).all()
+    )
+
+
 async def settle(db: AsyncSession, *, now: datetime) -> list[RuleDecision]:
-    """End each standing decision whose term is over or whose rule got a true positive.
+    """End each decision with a term whose term is over or whose rule got a true positive.
 
     The end of an expired decision is the end of its term. Commits. The rows
     that ended, for the audit records of the caller.
@@ -315,7 +442,7 @@ async def settle(db: AsyncSession, *, now: datetime) -> list[RuleDecision]:
         (
             await db.scalars(
                 select(RuleDecision).where(
-                    RuleDecision.decision == DECISION_STANDING, RuleDecision.ended_at.is_(None)
+                    RuleDecision.decision.in_(TERM_DECISIONS), RuleDecision.ended_at.is_(None)
                 )
             )
         ).all()
@@ -400,9 +527,13 @@ __all__ = [
     "CLOSED_STATES",
     "DECISIONS",
     "DECISION_ACKNOWLEDGE",
+    "DECISION_LEAVE_OPEN",
+    "DECISION_MUTE",
     "DECISION_STANDING",
+    "DECISION_UNMUTE",
     "DETAIL_TP_PAIRS",
     "HISTORY_MAX",
+    "MUTE_RECORDS",
     "STATES",
     "STATE_ACKNOWLEDGED",
     "STATE_ACKNOWLEDGING",
@@ -410,6 +541,8 @@ __all__ = [
     "STATE_FAILED",
     "STATE_GONE",
     "STATE_OPEN",
+    "TERM_DECISIONS",
+    "WRITING_DECISIONS",
     "closed_state_sql",
     "count_acknowledged",
     "end_decision",
@@ -419,6 +552,10 @@ __all__ = [
     "in_force",
     "includes_true_positive_pairs",
     "last_ended",
+    "last_mute_record",
+    "left_open",
+    "left_open_rows",
+    "mute_record",
     "new_decision",
     "record_states",
     "running",

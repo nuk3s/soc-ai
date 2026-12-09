@@ -199,3 +199,18 @@ describe('an event page still in flight when the filter changes', () => {
     expect(screen.queryAllByTestId('event-bucket-row')).toHaveLength(0);
   });
 });
+
+// triage-w11 (review 2026-12-06). The group row counted "4 acknowledged"
+// while each event offered an open Acknowledge. The event now reads the flag
+// that Security Onion stored on the alert.
+describe('the Acknowledge of one event reads the flag that Security Onion stored', () => {
+  it('shows Acknowledged, off, for an event that Security Onion acknowledged', async () => {
+    await expandGroup([{ ...DISTINCT[0], acknowledged: true }, DISTINCT[1]]);
+    const done = await screen.findByRole('button', { name: /^Acknowledged the event/ });
+    expect(done).toBeDisabled();
+    // NEGATIVE CONTROL: the event with no flag keeps an open Acknowledge.
+    const open = screen.getAllByRole('button', { name: /^Acknowledge the event/ });
+    expect(open).toHaveLength(1);
+    expect(open[0]).toBeEnabled();
+  });
+});

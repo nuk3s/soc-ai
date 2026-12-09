@@ -30,6 +30,7 @@ import {
   resolveMachine,
 } from '../lib/api';
 import { ShellProvider } from '../shell/ShellContext';
+import { LINK } from '../test/campaign';
 
 const LEAD = {
   id: 16,
@@ -142,8 +143,20 @@ describe('C8: the reasons sit in plain view', () => {
   it('states the buttons of a hunted lead, with no investigation control', async () => {
     mount();
     await screen.findByTestId('lead-status');
-    expect(screen.getByTestId('lead-action-effect-readHunt')).toBeTruthy();
-    expect(screen.getByTestId('lead-action-effect-huntAgain')).toBeTruthy();
+    // Each control states its effect in its hover (review 2026-12-05, hunt-4).
+    expect(screen.getByRole('button', { name: 'Hunt again' }).getAttribute('title')).toMatch(/^Hunt again\./);
+    expect(screen.getByRole('button', { name: 'Close the lead' }).getAttribute('title')).toMatch(/^Close the lead\./);
+    // Under the question of a verdict, the aside holds Read hunt as a link,
+    // and the flow strip names no second next step (review 2026-12-06,
+    // hunt-x6).
+    const aside = screen.getByTestId('lead-next');
+    expect(within(aside).getByRole('link', { name: 'Read hunt' })).toBeTruthy();
+    expect(screen.getAllByRole('link', { name: 'Read hunt' })).toHaveLength(1);
+    expect(document.querySelectorAll('[data-state="next"]')).toHaveLength(0);
+    // The effects of Close the lead and Keep open show in one dim line.
+    const effects = within(aside).getByText(/^Close the lead\. The lead closes/);
+    expect(effects.className).not.toContain('sr-only');
+    expect(effects.className).toContain('text-dim');
     expect(screen.queryByTestId('lead-action-effect-hunt')).toBeNull();
     expect(screen.queryByRole('button', { name: /Open an investigation|Promote/ })).toBeNull();
   });
@@ -293,22 +306,29 @@ describe('C2: the header says why this is a lead', () => {
     vi.mocked(getLead).mockResolvedValue(LEAD7 as never);
     mount();
     // The first sentence of the state line. It names the host.
-    expect((await screen.findByTestId('lead-state-sentence')).textContent).toMatch(
-      /^soc-ai saw 2 rate spikes and 2 off-hours sightings on 10\.99\.0\.40 in 18 days\. /,
+    expect((await screen.findByTestId('lead-why-sentence')).textContent).toMatch(
+      /^soc-ai saw 2 rate spikes and 2 off-hours sightings on 10\.99\.0\.40 in 18 days\.$/,
     );
   });
 
   it('keeps the weights behind the Scoring toggle', async () => {
     vi.mocked(getLead).mockResolvedValue(LEAD7 as never);
     mount();
-    await screen.findByTestId('lead-state-sentence');
+    await screen.findByTestId('lead-brief');
     // Negative control: no weight is on screen before the toggle.
     expect(screen.queryByTestId('lead-meta')).toBeNull();
     expect(screen.queryByText(/weight now/)).toBeNull();
     expect(screen.queryByTestId('observation-weight-1')).toBeNull();
     const toggle = screen.getByRole('button', { name: 'Scoring' });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    // A chevron marks the control (review 2026-12-06, shell-w11).
+    expect(toggle.querySelector('svg')).not.toBeNull();
+    expect(toggle.querySelector('svg')?.getAttribute('class')).not.toContain('rotate-90');
+    // The closed fold shows the right chevron (review 2026-12-06, shell-product-z1).
+    expect(toggle.querySelector('svg')?.getAttribute('class')).toContain('lucide-chevron-right');
+    expect(toggle.querySelector('svg')?.getAttribute('class')).not.toContain('lucide-chevron-down');
     fireEvent.click(toggle);
+    expect(screen.getByTestId('lead-scoring-toggle').querySelector('svg')?.getAttribute('class')).toContain('rotate-90');
     expect(screen.getByTestId('lead-meta').textContent).toContain('weight now 0.90');
     expect(screen.getByTestId('observation-weight-1').textContent).toBe(
       'weight 1.00 at first sighting, 0.90 now',
@@ -358,7 +378,7 @@ describe('S2: a promoted finding with a verdict comes back to its lead', () => {
     mount();
     const row = await screen.findByTestId('lead-promoted-finding');
     expect(row.textContent).toContain(
-      'anonymous opened an investigation on finding F2. Investigation 01M48EPSK80EBWHBMZ5XH0SVZM: true positive 0.75.',
+      'anonymous opened an investigation on finding F2. Its verdict is true positive 0.75.',
     );
     expect(row.textContent).toContain('investigation opened');
     expect(row.textContent).not.toMatch(/promoted/i);
@@ -393,6 +413,8 @@ describe('S2: a promoted finding with a verdict comes back to its lead', () => {
       },
     ],
     ['a promoted lead', { status: 'promoted', investigation_id: '01M48EPSK80EBWHBMZ5XH0SVZM' }],
+    // Review hunt-r7: the campaign that holds the lead owns the decision.
+    ['a lead that a campaign holds', { campaign: LINK }],
   ])('does not ask over %s', async (_name, extra) => {
     vi.mocked(getLead).mockResolvedValue({ ...LEAD, ...extra } as never);
     mount();

@@ -2,6 +2,7 @@ import { Key } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { ChangePasswordModal } from './ChangePasswordModal';
 import { useSession } from './Session';
+import { Button } from '../components/ui/Button';
 
 /** The sessionStorage key of "Remind me later". A new browser session shows
  *  the banner again. */
@@ -52,8 +53,8 @@ export function GeneratedPasswordBanner() {
         <div
           data-testid="generated-password-shell-banner"
           role="status"
-          className="flex flex-none flex-wrap items-center gap-x-3 gap-y-1 border-b px-[22px] py-1.5 text-[12.5px]"
-          style={{ borderColor: 'rgba(245,166,35,.3)', background: 'rgba(245,166,35,.07)' }}
+          className="flex flex-none flex-wrap items-center gap-x-3 gap-y-1 border-b px-6 py-1.5 text-body"
+          style={{ borderColor: 'rgb(var(--warn) / 0.3)', background: 'rgb(var(--warn) / 0.07)' }}
         >
           <span className="flex text-warn">
             <Key size={14} />
@@ -61,21 +62,12 @@ export function GeneratedPasswordBanner() {
           <span className="min-w-0 flex-1 text-text-2">
             This account still uses the generated password. Change it now.
           </span>
-          <button
-            ref={buttonRef}
-            type="button"
-            onClick={() => setOpen(true)}
-            className="flex-none rounded-[7px] border border-warn px-[10px] py-[3px] text-[11.5px] font-semibold text-warn hover:bg-[rgba(245,166,35,.1)]"
-          >
+          <Button ref={buttonRef} variant="primary" onClick={() => setOpen(true)} className="flex-none">
             Change password
-          </button>
-          <button
-            type="button"
-            onClick={hideForSession}
-            className="flex-none text-[11.5px] font-semibold text-dim hover:text-text"
-          >
+          </Button>
+          <Button variant="quiet" onClick={hideForSession} className="flex-none">
             Remind me later
-          </button>
+          </Button>
         </div>
       )}
       {open && (

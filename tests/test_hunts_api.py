@@ -2147,6 +2147,70 @@ def test_hunt_report_charts_round_trip() -> None:
     assert HuntReport(narrative="x").charts == []
 
 
+def test_hunt_report_assessment_round_trip() -> None:
+    """The assessment serializes and validates again, and a report with no field loads."""
+    report = HuntReport(narrative="Suspicious: one host beacons.", assessment="suspicious")
+    dumped = report.model_dump(mode="json")
+    assert dumped["assessment"] == "suspicious"
+    assert HuntReport.model_validate(dumped).assessment == "suspicious"
+
+    bare = HuntReport(narrative="x")
+    assert bare.assessment is None
+    assert bare.model_dump(mode="json")["assessment"] is None
+    assert HuntReport.model_validate(bare.model_dump(mode="json")).assessment is None
+
+    # The stored shape from before the field loads with None.
+    old = {"narrative": "n", "findings": [{"title": "t", "detail": "d"}], "confidence": 0.4}
+    assert HuntReport.model_validate(old).assessment is None
+    # A stored value is folded again on load. A word off the four reads None.
+    folded = HuntReport.model_validate({"narrative": "n", "assessment": "Cannot determine."})
+    assert folded.assessment == "cannot_determine"
+    assert HuntReport.model_validate({"narrative": "n", "assessment": "benign"}).assessment is None
+
+
+def test_the_hunt_outcome_reads_the_assessment(client: TestClient) -> None:
+    """The outcome reads the field of the report (design 2026-11-24, C4).
+
+    The first stage pinned that no reader decided on it. The same three
+    reports now read three outcomes. A report with no field keeps its outcome.
+    """
+    report = HuntReport(
+        narrative="No malicious indication. The host talks to its update server.",
+        findings=[
+            HuntFinding(
+                title="Routine update traffic",
+                detail="The flows go to the update server.",
+                severity="info",
+                category="observation",
+            )
+        ],
+    )
+
+    async def _seed(assessment: str | None) -> str:
+        maker = client.app.state.db_sessionmaker
+        stored = report.model_copy(update={"assessment": assessment})
+        async with maker() as db:
+            hunt = await hunt_svc.create(db, objective="hunt for beaconing", started_by="admin")
+            await hunt_svc.finalize(
+                db,
+                hunt.id,
+                status="complete",
+                narrative=stored.narrative,
+                report=stored.model_dump(mode="json"),
+            )
+            return hunt.id
+
+    outcomes = {
+        value: client.get(f"/api/v1/hunts/{asyncio.run(_seed(value))}").json()["outcome"]
+        for value in (None, "cannot_determine", "suspicious")
+    }
+    assert outcomes == {
+        None: "no_threat",
+        "cannot_determine": "no_answer",
+        "suspicious": "suspicious",
+    }
+
+
 def test_validate_hunt_charts_keeps_resolving_chart() -> None:
     """A chart whose source_citations resolve to a gathered tool result SURVIVES."""
     from soc_ai.agent.hunt_gates import _validate_hunt_charts

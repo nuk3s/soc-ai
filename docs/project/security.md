@@ -1,6 +1,6 @@
 # Security policy
 
-The full security policy lives in the repository. It covers the supported versions and the
+The full security policy lives in the repository. The policy covers the supported versions and the
 private disclosure process:
 
 [:octicons-arrow-right-24: **SECURITY.md on GitHub**](https://github.com/nuk3s/soc-ai/blob/main/.github/SECURITY.md)
@@ -11,5 +11,6 @@ private disclosure process described in the policy above.
 ## Related reading
 
 - [Safety model](../SAFETY_MODEL.md): the approval flow, the audit hash chain and the Oracle
-  redaction. They keep soc-ai read-only by default and your network data on your premises.
+  redaction. These controls keep soc-ai read-only by default. The controls also keep the
+  network data on the premises of the operator.
 - [Architecture](../ARCHITECTURE.md): the trust boundaries and the audit pipeline.

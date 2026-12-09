@@ -377,6 +377,8 @@ describe('HuntDetail — the timeline of a hunt that has no steps by constructio
   it('does not promise steps that will never arrive', async () => {
     mount();
     await screen.findByText(catalogFinding.title);
+    // The hunt timeline of a finished hunt is a fold, closed at first.
+    fireEvent.click(within(screen.getByTestId('hunt-timeline')).getByRole('button'));
     // "HUNT TIMELINE 0 steps · 0s — No steps yet." on a hunt marked Complete.
     // "Yet" promises a second act. A catalog hunt is one query; there is none.
     expect(screen.queryByText('No steps yet.')).toBeNull();
@@ -430,8 +432,56 @@ describe('HuntDetail: a catalog narrative is plain text', () => {
       }),
     );
     mount();
+    // The narrative is a closed fold (review 2026-12-05, hunt-11).
+    fireEvent.click(await screen.findByRole('button', { name: /Narrative/ }));
     expect((await screen.findByTestId('hunt-narrative-plain')).textContent).toBe(narrative);
     expect(document.querySelector('em')).toBeNull();
+  });
+});
+
+// Review 2026-12-06, hunt-w9: a hunt that could not run stated it three
+// times. The chip states it, and the sentence of the server under the chip
+// states the cause. The opening of the narrative, "the run failed", drops.
+describe('HuntDetail: a catalog hunt that could not run', () => {
+  const narrative = 'A workstation requests a service ticket: the run failed. The result is unknown.';
+  const failure = {
+    title: 'A workstation requests a service ticket: could not run',
+    detail: 'The analytic local-svc-ticket could not run on the grid. The result is unknown.',
+    severity: 'medium',
+    category: 'visibility_gap',
+    hosts: [],
+    citations: [],
+  };
+  const noRun = (headline: string) =>
+    catalogHunt({
+      narrative,
+      findings: [failure],
+      outcome: 'could_not_run',
+      outcome_label: 'Could not run',
+      outcome_headline: headline,
+    });
+
+  it('states the chip and the cause, and drops the opening of the narrative', async () => {
+    vi.mocked(getHunt).mockResolvedValue(
+      noRun('The grid did not accept a connection. Hunt again when the grid is healthy.'),
+    );
+    mount();
+    const found = await screen.findByTestId('hunt-found');
+    await waitFor(() =>
+      expect(within(found).getByText('The grid did not accept a connection. Hunt again when the grid is healthy.')).toBeTruthy(),
+    );
+    expect(within(found).getByTestId('hunt-disposition')).toHaveTextContent('Could not run');
+    expect(within(found).queryByTestId('hunt-bottom-line-narrative')).toBeNull();
+    expect(found.textContent).not.toMatch(/the run failed/);
+  });
+
+  it('keeps the opening when the server sends no cause sentence', async () => {
+    // NEGATIVE CONTROL: with no cause sentence, the opening is the only
+    // sentence of the brief, so it stays.
+    vi.mocked(getHunt).mockResolvedValue(noRun(''));
+    mount();
+    const opening = await screen.findByTestId('hunt-bottom-line-narrative');
+    expect(opening.textContent).toMatch(/the run failed/);
   });
 });
 
@@ -439,10 +489,14 @@ describe('HuntDetail: a catalog narrative is plain text', () => {
 describe('HuntDetail: the starter of a catalog hunt', () => {
   it('reads the catalog sweep', async () => {
     mount();
-    const label = await screen.findByText('started by');
-    expect(label.nextElementSibling?.textContent).toBe('the catalog sweep');
+    const meta = await screen.findByTestId('hunt-meta');
+    expect(meta.textContent).toMatch(/^Catalog hunt · started \d{4}-\d\d-\d\d \d\d:\d\d UTC · .+ · by the catalog sweep$/);
+    expect(within(meta).getByText('the catalog sweep')).toBeTruthy();
     expect(screen.queryByText('hunt-catalog')).toBeNull();
-    // R3-D15: the tab named no hunt. The title is set in an effect.
-    await waitFor(() => expect(document.title).toMatch(/^Hunt: .+ · soc·ai$/));
+    // R3-D15: the tab named no hunt. The title is set in an effect. The tab
+    // reads the name of the breadcrumb and the top bar (O13).
+    const name = screen.getByTestId('hunt-page-name').textContent ?? '';
+    expect(name).not.toBe('Hunt');
+    await waitFor(() => expect(document.title).toBe(`${name} · soc·ai`));
   });
 });

@@ -2947,7 +2947,7 @@ def _register_eval_nightly(sub: Any) -> None:
         "--oql",
         default=None,
         help="The OQL that selects candidate alerts. The default is the alerts feed "
-        "query, webui_alerts_query. The dashboard shows the same alerts",
+        "query, webui_alerts_query. The Alerts page shows the same alerts",
     )
     nightly_mode = p_en.add_mutually_exclusive_group()
     nightly_mode.add_argument(
@@ -3285,6 +3285,13 @@ def main() -> None:  # noqa: PLR0915 - linear subparser registration, one statem
     )
 
     _register_needs_you(sub)
+
+    # `soc-ai eval-hunt-replay export|run|compare`: the hunt report replay.
+    from soc_ai.cli_hunt_replay import (  # noqa: PLC0415
+        register_subparser as _register_hunt_replay,
+    )
+
+    _register_hunt_replay(sub)
 
     p_er = sub.add_parser(
         "eval-report",

@@ -83,7 +83,18 @@ def test_an_investigation_beyond_the_authorization_waits_on_its_own(client: Test
     assert beyond[0]["tone"] == "danger"
     assert beyond[0]["href"] == f"/campaigns/{campaign_id}"
     page = client.get(f"/api/v1/investigations/{outside}").json()
-    assert "beyond" not in page["campaign"], "the answer has no new field"
+    assert "beyond" not in page["campaign"], "the action rule flag is no field of the answer"
+    # The page states the answer of the campaign page, with the machine.
+    assert page["campaign"]["beyondAuthorization"] is True
+    assert page["campaign"]["beyondWhy"] == "target"
+    assert page["campaign"]["beyondMachine"] == {
+        "place": "target",
+        "found": TARGET_2,
+        "key": "ip:t2",
+        "name": "web-2",
+        "address": TARGET_2,
+        "carriers": 1,
+    }
     assert {a.get("noteCode") for a in page["actions"]} == {None}, "the card waits on its own"
     items = client.get("/api/v1/needs-you/items").json()["items"]
     (item,) = [i for i in items if i["id"] == outside]
@@ -93,6 +104,12 @@ def test_an_investigation_beyond_the_authorization_waits_on_its_own(client: Test
     assert item["why"].endswith(" recommended action waits for a person.")
 
     # A negative control: the inside investigation stays quiet.
+    quiet = client.get(f"/api/v1/investigations/{inside}").json()["campaign"]
+    assert (quiet["beyondAuthorization"], quiet["beyondWhy"], quiet["beyondMachine"]) == (
+        False,
+        None,
+        None,
+    )
     assert inside not in _waiting(client)
     assert f"inv-done:{inside}" not in bell
     assert inside not in {i["id"] for i in client.get("/api/v1/needs-you/items").json()["items"]}

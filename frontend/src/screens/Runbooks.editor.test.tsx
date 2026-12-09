@@ -122,9 +122,31 @@ describe('the linked rule chip', () => {
 });
 
 describe('the delete confirm', () => {
-  it('states what a delete does, and Escape cancels it', async () => {
+  // Delete is in the editor of the open runbook, as a quiet danger action.
+  // A red Delete stood on every row (review 2026-12-06, shell-w15).
+  const openRunbook = async (mounted = false) => {
+    if (!mounted) await mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    return screen.getByRole('button', { name: 'Delete' });
+  };
+
+  it('shows Delete on the open runbook only', async () => {
     await mount();
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    // Negative control: the list has no Delete while no runbook is open.
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+    const del = await openRunbook(true);
+    expect(del.getAttribute('data-variant')).toBe('quiet-danger');
+  });
+
+  it('has no Delete in the editor of a new runbook', async () => {
+    await mount();
+    fireEvent.click(screen.getAllByRole('button', { name: /New runbook/ })[0]);
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+  });
+
+  it('states what a delete does, and Escape cancels it', async () => {
+    const del = await openRunbook();
+    fireEvent.click(del);
     const confirm = await screen.findByTestId('runbook-delete-confirm-7');
     expect(confirm).toHaveTextContent(
       'Select Confirm delete to remove the runbook “Triage an ET SCAN Nmap alert”. The model then stops citing it. You cannot undo this.',
@@ -141,10 +163,125 @@ describe('the delete confirm', () => {
   });
 
   it('still deletes on Confirm delete', async () => {
-    await mount();
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-    const confirm = await screen.findByTestId('runbook-delete-confirm-7');
-    fireEvent.click(within(confirm.parentElement as HTMLElement).getByRole('button', { name: 'Confirm delete' }));
+    const del = await openRunbook();
+    fireEvent.click(del);
+    await screen.findByTestId('runbook-delete-confirm-7');
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }));
     await waitFor(() => expect(deleteRunbookMock).toHaveBeenCalledWith(7));
+  });
+});
+
+describe('the New runbook button', () => {
+  it('shows once on a screen, in the header', async () => {
+    await mount();
+    expect(screen.getAllByRole('button', { name: /New runbook/ })).toHaveLength(1);
+    const pane = screen.getByTestId('runbook-empty-pane');
+    expect(within(pane).queryByRole('button')).toBeNull();
+    expect(pane.className).not.toContain('border-dashed');
+  });
+});
+
+describe('the header count', () => {
+  it('states no count when the first read fails', async () => {
+    getRunbooksMock.mockReset();
+    getRunbooksMock.mockRejectedValue(new Error('HTTP 502'));
+    render(
+      <MemoryRouter>
+        <Runbooks />
+      </MemoryRouter>,
+    );
+    const header = await screen.findByTestId('runbooks-header');
+    await waitFor(() => expect(getRunbooksMock).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getAllByText(/HTTP 502/).length).toBeGreaterThan(0));
+    expect(header.textContent).not.toMatch(/0 runbooks/);
+    expect(header.textContent).toContain('The triage guidance of your team.');
+    // The search field states no count either (walk 3, shell-r1).
+    expect(screen.getByPlaceholderText('Search the runbooks')).toBeTruthy();
+    expect(screen.queryByPlaceholderText(/Search 0 runbooks/)).toBeNull();
+  });
+
+  it('offers Retry after a failed read, and Retry reads again', async () => {
+    getRunbooksMock.mockReset();
+    getRunbooksMock.mockRejectedValueOnce(new Error('HTTP 502')).mockResolvedValue([RUNBOOK]);
+    render(
+      <MemoryRouter>
+        <Runbooks />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await screen.findByText('Triage an ET SCAN Nmap alert');
+    expect(getRunbooksMock).toHaveBeenCalledTimes(2);
+    expect(screen.getByPlaceholderText('Search 1 runbook')).toBeTruthy();
+  });
+
+  it('states the count after a read that succeeded', async () => {
+    await mount();
+    expect(screen.getByTestId('runbooks-header').textContent).toContain('1 runbook.');
+  });
+});
+
+// Walk 3 (2026-12-06, shell-x7): a heading joined the sentence after it, so
+// the preview read "Normal The domain controller ... Confirm Check the
+// signer". The preview reads the body of the sections.
+describe('the row preview', () => {
+  it('drops the heading lines from the preview', async () => {
+    getRunbooksMock.mockResolvedValue([
+      {
+        ...RUNBOOK,
+        content: '## Normal\n\nThe domain controller installs updates.\n\n## Confirm\n\n1. Check the signer.',
+      },
+    ]);
+    await mount();
+    const preview = screen.getByText(/The domain controller installs updates\./);
+    expect(preview.textContent).toBe('The domain controller installs updates. Check the signer.');
+  });
+
+  // NEGATIVE CONTROL: a runbook of headings only keeps its headings.
+  it('keeps the headings of a runbook that holds nothing else', async () => {
+    getRunbooksMock.mockResolvedValue([{ ...RUNBOOK, content: '## Normal\n\n## Confirm' }]);
+    await mount();
+    expect(screen.getByText('Normal Confirm')).toBeTruthy();
+  });
+});
+// Walk 4 (2026-12-07, shell-y2): an open runbook with no change locked the
+// list, hid New runbook and ignored Escape. The list locks only on a change.
+describe('the list while a runbook is open', () => {
+  const OTHER = { ...RUNBOOK, id: 8, title: 'Beacon monitoring', content: 'periodicity' };
+
+  it('opens another row and closes on Escape while the editor holds no change', async () => {
+    getRunbooksMock.mockResolvedValue([RUNBOOK, OTHER]);
+    await mount();
+    fireEvent.click(screen.getByText('Triage an ET SCAN Nmap alert'));
+    await waitFor(() =>
+      expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Triage an ET SCAN Nmap alert'),
+    );
+    expect(screen.getByRole('button', { name: /New runbook/ })).not.toBeDisabled();
+    expect(screen.queryByTestId('runbook-list-locked')).toBeNull();
+    fireEvent.click(screen.getByText('Beacon monitoring'));
+    await waitFor(() =>
+      expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Beacon monitoring'),
+    );
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await screen.findByTestId('runbook-empty-pane');
+  });
+
+  // NEGATIVE CONTROL: a change locks the list and keeps the editor on Escape.
+  it('locks the list and keeps the editor after a change', async () => {
+    getRunbooksMock.mockResolvedValue([RUNBOOK, OTHER]);
+    await mount();
+    fireEvent.click(screen.getByText('Triage an ET SCAN Nmap alert'));
+    const title = (await screen.findByLabelText('Title')) as HTMLInputElement;
+    fireEvent.change(title, { target: { value: 'Triage a scan' } });
+    expect((await screen.findByTestId('runbook-list-locked')).textContent).toBe(
+      'Save or cancel the change first.',
+    );
+    expect(screen.getByRole('button', { name: /New runbook/ })).toBeDisabled();
+    expect(screen.getByText('Beacon monitoring').closest('button')).toBeDisabled();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('runbook-empty-pane')).toBeNull());
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Triage a scan');
+    // A change back to the opened text unlocks the list.
+    fireEvent.change(title, { target: { value: 'Triage an ET SCAN Nmap alert' } });
+    await waitFor(() => expect(screen.queryByTestId('runbook-list-locked')).toBeNull());
   });
 });

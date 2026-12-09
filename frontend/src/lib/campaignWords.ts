@@ -6,12 +6,15 @@
 // say the same word. The stored value stays in the API and in the address.
 // ---------------------------------------------------------------------------
 
+import { isMachineKey } from './hostDossier';
 import { UNKNOWN } from '../components/Kpi';
 import type {
   CampaignAuthorization,
   CampaignAuthorizationRecord,
+  CampaignBeyondMachine,
   CampaignBeyondWhy,
   CampaignChange,
+  CampaignLadderStep,
   CampaignChangeDetail,
   CampaignCloseScope,
   CampaignCloseReason,
@@ -24,6 +27,7 @@ import type {
   CampaignMember,
   CampaignMemberKind,
   CampaignNamedHost,
+  CampaignPairEvents,
   CampaignParty,
   CampaignRelatedSession,
   CampaignRole,
@@ -35,8 +39,9 @@ import type {
   HostCampaignRole,
   InvestigationCampaign,
 } from './api';
-import { campaignState } from './campaignDecision';
+import { campaignState, stateWaits } from './campaignDecision';
 import { plural } from './plural';
+import { verdictLabel } from './labels';
 import { formatDuration, utcStamp, utcWindow } from './timeRange';
 
 /** The five stages, lowest first. */
@@ -252,6 +257,16 @@ export function coverageSentence(party: Pick<CampaignParty, 'hasAgent'>): string
     : 'This machine has no agent. soc-ai cannot read processes or files on it.';
 }
 
+/** The cell of the Coverage column: "Agent" or "No agent". The sentence of
+ *  coverageSentence is the hover of the cell, and the table states the
+ *  consequence of no agent once under it (review 2026-12-05, objects-8). */
+export function coverageWord(party: Pick<CampaignParty, 'hasAgent'>): string {
+  return party.hasAgent ? 'Agent' : 'No agent';
+}
+
+/** The one line under the machines table when a machine has no agent. */
+export const NO_AGENT_NOTE = 'soc-ai cannot read processes or files on a machine with no agent.';
+
 /** The tier that saw a stage first, and the time from the event to the
  *  verdict. A row with no span states the tier alone. */
 export function detectionSentence(row: Pick<CampaignDetection, 'tier' | 'seconds'>): string {
@@ -274,7 +289,25 @@ export function authorizationSentence(
   total: number,
   own?: Pick<CampaignAuthorizationRecord, 'label' | 'state'> | null,
 ): string {
-  if (a.state !== 'active') return `The authorization ${a.label} is ${a.state}.`;
+  // A revoke ends each mark, so a revoked record keeps none.
+  if (a.state === 'revoked') return `The authorization ${a.label} is revoked.`;
+  if (a.state !== 'active') {
+    // A record whose term ended keeps the mark on its investigations until a
+    // revoke. Beside the authorization on the campaign, it is the earlier
+    // record: the page stated "is expired" next to "It expires" of the
+    // record in force, as two statements of one authorization (2026-11-22).
+    const ended = a.expiresAt ? `expired ${utcStamp(a.expiresAt)}` : 'expired';
+    const keeps =
+      a.memberRuns === 1
+        ? '1 investigation keeps its mark.'
+        : `${plural(a.memberRuns, 'investigation')} keep its mark.`;
+    if (own?.state === 'active') {
+      return own.label === a.label
+        ? `An earlier authorization has the same name, ${a.label}. It ${ended}. ${keeps}`
+        : `The earlier authorization ${a.label} ${ended}. ${keeps}`;
+    }
+    return `The authorization ${a.label} ${ended}. ${keeps}`;
+  }
   const covers = `covers ${a.memberRuns.toLocaleString()} of the ${plural(total, 'investigation')}`;
   const expires = `It expires ${utcStamp(a.expiresAt)}.`;
   if (own?.state === 'active') {
@@ -363,28 +396,287 @@ export function alertsFoldDetail(events: Pick<CampaignEvents, 'alerts' | 'rules'
   return c.otherRules > 0 ? `${confirmed}, ${plural(c.otherRules, 'other rule')}` : confirmed;
 }
 
-/** The line of facts under the bottom line. Empty when the campaign holds no events. */
-export function eventsFacts(events: CampaignEvents | null | undefined): string {
-  if (!events) return '';
-  const findings = `${plural(events.findings ?? 0, 'hunt finding')}.`;
+/** A part of the value of a fact: words, or a datum that the page sets in
+ *  mono (a count or a time). */
+export interface FactPart {
+  text: string;
+  data?: boolean;
+}
+
+/** One labeled fact of the part Activity of the campaign header. */
+export interface FactRow {
+  key: 'confirmed' | 'other' | 'records' | 'stored' | 'late';
+  label: string;
+  parts: FactPart[];
+}
+
+const datum = (text: string): FactPart => ({ text, data: true });
+
+/** "903 alerts": the count is a datum, the noun is a word. */
+function countParts(n: number, one: string, many = `${one}s`): FactPart[] {
+  return [datum(n.toLocaleString()), { text: ` ${n === 1 ? one : many}` }];
+}
+
+/** The labeled facts of the events of a campaign, one line each. Empty when
+ *  the campaign holds no events. The facts were one dim paragraph of six
+ *  sentences of counts, and the reader could not find one fact in it (review
+ *  2026-12-06, round 3, O1). The facts count no hunt finding: the fold
+ *  Findings states its own count with what it counts, and the header and the
+ *  fold showed "2 hunt findings" and "Findings 5" in one screen (review
+ *  2026-12-06, objects-6). The machines that are no party go under the bottom
+ *  line, see `outsideFacts`.
+ *
+ *  With `partyKeys`, a grid read that puts alerts on a machine that is no
+ *  party counts only the pairs whose two ends are parties, and the words say
+ *  "between the parties". The list said "949 records between the machines"
+ *  under a note that the same 949 alerts went to a machine that is no party
+ *  (walk 2026-12-06, objects-w3 and shell-w11). The note under the bottom
+ *  line states the rest. */
+export function eventsFactRows(events: CampaignEvents | null | undefined, partyKeys?: Iterable<string>): FactRow[] {
+  if (!events) return [];
   if (events.source === 'grid') {
-    const records =
-      typeof events.records === 'number'
-        ? ` ${plural(events.records, 'grid record')} between the machines.`
-        : '';
-    const read = gridReadWords({ alertsBehind: events.behind, alertsReadAt: events.readAt });
+    const parties = partyKeys ? new Set(partyKeys) : null;
+    const pairs = events.pairs ?? [];
+    const outside =
+      parties && parties.size > 0 ? pairs.filter((p) => !parties.has(p.source) || !parties.has(p.target)) : [];
+    if (outside.length > 0) return partyFactRows(events, pairs.filter((p) => !outside.includes(p)), outside);
     const c = alertCounts(events);
-    const confirmed = `${alertsWords(c.confirmedAlerts)} of ${plural(c.confirmedRules, 'confirmed rule')}`;
-    const other =
-      c.otherAlerts > 0 && c.otherRules > 0
-        ? ` soc-ai did not confirm ${alertsWords(c.otherAlerts)} of ${plural(c.otherRules, 'other rule')}.`
-        : '';
-    return `${confirmed}${read}.${other} ${findings}${records}`;
+    const rows: FactRow[] = [];
+    const read =
+      events.behind && events.readAt
+        ? [{ text: ' at the grid read of ' }, datum(utcStamp(events.readAt))]
+        : [];
+    rows.push({
+      key: 'confirmed',
+      label: 'Confirmed alerts',
+      parts: [...countParts(c.confirmedAlerts, 'alert'), { text: ' of ' }, ...countParts(c.confirmedRules, 'rule'), ...read],
+    });
+    if (c.otherAlerts > 0 && c.otherRules > 0) {
+      rows.push({
+        key: 'other',
+        label: 'Not confirmed',
+        parts: [...countParts(c.otherAlerts, 'alert'), { text: ' of ' }, ...countParts(c.otherRules, 'other rule')],
+      });
+    }
+    if (typeof events.records === 'number') {
+      rows.push({
+        key: 'records',
+        label: 'Grid records',
+        parts: [...countParts(events.records, 'record'), { text: ' between the machines' }],
+      });
+    }
+    return rows;
   }
   if (events.source === 'stored') {
-    return `${plural(events.alerts ?? 0, 'alert event')} that the investigations hold. ${findings}`;
+    return [
+      {
+        key: 'stored',
+        label: 'Alert events',
+        parts: [...countParts(events.alerts ?? 0, 'alert event'), { text: ' that the investigations hold' }],
+      },
+    ];
   }
-  return '';
+  return [];
+}
+
+/** The facts of a grid read with a pair to a machine that is no party: the
+ *  counts of the pairs whose two ends are parties. The whole counts less the
+ *  outside pairs, so a cap on the pairs of the read cannot lower them. */
+function partyFactRows(
+  events: CampaignEvents,
+  inside: readonly CampaignPairEvents[],
+  outside: readonly CampaignPairEvents[],
+): FactRow[] {
+  const between = { text: ' between the parties' };
+  const read =
+    events.behind && events.readAt ? [{ text: ' at the grid read of ' }, datum(utcStamp(events.readAt))] : [];
+  const alerts = Math.max(0, (events.alerts ?? 0) - outside.reduce((n, p) => n + p.alerts, 0));
+  const rules = new Set(
+    inside.flatMap((p) => (p.rules ?? []).filter((r) => r.verdict === 'true_positive').map((r) => r.name)),
+  ).size;
+  const rows: FactRow[] = [
+    {
+      key: 'confirmed',
+      label: 'Confirmed alerts',
+      parts:
+        alerts > 0
+          ? [...countParts(alerts, 'alert'), { text: ' of ' }, ...countParts(rules, 'rule'), between, ...read]
+          : [{ text: 'No confirmed alert between the parties' }, ...read],
+    },
+  ];
+  const other = inside.reduce((n, p) => n + (p.otherAlerts ?? 0), 0);
+  const otherRules = new Set(
+    inside.flatMap((p) => (p.rules ?? []).filter((r) => r.verdict !== 'true_positive').map((r) => r.name)),
+  ).size;
+  if (other > 0 && otherRules > 0) {
+    rows.push({
+      key: 'other',
+      label: 'Not confirmed',
+      parts: [...countParts(other, 'alert'), { text: ' of ' }, ...countParts(otherRules, 'other rule'), between],
+    });
+  }
+  if (typeof events.records === 'number') {
+    const records = Math.max(0, events.records - outside.reduce((n, p) => n + (p.records ?? 0), 0));
+    rows.push({ key: 'records', label: 'Grid records', parts: [...countParts(records, 'record'), between] });
+  }
+  return rows;
+}
+
+/** The words of a fact row, for a test or a hover. */
+export function factText(row: Pick<FactRow, 'parts'>): string {
+  return row.parts.map((p) => p.text).join('');
+}
+
+/** The sentence on the machines of the alert pairs that are no party, for
+ *  the line under the bottom line. The engine stores the bottom line at the
+ *  build, and "No activity beyond the target." counts the investigations
+ *  beyond the target. The grid read of an earlier set of parties can still
+ *  send alerts to a machine that is no party, so the page states that fact
+ *  next to the bottom line (review 2026-12-06, round 3, O1). Empty when each
+ *  end of each pair is a party, and for a campaign with no events. */
+export function outsideFacts(
+  events: Pick<CampaignEvents, 'source' | 'pairs' | 'readAt' | 'behind'> | null | undefined,
+  partyKeys: Iterable<string>,
+): string {
+  if (!events || (events.source !== 'grid' && events.source !== 'stored')) return '';
+  // The line "Confirmed alerts" states a grid read that is behind. The note
+  // states the read only when that line does not.
+  const readAt = events.source === 'grid' && !events.behind ? events.readAt : null;
+  return outsideWords(outsideMachines(events.pairs ?? [], partyKeys), readAt);
+}
+
+/** The address of a machine key for a machine that is no party: the key
+ *  `ip:10.0.0.5` reads "10.0.0.5". Any other key reads as it is. */
+export function machineKeyWords(key: string): string {
+  return key.startsWith('ip:') ? key.slice(3) : key;
+}
+
+/** The hover text of a machine in the Alerts table that is no party. */
+export const NOT_A_PARTY_TITLE = 'This machine is not a party of this campaign. The grid read put alerts on it.';
+
+/** A machine at one end of an alert pair that is no party of the campaign. */
+export interface OutsideMachine {
+  key: string;
+  /** The alerts of the confirmed rules on the pairs that touch the machine:
+   *  the count that the Campaigns list and Needs you state. */
+  alerts: number;
+  /** The alerts of every other rule on those pairs. The two counts sum to
+   *  the rows of the Alerts table. The note summed every rule, 949 alerts,
+   *  and the list said 903 for the same machine (skeptic round 4,
+   *  objects-w3). */
+  other: number;
+  /** True when the machine is the target of a pair, and the source. */
+  to: boolean;
+  from: boolean;
+}
+
+/** The machines of the alert pairs that are no party of the campaign.
+ *  An ended campaign keeps the grid read of an earlier set of parties: a
+ *  rebuild dropped 10.99.0.50 from campaign 1, and the Alerts table still
+ *  sent 903 alerts to it under a title that named one target (review
+ *  2026-12-06, objects-f1). The page names such a machine. */
+export function outsideMachines(
+  pairs: readonly Pick<CampaignPairEvents, 'source' | 'target' | 'rules' | 'alerts' | 'otherAlerts'>[],
+  partyKeys: Iterable<string>,
+): OutsideMachine[] {
+  const parties = new Set(partyKeys);
+  const out = new Map<string, OutsideMachine>();
+  for (const pair of pairs) {
+    const all = (pair.rules ?? []).reduce((n, r) => n + r.alerts, 0);
+    const confirmed = typeof pair.alerts === 'number' ? pair.alerts : all;
+    const other = typeof pair.otherAlerts === 'number' ? pair.otherAlerts : Math.max(0, all - confirmed);
+    for (const [key, to] of [
+      [pair.target, true],
+      [pair.source, false],
+    ] as const) {
+      if (parties.has(key)) continue;
+      const m = out.get(key) ?? { key, alerts: 0, other: 0, to: false, from: false };
+      if (to) m.to = true;
+      else m.from = true;
+      // A pair between two machines that are no parties counts once for each.
+      m.alerts += confirmed;
+      m.other += other;
+      out.set(key, m);
+    }
+  }
+  return [...out.values()].sort(
+    (a, b) => b.alerts + b.other - (a.alerts + a.other) || a.key.localeCompare(b.key),
+  );
+}
+
+/** The alert count of a campaign in one phrase, with the part between the
+ *  parties: "903 alerts" when each alert is between the parties, "903
+ *  alerts, all outside the parties" when none is, and "40 alerts between
+ *  the parties, 863 outside" for a mix. A grid read of an earlier set of
+ *  parties can put alerts on a machine that is no party (objects-w3). The
+ *  list row read "0 alerts" and the host page "903 alerts" for one campaign
+ *  (walk 3, objects-x4), so both surfaces state this phrase. An earlier
+ *  server sends no party count, and the phrase states the whole count. */
+export function campaignAlertsWords(alerts: number, partyAlerts?: number | null): string {
+  const party = partyAlerts == null ? alerts : Math.min(Math.max(partyAlerts, 0), alerts);
+  const outside = alerts - party;
+  if (outside === 0) return plural(alerts, 'alert');
+  if (party === 0) return `${plural(alerts, 'alert')}, all outside the parties`;
+  return `${plural(party, 'alert')} between the parties, ${outside.toLocaleString()} outside`;
+}
+
+/** The hover text of the alert count of a campaign. */
+export function rowAlertsTitle(readAt: string | null | undefined): string {
+  const read = readAt ? ` The grid read is from ${utcStamp(readAt)}.` : '';
+  return `The alert events of the confirmed rules of the campaign.${read}`;
+}
+
+/** Line 3 of a campaign row that waits on a decision: the words of the item
+ *  on Needs you (walk 2026-12-06, objects-w15). The link opens the campaign
+ *  page, which holds the three decisions. */
+export const DECIDE_CAMPAIGN = 'Decide on the campaign';
+export const DECIDE_CAMPAIGN_WRITES =
+  'soc-ai stores the decision. Close can acknowledge the alerts and Case opens a case in Security Onion.';
+
+/** The note on the alerts of machines that are no party: "903 alerts go to
+ *  10.99.0.50. 10.99.0.50 is not a party of this campaign." Empty when each
+ *  end of each pair is a party. `readAt` adds the time of the grid read. */
+export function outsideWords(outside: readonly OutsideMachine[], readAt?: string | null): string {
+  if (outside.length === 0) return '';
+  const lines = outside.map((m) => {
+    // The confirmed rules and the other rules, each with its count.
+    const parts = [
+      m.alerts > 0 ? `${alertsWords(m.alerts)} of the confirmed rules` : '',
+      m.other > 0 ? `${alertsWords(m.other)} of other rules` : '',
+    ].filter(Boolean);
+    const subject = parts.length > 0 ? parts.join(' and ') : alertsWords(0);
+    const one = parts.length < 2 && m.alerts + m.other === 1;
+    const to = one ? 'goes to' : 'go to';
+    const from = one ? 'comes from' : 'come from';
+    const verb = m.to && m.from ? `${to} or ${from}` : m.to ? to : from;
+    return `${subject} ${verb} ${machineKeyWords(m.key)}.`;
+  });
+  const names = outside.map((m) => machineKeyWords(m.key));
+  const who =
+    names.length === 1
+      ? `${names[0]} is not a party of this campaign.`
+      : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} are not parties of this campaign.`;
+  const read = readAt ? ` The grid read is from ${utcStamp(readAt)}.` : '';
+  return `${lines.join(' ')} ${who}${read}`;
+}
+
+/** The caption of the attack graph on the alerts of a machine that is no
+ *  party: "949 alerts go to 10.99.0.50, which is not a party of the
+ *  campaign." The brief stated 903 and 46 alerts to 10.99.0.50 above a
+ *  graph that showed none (walk 4, objects-y4). The graph draws no node
+ *  for it: the party rule stays. Empty when each end is a party. */
+export function graphOutsideCaption(outside: readonly OutsideMachine[]): string {
+  return outside
+    .filter((m) => m.alerts + m.other > 0)
+    .map((m) => {
+      const n = m.alerts + m.other;
+      const one = n === 1;
+      const to = one ? 'goes to' : 'go to';
+      const from = one ? 'comes from' : 'come from';
+      const verb = m.to && m.from ? `${to} or ${from}` : m.to ? to : from;
+      return `${plural(n, 'alert')} ${verb} ${machineKeyWords(m.key)}, which is not a party of the campaign.`;
+    })
+    .join(' ');
 }
 
 /** The line above the timeline. Empty for a source with no timeline. */
@@ -403,6 +695,70 @@ export function timelineNote(source: CampaignEventsSource | null | undefined): s
  *  server sends no `lastActivity`, and the span ends at the last event. */
 export function lastActivityOf(c: { lastEvent: string; lastActivity?: string | null }): string {
   return c.lastActivity ?? c.lastEvent;
+}
+
+/** The end of the activity of a campaign, for the part Activity of the
+ *  header (CB1). An ended campaign states when it ended and why: "Ended
+ *  2026-09-11 04:46 UTC, after 8 days with no new event". An open campaign
+ *  states when it ends: one horizon after the last activity. The open line
+ *  said "Quiet since <time>" too, and the period and the line "Last event"
+ *  state that time (review 2026-12-06, round 3, O1). A merged or a withdrawn
+ *  campaign, and an earlier server that sends no `endsAt`, give null. */
+export function activityEnd(c: {
+  status: string;
+  lastEvent: string;
+  lastActivity?: string | null;
+  endsAt?: string | null;
+}): { label: string; at: string; tail: string } | null {
+  if (!c.endsAt) return null;
+  if (c.status === 'ended') {
+    // Whole days only: 8.64 days rounded up to "9 days" read as a count from
+    // a time that no line of the page showed (review 2026-12-06, objects-f10).
+    const quiet = Math.floor((Date.parse(c.endsAt) - Date.parse(lastActivityOf(c))) / 86_400_000);
+    return { label: 'Ended', at: c.endsAt, tail: quiet >= 1 ? `after ${plural(quiet, 'day')} with no new event` : '' };
+  }
+  if (c.status !== 'open') return null;
+  return { label: 'Ends', at: c.endsAt, tail: 'if no new event comes' };
+}
+
+/** The activity line of a campaign on the Campaigns list, beside its
+ *  decision chip (CB1): "Quiet since <time>. Ends after <time> with no new
+ *  event." or "Ended <time>, after N days with no new event.". The header
+ *  states the same end as a labeled fact, see `activityEnd`. */
+export function activityWords(c: Parameters<typeof activityEnd>[0]): string {
+  const end = activityEnd(c);
+  if (!end) return '';
+  if (end.label === 'Ended') return end.tail ? `Ended ${utcStamp(end.at)}, ${end.tail}.` : `Ended ${utcStamp(end.at)}.`;
+  return `Quiet since ${utcStamp(lastActivityOf(c))}. Ends after ${utcStamp(end.at)} with no new event.`;
+}
+
+/** The last activity of a campaign when it is later than each time that
+ *  the page draws: the last alert of the grid read and the
+ *  last investigation event. The period ended at 13:19 while the Alerts
+ *  table, the timeline and the Machines fold stopped near 00:40, and no
+ *  line named the 13:19 point (review 2026-12-06, objects-f10). Null when
+ *  the page shows the last activity. */
+export function lateActivityAt(c: {
+  lastEvent: string;
+  lastActivity?: string | null;
+  events?: Pick<CampaignEvents, 'lastAlertAt'> | null;
+}): string | null {
+  if (!c.lastActivity || !c.events) return null;
+  const last = Date.parse(c.lastActivity);
+  const shown = Math.max(Date.parse(c.lastEvent) || 0, Date.parse(c.events.lastAlertAt ?? '') || 0);
+  if (!Number.isFinite(last) || last - shown < 60_000) return null;
+  return c.lastActivity;
+}
+
+/** The fact row of a late last activity, see `lateActivityAt`. */
+export function lateActivityRow(c: Parameters<typeof lateActivityAt>[0]): FactRow | null {
+  const at = lateActivityAt(c);
+  if (!at) return null;
+  return {
+    key: 'late',
+    label: 'Last alert',
+    parts: [datum(utcStamp(at)), { text: '. The grid read of this page does not hold this alert.' }],
+  };
 }
 
 /** The investigations that a campaign holds: each member whose verdict does
@@ -435,23 +791,56 @@ export function heldByWords(later: CampaignStage): string {
 export function ownProofWords(stamp: string): string {
   return `First proof of this stage itself: ${stamp}.`;
 }
-/** The hover of the mark of a stage on the timeline. The mark sits at the
- *  first proof of the stage itself. A stage that a later stage holds states
- *  the earlier "by" time of the ladder too (dogfood 2026-11-17, N11). */
+/** The hover of the mark of a stage on the timeline. A stage with no earlier
+ *  hold sits at the first proof of the stage itself. A stage that a later
+ *  stage holds sits at the earlier "by" time of the ladder, and the sentence
+ *  states both times (dogfood 2026-11-17, N11). `firstAt` is null for a
+ *  stage that no investigation proves itself. */
 export function stageFlagWords(
   stage: CampaignStage,
-  firstAt: string,
+  firstAt: string | null,
   heldBy: { at: string; stage: CampaignStage } | null,
 ): string {
-  const own = utcStamp(firstAt, { seconds: true });
-  if (!heldBy) return `${stageLabel(stage)}: ${own}.`;
-  return `${stageLabel(stage)} by ${utcStamp(heldBy.at, { seconds: true })}. ${heldByWords(heldBy.stage)} ${ownProofWords(own)}`;
+  const own = firstAt ? utcStamp(firstAt, { seconds: true }) : null;
+  if (!heldBy) return `${stageLabel(stage)}: ${own ?? UNKNOWN}.`;
+  const proof = own ? ownProofWords(own) : NO_OWN_PROOF;
+  return `${stageLabel(stage)} by ${utcStamp(heldBy.at, { seconds: true })}. ${heldByWords(heldBy.stage)} ${proof}`;
 }
+/** The hover of the second mark of an inferred stage: its own first proof. */
+export function stageOwnProofWords(stage: CampaignStage, firstAt: string): string {
+  return `${stageLabel(stage)}. ${ownProofWords(utcStamp(firstAt, { seconds: true }))}`;
+}
+/** The key of the stage marks of the timeline. */
+export const FLAG_KEY = {
+  proof: 'First proof of a stage',
+  inferred: 'Inferred time of a stage',
+  own: 'First proof of an inferred stage',
+} as const;
+/** The key of an alert mark of the timeline, and the rule of its color. Each
+ *  alert mark of a machine wore Reconnaissance, even a mark before the first
+ *  proof, and the graph drew the arrow of the same alerts grey (O9). */
+export const TIMELINE_ALERT_KEY = 'Alert events of a machine';
+export const TIMELINE_COLOR_RULE =
+  'The color of an alert mark is the highest stage that the alert investigations of its machine prove. ' +
+  'A finding inside the mark can raise the stage.';
+/** The hover text of the key of an inferred stage. */
+export const FLAG_INFERRED_TITLE =
+  'A later stage needs this stage and has earlier proof. The mark states the time of that proof.';
 export const BEYOND_MARK = 'Beyond the first target';
 /** The link from a finding to the hunt that found it. */
 export const VIEW_HUNT = 'View hunt';
 /** The link from a reached stage to the investigation that proves it. */
 export const VIEW_EVIDENCE = 'View the evidence';
+/** The hover of a rule of the Alerts table of a campaign: the link opens the
+ *  Alerts page on the rule over the period of the campaign (CB5). */
+export const RULE_ALERTS_TITLE =
+  'Open the Alerts page on this rule over the period of the campaign. The Alerts page reads every machine.';
+/** The link from the Machines table of a campaign to the Investigations list
+ *  with the filter of the campaign (CB5). */
+export const OPEN_IN_INVESTIGATIONS = 'Open in Investigations';
+export const OPEN_IN_INVESTIGATIONS_TITLE =
+  'Open the Investigations list with the investigations that this campaign holds.';
+
 /** The verdict cell of a rule that no investigation judged. */
 export const NOT_JUDGED = 'Not judged';
 export const CAMPAIGNS_EMPTY =
@@ -473,23 +862,38 @@ export const CAMPAIGN_CHIP_WORD = 'Campaign';
 /** The hover text of a row whose verdict differs from its campaign. */
 export const CHIP_DIFFERS = 'Same session as this campaign. The verdict differs.';
 
+/** The word of a campaign state chip, and of the campaign chip of a row,
+ *  for a campaign that waits on a decision. */
+export const CHIP_WAITS = 'Waits';
+
 /** The visible words of the campaign chip of a row: "Campaign 2 · Closed".
- *  The state is the decision in force, else the activity status (DC4). */
+ *  The state is the decision in force, else the activity status (DC4). A
+ *  campaign that waits on a decision reads "Campaign 2 · Waits", the rule of
+ *  the Campaigns list: amber marks a wait, and a plain state such as "Ended"
+ *  is no wait word (design system 2026-12-05, the amber rule). */
 export function campaignChipLabel(
   c: Pick<InvestigationCampaign, 'id' | 'status' | 'decision' | 'state'>,
-): { head: string; state: string } {
-  return { head: `${CAMPAIGN_CHIP_WORD} ${c.id}`, state: `· ${stateLabel(campaignState(c))}` };
+): { head: string; state: string; waits: boolean } {
+  const waits = stateWaits(c);
+  return {
+    head: `${CAMPAIGN_CHIP_WORD} ${c.id}`,
+    state: `· ${waits ? CHIP_WAITS : stateLabel(campaignState(c))}`,
+    waits,
+  };
 }
 
 /** The accessible name and the hover text of the campaign chip of a row: the
  *  visible words, the title and the stage, and the differs sentence when the
  *  verdict differs. "Campaign 2 · Closed: actor-a against web-1. Stage
- *  reached: Access, 3 of 5." */
+ *  reached: Access, 3 of 5." A campaign that waits states its activity
+ *  status too: "Campaign 2 · Waits: actor-a against web-1. State: Ended.
+ *  Stage reached: Access, 3 of 5." */
 export function campaignChipWords(
   c: Pick<InvestigationCampaign, 'id' | 'title' | 'stage' | 'differs' | 'status' | 'decision' | 'state'>,
 ): string {
   const label = campaignChipLabel(c);
-  const head = `${label.head} ${label.state}: ${c.title.trim()}. ${stageMeterWords(c.stage)}.`;
+  const state = label.waits ? ` State: ${stateLabel(campaignState(c))}.` : '';
+  const head = `${label.head} ${label.state}: ${c.title.trim()}.${state} ${stageMeterWords(c.stage)}.`;
   return c.differs ? `${head} ${CHIP_DIFFERS}` : head;
 }
 
@@ -518,12 +922,20 @@ export function moreWords(n: number): string {
 // ── Decisions ───────────────────────────────────────────────────────────────
 
 /** The reasons of a close, in the order the dialog lists them. */
-export const CLOSE_REASONS: readonly CampaignCloseReason[] = ['handled_outside', 'accepted_risk', 'test_over'];
+export const CLOSE_REASONS: readonly CampaignCloseReason[] = [
+  'handled_outside',
+  'accepted_risk',
+  'test_over',
+  'false_positive',
+];
 
+/** The words of each reason. A close as a false positive changes no verdict.
+ *  The server then puts the close before the story of the bottom line. */
 export const CLOSE_REASON_LABEL: Record<CampaignCloseReason, string> = {
   handled_outside: 'Handled outside soc-ai',
   accepted_risk: 'Accepted risk',
   test_over: 'Test that is over',
+  false_positive: 'False positive',
 };
 
 export const closeReasonLabel = (r: CampaignCloseReason) => label(CLOSE_REASON_LABEL, r);
@@ -533,6 +945,9 @@ export const CLOSE_ACTION = 'Close with a reason';
 /** The button that clears a close. */
 export const REOPEN_ACTION = 'Open again';
 export const ACKNOWLEDGE_REST_ACTION = 'Acknowledge the remaining alerts';
+/** The row "Waits on the analyst" of a closed campaign when the grid gave no
+ *  count of the close scope. The row then claims no wait and no lack of one. */
+export const ACKNOWLEDGE_UNREAD = 'soc-ai could not count the alerts that the close left to acknowledge.';
 /** What a press of Open again writes, stated before the press. */
 export const REOPEN_CONFIRM =
   'Open again clears the close. The campaign then waits on your decision. soc-ai writes an audit record.';
@@ -577,9 +992,13 @@ export const CASE_PENDING = 'soc-ai could not read the answer of Security Onion.
 export const CASE_PENDING_DETAIL =
   'The case can exist in Security Onion. soc-ai sends no second request while the answer is unknown.';
 export const CASE_FAILED = 'Security Onion refused the case. soc-ai holds no case for this campaign.';
-/** What a press of Open again writes on a campaign with a case. */
+/** The button that clears the decision of a campaign with a case. "Open
+ *  again" beside "Open the case" read as "open the case again" (range walk
+ *  2026-11-22, w14). */
+export const CASE_REOPEN_ACTION = 'Reopen the decision';
+/** What a press of Reopen the decision writes on a campaign with a case. */
 export const CASE_REOPEN_CONFIRM =
-  'Open again clears the decision. The case stays in Security Onion, and a later Open one case finds it. The campaign then waits on your decision. soc-ai writes an audit record.';
+  'The press clears the decision. The case stays in Security Onion, and a later Record the case records it again. The campaign then waits on your decision. soc-ai writes an audit record.';
 export const CASE_RETRY_FAILED = 'soc-ai did not clear the request. Try again.';
 
 /** The title of the case in Security Onion: "soc-ai campaign: {title}". */
@@ -636,21 +1055,89 @@ export function caseCommentsWords(n: number): string {
 // and what the press writes, before the press.
 export const CASE_TITLE = 'Open one case';
 export const CASE_INTRO = 'The press writes one case to Security Onion. The box shows the case as Security Onion holds it.';
+/** The intro of the dialog when the campaign holds a case already. The press
+ *  writes no case then, so the intro does not say that it writes one
+ *  (review 2026-12-05, objects-16). */
+export const CASE_INTRO_EXISTING = 'The box shows the case that Security Onion holds for this campaign.';
 export const CASE_HELD_HEADING = 'The case in Security Onion';
 export const CASE_READING = 'soc-ai counts the alerts for the case.';
 export const CASE_UNREAD = 'soc-ai cannot count the alerts for the case.';
-export const CASE_ALERTS_RULE =
-  'soc-ai takes the alerts of the true positive alert investigations, the newest first, and at most 25.';
+/** The alerts that the case takes: the rule of the server
+ *  (routes_campaign_case.attach_plan). The cap has its own line
+ *  (caseCappedSentence). */
+const CASE_TAKES = 'the alerts of the true positive investigations that are not acknowledged and not on a case';
+/** The rule alone, for a count that soc-ai cannot read. */
+export const CASE_ALERTS_RULE = `The case takes ${CASE_TAKES}.`;
+/** The cap of the server, for a count that soc-ai cannot read. The press is
+ *  possible in that state, and it attaches at most this number when the grid
+ *  answers it (review 2026-11-22, C9). A known count needs no such line: it
+ *  is exact, and a count at the cap has caseCappedSentence. The number is
+ *  ATTACH_CAP of soc_ai/campaigns/case.py, which tests/test_campaign_case.py
+ *  holds at 25. The scope route sends no cap. */
+export const CASE_ALERTS_CAP = 25;
+export const CASE_ALERTS_CAP_RULE = `The case takes at most ${CASE_ALERTS_CAP} alerts, the newest first.`;
 export const CASE_SKIPPED_HEADING = 'Skipped';
 export const CASE_NOTE_TAIL = 'A note is optional. It goes into the description of the case.';
-export const CASE_SUBMIT_EXISTING = 'Record the case';
+// The press records the case that Security Onion holds as the decision of
+// soc-ai. "Record the case" under the line "Security Onion holds the case"
+// read as if the case were not recorded (walk 3, objects-x6).
+export const CASE_SUBMIT_EXISTING = 'Record the case as the decision';
+/** The line of a case that Security Onion holds while soc-ai holds no
+ *  decision. The case id follows the first sentence. */
+export const KNOWN_CASE_LEAD = 'Security Onion holds the case';
+export const KNOWN_CASE_NO_DECISION = 'soc-ai holds no decision for this campaign.';
+
+/** The sentence of the engine for a campaign with no investigation beyond
+ *  the target (soc_ai/campaigns/words.py). */
+export const NO_ACTIVITY_BEYOND_TARGET = 'No activity beyond the target.';
+
+/** The bottom line of the engine as the header shows it. The sentence "No
+ *  activity beyond the target." counts the investigations beyond the
+ *  target. When the grid read puts alerts on a machine that is no party,
+ *  the next line states that machine, and the two sentences read as a
+ *  contradiction in one frame (walk 3, objects-x6). The header then drops
+ *  that last sentence. The match is exact, so a later change of the engine
+ *  words leaves the bottom line whole. */
+export function shownBottomLine(bottomLine: string, outside: string): string {
+  const text = bottomLine.trim();
+  if (!outside || !text.endsWith(NO_ACTIVITY_BEYOND_TARGET)) return bottomLine;
+  return text.slice(0, text.length - NO_ACTIVITY_BEYOND_TARGET.length).trim();
+}
 export const CASE_OPEN_FAILED = 'soc-ai did not open the case. Try again.';
 
-/** "21 alerts go on the case." A count soc-ai cannot read is no zero. */
-export function caseAlertsSentence(n: number | null): string {
+/** The count of the alerts that go on the case, and the rule behind the
+ *  count, in one sentence. A count soc-ai cannot read is no zero.
+ *
+ *  The preview read "No alert goes on the case." beside "soc-ai takes the
+ *  alerts of the true positive alert investigations, the newest first, and
+ *  at most 25." (range walk 2026-11-22, w14). The count was right: the
+ *  campaign held 2 alert investigations, with 1 alert acknowledged and 1 on a
+ *  case. A count of 0 now states which of the two reasons holds. `skipped` is
+ *  the skipped part of the scope. */
+export function caseAlertsSentence(
+  n: number | null,
+  skipped?: { acknowledged: number; escalated: number } | null,
+): string {
   if (n === null) return CASE_UNREAD;
-  if (n === 0) return 'No alert goes on the case.';
-  return n === 1 ? '1 alert goes on the case.' : `${n.toLocaleString()} alerts go on the case.`;
+  if (n === 0) {
+    const decided = (skipped?.acknowledged ?? 0) + (skipped?.escalated ?? 0);
+    if (decided === 0) {
+      return 'No alert goes on the case: the grid holds no alert of a true positive investigation of this campaign.';
+    }
+    return decided === 1
+      ? 'No alert goes on the case: the 1 alert of the true positive investigations is acknowledged or on a case.'
+      : `No alert goes on the case: the ${decided.toLocaleString()} alerts of the true positive investigations are acknowledged or on a case.`;
+  }
+  const head = n === 1 ? '1 alert goes on the case' : `${n.toLocaleString()} alerts go on the case`;
+  return `${head}: ${CASE_TAKES}.`;
+}
+
+/** The line of the close dialog when the grid read puts alerts on a machine
+ *  that is no party: the note on the machines, then what the close takes
+ *  (review 2026-12-06, objects-r1). */
+export function scopeOutsideSentence(outside: readonly OutsideMachine[]): string {
+  if (outside.length === 0) return '';
+  return `${outsideWords(outside)} The close takes no alert of a machine that is no party.`;
 }
 
 /** The line under a count that reached the cap of the server. */
@@ -680,6 +1167,20 @@ export function caseSkippedLines(s: { acknowledged: number; escalated: number; n
 /** The case that the campaign holds already. */
 export function caseExistingSentence(id: string): string {
   return `Security Onion holds the case ${id} of this campaign.`;
+}
+
+/** The case that Security Onion holds for a campaign, from its newest
+ *  `case` change: the id and the address. A reopen clears `campaign.case`,
+ *  and the bar read "Open one case" while the dialog said "The press opens
+ *  no second case" (review 2026-12-06, objects-f4). The dialog reads the
+ *  case again and stays the authority. */
+export function knownCase(changes: readonly CampaignChange[] | null | undefined): { id: string; url: string | null } | null {
+  let newest: CampaignChange | null = null;
+  for (const ch of changes ?? []) {
+    if (ch.type !== 'case' || !ch.detail?.caseId) continue;
+    if (!newest || Date.parse(ch.at) > Date.parse(newest.at)) newest = ch;
+  }
+  return newest ? { id: newest.detail.caseId as string, url: newest.detail.url ?? null } : null;
 }
 
 /** What the press of "Open one case" writes. `alerts` is the count of the
@@ -746,6 +1247,28 @@ export function authorizedSentence(
     : `${head} It expires ${utcStamp(a.expiresAt)}.`;
 }
 
+/** The line at the top of the block "Activity beyond the authorization"
+ *  (CB4): the count, and the count that waits on the analyst. A server that
+ *  sends no `waits` gives the count alone. */
+export function beyondBlockSentence(rows: readonly { waits?: boolean }[]): string {
+  const n = rows.length;
+  const head =
+    n === 1
+      ? '1 investigation is beyond the authorization.'
+      : `${plural(n, 'investigation')} are beyond the authorization.`;
+  if (rows.every((r) => r.waits === undefined)) return head;
+  const w = rows.filter((r) => r.waits === true).length;
+  if (n === 1) return `${head} ${w ? 'It waits on you.' : 'It waits on nothing.'}`;
+  if (w === 0) return `${head} None of them waits on you.`;
+  return `${head} ${w.toLocaleString()} of them ${w === 1 ? 'waits' : 'wait'} on you.`;
+}
+
+/** The start of the line of the action that waits on a row beyond the
+ *  authorization. The Needs you row states the same action. */
+export const BEYOND_ACTION_LEAD = 'Waits on you: ';
+/** A row beyond the authorization that waits on nothing: the analyst decided on it. */
+export const BEYOND_NOTHING_WAITS = 'Nothing waits on you for this investigation.';
+
 /** "47 investigations inside". */
 export function insideWords(n: number): string {
   return `${plural(n, 'investigation')} inside`;
@@ -770,9 +1293,59 @@ export const BEYOND_WHY_LABEL: Record<CampaignBeyondWhy, string> = {
 
 export const beyondWhyWords = (w: CampaignBeyondWhy) => label(BEYOND_WHY_LABEL, w);
 
+// The reason line of one investigation beyond the authorization names the
+// machine: the address or the name that soc-ai read, and the machine of the
+// Hosts data that carries it today.
+export const BEYOND_MACHINE_OPEN = 'Open the machine';
+const NOT_LISTED = 'The authorization does not list this machine.';
+const BEYOND_READ: Record<'finding' | 'report', string> = {
+  finding: 'The finding names',
+  report: 'The report names',
+};
+
+/** "The report names mainsrv. mainsrv is 10.20.30.5. The authorization does not
+ *  list this machine." With no machine behind the reason, the label of the
+ *  reason. */
+export function beyondReasonWords(why: CampaignBeyondWhy, machine?: CampaignBeyondMachine | null): string {
+  const found = machine?.found?.trim();
+  if (!machine || !found) return beyondWhyWords(why);
+  const name = machine.name?.trim() || null;
+  const isAddress = machine.address === found;
+  if (machine.place === 'source' || machine.place === 'target') {
+    const end = machine.place;
+    if (why === 'machine') {
+      return name
+        ? `The ${end} address ${found} now belongs to ${name}. ${NOT_LISTED}`
+        : `No machine of the Hosts data has the ${end} address ${found} now. The authorization lists the machine that had this address.`;
+    }
+    const role = end === 'source' ? 'an actor' : 'a target';
+    const who = name ? `${name} at ${found}` : found;
+    return `The ${end} is ${who}. The authorization does not list this machine as ${role}.`;
+  }
+  const head = `${BEYOND_READ[machine.place]} ${found}.`;
+  if (machine.carriers > 1) {
+    return `${head} ${machine.carriers.toLocaleString()} machines have this name. The authorization lists none of them.`;
+  }
+  if (isAddress) {
+    if (machine.carriers === 0) {
+      return `${head} No machine of the Hosts data has this address. The authorization does not list this address.`;
+    }
+    return name ? `${head} ${found} is ${name}. ${NOT_LISTED}` : `${head} ${NOT_LISTED}`;
+  }
+  if (machine.carriers === 0) {
+    return `${head} soc-ai knows no machine for this name. The authorization does not list this name.`;
+  }
+  if (!machine.address) return `${head} Another machine has this name. ${NOT_LISTED}`;
+  return name && name.toLowerCase() !== found.toLowerCase()
+    ? `${head} ${found} is a name of ${name} at ${machine.address}. ${NOT_LISTED}`
+    : `${head} ${found} is ${machine.address}. ${NOT_LISTED}`;
+}
+
 /** The words of the graphics for an authorization. */
 export const LISTED_MARK = 'Listed in the authorization';
 export const OUTSIDE_MARK = 'Beyond the authorization';
+/** The key of the count mark on an arrow of the attack graph. */
+export const OUTSIDE_COUNT_MARK = 'Investigations beyond the authorization';
 
 /** The line of an arrow tooltip for the investigations outside. */
 export function outsideLinkSentence(n: number): string {
@@ -799,8 +1372,47 @@ export const INCLUDE_ACTION = 'Include';
 export const INCLUDE_CONFIRM =
   'Include joins this investigation to the campaign. The campaign then holds it. soc-ai writes an audit record.';
 export const UNDO_ACTION = 'Undo';
-export const UNDO_EXCLUDE_CONFIRM =
-  'Undo clears the exclude. The campaign can hold this investigation again. soc-ai writes an audit record.';
+// The control of an excluded investigation reads Include: it includes the
+// investigation again (range walk 2026-11-22, w18).
+export const INCLUDE_AGAIN_CONFIRM =
+  'Include clears the exclude. The campaign can hold this investigation again. soc-ai writes an audit record.';
+// The exclude scope of the server, while the confirm waits for it, and the
+// sentence of an exclude that withdraws the campaign (w1).
+export const EXCLUDE_SCOPE_READING = 'soc-ai checks what the exclude does to the campaign.';
+// The read of the scope failed. The confirm says so: with no sentence, it
+// reads as the confirm of an exclude that keeps the campaign (X8).
+export const EXCLUDE_SCOPE_FAILED =
+  'soc-ai could not check what the exclude does to the campaign. The exclude can withdraw the campaign.';
+export const EXCLUDE_WITHDRAWS_ONLY = 'This is the only investigation of the campaign. The campaign is then withdrawn.';
+export const EXCLUDE_WITHDRAWS = 'No other investigation holds the campaign. The campaign is then withdrawn.';
+// A withdrawal of a campaign that holds a decision. The server refuses an
+// Include on a withdrawn campaign, so the confirm states it (Y1).
+export const EXCLUDE_WITHDRAWS_DECIDED =
+  'The decision on the campaign then covers no investigation. soc-ai has no undo for a withdrawal.';
+
+/** The sentence of the confirm for the scope of an exclude, or null when the
+ *  campaign stays. */
+export function excludeScopeWords(
+  scope: { withdraws: boolean; only: boolean; decided?: boolean } | null,
+): string | null {
+  if (!scope?.withdraws) return null;
+  const words = scope.only ? EXCLUDE_WITHDRAWS_ONLY : EXCLUDE_WITHDRAWS;
+  return scope.decided ? `${words} ${EXCLUDE_WITHDRAWS_DECIDED}` : words;
+}
+
+/** The line of a campaign that the campaign hunt loop hunts at its next
+ *  wake. A decision can start that hunt (w15). */
+export const HUNT_DUE_WORDS = 'soc-ai starts a hunt on this campaign.';
+
+/** The line of a withdrawn campaign. It states the facts and no way back:
+ *  the server refuses an Include on a withdrawn campaign (Y1). */
+export const WITHDRAWN_WORDS =
+  'soc-ai withdrew this campaign. No investigation holds it. soc-ai handles each excluded investigation as an investigation of its own. A new true positive between these machines forms a new campaign.';
+/** A decision of a withdrawn campaign covers no investigation. The row
+ *  "Decision in force" states it after the stored decision: the row stated
+ *  the stored authorization as a decision that holds (review of the design
+ *  refresh, M6). */
+export const WITHDRAWN_DECISION_WORDS = 'The decision on this campaign covers no investigation.';
 export const UNDO_INCLUDE_CONFIRM =
   'Undo clears the include. The investigation then joins the campaign only by a link of its own. soc-ai writes an audit record.';
 export const EXCLUDED_TITLE = 'Excluded';
@@ -819,7 +1431,7 @@ export function excludedSentence(e: { by: string | null; at: string; reason: str
 }
 
 // The dialog "Record authorized activity". It states what the press writes
-// before the press, and what stays loud as plainly as what goes quiet.
+// before the press, and what still waits on the analyst as plainly as what stops.
 export const AUTHORIZE_TITLE = 'Record authorized activity';
 export const AUTHORIZE_READING = 'soc-ai reads the machines and the investigations of the campaign.';
 export const AUTHORIZE_ADMIN_ONLY = 'Only an admin can record authorized activity.';
@@ -828,11 +1440,11 @@ export const AUTHORIZE_FAILED = 'soc-ai did not store the authorization. Try aga
 export const AUTHORIZE_NEEDS_BOTH = 'List at least one actor and one target.';
 export const AUTHORIZE_LABEL_REQUIRED = 'A label is required.';
 export const AUTHORIZE_LISTED = 'Listed';
-export const AUTHORIZE_NOT_LISTED = 'Not listed. Its investigations stay loud.';
+export const AUTHORIZE_NOT_LISTED = 'Not listed. Its investigations still wait on you and raise alerts.';
 export const AUTHORIZE_QUIET_TAIL = 'Their actions stop waiting. They raise no bell row, no webhook and no lead.';
 export const AUTHORIZE_LOUD_TAIL = 'Each one waits on you, raises its bell row and its webhook, and forms its lead.';
 export const AUTHORIZE_LATER =
-  'A later event between listed machines is inside until the expiry. Any other event is outside and stays loud.';
+  'A later event between listed machines is inside until the expiry. Any other event is outside. It still waits on you and raises alerts.';
 export const AUTHORIZE_WRITES = [
   'soc-ai stores the authorization on the campaign and an audit record.',
   'soc-ai marks each investigation inside. The campaign holds the decision Authorized.',
@@ -848,9 +1460,10 @@ export function insideSentence(inside: number, waiting: number): string {
     : `${head} ${waiting.toLocaleString()} of them wait on a decision today.`;
 }
 
-/** "2 are outside and stay loud." */
+/** "2 are outside." The tail under it states what an outside investigation
+ *  does, so the sentence does not say it twice (review 2026-12-05, objects-16). */
 export function outsideSentence(outside: number): string {
-  return outside === 1 ? '1 is outside and stays loud.' : `${outside.toLocaleString()} are outside and stay loud.`;
+  return outside === 1 ? '1 is outside.' : `${outside.toLocaleString()} are outside.`;
 }
 
 /** The line over the counts when the admin unlisted a machine: the server
@@ -861,8 +1474,8 @@ export const COUNTS_ALL_LISTED = 'The counts are for the scope with every machin
 export function unlistedSentence(n: number): string {
   if (n <= 0) return 'No investigation of the campaign has an unlisted machine as the source or the target.';
   return n === 1
-    ? '1 investigation has an unlisted machine as the source or the target. It is outside and stays loud.'
-    : `${plural(n, 'investigation')} have an unlisted machine as the source or the target. They are outside and stay loud.`;
+    ? '1 investigation has an unlisted machine as the source or the target. It is outside. It still waits on you and raises alerts.'
+    : `${plural(n, 'investigation')} have an unlisted machine as the source or the target. They are outside. They still wait on you and raise alerts.`;
 }
 
 /** "The period: 2026-10-24 00:40 UTC to 2026-11-21 21:00 UTC." */
@@ -920,6 +1533,15 @@ export function acknowledgeLabel(scope: Pick<CampaignCloseScope, 'alerts' | 'rul
   if (scope.alerts === null) return 'Acknowledge the alerts of the confirmed rules in Security Onion';
   const rules = typeof scope.rules === 'number' ? ` of ${plural(scope.rules, 'rule')}` : '';
   return `Acknowledge ${alertsWords(scope.alerts)}${rules} in Security Onion`;
+}
+
+/** Why the count of the close is lower than the count of the header: the
+ *  close takes no alert that Security Onion holds as acknowledged or on a
+ *  case. Empty when the counts agree or one is unknown (review 2026-12-05,
+ *  objects-16). */
+export function scopeGapSentence(scopeAlerts: number | null, headerAlerts: number | null): string {
+  if (scopeAlerts === null || headerAlerts === null || scopeAlerts >= headerAlerts) return '';
+  return `The header counts ${alertsWords(headerAlerts)}. The close takes no alert that is acknowledged or on a case.`;
 }
 
 /** The line under a count that reached the cap of the server. */
@@ -1071,6 +1693,8 @@ export function stateChipTitle(
     caseOpenedAt?: string | null;
     /** The campaign ended: its last activity is more than one horizon old. */
     ended?: boolean;
+    /** The investigations beyond the authorization. Absent reads as none. */
+    beyond?: number | null;
   },
   now: number = Date.now(),
 ): string {
@@ -1091,12 +1715,13 @@ export function stateChipTitle(
         : 'An analyst closed this campaign, and new activity opens it again.';
     case 'authorized': {
       const a = c.authorization;
-      if (!a || a.state === 'revoked') {
-        return 'An authorization covers this campaign, and an investigation beyond it waits on you.';
-      }
+      // The text states an investigation that waits only when one waits.
+      const n = c.beyond ?? 0;
+      const waits = n > 0 ? ` ${beyondWaitWords(n)}` : '';
+      if (!a || a.state === 'revoked') return `An authorization covers this campaign.${waits}`;
       return authorizationExpired(a, now)
-        ? `The authorization of this campaign expired ${utcStamp(a.expiresAt)}, and a later event waits on you.`
-        : `An authorization covers this campaign until ${utcStamp(a.expiresAt)}, and an investigation beyond it waits on you.`;
+        ? `The authorization of this campaign expired ${utcStamp(a.expiresAt)}.${waits || ' A later event keeps normal handling.'}`
+        : `An authorization covers this campaign until ${utcStamp(a.expiresAt)}.${waits}`;
     }
     case 'case':
       return c.caseOpenedAt
@@ -1109,6 +1734,14 @@ export function stateChipTitle(
     default:
       return '';
   }
+}
+
+/** "1 investigation beyond it waits on you." for the hover text of the chip
+ *  "Authorized". */
+export function beyondWaitWords(n: number): string {
+  return n === 1
+    ? '1 investigation beyond it waits on you.'
+    : `${plural(n, 'investigation')} beyond it wait on you.`;
 }
 
 /** The alarm of a list row: "2 beyond the authorization". */
@@ -1125,8 +1758,10 @@ export function beyondCountTitle(n: number): string {
 
 /** The filter of the Campaigns list. */
 export const FILTER_WAITS = 'Waits on you';
+export const FILTER_WAITS_TITLE =
+  'The campaigns with no decision, and the campaigns with an investigation beyond the authorization.';
 export const FILTER_ALL = 'All';
-export const CAMPAIGNS_NONE_WAIT = 'No campaign waits on your decision.';
+export const CAMPAIGNS_NONE_WAIT = 'No campaign waits on you.';
 export const FILTER_DECIDED = 'Decided';
 export const FILTER_DECIDED_TITLE = 'The campaigns with a decision in force: closed, authorized or with a case.';
 export const CAMPAIGNS_NONE_DECIDED = 'No campaign holds a decision.';
@@ -1141,6 +1776,11 @@ export const ACTION_CAMPAIGN_NOTE = { before: 'Part of the campaign ', after: '.
 
 /** The sentence the strip adds for a closed campaign. */
 export const STRIP_CLOSED = ' An analyst closed the campaign.';
+/** The sentence and the hover text of the strip for an investigation that
+ *  the authorization of its campaign does not cover. */
+export const STRIP_BEYOND = ' The authorization of the campaign does not cover this investigation.';
+export const STRIP_BEYOND_TITLE =
+  'An authorization covers the campaign. This investigation is beyond it, so it keeps normal handling and waits on you.';
 
 // ── The leads and the hunts of a campaign ───────────────────────────────────
 
@@ -1236,16 +1876,17 @@ export const HUNT_IN_CAMPAIGN = { before: 'This hunt is part of the campaign ', 
  *  that opened again for new activity on the same day (2026-11-18). */
 export function huntAnswerWords(
   subject: 'campaign' | 'lead',
-  a: { outcome: string; huntAt?: string | null; findingTitle?: string | null },
+  a: HuntFindingFacts & { huntAt?: string | null; findingTitle?: string | null },
 ): { sentence: string; word: string; mark: string } {
   const read = `The hunt of ${utcStamp(a.huntAt ?? null)} read this ${subject}`;
   const title = (a.findingTitle ?? '').trim().replace(/\.$/, '');
   const named = title ? `: ${title}` : '';
   if (a.outcome === 'new_activity') {
+    const verdict = huntFindingWords(a);
     return {
       sentence:
         subject === 'campaign'
-          ? `${read} and found new activity${named}.`
+          ? `${read} and found new activity${named}.${verdict ? ` ${verdict}` : ''}`
           : `${read} and found a threat on a machine of this lead${named}.`,
       word: 'Found new activity',
       mark: 'Hunt: new activity',
@@ -1269,10 +1910,73 @@ export function huntAnswerWords(
   };
 }
 
+/** The facts of the finding behind an answer of new activity (CB3). The
+ *  server sends them for a campaign. A lead and an earlier server send none. */
+export interface HuntFindingFacts {
+  outcome: string;
+  findingVerdict?: string | null;
+  findingConfidence?: number | null;
+  findingWaits?: boolean;
+  /** Where the investigation of a finding with no verdict stands, as the hunt
+   *  page states it (`investigationStatus`). The campaign page reads it from
+   *  the hunt. Absent until the console read it. */
+  findingStatus?: string | null;
+}
+
+/** The statuses of a finding that no investigation answers and that nothing
+ *  moves on: the hunt page holds the control "Open an investigation" for it. */
+const STUCK_FINDING_WORDS: Record<string, string> = {
+  failed: 'The investigation of the finding failed.',
+  cancelled: 'The investigation of the finding stopped before a verdict.',
+  over_cap: 'The hunt reached its cap and opened no investigation for the finding.',
+};
+
+/** The link of an answer whose finding is stuck: the hunt page holds the control. */
+export const STUCK_FINDING_LINK = 'Open the hunt to investigate the finding';
+
+/** True for new activity whose finding has no verdict and no investigation
+ *  that goes on: it failed, it stopped, or the hunt reached its cap (O5). */
+export function huntAnswerStuck(a: HuntFindingFacts): boolean {
+  return (
+    a.outcome === 'new_activity' && !a.findingVerdict && STUCK_FINDING_WORDS[a.findingStatus ?? ''] !== undefined
+  );
+}
+
+/** True when a count shows the item of the answer: a true positive that waits
+ *  on the analyst by the rule of Needs you. The row "Waits on the analyst"
+ *  states an answer as work only then (browser walk 2026-11-23, O5). */
+export function huntAnswerCounted(a: HuntFindingFacts): boolean {
+  return a.outcome === 'new_activity' && a.findingVerdict === 'true_positive' && a.findingWaits === true;
+}
+
+/** The verdict of the investigation of the finding behind new activity:
+ *  "The investigation of the finding: false positive 0.62.". A true positive
+ *  that waits adds "It waits on you.". A finding with no verdict yet states
+ *  it, or states the investigation that failed. An answer with no verdict
+ *  field states nothing. */
+export function huntFindingWords(a: HuntFindingFacts): string {
+  if (a.outcome !== 'new_activity' || a.findingVerdict === undefined) return '';
+  if (!a.findingVerdict) return STUCK_FINDING_WORDS[a.findingStatus ?? ''] ?? 'The finding has no verdict yet.';
+  const label = verdictLabel(a.findingVerdict).toLowerCase();
+  const conf = typeof a.findingConfidence === 'number' ? ` ${a.findingConfidence.toFixed(2)}` : '';
+  const words = `The investigation of the finding: ${label}${conf}.`;
+  return a.findingVerdict === 'true_positive' && a.findingWaits === true ? `${words} It waits on you.` : words;
+}
+
+/** True when an answer raises the alarm: new activity whose finding is a true
+ *  positive that waits, or has no verdict yet. A finding with another verdict,
+ *  and a true positive that waits on nothing, read calm. An answer with no
+ *  verdict field, from a lead or an earlier server, reads as no verdict yet. */
+export function huntAnswerAlarm(a: HuntFindingFacts): boolean {
+  if (a.outcome !== 'new_activity') return false;
+  if (!a.findingVerdict) return true;
+  return a.findingVerdict === 'true_positive' && a.findingWaits === true;
+}
+
 /** The one sentence of the answer of a hunt for a campaign or a lead. */
 export function huntAnswerSentence(
   subject: 'campaign' | 'lead',
-  a: { outcome: string; huntAt: string | null; findingTitle: string | null },
+  a: HuntFindingFacts & { huntAt: string | null; findingTitle: string | null },
 ): string {
   return huntAnswerWords(subject, a).sentence;
 }
@@ -1605,4 +2309,300 @@ export function campaignLaterSentence(
   e: { laterAlerts?: number; laterRules?: number; laterLastAt?: string | null } | null | undefined,
 ): string | null {
   return e ? laterWords(e, 'the investigations of the campaign') : null;
+}
+
+// ── The header of the campaign page (design refresh 2026-11-22) ─────────────
+
+/** The names of the three rows of the header. The header held six lines
+ *  with no label, and it mixed the past decision with the open question
+ *  (usability study 2026-11-22, C4 and C11). */
+/** The fold under the timeline and the graph that holds the labeled facts
+ *  of the activity and the order of events (walk 2026-12-06, objects-w4). */
+export const ACTIVITY_FOLD_TITLE = 'Activity and order of events';
+
+export const HEADER_ROW = {
+  activity: 'Activity',
+  decision: 'Decision in force',
+  // The investigation, the lead and the hunt page name this block "What
+  // waits on you". The campaign page said "Waits on the analyst" for the
+  // same block (seams 2026-12-06, S8).
+  waits: 'What waits on you',
+  /** The aside of a closed campaign with alerts left to acknowledge. The
+   *  rest of a close is no wait: Needs you does not count it. */
+  followUp: 'Follow-up',
+  order: 'Order of events',
+} as const;
+
+/** The row "Decision in force" of a campaign with no decision. */
+export const NO_DECISION = 'None. The campaign has no decision.';
+/** The same row for a campaign that is merged or withdrawn. */
+export const NO_DECISION_INACTIVE = 'None. The campaign is not active.';
+/** The row "Waits on the analyst" with nothing in it. */
+/** What the count of the fold Findings counts. The header counts the hunt
+ *  findings of the grid read, and the fold counts the true positive
+ *  investigations of findings and leads, so the two numbers differ (review
+ *  2026-12-05, objects-6). */
+export const FINDINGS_FOLD_DETAIL = 'true positive investigations of hunt findings and leads';
+export const NOTHING_WAITS = 'Nothing of this campaign waits on you.';
+/** The one name of the marks at an edge of the timeline: "5 decisions after
+ *  the activity." (review 2026-12-06, objects-r2). The name stated the newest
+ *  mark with its time too. The decision in force states that time, and the
+ *  reopen time showed four times in one screen (walk 2026-12-06, objects-w5
+ *  and shell-w7). The hover of the newest mark keeps its name and time. */
+export function offAxisWords(n: number, side: 'before' | 'after', others = 0): string {
+  // `n` counts the decisions, the reopens and the case, as Order of events
+  // does. A hunt answer, a case comment and an expiry are other marks: the
+  // edge read "13 decisions" beside "Case, 10 more decisions, Opened again"
+  // (review 2026-12-06, objects-f14).
+  const what =
+    n === 0
+      ? plural(others, 'mark')
+      : others === 0
+        ? plural(n, 'decision')
+        : `${plural(n, 'decision')} and ${plural(others, 'other mark')}`;
+  return `${what} ${side} the activity.`;
+}
+
+/** The row "Order of events" with no step: no proven stage, no decision and
+ *  no hunt. A merged campaign showed three rows and no fourth (O14). */
+export const NO_ORDER = 'None.';
+
+/** The word of the activity: the status of the campaign, with no decision in it. */
+export function activityStateWord(status: string): string {
+  switch (status) {
+    case 'open':
+      return 'Open';
+    case 'ended':
+      return 'Ended';
+    case 'merged':
+      return 'Merged';
+    case 'withdrawn':
+      return 'Withdrawn';
+    default:
+      return status;
+  }
+}
+
+/** One step of the order line: a stage, a decision or the answer of a hunt. */
+export interface OrderStep {
+  key: string;
+  label: string;
+  /** ISO-8601 UTC. */
+  at: string;
+  /** True for a stage that a later stage proves at this time. */
+  inferred: boolean;
+  type: 'stage' | 'decision' | 'hunt' | 'more';
+  stage?: CampaignStage;
+  /** The count of decisions that a step of type `more` stands for. */
+  count?: number;
+}
+
+/** The order of events of a campaign, oldest first: the time of each stage,
+ *  each decision and each reopen, and the newest hunt that read the campaign.
+ *  A stage that a later stage holds takes the earlier "by" time of the
+ *  ladder, as on the timeline, so Access never shows after Action on the
+ *  target (usability study 2026-11-22, C6). Two steps at one time keep the
+ *  order of the stages. */
+export function orderOfEvents(c: {
+  ladder: readonly Pick<CampaignLadderStep, 'stage' | 'reached' | 'firstAt' | 'heldBy'>[];
+  changes?: readonly CampaignChange[] | null;
+  answers?: readonly { huntId: string; huntAt: string | null; outcome: string }[] | null;
+}): OrderStep[] {
+  const steps: (OrderStep & { t: number; rank: number })[] = [];
+  c.ladder.forEach((s, rank) => {
+    const own = s.reached && s.firstAt ? Date.parse(s.firstAt) : Number.NaN;
+    const by = s.heldBy ? Date.parse(s.heldBy.at) : Number.NaN;
+    const inferred = !Number.isNaN(by) && (Number.isNaN(own) || by < own);
+    const t = inferred ? by : own;
+    if (Number.isNaN(t)) return;
+    steps.push({
+      key: `stage-${s.stage}`,
+      label: stageLabel(s.stage),
+      at: new Date(t).toISOString(),
+      inferred,
+      type: 'stage',
+      stage: s.stage,
+      t,
+      rank,
+    });
+  });
+  for (const change of c.changes ?? []) {
+    if (change.type !== 'decided' && change.type !== 'reopened' && change.type !== 'case') continue;
+    const t = Date.parse(change.at);
+    if (Number.isNaN(t)) continue;
+    steps.push({
+      key: `change-${change.id}`,
+      label: changeMarkLabel(change),
+      at: change.at,
+      inferred: false,
+      type: 'decision',
+      t,
+      rank: 100,
+    });
+  }
+  const answer = c.answers?.[0];
+  const answerAt = answer?.huntAt ? Date.parse(answer.huntAt) : Number.NaN;
+  if (answer && !Number.isNaN(answerAt)) {
+    steps.push({
+      key: `hunt-${answer.huntId}`,
+      label: huntAnswerMarkLabel(answer.outcome),
+      at: answer.huntAt as string,
+      inferred: false,
+      type: 'hunt',
+      t: answerAt,
+      rank: 200,
+    });
+  }
+  return steps
+    .sort((a, b) => a.t - b.t || a.rank - b.rank)
+    .map(({ t: _t, rank: _rank, ...step }) => step);
+}
+
+/** The order line with a long run of decisions cut to its first and last
+ *  step and one step "5 more decisions" between them. Each close and each
+ *  reopen added two steps, and the line of campaign 1 held 9 steps that
+ *  repeated the Changes fold (review 2026-12-06, objects-7). A run of three
+ *  or fewer decisions stays whole. */
+export function compactOrder(steps: readonly OrderStep[]): OrderStep[] {
+  const out: OrderStep[] = [];
+  let i = 0;
+  while (i < steps.length) {
+    let j = i;
+    while (j < steps.length && steps[j].type === 'decision') j += 1;
+    const run = j - i;
+    if (run >= 4) {
+      out.push(steps[i]);
+      out.push({
+        key: `more-${steps[i].key}`,
+        label: `${(run - 2).toLocaleString('en-US')} more decisions`,
+        at: steps[j - 2].at,
+        inferred: false,
+        type: 'more',
+        count: run - 2,
+      });
+      out.push(steps[j - 1]);
+      i = j;
+    } else if (run > 0) {
+      out.push(...steps.slice(i, j));
+      i = j;
+    } else {
+      out.push(steps[i]);
+      i += 1;
+    }
+  }
+  return out;
+}
+
+/** The words of one step for a reader of the screen: "Access by 2026-11-22
+ *  09:43 UTC, inferred from a later stage." */
+export function orderStepWords(step: OrderStep): string {
+  if (step.type === 'more') return `${step.label}. The Changes fold lists each one.`;
+  const when = utcStamp(step.at);
+  return step.inferred ? `${step.label} by ${when}, inferred from a later stage.` : `${step.label} at ${when}.`;
+}
+
+// ---------------------------------------------------------------------------
+// The words of what waits in a fold of the campaign page (review 2026-12-05,
+// objects-8). Seven folds of equal weight said nothing about where the open
+// work is. Each fold that holds work states it in the header row.
+// ---------------------------------------------------------------------------
+
+/** The investigations of a campaign that waits on a decision. "Wait on the
+ *  decision" read as an order beside the fold title (walk 3, objects-x15). */
+export const FOLD_WAITS_DECISION = 'Waits on your decision';
+
+/** "2 wait on you": the investigations beyond the authorization that wait. */
+export function foldWaitsOnYou(n: number): string | null {
+  return n > 0 ? `${n.toLocaleString()} ${n === 1 ? 'waits' : 'wait'} on you` : null;
+}
+
+/** "1 needs more info": the related investigations with that verdict. */
+export function foldNeedsMoreInfo(n: number): string | null {
+  return n > 0 ? `${n.toLocaleString()} ${n === 1 ? 'needs' : 'need'} more info` : null;
+}
+
+/** "1 open lead waits": the open leads of the campaign. */
+export function foldOpenLeads(n: number): string | null {
+  return n > 0 ? `${n.toLocaleString()} open ${n === 1 ? 'lead waits' : 'leads wait'}` : null;
+}
+
+/** The tail of an exclusion that is no longer in force: the investigation
+ *  is a member of the campaign again. The undo of an exclusion writes no
+ *  change of its own, so Changes listed the exclusion and the table still
+ *  showed the investigation, with no word between them (review 2026-12-05,
+ *  objects-4). */
+export const EXCLUSION_LIFTED = 'The exclusion is no longer in force. The investigation is in the campaign again.';
+
+/** The ids of the changes "excluded" that no longer hold: the newest
+ *  exclusion of an investigation that the campaign holds again, with no
+ *  later inclusion that states it. */
+export function liftedExclusions(
+  changes: readonly CampaignChange[],
+  members: ReadonlySet<string>,
+  excluded: ReadonlySet<string>,
+): Set<number> {
+  const out = new Set<number>();
+  const seen = new Set<string>();
+  // Newest first, as the server sends the changes. Sort to be sure.
+  const ordered = [...changes].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  for (const c of ordered) {
+    const runId = typeof c.detail?.runId === 'string' ? c.detail.runId : null;
+    if (!runId || seen.has(runId)) continue;
+    if (c.type === 'included') {
+      seen.add(runId);
+      continue;
+    }
+    if (c.type !== 'excluded') continue;
+    seen.add(runId);
+    if (members.has(runId) && !excluded.has(runId)) out.add(c.id);
+  }
+  return out;
+}
+
+/** The line under the title of the Campaigns page: the count and its
+ *  window. "3 campaigns at any age. 1 waits on you." The list holds the
+ *  open and the ended campaigns. The word "active" is a store term: the
+ *  head called an ended campaign active above a row that read "Ended"
+ *  (review 2026-12-06, shell-f2). */
+export function campaignsSentence(total: number, waiting: number): string {
+  const head = `${plural(total, 'campaign')} at any age.`;
+  if (total === 0) return head;
+  return `${head} ${waiting === 0 ? 'None waits on you.' : `${waiting.toLocaleString()} ${waiting === 1 ? 'waits' : 'wait'} on you.`}`;
+}
+
+/** The detail of a campaign row on Needs you, with the server sentence
+ *  "Stage reached: <stage>." taken off its start when the row shows the
+ *  stage chip of that same stage. The row stated the stage three times: the
+ *  chip, the meter and this sentence (seam X5). The match is exact: a
+ *  sentence of another stage, a detail with no stage sentence, or a row with
+ *  no stage chip keeps its words. The server writes the sentence in
+ *  soc_ai/campaigns/words.py stage_sentence. */
+export function detailWithoutStage(detail: string, stage: CampaignStage | null | undefined): string {
+  if (!stage || !(stage in STAGE_LABEL)) return detail;
+  const sentence = `Stage reached: ${STAGE_LABEL[stage]}.`;
+  const text = detail.trimStart();
+  if (!text.startsWith(sentence)) return detail;
+  return text.slice(sentence.length).trimStart();
+}
+
+/** The words of the back link. A host page is named by its machine: the
+ *  link read "Host", one letter from "Hosts" (walk 4, objects-y2). The name
+ *  of a party of the campaign comes first, then the address of the key. A
+ *  key that holds no address keeps the word "Host". */
+export function backLabel(
+  back: { path: string; label: string },
+  parties: readonly { machineKey: string; name: string | null; addresses: string[] }[],
+): string {
+  const m = back.path.split(/[?#]/, 1)[0].match(/\/hosts\/([^/]+)\/?$/);
+  if (!m) return back.label;
+  let key: string;
+  try {
+    key = decodeURIComponent(m[1]);
+  } catch {
+    return back.label;
+  }
+  const party = parties.find((p) => p.machineKey === key);
+  if (party) return partyName(party);
+  if (key.startsWith('ip:')) return key.slice(3);
+  return isMachineKey(key) ? back.label : key;
 }

@@ -329,16 +329,28 @@ describe('Operate hunt-catalog panel', () => {
     expect(within(rows[1]).getByText(/fired 0 · fresh 0 · handled 0/)).toBeInTheDocument();
   });
 
-  it('shows the blind marker on the blind row only, with the telemetry-absent tooltip', async () => {
+  // Review 2026-12-05, shell-r3: the blind row said "live, blind on the last
+  // run" and wore a "Blind" chip as well, and 15 amber chips stacked down
+  // Status. The status says it once, and the line of the group counts the
+  // blind analytics once in amber.
+  it('says blind once on the blind row, with the telemetry-absent tooltip, and counts it on the group line', async () => {
     mount();
     await screen.findByText(SPECS[1].title);
     const rows = screen.getAllByRole('listitem');
-    const blind = within(rows[1]).getByTitle(/precondition matched nothing on the last sweep/i);
-    expect(blind).toHaveTextContent(/blind/i);
-    expect(blind.getAttribute('title')).toMatch(/is absent\. This is not a clean result/i);
-    expect(within(rows[0]).queryByTitle(/precondition matched nothing/i)).toBeNull();
-    expect(within(rows[2]).queryByTitle(/precondition matched nothing/i)).toBeNull();
-    expect(within(rows[3]).queryByTitle(/precondition matched nothing/i)).toBeNull();
+    const blind = within(rows[1]).getByTitle(/newest run matched nothing that this analytic reads/i);
+    expect(blind).toHaveTextContent('live, blind on the last run');
+    // One meaning of blind (lab round 2026-11-22, AN2).
+    expect(blind.getAttribute('title')).toMatch(
+      /^Blind: the grid holds no event of the type that this analytic reads\./,
+    );
+    // No second statement of the same state on the row.
+    expect(within(rows[1]).queryByTitle(/precondition matched nothing on the last sweep/i)).toBeNull();
+    expect(within(rows[1]).getAllByText(/blind/i)).toHaveLength(1);
+    for (const i of [0, 2, 3]) {
+      expect(within(rows[i]).queryByTitle(/matched nothing/i)).toBeNull();
+    }
+    expect(screen.getByTestId('method-query').textContent).toContain('· 1 blind on the last sweep');
+    expect(screen.getByTestId('group-waits').className).toContain('text-warn');
   });
 
   // A spec whose exclusions read a field the grid does not always carry
@@ -351,7 +363,7 @@ describe('Operate hunt-catalog panel', () => {
     await screen.findByText(SPECS[4].title);
     const rows = screen.getAllByRole('listitem');
     const marker = within(rows[4]).getByText(/5240 undecided/);
-    expect(marker).toHaveStyle({ color: '#f5a623' });
+    expect(marker.closest('[data-tone]')?.getAttribute('data-tone')).toBe('waits');
     const title = marker.closest('[title]')?.getAttribute('title') ?? '';
     expect(title).toMatch(/did not match them and did not rule them out/i);
     expect(title).toMatch(/not a clean result/i);
@@ -373,7 +385,7 @@ describe('Operate hunt-catalog panel', () => {
     // The zeros this marker exists to contradict, on the same row.
     expect(within(rows[5]).getByText(/fired 0 · fresh 0 · handled 0/)).toBeInTheDocument();
     const marker = within(rows[5]).getByText(/12 unattributed/);
-    expect(marker).toHaveStyle({ color: '#f5a623' });
+    expect(marker.closest('[data-tone]')?.getAttribute('data-tone')).toBe('waits');
     const title = marker.closest('[title]')?.getAttribute('title') ?? '';
     expect(title).toMatch(/could not group into a scope/i);
     expect(title).toMatch(/reached no hunt/i);
@@ -393,7 +405,7 @@ describe('Operate hunt-catalog panel', () => {
     const rows = screen.getAllByRole('listitem');
     expect(within(rows[6]).getByText(/fired 4 · fresh 9 · handled 1/)).toBeInTheDocument();
     const marker = within(rows[6]).getByText(/460 truncated/);
-    expect(marker).toHaveStyle({ color: '#f5a623' });
+    expect(marker.closest('[data-tone]')?.getAttribute('data-tone')).toBe('waits');
     const title = marker.closest('[title]')?.getAttribute('title') ?? '';
     expect(title).toMatch(/limit of scope buckets/i);
     expect(title).toMatch(/counts on this row are minimums/i);
@@ -411,8 +423,9 @@ describe('Operate hunt-catalog panel', () => {
     mount();
     await screen.findByText(SPECS[0].title);
     const rows = screen.getAllByRole('listitem');
-    const marker = within(rows[0]).getByText(/shadow ×2/);
-    expect(marker).toHaveStyle({ color: '#f5a623' });
+    const marker = within(rows[0]).getByText(/Shadow ×2/);
+    // The waits tone of the design system: amber, a fact the operator acts on.
+    expect(marker.closest('[data-tone]')?.getAttribute('data-tone')).toBe('waits');
     const title = marker.closest('[title]')?.getAttribute('title') ?? '';
     expect(title).toMatch(/toward fresh/i);
     expect(title).toMatch(/never toward fired/i);
@@ -432,7 +445,7 @@ describe('Operate hunt-catalog panel', () => {
     // exception class (dogfood 2026-10-19 H1-D21).
     const err = within(rows[2]).getByTestId('last-run-failed');
     expect(err.getAttribute('title')).toBe('The application log holds the reason.');
-    expect(err).toHaveTextContent('last run failed 1h ago');
+    expect(err).toHaveTextContent('Last run failed 1h ago');
     expect(within(rows[2]).queryByText(/last fired/i)).toBeNull();
     expect(within(rows[2]).queryByText(/last swept/i)).toBeNull();
     // NEGATIVE CONTROL. A row whose last run worked wears no chip.
@@ -447,6 +460,29 @@ describe('Operate hunt-catalog panel', () => {
     expect(legend.textContent).toContain('fired: a live sweep matched and wrote an observation.');
     expect(legend.textContent).toContain('fresh: a match no observation had covered.');
     expect(legend.textContent).toContain('handled: a match an earlier observation already covered.');
+  });
+
+  // Lab round 2026-11-22, AN2. Status showed "blind" on seven rows and the
+  // bell said "The grid refused the query" for the same analytics. The
+  // legend of the query block did not define the word.
+  it('defines blind and failed in the legend, and words each case apart on its row', async () => {
+    mount();
+    await screen.findByText(SPECS[0].title);
+    const legend = screen.getByTestId('counts-legend');
+    expect(legend.textContent).toContain(
+      'blind: the grid holds no event of the type that this analytic reads. ' +
+        'A zero then does not show a clean grid.',
+    );
+    expect(legend.textContent).toContain(
+      'failed: the grid refused the query, or it did not answer. The run read no document.',
+    );
+    const rows = screen.getAllByRole('listitem');
+    // The blind row: the blind word and no failed word.
+    expect(within(rows[1]).getByText(/blind on the last run/)).toBeInTheDocument();
+    expect(within(rows[1]).queryByTestId('last-run-failed')).toBeNull();
+    // NEGATIVE CONTROL. The refused row: the failed word and no blind word.
+    expect(within(rows[2]).getAllByText(/last run failed/).length).toBeGreaterThan(0);
+    expect(within(rows[2]).queryByText(/blind/)).toBeNull();
   });
 
   // Operate counted sweeps over 24 h beside a Hunts page that counted hits
@@ -479,7 +515,7 @@ describe('Operate hunt-catalog panel', () => {
     // The bare green tag, no qualifier: ON's newest trail row is one interval
     // old, which is a loop that is landing on schedule.
     const tag = await screen.findByText(/^sweeps on$/i);
-    expect(tag).toHaveStyle({ color: '#3fb950' });
+    expect(tag.closest('[data-tone]')?.getAttribute('data-tone')).toBe('ok');
     expect(screen.getByText(/every hour/)).toBeInTheDocument();
     expect(screen.getByText(/looks back 24 h/)).toBeInTheDocument();
     expect(screen.getByText(/last sweep 1h ago/i)).toBeInTheDocument();
@@ -495,7 +531,7 @@ describe('Operate hunt-catalog panel', () => {
     vi.mocked(getHuntCatalog).mockResolvedValue({ ...ON, last_sweep_at: iso(3 * 24 * HOUR) });
     mount();
     const tag = await screen.findByText(/^sweeps on, overdue$/i);
-    expect(tag).toHaveStyle({ color: '#f5a623' });
+    expect(tag.closest('[data-tone]')?.getAttribute('data-tone')).toBe('waits');
     expect(screen.queryByText(/^sweeps on$/i)).toBeNull();
     // The cadence and the stale timestamp stay on the line: they are how the
     // operator sizes the gap.
@@ -507,7 +543,7 @@ describe('Operate hunt-catalog panel', () => {
     vi.mocked(getHuntCatalog).mockResolvedValue({ ...ON, last_sweep_at: null });
     mount();
     const tag = await screen.findByText(/^sweeps on, no sweep recorded yet$/i);
-    expect(tag).toHaveStyle({ color: '#f5a623' });
+    expect(tag.closest('[data-tone]')?.getAttribute('data-tone')).toBe('waits');
     expect(screen.queryByText(/^sweeps on$/i)).toBeNull();
     // The tag already says it; a trailing "last sweep never" would say it twice.
     expect(screen.queryByText(/last sweep never/i)).toBeNull();
@@ -569,7 +605,7 @@ describe('Operate hunt-catalog panel', () => {
   it('links to the analytic hits', async () => {
     mount();
     const link = await screen.findByRole('link', { name: /open analytic hits/i });
-    expect(link).toHaveAttribute('href', '/hunts');
+    expect(link).toHaveAttribute('href', '/hunts?tab=analytics#analytic-hits');
   });
 
   it('names a failed read instead of sitting on "Reading" forever', async () => {
@@ -707,7 +743,7 @@ describe('Operate hunt-catalog panel — profile specs', () => {
     expect(within(row).getByText(/blind 251/)).toBeTruthy();
     expect(within(row).getByText(/last run 1h ago/)).toBeTruthy();
     // An unscored spec is marked, in amber, rather than reading as quiet.
-    expect(within(row).getByText('unscored')).toBeTruthy();
+    expect(within(row).getByText('Unscored')).toBeTruthy();
     // None of the catalog sweep's vocabulary may appear on this row.
     expect(within(row).queryByText(/last swept/)).toBeNull();
     expect(within(row).queryByText(/not yet swept/)).toBeNull();

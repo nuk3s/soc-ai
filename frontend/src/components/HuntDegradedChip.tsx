@@ -16,8 +16,8 @@ export function HuntDegradedChip({ note, testId }: { note?: string | null; testI
   return (
     <span
       data-testid={testId ?? 'hunt-degraded'}
-      className="inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-chip border px-1.5 py-px text-[9.5px] font-semibold tracking-[.02em]"
-      style={{ color: '#f5a623', borderColor: 'rgba(245,166,35,.4)', background: 'rgba(245,166,35,.09)' }}
+      className="inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-chip border px-1.5 py-px text-micro font-semibold tracking-[.02em]"
+      style={{ color: 'rgb(var(--warn))', borderColor: 'rgba(245,166,35,.4)', background: 'rgba(245,166,35,.09)' }}
       title={note || DEGRADED_FALLBACK_NOTE}
     >
       <AlertTriangle size={9} strokeWidth={2.5} />

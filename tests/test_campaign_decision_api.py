@@ -607,6 +607,14 @@ def test_the_campaign_states_its_decision_its_wait_and_its_changes(client: TestC
     }
     (row,) = client.get("/api/v1/campaigns").json()["rows"]
     assert (row["decision"], row["waitsSince"]) == ("closed", None)
+    # Walk 3, objects-x8: the decided row states its receipt: who, when and
+    # the reason of the close.
+    assert row["decided"] == {
+        "type": "closed",
+        "reason": "test_over",
+        "by": "anonymous",
+        "at": closed["decision"]["at"],
+    }
 
     reopened = client.post(f"/api/v1/campaigns/{campaign_id}/reopen", json={}).json()
     assert reopened["decision"] is None
@@ -615,6 +623,8 @@ def test_the_campaign_states_its_decision_its_wait_and_its_changes(client: TestC
     assert reopened["waitsSince"] > reopened["firstEvent"]
     (row,) = client.get("/api/v1/campaigns").json()["rows"]
     assert (row["decision"], row["waitsSince"]) == (None, reopened["waitsSince"])
+    # NEGATIVE CONTROL: a campaign with no decision has no receipt.
+    assert row["decided"] is None
 
 
 def test_the_link_of_a_member_investigation_and_the_host_page_state_the_decision(
@@ -628,3 +638,89 @@ def test_the_link_of_a_member_investigation_and_the_host_page_state_the_decision
     assert {r["campaign"]["decision"] for r in page["rows"]} == {"closed"}
     (host,) = client.get("/api/v1/hosts/agent:a1").json()["campaigns"]
     assert (host["id"], host["decision"]) == (campaign_id, "closed")
+
+
+# ── The close as a false positive (CB2) ────────────────────────────────────
+
+
+def test_the_close_route_takes_each_reason_of_the_store() -> None:
+    from typing import get_args
+
+    from soc_ai.api.webui.routes_campaigns import CloseIn
+    from soc_ai.campaigns import decisions
+
+    assert get_args(CloseIn.model_fields["reason"].annotation) == tuple(decisions.REASONS)
+
+
+def test_a_close_as_a_false_positive_states_the_close_before_the_story(
+    client: TestClient,
+) -> None:
+    campaign_id = _seed_campaign(client)
+    url = f"/api/v1/campaigns/{campaign_id}"
+    before = client.get(url).json()["bottomLine"]
+    with patch(_ACK_PATH, AsyncMock()) as ack:
+        res = _close(client, campaign_id, reason="false_positive", note="A faulty rule.")
+    assert res.status_code == 200, res.text
+    out = res.json()
+    assert (out["decision"]["type"], out["decision"]["reason"]) == ("closed", "false_positive")
+    day = out["decision"]["at"][:10]
+    assert out["bottomLine"] == (
+        f"The analyst closed this campaign as a false positive on {day}. soc-ai reported: {before}"
+    )
+    assert client.get(url).json()["bottomLine"] == out["bottomLine"]
+    assert _changes(client, campaign_id)[-1] == (
+        "decided",
+        {"decision": "closed", "reason": "false_positive", "by": "anonymous", "acknowledge": False},
+    )
+
+    # The close changes no verdict, and a close with no acknowledge writes
+    # nothing to Security Onion.
+    async def verdicts(db: Any) -> set[str]:
+        return set((await db.scalars(select(Investigation.verdict))).all())
+
+    assert _do(client, verdicts) == {"true_positive"}
+    ack.assert_not_called()
+    # Open again clears the close, and the bottom line reads as before.
+    reopened = client.post(f"{url}/reopen", json={}).json()
+    assert reopened["bottomLine"] == before
+
+
+def test_a_close_with_each_other_reason_keeps_the_bottom_line(client: TestClient) -> None:
+    campaign_id = _seed_campaign(client)
+    url = f"/api/v1/campaigns/{campaign_id}"
+    before = client.get(url).json()["bottomLine"]
+    for reason in ("handled_outside", "accepted_risk", "test_over"):
+        res = _close(client, campaign_id, reason=reason)
+        assert res.status_code == 200, res.text
+        assert (res.json()["decision"]["reason"], res.json()["bottomLine"]) == (reason, before)
+        assert client.post(f"{url}/reopen", json={}).status_code == 200
+
+
+# ── The Investigations list of one campaign (CB5) ──────────────────────────
+
+
+def test_the_investigations_list_keeps_the_investigations_of_one_campaign(
+    client: TestClient,
+) -> None:
+    from tests.test_campaign_facts import ACTOR_2, TARGET_2
+
+    campaign_id = _seed_campaign(client)
+
+    async def other(db: Any) -> str:
+        return await seed_run(db, "alert-0099", src=ACTOR_2, dst=TARGET_2, event_hours_ago=1)
+
+    outside = _do(client, other)
+    detail = client.get(f"/api/v1/campaigns/{campaign_id}").json()
+    held = {m["runId"] for m in detail["members"] if not m["verdictDiffers"]}
+    assert len(held) == 3
+    page = client.get("/api/v1/investigations", params={"campaign": campaign_id}).json()
+    # The list holds the investigations that the fold "Investigations" counts.
+    assert {r["id"] for r in page["rows"]} == held
+    assert page["total"] == 3
+    # The negative controls: a run of no campaign stays out, the list with
+    # no filter keeps it, and an unknown campaign keeps no run.
+    assert outside not in {r["id"] for r in page["rows"]}
+    every = client.get("/api/v1/investigations").json()
+    assert outside in {r["id"] for r in every["rows"]}
+    none = client.get("/api/v1/investigations", params={"campaign": 999}).json()
+    assert (none["rows"], none["total"]) == ([], 0)

@@ -4,6 +4,7 @@ import { CollapseChevron } from '../components/Panel';
 import { ErrorState, LoadingState } from '../components/States';
 import { type ApiKeyField, clearApiKey, getApiKeys, saveApiKey } from '../lib/api';
 import { useAsync } from '../lib/useAsync';
+import { Button } from '../components/ui/Button';
 
 /** The API keys that apply only after a restart. misp_api_key is the one
  * hot=False key in soc_ai/store/config_overrides.py: the MISP client is built
@@ -85,27 +86,27 @@ export function ApiKeysPanel({
   };
 
   return (
-    <div id="api-keys" className="mb-[22px] scroll-mt-6">
+    <div id="api-keys" className="mb-6 scroll-mt-6">
       <div className="mb-1 flex items-center gap-2">
-        <div className="text-[15px] font-semibold">API keys</div>
+        <div className="text-lead font-semibold">API keys</div>
         {onToggleCollapse && (
           <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} label="Toggle API keys" />
         )}
       </div>
       {!collapsed && (
       <>
-      <div data-testid="api-keys-intro" className="mb-3 text-[12.5px] leading-[1.5] text-dim">
+      <div data-testid="api-keys-intro" className="mb-3 text-body leading-[1.5] text-dim">
         The list holds the keys for the enrichment feeds, the online lookups and the page read tool.
         soc-ai stores each key encrypted. soc-ai never shows a key again. Most keys apply live. The
         MISP key applies after a restart.{' '}
         <HelpText text="The Shodan key and the GreyNoise key also need the switch in Settings > Online enrichment." />
       </div>
       {storeHint && (
-        <div data-testid="api-keys-store-hint" role="note" className="mb-3 text-[12px] leading-[1.5] text-warn">
+        <div data-testid="api-keys-store-hint" role="note" className="mb-3 text-meta leading-[1.5] text-warn">
           {storeHint}
         </div>
       )}
-      <div className="overflow-hidden rounded-card border border-border bg-surface-1">
+      <div className="overflow-hidden rounded-panel border border-border bg-surface-1">
         {loading && !data && <LoadingState />}
         {error && (
           <div className="p-3">
@@ -116,30 +117,30 @@ export function ApiKeysPanel({
           const editing = editKey === k.key;
           const m = msg?.key === k.key ? msg : null;
           return (
-            <div key={k.key} data-setting-key={`apikey:${k.key}`} className="border-b border-border-faint px-[15px] py-3 last:border-0">
+            <div key={k.key} data-setting-key={`apikey:${k.key}`} className="border-b border-border-faint px-4 py-3 last:border-0">
               <div className="flex items-center gap-3">
                 <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-medium">{k.label}</div>
-                  <div className="mt-0.5 text-[11.5px] leading-[1.4] text-faint">
+                  <div className="text-body font-medium">{k.label}</div>
+                  <div className="mt-0.5 text-meta leading-[1.4] text-faint">
                     <HelpText text={k.help} />
                   </div>
                 </div>
                 <span
-                  className="flex-none rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                  className="flex-none rounded-chip px-1.5 py-0.5 text-micro font-semibold"
                   style={{
-                    background: k.isSet ? 'rgba(63,185,80,.15)' : 'rgba(139,148,163,.12)',
-                    color: k.isSet ? '#3fb950' : '#8b94a3',
+                    background: k.isSet ? 'rgb(var(--success) / .15)' : 'rgb(var(--dim) / .12)',
+                    color: k.isSet ? 'rgb(var(--success))' : 'rgb(var(--dim))',
                   }}
                 >
                   {k.isSet ? 'Set' : 'Not set'}
                 </span>
                 {k.source !== 'unset' && (
-                  <span className="flex-none rounded border border-border px-1.5 py-0.5 text-[10px] font-semibold text-faint">
+                  <span className="flex-none rounded-chip border border-border px-1.5 py-0.5 text-micro font-semibold text-faint">
                     {k.source}
                   </span>
                 )}
                 {!editing && (
-                  <button
+                  <Button
                     onClick={() => {
                       setEditKey(k.key);
                       setValue('');
@@ -148,40 +149,35 @@ export function ApiKeysPanel({
                     }}
                     disabled={k.can_store === false}
                     title={k.can_store === false ? (storeHint ?? undefined) : undefined}
-                    className="flex-none rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-text hover:border-accent disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {k.isSet ? 'Replace' : 'Set'}
-                  </button>
+                  </Button>
                 )}
                 {!editing && k.isSet && pendingClear === k.key && (
                   <>
-                    <button
+                    <Button variant="danger"
                       onClick={() => {
                         void clear(k.key);
                       }}
                       disabled={busy}
-                      className="flex-none rounded-[7px] border border-danger px-[11px] py-[5px] text-[11.5px] font-semibold text-danger hover:bg-[rgba(240,68,56,.12)] disabled:opacity-50"
                     >
                       Confirm clear
-                    </button>
-                    <button
+                    </Button>
+                    <Button variant="quiet"
                       onClick={() => setPendingClear(null)}
                       disabled={busy}
-                      className="flex-none rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-dim hover:text-text disabled:opacity-50"
                     >
                       Cancel
-                    </button>
+                    </Button>
                   </>
                 )}
                 {!editing && k.isSet && pendingClear !== k.key && (
-                  <button
+                  <Button variant="danger"
                     onClick={() => setPendingClear(k.key)}
                     disabled={busy}
-                    className="flex-none rounded-[7px] border px-[11px] py-[5px] text-[11.5px] font-semibold text-danger hover:bg-[rgba(240,68,56,.12)] disabled:opacity-50"
-                    style={{ borderColor: 'rgba(240,68,56,.3)' }}
                   >
                     Clear
-                  </button>
+                  </Button>
                 )}
               </div>
               {editing && (
@@ -192,27 +188,25 @@ export function ApiKeysPanel({
                     value={value}
                     onChange={(e) => setValue(e.target.value)}
                     placeholder="Paste the key here"
-                    className="w-[260px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-[12.5px] text-text outline-none focus:border-accent"
+                    className="w-[260px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent"
                   />
-                  <button
+                  <Button variant="primary"
                     onClick={() => {
                       void save(k.key);
                     }}
                     disabled={busy || !value.trim()}
-                    className="rounded-[7px] border border-accent px-[11px] py-1.5 text-[12px] font-semibold text-accent disabled:opacity-50"
                   >
                     {busy ? 'Saving' : 'Save'}
-                  </button>
-                  <button
+                  </Button>
+                  <Button variant="quiet"
                     onClick={cancel}
-                    className="rounded-[7px] border border-border-strong px-[11px] py-1.5 text-[12px] font-semibold text-dim hover:text-text"
                   >
                     Cancel
-                  </button>
+                  </Button>
                 </div>
               )}
               {m && (
-                <div className="mt-1.5 text-[11.5px]" style={{ color: m.ok ? '#3fb950' : '#f04438' }}>
+                <div className="mt-1.5 text-meta" style={{ color: m.ok ? 'rgb(var(--success))' : 'rgb(var(--danger))' }}>
                   {m.text}
                 </div>
               )}

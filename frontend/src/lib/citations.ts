@@ -1,4 +1,4 @@
-import { toolWords } from './headline';
+import { citationWords, toolLabel } from './toolLabels';
 import { utcTimesInText } from './timeRange';
 
 // ---------------------------------------------------------------------------
@@ -18,7 +18,7 @@ const FIELD_WORDS: Record<string, string> = {
   payload: 'Payload',
   message: 'Message',
   rule_name: 'Rule name',
-  signature_severity: 'Rule metadata severity',
+  signature_severity: 'Rule severity',
   metadata_tags: 'Rule tags',
   severity_label: 'Alert severity',
   alert_action: 'Alert action',
@@ -144,12 +144,14 @@ export function findingCitation(raw: string): FindingCitation {
   const text = raw.trim();
   const tool = text.match(/^(t_[a-z0-9_]+)\b[:\s]*(.*)$/);
   if (tool) {
-    const words = toolWords(tool[1]).replace(/^the /, '');
-    const head = words.charAt(0).toUpperCase() + words.slice(1);
+    const head = toolLabel(tool[1]);
     return {
       kind: 'text',
+      // The words of the one citation reader (lib/toolLabels citationWords),
+      // so a tool and its argument read in one form on every page (seam
+      // X6). A form that reader leaves alone keeps the words of the tool.
       // A time in the citation reads in the UTC form of the page (F15).
-      label: utcTimesInText(tool[2] ? `${head}: ${tool[2]}` : head),
+      label: citationWords(text) ?? utcTimesInText(tool[2] ? `${head}: ${tool[2]}` : head),
       title: `A tool result that the finding cites. It names no single document. The finding wrote: ${text}`,
     };
   }

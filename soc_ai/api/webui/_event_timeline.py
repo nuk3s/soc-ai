@@ -33,6 +33,7 @@ from soc_ai.event_time import (
     WAVE_GAP_MINUTES,
     Point,
     as_utc,
+    context_documents,
     document_label,
     duration_end,
     group_waves,
@@ -225,8 +226,7 @@ class DocumentIndex:
         """The alert and every document list of an enriched alert context."""
         self.add_fields(payload.get("alert"))
         for name in STORED_DOCUMENT_LISTS:
-            items = payload.get(name)
-            for item in items if isinstance(items, list) else []:
+            for item in context_documents(payload, name):
                 self.add_fields(item)
 
     def add_hit(self, hit: Mapping[str, Any]) -> None:

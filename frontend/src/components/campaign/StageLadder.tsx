@@ -11,7 +11,7 @@ import {
 } from '../../lib/campaignWords';
 import { STAGE_COLOR, stageRank } from '../../lib/campaignViz';
 import { utcStamp } from '../../lib/timeRange';
-import { Panel } from '../Panel';
+import { Panel, PanelHeader } from '../Panel';
 import { runHref } from './shared';
 import { UtcTime } from '../UtcTime';
 
@@ -33,8 +33,10 @@ export function StageLadder({ ladder }: { ladder: CampaignLadderStep[] }) {
   const byStage = new Map(ladder.map((s) => [s.stage, s]));
   return (
     <Panel>
-      <div className="px-[15px] pb-3 pt-2.5">
-        <div className="mb-2 text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint">Stage ladder</div>
+      {/* The title has the style of Timeline and Attack graph: the page has
+          one style of section title (review 2026-12-05, R6). */}
+      <PanelHeader title="Stage ladder" />
+      <div className="px-4 pb-3 pt-3">
         <ol data-testid="stage-ladder" className="relative grid grid-cols-5 gap-x-3">
           {/* The rail behind the five steps. */}
           <span aria-hidden className="absolute left-[9px] right-[9px] top-[9px] h-px bg-border-strong" />
@@ -54,14 +56,14 @@ export function StageLadder({ ladder }: { ladder: CampaignLadderStep[] }) {
               >
                 <span
                   aria-hidden
-                  className={`flex h-[19px] w-[19px] items-center justify-center rounded-full font-mono text-[10px] font-semibold ${
+                  className={`flex h-[19px] w-[19px] items-center justify-center rounded-full font-mono text-micro font-semibold ${
                     reached ? '' : implied ? 'border-2 bg-surface-1 text-text-2' : 'border border-ghost bg-surface-1 text-faint'
                   }`}
                   style={
                     reached
                       ? {
                           background: STAGE_COLOR[stage],
-                          color: stageRank(stage) >= 2 ? '#0b0e13' : '#e6e9ef',
+                          color: stageRank(stage) >= 2 ? 'rgb(var(--surface-1))' : 'rgb(var(--text))',
                           boxShadow: '0 0 0 3px rgb(var(--surface-1))',
                         }
                       : implied
@@ -72,37 +74,37 @@ export function StageLadder({ ladder }: { ladder: CampaignLadderStep[] }) {
                   {i + 1}
                 </span>
                 <div
-                  className={`mt-1.5 break-words text-[12.5px] leading-tight ${
+                  className={`mt-1.5 break-words text-body leading-tight ${
                     reached ? 'font-semibold text-text' : implied ? 'text-text-2' : 'text-dim'
                   }`}
                 >
                   {stageLabel(stage)}
                 </div>
                 {reached && step ? (
-                  <div className="mt-1 text-[11px] leading-snug text-dim">
+                  <div className="mt-1 text-micro leading-snug text-dim">
                     {step.headline?.trim() && (
-                      <p data-testid="ladder-headline" className="break-words text-[12px] leading-snug text-text-2">
+                      <p data-testid="ladder-headline" className="break-words text-meta leading-snug text-text-2">
                         {step.headline.trim()}
                       </p>
                     )}
                     {held ? (
                       <>
-                        <div data-testid="ladder-time" className="mt-0.5 font-mono text-[10.5px] text-text-2">
+                        <div data-testid="ladder-time" className="mt-0.5 font-mono text-micro text-text-2">
                           by <UtcTime iso={held.at} />
                         </div>
-                        <p data-testid="ladder-held" className="mt-0.5 break-words text-[10.5px] leading-snug text-faint">
+                        <p data-testid="ladder-held" className="mt-0.5 break-words text-micro leading-snug text-faint">
                           {heldByWords(held.stage)} {ownProofWords(utcStamp(step.firstAt, { seconds: true }))}
                         </p>
                       </>
                     ) : (
-                      <div data-testid="ladder-time" className="mt-0.5 font-mono text-[10.5px] text-text-2">
+                      <div data-testid="ladder-time" className="mt-0.5 whitespace-nowrap font-mono text-micro text-text-2">
                         <UtcTime iso={step.firstAt} />
                       </div>
                     )}
                     {step.evidence?.label?.trim() && (
                       <div
                         data-testid="ladder-evidence"
-                        className="mt-0.5 break-words font-mono text-[10.5px] leading-snug text-faint"
+                        className="mt-0.5 break-words font-mono text-micro leading-snug text-faint"
                       >
                         {step.evidence.label.trim()}
                       </div>
@@ -117,16 +119,16 @@ export function StageLadder({ ladder }: { ladder: CampaignLadderStep[] }) {
                     )}
                   </div>
                 ) : held ? (
-                  <div className="mt-1 text-[11px] leading-snug text-dim">
-                    <div data-testid="ladder-time" className="font-mono text-[10.5px] text-text-2">
+                  <div className="mt-1 text-micro leading-snug text-dim">
+                    <div data-testid="ladder-time" className="font-mono text-micro text-text-2">
                       by <UtcTime iso={held.at} />
                     </div>
-                    <p data-testid="ladder-held" className="mt-0.5 break-words text-[10.5px] leading-snug text-faint">
+                    <p data-testid="ladder-held" className="mt-0.5 break-words text-micro leading-snug text-faint">
                       {NO_OWN_PROOF} {heldByWords(held.stage)}
                     </p>
                   </div>
                 ) : (
-                  <div className="mt-1 text-[11px] text-faint">{NOT_SEEN}</div>
+                  <div className="mt-1 text-micro text-faint">{NOT_SEEN}</div>
                 )}
               </li>
             );

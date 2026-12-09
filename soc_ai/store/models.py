@@ -183,6 +183,10 @@ class Investigation(Base):
     # the Dashboard's "N pipeline errors" KPI; the row itself stays a fallback
     # (the flag is history, the ack is presentation). Migration 0021.
     error_dismissed_at: Mapped[datetime | None] = mapped_column(DateTime(), default=None)
+    # The caller of that Dismiss (migration 0077): a user name, "token:<name>"
+    # or "anonymous", the value ``identify_caller`` gives. Set and cleared with
+    # ``error_dismissed_at``. NULL on a row dismissed before migration 0077.
+    error_dismissed_by: Mapped[str | None] = mapped_column(String(64), default=None)
     # Persisted twin of ``is_pipeline_fallback(report)`` — stamped at
     # finalize/resolve (this module writes the report in both places) and
     # backfilled by migration 0028. Lets ``query_page`` aggregate the fallback /
@@ -2162,13 +2166,15 @@ class RuleDecision(Base):
     ``decision`` is ``acknowledge``: soc-ai acknowledges the open false
     positives of the rule once. Or it is ``standing``: soc-ai does that, and
     the hold ``high_stakes`` of the automatic acknowledge does not apply to a
-    later false positive of the rule until ``ends_at``. ``state`` is
+    later false positive of the rule until ``ends_at``. Or it is
+    ``leave_open``: soc-ai writes nothing to Security Onion, and the rule is
+    out of the queue until ``ends_at``. ``state`` is
     ``acknowledging`` while the background work runs, then ``done`` or
     ``failed``. ``alerts`` and ``failed`` count the acknowledges of the
     decision, and ``investigations`` the receipts. ``acknowledged`` counts the
     acknowledges under a standing decision after it. ``ended_at`` and
     ``end_cause`` (``expired``, ``analyst``, ``true_positive``) state the end
-    of a standing decision. ``detail`` holds the rest of the result.
+    of a decision with a term. ``detail`` holds the rest of the result.
     """
 
     __tablename__ = "rule_decisions"

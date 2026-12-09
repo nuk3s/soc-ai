@@ -11,6 +11,12 @@ Each time of the console renders through ``<UtcTime>`` (``data-time=
 "absolute"``) or ``<RelTime>`` (``data-time="relative"``). On each page the
 test reads every such element, and it hovers one of each type that the page
 shows. Runs only under ``-m browser``, after ``npm run build``.
+
+A time that dates a record on an object page renders through the
+``<UtcTime>`` of ``components/RelTime.tsx`` (``data-time="utc"``). It reads
+UTC with the label, and its tooltip states the age and the local time
+(round 3, H2, commit 6b5f9aa0). The lead page dates its header and its
+records so.
 """
 
 from __future__ import annotations
@@ -34,6 +40,9 @@ _UTC = r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC"
 _RELATIVE_TITLE = re.compile(rf"^(?:[A-Z][a-z]+(?: [a-z]+)? )?{_UTC}\. {_LOCAL}(?:\. .+)?$")
 # An absolute time: the local time, or the local times of both ends.
 _ABSOLUTE_TITLE = re.compile(rf"^{_LOCAL}(?: to \d{{4}}-\d{{2}}-\d{{2}} \d{{2}}:\d{{2}} \S+)?$")
+# A time that dates a record: the age, then the local time.
+_UTC_TITLE = re.compile(rf"^(?:now|\d+(?:m|h|d|mo|y) ago)\. {_LOCAL}$")
+_UTC_TEXT = re.compile(rf"^{_UTC}$")
 _ABSOLUTE_TEXT = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?.* UTC$")
 _ISO = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
 
@@ -58,12 +67,14 @@ def _pages(base: str) -> dict[str, tuple[str, set[str]]]:
     rule = next(i for i in items if i["type"] == "rule")
     return {
         "alerts": ("/alerts?range=30d", {"relative", "absolute"}),
-        "hunts": ("/hunts", {"relative", "absolute"}),
+        "hunts": ("/hunts?tab=hunts", {"relative", "absolute"}),
         "investigations": ("/investigations", {"relative"}),
         "rule": (f"/needs-you/rule/{rule['id']}", {"absolute"}),
         "campaigns": ("/campaigns", {"absolute"}),
-        "lead": (f"/leads/{lead['id']}", {"relative"}),
-        "host": (f"/hosts/{quote(jump['key'], safe='')}", {"absolute"}),
+        "lead": (f"/leads/{lead['id']}", {"relative", "utc"}),
+        # The header of the host dates its facts in UTC with the age in the
+        # hover (c76dc666), so the page shows record times too.
+        "host": (f"/hosts/{quote(jump['key'], safe='')}", {"absolute", "utc"}),
     }
 
 
@@ -78,6 +89,9 @@ def _check(page: Page, name: str, wanted: set[str]) -> None:
             continue
         if t["type"] == "relative":
             assert t["title"] and _RELATIVE_TITLE.match(t["title"]), f"{name}: {t}"
+        elif t["type"] == "utc":
+            assert _UTC_TEXT.match(t["text"]), f"{name}: {t}"
+            assert t["title"] and _UTC_TITLE.match(t["title"]), f"{name}: {t}"
         else:
             assert _ABSOLUTE_TEXT.search(t["text"]), f"{name}: {t}"
             assert t["title"] and _ABSOLUTE_TITLE.match(t["title"]), f"{name}: {t}"
@@ -88,7 +102,7 @@ def _check(page: Page, name: str, wanted: set[str]) -> None:
         one.scroll_into_view_if_needed()
         one.hover()
         title = one.get_attribute("title") or ""
-        pattern = _RELATIVE_TITLE if kind == "relative" else _ABSOLUTE_TITLE
+        pattern = {"relative": _RELATIVE_TITLE, "utc": _UTC_TITLE}.get(kind, _ABSOLUTE_TITLE)
         assert pattern.match(title), f"{name}: hover on a {kind} time read {title!r}"
 
 

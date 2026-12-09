@@ -1,12 +1,27 @@
-import { ChevronLeft, MoreHorizontal, Trash2 } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { usePageScroll } from '../lib/pageScroll';
+import { ChevronLeft, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { deleteInvestigation, getInvestigation, isNotFound } from '../lib/api';
+import { cancelHunt, deleteInvestigation, getInvestigation, isNotFound } from '../lib/api';
+import { useDemo } from '../lib/demo';
+import { useToast } from '../lib/toast';
 import { useAsync } from '../lib/useAsync';
+import { useTabTitle } from '../lib/useTabTitle';
+import { TOPBAR_NAME_CHARS } from '../lib/huntBrief';
+import { NextWaitsBar } from '../components/NextWaitsBar';
 import { InvestigationCampaignStrip } from '../components/campaign/InvestigationCampaignStrip';
-import { ErrorState, LoadingState, NotFoundState, StaleNotice, notFoundTitle } from '../components/States';
+import { ErrorState, NotFoundState, ObjectSkeleton, StaleNotice, notFoundTitle } from '../components/States';
+import { useAwaitableReload } from '../lib/useAwaitableReload';
 import { useOptionalShell } from '../shell/ShellContext';
-import { Investigation } from './Investigation';
+import { Button } from '../components/ui/Button';
+import { DataToken } from '../components/ui/Chip';
+import { Investigation, type MoreItem } from './Investigation';
+import { pageFrame } from '../components/ui/PageFrame';
+
+/** What the Delete confirm states (walk 2026-11-23, Q9). The route removes
+ *  the investigation, its events and its chat messages from the store. */
+export const DELETE_NOTE =
+  'This deletes the investigation, its timeline and its chat from soc-ai. soc-ai has no undo for this delete.';
 
 /** Investigation permalink: /investigation/:id — wide workstation layout. */
 export function InvestigationPage() {
@@ -17,7 +32,9 @@ export function InvestigationPage() {
   // A promoted finding's back-link returns to the hunt it came from. The
   // hunt page holds the finding and the other findings of the hunt.
   const fromHunt = from?.startsWith('/hunts/') ? from : null;
-  const [reloadKey, setReloadKey] = useState(0);
+  // A write on the page waits for the read that shows its result (review
+  // N6), so its receipt and the new verdict show in one render.
+  const { key: reloadKey, reload, landed } = useAwaitableReload();
   // useAsync captures pauseWhen at setup and can't see `inv` there, so track the
   // status in a ref and let pauseWhen consult it. Driving the live refresh
   // through refetchInterval (background polls) instead of a foreground `tick`
@@ -25,43 +42,131 @@ export function InvestigationPage() {
   // never wedges the view — a foreground fetch nulls data on error, which used
   // to discard the report and stop the poll loop permanently.
   const statusRef = useRef<string | undefined>(undefined);
-  const { data: inv, loading, error, lastUpdated } = useAsync(() => getInvestigation(id), [id, reloadKey], {
-    refetchInterval: 2500,
-    pauseWhen: () => {
-      const s = statusRef.current;
-      return s !== undefined && s !== 'investigating';
+  // Each read carries its address. useAsync keeps the last data through the
+  // read of a new address and through its failure, so after a link to C the
+  // page showed A under the address of C, with the writes of A, and a 404 of
+  // C showed A (review of the design refresh, X6). The page shows only the
+  // investigation that the read of its address returned. An alert es-id in
+  // the address reads the newest investigation of the alert, so that answer
+  // is the investigation of the address too (X7).
+  const { data: read, loading, error, lastUpdated } = useAsync(
+    () => getInvestigation(id).then((found) => ({ address: id, inv: found, key: reloadKey })),
+    [id, reloadKey],
+    {
+      refetchInterval: 2500,
+      pauseWhen: () => {
+        const s = statusRef.current;
+        return s !== undefined && s !== 'investigating';
+      },
     },
-  });
+  );
+  const inv = read && read.address === id ? read.inv : null;
   statusRef.current = inv?.status;
+  useEffect(() => {
+    if (read) landed(read.key);
+  }, [read, landed]);
+  useEffect(() => {
+    if (error) landed(reloadKey);
+  }, [error, reloadKey, landed]);
+  // The campaign strip leads the page. After a write on this page, its slot
+  // keeps the presence that it had at the write: an override to true
+  // positive and its undo made the strip appear above the brief, and the
+  // brief and the Undo moved 54 px down under the pointer (review N6).
+  // The freeze holds for the reads of the writes on this investigation. A
+  // move to another investigation and a refresh that the analyst asks for
+  // release it. Nothing released it, so a campaign that the write linked
+  // stayed hidden while the page showed the investigation (review
+  // 2026-12-06, triage-r5).
+  const stripAtWrite = useRef<{ id: string; shown: boolean } | null>(null);
+  useEffect(() => {
+    stripAtWrite.current = null;
+  }, [id]);
+  const onVerdictApplied = () => {
+    if (inv && stripAtWrite.current?.id !== inv.id) stripAtWrite.current = { id: inv.id, shown: !!inv.campaign };
+    return reload();
+  };
+  const refresh = () => {
+    stripAtWrite.current = null;
+    return reload();
+  };
+  const frozenStrip = inv && stripAtWrite.current?.id === inv.id ? stripAtWrite.current : null;
+  const stripCampaign = frozenStrip && !frozenStrip.shown ? null : inv?.campaign;
+  // The tab names the rule, as the title does. Every investigation tab read
+  // "Investigation" (review of the design refresh, R37). The drawer renders
+  // the report too, so the page sets the title and the report does not.
+  useTabTitle(inv?.name ?? null);
   // Where the back link goes, and the word on it: the page the analyst left,
   // with its search, from the shell. The page said "Back to Alerts" to an
   // analyst who came from Investigations. A hunt page that opened a promoted
   // finding also sends its path in the router state, and that state outlives
   // a reload. With neither, the way out is the list of investigations, which
   // holds every run, a run that does not exist included.
-  const previousPage = useOptionalShell()?.previousPage ?? null;
+  const shell = useOptionalShell();
+  const previousPage = shell?.previousPage ?? null;
+  // The top bar names the investigation with its rule, as the title does,
+  // and keeps the id in the hover text. It read "Investigation / <ULID>"
+  // (review 2026-12-05, shell-f4). A name too long for the bar keeps the id.
+  const setCrumbName = shell?.setCrumbName;
+  const crumbName = inv?.name ?? null;
+  useEffect(() => {
+    if (!setCrumbName || !crumbName || crumbName.length > TOPBAR_NAME_CHARS) return;
+    setCrumbName({ key: id ?? '', name: crumbName, title: id });
+    return () => setCrumbName(null);
+  }, [setCrumbName, id, crumbName]);
   const missing = !inv && !!error && isNotFound(error);
   const backTo = previousPage?.path ?? fromHunt ?? '/investigations';
   const backLabel = previousPage?.label ?? (fromHunt ? 'Hunt' : 'Investigations');
-  const [confirmDel, setConfirmDel] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
+  // The confirm of Delete holds the id of the investigation that the analyst
+  // opened it on. The confirm is no modal, the page body links other
+  // investigations, and the route keeps this page for each of them. The
+  // confirm of A stayed open on B and its press deleted B. Before B loaded,
+  // the press deleted A under the address of B (review of the design
+  // refresh, M2). The confirm shows while the page shows its investigation,
+  // and a change of the investigation closes it, so A, B, A opens none.
+  // The cancel of an investigation in progress or stuck. Only the Alerts
+  // drawer passed it, so a hung investigation opened from Needs you or a
+  // link had no stop on its own page (skeptic round 4).
+  const demo = useDemo();
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [confirmDel, setConfirmDel] = useState<string | null>(null);
   const [delErr, setDelErr] = useState('');
-
-  const doDelete = async () => {
+  const { toast } = useToast();
+  const shownId = useRef(id);
+  shownId.current = id;
+  useEffect(() => {
+    setConfirmDel(null);
+    setDelErr('');
+  }, [id]);
+  // The answer of a delete belongs to the investigation of the press. After
+  // a move to another investigation it moves the page nowhere and states
+  // nothing there. The press names the investigation, and the page compares
+  // the address, because an alert es-id is an address too (X7).
+  const doDelete = async (target: string, name: string) => {
+    const address = id;
     setDelErr('');
     try {
-      await deleteInvestigation(inv?.id ?? id);
-      navigate(backTo);
+      await deleteInvestigation(target);
+      if (shownId.current === address) {
+        navigate(backTo);
+        // The page goes away with the delete, so the toast states the result
+        // on the page the analyst lands on (walk 2026-11-23, Q9).
+        toast({ message: `Deleted the investigation ${name}.`, tone: 'success' });
+      }
     } catch (e) {
+      if (shownId.current !== address) return;
       setDelErr(e instanceof Error ? e.message : 'The delete failed. Only an admin can delete an investigation.');
-      setConfirmDel(false);
+      setConfirmDel(null);
     }
   };
+
+  // The place of the page on Back (lib/pageScroll.ts). The report panels
+  // render with the investigation, and the restore tries again as they grow.
+  const pageScrollRef = usePageScroll(!!inv);
 
   // Guard: no id means this route was reached without a valid investigation id.
   if (!id) {
     return (
-      <div className="px-[22px] pb-[60px] pt-[18px]">
+      <div className={pageFrame('object')}>
         <div className="mx-auto max-w-workstation">
           <ErrorState error={new Error('The URL has no investigation id.')} />
         </div>
@@ -69,117 +174,100 @@ export function InvestigationPage() {
     );
   }
 
-  return (
-    <div className="px-[22px] pb-[60px] pt-[18px]">
-      <div data-tour="investigation-header" className="mx-auto mb-4 flex max-w-workstation items-center gap-3">
-        <Link to={backTo} className="flex items-center gap-1.5 text-[12.5px] text-dim hover:text-text">
-          <ChevronLeft size={13} /> Back to {backLabel}
-        </Link>
-        <span className="text-ghost">/</span>
-        {/* The title is the rule name. The id was the title, and the rule name
-            sat in a side panel (dogfood 2026-10-06, first hour C10). The id
-            stays beside it, smaller. */}
-        <div className="min-w-0 break-words text-[14px] font-semibold" data-testid="investigation-page-title" title={inv?.name}>
-          {missing ? notFoundTitle('investigation') : inv?.name || 'Investigation'}
-        </div>
-        <span
-          data-testid="investigation-page-id"
-          title="The investigation id"
-          className="flex-none rounded-badge border border-border-2 bg-surface-1 px-2 py-0.5 font-mono text-[10.5px] text-faint"
+  // Delete lives in the overflow menu of the brief, with a confirm step. The
+  // confirm takes the place of the menu while it is open.
+  const deleteItems: MoreItem[] =
+    inv && inv.status !== 'investigating'
+      ? [
+          {
+            key: 'delete',
+            label: 'Delete investigation',
+            icon: <Trash2 size={13} />,
+            danger: true,
+            title: 'This button deletes the investigation. Only an admin can delete an investigation.',
+            onSelect: () => setConfirmDel(inv.id),
+          },
+        ]
+      : [];
+  const deleteConfirm =
+    inv && inv.status !== 'investigating' && confirmDel === inv.id ? (
+      <div className="flex items-center gap-1.5">
+        <Button
+          variant="danger"
+          icon={<Trash2 size={12} />}
+          onClick={() => {
+            void doDelete(inv.id, inv.name || inv.id);
+          }}
+          aria-describedby="delete-confirm-note"
         >
-          {inv?.id ?? id}
-        </span>
-        <div className="flex-1" />
-        {inv &&
-          (inv.status === 'investigating' ? (
-            <div className="flex items-center gap-1.5 rounded-badge border border-[rgba(75,139,245,.3)] bg-[rgba(75,139,245,.07)] px-[9px] py-[3px] font-mono text-[11.5px] text-accent">
-              <span className="h-1.5 w-1.5 animate-pulseDot rounded-full bg-accent" />
-              investigating · {inv.elapsedLabel}
-            </div>
-          ) : inv.status === 'error' ? (
-            <div className="flex items-center gap-1.5 rounded-badge border border-[rgba(240,68,56,.3)] bg-[rgba(240,68,56,.07)] px-[9px] py-[3px] font-mono text-[11.5px] text-danger">
-              <span className="h-1.5 w-1.5 rounded-full bg-danger" />
-              failed · {inv.elapsedLabel}
-            </div>
-          ) : inv.status === 'cancelled' || inv.status === 'interrupted' ? (
-            // Don't render a cancelled/interrupted run as green "complete" — it
-            // contradicted the failure banner below. Amber, with the real status.
-            <div className="flex items-center gap-1.5 rounded-badge border border-[rgba(210,153,34,.3)] bg-[rgba(210,153,34,.07)] px-[9px] py-[3px] font-mono text-[11.5px] text-[#d29922]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#d29922]" />
-              {inv.status} · {inv.elapsedLabel}
-            </div>
-          ) : (
-            <div className="flex items-center gap-1.5 rounded-badge border border-[rgba(63,185,80,.3)] bg-[rgba(63,185,80,.07)] px-[9px] py-[3px] font-mono text-[11.5px] text-success">
-              <span className="h-1.5 w-1.5 rounded-full bg-success" />
-              complete · {inv.elapsedLabel}
-            </div>
-          ))}
-        {inv && inv.status !== 'investigating' && (
-          // Delete lives in a "More" menu with a confirm step. It sat next to
-          // the status as a plain button.
-          confirmDel ? (
-            <div className="flex items-center gap-1.5">
-              <button
-                onClick={() => { void doDelete(); }}
-                className="flex items-center gap-1.5 rounded-badge border border-danger px-2.5 py-[3px] text-[11.5px] font-semibold text-danger hover:bg-[rgba(240,68,56,.12)]"
-              >
-                <Trash2 size={12} /> Confirm delete
-              </button>
-              <button
-                onClick={() => setConfirmDel(false)}
-                className="rounded-badge border border-border-strong px-2.5 py-[3px] text-[11.5px] font-semibold text-dim hover:text-text"
-              >
-                Cancel
-              </button>
-            </div>
-          ) : (
-            <div className="relative">
-              <button
-                data-testid="investigation-more"
-                onClick={() => setMoreOpen((o) => !o)}
-                aria-expanded={moreOpen}
-                aria-haspopup="menu"
-                aria-label="More actions"
-                title="More actions"
-                className="flex items-center rounded-badge border border-border-strong px-2 py-[3px] text-dim hover:text-text"
-              >
-                <MoreHorizontal size={14} />
-              </button>
-              {moreOpen && (
-                <div
-                  role="menu"
-                  className="absolute right-0 top-full z-20 mt-1 w-[220px] rounded-card border border-border-2 bg-surface-1 p-1 shadow-palette"
-                >
-                  <button
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreOpen(false);
-                      setConfirmDel(true);
-                    }}
-                    title="This button deletes the investigation. Only an admin can delete an investigation."
-                    className="flex w-full items-center gap-1.5 rounded-control px-2.5 py-1.5 text-left text-[12.5px] font-semibold text-dim hover:bg-surface-hover hover:text-danger"
-                  >
-                    <Trash2 size={12} /> Delete investigation
-                  </button>
-                </div>
-              )}
-            </div>
-          )
+          Confirm delete
+        </Button>
+        <Button variant="quiet" onClick={() => setConfirmDel(null)}>
+          Cancel
+        </Button>
+      </div>
+    ) : undefined;
+
+  return (
+    <div ref={pageScrollRef} className={pageFrame('object')}>
+      {/* The way back. The title of the page is the title of the brief, so
+          this line states it only while no investigation shows (system-5). */}
+      {/* The back row is one line of text tall, 12 px above the brief, as
+          on every object page and on the skeleton of the page: the h1
+          stands at one y before and after the load (review 2026-12-06,
+          shell-w2). */}
+      <div data-tour="investigation-header" className="mx-auto mb-3 flex min-h-5 max-w-workstation items-center gap-3">
+        <Link
+          to={backTo}
+          // The link means Back: the list opens at the place that the
+          // analyst left (lib/pageScroll.ts, triage-x4).
+          state={{ back: true }}
+          className="flex flex-none items-center gap-1.5 whitespace-nowrap text-body text-dim transition-colors duration-120 ease-out hover:text-text"
+        >
+          {/* The back link names the page and no more, as on the hunt, the
+              lead and the host page (seams 2026-12-06, S8). */}
+          <ChevronLeft size={13} /> {backLabel}
+        </Link>
+        {!inv && (
+          <>
+            <span className="text-ghost">/</span>
+            {/* While the read runs, the h1 is the h1 of the skeleton below,
+                at the y of the brief. */}
+            {!(loading && !error) && (
+              <h1 className="min-w-0 break-words text-body font-semibold" data-testid="investigation-page-title">
+                {missing ? notFoundTitle('investigation') : 'Investigation'}
+              </h1>
+            )}
+            {/* The address, while no investigation shows. The brief offers
+                the id of the investigation in its menu. */}
+            <DataToken testId="investigation-page-id" title="The investigation id" className="flex-none">
+              {id}
+            </DataToken>
+          </>
         )}
       </div>
+      {inv && inv.status !== 'investigating' && confirmDel === inv.id && (
+        <div
+          id="delete-confirm-note"
+          data-testid="delete-confirm-note"
+          className="mx-auto mb-3 max-w-workstation text-right text-meta text-text-2"
+        >
+          {DELETE_NOTE}
+        </div>
+      )}
       {delErr && (
-        <div className="mx-auto mb-3 max-w-workstation text-[12px] text-danger">{delErr}</div>
+        <div className="mx-auto mb-3 max-w-workstation text-meta text-danger">{delErr}</div>
       )}
       {/* The campaign leads the page: the campaign is the unit of work, and
           this investigation is one part of it (owner, 2026-11-14). */}
-      <InvestigationCampaignStrip campaign={inv?.campaign} className="mx-auto mb-3 max-w-workstation" />
+      <InvestigationCampaignStrip campaign={stripCampaign} className="mx-auto mb-3 max-w-workstation" />
 
 
       {/* Only on the first load — never on a poll refresh (it would remount the
           page subtree, causing the flicker + scanline reset). */}
-      {loading && !inv && (
+      {loading && !inv && !error && (
         <div className="mx-auto max-w-workstation">
-          <LoadingState label="Loading investigation" />
+          <ObjectSkeleton label="Loading investigation" back={false} />
         </div>
       )}
       {/* A 404 is an answer, not an incident: "this run doesn't exist" and "the
@@ -208,7 +296,7 @@ export function InvestigationPage() {
             // none, deliberately: retrying a 404 fails again.)
             <ErrorState
               error={error}
-              onRetry={() => setReloadKey((x) => x + 1)}
+              onRetry={() => void refresh()}
               label="this investigation"
             />
           )}
@@ -229,15 +317,38 @@ export function InvestigationPage() {
         <div className="mx-auto mb-3 max-w-workstation">
           <StaleNotice
             since={lastUpdated}
-            onRefresh={() => setReloadKey((x) => x + 1)}
+            onRefresh={() => void refresh()}
             reason="refresh-failed"
             retrying={inv.status === 'investigating'}
           />
         </div>
       )}
       {inv && (
-        <Investigation inv={inv} layout="page" onReHunt={(newId) => navigate(`/investigation/${newId}`)} onVerdictApplied={() => setReloadKey((x) => x + 1)} />
+        <Investigation
+          inv={inv}
+          layout="page"
+          onReHunt={(newId) => navigate(`/investigation/${newId}`)}
+          onVerdictApplied={onVerdictApplied}
+          menuItems={deleteItems}
+          menuReplace={deleteConfirm}
+          onCancelRun={
+            inv.status === 'investigating' && !demo
+              ? () => {
+                  const runId = inv.id;
+                  setCancellingId(runId);
+                  void cancelHunt(runId)
+                    .then(() => refresh())
+                    .catch(() => toast({ message: 'soc-ai could not cancel the investigation.', tone: 'danger' }))
+                    .finally(() => setCancellingId((cur) => (cur === runId ? null : cur)));
+                }
+              : undefined
+          }
+          cancelling={cancellingId === inv.id}
+        />
       )}
+      {/* After a decision on this page, the next item that waits on the
+          analyst (triage-5). */}
+      {inv && <NextWaitsBar currentId={inv.id} />}
     </div>
   );
 }

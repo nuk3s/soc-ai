@@ -189,7 +189,7 @@ describe('the same-flow chip on the Alerts rows (R2-I9, R2-D9)', () => {
     await screen.findAllByTestId('same-flow-chip');
     fireEvent.click(within(rowOf(NTLM)).getByTestId('same-flow-chip'));
     fireEvent.click(
-      within(screen.getByTestId('same-flow-popover')).getByRole('button', { name: `Open the report of ${WMI}` }),
+      within(screen.getByTestId('same-flow-popover')).getByRole('button', { name: `Open the investigation of ${WMI}` }),
     );
     await waitFor(() => expect(getInvestigation).toHaveBeenCalledWith('inv-wmi'));
   });
@@ -337,6 +337,8 @@ describe('the case a group is on (R2-I2)', () => {
       { timeout: 5000 },
     );
     expect(dialog.textContent).toContain(`The alert of ${TOR} is already on case ${CASE.id}. soc-ai opens no case.`);
+    // NEGATIVE CONTROL (RU3f): a press that opens no case states no undo.
+    expect(dialog.textContent).not.toContain('no undo');
     const link = within(dialog).getByRole('link', { name: `Open case ${CASE.id} in Security Onion` });
     expect(link.getAttribute('href')).toBe(CASE.url);
     expect(link.getAttribute('target')).toBe('_blank');
@@ -360,7 +362,8 @@ describe('the case a group is on (R2-I2)', () => {
     vi.mocked(getAlerts).mockResolvedValue(queueOf([mkGroup({ name: TOR, count: 1, escalatedCount: 1 })]));
     renderAlerts();
     await screen.findByText(TOR);
-    expect(within(rowOf(TOR)).queryByRole('link')).toBeNull();
+    // The one link of the row is Tune rule. The count names no case.
+    expect(within(rowOf(TOR)).queryAllByRole('link').map((a) => a.textContent)).toEqual(['Tune rule']);
     expect(within(rowOf(TOR)).getByTitle('1 alert is on a case')).toBeTruthy();
   });
 

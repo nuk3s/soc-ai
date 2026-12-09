@@ -38,6 +38,7 @@ import {
   RequestTimeoutError,
   SO_WRITE_TIMEOUT_MS,
   WRITE_TIMEOUT_NOTE,
+  ackGroup,
   assignAlert,
   escalateGroup,
   getAlertGroupEvents,
@@ -275,6 +276,74 @@ describe('a group write clears the event boxes the group ticked (RL1)', () => {
     expect(within(strip).queryByRole('button', { name: 'Assign to me' })).toBeNull();
     expect(within(strip).queryByRole('button', { name: /^Acknowledge$/ })).toBeNull();
     expect(within(strip).queryByRole('button', { name: 'Escalate to cases' })).toBeNull();
+  });
+});
+
+// Walk 2026-11-23, Q3: the analyst pressed "Acknowledge 1 group · 7 alerts".
+// For 6 s the row stayed checked and the bar offered the same press. The only
+// line of the write sat above the panel, out of view.
+describe('the bulk acknowledge states its write in the bar and on the row (walk Q3)', () => {
+  const PRESS = 'Acknowledge 1 group · 7 alerts';
+
+  /** The newest 10 s poll. The read after the answer starts a new one. */
+  async function pollNow() {
+    const calls = intervalSpy.mock.calls.filter((c) => c[1] === 10000);
+    expect(calls.length).toBeGreaterThan(0);
+    await act(async () => {
+      (calls[calls.length - 1][0] as () => void)();
+    });
+  }
+
+  async function pressAck() {
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([mkGroup({ count: 7 })]));
+    renderAlerts();
+    await screen.findByText('NTLM Session Setup');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select NTLM Session Setup' }));
+    const strip = await screen.findByTestId('list-toolbar-selection');
+    fireEvent.click(within(strip).getByRole('button', { name: PRESS }));
+  }
+
+  it('holds the press and marks the row while Security Onion has not answered', async () => {
+    let finish: (v: unknown) => void = () => {};
+    vi.mocked(ackGroup).mockReturnValue(new Promise((r) => { finish = r; }) as never);
+    await pressAck();
+
+    const strip = screen.getByTestId('list-toolbar-selection');
+    expect(within(strip).getByRole('button', { name: /^Acknowledging 1 group/ })).toBeDisabled();
+    expect(within(strip).queryByRole('button', { name: PRESS })).toBeNull();
+    expect(screen.getByTestId('group-ack-mark')).toHaveTextContent('Acknowledging');
+
+    await act(async () => {
+      finish({ acked: 7, failed: 0, total: 7, capped: false });
+    });
+    // The answer clears the selection, states the result and marks the row.
+    await waitFor(() => expect(screen.queryByTestId('list-toolbar-selection')).toBeNull());
+    expect(screen.getByTestId('group-ack-mark')).toHaveTextContent('Acknowledged');
+    expect(screen.getByText(/Acknowledged 7 alerts/)).toBeTruthy();
+    expect(ackGroup).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the mark until a list read hides the group', async () => {
+    vi.mocked(ackGroup).mockResolvedValue({ acked: 7, failed: 0, total: 7, capped: false });
+    await pressAck();
+    await waitFor(() => expect(screen.getByTestId('group-ack-mark')).toHaveTextContent('Acknowledged'));
+
+    // NEGATIVE CONTROL: the grid still lists the group with no change.
+    await pollNow();
+    expect(screen.getByTestId('group-ack-mark')).toHaveTextContent('Acknowledged');
+
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([]));
+    await pollNow();
+    await waitFor(() => expect(screen.queryByTestId('group-ack-mark')).toBeNull());
+  });
+
+  it('NEGATIVE CONTROL: a refused acknowledge leaves no mark and offers the press again', async () => {
+    vi.mocked(ackGroup).mockRejectedValue(new Error('Security Onion refused the write.'));
+    await pressAck();
+    await screen.findByText(/failed/);
+    const strip = screen.getByTestId('list-toolbar-selection');
+    expect(within(strip).getByRole('button', { name: PRESS })).toBeEnabled();
+    expect(screen.queryByTestId('group-ack-mark')).toBeNull();
   });
 });
 

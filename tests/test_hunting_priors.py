@@ -642,6 +642,48 @@ def test_the_hour_of_the_week_is_named_in_the_deployment_zone() -> None:
     utc = _rate("above", profile, _day(_WEDNESDAY, burst), tz="UTC")
     assert [(d.member, d.peak_label) for d in local.departures] == [("work", "Wednesday 16:00 EDT")]
     assert [(d.member, d.peak_label) for d in utc.departures] == [("off", "Wednesday 20:00 UTC")]
+    berlin = _rate("above", profile, _day(_WEDNESDAY, burst), tz="Europe/Berlin")
+    assert [d.peak_label for d in berlin.departures] == ["Wednesday 22:00 CEST"]
+    assert "on Wednesday 22:00 CEST is 1000 per hour" in berlin.note
+
+
+def _off_hours(newest: str | None, tz: str) -> Any:
+    seen: dict[str, Any] = {"count": 12}
+    if newest is not None:
+        seen["newest"] = newest
+    return evaluate_prior(
+        _spec(dimension="active_hours", test="outside_active_hours"),
+        profile=_hours_profile({"9": {"count": 200}, "10": {"count": 300}}),
+        observed={"19": seen},
+        role="workstation",
+        role_confidence=0.9,
+        tz=tz,
+    )
+
+
+@pytest.mark.parametrize(
+    ("tz", "newest", "label"),
+    [
+        # 19:00 local is 00:00 UTC on the next day in New York in November.
+        ("America/New_York", "2026-11-17T00:30:00Z", "19:00 EST"),
+        ("Europe/Berlin", "2026-11-16T18:30:00Z", "19:00 CET"),
+        ("UTC", "2026-11-16T19:30:00Z", "19:00 UTC"),
+    ],
+)
+def test_the_off_hours_hour_names_the_zone_of_the_setting(tz: str, newest: str, label: str) -> None:
+    """The active hours are local hours. The sentence read "around 19:00 UTC"
+    for 19:00 in New York (walk 2026-11-23, lane D9)."""
+    result = _off_hours(newest, tz)
+    (departure,) = result.departures
+    assert departure.peak_label == label
+    assert f"active around {label}. This host is not normally active then" in result.note
+
+
+def test_the_off_hours_hour_names_its_zone_with_no_document_time() -> None:
+    """The hour is the member. With no document time, the zone is the zone of
+    the setting today: EST or EDT for New York."""
+    (departure,) = _off_hours(None, "America/New_York").departures
+    assert departure.peak_label in ("19:00 EST", "19:00 EDT")
 
 
 def test_one_hour_just_over_the_bar_needs_a_second_hour() -> None:

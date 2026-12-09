@@ -65,7 +65,7 @@ describe('the executed action record', () => {
         appliedBy: 'auto-ack', appliedAt: AT },
     ]);
     expect(screen.getByTestId('action-record').textContent).toBe(
-      `✓ Executed by auto-ack at ${clockTime(AT)}`,
+      `auto-ack executed this action.${clockTime(AT)}`,
     );
   });
 
@@ -74,7 +74,7 @@ describe('the executed action record', () => {
       { id: 'a0', title: 'Escalate to case', tag: 'escalate', rationale: 'r', applied: true,
         appliedBy: 'alice', appliedAt: AT, appliedDetail: 'soc-ai created case 7.' },
     ]);
-    expect(screen.getByTestId('action-record').textContent).toContain('Executed by alice at');
+    expect(screen.getByTestId('action-record').textContent).toContain('alice executed this action.');
     expect(screen.getByText('soc-ai created case 7.')).toBeTruthy();
   });
 

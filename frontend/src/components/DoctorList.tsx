@@ -4,11 +4,14 @@ import { Link, useInRouterContext } from 'react-router-dom';
 
 import { ApiError, getApiKeys, getPreflightDetail, refreshPreflight } from '../lib/api';
 import { type DoctorFix, doctorFix, rowsByGrade } from '../lib/doctorFix';
+import { emitPreflightChanged } from '../lib/systemState';
 import type { PreflightDetail, PreflightRow } from '../lib/types';
 import { ago, timeTitle, utcTimesInText } from '../lib/timeRange';
 import { ChangePasswordModal } from '../shell/ChangePasswordModal';
 import { HelpText } from './HelpText';
 import { LoadingInline } from './States';
+import { Button, buttonClasses } from './ui/Button';
+import { StateChip, type StateTone } from './ui/Chip';
 
 // ---------------------------------------------------------------------------
 // Every doctor row. FAIL and WARN rows come first, each with a control to the
@@ -22,30 +25,25 @@ import { LoadingInline } from './States';
 // ---------------------------------------------------------------------------
 
 interface Grade {
-  color: string;
-  border: string;
+  tone: StateTone;
   title: string;
 }
 
 const GRADE: Record<string, Grade> = {
   FAIL: {
-    color: '#f04438',
-    border: 'rgba(240,68,56,.4)',
+    tone: 'threat',
     title: 'The check failed. Read the line under the row to fix it.',
   },
   WARN: {
-    color: '#f5a623',
-    border: 'rgba(245,166,35,.4)',
+    tone: 'waits',
     title: 'The check found a problem. soc-ai runs with less coverage.',
   },
   PASS: {
-    color: '#12b76a',
-    border: 'rgba(18,183,106,.4)',
+    tone: 'ok',
     title: 'The check passed.',
   },
   INFO: {
-    color: '#8b949e',
-    border: 'rgba(139,148,158,.4)',
+    tone: 'neutral',
     title: 'The check states a fact. No action is necessary.',
   },
 };
@@ -53,6 +51,8 @@ const GRADE: Record<string, Grade> = {
 function gradeOf(status: string): Grade {
   return GRADE[status.toUpperCase()] ?? GRADE.INFO;
 }
+
+const GRADE_WORD: Record<string, string> = { FAIL: 'failing', WARN: 'warning', INFO: 'info', PASS: 'passing' };
 
 /** One sentence per count, for the line above the rows. */
 export function doctorCounts(rows: PreflightRow[]): string {
@@ -62,8 +62,11 @@ export function doctorCounts(rows: PreflightRow[]): string {
     const key = r.status.toUpperCase();
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  const known = order.filter((k) => counts.has(k)).map((k) => `${counts.get(k)} ${k}`);
-  const other = [...counts.keys()].filter((k) => !order.includes(k)).map((k) => `${counts.get(k)} ${k}`);
+  // The grade as a word in the line, in lower case (design system: no caps
+  // outside a column head).
+  const word = (k: string) => GRADE_WORD[k] ?? k.toLowerCase();
+  const known = order.filter((k) => counts.has(k)).map((k) => `${counts.get(k)} ${word(k)}`);
+  const other = [...counts.keys()].filter((k) => !order.includes(k)).map((k) => `${counts.get(k)} ${word(k)}`);
   return [...known, ...other].join(' · ');
 }
 
@@ -99,8 +102,9 @@ export interface SettingTarget {
   label: string;
 }
 
-const CONTROL =
-  'inline-flex items-center gap-1 rounded-control border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-semibold text-text-2 hover:bg-surface-3 hover:text-text';
+// The controls of a fix row are secondary buttons of the design system. A
+// link that looks like a button uses the same classes.
+const CONTROL = buttonClasses({ variant: 'secondary', size: 'sm' });
 
 /** A link inside the console. A list rendered outside a router (a test, a
  *  story) gets a plain anchor. */
@@ -137,15 +141,14 @@ function CopyCommand({ command }: { command: string }) {
     <span className="inline-flex min-w-0 flex-wrap items-center gap-1.5">
       <code
         data-testid="doctor-fix-command"
-        className="break-all rounded-chip bg-surface-2 px-1.5 py-px font-mono text-[11px] text-text-2"
+        className="break-all rounded-chip bg-surface-3 px-1.5 py-px font-mono text-meta text-text-2"
       >
         {command}
       </code>
       {canCopy && (
-        <button
-          type="button"
+        <Button
           data-testid="doctor-fix-copy"
-          className={CONTROL}
+          icon={<Copy size={12} />}
           onClick={() => {
             navigator.clipboard
               .writeText(command)
@@ -153,9 +156,8 @@ function CopyCommand({ command }: { command: string }) {
               .catch(() => setCopied(false));
           }}
         >
-          <Copy size={11} />
           {copied ? 'Copied' : 'Copy the command'}
-        </button>
+        </Button>
       )}
     </span>
   );
@@ -179,10 +181,9 @@ function FixControls({
   return (
     <div data-testid="doctor-fix-controls" className="mt-1.5 flex flex-wrap items-center gap-1.5">
       {fix.changePassword && (
-        <button type="button" data-testid="doctor-fix-password" className={CONTROL} onClick={onChangePassword}>
-          <KeyRound size={11} />
+        <Button data-testid="doctor-fix-password" icon={<KeyRound size={12} />} onClick={onChangePassword}>
           Change password
-        </button>
+        </Button>
       )}
       {settings.map((t) => (
         <ConsoleLink
@@ -265,7 +266,11 @@ export function DoctorList({
     refreshPreflight()
       .then((d) => setDetail(d))
       .catch((e: unknown) => setFailed(readFailure(e)))
-      .finally(() => setBusy(false));
+      .finally(() => {
+        setBusy(false);
+        // The Operator mark and the situation strip read the same summary.
+        emitPreflightChanged();
+      });
   };
 
   const rows = detail?.rows ?? [];
@@ -306,37 +311,35 @@ export function DoctorList({
   return (
     <div data-testid="doctor-list" className="border-t border-border-faint">
       <div className="flex flex-wrap items-center gap-2 px-4 py-2.5">
-        <span className="text-[12.5px] font-semibold text-text-2">Doctor</span>
+        <span className="text-body font-semibold text-text-2">Doctor</span>
         {detail && (
-          <span className="text-[11.5px] text-dim" title={timeTitle(detail.checked_at)}>
+          <span className="text-meta text-dim" title={timeTitle(detail.checked_at)}>
             {rows.length ? `${doctorCounts(rows)} · ` : ''}checked {ago(detail.checked_at)}
           </span>
         )}
         <div className="flex-1" />
-        <button
-          type="button"
+        <Button
           onClick={refresh}
           disabled={busy}
+          icon={<RotateCw size={12} />}
           title="Refresh runs every doctor check now and ignores the 10 min cache."
-          className="flex items-center gap-1 rounded px-2.5 py-1 text-[11.5px] font-medium border border-border bg-surface-2 hover:bg-surface-3 transition-colors disabled:opacity-60"
         >
-          <RotateCw size={11} />
           {busy ? 'Reading' : 'Refresh'}
-        </button>
+        </Button>
       </div>
       {failed && (
-        <div data-testid="doctor-failed" className="px-4 pb-3 text-[12px] text-warn">
+        <div data-testid="doctor-failed" className="px-4 pb-3 text-meta text-warn">
           {failed}
         </div>
       )}
       {!detail && !failed && busy && (
-        <div className="px-4 pb-3 text-[12px] text-dim"><LoadingInline>Reading the doctor rows</LoadingInline></div>
+        <div className="px-4 pb-3 text-meta text-dim"><LoadingInline>Reading the doctor rows</LoadingInline></div>
       )}
       {detail && rows.length === 0 && (
-        <div className="px-4 pb-3 text-[12px] text-dim">The doctor returned no row.</div>
+        <div className="px-4 pb-3 text-meta text-dim">The doctor returned no row.</div>
       )}
       {only && detail && shown.length === 0 && (
-        <div className="px-4 pb-3 text-[12px] text-dim">No row is {only}.</div>
+        <div className="px-4 pb-3 text-meta text-dim">No row is {only}.</div>
       )}
       {shown.length > 0 && (
         <ul className="divide-y divide-border-faint border-t border-border-faint">
@@ -346,23 +349,22 @@ export function DoctorList({
               <li
                 key={`${r.name}-${i}`}
                 data-testid={`doctor-row-${r.name}`}
-                className="flex items-start gap-2.5 px-4 py-2 text-[12px] leading-[1.5]"
+                className="flex items-start gap-2.5 px-4 py-2 text-meta leading-[1.5]"
               >
-                <span
-                  data-testid="doctor-status"
-                  className="mt-px w-[44px] flex-none rounded-chip border px-1.5 py-px text-center font-mono text-[10px] font-semibold"
-                  style={{ color: grade.color, borderColor: grade.border }}
-                  title={grade.title}
-                >
-                  {r.status.toUpperCase()}
-                </span>
+                {/* The grade word stays the text. The chip shows it in
+                    sentence case, in the tone of its colour role. */}
+                <StateChip tone={grade.tone} title={grade.title} className="w-14">
+                  <span data-testid="doctor-status" className="inline-block lowercase first-letter:uppercase">
+                    {r.status.toUpperCase()}
+                  </span>
+                </StateChip>
                 <div className="min-w-0 flex-1">
                   <span className="font-semibold text-text-2">{r.name}</span>
                   <span className="text-dim">: {utcTimesInText(r.detail)}</span>
                   {r.hint && (
                     // A remedy names a command in backticks. HelpText renders
                     // it as code (dogfood round 2, V2-3).
-                    <div data-testid="doctor-fix" className="mt-0.5 text-faint">
+                    <div data-testid="doctor-fix" className="mt-0.5 max-w-[80ch] text-faint">
                       <HelpText text={r.hint} />
                     </div>
                   )}

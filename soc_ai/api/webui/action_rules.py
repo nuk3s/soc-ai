@@ -32,7 +32,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-from soc_ai.api.webui._timeline import _ACTION_TAG, REPLAY_ACTION_NOTE, analyst_verdict_block
+from soc_ai.api.webui._timeline import (
+    _ACTION_TAG,
+    COMMENT_CASE_UNKNOWN,
+    REPLAY_ACTION_NOTE,
+    analyst_verdict_block,
+)
 from soc_ai.tools.write_exec import WRITE_TOOLS
 from soc_ai.webui import anchor_check
 
@@ -47,6 +52,9 @@ CODE_ANCHOR_UNREAD = "anchor_unread"
 CODE_NO_ALERT = "missing_alert_id"
 CODE_ANALYST = "analyst_verdict"
 CODE_NO_CASE = "no_case_for_comment"
+# A comment of an investigation that a campaign holds, while the campaign has
+# no case. The step is "Open one case" on the campaign page.
+CODE_NO_CAMPAIGN_CASE = "no_campaign_case"
 CODE_AUTHORIZED = "authorized_activity"
 CODE_DEMO = "demo_mode"
 # An investigation that a campaign holds. Its Escalate is blocked: the
@@ -81,6 +89,14 @@ NO_ALERT = "The investigation names no Security Onion alert."
 # requests no case, so the rule closes these two and leaves the acknowledge.
 CASE_TOOLS = ("escalate_to_case", "add_case_comment")
 NO_CASE = "This investigation opened no Security Onion case. Escalate the alert first."
+# The comment of an investigation that a campaign holds, while the campaign
+# has no case. The Escalate of that investigation is blocked, so "Escalate the
+# alert first" named a step that the page did not offer (range walk
+# 2026-11-22, w2). The one step is on the campaign.
+NO_CAMPAIGN_CASE = "The campaign of this investigation has no Security Onion case."
+# Where the case of a comment comes from (:func:`comment_case_source`).
+CASE_FROM_ESCALATE = "escalate"
+CASE_FROM_CAMPAIGN = "campaign"
 # The words of the console's own demo note (frontend/src/lib/demo.tsx).
 DEMO_NOTE = "The read-only demo blocks this action. A live deployment runs it."
 
@@ -174,9 +190,11 @@ class ActionFacts:
     document. The default refuses, so a caller that does not ask the grid
     keeps the refusal. ``analyst_verdict`` and
     ``analyst_by`` are the analyst verdict that stands on the alert over
-    every run of it. ``case_id`` is the case this run opened, the only case a
-    comment may target. ``authorized`` is the label of the authorized activity
-    the run matched, while that mark holds
+    every run of it. ``case_id`` is the case this run opened. ``campaign_case_id``
+    is the case that soc-ai opened for the campaign that holds the run
+    (:func:`soc_ai.campaigns.case.case_of`). A comment may target one of these
+    two and no other case (:func:`comment_case`). ``authorized`` is the label
+    of the authorized activity the run matched, while that mark holds
     (:func:`soc_ai.store.authorized_activity.marks_for`). None after a revoke.
     ``campaign_id`` and ``campaign_title`` name the campaign that holds the
     run (:func:`soc_ai.campaigns.service.held`): the analyst decides on the
@@ -194,6 +212,11 @@ class ActionFacts:
     analyst_verdict: str | None = None
     analyst_by: str | None = None
     case_id: str | None = None
+    # True when an escalate of the run is done and no receipt names its case
+    # (:func:`soc_ai.api.webui._timeline._escalate_done_with_no_case`): the
+    # alert is on a case that soc-ai does not know. The card closes the
+    # comment on this fact, and :func:`comment_case` then gives no case.
+    case_unknown: bool = False
     authorized: str | None = None
     demo: bool = False
     campaign_id: int | None = None
@@ -201,15 +224,37 @@ class ActionFacts:
     # The decision in force on that campaign and its time, else None (OW4).
     campaign_decision: str | None = None
     campaign_decided_at: Any = None
+    # The case that soc-ai opened for that campaign, else None. Set only with
+    # ``campaign_id``: a campaign that does not hold the run gives no case.
+    campaign_case_id: str | None = None
+    # True when an analyst excluded the run from that campaign and the member
+    # row still stands: the rebuild failed or did not finish. The campaign
+    # then gives the run no case. Set only with ``campaign_id``.
+    campaign_excluded: bool = False
 
 
-def with_campaign(facts: ActionFacts, link: Any) -> ActionFacts:
+def with_campaign(
+    facts: ActionFacts, link: Any, *, case_id: str | None = None, excluded: bool = False
+) -> ActionFacts:
     """``facts`` with the campaign that holds the run, from its campaign link.
 
     ``link`` is a :class:`soc_ai.campaigns.service.CampaignLink` or a
     ``CampaignLinkOut``, or None. A link whose verdict differs holds nothing,
     so the run keeps its own place in Needs you. A run beyond the
     authorization of its campaign is held by nothing too: its actions wait.
+
+    ``case_id`` is the case that soc-ai opened for the campaign of the link
+    (:func:`soc_ai.campaigns.case.case_of`). The facts keep it only when the
+    campaign holds the run, so a caller cannot give a run the case of a
+    campaign that does not hold it.
+
+    ``excluded`` is the stored exclusion of the run
+    (:func:`soc_ai.campaigns.service.excluded_runs`). The link comes from the
+    member row, and that row stays until a rebuild removes it. The exclusion
+    is the newer fact, so the facts then keep no case, whatever ``case_id``
+    the caller read (review 2026-11-22, C5). The comment of the run reads as
+    the comment of a run in no campaign (:func:`no_case_block`), which is its
+    state after the rebuild. The other rules read the member row as before.
     """
     if link is None or bool(getattr(link, "differs", True)) or bool(getattr(link, "beyond", False)):
         return facts
@@ -220,7 +265,45 @@ def with_campaign(facts: ActionFacts, link: Any) -> ActionFacts:
         campaign_title=str(link.title),
         campaign_decision=decision if isinstance(decision, str) and decision else None,
         campaign_decided_at=getattr(link, "decided_at", None) or getattr(link, "decidedAt", None),
+        campaign_case_id=case_id if isinstance(case_id, str) and case_id and not excluded else None,
+        campaign_excluded=excluded,
     )
+
+
+def comment_case(facts: ActionFacts) -> str | None:
+    """The one case that a comment of the run may target, or None.
+
+    The case that the escalate of this run opened, else the case that soc-ai
+    opened for the campaign that holds the run. Both are stored links that
+    the server read. The case id in the arguments of the action is the
+    model's, and a case id in a request is the client's: neither is a target
+    (F07). The execute route binds the comment to this answer, and the card,
+    the scope and the row name the same case.
+
+    None while the escalate of the run is done and its case is not known
+    (``case_unknown``). The card closes the comment in that state, and the
+    case of the campaign is no answer to it: the alert of the run is on
+    another case. The page closed the comment, and the execute route wrote
+    it to the case of the campaign (review 2026-11-22, C10).
+    """
+    if facts.case_unknown:
+        return None
+    if facts.case_id:
+        return facts.case_id
+    if facts.campaign_id is not None and facts.campaign_case_id:
+        return facts.campaign_case_id
+    return None
+
+
+def comment_case_source(facts: ActionFacts) -> str | None:
+    """Where :func:`comment_case` comes from: "escalate", "campaign" or None."""
+    if facts.case_unknown:
+        return None
+    if facts.case_id:
+        return CASE_FROM_ESCALATE
+    if facts.campaign_id is not None and facts.campaign_case_id:
+        return CASE_FROM_CAMPAIGN
+    return None
 
 
 @dataclass(frozen=True)
@@ -229,6 +312,25 @@ class ActionBlock:
 
     code: str
     reason: str
+
+
+def no_case_block(facts: ActionFacts) -> ActionBlock:
+    """The block of a comment with no case: the fact, then the one step that opens a case.
+
+    A run that a campaign holds cannot escalate, so its step is on the
+    campaign. A campaign with a decision in force and no case asks for
+    nothing, and the sentence states that decision. A run that an analyst
+    excluded gets the block of a run in no campaign: its campaign can have a
+    case, and that case is no case of the run. A run whose escalate is done
+    with no known case has no step in soc-ai: the block is the sentence that
+    closes its card.
+    """
+    if facts.case_unknown:
+        return ActionBlock(CODE_NO_CASE, COMMENT_CASE_UNKNOWN)
+    if facts.campaign_id is None or facts.campaign_excluded:
+        return ActionBlock(CODE_NO_CASE, NO_CASE)
+    decided = campaign_decided_sentence(facts.campaign_decision, facts.campaign_decided_at)
+    return ActionBlock(CODE_NO_CAMPAIGN_CASE, f"{NO_CAMPAIGN_CASE} {decided or CAMPAIGN_CASE}")
 
 
 def promoted_kind(run: object) -> str | None:
@@ -252,7 +354,8 @@ def action_block(facts: ActionFacts, tool_name: str | None) -> ActionBlock | Non
     when the grid did not answer. A run inside an authorized scope requests
     no case. The Escalate of a run that a campaign holds is blocked: the
     campaign opens the one case. A write needs an alert, may not act against
-    an analyst verdict, and a comment needs the case this run opened. The demo
+    an analyst verdict, and a comment needs the case this run opened or the
+    case of the campaign that holds the run (:func:`comment_case`). The demo
     blocks the rest.
     """
     if facts.replay:
@@ -290,8 +393,8 @@ def action_block(facts: ActionFacts, tool_name: str | None) -> ActionBlock | Non
         )
         if against:
             return ActionBlock(CODE_ANALYST, against)
-        if tool_name == "add_case_comment" and not facts.case_id:
-            return ActionBlock(CODE_NO_CASE, NO_CASE)
+        if tool_name == "add_case_comment" and comment_case(facts) is None:
+            return no_case_block(facts)
     if facts.demo:
         return ActionBlock(CODE_DEMO, DEMO_NOTE)
     return None
@@ -306,6 +409,32 @@ def opens_finding_case(facts: ActionFacts, tool_name: str | None) -> bool:
     to the alerts of a rule, and a finding has no rule.
     """
     return facts.promoted == ANCHOR_FINDING and tool_name == "escalate_to_case"
+
+
+def fixed_block(facts: ActionFacts, tool_name: str | None) -> bool:
+    """Whether a rule closes this write for good: the rule reads a fact that cannot change.
+
+    The one such rule that a run of Needs you can meet: a promotion has no
+    Security Onion alert to act on (:data:`CODE_PROMOTED`). A promotion lands
+    the run with its kind and its subject, and no analyst step, setting or
+    grid answer changes them. The escalate of a promoted finding is no such
+    write (:func:`opens_finding_case`). :func:`action_block` closes each write
+    that this answers True for, whatever the other facts say, so "Mark as
+    handled" never stands in for a write that the console can execute.
+
+    A backtest replay is fixed too, and its run never waits
+    (:func:`run_requests`). The anchor rule shares the code of the promotion
+    rule, but it reads another run and an answer of the grid, and the feed
+    filter can change that answer. Each other rule reads a fact that can
+    change: a newer run, an authorization, a campaign, the alert id, an
+    analyst verdict, a case, the demo. A rule of doubt counts as one that can
+    change (range walk 2026-11-23, F1).
+    """
+    return (
+        tool_name in WRITE_TOOLS
+        and facts.promoted is not None
+        and not opens_finding_case(facts, tool_name)
+    )
 
 
 def anchor_refusal(anchor: str) -> str:
@@ -332,6 +461,18 @@ def block_reason(facts: ActionFacts, tool_name: str | None) -> str | None:
 # ``at`` and ``alerts``: the alerts that Security Onion holds acknowledged or
 # on a case after the press.
 SETTLED_EVENT = "analyst_settled"
+
+# The investigation events of "Mark as handled" and of its put back (owner
+# decision 2026-11-23). A true positive with no action that the console can
+# execute waited with "Override verdict" as its step, and an override of a
+# correct verdict stored a false record. The analyst who did the work by hand
+# now marks the investigation. The payload of the mark holds ``by``, ``at``,
+# ``mark_id``, ``verdict`` and ``actions``; the undo holds ``by``, ``at`` and
+# ``mark_id`` (:mod:`soc_ai.webui.needs_you_handled`). The newest record of
+# the two kinds decides (:func:`handled_mark_stands`).
+HANDLED_EVENT = "analyst_handled"
+HANDLED_UNDONE_EVENT = "analyst_handled_undone"
+HANDLED_KINDS = (HANDLED_EVENT, HANDLED_UNDONE_EVENT)
 
 # The verdict whose recommended actions can wait for a person. A false
 # positive recommends an acknowledgement, and that housekeeping would drown
@@ -361,6 +502,62 @@ def run_requests(run: object) -> bool:
     )
 
 
+def handled_mark_stands(events: Sequence[Any]) -> bool:
+    """Whether a mark of "Mark as handled" stands: the newest record of the two kinds is a mark.
+
+    ``events`` are investigation events of one run, in any order. The order
+    is the order of the store: sequence, then id. A put back ends the mark,
+    and a mark after the put back stands again.
+    """
+    records = sorted(
+        (e for e in events if getattr(e, "kind", None) in HANDLED_KINDS),
+        key=lambda e: (int(getattr(e, "sequence", 0) or 0), int(getattr(e, "id", 0) or 0)),
+    )
+    return bool(records) and records[-1].kind == HANDLED_EVENT
+
+
+def no_write_step(run: object) -> bool:
+    """Whether the report of a run holds no step that the console can write.
+
+    True when each recommended write is closed for good (:func:`fixed_block`),
+    and the report either recommends an action or a promotion landed the run.
+    A text-only action is no write. Such a run shows no card "No automatic
+    action" (the card needs no recommended action and no write block), so the
+    analyst who agrees with the verdict does the work by hand and marks the
+    investigation as handled. A run with a write that can execute, or with a
+    write that a rule of a fact that can change blocks, keeps the step of
+    that write. An alert run with no action keeps the card.
+
+    The range walk of 2026-11-23 (F1) found a promoted lead whose one action,
+    "Escalate to case", the promotion blocks. The row named "Dismiss the
+    recommended action", so a Dismiss of a correct recommendation or an
+    override of a correct verdict was the one way out of Needs you.
+    """
+    from soc_ai.store import investigations as inv_svc  # noqa: PLC0415 - light import
+
+    report = getattr(run, "report", None)
+    report = report if isinstance(report, dict) else {}
+    recommended = [rec for rec in report.get("recommended_actions") or [] if isinstance(rec, dict)]
+    facts = ActionFacts(promoted=promoted_kind(run))
+    if any(
+        rec.get("tool_name") in WRITE_TOOLS and not fixed_block(facts, rec.get("tool_name"))
+        for rec in recommended
+    ):
+        return False
+    return bool(recommended) or inv_svc.is_promoted(run)
+
+
+def mark_handled_applies(run: object) -> bool:
+    """Whether "Mark as handled" can apply to the run: the run half of the rule.
+
+    A run whose actions can wait for a person (:func:`run_requests`) with no
+    step that the console can write (:func:`no_write_step`). The control and
+    the route also ask whether the run waits in Needs you
+    (:func:`soc_ai.api.webui.routes_meta.handled_controls`).
+    """
+    return run_requests(run) and no_write_step(run)
+
+
 def analyst_decided(
     run: object,
     actions: Sequence[tuple[Any, str]],
@@ -379,7 +576,12 @@ def analyst_decided(
       execute, and the analyst applied or dismissed each of them;
     * the run has no such action, and the analyst acknowledged or escalated
       its alert (``settled``: the record of the card "No automatic action",
-      or a row of the escalation ledger).
+      or a row of the escalation ledger), or marked the investigation as
+      handled (``settled`` also covers a mark that stands,
+      :func:`handled_mark_stands`, while the run has no step that the
+      console can write, :func:`no_write_step`). A write that a rule of a
+      fact that can change blocks then ends the effect of the mark, so the
+      run waits again with the step of that write.
 
     ``actions`` holds each recommended action with its tool name: an object
     with ``applied`` and ``dismissed``. An action that the console can execute

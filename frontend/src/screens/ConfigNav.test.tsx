@@ -5,7 +5,7 @@
 // chosen section via the same scroll/expand mechanism the sidebar uses.
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { ConfigNavSelect, type ConfigNavGroup } from './ConfigNav';
+import { ConfigNav, ConfigNavSelect, type ConfigNavGroup } from './ConfigNav';
 
 const GROUPS: ConfigNavGroup[] = [
   {
@@ -77,5 +77,19 @@ describe('ConfigNavSelect (sub-lg jump nav)', () => {
     expect(target.style.scrollMarginTop).toBe('');
 
     document.body.removeChild(target);
+  });
+});
+
+// Review 2026-12-06, shell-r5. A group head that is not active used the
+// verdict token of an untriaged alert, 4.1 to 1 at 12 px.
+describe('ConfigNav group heads', () => {
+  it('draws a head that is not active in faint and the active head in text-2', () => {
+    render(<ConfigNav groups={GROUPS} activeId="users" />);
+    const quiet = screen.getByText('Models & reasoning').closest('a')!;
+    const active = screen.getByText('System').closest('a')!;
+    expect(quiet.style.color).toBe('rgb(var(--faint))');
+    // Negative control: the active head keeps its own color.
+    expect(active.style.color).toBe('rgb(var(--text-2))');
+    for (const a of [quiet, active]) expect(a.style.color).not.toMatch(/verdict/);
   });
 });

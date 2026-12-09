@@ -112,6 +112,16 @@ def _first(value: Any) -> Any:
     return value
 
 
+def _opt_str(value: Any) -> str | None:
+    """Read an optional text field that a grid may store as a number.
+
+    Security Onion 3 stores ``so_case.priority`` as an integer. A ``str``
+    annotation refuses the integer, and the refusal costs the whole document
+    (range grid, 2026-11-20: 59 of 59 cases were unreadable).
+    """
+    return None if value is None else str(value)
+
+
 def _as_str_list(value: Any) -> list[str]:
     """Read a list-typed document field that may arrive as a bare scalar.
 
@@ -697,11 +707,11 @@ class SoCase(BaseModel):
         return cls(
             id=str(case_id),
             title=str(field("title") or ""),
-            description=field("description"),
+            description=_opt_str(field("description")),
             status=str(field("status") or "unknown"),
-            severity=field("severity"),
-            priority=field("priority"),
-            assignee_id=field("assigneeId"),
+            severity=_opt_str(field("severity")),
+            priority=_opt_str(field("priority")),
+            assignee_id=_opt_str(field("assigneeId")),
             tags=_as_str_list(case.get("tags") if "tags" in case else doc.get("tags")),
             created=_parse_iso(field("createTime")),
             updated=_parse_iso(field("updateTime")),

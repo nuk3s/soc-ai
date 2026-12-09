@@ -45,16 +45,14 @@ beforeEach(() => {
 });
 
 describe('saved views on a deployment with authentication off', () => {
-  it('shows the disabled control and the reason', async () => {
+  // triage-13: the control and its sentence said "you cannot" on every list
+  // of a deployment where nobody can. They do not show.
+  it('shows no Save view control and no reason', async () => {
     getMe.mockResolvedValue({ username: 'anonymous', role: 'admin', status: '', signed_in: false });
     mount();
-    expect(
-      await screen.findByText(
-        'Saved views need a signed-in session. This deployment has authentication off.',
-      ),
-    ).toBeTruthy();
-    const save = screen.getByRole('button', { name: /Save view/ }) as HTMLButtonElement;
-    expect(save.disabled).toBe(true);
+    await waitFor(() => expect(getMe).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Save view/ })).toBeNull());
+    expect(screen.queryByText(/authentication off/)).toBeNull();
     expect(listSavedViews).not.toHaveBeenCalled();
   });
 

@@ -11,10 +11,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
   getLeads: vi.fn(),
-  getLeadCount: vi.fn(),
+  getLeadCounts: vi.fn(),
 }));
 
-import { getLeadCount, getLeads, type Lead } from '../lib/api';
+import { getLeadCounts, getLeads, type Lead } from '../lib/api';
+import { leadCountsOf } from '../test/leadCounts';
 import { LeadsStrip } from './LeadsStrip';
 
 const iso = new Date(Date.now() - 3_600_000).toISOString();
@@ -40,7 +41,9 @@ beforeEach(() => {
   vi.mocked(getLeads)
     .mockReset()
     .mockResolvedValue([lead(3, [['host', '192.0.2.10']]), lead(14, [['host', 'DC01']])]);
-  vi.mocked(getLeadCount).mockReset().mockResolvedValue({ status: 'all', entity: '192.0.2.10', total: 2 });
+  vi.mocked(getLeadCounts)
+    .mockReset()
+    .mockResolvedValue(leadCountsOf(() => 2, { entity: '192.0.2.10' }));
 });
 
 describe('LeadsStrip: one machine under two keys', () => {
@@ -51,7 +54,7 @@ describe('LeadsStrip: one machine under two keys', () => {
       </MemoryRouter>,
     );
     await waitFor(() => expect(getLeads).toHaveBeenCalledWith('all', { entity: '192.0.2.10' }));
-    expect(getLeadCount).toHaveBeenCalledWith('all', { entity: '192.0.2.10' });
+    expect(getLeadCounts).toHaveBeenCalledWith({ entity: '192.0.2.10' });
   });
 
   it('lists the leads on the address and on the host name', async () => {

@@ -634,7 +634,7 @@ def test_the_hunt_page_names_the_restated_finding_and_its_verdict(client: TestCl
     assert body["outcome"] == "threats_confirmed"
     # The restated finding has no run of its own. It counts the verdict that
     # answers for it, so the parts of the count sentence add up.
-    assert body["outcome_label"] == "1 confirmed · 1 not judged · of 2 threat findings"
+    assert body["outcome_label"] == "1 confirmed · 1 needs more info · of 2 threat findings"
     assert (body["findingsConfirmed"], body["threatFindingCount"]) == (1, 2)
     row = next(h for h in client.get("/api/v1/hunts").json() if h["id"] == second)
     assert row["outcome_label"] == body["outcome_label"]

@@ -431,3 +431,99 @@ def test_the_observation_carries_its_alert_verdict(client: TestClient) -> None:
 def test_the_dossier_states_whether_profiles_run(client: TestClient) -> None:
     body = client.get("/api/v1/dossiers/10.40.0.99").json()
     assert body["profiles_enabled"] in (True, False)
+
+
+# ---------------------------------------------------------------------------
+# Internal and external follow the configured internal ranges
+# ---------------------------------------------------------------------------
+
+
+def _seed_flow(client: TestClient, src: str, dst: str) -> str:
+    """One finished investigation from *src* to *dst*. Returns its id."""
+
+    async def _run() -> str:
+        maker = client.app.state.db_sessionmaker  # type: ignore[attr-defined]
+        async with maker() as db:
+            inv = await inv_svc.create(
+                db,
+                alert_es_id=f"ev-{src}-{dst}",
+                started_by="t",
+                src_ip=src,
+                dest_ip=dst,
+                rule_name="Exploit request",
+            )
+            await inv_svc.finalize(db, inv.id, status="complete", verdict="true_positive")
+            await db.commit()
+            return str(inv.id)
+
+    return asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        # Documentation ranges: the attacker of a range scenario (walk 2026-11-23, O1).
+        "198.51.100.77",
+        "192.0.2.101",
+        # Shared address space and the benchmark range: no address is global,
+        # and none is inside the internal ranges.
+        "100.64.3.9",
+        "198.18.0.7",
+    ],
+)
+def test_an_address_outside_the_internal_ranges_is_external_on_every_surface(
+    client: TestClient, value: str
+) -> None:
+    """The address page said "198.51.100.77 is an internal address".
+
+    The page classified with the egress predicate of the online lookups, which
+    treats every address that is not global as internal. The hunt graph and
+    the Threats direction read the configured internal ranges.
+    """
+    inv_id = _seed_flow(client, value, _INTERNAL_NO_MACHINE)
+
+    assert _entity(client, value)["type"] == "external_address"
+    hits = [h for h in _hits(client, value) if h["value"] == value]
+    assert [(h["type"], h["detail"]) for h in hits] == [
+        ("external_address", "External address · outside the internal ranges")
+    ]
+    response = client.get(f"/api/v1/investigations/{inv_id}")
+    assert response.status_code == 200, response.text
+    entities = {e["value"]: e for e in response.json()["entities"]}
+    assert entities[value]["type"] == "external_address"
+    assert entities[value]["href"] == f"/entity/{value}"
+    # NEGATIVE CONTROL: the internal end of the same flow stays internal.
+    assert entities[_INTERNAL_NO_MACHINE]["type"] == "address"
+
+
+def test_an_address_in_a_configured_internal_range_is_internal(
+    settings_kratos: Settings,
+) -> None:
+    """NEGATIVE CONTROL: the operator adds a range, and its addresses are internal."""
+    from ipaddress import IPv4Network
+
+    settings = settings_kratos.model_copy(
+        update={"internal_cidrs": [*settings_kratos.internal_cidrs, IPv4Network("203.0.113.0/24")]}
+    )
+    for client in _client(settings):
+        inv_id = _seed_flow(client, "203.0.113.20", "8.8.4.4")
+        assert _entity(client, "203.0.113.20")["type"] == "address"
+        assert _entity(client, "8.8.4.4")["type"] == "external_address"
+        hits = [h for h in _hits(client, "203.0.113.20") if h["value"] == "203.0.113.20"]
+        assert [(h["type"], h["detail"]) for h in hits] == [
+            ("address", "Internal address · no machine holds it")
+        ]
+        entities = {
+            e["value"]: e for e in client.get(f"/api/v1/investigations/{inv_id}").json()["entities"]
+        }
+        assert entities["203.0.113.20"]["type"] == "address"
+
+
+def test_the_online_lookups_still_never_send_a_documentation_address() -> None:
+    """NEGATIVE CONTROL: the egress predicate keeps its wider rule."""
+    from soc_ai.tools.online import is_internal_ip
+
+    settings = Settings.model_construct(internal_cidrs=[])
+    for value in ("198.51.100.77", "192.0.2.101", "100.64.3.9", "127.0.0.1", "169.254.1.2"):
+        assert is_internal_ip(value, settings) is True, value
+    assert is_internal_ip("8.8.4.4", settings) is False

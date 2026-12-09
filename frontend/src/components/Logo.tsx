@@ -15,7 +15,7 @@ export function ScopeMark({ size = 28, glow = false }: MarkProps) {
         width: size,
         height: size,
         borderRadius: Math.round(size * 0.26),
-        background: 'linear-gradient(140deg,#4b8bf5,#2c5fd0)',
+        background: 'linear-gradient(140deg,rgb(var(--accent)),rgb(var(--accent-deep)))',
         boxShadow:
           'inset 0 0 0 1px rgba(255,255,255,.14), 0 0 0 1px rgba(75,139,245,.4)' +
           (glow ? ', 0 8px 24px rgba(75,139,245,.28)' : ''),
@@ -34,15 +34,21 @@ export function ScopeMark({ size = 28, glow = false }: MarkProps) {
 }
 
 interface WordmarkProps {
-  size?: number;
+  /** A role of the type scale: `lead` (15 px) or `title` (20 px). */
+  size?: 'lead' | 'title';
   className?: string;
 }
 
-export function Wordmark({ size = 14.5, className = '' }: WordmarkProps) {
+// The default is 15 px, the lead role of the type scale. It was 14.5 px, a
+// size outside the scale (review 2026-12-05, shell-f9). About and Login set
+// 16 and 17 px, also outside the scale, so the size is now a role of the
+// scale and no number (review 2026-12-06, shell S3).
+export function Wordmark({ size = 'lead', className = '' }: WordmarkProps) {
   return (
     <div
-      className={`font-mono font-semibold whitespace-nowrap ${className}`}
-      style={{ fontSize: size, letterSpacing: '-0.01em' }}
+      data-size={size}
+      className={`font-mono font-semibold whitespace-nowrap ${size === 'title' ? 'text-title' : 'text-lead'} ${className}`}
+      style={{ letterSpacing: '-0.01em' }}
     >
       soc<span className="text-accent">-</span>ai
     </div>

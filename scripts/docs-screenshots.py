@@ -20,7 +20,7 @@ Usage:
 
     # Point at a stack you already booted (skips seed+boot — fast iteration):
     uv run python scripts/docs-screenshots.py --base http://127.0.0.1:8921 \\
-        --manifest /tmp/soc-ai-docshots-XXXX/manifest.json --only dashboard
+        --manifest /tmp/soc-ai-docshots-XXXX/manifest.json --only needs-you
 
 NEVER point ``--base`` at anything but a stack this script (or the fixture it
 mirrors) itself booted — the whole point of the seed-locally pipeline is that
@@ -206,7 +206,7 @@ def _login(page: Page, base: str, manifest: dict) -> None:
     page.fill("#username", manifest["admin_user"])
     page.fill("#password", manifest["admin_password"])
     page.click('button:has-text("Sign in")')
-    page.wait_for_url(re.compile(r"/app/(dashboard|alerts)"), timeout=20000)
+    page.wait_for_url(re.compile(r"/app/(needs-you|alerts)"), timeout=20000)
 
 
 def _settle(page: Page, ms: int = _SETTLE_MS) -> None:
@@ -247,35 +247,22 @@ def shoot_investigations(page: Page, base: str, manifest: dict, out: Path) -> No
     print("  captured screenshot-investigations.png")
 
 
-def shoot_dashboard(page: Page, base: str, manifest: dict, out: Path) -> None:
-    """/app/dashboard — with the setup-health card DEGRADED.
+def shoot_needs_you(page: Page, base: str, manifest: dict, out: Path) -> None:
+    """/app/needs-you: the home page, the queue.
 
-    Against this stack's mock upstreams (a fake SO_HOST that fails DNS inside
-    the container, ES/LLM only reachable on loopback) the doctor's real
-    upstream-reachability probe genuinely fails, so the card shows named
-    failing rows instead of a green "all checks passing" line. That is the
-    HONEST, more informative state (see tests/browser/test_first_run_setup_
-    health.py) — the shot captures it on purpose rather than racing to catch
-    an early placeholder before the checks resolve.
-
-    The same fake SO_HOST makes the header's Security Onion probe fail, so the
-    page also opens a red "Security Onion API is not reachable" banner above
-    the content. The setup-health card already names that failure, so the
-    shot dismisses the banner with its own Dismiss button, as an operator
-    would. The header pill still reads "1 degraded".
+    The Dashboard held this place until the design refresh of 2026-11-22. The
+    shot waits for the list and for the marks of the timeline. The fake
+    SO_HOST of this stack makes the Security Onion probe fail, so the cell
+    "System" of the situation strip names that failure. That is the true
+    state of the stack, and the shot keeps it.
     """
-    page.goto(f"{base}/app/dashboard", wait_until="networkidle")
-    card = page.locator("div.rounded-panel").filter(has_text="Setup health")
-    card.first.wait_for(state="visible", timeout=15000)
-    card.get_by_text("failing", exact=False).first.wait_for(state="visible", timeout=20000)
-    banner = page.get_by_role("alert").filter(has_text="Security Onion API is not reachable")
-    banner.first.wait_for(state="visible", timeout=15000)
-    banner.first.get_by_role("button", name="Dismiss").click()
-    banner.first.wait_for(state="detached", timeout=5000)
-    page.mouse.move(0, 0)  # off the button the click left it on
-    _settle(page, 1500)  # KPI cards + recent lists
-    page.screenshot(path=str(out / "screenshot-dashboard.png"))
-    print("  captured screenshot-dashboard.png")
+    page.goto(f"{base}/app/needs-you", wait_until="networkidle")
+    page.get_by_test_id("needs-you-total").wait_for(state="visible", timeout=15000)
+    page.get_by_test_id("situation-strip").wait_for(state="visible", timeout=15000)
+    page.mouse.move(0, 0)
+    _settle(page, 1500)  # the counts of the strip and the list
+    page.screenshot(path=str(out / "screenshot-needs-you.png"))
+    print("  captured screenshot-needs-you.png")
 
 
 def shoot_hunt(page: Page, base: str, manifest: dict, out: Path) -> None:
@@ -283,7 +270,8 @@ def shoot_hunt(page: Page, base: str, manifest: dict, out: Path) -> None:
     page.goto(f"{base}/app/hunts/{manifest['hunt']}", wait_until="networkidle")
     page.get_by_text(
         re.compile(
-            r"No threat observed|No malicious activity found|Malicious activity found"
+            r"No threat found|No threat observed|No malicious activity found"
+            r"|Malicious activity found"
             r"|Suspicious activity found|Low-severity findings",
             re.IGNORECASE,
         )
@@ -295,7 +283,7 @@ def shoot_hunt(page: Page, base: str, manifest: dict, out: Path) -> None:
 
 
 def shoot_operate(page: Page, base: str, manifest: dict, out: Path) -> None:
-    """/app/operate — the hunt catalog panel above the trust-instrument cards, Operate force-expanded.
+    """/app/operate: the Status page, scrolled to its Analytics panel, Operate force-expanded.
 
     /operate is itself one of the Sidebar "Operate" group's own routes, so the
     group force-expands automatically (Sidebar.tsx's operateForceExpanded) —
@@ -304,6 +292,15 @@ def shoot_operate(page: Page, base: str, manifest: dict, out: Path) -> None:
     page.goto(f"{base}/app/operate", wait_until="networkidle")
     page.get_by_text("Model fitness", exact=True).first.wait_for(state="visible", timeout=15000)
     page.get_by_text("Runbooks", exact=True).first.wait_for(state="visible", timeout=10000)
+    # The Status page puts the Analytics panel (#catalog) below the
+    # dependency and health cards; the docs caption names that panel, so
+    # scroll the page column until the panel sits at the top.
+    catalog = page.locator("#catalog")
+    catalog.get_by_text("Analytics", exact=True).first.wait_for(state="attached", timeout=10000)
+    catalog.evaluate(
+        "el => { el.scrollIntoView({block: 'start'});"
+        " document.getElementById('main-content')?.scrollBy(0, -24); }"
+    )
     _settle(page)
     page.screenshot(path=str(out / "screenshot-operate.png"))
     print("  captured screenshot-operate.png")
@@ -331,11 +328,13 @@ def shoot_config_day1(page: Page, base: str, manifest: dict, out: Path) -> None:
 
 
 def shoot_hosts(page: Page, base: str, manifest: dict[str, Any], out: Path) -> None:
-    """/app/hosts: the machine list under its cards, sorted by last seen, no filter."""
+    """/app/hosts: the machine list in attention order, no filter.
+
+    The census cards fold away by default, so "Last swept" is hidden; the
+    header line "State of <time>." is the visible sign of a loaded sweep.
+    """
     page.goto(f"{base}/app/hosts", wait_until="networkidle")
-    page.get_by_text(re.compile(r"Last swept .+ ago")).first.wait_for(
-        state="visible", timeout=15000
-    )
+    page.get_by_text(re.compile(r"State of .+UTC")).first.wait_for(state="visible", timeout=15000)
     rows = page.locator("tbody tr")
     rows.filter(has_text="web-proxy-01").first.wait_for(state="visible", timeout=15000)
     rows.filter(has_text="dc-01").first.wait_for(state="visible", timeout=10000)
@@ -345,7 +344,11 @@ def shoot_hosts(page: Page, base: str, manifest: dict[str, Any], out: Path) -> N
 
 
 def shoot_host(page: Page, base: str, manifest: dict[str, Any], out: Path) -> None:
-    """/app/hosts/<key>: the proxy machine, its header, Addresses and the folded containers line."""
+    """/app/hosts/<key>: the proxy machine, the top of its page (banner, Peers, Volume, Users).
+
+    The waits on Addresses and the containers line make sure the whole page
+    has loaded; those parts sit below the fold of the shot.
+    """
     key = urllib.parse.quote(manifest["host_proxy"], safe="")
     page.goto(f"{base}/app/hosts/{key}", wait_until="networkidle")
     addresses = page.get_by_test_id("host-addresses")
@@ -364,7 +367,7 @@ SHOTS: dict[str, Callable[[Page, str, dict, Path], None]] = {
     "alerts": shoot_alerts,
     "investigation": shoot_investigation,
     "investigations": shoot_investigations,
-    "dashboard": shoot_dashboard,
+    "needs-you": shoot_needs_you,
     "hunt": shoot_hunt,
     "operate": shoot_operate,
     "config-day1": shoot_config_day1,

@@ -3,9 +3,9 @@
 // lists exactly what can match. It says why the server left a source address
 // out, that a target with no agent follows its address, and how many earlier
 // runs the scope matches. The earlier runs stay off until the analyst asks.
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthorizedDraft } from '../lib/api';
 
 const draftMock = vi.hoisted(() => vi.fn());
@@ -19,6 +19,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 
 import { ApiError } from '../lib/api';
 import { AuthorizedActivityDialog } from './AuthorizedActivityDialog';
+import { DEFINE_AUTHORIZED_ACTIVITY } from '../lib/tooltips';
 
 const RULE = 'ET EXPLOIT PHP php2shell Nested Empty File Control OOM (CVE-2026-109618)';
 const CHUNKED =
@@ -247,6 +248,14 @@ describe('the authorized activity dialog', () => {
     expect(screen.queryByRole('button', { name: 'Record authorized activity' })).toBeNull();
     // The corner button and the footer button both close the dialog.
     expect(screen.getAllByRole('button', { name: 'Close' })).toHaveLength(2);
+    // The refusal comes first and the definition folds, closed, under it
+    // (triage-x13).
+    const fold = screen.getByTestId('authorized-definition');
+    expect(fold).not.toHaveAttribute('open');
+    expect(
+      screen.getByTestId('authorized-refusal').compareDocumentPosition(fold) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getAllByText(DEFINE_AUTHORIZED_ACTIVITY)).toHaveLength(1);
   });
 
   it('keeps the form and says that the save needs an admin', async () => {
@@ -254,6 +263,10 @@ describe('the authorized activity dialog', () => {
     createMock.mockRejectedValue(new ApiError('Admin role required.', 403, 'admin_required'));
     mount();
     await screen.findByLabelText('Label');
+    // NEGATIVE CONTROL: a form that the server allows keeps the definition
+    // open at the top, with no fold.
+    expect(screen.queryByTestId('authorized-definition')).toBeNull();
+    expect(screen.getByText(DEFINE_AUTHORIZED_ACTIVITY)).toBeVisible();
     fireEvent.change(screen.getByLabelText('Label'), { target: { value: 't' } });
     fireEvent.click(screen.getByRole('button', { name: 'Record authorized activity' }));
     expect((await screen.findByRole('alert')).textContent).toBe(
@@ -302,5 +315,84 @@ describe('the authorized activity dialog of an investigation in a campaign', () 
     mountIn({ ...CAMPAIGN_LINK, differs: true });
     expect(await screen.findByLabelText('Label')).toBeInTheDocument();
     expect(screen.queryByTestId('authorized-on-campaign')).toBeNull();
+  });
+});
+
+// Review of the design refresh, X4. One dialog serves each investigation of
+// the Alerts drawer, and its busy state and its answer named no
+// investigation. The analyst pressed Record on A, closed the dialog and
+// pressed Next. On B the button read "Saving" and took no press. A failure of
+// A showed in the dialog of B. A success of A closed the dialog of B under the
+// toast of A.
+describe('the save after the dialog moved to another investigation', () => {
+  type Waiting = { resolve: (v: unknown) => void; reject: (e: unknown) => void };
+  let saves: Waiting[] = [];
+  const NOT_STORED = 'soc-ai could not store the record.';
+  const dialogOn = (invId: string, open = true) => (
+    <AuthorizedActivityDialog invId={invId} open={open} onClose={onClose} onSaved={onSaved} />
+  );
+  const record = () => screen.getByRole('button', { name: /^(loading )?(Record authorized activity|Saving)$/ });
+  const fill = async (label: string) => {
+    fireEvent.change(await screen.findByLabelText('Label'), { target: { value: label } });
+  };
+  /** Record on A, close the dialog, open it on B. */
+  const pressThenMove = async () => {
+    const view = render(dialogOn('INV-1'));
+    await fill('test of A');
+    fireEvent.click(record());
+    expect(createMock.mock.calls[0][0]).toMatchObject({ investigation_id: 'INV-1' });
+    expect(record()).toHaveTextContent('Saving');
+    view.rerender(dialogOn('INV-1', false));
+    view.rerender(dialogOn('INV-2'));
+    await fill('test of B');
+    return view;
+  };
+
+  beforeEach(() => {
+    saves = [];
+    draftMock.mockImplementation((id: string) => Promise.resolve(draft({ investigation_id: id })));
+    createMock.mockImplementation(
+      () => new Promise((resolve, reject) => { saves.push({ resolve, reject }); }),
+    );
+  });
+
+  it('frees the Record of B, and keeps a failure of A off the dialog of B', async () => {
+    await pressThenMove();
+    expect(record()).toHaveTextContent('Record authorized activity');
+    expect(record()).toBeEnabled();
+    await act(async () => saves[0].reject(new Error(NOT_STORED)));
+    expect(screen.queryByText(NOT_STORED)).toBeNull();
+    fireEvent.click(record());
+    expect(createMock.mock.calls.map((c) => c[0].investigation_id)).toEqual(['INV-1', 'INV-2']);
+  });
+
+  it('keeps the dialog of B open when the save of A lands after the move', async () => {
+    await pressThenMove();
+    await act(async () => saves[0].resolve({ id: 3, label: 'test of A' }));
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('NEGATIVE CONTROL: the save of A after A, B, A waits on A, then lands on A', async () => {
+    const view = await pressThenMove();
+    view.rerender(dialogOn('INV-2', false));
+    view.rerender(dialogOn('INV-1'));
+    await fill('test of A again');
+    expect(record()).toHaveTextContent('Saving');
+    expect(record()).toBeDisabled();
+    await act(async () => saves[0].resolve({ id: 3, label: 'test of A' }));
+    expect(onSaved).toHaveBeenCalledWith({ id: 3, label: 'test of A' });
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('NEGATIVE CONTROL: a failure of the save on the dialog of A shows on A', async () => {
+    render(dialogOn('INV-1'));
+    await fill('test of A');
+    fireEvent.click(record());
+    await act(async () => saves[0].reject(new Error(NOT_STORED)));
+    expect(screen.getByRole('alert')).toHaveTextContent(NOT_STORED);
+    expect(record()).toBeEnabled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

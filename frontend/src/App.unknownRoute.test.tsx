@@ -1,6 +1,6 @@
-// An address that is no page redirected to the Dashboard and said nothing
+// An address that is no page redirected to the landing page and said nothing
 // (dogfood 2026-10-06). It now says "No page at this address." inside the
-// shell, with a link to the Dashboard.
+// shell, with a link to the home page.
 import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -21,7 +21,7 @@ vi.mock('./lib/api', async () => {
 });
 import { getMe } from './lib/api';
 
-vi.mock('./screens/Dashboard', () => ({ Dashboard: () => <div data-testid="dashboard-screen" /> }));
+vi.mock('./screens/NeedsYou', () => ({ NeedsYou: () => <div data-testid="queue-screen" /> }));
 
 function mount(path: string) {
   return render(
@@ -39,20 +39,29 @@ beforeEach(() => {
 });
 
 describe('an address that is no page', () => {
-  it('says so and links to the Dashboard', async () => {
+  it('says so and links to the home page', async () => {
     mount('/no-such-page');
     const page = await screen.findByTestId('unknown-route');
-    expect(page.textContent).toContain('No page at this address.');
+    // The page title is the one h1, as on every page (round 4, shell-w13).
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('No page at this address');
     expect(page.textContent).toContain('/no-such-page');
-    expect(screen.getByRole('link', { name: 'Open the Dashboard' }).getAttribute('href')).toBe('/dashboard');
+    expect(screen.getByRole('link', { name: 'Open Needs you' }).getAttribute('href')).toBe('/needs-you');
     // No silent redirect.
-    expect(screen.queryByTestId('dashboard-screen')).toBeNull();
+    expect(screen.queryByTestId('queue-screen')).toBeNull();
   });
 
   // NEGATIVE CONTROL. A real page is not an unknown address.
   it('leaves a real page alone', async () => {
+    mount('/needs-you');
+    await waitFor(() => expect(screen.getByTestId('queue-screen')).toBeTruthy());
+    expect(screen.queryByTestId('unknown-route')).toBeNull();
+  });
+
+  // The Dashboard is gone (design refresh 2026-11-22). A stored link to it
+  // opens the home page, and no page says that the address is unknown.
+  it('opens the home page for a stored Dashboard link', async () => {
     mount('/dashboard');
-    await waitFor(() => expect(screen.getByTestId('dashboard-screen')).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId('queue-screen')).toBeTruthy());
     expect(screen.queryByTestId('unknown-route')).toBeNull();
   });
 });

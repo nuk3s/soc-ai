@@ -1663,13 +1663,12 @@ async def _campaign_hunt_loop(app: FastAPI) -> None:
     if getattr(app.state.settings, "soc_ai_demo", False) is True:
         return
     while True:
-        await asyncio.sleep(60)
+        await asyncio.sleep(campaign_hunt.LOOP_WAKE.total_seconds())
         try:
             settings = app.state.settings
             if not getattr(settings, "lead_auto_hunt", False):
                 continue
-            cap = max(1, int(getattr(settings, "lead_auto_hunt_concurrency", 2) or 1))
-            await campaign_hunt.start_due(app.state, cap=cap)
+            await campaign_hunt.start_due(app.state, cap=campaign_hunt.loop_cap(settings))
         except asyncio.CancelledError:
             raise
         except Exception:

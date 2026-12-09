@@ -1,6 +1,6 @@
 # Blocklist refresh
 
-soc-ai enriches alerts against public IOC blocklists that it vendors locally. The feeds
+soc-ai enriches alerts against public IOC blocklists that soc-ai vendors locally. The feeds
 are the abuse.ch URLhaus, ThreatFox and Feodo Tracker lists, the Tor exit list, and a
 seed list that the operator curates. **There is no runtime egress to these feeds.** A
 lookup is an in-memory probe against a file on disk. The `soc-ai blocklists refresh` job
@@ -19,9 +19,9 @@ timer, the cron alternative and the synth-eval snapshot pinning.
 | `tor`       | https://check.torproject.org/torbulkexitlist                   | `tor_exits.txt`    | `_load_tor`       | none     |
 
 The job writes each feed under the exact filename that the matching loader in
-`soc_ai/enrichment/blocklists.py` reads from `blocklist_data_dir`. It writes the format
-that the loader parses. The job writes the download atomically. It writes a temporary
-file in the same directory and then calls `os.replace`. An interrupted write can
+`soc_ai/enrichment/blocklists.py` reads from `blocklist_data_dir`. The job writes the
+format that the loader parses. The job writes the download atomically. The job writes a
+temporary file in the same directory and then calls `os.replace`. An interrupted write can
 never leave a half-written feed file in the live dir.
 
 An HTTP 200 alone does not replace a feed. Before the swap, the job runs the download
@@ -30,15 +30,15 @@ indicator. Examples: an empty body, a sign-in or WAF challenge page served as HT
 JSON error document, or a download that ended early. The previous file stays in place.
 The job reports the feed as `FAIL` and exits non-zero. The timer log shows the failure.
 The cloud-prefix refresh applies the same rule. The Cloudflare list must contain at
-least one CIDR line. The AWS, GCP and Azure documents must carry their top-level
-prefix list.
+least one CIDR line. The AWS, GCP and Azure documents must carry the top-level
+prefix list of each provider.
 
 This job never fetches 2 configured sources over the network:
 
-- `internal_seed` in `internal_seed.yaml`. The operator curates it by hand in the
+- `internal_seed` in `internal_seed.yaml`. The operator curates that list by hand in the
   deployment repo.
-- `spamhaus_drop` in `spamhaus_drop.txt`. It is license-gated and OFF by default.
-  Acknowledge the Spamhaus terms first, then fetch it out of band.
+- `spamhaus_drop` in `spamhaus_drop.txt`. That list is license-gated and OFF by default.
+  Acknowledge the Spamhaus terms first, then fetch the list out of band.
 
 ## Reputation result
 
@@ -66,7 +66,7 @@ The status follows three rules:
   loaded. The file of the feed is stale. The address is internal, and the feeds list
   public infrastructure. The lookup failed.
 
-A feed is checked only for an indicator type that its loader indexes. Each hash
+A feed is checked only for an indicator type that the loader of the feed indexes. Each hash
 algorithm is one type.
 
 | Source | Addresses | Domains | MD5 | SHA-1 | SHA-256 | Malware feed |
@@ -79,30 +79,30 @@ algorithm is one type.
 | `internal_seed` | yes | yes | no | no | yes | no |
 
 A Zeek file record holds an MD5 and a SHA-1. ThreatFox is the one feed that can answer
-for them.
+for those hashes.
 
-The Tor exit list is an anonymity list. A miss on it says only that the address is not
-a Tor exit. The operator seed list holds only the entries that the operator wrote. A
-host that loads only these two feeds returns `not_checked` for each miss.
+The Tor exit list is an anonymity list. A miss on the Tor exit list says only that the
+address is not a Tor exit. The operator seed list holds only the entries that the operator
+wrote. A host that loads only these two feeds returns `not_checked` for each miss.
 
 To get `not_listed` for a miss, load a malware feed. Set `ABUSE_CH_AUTH_KEY` and run the
 refresh command.
 
 An older stored record holds `blocklist_sources` and `blocklist_checked`. The console
-still renders such a record. `blocklist_sources` named the loaded feeds. It never
-named a match.
+still renders such a record. `blocklist_sources` named the loaded feeds. That field
+never named a match.
 
 ## abuse.ch Auth-Key
 
 URLhaus, ThreatFox and Feodo need this key.
 
-Since 2024, abuse.ch requires a free Auth-Key for its CSV and JSON data exports. The
+Since 2024, abuse.ch requires a free Auth-Key for the abuse.ch CSV and JSON data exports. The
 client sends the key in the `Auth-Key` HTTP header. To get a key:
 
 1. Sign in at <https://auth.abuse.ch/> with an X, LinkedIn, Google or GitHub login.
 2. Connect at least one additional auth provider and select Save profile.
-   abuse.ch recommends this, because you keep access if one provider fails.
-3. Generate your personal Auth-Key in the Optional section.
+   abuse.ch recommends this, because the account keeps access if one provider fails.
+3. Generate the personal Auth-Key in the Optional section.
 
 Put the key in `.env`:
 
@@ -112,11 +112,11 @@ ABUSE_CH_AUTH_KEY=your-personal-auth-key
 
 Behaviour:
 
-- The refresh job sends the key only to the abuse.ch feeds. No other job sends it, and
-  triage never sends it. soc-ai never logs the key.
+- The refresh job sends the key only to the abuse.ch feeds. No other job sends the key,
+  and triage never sends the key. soc-ai never logs the key.
 - If `ABUSE_CH_AUTH_KEY` is unset, the job skips the abuse.ch feeds and prints a
-  message. The job does not fail. The Tor exit list needs no key, so it still refreshes,
-  and the job still exits 0.
+  message. The job does not fail. The Tor exit list needs no key, so the Tor exit list
+  still refreshes, and the job still exits 0.
 
 The free community API is fair-use. Commercial use can need a paid abuse.ch subscription.
 
@@ -137,19 +137,19 @@ soc-ai blocklists refresh --source urlhaus
 
 The output reports `ok`, `FAIL` or `skip` for each feed. The exit code is non-zero only
 if a feed failed. A feed fails on an HTTP error, on a write error, or on a body that the
-loader cannot turn into at least one indicator. A skipped abuse.ch feed means that you
-set no Auth-Key. That state is expected, and the exit code stays 0.
+loader cannot turn into at least one indicator. A skipped abuse.ch feed means that no
+Auth-Key is set. That state is expected, and the exit code stays 0.
 
 The job writes only to the configured `blocklist_data_dir` and `cloud_prefix_data_dir`.
-`BLOCKLIST_DATA_DIR` sets the first one, and its default is `/var/lib/soc-ai/blocklists`.
+`BLOCKLIST_DATA_DIR` sets the first one, and the default is `/var/lib/soc-ai/blocklists`.
 
 ## Systemd timer cadence
 
 Two units live under `scripts/systemd/`:
 
-- `soc-ai-blocklists.service` is a `oneshot` unit. It runs `soc-ai blocklists refresh`.
+- `soc-ai-blocklists.service` is a `oneshot` unit. The unit runs `soc-ai blocklists refresh`.
 - `soc-ai-blocklists.timer` fires daily at 03:30 local time, with up to 15 min of jitter.
-  It sets `Persistent=true`, so a host that was powered down runs the job at the next
+  The timer sets `Persistent=true`, so a host that was powered down runs the job at the next
   boot.
 
 Install:
@@ -166,20 +166,20 @@ sudo systemctl start soc-ai-blocklists.service
 journalctl -u soc-ai-blocklists.service -n 50
 ```
 
-The service runs as `User=soc-ai` from `/opt/soc-ai`. It reads
-`EnvironmentFile=/opt/soc-ai/.env`, so it picks up `ABUSE_CH_AUTH_KEY` and the data-dir
-paths. Its hardening matches `soc-ai.service`. `ReadWritePaths=/var/lib/soc-ai` grants
-write access to the data dirs inside the `ProtectSystem=full` sandbox. Change that
-setting if you point the data dirs elsewhere.
+The service runs as `User=soc-ai` from `/opt/soc-ai`. The service reads
+`EnvironmentFile=/opt/soc-ai/.env`, so the service picks up `ABUSE_CH_AUTH_KEY` and the
+data-dir paths. The hardening of the service matches `soc-ai.service`.
+`ReadWritePaths=/var/lib/soc-ai` grants write access to the data dirs inside the
+`ProtectSystem=full` sandbox. Change that setting if the data dirs point elsewhere.
 
 `blocklist_stale_threshold_days` sets the age at which a stale feed file produces a
-warning. Its default is 7. The daily timer keeps every file inside that window.
+warning. The default is 7. The daily timer keeps every file inside that window.
 
 ### Cron alternative for the host-venv deploy
 
-The host-venv deploy uses rsync and systemd. If you run it without the timer, a daily
-cron entry works as well. The block below sources the host venv at `/opt/soc-ai/.venv`.
-It is not valid on the Docker deploy.
+The host-venv deploy uses rsync and systemd. On a host-venv deploy without the timer, a
+daily cron entry works as well. The block below sources the host venv at
+`/opt/soc-ai/.venv`. That block is not valid on the Docker deploy.
 
 ```cron
 # /etc/cron.d/soc-ai-blocklists: runs daily at 03:30 as the soc-ai user.
@@ -188,7 +188,7 @@ It is not valid on the Docker deploy.
 ```
 
 The entry sources `.env` first, so `ABUSE_CH_AUTH_KEY` and the data-dir paths reach the
-process. cron does not read `.env` on its own.
+process. cron does not read `.env` automatically.
 
 **Docker deploy:** this deploy has no host venv to source. Run the refresh inside the
 container with `python -m soc_ai blocklists refresh`. See the
@@ -200,7 +200,7 @@ The synthetic-eval set uses a pinned blocklist snapshot. A refresh of the live
 `blocklist_data_dir` must NOT change synth-eval results from run to run.
 
 The refresh job writes only to the configured live `blocklist_data_dir`. **Point the eval
-harness at its own pinned snapshot dir.** Keep that dir separate from the live dir. For an
+harness at a dedicated pinned snapshot dir.** Keep that dir separate from the live dir. For an
 eval run, set the data dir to a pinned copy:
 
 ```bash
@@ -220,24 +220,24 @@ synthetic-eval set stays reproducible. The live dir refreshes daily for triage.
 ## MaxMind GeoIP
 
 `soc-ai blocklists refresh` does not read or write the GeoIP data. No other command in
-soc-ai downloads it. The MaxMind GeoLite2 databases need a MaxMind account, and they
-arrive as a tarball. Download the two files by hand:
+soc-ai downloads the GeoIP data. The MaxMind GeoLite2 databases need a MaxMind account,
+and the databases arrive as a tarball. Download the two files by hand:
 
 
 1. Create a free MaxMind account and generate a license key at
-   <https://www.maxmind.com/en/geolite2/signup>. Put it in `.env` as
+   <https://www.maxmind.com/en/geolite2/signup>. Put the key in `.env` as
    `MAXMIND_LICENSE_KEY=`. soc-ai does not use the key. The Data sources page in
    Settings only shows whether a key is on file.
 2. Download the **GeoLite2 City** and **GeoLite2 ASN** databases in `.mmdb` format
-   from the GeoLite2 download page of your account. MaxMind's `geoipupdate` tool with
-   the same key also downloads them. Each tarball unpacks to a dated directory that
-   holds the `.mmdb` file.
+   from the GeoLite2 download page of the MaxMind account. MaxMind's `geoipupdate` tool
+   with the same key also downloads the databases. Each tarball unpacks to a dated
+   directory that holds the `.mmdb` file.
 3. Place `GeoLite2-City.mmdb` and `GeoLite2-ASN.mmdb` in `maxmind_data_dir`. The
-   default is `/var/lib/soc-ai/maxmind`. `MAXMIND_DATA_DIR` in `.env` overrides it.
+   default is `/var/lib/soc-ai/maxmind`. `MAXMIND_DATA_DIR` in `.env` overrides the default.
    The user that soc-ai runs as must be able to read the files. In the container that
    user is uid 1000.
-4. Restart soc-ai. It opens the two files at startup. The MaxMind row on the Data
-   sources page then shows them as present.
+4. Restart soc-ai. soc-ai opens the two files at startup. The MaxMind row on the Data
+   sources page then shows the files as present.
 
 In the Docker stack, `maxmind_data_dir` is the `soc_ai_maxmind` volume. The last two
 steps are:
@@ -249,5 +249,5 @@ docker compose restart soc-ai
 ```
 
 Without the files, GeoIP and ASN enrichment return nothing. Everything else still
-works. Repeat the download if you want newer data. The refresh job does not download
+works. Repeat the download for newer data. The refresh job does not download
 the files.

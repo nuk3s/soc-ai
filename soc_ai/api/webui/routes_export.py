@@ -196,6 +196,16 @@ class AnalystRedactionPreviewUnavailableOut(BaseModel):
     missing: list[str] = []
 
 
+def _stored_earlier_verdicts_block(by_kind: dict[str, dict[str, Any]]) -> str:
+    """The earlier verdicts block that went into the prompts, or an empty string.
+
+    The event holds the full block. An older event holds no block, and the
+    preview stays as it was.
+    """
+    stored = (by_kind.get("earlier_verdicts") or {}).get("block")
+    return stored if isinstance(stored, str) else ""
+
+
 def _analyst_preview_note(
     *,
     redaction_enabled: bool,
@@ -302,6 +312,7 @@ async def analyst_redaction_preview(
     from soc_ai.agent.orchestrator import (  # noqa: PLC0415
         _format_chat_memory_block,
         _format_prior_outcomes_block,
+        _inject_earlier_verdicts,
     )
     from soc_ai.agent.prompts import build_synth_first_user_message  # noqa: PLC0415
     from soc_ai.tools.get_alert_context import EnrichedAlertContext  # noqa: PLC0415
@@ -402,6 +413,9 @@ async def analyst_redaction_preview(
         if chat_digests:
             chat_block = _format_chat_memory_block(chat_digests)
 
+    # ----- Earlier verdicts block (round 1 reads it, so the preview shows it) --
+    earlier_block = _stored_earlier_verdicts_block(by_kind)
+
     # ----- Compose, mirroring the orchestrator's order -----
     # Orchestrator: trim+serialize enriched → sanitize it → materialize evidence
     # → sanitize it → compose (candidate + priors ride the composed message) →
@@ -411,26 +425,35 @@ async def analyst_redaction_preview(
     enriched_json = enriched.model_dump_json()
     materialized = _materialize_prefetch_evidence(enriched)
     alert_id = inv.alert_es_id or inv.id
-    original = build_synth_first_user_message(
-        alert_id=alert_id,
-        enriched_ctx_json=enriched_json,
-        materialized_evidence=materialized,
-        candidate=candidate,
-        focus_hint=None,
-        prior_outcomes_block=prior_block,
-        chat_memory_block=chat_block,
-    )
-
-    guard = await EgressGuard.for_settings(settings, request.app.state.db_sessionmaker)
-    sanitized = guard.sanitize_text(
+    # The orchestrator injects the earlier verdicts block after it composes
+    # round 1 and before the final sweep. The preview does the same on both
+    # sides, so the sanitized side shows the redacted block.
+    original = _inject_earlier_verdicts(
         build_synth_first_user_message(
             alert_id=alert_id,
-            enriched_ctx_json=guard.sanitize_text(enriched_json),
-            materialized_evidence=guard.sanitize_obj(materialized),
+            enriched_ctx_json=enriched_json,
+            materialized_evidence=materialized,
             candidate=candidate,
             focus_hint=None,
             prior_outcomes_block=prior_block,
             chat_memory_block=chat_block,
+        ),
+        earlier_block,
+    )
+
+    guard = await EgressGuard.for_settings(settings, request.app.state.db_sessionmaker)
+    sanitized = guard.sanitize_text(
+        _inject_earlier_verdicts(
+            build_synth_first_user_message(
+                alert_id=alert_id,
+                enriched_ctx_json=guard.sanitize_text(enriched_json),
+                materialized_evidence=guard.sanitize_obj(materialized),
+                candidate=candidate,
+                focus_hint=None,
+                prior_outcomes_block=prior_block,
+                chat_memory_block=chat_block,
+            ),
+            earlier_block,
         )
     )
 

@@ -14,7 +14,7 @@ from elastic_transport import TransportError
 from elasticsearch import ApiError
 from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, case, func, literal, or_, select
 from sse_starlette.sse import EventSourceResponse
 
 from soc_ai.agent.context import HuntSubject, build_hunt_subject
@@ -74,6 +74,7 @@ from soc_ai.webui import (
     hunt_manager,
     timeline_labels,
 )
+from soc_ai.webui import related as related_svc
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -119,16 +120,29 @@ class HuntRowOut(BaseModel):
     # finding is the record that it could not run is not "Complete · 1
     # finding": six rows read that way on one screen in the second dogfood.
     threatFindingCount: int = 0
-    # How the hunt ended, one of threat_found, no_threat, no_answer,
-    # could_not_run and running (soc_ai.hunting.outcome). The list row, the
+    # How the hunt ended, one of soc_ai.hunting.outcome.OUTCOMES: threat_found,
+    # no_threat, no_answer, suspicious, could_not_run, running, investigating,
+    # threats_confirmed, no_threat_confirmed and not_confirmed. The list row, the
     # hunt page and the bell read this one field. A run that could not reach
     # the grid read "No threat observed" on three surfaces before it existed.
     outcome: str = ""
     # The words every surface prints for that outcome.
     outcome_label: str = ""
-    # The sentence under the label: why a hunt could not run, or the gap a
-    # hunt could not answer. Empty when the label says it all.
+    # The sentence under the label: why a hunt could not run, the gap a hunt
+    # could not answer, or the assessment of the hunt when the label claims
+    # another one. Empty when the label says it all.
     outcome_headline: str = ""
+    # The assessment the model stated in the report (soc_ai.hunting.assessment),
+    # folded: no_malicious_indication, suspicious, malicious or
+    # cannot_determine. Null on a report with no valid value, and on a hunt
+    # from before the field. The outcome reads it (design 2026-11-24).
+    assessment: str | None = None
+    # The assessment the hunt states: the field above, else the opening words
+    # of the narrative of a complete hunt (a report from before the field
+    # states it there). The hunt page reads the two the same way. The list row
+    # states the answer in the tone of the page when the verdicts oppose it
+    # (review 2026-12-06, N2). Read model only: the outcome does not read it.
+    stated_assessment: str | None = None
     # The plain title of the hunt (soc_ai.hunting.hunt_words.hunt_title). A
     # catalog run reads "<analytic title>, last 24 h" and a lead hunt reads
     # "Lead 6 hunt: domainadmin on SR-DC01". The objective stays the record.
@@ -164,7 +178,7 @@ class HuntRowOut(BaseModel):
     # those that reached a false positive. A finding that restates an earlier
     # finding counts the verdict that answers for it. The console writes the
     # one count sentence from these and threatFindingCount: "3 confirmed ·
-    # 1 not judged · of 4 threat findings".
+    # 1 needs more info · of 4 threat findings".
     findingsConfirmed: int = 0
     findingsFalsePositive: int = 0
     # The degraded mark of a hunt that completed (soc_ai.hunting.outcome):
@@ -311,6 +325,7 @@ class HuntFindingOut(BaseModel):
 # The classifier lives in soc_ai.hunting.findings so the notifications bell and
 # this page cannot disagree about what a gap is.
 from soc_ai.hunting import outcome as _outcome  # noqa: E402
+from soc_ai.hunting.assessment import normalize_assessment  # noqa: E402
 from soc_ai.hunting.findings import (  # noqa: E402
     DOCUMENT_ID_RE,
     restate_failure,
@@ -679,6 +694,11 @@ class HuntOut(BaseModel):
     # and the detail say the same thing about the same report.
     confidence: float | None = None
     startedBy: str = ""
+    # The class that started the hunt, as HuntRowOut.starter. The hunt page
+    # reads it: a campaign hunt starts its flow at the campaign and states the
+    # change of the campaign. The detail sent none, so a campaign hunt read as
+    # a hunt that is part of a campaign.
+    starter: str = "analyst"
     elapsedLabel: str = ""
     elapsedSec: int = 0
     ts: str = ""
@@ -688,11 +708,12 @@ class HuntOut(BaseModel):
     diff: HuntDiffOut | None = None
     # Synthetic-evaluation marker (migration 0032) — see HuntRowOut.isSynthEval.
     isSynthEval: bool = False
-    # The outcome, its label and its sentence, the same three the list row
-    # carries (see HuntRowOut).
+    # The outcome, its label, its sentence and the assessment, the same four
+    # the list row carries (see HuntRowOut).
     outcome: str = ""
     outcome_label: str = ""
     outcome_headline: str = ""
+    assessment: str | None = None
     title: str = ""
     # The steps of a hunt that stopped, as HuntRowOut.steps. Null for any
     # other hunt.
@@ -729,6 +750,9 @@ class HuntOut(BaseModel):
     errorDetail: str | None = None
     # The campaign that the hunt is for. See HuntRowOut.campaign.
     campaign: CampaignLinkOut | None = None
+    # The other objects of the activity of this hunt (soc_ai.webui.related).
+    # Null when the read failed.
+    related: related_svc.RelatedOut | None = None
 
 
 _HUNT_STATUS = {
@@ -817,9 +841,42 @@ def _outcome_of(
     # hunt (soc_ai.hunting.campaign_hold), so the count leaves it out.
     threats = max(0, threats - (verdicts.held if verdicts is not None else 0))
     narrative = hunt.narrative or str(report.get("narrative") or "")
-    outcome = _outcome.public_outcome(status, findings, narrative, verdicts)
-    headline = _outcome.outcome_headline(outcome, status, findings, narrative) or ""
+    assessment = report.get("assessment")
+    outcome = _outcome.public_outcome(status, findings, narrative, verdicts, assessment)
+    headline = _outcome.outcome_headline(outcome, status, findings, narrative, assessment) or ""
     return threats, outcome, headline
+
+
+def _assessment_of(hunt: Hunt) -> str | None:
+    """The folded assessment of the report, or None."""
+    return normalize_assessment(_hunt_report(hunt).get("assessment"))
+
+
+# The opening words of a narrative that states an assessment, in the order of
+# frontend/src/lib/leadWords.ts OPENING_ASSESSMENT.
+_OPENING_ASSESSMENT: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^no malicious indication\b", re.IGNORECASE), "no_malicious_indication"),
+    (re.compile(r"^(?:cannot|can't|can not) determine\b", re.IGNORECASE), "cannot_determine"),
+    (re.compile(r"^suspicious\b", re.IGNORECASE), "suspicious"),
+    (re.compile(r"^malicious\b", re.IGNORECASE), "malicious"),
+)
+
+
+def _stated_assessment(hunt: Hunt) -> str | None:
+    """The assessment the hunt states: the report field, else the opening words
+    of the narrative of a complete hunt, or None. A read for the list row only."""
+    field = _assessment_of(hunt)
+    if field is not None:
+        return field
+    if _HUNT_STATUS.get(hunt.status, "error") != "complete":
+        return None
+    # A heading mark or an emphasis mark of markdown is no word of the answer.
+    narrative = hunt.narrative or str(_hunt_report(hunt).get("narrative") or "")
+    opening = narrative.strip().lstrip("#*_> ").strip()
+    for pattern, value in _OPENING_ASSESSMENT:
+        if pattern.match(opening):
+            return value
+    return None
 
 
 def _phase_counts(
@@ -900,6 +957,8 @@ def _hunt_row(
         outcome=outcome,
         outcome_label=_outcome.outcome_label(outcome, counts),
         outcome_headline=headline,
+        assessment=_assessment_of(hunt),
+        stated_assessment=_stated_assessment(hunt),
         title=objective_headline(hunt.objective, names),
         affectedHosts=len(report.get("affected_hosts") or []),
         confidence=_report_confidence(report),
@@ -1645,6 +1704,7 @@ async def get_hunt(request: Request, hunt_id: str) -> HuntOut:
         operatorActions=[a for a in action_rows if is_operator_step(a.title)],
         confidence=_report_confidence(report),
         startedBy=hunt.started_by or "—",
+        starter=_starter_of(hunt),
         elapsedLabel=(f"{elapsed}s" if elapsed < 60 else f"{elapsed // 60}m {elapsed % 60}s"),
         elapsedSec=elapsed,
         # tz-AWARE ISO so the browser localizes correctly (naive → parsed as local).
@@ -1655,6 +1715,7 @@ async def get_hunt(request: Request, hunt_id: str) -> HuntOut:
         outcome=outcome,
         outcome_label=_outcome.outcome_label(outcome, counts),
         outcome_headline=headline,
+        assessment=_assessment_of(hunt),
         title=objective_headline(hunt.objective, names),
         steps=(
             sum(1 for e in events if e.kind not in _HUNT_TL_SKIP)
@@ -1677,6 +1738,7 @@ async def get_hunt(request: Request, hunt_id: str) -> HuntOut:
         degradedNote=_outcome.degraded_note(mark),
         errorDetail=_error_detail(hunt, events),
         campaign=_campaign_of_hunt(hunt, own_campaign),
+        related=await related_svc.for_hunt(request.app.state.db_sessionmaker, hunt.id),
     )
 
 
@@ -3468,6 +3530,29 @@ class LeadObservationOut(BaseModel):
     shadow: bool = False
 
 
+class LeadHuntOut(BaseModel):
+    """One hunt on a lead, as the lead page names it.
+
+    The page labelled a hunt by its id and gave none of its answer, so the
+    analyst opened the hunt and read a long narrative to decide. ``answer`` is
+    the first sentence of the narrative. ``not_checked`` holds the visibility
+    gaps the hunt recorded, one sentence each. ``steps`` counts the steps the
+    hunt page lists.
+    """
+
+    id: str
+    status: str
+    outcome: str = ""
+    outcome_label: str = ""
+    threat_findings: int = 0
+    steps: int = 0
+    elapsed_sec: int = 0
+    started_at: str | None = None
+    started_by: str = ""
+    answer: str = ""
+    not_checked: list[str] = []
+
+
 class LeadOut(BaseModel):
     id: int
     status: str
@@ -3495,8 +3580,14 @@ class LeadOut(BaseModel):
     # The attached hunt, so a lead can read Hunted once its hunt finished.
     hunt_status: str | None = None
     hunt_outcome_label: str | None = None
-    # The code behind that label: threats, clean, gap or failed. The pill
-    # compares it with the hunts on record, and a label is words to print.
+    # The code behind that label: threats, clean, no_answer or failed.
+    # no_answer is a complete hunt that gave no answer
+    # (soc_ai.hunting.outcome). An older server sent gap for a hunt whose
+    # every finding is a visibility gap. A hunt that
+    # investigated its findings sends the verdict outcome in their place:
+    # investigating, threats_confirmed, no_threat_confirmed or not_confirmed.
+    # The pill compares it with the hunts on record, and a label is words to
+    # print.
     hunt_outcome: str | None = None
     # The result of the attached hunt, as the lead page states it: the first
     # sentence of the narrative, and one sentence for each visibility gap.
@@ -3542,6 +3633,28 @@ class LeadOut(BaseModel):
     # hunt has a verdict. The pill read "Promoted", the word of an analyst's
     # act (R3-D5).
     closed_by_hunt_verdicts: bool = False
+    # The newest hunt of the lead (Hunt.lead_id, or the hunt the lead names),
+    # with its outcome. A reopen clears ``hunt_id``, and the row read "Hunt
+    # result: not hunted" and "New" over a lead that a hunt closed 49 days
+    # before (study 2026-11-22, D7). Null for a lead with no hunt on record.
+    newest_hunt: LeadHuntOut | None = None
+    # True when the lead is open after a close and no hunt is attached since
+    # the reopen. soc-ai reopens a closed lead when a new observation type
+    # joins it. The pill reads "Reopened" from it.
+    reopened: bool = False
+    # True when an analyst dismissed or reopened the lead before
+    # (leads_store.analyst_dismissed). The settle rule closes no such lead
+    # after a hunt: the lead waits on the analyst. The Hunt again confirm read
+    # "soc-ai closes the lead when the new hunt finds no threat" over such a
+    # lead (walk of the range 2026-11-23, F3).
+    analyst_decides: bool = False
+    # The investigation of a finding of a hunt on this open lead that reached
+    # a verdict the analyst has not answered: the lead page asks "Close the
+    # lead on this investigation?". The list row asks the same question, so
+    # the list, the lead page and the hunt page offer one decision (review
+    # 2026-12-05, hunt-f2). Null when no verdict waits. The list route fills
+    # it. The detail route sends the findings and the decisions instead.
+    verdict_to_decide: LeadPromotedFindingOut | None = None
     observations: list[LeadObservationOut]
 
 
@@ -3666,29 +3779,6 @@ def _decisions_out(lead: Any) -> list[LeadDecisionOut]:
     return out
 
 
-class LeadHuntOut(BaseModel):
-    """One hunt on a lead, as the lead page names it.
-
-    The page labelled a hunt by its id and gave none of its answer, so the
-    analyst opened the hunt and read a long narrative to decide. ``answer`` is
-    the first sentence of the narrative. ``not_checked`` holds the visibility
-    gaps the hunt recorded, one sentence each. ``steps`` counts the steps the
-    hunt page lists.
-    """
-
-    id: str
-    status: str
-    outcome: str = ""
-    outcome_label: str = ""
-    threat_findings: int = 0
-    steps: int = 0
-    elapsed_sec: int = 0
-    started_at: str | None = None
-    started_by: str = ""
-    answer: str = ""
-    not_checked: list[str] = []
-
-
 class LeadPromotedFindingOut(BaseModel):
     """One finding of a hunt on this lead that an analyst promoted.
 
@@ -3713,6 +3803,9 @@ class LeadPromotedFindingOut(BaseModel):
     # findings on one subject, and the lead page counted one finding where
     # the stepper counted two (dogfood 2026-10-19, R3-D4).
     shared_with: list[int] = []
+
+
+LeadOut.model_rebuild()
 
 
 class LeadCampaignOut(BaseModel):
@@ -3798,6 +3891,10 @@ class LeadDetailOut(LeadOut):
     authorized: list[LeadAuthorizedOut] = []
     # LH3: what the other hunts that read this lead found, newest first.
     answers: list[LeadAnswerOut] = []
+    # The other objects of the activity of this lead (soc_ai.webui.related).
+    # ``related`` holds the related leads, so this field has its own name.
+    # GET /hunts/leads/{id} fills it. Null when the read failed.
+    related_activity: related_svc.RelatedOut | None = None
 
 
 class LeadDismissIn(BaseModel):
@@ -3858,30 +3955,95 @@ def _check_lead_entity(entity: str | None) -> str | None:
     return entity
 
 
+# The statuses whose rule reads the hunt of the lead. The caller LEFT JOINs it.
+_HUNT_JOINED_STATUSES = frozenset({"needs_decision", "in_progress"})
+
+
+def _lead_status_clause(status: str, *, auto_hunt: bool) -> Any:
+    """The status rule of GET /leads as one SQL condition. None for ``all``.
+
+    A status of ``_HUNT_JOINED_STATUSES`` reads the hunt of the lead: the
+    caller LEFT JOINs the hunt on ``Lead.hunt_id``.
+    """
+    from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
+    from soc_ai.store.models import Lead  # noqa: PLC0415 - lazy
+
+    if status == "closed":
+        return Lead.status.in_(("dismissed", "promoted"))
+    if status == "new":
+        return Lead.status == "open"
+    if status == "open_or_hunting":
+        return Lead.status.in_(("open", "hunting"))
+    if status == "needs_decision":
+        return leads_store.needs_decision_clause(auto_hunt=auto_hunt)
+    if status == "in_progress":
+        return leads_store.in_progress_clause()
+    if status != "all":
+        return Lead.status == status
+    return None
+
+
 def _where_lead_status(stmt: Any, status: str, *, auto_hunt: bool) -> Any:
     """The status rule of GET /leads, on any select over the lead table.
 
     The list and the count both read it, so the heading count and the rows
     under it come from one rule.
     """
-    from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
     from soc_ai.store.models import Lead  # noqa: PLC0415 - lazy
 
-    if status == "closed":
-        return stmt.where(Lead.status.in_(("dismissed", "promoted")))
-    if status == "new":
-        return stmt.where(Lead.status == "open")
-    if status == "open_or_hunting":
-        return stmt.where(Lead.status.in_(("open", "hunting")))
-    if status == "needs_decision":
-        return stmt.outerjoin(Hunt, Hunt.id == Lead.hunt_id).where(
-            leads_store.needs_decision_clause(auto_hunt=auto_hunt)
+    if status in _HUNT_JOINED_STATUSES:
+        stmt = stmt.outerjoin(Hunt, Hunt.id == Lead.hunt_id)
+    clause = _lead_status_clause(status, auto_hunt=auto_hunt)
+    return stmt if clause is None else stmt.where(clause)
+
+
+def _where_lead_window(stmt: Any, since: datetime | None, until: datetime | None) -> Any:
+    """The window rule of GET /leads, on any select over the lead table.
+
+    A lead is in the window when its newest observation is in it: the newest
+    sighting of any observation that the lead holds. A lead that holds no
+    observation row reads its formation time. The Hunts page sends its time
+    filter for the tabs that hold history (lab round 2026-11-22, WI1). With
+    no bound the rule adds nothing.
+
+    A dismissed lead is also in the window when its dismissal time is in it.
+    An analyst dismissed a lead with old observations, and the Closed tab
+    then did not show it (review 2026-12-05, finding hunt-3). A promoted lead
+    states its close time in its history only, so it keeps the rule of the
+    newest observation.
+    """
+    from soc_ai.store.models import EntityObservation, Lead  # noqa: PLC0415 - lazy
+
+    if since is None and until is None:
+        return stmt
+    newest = func.coalesce(
+        select(func.max(EntityObservation.born_at))
+        .where(EntityObservation.lead_id == Lead.id)
+        .correlate(Lead)
+        .scalar_subquery(),
+        Lead.formed_at,
+    )
+    by_newest = []
+    by_close = [Lead.status == "dismissed", Lead.dismissed_at.is_not(None)]
+    if since is not None:
+        by_newest.append(newest >= since)
+        by_close.append(Lead.dismissed_at >= since)
+    if until is not None:
+        by_newest.append(newest <= until)
+        by_close.append(Lead.dismissed_at <= until)
+    return stmt.where(or_(and_(*by_newest), and_(*by_close)))
+
+
+def _check_lead_window(
+    since: datetime | None, until: datetime | None
+) -> tuple[datetime | None, datetime | None]:
+    """The window bounds as the store keeps them, or a refusal with the fix."""
+    start, end = _naive_utc(since), _naive_utc(until)
+    if start is not None and end is not None and end < start:
+        raise api_error(
+            422, "bad_window", "The window ends before it starts. Check since and until."
         )
-    if status == "in_progress":
-        return stmt.outerjoin(Hunt, Hunt.id == Lead.hunt_id).where(leads_store.in_progress_clause())
-    if status != "all":
-        return stmt.where(Lead.status == status)
-    return stmt
+    return start, end
 
 
 def _lead_names(entities: Any, key: str, host_keys: set[str]) -> bool:
@@ -3903,7 +4065,15 @@ def _lead_names(entities: Any, key: str, host_keys: set[str]) -> bool:
     return False
 
 
-async def _lead_ids_naming(db: Any, entity: str, status: str, *, auto_hunt: bool) -> list[int]:
+async def _lead_ids_naming(
+    db: Any,
+    entity: str,
+    status: str,
+    *,
+    auto_hunt: bool,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> list[int]:
     """The ids of every lead under ``status`` that names ``entity``, newest first.
 
     Scanned rather than queried: ``entities_json`` is a JSON array. The scan
@@ -3921,6 +4091,7 @@ async def _lead_ids_naming(db: Any, entity: str, status: str, *, auto_hunt: bool
         status,
         auto_hunt=auto_hunt,
     )
+    stmt = _where_lead_window(stmt, since, until)
     rows = (await db.execute(stmt)).all()
     return [int(lead_id) for lead_id, entities in rows if _lead_names(entities, entity, host_keys)]
 
@@ -3931,32 +4102,46 @@ class LeadCountOut(BaseModel):
     ``in_campaign`` counts the open and hunting leads among them that an
     active campaign holds. Such a lead waits on its campaign: the Needs
     decision tab and the In progress tab leave it out.
+
+    ``since`` and ``until`` echo the window of the count: the newest
+    observation of each lead is in it. Both are null for a count at any age.
     """
 
     status: str
     entity: str | None = None
     total: int
     in_campaign: int = 0
+    since: str | None = None
+    until: str | None = None
 
 
 @router.get("/leads/count", response_model=LeadCountOut)
 async def count_leads(
-    request: Request, status: str = "open", entity: str | None = None
+    request: Request,
+    status: str = "open",
+    entity: str | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> LeadCountOut:
     """The true total for one ``status`` and ``entity`` filter of GET /leads.
 
     The list stops at its ``limit``. A heading that counted the rows it held
     could never say more than 50. This route counts the whole match set.
+    ``since`` and ``until`` keep the leads whose newest observation is in the
+    window, by the rule of GET /leads.
     """
     from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
     from soc_ai.store.models import Lead  # noqa: PLC0415 - lazy
 
     _check_lead_status(status)
     key = _check_lead_entity(entity)
+    start, end = _check_lead_window(since, until)
     auto_hunt = _auto_hunt(request)
     async with request.app.state.db_sessionmaker() as db:
         if key is not None:
-            ids = await _lead_ids_naming(db, key, status, auto_hunt=auto_hunt)
+            ids = await _lead_ids_naming(
+                db, key, status, auto_hunt=auto_hunt, since=start, until=end
+            )
             total = len(ids)
             in_campaign = int(
                 await db.scalar(
@@ -3967,17 +4152,113 @@ async def count_leads(
                 or 0
             )
         else:
-            stmt = _where_lead_status(select(func.count(Lead.id)), status, auto_hunt=auto_hunt)
+            stmt = _where_lead_window(
+                _where_lead_status(select(func.count(Lead.id)), status, auto_hunt=auto_hunt),
+                start,
+                end,
+            )
             total = int((await db.scalar(stmt)) or 0)
             in_campaign = int(
                 await db.scalar(stmt.where(leads_store.waits_on_campaign_clause())) or 0
             )
-    return LeadCountOut(status=status, entity=key, total=total, in_campaign=in_campaign)
+    return LeadCountOut(
+        status=status,
+        entity=key,
+        total=total,
+        in_campaign=in_campaign,
+        since=_iso(start),
+        until=_iso(end),
+    )
+
+
+class LeadCountsOut(BaseModel):
+    """The answer of GET /leads/count for each status, from one read.
+
+    ``counts`` holds one entry for each status that GET /leads takes. Each
+    entry is the answer of GET /leads/count for that status, with the same
+    ``entity``, ``since`` and ``until``.
+    """
+
+    entity: str | None = None
+    since: str | None = None
+    until: str | None = None
+    counts: dict[str, LeadCountOut]
+
+
+@router.get("/leads/counts", response_model=LeadCountsOut)
+async def count_leads_by_status(
+    request: Request,
+    entity: str | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> LeadCountsOut:
+    """GET /leads/count for every status, with one entity expansion and one scan.
+
+    The lead tabs and the host page sent one count for each tab, and each
+    count expanded the entity to every key of its machine again. Six of the
+    twelve entity reads of a host page were these counts.
+    """
+    from soc_ai.store import host_machines  # noqa: PLC0415 - lazy
+    from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
+    from soc_ai.store.models import Lead  # noqa: PLC0415 - lazy
+
+    key = _check_lead_entity(entity)
+    start, end = _check_lead_window(since, until)
+    auto_hunt = _auto_hunt(request)
+    statuses = _LEAD_STATUS_FILTERS
+    rules = [_lead_status_clause(status, auto_hunt=auto_hunt) for status in statuses]
+    waits = leads_store.waits_on_campaign_clause()
+    in_status = [case((rule, 1), else_=0) if rule is not None else literal(1) for rule in rules]
+    in_campaign = [
+        case((and_(rule, waits) if rule is not None else waits, 1), else_=0) for rule in rules
+    ]
+    totals = [0] * len(statuses)
+    campaigns = [0] * len(statuses)
+    async with request.app.state.db_sessionmaker() as db:
+        if key is None:
+            stmt = select(
+                *(func.coalesce(func.sum(flag), 0) for flag in (*in_status, *in_campaign))
+            ).select_from(Lead)
+            stmt = _where_lead_window(stmt.outerjoin(Hunt, Hunt.id == Lead.hunt_id), start, end)
+            sums = [int(value or 0) for value in (await db.execute(stmt)).one()]
+            totals, campaigns = sums[: len(statuses)], sums[len(statuses) :]
+        else:
+            keys = await host_machines.entity_expansion(db, key)
+            host_keys = {k.casefold() for k in keys} | {key.casefold()}
+            stmt = select(Lead.entities_json, *in_status, *in_campaign).select_from(Lead)
+            stmt = _where_lead_window(stmt.outerjoin(Hunt, Hunt.id == Lead.hunt_id), start, end)
+            for entities, *flags in (await db.execute(stmt)).all():
+                if not _lead_names(entities, key, host_keys):
+                    continue
+                for i in range(len(statuses)):
+                    totals[i] += int(flags[i])
+                    campaigns[i] += int(flags[len(statuses) + i])
+    return LeadCountsOut(
+        entity=key,
+        since=_iso(start),
+        until=_iso(end),
+        counts={
+            status: LeadCountOut(
+                status=status,
+                entity=key,
+                total=totals[i],
+                in_campaign=campaigns[i],
+                since=_iso(start),
+                until=_iso(end),
+            )
+            for i, status in enumerate(statuses)
+        },
+    )
 
 
 @router.get("/leads", response_model=list[LeadOut])
 async def list_leads(
-    request: Request, status: str = "open", limit: int = 50, entity: str | None = None
+    request: Request,
+    status: str = "open",
+    limit: int = 50,
+    entity: str | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> list[LeadOut]:
     """Leads, newest first, each with the observations that formed it.
 
@@ -4004,21 +4285,30 @@ async def list_leads(
     ``entity`` keeps the leads that name one entity, under every key of its
     machine. The filter runs before ``limit``, so a host keeps a lead that
     is older than the newest 50 overall. GET /leads/count answers the total.
+
+    ``since`` and ``until`` keep the leads whose newest observation is in the
+    window. The Hunts page sends its time filter for the tabs that hold
+    history, and the tabs of open work read every age.
     """
     from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
     from soc_ai.store.models import EntityObservation, Lead  # noqa: PLC0415 - lazy
 
     _check_lead_status(status)
     key = _check_lead_entity(entity)
+    start, end = _check_lead_window(since, until)
     limit = max(1, min(int(limit), 200))
     auto_hunt = _auto_hunt(request)
     async with request.app.state.db_sessionmaker() as db:
         stmt = select(Lead).order_by(Lead.formed_at.desc(), Lead.id.desc()).limit(limit)
         if key is not None:
-            ids = (await _lead_ids_naming(db, key, status, auto_hunt=auto_hunt))[:limit]
+            ids = (
+                await _lead_ids_naming(db, key, status, auto_hunt=auto_hunt, since=start, until=end)
+            )[:limit]
             stmt = stmt.where(Lead.id.in_(ids))
         else:
-            stmt = _where_lead_status(stmt, status, auto_hunt=auto_hunt)
+            stmt = _where_lead_window(
+                _where_lead_status(stmt, status, auto_hunt=auto_hunt), start, end
+            )
         leads = (await db.scalars(stmt)).all()
         if not leads:
             return []
@@ -4053,6 +4343,15 @@ async def list_leads(
         related_count = await leads_store.related_counts(db, leads)
         # The verdicts of the finding investigations, one read for the page.
         verdicts = await hunt_svc.finding_verdicts(db, list(hunts_by_id))
+        # The newest hunt of each lead, and its steps, one read for the page.
+        newest = {
+            lead.id: on_lead[0]
+            for lead in leads
+            if (on_lead := _hunts_of(lead, hunts_by_id.values()))
+        }
+        newest_steps = await _step_counts(db, [h.id for h in newest.values()])
+        # The verdict each open lead waits on, one read for the page.
+        to_decide = await _verdicts_to_decide(db, leads, hunts_by_id.values())
         # The leads of a campaign on the page: they wait on their campaign.
         campaigns = await leads_store.campaign_leads(db, [int(lead.id) for lead in leads])
         links = await campaign_svc.links_by_id(db, campaigns.values())
@@ -4074,6 +4373,18 @@ async def list_leads(
             hunt_threat_count=tallies[lead.id][1],
             formed_from_backtest=leads_store.formed_from_backtest(lead),
             closed_by_hunt_verdicts=leads_store.closed_on_verdicts(lead),
+            newest_hunt=(
+                _lead_hunt_out(
+                    newest[lead.id],
+                    newest_steps.get(newest[lead.id].id, 0),
+                    verdicts.get(newest[lead.id].id),
+                )
+                if lead.id in newest
+                else None
+            ),
+            reopened=lead_reopened(lead),
+            analyst_decides=leads_store.analyst_dismissed(lead),
+            verdict_to_decide=to_decide.get(int(lead.id)),
             hunt_status=_state(lead)[0],
             hunt_outcome_label=_state(lead)[1],
             hunt_outcome=_lead_hunt_outcome(
@@ -4109,7 +4420,7 @@ async def list_leads(
                 LeadObservationOut(
                     kind=o.kind,
                     kind_label=kind_label(o.kind),
-                    summary=reword_legacy_summary(o.summary),
+                    summary=reword_legacy_summary(o.summary, observed_at=o.observed_at),
                     occurrences=int(o.occurrences or 1),
                     born_at=_iso(o.born_at),
                     first_seen_at=_iso(o.first_seen_at),
@@ -4146,7 +4457,7 @@ def _lead_hunt_state(
     """The state and outcome of the hunt attached to a lead.
 
     ``verdicts`` is the summary of the hunt's finding investigations. With it
-    the label carries the counts, "2 confirmed · 0 not judged · of 2 threat findings".
+    the label carries the counts, "2 confirmed · 0 need more info · of 2 threat findings".
 
     A lead reads Hunted once its hunt finished. The list and the detail page
     both need this. The detail page said "Hunting" after the hunt was done,
@@ -4171,6 +4482,102 @@ def _lead_hunt_state(
     return status, _outcome.outcome_label(outcome, _phase_counts(hunt, verdicts)) or None
 
 
+# ── The end state of a closed lead, in the words of the lead list ───────────
+#
+# The pill of the lead list (frontend/src/components/LeadsStrip.tsx,
+# LeadStatePill and closedOnVerdictsLabel) prints these words. The hit row of
+# the Hunts page printed the raw status: "The lead that held this hit was
+# dismissed." beside a list that read "Closed. The lead hunt found no
+# threat.", and "was promoted" for a lead that soc-ai closed on the verdicts
+# of its hunt (study 2026-11-22, D6).
+
+LEAD_CLOSED_BY_HUNT = "Closed. The lead hunt found no threat."
+# A lead that an earlier build closed on a hunt that now reads "No answer"
+# (owner decision 2026-11-23). The lead stays closed. The words name the
+# result of its hunt.
+LEAD_CLOSED_BY_HUNT_NO_ANSWER = "Closed. The lead hunt gave no answer."
+_CLOSE_RULE = "Every threat finding of the hunt that names an entity has a verdict."
+_LEAD_CLOSED_BY_CAMPAIGN: dict[str, str] = {
+    "campaign_closed": "Closed. An analyst closed the campaign.",
+    "campaign_authorized": "Closed. An admin authorized the campaign.",
+}
+LEAD_CLOSED_BY_INVESTIGATION = "Closed. An investigation closed the lead."
+LEAD_DISMISSED_BY_ANALYST = "Dismissed by an analyst."
+
+
+def closed_on_verdicts_label(hunt_label: str | None) -> str:
+    """The pill words of a lead that soc-ai closed on the verdicts of its hunt.
+
+    A clean answer and an unconfirmed answer name the lead hunt. A label with
+    counts keeps its counts.
+    """
+    words = (hunt_label or "").strip().rstrip(".")
+    if words == OUTCOME_LABEL["no_threat_confirmed"]:
+        return "Closed. The lead hunt confirmed no threat."
+    if words.startswith(OUTCOME_LABEL["not_confirmed"]):
+        return f"Closed. The lead hunt {words[:1].lower()}{words[1:]}."
+    return f"Closed. {words}." if words else f"Closed. {_CLOSE_RULE}"
+
+
+def lead_end_label(lead: Any, hunt_label: str | None = None) -> str | None:
+    """The end state of a closed lead, in the words of the lead list. None for an open lead.
+
+    ``hunt_label`` is the outcome label of the attached hunt
+    (:func:`_lead_hunt_state`). A close on the verdicts of the hunt reads
+    it, and so does a close on a clean hunt: an earlier build closed a lead
+    on a hunt that now reads "No answer". No end state uses the word
+    "promoted": the console never defines it for the analyst.
+    """
+    from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
+
+    status = str(getattr(lead, "status", "") or "")
+    if status not in leads_store.CLOSED_STATUSES:
+        return None
+    if status == "promoted":
+        if leads_store.closed_on_verdicts(lead):
+            return closed_on_verdicts_label(hunt_label)
+        return LEAD_CLOSED_BY_INVESTIGATION
+    reason = str(getattr(lead, "dismissed_reason", "") or "")
+    if reason == leads_store.HUNT_CLEAN_REASON:
+        if (hunt_label or "").strip().rstrip(".") == OUTCOME_LABEL["no_answer"]:
+            return LEAD_CLOSED_BY_HUNT_NO_ANSWER
+        return LEAD_CLOSED_BY_HUNT
+    return _LEAD_CLOSED_BY_CAMPAIGN.get(reason, LEAD_DISMISSED_BY_ANALYST)
+
+
+async def lead_end_labels(db: Any, leads: Sequence[Any]) -> dict[int, str | None]:
+    """The end state of each lead, one read of the hunts for the whole page."""
+    from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
+
+    # A close on the verdicts and a close on a clean hunt read the hunt label.
+    labelled = [
+        lead
+        for lead in leads
+        if lead.hunt_id
+        and (
+            leads_store.closed_on_verdicts(lead)
+            or (
+                lead.status == "dismissed"
+                and lead.dismissed_reason == leads_store.HUNT_CLEAN_REASON
+            )
+        )
+    ]
+    hunts: dict[str, Hunt] = {}
+    verdicts: dict[str, _outcome.FindingVerdicts] = {}
+    if labelled:
+        wanted = [str(lead.hunt_id) for lead in labelled]
+        hunts = {
+            str(h.id): h for h in (await db.scalars(select(Hunt).where(Hunt.id.in_(wanted)))).all()
+        }
+        verdicts = await hunt_svc.finding_verdicts(db, list(hunts))
+    out: dict[int, str | None] = {}
+    for lead in leads:
+        hunt = hunts.get(str(lead.hunt_id or ""))
+        label = _lead_hunt_state(hunt, verdicts.get(str(lead.hunt_id or "")))[1] if hunt else None
+        out[int(lead.id)] = lead_end_label(lead, label)
+    return out
+
+
 def _lead_hunt_outcome(
     hunt: Hunt | None, verdicts: _outcome.FindingVerdicts | None = None
 ) -> str | None:
@@ -4188,15 +4595,26 @@ def _lead_hunt_outcome(
 def _lead_outcome_code(hunt: Hunt, verdicts: _outcome.FindingVerdicts | None) -> str:
     """The one outcome code of a hunt on a lead: the pill, the row and the record read it.
 
-    The four lead-store codes (clean, threats, gap, failed). A hunt that
+    The lead-store codes clean, threats and failed, and no_answer. A hunt that
     investigated its findings gives the verdict outcome in their place. The
     host page card read "found a threat" from the store code while the pill
     read "No threat confirmed" from the verdicts (dogfood 2026-11-17, b05).
+
+    A complete hunt that the hunt page reads as "No answer" gives
+    ``no_answer`` over the store code clean or gap. The row read "Hunted · No
+    threat found" over such a hunt (owner decision 2026-11-23). A hunt that
+    the page reads as "Suspicious" gives ``suspicious`` the same way (design
+    2026-11-24). The store code failed stays, because that lead returns to
+    open for one more hunt.
     """
     status = _HUNT_STATUS.get(hunt.status, "error")
     _threats, outcome = _hunt_outcome(status, (_hunt_report(hunt).get("findings") or []))
     _threats, public, _headline = _outcome_of(hunt, verdicts)
-    return public if public in _VERDICT_OUTCOMES else outcome
+    if public in _VERDICT_OUTCOMES:
+        return public
+    if public in ("no_answer", "suspicious") and outcome in ("clean", "gap"):
+        return public
+    return outcome
 
 
 def _lead_hunt_answer(hunt: Hunt | None) -> str:
@@ -4228,10 +4646,37 @@ def _hunts_of(lead: Any, hunts: Any) -> list[Hunt]:
     return sorted(mine, key=lambda h: (h.created_at or datetime.min, h.id), reverse=True)
 
 
+# The decisions that open or close a lead. The newest of them is the state the
+# lead is in. A ``held`` entry or a backtest mark changes no state.
+_OPEN_CLOSE_ACTIONS = frozenset({"dismissed", "closed_by_hunt", "promoted", "reopened"})
+
+
+def lead_reopened(lead: Any) -> bool:
+    """True when the lead is open after a close and no hunt is attached since.
+
+    soc-ai reopens a closed lead when a new observation type joins it
+    (soc_ai.hunting.leads._apply_closed_leads). That reopen clears ``hunt_id``,
+    so the lead read "New" and "not hunted" while a hunt had closed it. This
+    reads the record and changes no rule. A hunt that starts on the lead
+    attaches again, and the lead then reads its hunt.
+    """
+    from soc_ai.store.leads import decisions_of  # noqa: PLC0415 - lazy
+
+    if str(getattr(lead, "status", "") or "") != "open" or getattr(lead, "hunt_id", None):
+        return False
+    for decision in reversed(decisions_of(lead)):
+        if decision.get("action") in _OPEN_CLOSE_ACTIONS:
+            return decision.get("action") == "reopened"
+    return False
+
+
 def _hunt_finds_a_threat(hunt: Hunt, verdicts: _outcome.FindingVerdicts | None = None) -> bool:
     """A threat by the one code: a threat finding, or a confirmed threat after the verdicts.
 
-    A hunt whose investigations refuted every threat finding found none.
+    A hunt whose investigations refuted every threat finding found none. A
+    hunt that did not confirm a threat (``not_confirmed``) found none either:
+    its own code states the open finding, and "An earlier hunt found a
+    threat" would claim more than the verdicts say.
     """
     return _lead_outcome_code(hunt, verdicts) in ("threats", "threats_confirmed")
 
@@ -4253,7 +4698,9 @@ def _gap_sentences(hunt: Hunt, limit: int = 3) -> list[str]:
         title = str(f.get("title") or "").strip().rstrip(".")
         detail = _first_sentence(str(f.get("detail") or ""))
         text = ". ".join(part for part in (title, detail.rstrip(".")) if part)
-        if text:
+        # Two gaps of one hunt can read the same sentence. The row printed
+        # the same "Not checked" sentence twice (review 2026-12-05, hunt-20).
+        if text and f"{text}." not in out:
             out.append(f"{text}.")
         if len(out) >= limit:
             break
@@ -4262,7 +4709,7 @@ def _gap_sentences(hunt: Hunt, limit: int = 3) -> list[str]:
 
 # The outcomes the investigations of a hunt's findings decide.
 _VERDICT_OUTCOMES: frozenset[str] = frozenset(
-    {"investigating", "threats_confirmed", "no_threat_confirmed"}
+    {"investigating", "threats_confirmed", "no_threat_confirmed", "not_confirmed"}
 )
 
 
@@ -4271,7 +4718,7 @@ def _lead_hunt_out(
 ) -> LeadHuntOut:
     report = _hunt_report(hunt)
     status = _HUNT_STATUS.get(hunt.status, "error")
-    # The row keeps the four lead-store codes (clean, threats, gap, failed).
+    # The row keeps the lead codes (clean, threats, no_answer, failed).
     # A hunt that investigated its findings sends the verdict outcome in their
     # place, and its label carries the counts, the words the hunt page prints.
     threats, _code = _hunt_outcome(status, (report.get("findings") or []))
@@ -4334,6 +4781,49 @@ async def _promoted_findings(db: Any, hunts: Sequence[Hunt]) -> list[LeadPromote
                 shared_with=_shared_with(inv, ordinal, readers.get(str(inv.hunt_id), {}), rows),
             )
         )
+    return out
+
+
+def verdict_to_decide(
+    lead: Any, promoted: Sequence[LeadPromotedFindingOut]
+) -> LeadPromotedFindingOut | None:
+    """The promoted finding whose verdict an open lead waits on, or None.
+
+    The rule of the lead page (frontend lib/leadWords.ts verdictToDecide): the
+    newest investigation with a verdict that no kept-open answer names. A
+    closed lead waits on nothing.
+    """
+    from soc_ai.store.leads import decisions_of  # noqa: PLC0415 - lazy
+
+    if lead.status in ("dismissed", "promoted"):
+        return None
+    answered = {
+        str(d.get("investigation_id"))
+        for d in decisions_of(lead)
+        if d.get("action") == "kept_open" and d.get("investigation_id")
+    }
+    return next((p for p in promoted if p.verdict and p.investigation_id not in answered), None)
+
+
+async def _verdicts_to_decide(
+    db: Any, leads: Sequence[Any], hunts: Any
+) -> dict[int, LeadPromotedFindingOut]:
+    """The verdict each open lead of a page waits on, by lead id.
+
+    One read of the investigations for the page, never one per row.
+    """
+    open_leads = [lead for lead in leads if lead.status not in ("dismissed", "promoted")]
+    on_lead = {int(lead.id): _hunts_of(lead, hunts) for lead in open_leads}
+    every = {h.id: h for hs in on_lead.values() for h in hs}
+    if not every:
+        return {}
+    promoted = await _promoted_findings(db, list(every.values()))
+    out: dict[int, LeadPromotedFindingOut] = {}
+    for lead in open_leads:
+        mine = {h.id for h in on_lead[int(lead.id)]}
+        found = verdict_to_decide(lead, [p for p in promoted if p.hunt_id in mine])
+        if found is not None:
+            out[int(lead.id)] = found
     return out
 
 
@@ -4545,6 +5035,7 @@ def _lead_detail(
     )
     from soc_ai.store.leads import (  # noqa: PLC0415 - lazy
         DISMISS_REASONS,
+        analyst_dismissed,
         closed_on_verdicts,
         formed_from_backtest,
         hold_reason_of,
@@ -4576,7 +5067,7 @@ def _lead_detail(
                 kind=o.kind,
                 kind_label=kind_label(o.kind),
                 spec_id=o.spec_id,
-                summary=reword_legacy_summary(o.summary),
+                summary=reword_legacy_summary(o.summary, observed_at=o.observed_at),
                 occurrences=int(o.occurrences or 1),
                 born_at=_iso(o.born_at),
                 first_seen_at=_iso(o.first_seen_at),
@@ -4670,6 +5161,9 @@ def _lead_detail(
         related=related_out,
         related_count=len(related_out),
         hunts=list(lead_hunts or []),
+        newest_hunt=lead_hunts[0] if lead_hunts else None,
+        reopened=lead_reopened(lead),
+        analyst_decides=analyst_dismissed(lead),
         promoted_findings=list(promoted_findings or []),
         formed_from_backtest=formed_from_backtest(lead),
         closed_by_hunt_verdicts=closed_on_verdicts(lead),
@@ -4688,7 +5182,9 @@ async def get_lead(request: Request, lead_id: int) -> LeadDetailOut:
         lead = await leads_store.get(db, lead_id)
         if lead is None:
             raise _lead_not_found(lead_id)
-        return await _lead_detail_from_db(db, lead, lead_id, auto_hunt=_auto_hunt(request))
+        out = await _lead_detail_from_db(db, lead, lead_id, auto_hunt=_auto_hunt(request))
+    out.related_activity = await related_svc.for_lead(request.app.state.db_sessionmaker, lead_id)
+    return out
 
 
 def _lead_is_closed(lead: Any, verb: str) -> HTTPException:

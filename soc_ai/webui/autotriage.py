@@ -95,6 +95,11 @@ class AutoTriageStatus:
     skipped: int = 0
     failed: int = 0
     finished_at: str | None = None
+    # The finish of the batch before this one. reset() moves ``finished_at``
+    # here before it clears it, so a batch in progress still states when the
+    # last batch finished. Status read "running · never" during each batch
+    # (usability study 2026-11-22, E3).
+    previous_finished_at: str | None = None
     # severities this run operates on (shown in the status chip)
     severities: tuple[str, ...] = _DEFAULT_SEVERITIES
     # live progress: rule name (or alert id) currently being investigated
@@ -163,6 +168,8 @@ class AutoTriageStatus:
         self.hunted = 0
         self.skipped = skipped
         self.failed = 0
+        if self.finished_at is not None:
+            self.previous_finished_at = self.finished_at
         self.finished_at = None
         self.severities = severities
         self.current = None

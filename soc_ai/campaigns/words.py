@@ -93,6 +93,20 @@ def bottom_line(draft: CampaignDraft) -> str:
     return f"{actors} acted against {targets} {period_words}. {stage} {moved}"
 
 
+def with_close(line: str, false_positive_at: datetime | None) -> str:
+    """The bottom line with the close as a false positive first, at that time.
+
+    The close changes no verdict of an investigation, so the story after it
+    stays as soc-ai reported it. With None the line stays as it is. Apply it
+    after :func:`with_last_activity`: the close sentence holds a date, and
+    that function replaces the first period that it finds.
+    """
+    if false_positive_at is None:
+        return line
+    day = false_positive_at.date().isoformat()
+    return f"The analyst closed this campaign as a false positive on {day}. soc-ai reported: {line}"
+
+
 def with_last_activity(
     line: str, first_event: datetime, last_event: datetime, last_alert_at: datetime | None
 ) -> str:

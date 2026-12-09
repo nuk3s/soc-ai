@@ -10,7 +10,14 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 
 import type { NeedsYouCount } from '../lib/api';
-import { decisionCount, decisionFloor, needsYouLines, needsYouReviewLine, scopeOfWindow } from '../lib/needsYou';
+import {
+  decisionCount,
+  decisionFloor,
+  decisionSumWords,
+  needsYouLines,
+  needsYouReviewLine,
+  scopeOfWindow,
+} from '../lib/needsYou';
 import { NeedsYouBlock } from './NeedsYouBlock';
 
 const PROD: NeedsYouCount = {
@@ -111,7 +118,7 @@ describe('needsYouLines', () => {
     expect(needsYouLines(PROD).some((l) => l.key === 'unread_shadow_hits')).toBe(false);
     const review = needsYouReviewLine(PROD)!;
     expect(`${review.text}, ${review.scope}`).toBe('300 shadow hits to review, all unread');
-    expect(review.to).toBe('/hunts?hits=unread#analytic-hits');
+    expect(review.to).toBe('/hunts?tab=analytics&hits=unread#analytic-hits');
     expect(needsYouReviewLine({ ...PROD, review: 0, unread_shadow_hits: 0 })).toBeNull();
     expect(needsYouReviewLine({ ...PROD, review: null })!.count).toBeNull();
   });
@@ -197,6 +204,21 @@ describe('NeedsYouBlock', () => {
       </MemoryRouter>,
     );
 
+  // Walk 3 2026-12-06, decide-x8: the block grew 38 px when the count landed.
+  // While the count loads, the block holds the height of three lines.
+  it('holds the height of three lines while the count loads', () => {
+    mount(null);
+    expect(screen.getByTestId('needs-you-block-body').className).toMatch(/\bmin-h-\[58px\]/);
+  });
+
+  it('NEGATIVE CONTROL: a read count and a failed read hold no height', () => {
+    const { unmount } = mount(PROD);
+    expect(screen.getByTestId('needs-you-block-body').className).not.toMatch(/min-h-/);
+    unmount();
+    mount(null, true);
+    expect(screen.getByTestId('needs-you-block-body').className).not.toMatch(/min-h-/);
+  });
+
   // NY4. A line that states waiting work opens the one list with a type
   // filter, and no other list. The review line keeps the shadow hits.
   it('links each decision part to the Needs you page with its type filter', () => {
@@ -209,7 +231,7 @@ describe('NeedsYouBlock', () => {
     const scope = screen.getAllByTestId('scope-of-part')[0];
     expect(scope.className).toContain('whitespace-nowrap');
     const hits = screen.getByRole('link', { name: '300 shadow hits to review' });
-    expect(hits.getAttribute('href')).toBe('/hunts?hits=unread#analytic-hits');
+    expect(hits.getAttribute('href')).toBe('/hunts?tab=analytics&hits=unread#analytic-hits');
     // The review link is neutral. Only a decision takes the accent color.
     expect(hits.className).not.toContain('text-accent');
     expect(screen.getByRole('link', { name: '7 leads wait on a decision' }).getAttribute('href')).toBe(
@@ -223,7 +245,35 @@ describe('NeedsYouBlock', () => {
     const others = links
       .map((l) => l.getAttribute('href') ?? '')
       .filter((href) => !href.startsWith('/needs-you'));
-    expect(others).toEqual(['/hunts?hits=unread#analytic-hits']);
+    expect(others).toEqual(['/hunts?tab=analytics&hits=unread#analytic-hits']);
+  });
+
+  // Usability study 2026-11-22, A2. The bell repeated four lines under "113",
+  // and only the first three add up to it.
+  it('sets the review line apart under a caption that says it is not in the sum (SH2)', () => {
+    mount(PROD);
+    const part = screen.getByTestId('needs-you-review-part');
+    expect(within(part).getByTestId('needs-you-review-apart').textContent).toBe(
+      'The review of shadow hits is apart. It is not in the sum.',
+    );
+    expect(part.className).toContain('border-t');
+    expect(within(part).getByTestId('needs-you-review').textContent).toBe('300 shadow hits to review, all unread');
+    // The caption is no line of the sum: no decision line holds it.
+    for (const line of needsYouLines(PROD)) {
+      expect(screen.getByTestId(`needs-you-part-${line.key}`).textContent).not.toContain('not in the sum');
+    }
+  });
+
+  it('names the count of the decision lines in the caption of the sum', () => {
+    expect(decisionSumWords(3)).toBe('The sum of the 3 decision lines below. Each line states its scope.');
+    expect(decisionSumWords(1)).toBe('The count of the decision line below. The line states its scope.');
+  });
+
+  it('states no caption when no shadow hit is unread', () => {
+    // NEGATIVE CONTROL: no review line, no caption.
+    mount({ ...PROD, unread_shadow_hits: 0, review: 0 });
+    expect(screen.queryByTestId('needs-you-review-apart')).toBeNull();
+    expect(screen.queryByTestId('needs-you-review')).toBeNull();
   });
 
   it('says when the count could not be read', () => {

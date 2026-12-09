@@ -23,6 +23,10 @@ date and a reason.
   ``needs_you_clear_failed``, and the clear stops there.
 * :func:`restore` undoes one clear: it removes the record and undoes the
   dismissals of that clear, and no other dismissal.
+* :func:`close_one` is the clear of one investigation from the console:
+  "Close with no verdict" on an investigation that waits in Needs you with a
+  verdict that needs more info (lab round 2026-11-22, EX4). The same record,
+  the same audit record, and "Put back in Needs you" is :func:`restore`.
 
 A clear writes no verdict, no confidence and no ``resolution``. It is no
 analyst override, so the rule prior, the outcome counts and the analyst
@@ -49,15 +53,19 @@ from soc_ai.store.models import Investigation, InvestigationEvent
 __all__ = [
     "AUDIT_SESSION",
     "ONLY_VERDICTS",
+    "UNSETTLED_VERDICTS",
     "ClearResult",
     "NotClearedError",
     "RestoreResult",
     "WaitingInvestigation",
+    "can_put_back",
     "check_before",
     "check_reason",
     "clear_items",
     "cleared_sentence",
+    "close_one",
     "restore",
+    "unsettled_record",
     "waiting_investigations",
 ]
 
@@ -65,6 +73,12 @@ __all__ = [
 AUDIT_SESSION = "needs-you-clear"
 # The verdicts that ``--only`` takes. A true positive waits with an action.
 ONLY_VERDICTS = ("needs_more_info", "true_positive")
+# The verdicts with no settled verdict. A clear record of one is a close with
+# no verdict (:func:`unsettled_record`). The console closes an investigation
+# that waits in Needs you by its verdict (:func:`inv_svc.waits_unsettled`), so
+# a new record holds needs_more_info. A true positive and a false positive
+# have their own decisions.
+UNSETTLED_VERDICTS = ("needs_more_info", "inconclusive")
 _KEY = inv_svc.NEEDS_YOU_CLEARED_KEY
 
 
@@ -312,6 +326,35 @@ async def clear_items(
     return result
 
 
+async def close_one(
+    db: AsyncSession,
+    inv: Investigation,
+    *,
+    reason: str,
+    by: str,
+    audit: Any,
+    state: Any,
+) -> ClearResult:
+    """Close one investigation with no verdict: :func:`clear_items` for this one.
+
+    The caller checks that the investigation waits by its verdict
+    (:func:`inv_svc.waits_unsettled`). Such a verdict has no waiting action,
+    so the clear dismisses nothing. It writes the record and the audit
+    record, and nothing else.
+    """
+    item = WaitingInvestigation(
+        id=inv.id,
+        verdict=str(inv.verdict or ""),
+        event_at=inv.event_at,
+        since=inv.finished_at or inv.created_at,
+        title=inv.rule_name or f"Investigation {inv.id}",
+        source=inv.src_ip,
+        destination=inv.dest_ip,
+        actions=0,
+    )
+    return await clear_items(db, [item], reason=reason, by=by, audit=audit, state=state)
+
+
 async def restore(db: AsyncSession, inv_id: str, *, by: str, audit: Any) -> RestoreResult:
     """Undo the clear of one investigation.
 
@@ -394,12 +437,56 @@ async def restore(db: AsyncSession, inv_id: str, *, by: str, audit: Any) -> Rest
     return RestoreResult(investigation_id=inv_id, verdict=verdict, restored_actions=len(undo))
 
 
-def cleared_sentence(report: Any) -> str | None:
-    """The line of the investigation page for a clear, or None with no clear."""
+def unsettled_record(report: Any) -> bool:
+    """True when the report holds the record of a clear of an unsettled verdict.
+
+    The console puts such an item back in Needs you when it then waits
+    (:func:`can_put_back`). The clear of a true positive also dismissed its
+    actions, and the command undoes it.
+    """
+    record = report.get(_KEY) if isinstance(report, dict) else None
+    return isinstance(record, dict) and str(record.get("verdict") or "") in UNSETTLED_VERDICTS
+
+
+async def can_put_back(db: AsyncSession, inv: Investigation) -> bool:
+    """Whether "Put back in Needs you" applies: the run then waits in Needs you.
+
+    One rule for the control of the page and for the route. The record is a
+    close with no verdict (:func:`unsettled_record`), and only that record
+    holds the run out of the queue (:func:`inv_svc.waits_unsettled` with
+    ``cleared``). A run with a later verdict, and a run that a newer run
+    replaced, do not wait again, so the console offers no put back for them.
+    """
+    return unsettled_record(inv.report) and await inv_svc.waits_unsettled(db, inv.id, cleared=True)
+
+
+def cleared_sentence(report: Any, *, verdict: str | None = None) -> str | None:
+    """The line of the investigation page for a clear, or None with no clear.
+
+    A clear of an unsettled verdict closed the item with no verdict, by the
+    console or by the command: "casey closed this item with no verdict at
+    2026-11-22 20:48 UTC. Reason: Old work. soc-ai wrote nothing to Security
+    Onion." The line states what soc-ai did, and it states no state of the
+    alert. The clear reads no acknowledge state, and the line stays on the
+    page while the alert can change in Security Onion.
+
+    ``verdict`` is the verdict of the run now. The record stays after an
+    override, so the line of a close then states that the verdict changed.
+    """
     record = report.get(_KEY) if isinstance(report, dict) else None
     if not isinstance(record, dict):
         return None
-    day = str(record.get("at") or "")[:10] or "an unknown date"
+    at = str(record.get("at") or "")
     by = str(record.get("by") or "").strip() or "an unknown user"
     reason = str(record.get("reason") or "").strip().rstrip(".")
+    closed_with = str(record.get("verdict") or "")
+    if closed_with in UNSETTLED_VERDICTS:
+        stamp = f"{at[:16].replace('T', ' ')} UTC" if len(at) >= 16 else "an unknown time"
+        changed = verdict is not None and verdict != closed_with
+        return (
+            f"{by} closed this item with no verdict at {stamp}. Reason: {reason}. "
+            "soc-ai wrote nothing to Security Onion."
+            + (" The verdict changed after this close." if changed else "")
+        )
+    day = at[:10] or "an unknown date"
     return f"Cleared from Needs you on {day} by {by}: {reason}."

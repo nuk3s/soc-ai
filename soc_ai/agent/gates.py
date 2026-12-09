@@ -28,6 +28,7 @@ from soc_ai.agent.evidence import (
 )
 from soc_ai.agent.narrative_grounding import _IPV4 as _ASSERTED_IPV4_RE
 from soc_ai.enrichment.blocklists import BlocklistDB
+from soc_ai.event_time import context_documents
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -157,7 +158,7 @@ def _retrieved_evidence_tokens(alert_ctx: Any, messages: list[Any] | None) -> fr
     if isinstance(alert_id, str) and alert_id:
         ids.add(alert_id.lower())
     for attr in _PIVOT_ATTRS:
-        for ev in getattr(alert_ctx, attr, None) or []:
+        for ev in context_documents(alert_ctx, attr):
             ev_id = getattr(ev, "id", None)
             if isinstance(ev_id, str) and ev_id:
                 ids.add(ev_id.lower())
@@ -177,13 +178,11 @@ def _retrieved_evidence_tokens(alert_ctx: Any, messages: list[Any] | None) -> fr
                 if isinstance(value, str) and value:
                     ids.add(value.lower())
         for attr in _PIVOT_ATTRS:
-            evs = dump.get(attr)
-            if isinstance(evs, list):
-                for ev_dump in evs:
-                    if isinstance(ev_dump, dict):
-                        value = ev_dump.get("id")
-                        if isinstance(value, str) and value:
-                            ids.add(value.lower())
+            for ev_dump in context_documents(dump, attr):
+                if isinstance(ev_dump, dict):
+                    value = ev_dump.get("id")
+                    if isinstance(value, str) and value:
+                        ids.add(value.lower())
         # Evidence-key leaves anywhere in the bundle's real structure — the
         # typed pivot values and rule metadata a dump-backed context carries.
         # The walk harvests ONLY _EVIDENCE_KEYS leaves and never parses
@@ -1489,6 +1488,99 @@ def _report_cites_event_record(
     )
 
 
+# ----- A record of remote execution (2026-11-21) -----
+#
+# The verdict doctrine keeps a true positive on an administration action on
+# another machine until a record authorizes the action
+# (prompts.DISCONFIRMING_RECORD_RULE). The host history gate changed each such
+# verdict to needs_more_info on the range, 5 of 5. The alert of the WMI
+# analytic is no attack class, the source has an alert history, and the report
+# cites the DCE-RPC record of the call by the path in the prefetch.
+#
+# A path citation into a prefetched record does not keep a true positive in
+# general. Production replay over 60 days: that wider rule lifts 8 of 28 fires
+# of the gate, and each of the 8 is an ET INFO alert on a Cloudflare name where
+# the model escalated on the server name. The check below reads one record
+# class: a DCE-RPC call on the alert flow that executes code or creates a
+# service on the other host. The same replay lifts 0 of 28 fires.
+
+# Lower case. IWbemServices is WMI, svcctl is service control, atsvc and
+# ITaskSchedulerService are the scheduled task interfaces.
+_REMOTE_EXECUTION_OPERATIONS: frozenset[str] = frozenset(
+    {
+        "execmethod",
+        "execmethodasync",
+        "createservicew",
+        "createservicea",
+        "createservicewow64w",
+        "createservicewow64a",
+        "startservicew",
+        "startservicea",
+        "netrjobadd",
+        "schrpcregistertask",
+        "schrpcrun",
+    }
+)
+_FLOW_RECORD_PATH_RE = re.compile(r"^community_id_events\.(\d+)(?:\.|$)")
+
+
+def _is_remote_execution_record(doc: Any, hosts: frozenset[str]) -> bool:
+    """True when *doc* is a DCE-RPC record of remote execution between two hosts.
+
+    The record is telemetry, names two different ends, involves a focus host
+    and holds one operation of :data:`_REMOTE_EXECUTION_OPERATIONS`.
+    """
+    if not _is_telemetry_record(doc):
+        return False
+    src, dst = getattr(doc, "source_ip", None), getattr(doc, "destination_ip", None)
+    if not (isinstance(src, str) and isinstance(dst, str) and src and dst) or src == dst:
+        return False
+    if not {src.lower(), dst.lower()} & hosts:
+        return False
+    operation = getattr(doc, "zeek_dce_rpc_operation", None)
+    if not isinstance(operation, str):
+        return False
+    return operation.rsplit("::", 1)[-1].strip().lower() in _REMOTE_EXECUTION_OPERATIONS
+
+
+def _report_cites_remote_execution_record(report: Any, enriched_ctx: Any) -> bool:
+    """True when the report cites a remote execution record of the alert flow.
+
+    The citation names the record by the path in ``community_id_events`` or by
+    the id of the record. A citation in prose does not count. A lead run and a finding with
+    no resolved document get no exemption, by the rule of
+    :func:`_report_cites_event_record`: the anchor of such a run is a record
+    of the lead or of another finding.
+    """
+    subject_docs = getattr(enriched_ctx, "subject_documents", None) or []
+    focus_ids = getattr(enriched_ctx, "subject_focus_document_ids", None) or []
+    if subject_docs and not focus_ids:
+        return False
+    docs = list(getattr(enriched_ctx, "community_id_events", None) or [])
+    hosts = _focus_hosts(getattr(enriched_ctx, "alert", None))
+    if not docs or not hosts:
+        return False
+    by_id = {
+        doc_id.lower(): doc
+        for doc in docs
+        if isinstance(doc_id := getattr(doc, "id", None), str) and doc_id
+    }
+    for citation in report.citations or []:
+        kind, target = _classify_citation(str(citation))
+        if not target:
+            continue
+        doc = None
+        if kind == "path":
+            match = _FLOW_RECORD_PATH_RE.match(target)
+            if match and int(match.group(1)) < len(docs):
+                doc = docs[int(match.group(1))]
+        elif kind == "id":
+            doc = by_id.get(target.lower())
+        if doc is not None and _is_remote_execution_record(doc, hosts):
+            return True
+    return False
+
+
 # ----- The impact of a true positive (H2, 2026-11-13) -----
 #
 # A true positive says that the detection is correct. The impact says what the
@@ -1638,7 +1730,9 @@ def _downgrade_ungrounded_host_anchored_tp(
             id also leaves the TP: a tool of this run fetched the record, or
             the promoted finding stores it, and it involves a focus host
             (B1, 2026-11-13). A flow record, a host profile and the label
-            of a sibling alert do not count
+            of a sibling alert do not count. A cited DCE-RPC record of
+            remote execution on the alert flow also leaves the TP
+            (:func:`_report_cites_remote_execution_record`, 2026-11-21)
          c. No concrete beacon/payload/lateral evidence cited in summary or
             citations, and no web attack evidence of a type that no
             host_alert_profile rule name names (conservative keyword scan;
@@ -1731,6 +1825,13 @@ def _downgrade_ungrounded_host_anchored_tp(
             report, enriched_ctx, messages=messages, tool_results=tool_results
         ):
             return report  # a cited record with content of the event
+
+        # Gate 3b, remote execution (2026-11-21). History does not clear an
+        # administration action on another machine, so the alert history of
+        # the host is no reason to change this verdict. The report must cite
+        # the DCE-RPC record of the call on the alert flow.
+        if _report_cites_remote_execution_record(report, enriched_ctx):
+            return report  # a cited record of remote execution
     except Exception:
         return report  # import or attribute failure → conservatively leave TP
 
@@ -1941,6 +2042,10 @@ _PIVOT_ATTRS: tuple[str, ...] = (
     "user_events",
     "process_events",
     "file_events",
+    # What the target of an internal alert did right after the alert. The
+    # prefetch gathered the records like the pivots. A dotted path: read it
+    # with context_documents.
+    "target_follow_on.events",
     # A hunt subject's cited documents (D2). Empty on every alert run. They are
     # gathered evidence like the pivots, so a citation of one resolves here.
     "subject_documents",
@@ -1965,7 +2070,7 @@ def _pivot_evidence_tokens(enriched_ctx: Any) -> set[str]:
     deliberately NOT here — see :func:`_pivot_wire_string_cited`."""
     tokens: set[str] = set()
     for attr in _PIVOT_ATTRS:
-        for ev in getattr(enriched_ctx, attr, None) or []:
+        for ev in context_documents(enriched_ctx, attr):
             eid = getattr(ev, "id", None)
             if eid:
                 tokens.add(str(eid).lower())
@@ -1993,7 +2098,7 @@ def _pivot_wire_string_cited(enriched_ctx: Any, cited: str) -> bool:
     ``alert.rule_name``) still matches; that residual is a long, specific string
     the model had to echo verbatim, not a generic fragment."""
     for attr in _PIVOT_ATTRS:
-        for ev in getattr(enriched_ctx, attr, None) or []:
+        for ev in context_documents(enriched_ctx, attr):
             for f in _PIVOT_WIRE_STRING_ATTRS:
                 v = getattr(ev, f, None)
                 if not isinstance(v, str):
@@ -2048,7 +2153,7 @@ def _verdict_cites_decisive_pivot_value(report: Any, enriched_ctx: Any) -> bool:
         return False
     values: set[str] = set()
     for attr in _PIVOT_ATTRS:
-        for ev in getattr(enriched_ctx, attr, None) or []:
+        for ev in context_documents(enriched_ctx, attr):
             for f in _PIVOT_ID_SAFE_ATTRS:
                 v = getattr(ev, f, None)
                 if isinstance(v, str) and len(v) >= 4:
@@ -2089,7 +2194,7 @@ def _retrieved_decisive_value_tokens(
     """
     values: set[str] = set()
     for attr in _PIVOT_ATTRS:
-        for ev in getattr(enriched_ctx, attr, None) or []:
+        for ev in context_documents(enriched_ctx, attr):
             for f in _PIVOT_ID_SAFE_ATTRS:
                 v = getattr(ev, f, None)
                 if isinstance(v, str) and v:
@@ -2967,7 +3072,7 @@ def _change_floor(p: dict[str, Any]) -> tuple[str, list[str]]:
         )
     return (
         numbers + "Fewer than one in four citations of the report resolve.",
-        ["A citation that resolves to a document, a field or a tool result of this run."],
+        ["A citation that resolves to a document, a field or a tool result of this investigation."],
     )
 
 

@@ -1,8 +1,11 @@
-// The rule part of the one needs-you count (round 3, RC1). The rules with open
-// false positives are one part of the count, and the Dashboard tile, the bell
-// and the sidebar state the same sum. The line of the tile and of the bell
-// reads "N rules wait on your decision" and opens the Needs you page with the
-// filter Rules.
+// The rule part of the one needs-you count in the shell (round 3, RC1). The
+// rules with open false positives are one part of the count, and the bell and
+// the sidebar state the same sum. The line of the bell reads "N rules wait on
+// your decision" and opens the Needs you page with the filter Rules.
+//
+// The file held the Dashboard tile too, and the design refresh deleted it with
+// that page. The bell and the sidebar stayed, so their assertions are back
+// (design refresh review, R29 and R31).
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,7 +13,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
   getNeedsYouCount: vi.fn(),
-  // The shell.
   getMe: vi.fn().mockResolvedValue({ username: 'ana', role: 'analyst', status: '' }),
   getAbout: vi.fn().mockResolvedValue({
     version: '1.5.2',
@@ -19,37 +21,24 @@ vi.mock('../lib/api', async (importOriginal) => ({
     update_check_enabled: false,
   }),
   getWorkspaces: vi.fn().mockResolvedValue([]),
-  getNotifications: vi.fn(),
+  getNotifications: vi.fn().mockResolvedValue([]),
   getHealth: vi.fn().mockResolvedValue({
     es: { ok: true, detail: 'ok' },
     llm: { ok: true, detail: 'ok' },
     so: { ok: true, detail: 'ok' },
     pcap: null,
   }),
-  // The Dashboard.
-  getAlerts: vi.fn().mockResolvedValue({ groups: [], truncated: false, other_docs: 0 }),
-  getDossierConflicts: vi.fn().mockResolvedValue({ pending: 0, rows: [] }),
-  getQualityEvalStatus: vi.fn().mockResolvedValue({ running: false }),
-  listInvestigations: vi.fn().mockResolvedValue({
-    rows: [], total: 0, running: 0, truePositives: 0, totalAll: 0, active: false, limit: 100, offset: 0,
-  }),
-  getAutoTriageStatus: vi.fn().mockResolvedValue({ active: false, hunted: 0, total: 0 }),
-  getDataSources: vi.fn().mockResolvedValue({ sources: [] }),
-  getQualityTrend: vi.fn().mockResolvedValue({ points: [] }),
-  getDetectionTuningSummary: vi.fn().mockResolvedValue(null),
-  getPreflight: vi.fn().mockResolvedValue({ status: 'green', failing: 0, warned: 0, checked_at: '2026-10-06T00:00:00+00:00' }),
-  getPreflightDetail: vi.fn().mockResolvedValue({ rows: [], checked_at: '2026-10-06T00:00:00+00:00' }),
-  getShadowHits: vi.fn().mockResolvedValue({ hits: [], unread: 1 }),
+  getPreflight: vi.fn().mockResolvedValue({ status: 'green', failing: 0, warned: 0, checked_at: '2026-11-22T00:00:00+00:00' }),
 }));
 
-import { getNeedsYouCount, getNotifications, type NeedsYouCount } from '../lib/api';
+import { getNeedsYouCount, type NeedsYouCount } from '../lib/api';
 import { NeedsYouProvider } from '../lib/needsYou';
-import { Dashboard } from '../screens/Dashboard';
 import { ShellProvider } from './ShellContext';
 import { Sidebar } from './Sidebar';
 import { Topbar } from './Topbar';
 
-/** One item of each part, as GET /needs-you answers it. */
+/** One item of each part, as an older server answers GET /needs-you: no
+ *  rule part. */
 const ONE_OF_EACH: NeedsYouCount = {
   leads_needing_decision: 1,
   unread_shadow_hits: 1,
@@ -66,65 +55,50 @@ const ONE_OF_EACH: NeedsYouCount = {
   alert_floor: false,
 };
 
+const WITH_RULES: NeedsYouCount = { ...ONE_OF_EACH, rules_waiting: 3, decisions: 7, total: 8 };
+
 function mount() {
   return render(
-    <MemoryRouter initialEntries={['/dashboard']}>
+    <MemoryRouter initialEntries={['/alerts']}>
       <ShellProvider>
         <NeedsYouProvider enabled>
           <Sidebar />
           <Topbar />
-          <Dashboard />
         </NeedsYouProvider>
       </ShellProvider>
     </MemoryRouter>,
   );
 }
 
-const badge = (testId: string) => Number(screen.getByTestId(testId).textContent);
-
-const WITH_RULES: NeedsYouCount = {
-  ...ONE_OF_EACH,
-  rules_waiting: 3,
-  decisions: 7,
-  total: 8,
-};
+/** Open the bell and wait for its decision lines. */
+async function openBell() {
+  await waitFor(() => expect(screen.getByTestId('notif-badge')).toBeTruthy());
+  act(() => screen.getByRole('button', { name: /^Notifications/ }).click());
+}
 
 beforeEach(() => {
   localStorage.clear();
   vi.mocked(getNeedsYouCount).mockReset();
-  vi.mocked(getNotifications).mockResolvedValue([]);
 });
 
-describe('The rule part of the one needs-you count', () => {
-  it('states the rule line on the tile and in the bell, and the sum on every surface', async () => {
+describe('The rule part of the one needs-you count in the shell', () => {
+  it('states the rule line in the bell, and the same sum in the badge and the sidebar', async () => {
     vi.mocked(getNeedsYouCount).mockResolvedValue(WITH_RULES);
     mount();
-    await waitFor(() => expect(screen.getByTestId('needs-you-total').textContent).toBe('7'));
-    const line = await screen.findByTestId('needs-you-line-rules');
-    expect(line.textContent).toBe('3 rules wait on your decision · at any age');
-    expect(within(line).getByRole('link')).toHaveAttribute('href', '/needs-you?type=rule');
-    // The lines add up to the number above them.
-    const lines = within(screen.getByTestId('kpi-needs-you')).getAllByRole('listitem');
-    expect(lines.reduce((sum, l) => sum + Number(l.textContent!.split(' ')[0]), 0)).toBe(7);
-    // The rule line sits after the leads and before the alert groups.
-    const keys = lines.map((l) => l.dataset.testid);
-    expect(keys.indexOf('needs-you-line-rules')).toBe(keys.indexOf('needs-you-line-leads') + 1);
-    expect(keys.indexOf('needs-you-line-alerts')).toBe(keys.indexOf('needs-you-line-rules') + 1);
-    // The sidebar total states the same sum.
-    expect(badge('sidebar-needs-you-total')).toBe(7);
-    // The bell: the badge and the line.
     await waitFor(() => expect(screen.getByTestId('notif-badge').textContent).toBe('7'));
-    act(() => screen.getByRole('button', { name: /^Notifications/ }).click());
+    expect(screen.getByTestId('sidebar-needs-you-total').textContent).toBe('7');
+    await openBell();
     const part = await screen.findByTestId('needs-you-part-rules_waiting');
     expect(part.textContent).toBe('3 rules wait on your decision, at any age');
     expect(within(part).getByRole('link')).toHaveAttribute('href', '/needs-you?type=rule');
   });
 
   it('says one rule in the singular', async () => {
-    vi.mocked(getNeedsYouCount).mockResolvedValue({ ...WITH_RULES, rules_waiting: 1, decisions: 5 });
+    vi.mocked(getNeedsYouCount).mockResolvedValue({ ...WITH_RULES, rules_waiting: 1, decisions: 5, total: 6 });
     mount();
-    expect((await screen.findByTestId('needs-you-line-rules')).textContent).toBe(
-      '1 rule waits on your decision · at any age',
+    await openBell();
+    expect((await screen.findByTestId('needs-you-part-rules_waiting')).textContent).toBe(
+      '1 rule waits on your decision, at any age',
     );
   });
 
@@ -136,28 +110,86 @@ describe('The rule part of the one needs-you count', () => {
       unknown: ['rules_waiting'],
     });
     mount();
-    expect((await screen.findByTestId('needs-you-line-rules')).textContent).toBe(
+    await waitFor(() => expect(screen.getByTestId('notif-badge').textContent).toBe('4+'));
+    expect(screen.getByTestId('sidebar-needs-you-total').textContent).toBe('4+');
+    await openBell();
+    expect((await screen.findByTestId('needs-you-part-rules_waiting')).textContent).toBe(
       'Could not count the rules with open false positives.',
     );
-    await waitFor(() => expect(screen.getByTestId('needs-you-total').textContent).toBe('4+'));
   });
 
-  // NEGATIVE CONTROL: an older server sends no rule part. No surface shows a
-  // rule line, and the lines still add up to the count.
+  // NEGATIVE CONTROL: an older server sends no rule part. The bell shows no
+  // rule line, and no surface marks a floor.
   it('shows no rule line for an older server', async () => {
     vi.mocked(getNeedsYouCount).mockResolvedValue(ONE_OF_EACH);
     mount();
-    await waitFor(() => expect(screen.getByTestId('needs-you-total').textContent).toBe('4'));
-    expect(screen.queryByTestId('needs-you-line-rules')).toBeNull();
-    const lines = within(screen.getByTestId('kpi-needs-you')).getAllByRole('listitem');
-    expect(lines.reduce((sum, l) => sum + Number(l.textContent!.split(' ')[0]), 0)).toBe(4);
+    await waitFor(() => expect(screen.getByTestId('notif-badge').textContent).toBe('4'));
+    expect(screen.getByTestId('sidebar-needs-you-total').textContent).toBe('4');
+    await openBell();
+    await screen.findByTestId('needs-you-part-investigations_waiting');
+    expect(screen.queryByTestId('needs-you-part-rules_waiting')).toBeNull();
   });
 
   // NEGATIVE CONTROL: no rule waits. The line does not show.
   it('shows no rule line when no rule waits', async () => {
-    vi.mocked(getNeedsYouCount).mockResolvedValue({ ...WITH_RULES, rules_waiting: 0, decisions: 4 });
+    vi.mocked(getNeedsYouCount).mockResolvedValue({ ...WITH_RULES, rules_waiting: 0, decisions: 4, total: 5 });
     mount();
-    await waitFor(() => expect(screen.getByTestId('needs-you-total').textContent).toBe('4'));
-    expect(screen.queryByTestId('needs-you-line-rules')).toBeNull();
+    await waitFor(() => expect(screen.getByTestId('notif-badge').textContent).toBe('4'));
+    await openBell();
+    await screen.findByTestId('needs-you-part-investigations_waiting');
+    expect(screen.queryByTestId('needs-you-part-rules_waiting')).toBeNull();
+  });
+});
+
+// Review 2026-11-23, Y3: the Alerts read of the needs-you window stopped at
+// the group limit of the grid. The bell line stated "200+ alert groups have
+// no verdict", and the bell badge, the sidebar badges and the heading of the
+// bell panel stated the sum of the alert groups with no "+".
+describe('The group limit of the alert read in the shell', () => {
+  const LIMITED: NeedsYouCount = { ...WITH_RULES, untriaged_groups: 200, decisions: 206, total: 207, alert_floor: true };
+
+  it('marks each count that sums the alert groups as a floor', async () => {
+    vi.mocked(getNeedsYouCount).mockResolvedValue(LIMITED);
+    mount();
+    await waitFor(() => expect(screen.getByTestId('notif-badge').textContent).toBe('206+'));
+    expect(screen.getByRole('button', { name: /^Notifications/ })).toHaveAccessibleName(
+      'Notifications, 206 or more need you. 1 shadow hit to review',
+    );
+    expect(screen.getByTestId('sidebar-needs-you-total').textContent).toBe('206+');
+    expect(screen.getByTestId('sidebar-needs-you-alerts').textContent).toBe('200+');
+    await openBell();
+    expect((await screen.findByTestId('needs-you-page-link')).textContent).toBe('Needs you206+');
+    expect(screen.getByTestId('needs-you-part-untriaged_groups').textContent).toMatch(/^200\+ alert groups have no verdict/);
+    // NEGATIVE CONTROL: a part that the alert read does not feed states no mark.
+    expect(screen.getByTestId('sidebar-needs-you-investigations').textContent).toBe('2');
+    expect(screen.getByTestId('needs-you-part-rules_waiting').textContent).toBe('3 rules wait on your decision, at any age');
+  });
+
+  // NEGATIVE CONTROL: a whole alert read is an exact count.
+  it('states each count with no mark when the alert read is whole', async () => {
+    vi.mocked(getNeedsYouCount).mockResolvedValue({ ...LIMITED, alert_floor: false });
+    mount();
+    await waitFor(() => expect(screen.getByTestId('notif-badge').textContent).toBe('206'));
+    expect(screen.getByRole('button', { name: /^Notifications/ })).toHaveAccessibleName(
+      'Notifications, 206 need you. 1 shadow hit to review',
+    );
+    expect(screen.getByTestId('sidebar-needs-you-total').textContent).toBe('206');
+    expect(screen.getByTestId('sidebar-needs-you-alerts').textContent).toBe('200');
+    await openBell();
+    expect((await screen.findByTestId('needs-you-page-link')).textContent).toBe('Needs you206');
+  });
+
+  // NEGATIVE CONTROL: an alert read that failed is unknown, and the other
+  // parts make the floor. The badge of the alert groups states no "+".
+  it('keeps the unknown mark of a failed alert read', async () => {
+    vi.mocked(getNeedsYouCount).mockResolvedValue({
+      ...LIMITED,
+      untriaged_groups: null,
+      decisions: 6,
+      unknown: ['untriaged_groups'],
+    });
+    mount();
+    await waitFor(() => expect(screen.getByTestId('notif-badge').textContent).toBe('6+'));
+    expect(screen.getByTestId('sidebar-needs-you-alerts').textContent).toBe('?');
   });
 });

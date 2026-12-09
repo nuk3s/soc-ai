@@ -5,7 +5,7 @@
 // and this is what it decides.
 import { describe, expect, it } from 'vitest';
 import type { HostActivity } from './types';
-import { activityState } from './hostActivity';
+import { activityState, quietWindow } from './hostActivity';
 
 const DATA: HostActivity = {
   peers: [],
@@ -44,5 +44,19 @@ describe('activityState', () => {
     // two apart is what stops a re-read from blanking a populated panel.
     expect(activityState(DATA, null)).toBe('ok');
     expect(activityState(null, null)).toBe('loading');
+  });
+});
+
+describe('quietWindow (review 2026-12-05, system-19)', () => {
+  it('is quiet only when the grid answered with nothing in the window', () => {
+    expect(quietWindow(DATA, 'ok')).toBe(true);
+    // NEGATIVE CONTROLS: a failed or a running read is never quiet, and one
+    // record, one logon, one peer or one alert makes the window hold something.
+    expect(quietWindow(DATA, 'down')).toBe(false);
+    expect(quietWindow(DATA, 'stale')).toBe(false);
+    expect(quietWindow(null, 'loading')).toBe(false);
+    expect(quietWindow({ ...DATA, volume: [{ ts: '2026-01-01T00:00:00Z', events: 1 }] }, 'ok')).toBe(false);
+    expect(quietWindow({ ...DATA, users: [{ name: 'a', events: 1, last_seen: '2026-01-01T00:00:00Z' }] }, 'ok')).toBe(false);
+    expect(quietWindow({ ...DATA, alerts: 2 }, 'ok')).toBe(false);
   });
 });

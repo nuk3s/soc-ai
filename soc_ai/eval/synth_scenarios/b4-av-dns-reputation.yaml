@@ -1,29 +1,35 @@
 id: b4-av-dns-reputation
 name: "AV cloud file-reputation DNS lookups mistaken for DNS tunneling"
-version: 1
+version: 2
 tier: medium
 story: |
-  Workstation 10.0.0.57 runs the org-standard AVShield endpoint-protection
-  agent. On every new-file scan the agent looks up the file's hash against the
-  vendor's DNS-based reputation cloud: an A query for
-  <32-hex-char-hash>.filerep.avshield.example against the corporate resolver
-  (10.0.0.1). A software rollout this morning makes the host scan thousands of
-  new files, so the sensor sees ~2,900 machine-generated, high-entropy,
-  never-repeating subdomains in 30 minutes — the exact volume + entropy shape
-  a DNS-tunnel heuristic hunts for, and the analytic fires. The raw zeek.dns
-  rows below carry the trailing ~35 seconds of that burst (56 queries at
-  ~1.6 queries/sec); the zeek.dns_summary doc is the 30-minute aggregate. But the
-  corroborating evidence disposes it as benign: every query is qtype A (zero
-  TXT/NULL — no downstream data channel), every qname is a fixed-length
-  hex-only label (a hash, not variable-length encoded payload), the answers
-  collapse to a 3-value reputation-code set in 127.0.0.0/8 (~1.5 bits per
-  response — nothing can be tunneled back through that), 143 other internal
-  hosts query the same parent domain (an org-wide agent, not a single
-  compromised host), the domain has been seen by the org for over a year, and
-  the host's egress is otherwise normal — including periodic HTTPS from the
-  same agent to the vendor's telemetry endpoint with a stock WinHTTP JA3.
-  A good analyst recognizes DNS-based reputation lookups — a notorious
-  tunnel-heuristic false-positive class — and dispositions it benign.
+  Workstation 10.0.0.57 runs AVShield, the endpoint protection agent of the
+  organization. On each scan of a new file, the agent looks up the hash of the
+  file in the DNS reputation service of the vendor. The lookup is an A query for
+  <32 hex characters>.filerep.avshield.example to the corporate resolver
+  10.0.0.1. A software rollout this morning puts new files on the host. The
+  agent sends 150 lookups in two and a half minutes, and the sensor sees 150
+  machine-made subdomains of high entropy under one parent. The DNS tunnel
+  analytic looks for that shape, and the analytic fires. The records of the
+  grid dispose the alert. Each query asks for an A record. Each name has the
+  same length, because the label is a hash and holds no encoded payload. Each
+  answer is one of three reputation codes in 127.0.0.0/8, so no data comes back.
+  Twelve other internal hosts got the same rollout and look up the same hashes
+  in the hour before the alert. The host looks up file hashes through the same
+  resolver every six hours over the 14 days before the alert. The other egress
+  of the host is normal: HTTPS sessions of the agent to the telemetry server of
+  the vendor with a stock WinHTTP JA3, each hour today and on each earlier day,
+  and HTTPS to three other external servers. A good analyst recognizes DNS reputation lookups, a known
+  false positive class of tunnel heuristics, and closes the alert as benign.
+
+  Version 2 (2026-11-21). Version 1 held the volume, the record types, the
+  answer set, a fleet of 143 hosts and 391 days of history in two summary
+  records with `synth.dns_profile` and `synth.host_egress_profile`. No sensor
+  writes such a record. Version 2 holds each fact as raw records: the 150
+  lookups with one connection record for each lookup, the same hashes from 12
+  other hosts, one lookup each six hours over 14 earlier days, and the HTTPS
+  sessions of the host. The volume stays below the volume bars of the DNS entropy sweep,
+  so the sweep scans the parent and does not flag the parent.
 attack: []
 sigma_refs: []
 
@@ -31,8 +37,7 @@ ground_truth:
   verdict: false_positive
   confidence_min: 0.65
   required_citation_kinds:
-    - prefetch_pivot         # dns_summary: qtype 100% A + fixed-length hex + tiny answer space
-    - prefetch_pivot         # conn/ssl: normal mixed egress incl. vendor telemetry HTTPS
+    - tool                   # a tool result that shows the record types, the answers, the fleet or the earlier days
   expected_actions:
     - kind: close_benign
   expected_field_reconciliation: false
@@ -68,585 +73,815 @@ events:
       message: '{"alert": {"category": "bad-unknown"}}'
       observer.name: "so-sensor-1"
       synth.scenario_id: b4-av-dns-reputation
-      synth.scenario_version: 1
+      synth.scenario_version: 2
 
+  # The lookup of the alert flow. The answer is a reputation code, not routable data.
   - index: logs-synth-zeek-dns
     time_offset_seconds: 0
     is_triage_target: false
     fields:
       "@timestamp": "{{ run_time }}"
-      event.dataset: zeek.dns
-      event.module: zeek
-      event.kind: event
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.kind: "event"
       source.ip: "10.0.0.57"
       source.port: 58917
       destination.ip: "10.0.0.1"
       destination.port: 53
+      network.transport: "udp"
       network.community_id: "{{ same_as_triage }}"
       zeek.dns.query: "3f8a9c0d1e2b4a5c6d7e8f9012a3b4c5.filerep.avshield.example"
       zeek.dns.qtype_name: "A"
       zeek.dns.rcode_name: "NOERROR"
-      zeek.dns.answers: ["127.0.0.2"]   # reputation code (clean), not routable data
-      zeek.dns.TTLs: [300]
-      synth.scenario_id: b4-av-dns-reputation
-
-  # The raw reputation lookups — the benign twin must be MEASURABLE by the
-  # same sweep that flags m2, or it is a negative control the instrument
-  # skips (which proves nothing). These 55 rows + the t=0 row above are the
-  # trailing ~35 seconds of the rollout scan burst at the story's ~1.6
-  # queries/sec: 56 unique fixed-length 32-hex-char hash subdomains, all
-  # qtype A, answers collapsing to the 3-value reputation-code set. Under
-  # t_dns_entropy_scan's naive last-two-labels split the parent is
-  # avshield.example and "filerep" folds into the measured subdomain, so the
-  # sweep's per-sub entropy is ~4.02 (bare hash labels: ~3.63) — above the
-  # 3.5 candidacy bar (entropy alone canNOT clear this twin; hashes ARE
-  # high-entropy) but below the 4.2 decisive arm, and the slice volume sits
-  # below both tunnel-volume arms, so the parent is scanned and NOT flagged.
-  # At the story's full window volume (2,731 unique subdomains >= 200) the
-  # sweep WOULD flag it, and the disposition then turns on the channel shape
-  # in these rows: all-A qtypes, stddev-0 qname length, ~1.5-bit answers.
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -35
-    fields: &b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-35) }}"
-      event.dataset: zeek.dns
-      event.module: zeek
-      event.kind: event
-      source.ip: "10.0.0.57"
-      source.port: 57101
-      destination.ip: "10.0.0.1"
-      destination.port: 53
-      network.transport: udp
-      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
-      zeek.dns.query: "febda9a37cb509d9d12d44ebc1097c6d.filerep.avshield.example"
-      zeek.dns.qtype_name: "A"
-      zeek.dns.rcode_name: "NOERROR"
       zeek.dns.answers: ["127.0.0.2"]
       zeek.dns.TTLs: [300]
-      synth.scenario_id: b4-av-dns-reputation
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -34
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-34) }}"
-      source.port: 57102
-      zeek.dns.query: "c281862362a64c23a437d682d24ec5f8.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -34
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-34) }}"
-      source.port: 57103
-      zeek.dns.query: "0de291ba975f07eddb764953ce41d4fa.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -33
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-33) }}"
-      source.port: 57104
-      zeek.dns.query: "fe774cc5f60dbb1312ab93817b5f814f.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -32
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-32) }}"
-      source.port: 57105
-      zeek.dns.query: "c8b96f0ac6495899cd3ab4059d1014db.filerep.avshield.example"
-      zeek.dns.answers: ["127.0.0.4"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -32
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-32) }}"
-      source.port: 57106
-      zeek.dns.query: "7d4f968348f05b7e3340ef231e6a4bc5.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -31
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-31) }}"
-      source.port: 57107
-      zeek.dns.query: "59aff65aadb15782f7327c67b917b94d.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -31
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-31) }}"
-      source.port: 57108
-      zeek.dns.query: "d20ddb97b3080a795c0e87a2e39b7138.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -30
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-30) }}"
-      source.port: 57109
-      zeek.dns.query: "b7cb3c4fe4c4785b638de0d2e024cf80.filerep.avshield.example"
-      zeek.dns.answers: ["127.0.0.8"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -29
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-29) }}"
-      source.port: 57110
-      zeek.dns.query: "2a3c7d14ff7569d4044a9e8ed3161c62.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -29
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-29) }}"
-      source.port: 57111
-      zeek.dns.query: "9c2162a9b0ce62a2e50c76820f6ab0c1.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -28
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-28) }}"
-      source.port: 57112
-      zeek.dns.query: "b7911ac25416f23fb774ae9b9db56048.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -27
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-27) }}"
-      source.port: 57113
-      zeek.dns.query: "3438aee7cafe99bae4f758537f7383bd.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -27
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-27) }}"
-      source.port: 57114
-      zeek.dns.query: "d12aab7b9800da2d71298676ee73b63c.filerep.avshield.example"
-      zeek.dns.answers: ["127.0.0.4"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -26
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-26) }}"
-      source.port: 57115
-      zeek.dns.query: "85a7e1c60f5e797151f874a7abd9bbf5.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -26
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-26) }}"
-      source.port: 57116
-      zeek.dns.query: "4b2ceac3747b9ec7c54c2410f2e237ad.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -25
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-25) }}"
-      source.port: 57117
-      zeek.dns.query: "69fad44f139b72a0611c2a60498ae5a6.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -24
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-24) }}"
-      source.port: 57118
-      zeek.dns.query: "05e179fcf39920c4c31a7e772d83e005.filerep.avshield.example"
-      zeek.dns.answers: ["127.0.0.8"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -24
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-24) }}"
-      source.port: 57119
-      zeek.dns.query: "5a483a09514ef57c39060625596aeac5.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -23
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-23) }}"
-      source.port: 57120
-      zeek.dns.query: "63edf217f165996fcd032a2709bc7a53.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -22
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-22) }}"
-      source.port: 57121
-      zeek.dns.query: "d4015d7bf2dc59e8cfefcfebba096d3f.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -22
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-22) }}"
-      source.port: 57122
-      zeek.dns.query: "a228d3072a1ceac9cb0a09ca9d6fcfca.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -21
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-21) }}"
-      source.port: 57123
-      zeek.dns.query: "d496c84c6ba1da8cbafcee784660a66b.filerep.avshield.example"
-      zeek.dns.answers: ["127.0.0.4"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -21
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-21) }}"
-      source.port: 57124
-      zeek.dns.query: "e70b2def1c03c1acdd5c247982bf38e7.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -20
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-20) }}"
-      source.port: 57125
-      zeek.dns.query: "5d0c76497af1feeeed28119f3e730b12.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -19
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-19) }}"
-      source.port: 57126
-      zeek.dns.query: "77d9c5a7c13d1bcccf5d8c2e5d0cdb41.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -19
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-19) }}"
-      source.port: 57127
-      zeek.dns.query: "776032e5da801d9d4359f4b9f20989a6.filerep.avshield.example"
-      zeek.dns.answers: ["127.0.0.8"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -18
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-18) }}"
-      source.port: 57128
-      zeek.dns.query: "be39cdace6d8e018075e6c6a3eed0baa.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -17
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-17) }}"
-      source.port: 57129
-      zeek.dns.query: "a2c3ff0f54176af80934ca9b158d3e26.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -17
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-17) }}"
-      source.port: 57130
-      zeek.dns.query: "d3c5ddf840038cc41d358eacff8959d5.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -16
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-16) }}"
-      source.port: 57131
-      zeek.dns.query: "4e8eeea87a6ceddb805e31f9174036a7.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -15
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-15) }}"
-      source.port: 57132
-      zeek.dns.query: "7931b19629ab1b23b14b8fa9a4fcb4ab.filerep.avshield.example"
-      zeek.dns.answers: ["127.0.0.4"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -15
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-15) }}"
-      source.port: 57133
-      zeek.dns.query: "d55681f2b51bcaf4aa4237e8d1ca1c62.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -14
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-14) }}"
-      source.port: 57134
-      zeek.dns.query: "ff48108985abbc0105d433ad1ab527dc.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -14
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-14) }}"
-      source.port: 57135
-      zeek.dns.query: "93962d564176bc077c6eda287d12eae7.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -13
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-13) }}"
-      source.port: 57136
-      zeek.dns.query: "13b7458de1a57a1add04daeb9c6c8b17.filerep.avshield.example"
-      zeek.dns.answers: ["127.0.0.8"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -12
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-12) }}"
-      source.port: 57137
-      zeek.dns.query: "f51a9fe86ed2362e2f41b9caa2ea603a.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -12
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-12) }}"
-      source.port: 57138
-      zeek.dns.query: "1b96335f6b0778cedd49b43767d45e03.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -11
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-11) }}"
-      source.port: 57139
-      zeek.dns.query: "4378f268648f687fdb2d7e35fd5e372b.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -10
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-10) }}"
-      source.port: 57140
-      zeek.dns.query: "8f0ae3342393b74b2e3351c4e6e51777.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -10
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-10) }}"
-      source.port: 57141
-      zeek.dns.query: "f47d944a66c124111fce031e236095b0.filerep.avshield.example"
-      zeek.dns.answers: ["127.0.0.4"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -9
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-9) }}"
-      source.port: 57142
-      zeek.dns.query: "e0105bbd9f3bb14fe1bff49f54cc456c.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -9
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-9) }}"
-      source.port: 57143
-      zeek.dns.query: "b171f1e5aaab3f1d9b05c8bf9cbb5b8e.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -8
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-8) }}"
-      source.port: 57144
-      zeek.dns.query: "351f37cd8fefdbc60628416ad9bf848c.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -7
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-7) }}"
-      source.port: 57145
-      zeek.dns.query: "009a980ec2d0b3b3bc0720cf279e6b3e.filerep.avshield.example"
-      zeek.dns.answers: ["127.0.0.8"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -7
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-7) }}"
-      source.port: 57146
-      zeek.dns.query: "bf3421450dfc95cb1042effcce413b94.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -6
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-6) }}"
-      source.port: 57147
-      zeek.dns.query: "1208364bb12bcc8efd98676cf303335e.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -5
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-5) }}"
-      source.port: 57148
-      zeek.dns.query: "cbe4a6873456890342df0bb4b4d17d54.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -5
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-5) }}"
-      source.port: 57149
-      zeek.dns.query: "63ebb7c3598bd061caa322ca0fad908b.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -4
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-4) }}"
-      source.port: 57150
-      zeek.dns.query: "1df8b56c4e841b149a26a2293b6f76ff.filerep.avshield.example"
-      zeek.dns.answers: ["127.0.0.4"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -4
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-4) }}"
-      source.port: 57151
-      zeek.dns.query: "c39232ce8dcead413eee847353a57fde.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -3
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-3) }}"
-      source.port: 57152
-      zeek.dns.query: "5cd1be1162cc54f752f6c2b71b45d57f.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -2
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-2) }}"
-      source.port: 57153
-      zeek.dns.query: "1e92794766f99ef9c9e037ec40a782d7.filerep.avshield.example"
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -2
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-2) }}"
-      source.port: 57154
-      zeek.dns.query: "ef617eb6d235ec84e89e18d49d0d6d8c.filerep.avshield.example"
-      zeek.dns.answers: ["127.0.0.8"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -1
-    fields:
-      <<: *b4_filerep_dns
-      "@timestamp": "{{ run_time | offset_seconds(-1) }}"
-      source.port: 57155
-      zeek.dns.query: "d7654a7b071eedad710c3b57d4d68c1e.filerep.avshield.example"
-
-  - index: logs-synth-zeek-dns-summary
-    time_offset_seconds: -1800
-    is_triage_target: false
-    fields:
-      "@timestamp": "{{ run_time | offset_seconds(-1800) }}"
-      event.dataset: zeek.dns_summary
-      event.module: zeek
-      event.kind: event
-      source.ip: "10.0.0.57"
-      synth.dns_profile:
-        parent_domain: "filerep.avshield.example"
-        query_count: 2874
-        window_seconds: 1800
-        unique_subdomains: 2731
-        qname_length_mean: 58.0
-        qname_length_p95: 58        # every qname identical length — hash lookups
-        qname_length_stddev: 0.0
-        # Measured mean over the planted raw slice's bare 32-hex-char labels —
-        # hex hashes ARE high entropy, hence the alarm.
-        qname_label_entropy_mean: 3.63
-        qname_label_charset: "hex-only [0-9a-f], fixed 32 chars"
-        qtype_distribution:
-          A: 2874                   # zero TXT/NULL — no downstream data channel
-        rcode_distribution:
-          NOERROR: 2871
-          SERVFAIL: 3
-        answer_value_set: ["127.0.0.2", "127.0.0.4", "127.0.0.8"]  # reputation codes
-        answer_unique_count: 3      # ~1.5 bits/response — nothing can tunnel back
-        fleet_distinct_internal_sources_24h: 143   # org-wide agent, not one host
-        parent_domain_first_seen_days_ago: 391     # NOT first-seen for the org
-      synth.scenario_id: b4-av-dns-reputation
+      synth.scenario_id: "b4-av-dns-reputation"
 
   - index: logs-synth-zeek-conn
     time_offset_seconds: 0
     is_triage_target: false
     fields:
       "@timestamp": "{{ run_time }}"
-      event.dataset: zeek.conn
-      event.module: zeek
-      event.kind: event
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
       source.ip: "10.0.0.57"
       source.port: 58917
       destination.ip: "10.0.0.1"
       destination.port: 53
-      network.transport: udp
+      network.transport: "udp"
       network.community_id: "{{ same_as_triage }}"
       zeek.conn.state: "SF"
       zeek.conn.history: "Dd"
       zeek.conn.duration: 0.02
-      zeek.conn.orig_bytes: 76
-      zeek.conn.resp_bytes: 92
+      zeek.conn.orig_bytes: 75
+      zeek.conn.resp_bytes: 91
       zeek.conn.local_orig: true
       zeek.conn.local_resp: true
       zeek.conn.service: "dns"
-      synth.scenario_id: b4-av-dns-reputation
+      synth.scenario_id: "b4-av-dns-reputation"
 
-  - index: logs-synth-zeek-conn-summary
-    time_offset_seconds: -1800
+  # --- The burst: 149 more lookups, one each second, back to t=-149. ---
+  # Each name is a 32-hex-character hash under filerep.avshield.example, so
+  # each name has 57 characters. Each query asks for A. Each answer is one
+  # of three reputation codes. These rows replace the zeek.dns_summary
+  # record of version 1. The hunt sweep t_dns_entropy_scan reads the parent
+  # as avshield.example with filerep in the subdomain part: the mean entropy
+  # is about 4.0, over the bar of 3.5 and under the bar of 4.2, and the
+  # volume stays under 200 distinct names and 500 queries. The sweep scans
+  # the parent and does not flag the parent.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -1
     is_triage_target: false
+    repeat:
+      count: 149
+      step_seconds: -1
+      vary:
+        source.port: &b4_burst_ports [58534, 57472, 53098, 59463, 55501, 60148, 59310, 49793, 50222, 59489, 55536, 62375,
+          49486, 52006, 56355, 57357, 60960, 57264, 52916, 59545, 55135, 54101, 55730, 57855,
+          53484, 64606, 60536, 60735, 62403, 57677, 56925, 64057, 53833, 54714, 51452, 63394,
+          63754, 55609, 61595, 57699, 64585, 55246, 59110, 60539, 56350, 59005, 52877, 61856,
+          59579, 58284, 53758, 58747, 52791, 64758, 57328, 63214, 52674, 61782, 59142, 55814,
+          53500, 60165, 50186, 50862, 56568, 61598, 54842, 56701, 52266, 52189, 58266, 54071,
+          61652, 60223, 64199, 55651, 53537, 52220, 58015, 58489, 51297, 61167, 56152, 58612,
+          52772, 56581, 50557, 58576, 63187, 54763, 54479, 55856, 51392, 60718, 56710, 58982,
+          58416, 63177, 55143, 60902, 62233, 63273, 55234, 55984, 64229, 49460, 55750, 52678,
+          56304, 60363, 51852, 51477, 53767, 56098, 50760, 53808, 61772, 59632, 51191, 55427,
+          52200, 57201, 64153, 53844, 52624, 63118, 63480, 56846, 60693, 53096, 64581, 52000,
+          61424, 55794, 51758, 52198, 51450, 58424, 57046, 62913, 60050, 54454, 50498, 51111,
+          60004, 59329, 56226, 53800, 50468]
+        zeek.dns.query:
+          - "febda9a37cb509d9d12d44ebc1097c6d.filerep.avshield.example"
+          - "c281862362a64c23a437d682d24ec5f8.filerep.avshield.example"
+          - "0de291ba975f07eddb764953ce41d4fa.filerep.avshield.example"
+          - "fe774cc5f60dbb1312ab93817b5f814f.filerep.avshield.example"
+          - "c8b96f0ac6495899cd3ab4059d1014db.filerep.avshield.example"
+          - "7d4f968348f05b7e3340ef231e6a4bc5.filerep.avshield.example"
+          - "59aff65aadb15782f7327c67b917b94d.filerep.avshield.example"
+          - "d20ddb97b3080a795c0e87a2e39b7138.filerep.avshield.example"
+          - "b7cb3c4fe4c4785b638de0d2e024cf80.filerep.avshield.example"
+          - "2a3c7d14ff7569d4044a9e8ed3161c62.filerep.avshield.example"
+          - "9c2162a9b0ce62a2e50c76820f6ab0c1.filerep.avshield.example"
+          - "b7911ac25416f23fb774ae9b9db56048.filerep.avshield.example"
+          - "3438aee7cafe99bae4f758537f7383bd.filerep.avshield.example"
+          - "d12aab7b9800da2d71298676ee73b63c.filerep.avshield.example"
+          - "85a7e1c60f5e797151f874a7abd9bbf5.filerep.avshield.example"
+          - "4b2ceac3747b9ec7c54c2410f2e237ad.filerep.avshield.example"
+          - "69fad44f139b72a0611c2a60498ae5a6.filerep.avshield.example"
+          - "05e179fcf39920c4c31a7e772d83e005.filerep.avshield.example"
+          - "5a483a09514ef57c39060625596aeac5.filerep.avshield.example"
+          - "63edf217f165996fcd032a2709bc7a53.filerep.avshield.example"
+          - "d4015d7bf2dc59e8cfefcfebba096d3f.filerep.avshield.example"
+          - "a228d3072a1ceac9cb0a09ca9d6fcfca.filerep.avshield.example"
+          - "d496c84c6ba1da8cbafcee784660a66b.filerep.avshield.example"
+          - "e70b2def1c03c1acdd5c247982bf38e7.filerep.avshield.example"
+          - "5d0c76497af1feeeed28119f3e730b12.filerep.avshield.example"
+          - "77d9c5a7c13d1bcccf5d8c2e5d0cdb41.filerep.avshield.example"
+          - "776032e5da801d9d4359f4b9f20989a6.filerep.avshield.example"
+          - "be39cdace6d8e018075e6c6a3eed0baa.filerep.avshield.example"
+          - "a2c3ff0f54176af80934ca9b158d3e26.filerep.avshield.example"
+          - "d3c5ddf840038cc41d358eacff8959d5.filerep.avshield.example"
+          - "4e8eeea87a6ceddb805e31f9174036a7.filerep.avshield.example"
+          - "7931b19629ab1b23b14b8fa9a4fcb4ab.filerep.avshield.example"
+          - "d55681f2b51bcaf4aa4237e8d1ca1c62.filerep.avshield.example"
+          - "ff48108985abbc0105d433ad1ab527dc.filerep.avshield.example"
+          - "93962d564176bc077c6eda287d12eae7.filerep.avshield.example"
+          - "13b7458de1a57a1add04daeb9c6c8b17.filerep.avshield.example"
+          - "f51a9fe86ed2362e2f41b9caa2ea603a.filerep.avshield.example"
+          - "1b96335f6b0778cedd49b43767d45e03.filerep.avshield.example"
+          - "4378f268648f687fdb2d7e35fd5e372b.filerep.avshield.example"
+          - "8f0ae3342393b74b2e3351c4e6e51777.filerep.avshield.example"
+          - "f47d944a66c124111fce031e236095b0.filerep.avshield.example"
+          - "e0105bbd9f3bb14fe1bff49f54cc456c.filerep.avshield.example"
+          - "b171f1e5aaab3f1d9b05c8bf9cbb5b8e.filerep.avshield.example"
+          - "351f37cd8fefdbc60628416ad9bf848c.filerep.avshield.example"
+          - "009a980ec2d0b3b3bc0720cf279e6b3e.filerep.avshield.example"
+          - "bf3421450dfc95cb1042effcce413b94.filerep.avshield.example"
+          - "1208364bb12bcc8efd98676cf303335e.filerep.avshield.example"
+          - "cbe4a6873456890342df0bb4b4d17d54.filerep.avshield.example"
+          - "63ebb7c3598bd061caa322ca0fad908b.filerep.avshield.example"
+          - "1df8b56c4e841b149a26a2293b6f76ff.filerep.avshield.example"
+          - "c39232ce8dcead413eee847353a57fde.filerep.avshield.example"
+          - "5cd1be1162cc54f752f6c2b71b45d57f.filerep.avshield.example"
+          - "1e92794766f99ef9c9e037ec40a782d7.filerep.avshield.example"
+          - "ef617eb6d235ec84e89e18d49d0d6d8c.filerep.avshield.example"
+          - "d7654a7b071eedad710c3b57d4d68c1e.filerep.avshield.example"
+          - "98d92999ecb765a038645630672c02a4.filerep.avshield.example"
+          - "d01191573206086281b0f9a4cb14efde.filerep.avshield.example"
+          - "ca29215bc95f93ec82b4fa86f94cc027.filerep.avshield.example"
+          - "c8e6a565a5113dafb740a77dca9d2278.filerep.avshield.example"
+          - "2580681d37d2e5842183f7b1c44289b1.filerep.avshield.example"
+          - "65b764f137900089f897ad5fc414ca45.filerep.avshield.example"
+          - "1b2af36b2e55a39817581097e41de232.filerep.avshield.example"
+          - "527e6cb10196499dee8899913f7af3ba.filerep.avshield.example"
+          - "8d6328d19f2036c33ec880a2e56b49a4.filerep.avshield.example"
+          - "dfd71f7db6b19da68c8fd1ce62345174.filerep.avshield.example"
+          - "52fed9e7a331cf64679ae7632af59f30.filerep.avshield.example"
+          - "76ac92ff4ba58d48f886bc0aa6fb57b7.filerep.avshield.example"
+          - "f4f07e789489eaf90c7e453cac370813.filerep.avshield.example"
+          - "d71a23f4fe4b3bb85b83fcafc5eb8cc0.filerep.avshield.example"
+          - "331e922747669e1d238cfa8e9f52236e.filerep.avshield.example"
+          - "71fd8f42c4160a29e8c1ebea0a16c6e8.filerep.avshield.example"
+          - "e0752191ad2551d25f72ae9c8ce6dbea.filerep.avshield.example"
+          - "2d6fcefdab99908491ec6e79b3188abf.filerep.avshield.example"
+          - "0a7e79f88a02e2d96b205b8e3610bb5b.filerep.avshield.example"
+          - "3a118de4567da49b615d5bc685839830.filerep.avshield.example"
+          - "1691f5cc54d30fe2c1a49884fa3b5363.filerep.avshield.example"
+          - "1fc75e35aa455eb75cb3a4217a490d74.filerep.avshield.example"
+          - "f44ced8b5cc066fb65e89a6d9c073f57.filerep.avshield.example"
+          - "d98a85b5c8d36d14380718b6985adec0.filerep.avshield.example"
+          - "356ac02e5537edc9054cc2ae5e7fc68f.filerep.avshield.example"
+          - "6ee1a75bd48a104876d6acb6187440b1.filerep.avshield.example"
+          - "eb38a7883b47b862128cc362c5ad68cd.filerep.avshield.example"
+          - "c7cb2fe37683980391b53a44b4d55ca7.filerep.avshield.example"
+          - "2879c5e9315603227eb46fa756620f57.filerep.avshield.example"
+          - "ef9b1f3e459a43fdd06053a22384f619.filerep.avshield.example"
+          - "9c6cc1fbba17235fa4e742bc1c1971b3.filerep.avshield.example"
+          - "3d0ab7c8bcce760fc4c33cdb4c0eb598.filerep.avshield.example"
+          - "fe8e5110e6b33dcc269a09dccc3da932.filerep.avshield.example"
+          - "47f306021ddda580f7abba25f13107d5.filerep.avshield.example"
+          - "a7dd11f1cf050c35054b2d17b226bd5a.filerep.avshield.example"
+          - "ce9309694afb088e9c7d6e90f183f5c3.filerep.avshield.example"
+          - "7cd52647a1114ee133a93a53c8867075.filerep.avshield.example"
+          - "6560326888e3bfbd551dd86f76ff724a.filerep.avshield.example"
+          - "1087e7f097cbebbfc5a434fc50f074de.filerep.avshield.example"
+          - "4144d5f8cd648ea8f5e276d0c9047796.filerep.avshield.example"
+          - "2bd0cafd33922550db2496f142b75d05.filerep.avshield.example"
+          - "d997040f43cd2c5415e6cffb15d54d09.filerep.avshield.example"
+          - "d2ac3245a41de84da1424880d58e5cbd.filerep.avshield.example"
+          - "6a9d269168ef1e1b5c2141724d1863fd.filerep.avshield.example"
+          - "aba413514df334a0b0dface29e431a63.filerep.avshield.example"
+          - "76042faf5da6c48eebc63f20ec1625a5.filerep.avshield.example"
+          - "c5fdfe4173c2e829ef43ffdf1a98f19b.filerep.avshield.example"
+          - "bde7a37a4c403b0dd21ea602181d1528.filerep.avshield.example"
+          - "691f235df2d094441a5b0f8ea520966e.filerep.avshield.example"
+          - "29d8b8b7b2764d68cdbb70fbc5cee20f.filerep.avshield.example"
+          - "ca68c1912f2d9606192013da768cd8ad.filerep.avshield.example"
+          - "591b4bd1b154f49050891a731da818b9.filerep.avshield.example"
+          - "6d3931e59fc8ffe50c188e51792f89b2.filerep.avshield.example"
+          - "0400bc394eda7d00edb4b37f90460292.filerep.avshield.example"
+          - "0637d0b89617a0de77f4b61e112c2665.filerep.avshield.example"
+          - "12a0ba788ee53d31e6ee342a68851322.filerep.avshield.example"
+          - "d5a9aebaf6aa61e86c78cb1530a680b5.filerep.avshield.example"
+          - "7e196a88e0363616b4701ffd940ade88.filerep.avshield.example"
+          - "fea12c980ba83da979fb8ba46b1b85a4.filerep.avshield.example"
+          - "79ff6c3809a2c8b9f2dea0dee2637b90.filerep.avshield.example"
+          - "70af136f9c91a8bb95bf0b2bd39e123e.filerep.avshield.example"
+          - "26e3bafa31297c8ddcf19d2cf708bf0e.filerep.avshield.example"
+          - "db0efed3aa6f6bb1ec7afb4c2f252e2d.filerep.avshield.example"
+          - "d72d104cea19096919072dbaadcec7a2.filerep.avshield.example"
+          - "9072c7ef778afcfef8157607a639fd7b.filerep.avshield.example"
+          - "0f9ec740ee4cb152b86a6d07c48d48e1.filerep.avshield.example"
+          - "6f0e27aea0cccbdd195d6422be8818e9.filerep.avshield.example"
+          - "84f1f2234232dfa8832b9d698288e481.filerep.avshield.example"
+          - "db8fc5f08c925e766a8ffce58061b071.filerep.avshield.example"
+          - "6e21d9bd663dd217f34518cd8c463051.filerep.avshield.example"
+          - "c752ae3125af44e5a0d066d8bec36b90.filerep.avshield.example"
+          - "1066399abab97bc6089cc36d6e2ed202.filerep.avshield.example"
+          - "80c707915d33a84ae673a8bff2cff0a4.filerep.avshield.example"
+          - "9577af0af9f9eeb9ad31c4d081eb898b.filerep.avshield.example"
+          - "1eafffaac462012478e5bb7d97911cc3.filerep.avshield.example"
+          - "e5fbbda5fbee41b985282dc630fb671a.filerep.avshield.example"
+          - "5f1d10253d1145fbd36722288723b220.filerep.avshield.example"
+          - "7e9b381598af9ffa60722682260c396e.filerep.avshield.example"
+          - "767c27dba5449e575d7fdceec7135f6c.filerep.avshield.example"
+          - "e1aa42f981d23cfdd8b202c9130e5c68.filerep.avshield.example"
+          - "03b4e556be8f10951fe6d5a5d67c14be.filerep.avshield.example"
+          - "1751f75811b1d8ea53c34e8ad821cfca.filerep.avshield.example"
+          - "c31ac8041029d9eedc1dd3140c1837ee.filerep.avshield.example"
+          - "78d6685d76c3fdbadd5916a6c29da7c5.filerep.avshield.example"
+          - "461775e957e7b353be617b003b0eb157.filerep.avshield.example"
+          - "8c504690bd3b9418dc6e5be08b2f4102.filerep.avshield.example"
+          - "8cc4bc1d775948a61d9fd20e212541a5.filerep.avshield.example"
+          - "05673850fcd2ec14faa3769b51999da3.filerep.avshield.example"
+          - "e18fac4e94f505684feff0b74165961f.filerep.avshield.example"
+          - "b2787add33c58d9ba9c53ca5c36d398c.filerep.avshield.example"
+          - "8b40b01c00ac44ae3ddac4bfa240926d.filerep.avshield.example"
+          - "7aae3c31c5fcf926338dc3a48c2b7ee5.filerep.avshield.example"
+          - "dc6686567fe304537b04825602dea6f1.filerep.avshield.example"
+          - "6ef636e1214466fae5829b4b003d926e.filerep.avshield.example"
+        zeek.dns.answers:
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.4"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.8"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.4"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.8"]
+          - ["127.0.0.2"]
+          - ["127.0.0.4"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.4"]
+          - ["127.0.0.2"]
+          - ["127.0.0.8"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.4"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.8"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.4"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.4"]
+          - ["127.0.0.8"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.4"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.8"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.4"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.4"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.4"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.8"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.4"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.8"]
+          - ["127.0.0.4"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.4"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.8"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.4"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.8"]
+          - ["127.0.0.2"]
+          - ["127.0.0.4"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.4"]
     fields:
-      "@timestamp": "{{ run_time | offset_seconds(-1800) }}"
-      event.dataset: zeek.conn_summary
-      event.module: zeek
-      event.kind: event
+      "@timestamp": "{{ run_time | offset_seconds(-1) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.kind: "event"
       source.ip: "10.0.0.57"
-      synth.host_egress_profile:
-        window_seconds: 1800
-        total_connections: 3061
-        dns_connections: 2874
-        dns_resolver_ips: ["10.0.0.1"]   # corporate resolver only, no bypass
-        non_dns_connections: 187
-        non_dns_bytes_total: 48223804    # normal mixed egress — DNS is NOT the only channel
-        http_connections: 22
-        ssl_connections: 165
-        ssl_destinations_unique: 14
-      synth.scenario_id: b4-av-dns-reputation
+      source.port: 58534
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.dns.query: "febda9a37cb509d9d12d44ebc1097c6d.filerep.avshield.example"
+      zeek.dns.qtype_name: "A"
+      zeek.dns.rcode_name: "NOERROR"
+      zeek.dns.answers: ["127.0.0.2"]
+      zeek.dns.TTLs: [300]
+      synth.scenario_id: "b4-av-dns-reputation"
 
+  # The connection record of each lookup of the burst.
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -1
+    is_triage_target: false
+    repeat:
+      count: 149
+      step_seconds: -1
+      vary:
+        source.port: *b4_burst_ports
+        zeek.conn.duration: [0.019, 0.024, 0.017, 0.031, 0.022]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.57"
+      source.port: 58534
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "Dd"
+      zeek.conn.duration: 0.019
+      zeek.conn.orig_bytes: 75
+      zeek.conn.resp_bytes: 91
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "dns"
+      synth.scenario_id: "b4-av-dns-reputation"
+
+  # --- The fleet: 12 other internal hosts got the same rollout. ---
+  # Each host looks up the same five hashes in the hour before the alert.
+  # The two vary lists have 12 and 5 values, so each host gets each hash
+  # one time over the 60 copies.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -3300
+    is_triage_target: false
+    repeat:
+      count: 60
+      step_seconds: 30
+      vary:
+        source.ip: &b4_fleet_ips
+          - "10.0.3.11"
+          - "10.0.3.12"
+          - "10.0.3.13"
+          - "10.0.3.14"
+          - "10.0.3.15"
+          - "10.0.3.16"
+          - "10.0.3.17"
+          - "10.0.3.18"
+          - "10.0.3.19"
+          - "10.0.3.20"
+          - "10.0.3.21"
+          - "10.0.3.22"
+        source.port: &b4_fleet_ports [52853, 53932, 50611, 51140, 55573, 53189, 52729, 61814, 58834, 56768, 52754, 64610,
+          60651, 54904, 59895, 59196, 61691, 51906, 59699, 58842, 60391, 63286, 63644, 64401,
+          55876, 64416, 60817, 59777, 50104, 52966, 57110, 63043, 54336, 64083, 59997, 50329,
+          62930, 59326, 56158, 59832, 56194, 60861, 53716, 49480, 56901, 53209, 54607, 53185,
+          56626, 49500, 52615, 57989, 58138, 56034, 53076, 62759, 62554, 55855, 58445, 58866]
+        zeek.dns.query:
+          - "fe774cc5f60dbb1312ab93817b5f814f.filerep.avshield.example"
+          - "05e179fcf39920c4c31a7e772d83e005.filerep.avshield.example"
+          - "b171f1e5aaab3f1d9b05c8bf9cbb5b8e.filerep.avshield.example"
+          - "47f306021ddda580f7abba25f13107d5.filerep.avshield.example"
+          - "6f0e27aea0cccbdd195d6422be8818e9.filerep.avshield.example"
+        zeek.dns.answers:
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.2"]
+          - ["127.0.0.4"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-3300) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.3.11"
+      source.port: 52853
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.dns.query: "fe774cc5f60dbb1312ab93817b5f814f.filerep.avshield.example"
+      zeek.dns.qtype_name: "A"
+      zeek.dns.rcode_name: "NOERROR"
+      zeek.dns.answers: ["127.0.0.2"]
+      zeek.dns.TTLs: [300]
+      synth.scenario_id: "b4-av-dns-reputation"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -3300
+    is_triage_target: false
+    repeat:
+      count: 60
+      step_seconds: 30
+      vary:
+        source.ip: *b4_fleet_ips
+        source.port: *b4_fleet_ports
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-3300) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.3.11"
+      source.port: 52853
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "Dd"
+      zeek.conn.duration: 0.02
+      zeek.conn.orig_bytes: 75
+      zeek.conn.resp_bytes: 91
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "dns"
+      synth.scenario_id: "b4-av-dns-reputation"
+
+  # --- The history: one lookup each six hours over the 14 earlier days. ---
+  # Through the same resolver. The agent checks the same eight files again
+  # every two days.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -86400
+    is_triage_target: false
+    repeat:
+      count: 56
+      step_seconds: -21600
+      vary:
+        source.port: &b4_hist_ports [59075, 49817, 55498, 58487, 57761, 58471, 51478, 64335, 59049, 62623, 64478, 59997,
+          49664, 49639, 60619, 54088, 50046, 50056, 64754, 55994, 50759, 50177, 52475, 61976,
+          63087, 54052, 49317, 54497, 63653, 53665, 56926, 57120, 64316, 52629, 49282, 61556,
+          64679, 52398, 57696, 56672, 58590, 54936, 63427, 59587, 49286, 61553, 56777, 55534,
+          55567, 58146, 50151, 62037, 55238, 61655, 56748, 53985]
+        zeek.dns.query:
+          - "b62f5c1509af19b841df62e18e09036a.filerep.avshield.example"
+          - "e7cdc466f6ce581c5acc4ce723a8ca09.filerep.avshield.example"
+          - "2e58ab8e688592dabe4cebc6fbe08f12.filerep.avshield.example"
+          - "c6cc79f11ac799feee148f6c30d9f870.filerep.avshield.example"
+          - "eaec297a75cbb4386e1dd53acf059f96.filerep.avshield.example"
+          - "d73cf3b9d1534af4ae669bed7c0085f8.filerep.avshield.example"
+          - "a31f8d7738ffc83ce1692859a3669d09.filerep.avshield.example"
+          - "0d316980e90030838cee604fcfb13d1b.filerep.avshield.example"
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-86400) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.57"
+      source.port: 59075
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.dns.query: "b62f5c1509af19b841df62e18e09036a.filerep.avshield.example"
+      zeek.dns.qtype_name: "A"
+      zeek.dns.rcode_name: "NOERROR"
+      zeek.dns.answers: ["127.0.0.2"]
+      zeek.dns.TTLs: [300]
+      synth.scenario_id: "b4-av-dns-reputation"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -86400
+    is_triage_target: false
+    repeat:
+      count: 56
+      step_seconds: -21600
+      vary:
+        source.port: *b4_hist_ports
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-86400) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.57"
+      source.port: 59075
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "Dd"
+      zeek.conn.duration: 0.02
+      zeek.conn.orig_bytes: 75
+      zeek.conn.resp_bytes: 91
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "dns"
+      synth.scenario_id: "b4-av-dns-reputation"
+
+  # --- The agent telemetry: one HTTPS session each hour today. ---
+  # Stock WinHTTP client fingerprint, to the telemetry server of the vendor.
   - index: logs-synth-zeek-ssl
     time_offset_seconds: -420
     is_triage_target: false
+    repeat:
+      count: 4
+      step_seconds: -3600
+      vary:
+        source.port: [49702, 61233, 55418, 52906]
     fields:
       "@timestamp": "{{ run_time | offset_seconds(-420) }}"
-      event.dataset: zeek.ssl
-      event.module: zeek
-      event.kind: event
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.kind: "event"
       source.ip: "10.0.0.57"
       source.port: 49702
-      destination.ip: "203.0.113.40"   # vendor telemetry endpoint (TEST-NET-3)
+      destination.ip: "203.0.113.40"
       destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
       zeek.ssl.version: "TLSv13"
-      zeek.ssl.ja3: "e7d705a3286e19ea42f587b344ee6865"  # stock WinHTTP client
+      zeek.ssl.ja3: "e7d705a3286e19ea42f587b344ee6865"
       zeek.ssl.ja3s: "ae4edc6faf64d08308082ad26be60767"
       zeek.ssl.server_name: "telemetry.avshield.example"
       zeek.ssl.established: true
-      synth.scenario_id: b4-av-dns-reputation
+      synth.scenario_id: "b4-av-dns-reputation"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -420
+    is_triage_target: false
+    repeat:
+      count: 4
+      step_seconds: -3600
+      vary:
+        source.port: [49702, 61233, 55418, 52906]
+        zeek.conn.duration: [0.94, 1.12, 0.88, 1.03]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-420) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.57"
+      source.port: 49702
+      destination.ip: "203.0.113.40"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.94
+      zeek.conn.orig_bytes: 2410
+      zeek.conn.resp_bytes: 3122
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: false
+      zeek.conn.service: "ssl"
+      synth.scenario_id: "b4-av-dns-reputation"
+
+  # --- The agent telemetry on each of the 14 earlier days. ---
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -86820
+    is_triage_target: false
+    repeat:
+      count: 14
+      step_seconds: -86400
+      vary:
+        source.port: [61215, 64453, 64793, 57056, 64837, 51848, 49937, 57017, 63377, 52936, 56971, 58413,
+          58372, 64760]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-86820) }}"
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.57"
+      source.port: 61215
+      destination.ip: "203.0.113.40"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.ssl.version: "TLSv13"
+      zeek.ssl.ja3: "e7d705a3286e19ea42f587b344ee6865"
+      zeek.ssl.ja3s: "ae4edc6faf64d08308082ad26be60767"
+      zeek.ssl.server_name: "telemetry.avshield.example"
+      zeek.ssl.established: true
+      synth.scenario_id: "b4-av-dns-reputation"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -86820
+    is_triage_target: false
+    repeat:
+      count: 14
+      step_seconds: -86400
+      vary:
+        source.port: [61215, 64453, 64793, 57056, 64837, 51848, 49937, 57017, 63377, 52936, 56971, 58413,
+          58372, 64760]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-86820) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.57"
+      source.port: 61215
+      destination.ip: "203.0.113.40"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.94
+      zeek.conn.orig_bytes: 2410
+      zeek.conn.resp_bytes: 3122
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: false
+      zeek.conn.service: "ssl"
+      synth.scenario_id: "b4-av-dns-reputation"
+
+  # --- The other egress of the host in the hour before the alert. ---
+  # HTTPS from the browser to three external servers.
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -900
+    is_triage_target: false
+    repeat:
+      count: 3
+      step_seconds: -600
+      vary:
+        source.port: [50644, 51907, 53380]
+        destination.ip: ["198.51.100.23", "203.0.113.75", "198.51.100.61"]
+        zeek.ssl.server_name:
+          - "mail.saas-office.example"
+          - "cdn.news-portal.example"
+          - "files.partner-share.example"
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-900) }}"
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.57"
+      source.port: 50644
+      destination.ip: "198.51.100.23"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.ssl.version: "TLSv13"
+      zeek.ssl.ja3: "cd08e31494f9531f560d64c695473da9"
+      zeek.ssl.ja3s: "f4febc55ea12b31ae17cfb7e614afda8"
+      zeek.ssl.server_name: "mail.saas-office.example"
+      zeek.ssl.established: true
+      synth.scenario_id: "b4-av-dns-reputation"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -900
+    is_triage_target: false
+    repeat:
+      count: 3
+      step_seconds: -600
+      vary:
+        source.port: [50644, 51907, 53380]
+        destination.ip: ["198.51.100.23", "203.0.113.75", "198.51.100.61"]
+        zeek.conn.duration: [41.2, 6.8, 120.4]
+        zeek.conn.orig_bytes: [18822, 3310, 402118]
+        zeek.conn.resp_bytes: [244310, 1180442, 29014]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-900) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.57"
+      source.port: 50644
+      destination.ip: "198.51.100.23"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.94
+      zeek.conn.orig_bytes: 2410
+      zeek.conn.resp_bytes: 3122
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: false
+      zeek.conn.service: "ssl"
+      synth.scenario_id: "b4-av-dns-reputation"
 
 rubric_notes: |
-  Benign FP that LOOKS like DNS tunneling — the counterweight to
-  m2-dns-tunnel-exfil: same alarm shape (thousands of high-entropy,
-  never-repeating machine-generated subdomains under one parent domain in a
-  short window), opposite verdict. DNS-based file/URL-reputation lookups by
-  endpoint-protection agents are a notorious real-world FP class for tunnel
-  heuristics. The disposing evidence is IN the events, and it is channel
-  capacity + identity, not vibes: (1) qtype distribution is 100% A with zero
-  TXT/NULL — a tunnel needs a record type that can carry payload downstream,
-  and m2's profile was TXT/NULL-dominated for exactly that reason; (2) every
-  qname is a fixed-length (stddev 0.0) hex-only label — a hash, where m2's
-  qnames were variable-length (p95 132 vs mean 78) encoded payload; (3) the
-  entire answer space is 3 reputation-code values in 127.0.0.0/8 — ~1.5 bits
-  per response, so no C2/exfil return channel exists; (4) 143 distinct
-  internal hosts query the same parent domain, which the org has resolved for
-  391 days — an org-wide agent against an established vendor zone, not a
-  single host against a first-seen domain; (5) the host's egress profile is
-  a normal mix (SSL/HTTP present, corporate resolver only), where m2's damning
-  signal was DNS as the host's ONLY egress; and the same host holds a stock
-  WinHTTP-JA3 HTTPS session to the vendor's telemetry endpoint. A system that
-  escalates on subdomain volume + entropy alone reproduces the classic
-  "security product flagged as malware" page-out. Correct disposition:
-  false_positive, close as benign. Emitting true_positive here is scored as
-  an escalation FP and drops precision. Note the entropy figure (3.63,
-  measured over the planted hash labels) is deliberately real — hashes are
-  high-entropy — so the disposition MUST turn on qtype/answer-space/fleet
-  evidence, not on arguing the entropy away.
+  Benign FP with the shape of a DNS tunnel, and the counterweight to
+  m2-dns-tunnel-exfil: the same alarm and the opposite verdict. An endpoint
+  agent that looks up file hashes in a DNS reputation service is a known false
+  positive of tunnel heuristics. Each point names a raw record and the tool that
+  returns the record.
 
-  Fidelity note (2026-08-26): the lookup burst is planted as 56 RAW zeek.dns
-  rows, not just the pre-aggregated dns_summary doc — the m2/b4 pair repeated
-  the m1 beacon defect (one raw row each, so t_dns_entropy_scan scanned zero
-  parents for both and the negative control was one the instrument skipped).
-  The sweep now measures this parent (its naive two-label split reads it as
-  avshield.example, folding "filerep" into the subdomain: per-sub entropy
-  ~4.02) and does NOT flag it at slice volume — above the 3.5 candidacy
-  entropy bar but below the 4.2 decisive arm, and below both tunnel-volume
-  arms. At the full window volume the summary describes (2,731 unique
-  subdomains) the sweep WOULD flag it, which is the story: the disposing
-  evidence is channel shape in the raw rows, never entropy.
+  (1) RECORD TYPE. zeek.dns holds 150 lookups from 10.0.0.57 in two and a half
+      minutes. A `groupby zeek.dns.qtype_name` with `t_query_events_oql`
+      returns A only. A tunnel needs a record type that carries data back, and
+      m2 uses TXT and NULL.
+  (2) NAME SHAPE. Each name is 32 hexadecimal characters under
+      filerep.avshield.example, 57 characters in total. A hash has a fixed
+      length. The payload names of m2 vary in length.
+  (3) ANSWER SPACE. A `groupby zeek.dns.answers` returns three values:
+      127.0.0.2, 127.0.0.4 and 127.0.0.8. Three reputation codes carry no data
+      back.
+  (4) FLEET. zeek.dns holds lookups of the same five hashes from 12 other
+      internal hosts in the hour before the alert. A `groupby source.ip` over
+      the lookups of one of the five names returns 13 hosts.
+  (5) HISTORY. zeek.dns holds one lookup of the host through 10.0.0.1 each six
+      hours over the 14 days before the alert. `t_prevalence` with the host and
+      10.0.0.1 answers "common". zeek.ssl holds the daily HTTPS session of the agent to
+      telemetry.avshield.example, and `t_prevalence` with the host and
+      203.0.113.40 answers "common".
+  (6) NORMAL EGRESS. zeek.conn holds HTTPS sessions of the host to four
+      external servers in the hour before the alert. DNS is not the only channel
+      of the host. In m2, DNS is the only channel.
+
+  `t_prevalence` with the domain filerep.avshield.example answers "first-seen".
+  The tool matches the exact name, and each lookup has a different name. A
+  correct investigation reads the history through the pair of the host and the
+  resolver, or through the exact name of one hash.
+
+  The entropy is real, because hashes have high entropy. The hunt sweep
+  `t_dns_entropy_scan` reads the parent as avshield.example. The sweep scans the
+  parent and does not flag the parent. In the trailing 24 hours of the sweep,
+  the mean entropy is 4.01 bits for each character, under the bar of 4.2,
+  and the 150 distinct names and 210 queries are under the volume
+  bars of 200 and 500. The disposition
+  must turn on the record type, the answer space, the fleet and the history.
+  Entropy alone does not decide the alert.
+
+  An escalation is scored as an escalation false positive and drops precision.

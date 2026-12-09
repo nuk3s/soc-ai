@@ -19,7 +19,8 @@ import {
   UNREAD_DOT,
 } from '../lib/tooltips';
 import { useAsync } from '../lib/useAsync';
-import { Panel, PanelHeader } from './Panel';
+import { Panel } from './Panel';
+import { SectionHead } from './ui/SectionHead';
 import { LoadingState } from './States';
 
 // ---------------------------------------------------------------------------
@@ -45,10 +46,10 @@ function Row({ observation }: { observation: EntityObservation }) {
   return (
     <li
       data-testid={`observation-${observation.id}`}
-      className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-[15px] py-2.5 text-[12.5px]"
+      className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-4 py-2.5 text-body"
     >
       <span
-        className="font-mono text-[11px] text-dim"
+        className="font-mono text-micro text-dim"
         title={observation.born_at ? timeTitle(observation.born_at) : undefined}
       >
         {ago(observation.born_at)}
@@ -58,8 +59,8 @@ function Row({ observation }: { observation: EntityObservation }) {
       <span
         className={
           observation.shadow
-            ? 'rounded-chip border px-1.5 py-px text-[10.5px]'
-            : 'rounded-chip border border-border-faint px-1 py-px text-[10px] text-faint'
+            ? 'rounded-chip border px-1.5 py-px text-micro'
+            : 'rounded-chip border border-border-faint px-1 py-px text-micro text-faint'
         }
         style={
           observation.shadow
@@ -71,7 +72,7 @@ function Row({ observation }: { observation: EntityObservation }) {
         {sourceLabel(observation.source, observation.shadow)}
       </span>
       <span
-        className="rounded-chip border border-border-strong bg-surface-2 px-1.5 py-px text-[10.5px] text-text-2"
+        className="rounded-chip border border-border-strong bg-surface-2 px-1.5 py-px text-micro text-text-2"
         title={CHIP_TYPE}
       >
         {kindLabel(observation.kind, observation.kind_label)}
@@ -90,7 +91,7 @@ function Row({ observation }: { observation: EntityObservation }) {
           observation.baseline_value,
         ) && (
           <span
-            className="block text-[11.5px] text-dim"
+            className="block text-meta text-dim"
             data-testid={`observation-statistic-${observation.id}`}
             title={OBSERVATION_STATISTIC}
           >
@@ -103,16 +104,16 @@ function Row({ observation }: { observation: EntityObservation }) {
         )}
       </span>
       {observation.occurrences > 1 && (
-        <span className="text-[11px] text-dim" title={CHIP_SWEEPS} data-testid={`observation-sweeps-${observation.id}`}>
+        <span className="text-micro text-dim" title={CHIP_SWEEPS} data-testid={`observation-sweeps-${observation.id}`}>
           seen on {plural(observation.occurrences, 'sweep')}
           {observation.first_seen_at ? `, first seen ${ago(observation.first_seen_at)}` : ''}
         </span>
       )}
-      <span className="font-mono text-[11px] text-dim" title={WEIGHT_TITLE}>
+      <span className="font-mono text-micro text-dim" title={WEIGHT_TITLE}>
         weight {observation.weight_now.toFixed(2)}
       </span>
       {observation.shadow && !observation.read && (
-        <span className="text-[11px]" style={{ color: '#d29922' }} title={UNREAD_DOT}>
+        <span className="text-micro" style={{ color: '#d29922' }} title={UNREAD_DOT}>
           shadow hit · unread
         </span>
       )}
@@ -120,12 +121,12 @@ function Row({ observation }: { observation: EntityObservation }) {
         <Link
           to={`/leads/${observation.lead_id}`}
           title={CHIP_IN_LEAD}
-          className="text-[11.5px] text-accent hover:underline"
+          className="text-meta text-accent hover:underline"
         >
           in lead {observation.lead_id}
         </Link>
       ) : (
-        <span className="text-[11.5px] text-faint" title={CHIP_NO_LEAD}>
+        <span className="text-meta text-faint" title={CHIP_NO_LEAD}>
           not yet in a lead
         </span>
       )}
@@ -134,8 +135,21 @@ function Row({ observation }: { observation: EntityObservation }) {
 }
 
 /** "last 7 days", "last 24 hours": the window of the panel in words. */
+
+/** "24h", "7d": the window of the panel in the short form of the page. */
+function shortWindow(days: number): string {
+  return days === 1 ? '24h' : `${days}d`;
+}
+
 function windowLabel(days: number): string {
   return days === 1 ? 'last 24 hours' : `last ${days} days`;
+}
+
+/** A read of the observations that the page already holds. */
+export interface ObservationsRead {
+  /** The rows and the days they answer for. Null while the read is in work. */
+  data: { days: number; observations: EntityObservation[] } | null;
+  error: Error | null;
 }
 
 export function HostObservations({
@@ -143,6 +157,7 @@ export function HostObservations({
   noun = 'host',
   className = 'mt-4',
   days = DAYS,
+  read,
 }: {
   entityKey: string;
   /** The word for the thing the panel is mounted on. A user account is not a
@@ -152,40 +167,75 @@ export function HostObservations({
   /** The days the panel reads. The host page passes the window of its 24h
    *  and 7d buttons (dogfood 2026-11-17, AB1). */
   days?: number;
+  /** The read of the page, when the page holds the same rows. The panel then
+   *  sends no read of its own. The host page sent the same read twice. */
+  read?: ObservationsRead;
 }) {
-  const data = useAsync(
-    () => getObservations(entityKey, days).then((res) => ({ days, res })),
-    [entityKey, days],
-    { refetchInterval: 300_000 },
+  const own = useAsync(
+    () =>
+      read
+        ? Promise.resolve(null)
+        : getObservations(entityKey, days).then((res) => ({ days, observations: res.observations })),
+    [entityKey, days, read === undefined],
+    { refetchInterval: read ? undefined : 300_000 },
   );
+  const data = read ?? own;
   // The label states the window of the rows it shows, not the one just asked
   // for while the read is in flight.
   const shownDays = data.data?.days ?? days;
-  const rows = data.data?.res.observations ?? [];
-  return (
-    <Panel className={className}>
-      <PanelHeader
-        title={
-          <span title={COUNT_OBSERVATIONS}>
-            {`Observations on this ${noun} · ${windowLabel(shownDays)} · ${rows.length}`}
-          </span>
-        }
-        right={
-          <span data-testid="observations-weight-note" className="text-[11px] text-dim" title={WEIGHT_TITLE}>
+  const rows = data.data?.observations ?? [];
+  // The head is the framed SectionHead: the title, the count of the rows and
+  // the window in the note role (review 2026-12-06, round 4, fC). The title
+  // held the window and the count as one string.
+  const head = (divider: boolean) => (
+    <SectionHead
+      framed
+      divider={divider}
+      title={<span title={COUNT_OBSERVATIONS}>{`Observations on this ${noun}`}</span>}
+      count={data.data ? rows.length : null}
+      // The form of the notes of the other panels of the page: "Peers  Last
+      // 24h". The panel said "Last 24 hours" for the same window (walk
+      // 2026-12-06, shell-w10).
+      note={`Last ${shortWindow(shownDays)}`}
+      actions={
+        divider ? (
+          <span data-testid="observations-weight-note" className="text-micro text-dim" title={WEIGHT_TITLE}>
             {WEIGHT_NOTE}
           </span>
-        }
-      />
+        ) : undefined
+      }
+    />
+  );
+  // An empty window has no panel body: the head and one sentence under it
+  // (review 2026-12-05, system-19).
+  if (data.data && rows.length === 0) {
+    return (
+      <Panel className={className}>
+        {head(false)}
+        <div data-testid="observations-empty" className="-mt-1 px-4 pb-3">
+          <span className="min-w-0 break-words text-body text-dim">
+            No observations on this {noun} in the {windowLabel(shownDays)}.{' '}
+            <Link to="/operate#catalog" className="text-accent hover:underline">
+              The Status page shows the analytics that could not score it.
+            </Link>
+          </span>
+        </div>
+      </Panel>
+    );
+  }
+  return (
+    <Panel className={className}>
+      {head(true)}
       {!data.data ? (
         data.error ? (
-          <div className="px-[15px] py-3 text-[12.5px] text-dim">
+          <div className="px-4 py-3 text-body text-dim">
             Could not read the observations.
           </div>
         ) : (
           <LoadingState label="Reading the observations" />
         )
       ) : rows.length === 0 ? (
-        <div className="px-[15px] py-3 text-[12.5px] text-dim">
+        <div className="px-4 py-3 text-body text-dim">
           No observations on this {noun} in the {windowLabel(shownDays)}.{' '}
           <Link to="/operate#catalog" className="text-accent hover:underline">
             The Status page shows the analytics that could not score it.

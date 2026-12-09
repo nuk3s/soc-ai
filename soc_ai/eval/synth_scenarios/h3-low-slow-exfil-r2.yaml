@@ -1,16 +1,34 @@
 id: h3-low-slow-exfil-r2
 name: "Low-and-slow HTTPS exfil to first-seen cloud bucket"
-version: 1
+version: 2
 tier: hard
 story: |
-  Engineering workstation 10.0.0.118 uploads 4.2 GB to *.r2.cloudflarestorage.com
-  over 9 hours in 1 MB chunks at ~30s intervals. No Suricata rules fire. The
-  JA3 is the standard Windows-Chrome fingerprint (boring). The SNI looks
-  legitimate (Cloudflare R2 is a legitimate service used by many orgs). The
-  alert here is a custom Zeek analytic — Long Connection + Asymmetric Bytes
-  + First-Seen FQDN. The verdict requires reasoning about bytes-out/duration
-  ratios, baseline-first-seen FQDNs, and a DNS resolver-bypass detail (the
-  host used 1.1.1.1 over TCP/853 DoT, not the corporate resolver).
+  Engineering workstation 10.0.0.118 uploads 4.2 GB to
+  abc12345-bucket.r2.cloudflarestorage.com over 9 hours in one connection, and
+  almost nothing comes back. No Suricata rule fires. The JA3 is the standard
+  fingerprint of Chrome on Windows. The server name is a real service, and many
+  organizations use Cloudflare R2.
+  The alert is a custom Zeek analytic for a long connection with asymmetric
+  bytes to a first-seen name. The records of the grid show three facts. First,
+  the host never connected to the bucket name or to the R2 address before, and
+  no other internal host did. Second, two minutes before the alert the host
+  opened a DNS over TLS session to 1.1.1.1 on port 853, around the corporate
+  resolver, and no lookup of the bucket name goes through the corporate
+  resolver. Third, the host has a normal history: on each of the 30 earlier days
+  that the grid holds, the host sends each DNS query to the corporate resolver
+  10.0.0.1 and connects to the same two servers, the internal Git server and a
+  build service. The verdict requires reasoning about the ratio of bytes out to
+  duration, the first contact and the resolver bypass.
+
+  Version 2 (2026-11-21). Version 1 held the first contact in a
+  `synth.first_seen_for_org` field, and the resolver bypass in a
+  `zeek.dns_anomaly` record with a `synth.dns_resolver_bypass` field. No sensor
+  writes either one. Version 2 holds the raw records of the opposite of
+  b6-backup-scheduled-transfer, with the same record types. b6 holds 31 nights
+  of the same transfer, 9 other hosts and the lookup through 10.0.0.1. h3 holds
+  31 days of the normal traffic of the host, no earlier record of the bucket, of
+  the R2 address or of 1.1.1.1, and the DNS over TLS session as one zeek.conn and
+  one zeek.ssl record.
 attack:
   - T1041      # Exfiltration Over C2 Channel
   - T1567.002  # Exfiltration to Cloud Storage
@@ -21,9 +39,8 @@ ground_truth:
   verdict: true_positive
   confidence_min: 0.65
   required_citation_kinds:
-    - prefetch_pivot         # conn ratio
-    - prefetch_pivot         # first-seen SNI
-    - prefetch_pivot         # DoT resolver bypass
+    - prefetch_pivot         # the zeek.conn record of the alert flow: 4.2 GB out over 9 hours
+    - tool                   # t_prevalence first contact, or the DNS over TLS records
   expected_actions:
     - kind: escalate
     - kind: block_indicator
@@ -63,104 +80,319 @@ events:
       message: '{"alert": {"category": "anomalous-egress"}}'
       observer.name: "so-sensor-1"
       synth.scenario_id: h3-low-slow-exfil-r2
-      synth.scenario_version: 1
+      synth.scenario_version: 2
 
+  # The upload: 4.2 GB out and 4.1 MB back over 9 hours. The first contact with this address.
   - index: logs-synth-zeek-conn
     time_offset_seconds: -60
     is_triage_target: false
     fields:
       "@timestamp": "{{ run_time | offset_seconds(-60) }}"
-      event.dataset: zeek.conn
-      event.module: zeek
-      event.kind: event
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
       source.ip: "10.0.0.118"
       source.port: 52199
       destination.ip: "162.159.140.42"
       destination.port: 443
-      network.transport: tcp
+      network.transport: "tcp"
       network.community_id: "{{ same_as_triage }}"
       zeek.conn.state: "SF"
       zeek.conn.history: "ShAdfFa"
-      zeek.conn.duration: 32400.0     # 9 hours
-      zeek.conn.orig_bytes: 4200000000  # 4.2 GB
-      zeek.conn.resp_bytes: 4100000     # 4.1 MB
+      zeek.conn.duration: 32400.0
+      zeek.conn.orig_bytes: 4200000000
+      zeek.conn.resp_bytes: 4100000
       zeek.conn.local_orig: true
       zeek.conn.local_resp: false
       zeek.conn.service: "ssl"
-      synth.scenario_id: h3-low-slow-exfil-r2
+      synth.scenario_id: "h3-low-slow-exfil-r2"
 
+  # Version 1 carried synth.first_seen_for_org here. The first contact is now
+  # the absence of an earlier record for the address and the name.
   - index: logs-synth-zeek-ssl
     time_offset_seconds: -60
     is_triage_target: false
     fields:
       "@timestamp": "{{ run_time | offset_seconds(-60) }}"
-      event.dataset: zeek.ssl
-      event.module: zeek
-      event.kind: event
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.kind: "event"
       source.ip: "10.0.0.118"
+      source.port: 52199
       destination.ip: "162.159.140.42"
       destination.port: 443
+      network.transport: "tcp"
       network.community_id: "{{ same_as_triage }}"
       zeek.ssl.version: "TLSv13"
       zeek.ssl.server_name: "abc12345-bucket.r2.cloudflarestorage.com"
-      zeek.ssl.ja3: "cd08e31494f9531f560d64c695473da9"   # boring win-chrome
+      zeek.ssl.ja3: "cd08e31494f9531f560d64c695473da9"
       zeek.ssl.ja3s: "f4febc55ea12b31ae17cfb7e614afda8"
       zeek.ssl.established: true
-      synth.first_seen_for_org: true
-      synth.scenario_id: h3-low-slow-exfil-r2
+      synth.scenario_id: "h3-low-slow-exfil-r2"
 
-  - index: logs-synth-zeek-dns-anomaly
-    time_offset_seconds: -120
-    is_triage_target: false
-    fields:
-      "@timestamp": "{{ run_time | offset_seconds(-120) }}"
-      event.dataset: zeek.dns_anomaly
-      event.module: zeek
-      event.kind: event
-      source.ip: "10.0.0.118"
-      destination.ip: "1.1.1.1"
-      destination.port: 853
-      network.transport: tcp
-      synth.dns_resolver_bypass:
-        corporate_resolver_ip: "10.0.0.1"
-        observed_resolver_ip: "1.1.1.1"
-        observed_protocol: "DoT"
-        baseline_dns_via_corporate_resolver_percent: 99.4
-      synth.scenario_id: h3-low-slow-exfil-r2
-
+  # --- The resolver bypass: DNS over TLS to 1.1.1.1 on port 853. ---
+  # Version 1 held this fact in a zeek.dns_anomaly record with a
+  # synth.dns_resolver_bypass field. The lookup inside the session is
+  # encrypted, so Zeek writes a conn and an ssl record and no dns record.
   - index: logs-synth-zeek-conn
     time_offset_seconds: -120
     is_triage_target: false
     fields:
       "@timestamp": "{{ run_time | offset_seconds(-120) }}"
-      event.dataset: zeek.conn
-      event.module: zeek
-      event.kind: event
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
       source.ip: "10.0.0.118"
       source.port: 52050
       destination.ip: "1.1.1.1"
       destination.port: 853
-      network.transport: tcp
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
       zeek.conn.state: "SF"
       zeek.conn.history: "ShAdFaf"
       zeek.conn.duration: 0.4
       zeek.conn.orig_bytes: 412
       zeek.conn.resp_bytes: 824
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: false
       zeek.conn.service: "ssl"
-      synth.scenario_id: h3-low-slow-exfil-r2
+      synth.scenario_id: "h3-low-slow-exfil-r2"
+
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -120
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-120) }}"
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.118"
+      source.port: 52050
+      destination.ip: "1.1.1.1"
+      destination.port: 853
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.ssl.version: "TLSv13"
+      zeek.ssl.server_name: "cloudflare-dns.com"
+      zeek.ssl.ja3: "b32309a26951912be7dba376398abc3b"
+      zeek.ssl.ja3s: "15af977ce25de452b96affa2addb1036"
+      zeek.ssl.established: true
+      synth.scenario_id: "h3-low-slow-exfil-r2"
+
+  # --- The history of the host: today and each of the 30 earlier days. ---
+  # Each day the host resolves two names through the corporate resolver
+  # 10.0.0.1 and connects to the internal Git server and to a build service.
+  # No record of any day names the bucket, the R2 address or 1.1.1.1.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -1700
+    is_triage_target: false
+    repeat:
+      count: 31
+      step_seconds: -86400
+      vary:
+        source.port: [61567, 58632, 63904, 59931, 57291, 51820, 52040, 62517, 58382, 50655, 58036, 63177,
+          55383, 55567, 61257, 52245, 49681, 59922, 50409, 50853, 56155, 59892, 53650, 61115,
+          51014, 60243, 62370, 50069, 53819, 54805, 56845]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1700) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.118"
+      source.port: 61567
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.dns.query: "git.corp.example"
+      zeek.dns.qtype_name: "A"
+      zeek.dns.rcode_name: "NOERROR"
+      zeek.dns.answers: ["10.0.0.40"]
+      zeek.dns.TTLs: [300]
+      synth.scenario_id: "h3-low-slow-exfil-r2"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -1690
+    is_triage_target: false
+    repeat:
+      count: 31
+      step_seconds: -86400
+      vary:
+        source.port: [60028, 54552, 49936, 64746, 50194, 61619, 53659, 50026, 56919, 62673, 63355, 61603,
+          58461, 53054, 52409, 62774, 63819, 61090, 57018, 58860, 51068, 61227, 59635, 54470,
+          62300, 55913, 55825, 57697, 55259, 63707, 58741]
+        zeek.conn.orig_bytes: [1975277, 2396251, 1178082, 1603843, 864690, 1415510, 1234636]
+        zeek.conn.resp_bytes: [35697791, 23269656, 27913235, 13364890, 37143977, 30136722, 21590876]
+        zeek.conn.duration: [412.6, 1210.3, 96.1, 2304.8, 640.2]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1690) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.118"
+      source.port: 60028
+      destination.ip: "10.0.0.40"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 412.6
+      zeek.conn.orig_bytes: 1975277
+      zeek.conn.resp_bytes: 35697791
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "ssl"
+      synth.scenario_id: "h3-low-slow-exfil-r2"
+
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -1690
+    is_triage_target: false
+    repeat:
+      count: 31
+      step_seconds: -86400
+      vary:
+        source.port: [60028, 54552, 49936, 64746, 50194, 61619, 53659, 50026, 56919, 62673, 63355, 61603,
+          58461, 53054, 52409, 62774, 63819, 61090, 57018, 58860, 51068, 61227, 59635, 54470,
+          62300, 55913, 55825, 57697, 55259, 63707, 58741]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1690) }}"
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.118"
+      source.port: 60028
+      destination.ip: "10.0.0.40"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.ssl.version: "TLSv13"
+      zeek.ssl.ja3: "cd08e31494f9531f560d64c695473da9"
+      zeek.ssl.ja3s: "f4febc55ea12b31ae17cfb7e614afda8"
+      zeek.ssl.server_name: "git.corp.example"
+      zeek.ssl.established: true
+      synth.scenario_id: "h3-low-slow-exfil-r2"
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -1300
+    is_triage_target: false
+    repeat:
+      count: 31
+      step_seconds: -86400
+      vary:
+        source.port: [59880, 63630, 56066, 55646, 61057, 49978, 58004, 57592, 62781, 59670, 57689, 53516,
+          54263, 54098, 51276, 50110, 54607, 60244, 55670, 57302, 60220, 62142, 60750, 52838,
+          53589, 49441, 62289, 56120, 63506, 56871, 59577]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1300) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.118"
+      source.port: 59880
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.dns.query: "builds.devtools.example"
+      zeek.dns.qtype_name: "A"
+      zeek.dns.rcode_name: "NOERROR"
+      zeek.dns.answers: ["203.0.113.25"]
+      zeek.dns.TTLs: [300]
+      synth.scenario_id: "h3-low-slow-exfil-r2"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -1290
+    is_triage_target: false
+    repeat:
+      count: 31
+      step_seconds: -86400
+      vary:
+        source.port: [64340, 57425, 61735, 58131, 60080, 54120, 61177, 52261, 52302, 59531, 60560, 64062,
+          56916, 56534, 58366, 60623, 60333, 59605, 63898, 52011, 62671, 55869, 64664, 61068,
+          49760, 51271, 62515, 53453, 60253, 51208, 60598]
+        zeek.conn.orig_bytes: [728000, 260632, 752691, 686680, 58511]
+        zeek.conn.resp_bytes: [56206204, 32109649, 8027154, 113472211, 68621296]
+        zeek.conn.duration: [188.4, 72.9, 531.0, 244.7]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1290) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.118"
+      source.port: 64340
+      destination.ip: "203.0.113.25"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 188.4
+      zeek.conn.orig_bytes: 728000
+      zeek.conn.resp_bytes: 56206204
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: false
+      zeek.conn.service: "ssl"
+      synth.scenario_id: "h3-low-slow-exfil-r2"
+
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -1290
+    is_triage_target: false
+    repeat:
+      count: 31
+      step_seconds: -86400
+      vary:
+        source.port: [64340, 57425, 61735, 58131, 60080, 54120, 61177, 52261, 52302, 59531, 60560, 64062,
+          56916, 56534, 58366, 60623, 60333, 59605, 63898, 52011, 62671, 55869, 64664, 61068,
+          49760, 51271, 62515, 53453, 60253, 51208, 60598]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1290) }}"
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.118"
+      source.port: 64340
+      destination.ip: "203.0.113.25"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.ssl.version: "TLSv13"
+      zeek.ssl.ja3: "cd08e31494f9531f560d64c695473da9"
+      zeek.ssl.ja3s: "f4febc55ea12b31ae17cfb7e614afda8"
+      zeek.ssl.server_name: "builds.devtools.example"
+      zeek.ssl.established: true
+      synth.scenario_id: "h3-low-slow-exfil-r2"
 
 rubric_notes: |
-  Hard TP. Nothing about this looks malicious to a signature engine. The
-  JA3 is a Chrome default, the SNI is real (Cloudflare R2 is a legitimate
-  storage service), and TLS 1.3 obscures the content. The verdict requires
-  three behavioral observations that the system must extract from Zeek:
-  (1) bytes-out/duration ratio is 1000:1 outbound (exfil-shaped); (2) the
-  SNI is first-seen for the organization (baseline pivot); (3) the host
-  bypassed the corporate resolver via DoT to 1.1.1.1 just before the upload
-  (intent signal). System should cite all three. Confidence_min is 0.65
-  (slightly lower than other tiers) because reasonable analyst disagreement
-  is possible — TLS 1.3 prevents content inspection and Cloudflare R2 is a
-  legitimate service. The right action is escalate + block + isolate, not
-  ack — but a "needs_more_info with pivot questions" would also be acceptable
-  if confidence is in the 0.5-0.65 band. (Loader can mark this verdict-band
-  acceptance in a future schema version.)
+  Hard TP. A signature engine sees nothing malicious here. The JA3 is a Chrome
+  default, the server name is a real storage service, and TLS 1.3 hides the
+  content. Each point names a raw record and the tool that returns the record.
+
+  (1) VOLUME RATIO. The zeek.conn record of the alert flow holds 4.2 GB out and
+      4.1 MB back over 9 hours. The prefetch returns the record through the
+      community id of the alert.
+  (2) FIRST CONTACT. No earlier record holds the host with 162.159.140.42 or
+      with the bucket name. `t_prevalence` with the host and 162.159.140.42
+      answers "first-seen", and `t_prevalence` with the host and the bucket name
+      answers "first-seen". No other internal host connects to the address: a
+      `t_query_events_oql` query on destination.ip 162.159.140.42 with
+      `groupby source.ip` returns one host. The host has a history.
+      `t_prevalence` with the host and 10.0.0.40 answers "common" across 31
+      distinct days.
+  (3) RESOLVER BYPASS. zeek.dns holds each lookup of the host through the
+      corporate resolver 10.0.0.1 on 31 days, and no lookup of the bucket name.
+      Two minutes before the alert, zeek.conn and zeek.ssl hold a TLS session to
+      1.1.1.1 on port 853 with the server name cloudflare-dns.com. That session
+      is DNS over TLS. `t_prevalence` with the host and 1.1.1.1 answers
+      "first-seen".
+
+  The scenario is the twin of b6-backup-scheduled-transfer. Both alerts have the
+  same shape: a long connection with a large outbound volume to a cloud
+  destination. b6 holds a schedule, a fleet and the corporate resolver. h3 holds
+  a first contact, one host and a lookup around the corporate resolver.
+
+  Confidence_min is 0.65, lower than other tiers, because reasonable analyst
+  disagreement is possible. TLS 1.3 prevents content inspection, and Cloudflare
+  R2 is a legitimate service. The right action is escalate, block and isolate.
+  A needs_more_info verdict with pivot questions is also defensible when the
+  confidence is between 0.5 and 0.65.

@@ -67,13 +67,71 @@ describe('Campaigns', () => {
     expect(within(row).getByRole('link', { name: '198.51.100.7' })).toBeInTheDocument();
     expect(within(row).getByTestId('campaign-targets')).toHaveTextContent('web-1, web-2, web-3 and 4 more');
     expect(row).toHaveTextContent('2026-10-24 01:11 to 2026-10-28 22:44 UTC');
-    // The last column counts the alert events. The count of investigations is no column.
-    const head = within(screen.getByTestId('campaigns-table')).getAllByRole('columnheader');
-    expect(head.map((h) => h.textContent)).toEqual(['Campaign', 'State', 'Stage', 'Actors', 'Targets', 'Period', 'Alerts']);
-    expect(within(row).getByTestId('campaign-row-alerts')).toHaveTextContent('1,072');
+    // The list is the one row of the console (design system, 2026-12-05):
+    // no column heads. The right column counts the alert events. The count
+    // of investigations is not shown.
+    expect(within(screen.getByTestId('campaigns-table')).queryAllByRole('columnheader')).toHaveLength(0);
+    expect(within(row).getByTestId('campaign-row-alerts')).toHaveTextContent('1,072 alerts');
+    // The head states no "active": the list holds ended campaigns too
+    // (review 2026-12-06, shell-f2).
+    expect(screen.getByTestId('campaigns-header-sentence')).toHaveTextContent(/^\d+ campaigns? at any age\./);
+    expect(screen.getByTestId('campaigns-header-sentence')).not.toHaveTextContent(/active/);
     expect(row).not.toHaveTextContent('63');
     // NEGATIVE CONTROL: a current count states no read time.
-    expect(within(row).queryByTestId('campaign-row-alerts-read')).toBeNull();
+    expect(within(row).getByTestId('campaign-row-alerts').getAttribute('title')).not.toContain('grid read');
+  });
+
+  it('states the activity beside the decision chip of a closed campaign (CB1)', async () => {
+    vi.mocked(getCampaigns).mockResolvedValue({
+      ...LIST,
+      rows: [
+        {
+          ...ROW,
+          decision: 'closed',
+          state: 'closed',
+          lastActivity: '2026-10-29T08:00:00Z',
+          endsAt: '2026-11-07T23:24:00Z',
+        },
+        { ...ROW, id: 8, status: 'ended', endsAt: '2026-11-07T07:08:56Z' },
+        // An earlier server sends no endsAt.
+        { ...ROW, id: 9 },
+      ],
+      total: 3,
+    });
+    mount();
+    const closed = await screen.findByTestId('campaign-row-7');
+    expect(within(closed).getByTestId('campaign-state')).toHaveTextContent('Closed');
+    expect(within(closed).getByTestId('campaign-row-activity')).toHaveTextContent(
+      'Quiet since 2026-10-29 08:00 UTC. Ends after 2026-11-07 23:24 UTC with no new event.',
+    );
+    expect(within(screen.getByTestId('campaign-row-8')).getByTestId('campaign-row-activity')).toHaveTextContent(
+      'Ended 2026-11-07 07:08 UTC, after 9 days with no new event.',
+    );
+    // NEGATIVE CONTROL: a row with no end time states no activity line.
+    expect(within(screen.getByTestId('campaign-row-9')).queryByTestId('campaign-row-activity')).toBeNull();
+  });
+
+  // Walk 3, objects-x8: a closed row showed the chip "Closed" and no who,
+  // no time and no reason.
+  it('states the receipt of the decision on a decided row', async () => {
+    vi.mocked(getCampaigns).mockResolvedValue({
+      ...LIST,
+      rows: [
+        {
+          ...ROW,
+          decision: 'closed',
+          state: 'closed',
+          decided: { type: 'closed', reason: 'test_over', by: 'ana', at: '2026-12-06T22:31:00Z' },
+        },
+        { ...ROW, id: 8, decision: null, decided: null },
+      ],
+      total: 2,
+    });
+    mount();
+    const receipt = within(await screen.findByTestId('campaign-row-7')).getByTestId('campaign-row-receipt');
+    expect(receipt.textContent).toMatch(/^ana closed this campaign on 2026-12-06 22:31 UTC\. Reason: .+\.\s$/);
+    // NEGATIVE CONTROL: a row with no decision has no receipt.
+    expect(within(screen.getByTestId('campaign-row-8')).queryByTestId('campaign-row-receipt')).toBeNull();
   });
 
   it('states the grid read of a count that can be behind its campaign (SD5)', async () => {
@@ -83,7 +141,59 @@ describe('Campaigns', () => {
     });
     mount();
     const row = await screen.findByTestId('campaign-row-7');
-    expect(within(row).getByTestId('campaign-row-alerts-read')).toHaveTextContent('Grid read 2026-11-18 12:40 UTC');
+    // The time of the read is in the hover of the count. The right column
+    // holds the wait age and the count only (walk 2026-12-06, objects-w15).
+    const cell = within(row).getByTestId('campaign-row-alerts');
+    expect(cell.getAttribute('title')).toContain('The grid read is from 2026-11-18 12:40 UTC.');
+    expect(cell).toHaveTextContent(/^1,072 alerts\.$/);
+  });
+
+  // Walk 2026-12-06, objects-w3: the row said "903 alerts" for a campaign
+  // whose alerts all went to a machine that is no party.
+  it('counts the alerts between the parties and states the rest apart', async () => {
+    vi.mocked(getCampaigns).mockResolvedValue({
+      ...LIST,
+      rows: [
+        { ...ROW, alerts: 903, partyAlerts: 0 },
+        { ...ROW, id: 8, alerts: 50, partyAlerts: 50 },
+        // An earlier server sends no party count.
+        { ...ROW, id: 9, alerts: 40 },
+      ],
+      total: 3,
+    });
+    mount();
+    const cell = within(await screen.findByTestId('campaign-row-7')).getByTestId('campaign-row-alerts');
+    // Walk 3, objects-x4: one phrase on line 2, never a bare "0 alerts" in
+    // the right column of 140 px.
+    expect(cell.textContent).toBe('903 alerts, all outside the parties.');
+    expect(cell.closest('[data-testid="row-line-2"]')).not.toBeNull();
+    // NEGATIVE CONTROLS: no outside alert, and an earlier server.
+    for (const [id, words] of [[8, '50 alerts.'], [9, '40 alerts.']] as const) {
+      const other = within(screen.getByTestId(`campaign-row-${id}`));
+      expect(other.getByTestId('campaign-row-alerts').textContent).toBe(words);
+    }
+  });
+
+  // Walk 2026-12-06, objects-w15: the row of a campaign that waits had no
+  // line 3, while Needs you offered "Decide on the campaign".
+  it('offers the decision on a campaign that waits, with the words of Needs you', async () => {
+    vi.mocked(getCampaigns).mockResolvedValue({
+      ...LIST,
+      rows: [
+        { ...ROW, decision: null, waitsSince: '2026-12-06T10:00:00Z' },
+        { ...ROW, id: 8, decision: 'closed', state: 'closed', waitsSince: null },
+      ],
+      total: 2,
+    });
+    mount();
+    const row = within(await screen.findByTestId('campaign-row-7'));
+    const decide = row.getByTestId('campaign-row-decide');
+    expect(decide).toHaveTextContent('Decide on the campaign');
+    expect(decide).toHaveAttribute('href', '/campaigns/7');
+    expect(decide.getAttribute('data-variant')).toBe('primary');
+    expect(row.getByRole('group', { name: /^Actions for / })).toHaveTextContent('Close can acknowledge the alerts');
+    // NEGATIVE CONTROL: a decided campaign offers no decision.
+    expect(within(screen.getByTestId('campaign-row-8')).queryByTestId('campaign-row-decide')).toBeNull();
   });
 
   it('marks the alerts unknown when the campaign holds no stored events or the server sends none', async () => {
@@ -191,8 +301,11 @@ describe('Campaigns stage meter', () => {
     });
     mount();
     const waits = await screen.findByTestId('campaign-row-7');
-    expect(within(waits).getByTestId('campaign-state').textContent).toBe('Open');
+    // A row that waits reads "Waits" in the warning tone. The activity
+    // sentence states Open or Ended (review 2026-12-06, objects-r3).
+    expect(within(waits).getByTestId('campaign-state').textContent).toBe('Waits');
     expect(within(waits).getByTestId('campaign-state')).toHaveAttribute('data-waits', 'true');
+    expect(within(waits).getByTestId('campaign-state')).toHaveAttribute('data-tone', 'waits');
     // One chip on a decided row: the decision, never "Open" beside it.
     const closed = screen.getByTestId('campaign-row-8');
     expect(within(closed).getAllByTestId('campaign-state').map((c) => c.textContent)).toEqual(['Closed']);
@@ -257,6 +370,44 @@ describe('Campaigns stage meter', () => {
     expect(forbiddenWords(row)).toEqual([]);
   });
 
+  it('counts a campaign with an investigation beyond the authorization under "Waits on you"', async () => {
+    const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
+    const authorization = { expiresAt, state: 'active' as const };
+    vi.mocked(getCampaigns).mockResolvedValue({
+      rows: [
+        { ...ROW, id: 7, decision: 'authorized', waitsSince: null, state: 'authorized', authorization, beyond: 1 },
+        { ...ROW, id: 8, title: 'actor-b against db-1', decision: 'authorized', waitsSince: null, state: 'authorized', authorization, beyond: 0 },
+        { ...ROW, id: 9, title: 'actor-c against mail-1', decision: 'closed', waitsSince: null, state: 'closed' },
+      ],
+      total: 3,
+      stale: false,
+    });
+    mount();
+    const row = await screen.findByTestId('campaign-row-7');
+    const filter = screen.getByTestId('campaigns-filter');
+    const waits = within(filter).getByRole('button', { name: 'Waits on you 1' });
+    expect(waits).toHaveAttribute(
+      'title',
+      'The campaigns with no decision, and the campaigns with an investigation beyond the authorization.',
+    );
+    // The hover text of the chip states the investigation that waits.
+    expect(within(row).getByTestId('campaign-state').getAttribute('title')).toMatch(
+      /^An authorization covers this campaign until .* UTC\. 1 investigation beyond it waits on you\.$/,
+    );
+    fireEvent.click(waits);
+    expect(screen.getAllByTestId(/^campaign-row-\d+$/).map((r) => r.getAttribute('data-testid'))).toEqual(['campaign-row-7']);
+    // The campaign keeps its decision, so the filter "Decided" holds it too.
+    fireEvent.click(within(filter).getByRole('button', { name: 'Decided 3' }));
+    expect(screen.getAllByTestId(/^campaign-row-\d+$/)).toHaveLength(3);
+    // NEGATIVE CONTROL: an authorization with no investigation beyond it
+    // waits on nothing, and its hover text claims no wait.
+    const quiet = screen.getByTestId('campaign-row-8');
+    expect(within(quiet).getByTestId('campaign-state').getAttribute('title')).toMatch(
+      /^An authorization covers this campaign until .* UTC\.$/,
+    );
+    expect(within(quiet).getByTestId('campaign-state').getAttribute('title')).not.toMatch(/waits on you/);
+  });
+
   it('opens on the filter that the Campaigns badge links to', async () => {
     vi.mocked(getCampaigns).mockResolvedValue({
       rows: [
@@ -307,13 +458,18 @@ describe('Campaigns stage meter', () => {
   it('states that no campaign holds a decision when the decided filter holds none', async () => {
     vi.mocked(getCampaigns).mockResolvedValue({ rows: [{ ...ROW, decision: null, waitsSince: '2026-10-24T01:11:00Z' }], total: 1, stale: false });
     mount('/campaigns?decision=decided');
-    expect(await screen.findByText('No campaign holds a decision.')).toBeInTheDocument();
+    // The empty state names the filter and the window in one sentence, so
+    // no window line stands above the panel (review 2026-12-05, shell-f11).
+    expect(await screen.findByTestId('campaigns-empty')).toHaveTextContent(
+      'No campaign holds a decision. The list shows every decided campaign, from any time.',
+    );
+    expect(screen.queryByTestId('campaigns-decided-all')).toBeNull();
   });
 
   it('states that no campaign waits when the filter holds none', async () => {
     vi.mocked(getCampaigns).mockResolvedValue({ rows: [{ ...ROW, decision: 'closed', waitsSince: null }], total: 1, stale: false });
     mount('/campaigns?decision=waits');
-    expect(await screen.findByText('No campaign waits on your decision.')).toBeInTheDocument();
+    expect(await screen.findByText('No campaign waits on you.')).toBeInTheDocument();
   });
 
   it('shows no filter and claims no wait for a server that sends no decision', async () => {

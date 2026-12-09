@@ -37,13 +37,29 @@ const SENTENCE = {
 /** The things this app defines on screen. */
 export type DefinedThing = keyof typeof SENTENCE;
 
-export function Definition({ of, className }: { of: DefinedThing; className?: string }) {
+export function Definition({
+  of,
+  className,
+  link = true,
+}: {
+  of: DefinedThing;
+  className?: string;
+  /** `false` drops the link to the chart, for a line on a screen that holds
+   *  the link once already (review 2026-12-06, hunt-x7). */
+  link?: boolean;
+}) {
   return (
     <p
       data-testid={`define-${of}`}
-      className={cn('text-[11.5px] leading-[1.6] text-dim', className)}
+      className={cn('text-meta leading-[1.6] text-dim', className)}
     >
-      {SENTENCE[of]} <FlowLink />
+      {SENTENCE[of]}
+      {link && (
+        <>
+          {' '}
+          <FlowLink />
+        </>
+      )}
     </p>
   );
 }

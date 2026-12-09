@@ -62,6 +62,7 @@ from pydantic_ai.usage import RequestUsage, RunUsage, UsageLimits
 
 from soc_ai import metrics
 from soc_ai.agent import budget, context_budget
+from soc_ai.agent import earlier_verdicts as earlier_verdicts_mod
 from soc_ai.agent._gateway_retry import call_was_fallback, capture_backend_attribution
 from soc_ai.agent._partial_replay import (
     repair_dangling_tool_calls,
@@ -179,9 +180,11 @@ from soc_ai.agent.triage import (
     TargetedGap,
     TriageReport,
 )
+from soc_ai.campaigns.types import CLASS_FINDING
 from soc_ai.config import Settings
 from soc_ai.dossier.prompt import MAX_PROMPT_HOSTS, host_dossier_prompt_block
 from soc_ai.errors import OqlValidationError, SoApiError
+from soc_ai.event_time import context_documents
 
 # Module import (not `from ... import adjudicate`) so tests patching
 # `soc_ai.oracle.client.adjudicate` keep intercepting the escalation call.
@@ -191,6 +194,7 @@ from soc_ai.oracle.identifiers import EffectiveIdentifiers, effective_internal_i
 from soc_ai.so_client.inventory import inventory_prompt_block
 from soc_ai.so_client.models import SoAlert
 from soc_ai.store import first_line as first_line_svc
+from soc_ai.store import relay as relay_svc
 from soc_ai.tools.enrichment import build_local_enrichment_context
 from soc_ai.tools.get_alert_context import ENDPOINT_COVERAGE_GAP_KEY
 from soc_ai.tools.write_exec import execute_write_tool
@@ -1779,6 +1783,9 @@ _GATHERED_DOCUMENT_ATTRS: tuple[str, ...] = (
     "user_events",
     "process_events",
     "file_events",
+    # What the target of an internal alert did right after the alert. A dotted
+    # path: read it with context_documents.
+    "target_follow_on.events",
     # The documents a hunt subject cites (D2). Empty on every alert run.
     "subject_documents",
 )
@@ -1787,6 +1794,16 @@ _EVIDENCE_PATH_PREFIXES: tuple[str, ...] = (
     "enrichments",
     "typed_zeek",
 )
+
+
+def _is_evidence_path(target: str) -> bool:
+    """Whether a cited path starts with one of :data:`_EVIDENCE_PATH_PREFIXES`.
+
+    A prefix can hold a dot: ``target_follow_on.events``. The test therefore
+    reads whole path steps. A path into ``target_follow_on.destinations``
+    names no document, so the path does not count here.
+    """
+    return any(target == p or target.startswith(f"{p}.") for p in _EVIDENCE_PATH_PREFIXES)
 
 
 def _pivot_event_ids(alert_ctx: Any) -> set[str]:
@@ -1799,7 +1816,7 @@ def _pivot_event_ids(alert_ctx: Any) -> set[str]:
     """
     ids: set[str] = set()
     for pivot_attr in _GATHERED_DOCUMENT_ATTRS:
-        for ev in getattr(alert_ctx, pivot_attr, None) or []:
+        for ev in context_documents(alert_ctx, pivot_attr):
             ev_id = getattr(ev, "id", None)
             if isinstance(ev_id, str) and ev_id:
                 ids.add(ev_id)
@@ -1845,14 +1862,13 @@ def _is_evidence_backed(report: Any, enriched: Any, *, messages: list[Any] | Non
         elif kind == "path":
             if not target:
                 continue
-            head = target.split(".", 1)[0]
             # `alert.*` is self-referential; only non-alert evidence paths count.
             # Fix A: path citations into pivot/enrichment lists only count when
             # messages is not None — i.e. a real investigation loop ran. At
             # round 1 (messages=None) these paths come from _materialize_prefetch_evidence;
             # citing them is restating the prefetch, not investigation.
             if (
-                head in _EVIDENCE_PATH_PREFIXES
+                _is_evidence_path(target)
                 and messages is not None
                 and _path_exists_in_alert(enriched, target)
             ):
@@ -2601,14 +2617,27 @@ async def _first_line_fields(
         alert = getattr(enriched, "alert", None)
         src = getattr(alert, "source_ip", None)
         dst = getattr(alert, "destination_ip", None)
+        port = getattr(alert, "destination_port", None)
         finding = subject.promoted_finding if subject is not None else None
         if finding is not None:
-            source, target = first_line_svc.finding_ends(src, dst, finding.hosts)
+            via = first_line_svc.relay_via(src, dst, port, hosts=finding.hosts)
+            source, target = first_line_svc.finding_ends(src, dst, finding.hosts, port=port)
         else:
-            source, target = first_line_svc.alert_ends(src, dst, getattr(alert, "host_name", None))
+            # A lead run judges a hunt subject too: the class of a finding.
+            attack_class = CLASS_FINDING if subject is not None else _alert_class(alert)
+            via = first_line_svc.relay_via(src, dst, port, attack_class=attack_class)
+            source, target = first_line_svc.alert_ends(
+                src, dst, getattr(alert, "host_name", None), port=port, attack_class=attack_class
+            )
+        name = _queried_name(enriched) if via else None
         out: dict[str, Any] = {}
         if source or target:
-            out[first_line_svc.ENDS_KEY] = {"source": source, "target": target}
+            ends: dict[str, Any] = {"source": source, "target": target}
+            if via:
+                ends[first_line_svc.VIA_KEY] = via
+                if name:
+                    ends[first_line_svc.NAME_KEY] = name
+            out[first_line_svc.ENDS_KEY] = ends
         at = getattr(alert, "timestamp", None)
         if isinstance(at, datetime):
             out[first_line_svc.EVENT_TIME_KEY] = (
@@ -2619,15 +2648,55 @@ async def _first_line_fields(
         if maker is not None and (source or target):
             async with maker() as db:
                 labels = await first_line_svc.labels_for_settings(
-                    db, [source, target], ctx.settings
+                    db, [source, target, via], ctx.settings
                 )
-        line = first_line_svc.build(report.verdict, impact, source, target, labels)
+        line = first_line_svc.build(
+            report.verdict, impact, source, target, labels, via=via, name=name
+        )
         if line:
             out[first_line_svc.FIRST_LINE_KEY] = line
         return out
     except Exception:
         _LOGGER.warning("first line: not built for this run", exc_info=True)
         return {}
+
+
+def _alert_class(alert: Any) -> str:
+    """The class of the rule of an alert, or empty when the classifier cannot read it."""
+    try:
+        return str(classify_alert(alert).value)
+    except Exception:
+        return ""
+
+
+def _queried_name(enriched: Any) -> str | None:
+    """The name that a lookup queried, from the Zeek DNS record of the same flow.
+
+    The Zeek DNS record holds the query as the client sent it. The anchor can
+    be that record itself, and the community id pivot reads the records of
+    the flow. A Suricata alert stores the content match of its rule in its
+    ``dns.query_name`` field, for example ".cc" or bytes of a header, so that
+    field is never the name here. None when no record of the flow holds a
+    valid host name.
+    """
+    alert = getattr(enriched, "alert", None)
+    flow = getattr(alert, "network_community_id", None)
+    records = [
+        alert,
+        *(getattr(enriched, "community_id_events", None) or []),
+        *(getattr(enriched, "subject_documents", None) or []),
+    ]
+    names: list[Any] = []
+    for record in records:
+        if record is None:
+            continue
+        if not str(getattr(record, "event_dataset", None) or "").lower().startswith("zeek.dns"):
+            continue
+        cid = getattr(record, "network_community_id", None)
+        if flow and cid and cid != flow:
+            continue
+        names.append(getattr(record, "zeek_dns_query", None))
+    return relay_svc.first_host_name(names)
 
 
 def _ground_host_claims(report: TriageReport, enriched: Any) -> tuple[TriageReport, int]:
@@ -3026,9 +3095,9 @@ def dossier_hosts_for_alert(context: Any, settings: Any) -> dict[str, str]:
 
 
 def _group_events(context: Any) -> list[Any]:
-    """The alert's five prefetched pivots, flattened in the order they are read.
+    """The alert's prefetched pivot lists, flattened in the order they are read.
 
-    ``getattr`` per list rather than attribute access: the block is also built
+    ``context_documents`` per list rather than attribute access: the block is also built
     for a bare :class:`~soc_ai.so_client.models.SoAlert` (the chat seeds from a
     stored investigation whose context fetch may have failed), and asking an
     alert for its pivots must degrade to "no group" rather than raise.
@@ -3041,7 +3110,7 @@ def _group_events(context: Any) -> list[Any]:
     """
     events: list[Any] = []
     for name in context_budget.PIVOT_FIELDS:
-        events.extend(getattr(context, name, None) or [])
+        events.extend(context_documents(context, name))
     return events
 
 
@@ -3076,6 +3145,17 @@ def _inject_session_constraint(message: str, block: str) -> str:
 
     Runs after the dossier at each site, so the constraint ends up between the
     dossier and the enriched context: the last thing read before the evidence.
+    """
+    return _inject_dossier_block(message, block)
+
+
+def _inject_earlier_verdicts(message: str, block: str) -> str:
+    """Weave the earlier verdicts on this rule and pair into a composed *message*.
+
+    The sites, the anchoring and the before-the-sanitize-sweep rule of
+    :func:`_inject_session_constraint`. Call it before the session constraint,
+    so the binding constraint stays the last block before the evidence. Empty
+    block, no change, which is every run with the setting off.
     """
     return _inject_dossier_block(message, block)
 
@@ -3587,6 +3667,28 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
             await _audit(analyst_ev)
             yield analyst_ev
 
+    # ----- Earlier verdicts on this rule and pair -----
+    # Production case: two false_positive verdicts on one rule and pair in 90
+    # days, then a third investigation that saw neither and wrote
+    # true_positive. The lookup runs once, here, ahead of the round 1 branch,
+    # because most investigations skip round 1 and the loop writes the verdict.
+    # The block reaches every verdict writer through the same injection as the
+    # session constraint. Behind ``earlier_verdicts_enabled``, which is apart
+    # from ``memory_enabled``. A hunt subject has no rule and pair of its own.
+    earlier_block = ""
+    if subject is None:
+        earlier_found = await earlier_verdicts_mod.lookup(ctx, enriched.alert, alert_id=alert_id)
+        earlier_block = earlier_verdicts_mod.format_block(earlier_found)
+        if earlier_block and earlier_found is not None:
+            # The event holds the block as the prompts receive it, so the
+            # bundle shows what the model read.
+            earlier_ev = _ev(
+                "earlier_verdicts",
+                earlier_verdicts_mod.event_payload(earlier_found, block=earlier_block),
+            )
+            await _audit(earlier_ev)
+            yield earlier_ev
+
     di_trigger = (
         _definitely_investigate_trigger(enriched, candidate)
         if ctx.settings.investigate_when_unsure
@@ -3811,6 +3913,7 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
         # evidence still arrives last. Composed here, one statement before the
         # sanitize sweep below — never after it.
         user_msg_round1 = _inject_dossier_block(user_msg_round1, dossier_block)
+        user_msg_round1 = _inject_earlier_verdicts(user_msg_round1, earlier_block)
         user_msg_round1 = _inject_session_constraint(user_msg_round1, session_block)
         if guard is not None:
             # Final sweep over the COMPOSED message — catches the decision-
@@ -4191,6 +4294,9 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
             + more_tools_block
             + inv_tail
         )
+        # With investigator_emits_report on, this message writes the verdict, so
+        # the earlier verdicts go here too.
+        inv_user_msg = _inject_earlier_verdicts(inv_user_msg, earlier_block)
         # The investigator chooses what to retrieve, so it is the one place the
         # constraint can change what gets looked at rather than only how the
         # result is read.
@@ -4691,6 +4797,7 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
                 ),
                 dossier_block,
             )
+            loop_synth_msg = _inject_earlier_verdicts(loop_synth_msg, earlier_block)
             loop_synth_msg = _inject_session_constraint(loop_synth_msg, session_block)
             # D2. The verdict writer has to know the subject is a hunt, or it
             # scores the transcript as an alert and the summary answers the
@@ -4884,6 +4991,7 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
             # asset facts describe the hosts the targeted result is about, and
             # this round is a verdict site.
             user_msg_round2 = _inject_dossier_block(user_msg_round2, dossier_block)
+            user_msg_round2 = _inject_earlier_verdicts(user_msg_round2, earlier_block)
             user_msg_round2 = _inject_session_constraint(user_msg_round2, session_block)
             if guard is not None:
                 # The Phase-D dispatch ran with REAL args (the round-1 report

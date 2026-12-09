@@ -90,7 +90,9 @@ describe('HuntDetail header keeps the whole hunt title', () => {
     mount();
     const title = await screen.findByTestId('hunt-title');
     expect(head.length).toBeGreaterThan(80);
-    expect(title.textContent).toBe(head);
+    // The heading is the first sentence, whole. The rest of the objective is
+    // in the hover and behind "Show the objective" (review 2026-12-05, hunt-12).
+    expect(title.textContent).toBe('[lead 7] Investigate 192.0.2.10');
     expect(title.textContent).not.toContain('Observations');
     expect(title.getAttribute('title')).toBe(objective);
   });
@@ -100,6 +102,11 @@ describe('HuntDetail header keeps the whole hunt title', () => {
     mount();
     const title = await screen.findByTestId('hunt-title');
     expect(title.textContent).toBe('Service ticket abuse');
-    expect(title.className).toContain('text-[21px]');
+    expect(title.className).toContain('text-title');
+    expect(title.tagName).toBe('H1');
+    // With no page before it, the way back is the Hunts list (hunt-18).
+    const back = screen.getByTestId('hunt-back');
+    expect(back.getAttribute('href')).toBe('/hunts?tab=hunts');
+    expect(back.textContent?.trim()).toBe('Hunts');
   });
 });

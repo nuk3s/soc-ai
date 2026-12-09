@@ -48,6 +48,44 @@ class GroundTruth(BaseModel):
     expected_field_reconciliation: bool = False
 
 
+class EventRepeat(BaseModel):
+    """Plant ``count`` copies of one event, ``step_seconds`` apart.
+
+    A real grid holds the history of a routine activity as raw records: one
+    connection for each night of a backup, one request for each probe of a
+    scanner. A benign scenario needs those records, because the prompt accepts
+    a benign explanation only when a record shows it. One template for each
+    record would make a scenario file of thousands of lines.
+
+    Copy ``k`` (``k`` starts at 0) renders with the run time moved by
+    ``k * step_seconds``, so each ``{{ run_time | offset_seconds(N) }}`` of the
+    event moves with it. A negative step goes back in time. Each field in
+    ``vary`` takes ``values[k % len(values)]``. In a string value, the token
+    ``{n}`` becomes ``k + 1``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    count: int = Field(ge=2, le=1000)
+    step_seconds: int
+    vary: dict[str, list[Any]] = Field(default_factory=dict)
+
+    @field_validator("step_seconds")
+    @classmethod
+    def _step_is_not_zero(cls, v: int) -> int:
+        if v == 0:
+            raise ValueError("repeat.step_seconds must not be 0: each copy needs a different time")
+        return v
+
+    @field_validator("vary")
+    @classmethod
+    def _vary_lists_are_not_empty(cls, v: dict[str, list[Any]]) -> dict[str, list[Any]]:
+        empty = sorted(k for k, values in v.items() if not values)
+        if empty:
+            raise ValueError(f"repeat.vary holds an empty list for {empty}")
+        return v
+
+
 class EventTemplate(BaseModel):
     """One ECS-shaped event to render and ingest.
 
@@ -62,6 +100,20 @@ class EventTemplate(BaseModel):
     time_offset_seconds: int = 0
     is_triage_target: bool = False
     fields: dict[str, Any]
+    repeat: EventRepeat | None = None
+    """Plant many copies of this event. ``time_offset_seconds`` is the offset
+    of the first copy."""
+
+    @model_validator(mode="after")
+    def _repeat_is_for_supporting_events(self) -> EventTemplate:
+        if self.repeat is None:
+            return self
+        if self.is_triage_target:
+            raise ValueError("the triage target cannot repeat: a scenario has one alert to triage")
+        unknown = sorted(k for k in self.repeat.vary if k not in self.fields)
+        if unknown:
+            raise ValueError(f"repeat.vary names field(s) that the event does not have: {unknown}")
+        return self
 
     @field_validator("index")
     @classmethod

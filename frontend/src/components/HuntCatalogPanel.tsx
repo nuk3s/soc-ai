@@ -1,18 +1,10 @@
-import {
-  AlertTriangle,
-  ArrowUpRight,
-  EyeOff,
-  FileQuestion,
-  Ghost,
-  Radar,
-  Scissors,
-  Unlink,
-} from 'lucide-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
 import { getAnalyticHits, getHuntCatalog, type HuntCatalog, type HuntCatalogSpec } from '../lib/api';
 import {
+  BLIND_MEANS,
+  FAILED_MEANS,
   evaluations,
   intervalWords,
   loopResultLine,
@@ -23,7 +15,7 @@ import {
 } from '../lib/analyticRuns';
 import { plural } from '../lib/plural';
 import { useDemo } from '../lib/demo';
-import { SEVERITY, tint } from '../lib/tokens';
+import { SEVERITY } from '../lib/tokens';
 import { ago, timeTitle } from '../lib/timeRange';
 import type { Severity } from '../lib/types';
 import { useAsync } from '../lib/useAsync';
@@ -36,7 +28,8 @@ import {
   CHIP_SHIPPED,
 } from '../lib/tooltips';
 import { AnalyticDrawer, StatusDot } from './AnalyticDrawer';
-import { StatusTag } from './Badges';
+import { StateChip } from './ui/Chip';
+import { NavArrow } from './ui/NavArrow';
 import { Panel, PanelHeader } from './Panel';
 import { EmptyState, Freshness, LoadingInline, LoadingState, StaleNotice } from './States';
 import { RelTime } from './RelTime';
@@ -80,6 +73,33 @@ const LEVEL_SEVERITY: Record<string, Severity> = {
   info: 'info',
 };
 
+/**
+ * The fixed columns of an analytic row. The facts of a row had the width of
+ * their words, so the counts and the times of the rows did not line up
+ * (review 2026-12-06, shell-w6). Each fact now has a column of its own width,
+ * measured on the longest words at 12 px. The facts wrap under the title as
+ * one block when the title has less than 320 px beside them, and the columns
+ * stay in line.
+ */
+const COL = {
+  level: 'w-[60px]',
+  source: 'w-[108px]',
+  status: 'w-[150px]',
+  counts: 'w-[212px]',
+  // 334 px, so the facts of a profile row are as wide as the facts of a
+  // swept row (804 px): the level and the status of the two groups start at
+  // one x. They started 78 px apart (walk 3, 2026-12-06, shell-x6).
+  coverage: 'w-[334px]',
+  when: 'w-[112px]',
+  // The counts and the two times of a swept row, for "not yet swept".
+  sweptSpan: 'w-[456px]',
+  // The counts and the time of a profile row, for "not yet run".
+  coverageSpan: 'w-[456px]',
+} as const;
+
+/** The block of the fixed columns of a row. */
+const FACTS = 'flex max-w-full flex-none flex-wrap items-center gap-x-2.5 gap-y-1';
+
 // The tier and the status of one analytic. A shipped analytic with no state
 // row is shipped and live, which is the default for the whole catalog and the
 // same default the backend applies. Rendered without the status, a retired
@@ -88,26 +108,25 @@ function TierStatus({ spec, running }: { spec: HuntCatalogSpec; running: RunStat
   return (
     <>
       <span
-        className="flex-none rounded-chip border border-border-faint px-1.5 py-px text-[10px] text-faint"
+        className={`${COL.source} flex-none text-meta text-faint`}
         title={(spec.tier ?? 'shipped') === 'local' ? CHIP_LOCAL : CHIP_SHIPPED}
       >
         {sourceWord(spec.tier ?? 'shipped')}
       </span>
-      <span className="flex-none text-[11.5px] text-dim">
+      <span className={`${COL.status} flex flex-none flex-wrap items-center gap-1 text-meta text-dim`}>
         <StatusDot status={spec.status ?? 'live'} running={running} />
+        {/* A hold by soc-ai reads apart from an analyst's shadow, as it does on
+            the Analytics tab. Operate showed both with one "shadow" chip. */}
+        {heldBySystem(spec) && (
+          <StateChip
+            tone="waits"
+            testId={`catalog-held-${spec.id}`}
+            title={`${CHIP_HELD_BY_SYSTEM} ${spec.held_by_system}`}
+          >
+            Paused by soc-ai
+          </StateChip>
+        )}
       </span>
-      {/* A hold by soc-ai reads apart from an analyst's shadow, as it does on
-          the Analytics tab. Operate showed both with one "shadow" chip. */}
-      {heldBySystem(spec) && (
-        <span
-          data-testid={`catalog-held-${spec.id}`}
-          className="flex-none whitespace-nowrap rounded-chip border px-1.5 py-px text-[10px] text-warn"
-          style={{ borderColor: 'rgba(210,153,34,.45)' }}
-          title={`${CHIP_HELD_BY_SYSTEM} ${spec.held_by_system}`}
-        >
-          Paused by soc-ai
-        </span>
-      )}
     </>
   );
 }
@@ -120,11 +139,10 @@ function heldBySystem(spec: HuntCatalogSpec): boolean {
 function LevelPill({ level }: { level: string }) {
   const s = SEVERITY[LEVEL_SEVERITY[level] ?? 'info'];
   return (
-    <span
-      className="flex-none rounded-chip border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase tracking-[.04em]"
-      style={{ color: s.color, background: tint(s.color, 0.1), borderColor: tint(s.color, 0.3) }}
-      title={CHIP_LEVEL}
-    >
+    // The level as the one severity mark: a 6 px square of the ramp and a
+    // neutral word (design system, 2026-12-05, system-8).
+    <span className="inline-flex flex-none items-center gap-1.5 text-meta text-text-2" title={CHIP_LEVEL}>
+      <span aria-hidden className="h-1.5 w-1.5 flex-none" style={{ background: s.color }} />
       {s.label}
     </span>
   );
@@ -133,22 +151,33 @@ function LevelPill({ level }: { level: string }) {
 // Amber, the SyntheticEvalBadge / DevBadge caution tone: "true story, but not
 // the one you think". The blind marker and the overdue status tag both wear
 // it: neither is a failure of the thing named, both are a fact the operator
-// would otherwise read as clean.
-const AMBER = '#f5a623';
+// would otherwise read as clean, and each asks the operator to act. Under the
+// colour roles of the design system (2026-12-05) that is the `waits` tone of
+// a StateChip: a wash, no border, a sentence-case word.
+function Marker({
+  tone = 'waits',
+  title,
+  testId,
+  children,
+}: {
+  tone?: 'waits' | 'threat';
+  title: string;
+  testId?: string;
+  children: ReactNode;
+}) {
+  return (
+    <StateChip tone={tone} title={title} testId={testId} className="whitespace-nowrap">
+      {children}
+    </StateChip>
+  );
+}
 
 const BLIND_TITLE =
-  'The precondition matched nothing on the last sweep. The telemetry this analytic reads is absent. This is not a clean result.';
+  `Blind: ${BLIND_MEANS} The precondition matched nothing on the last sweep. This is not a clean result.`;
 
 function BlindMarker() {
   return (
-    <span
-      className="inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-chip border px-1.5 py-px text-[9.5px] font-semibold tracking-[.02em]"
-      style={{ color: AMBER, borderColor: tint(AMBER, 0.4), background: tint(AMBER, 0.09) }}
-      title={BLIND_TITLE}
-    >
-      <EyeOff size={9} strokeWidth={2.5} />
-      blind
-    </span>
+    <Marker title={BLIND_TITLE}>Blind</Marker>
   );
 }
 
@@ -167,14 +196,7 @@ const shadowTitle = (n: number) =>
 
 function ShadowMarker({ count }: { count: number }) {
   return (
-    <span
-      className="inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-chip border px-1.5 py-px text-[9.5px] font-semibold tracking-[.02em]"
-      style={{ color: AMBER, borderColor: tint(AMBER, 0.4), background: tint(AMBER, 0.09) }}
-      title={shadowTitle(count)}
-    >
-      <Ghost size={9} strokeWidth={2.5} />
-      shadow ×{count}
-    </span>
+    <Marker title={shadowTitle(count)}>Shadow ×{count}</Marker>
   );
 }
 
@@ -199,14 +221,7 @@ const undecidedTitle = (n: number) =>
 
 function UndecidedMarker({ count }: { count: number }) {
   return (
-    <span
-      className="inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-chip border px-1.5 py-px text-[9.5px] font-semibold tracking-[.02em]"
-      style={{ color: AMBER, borderColor: tint(AMBER, 0.4), background: tint(AMBER, 0.09) }}
-      title={undecidedTitle(count)}
-    >
-      <FileQuestion size={9} strokeWidth={2.5} />
-      {count} undecided
-    </span>
+    <Marker title={undecidedTitle(count)}>{count} undecided</Marker>
   );
 }
 
@@ -225,14 +240,7 @@ const unattributedTitle = (n: number) =>
 
 function UnattributedMarker({ count }: { count: number }) {
   return (
-    <span
-      className="inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-chip border px-1.5 py-px text-[9.5px] font-semibold tracking-[.02em]"
-      style={{ color: AMBER, borderColor: tint(AMBER, 0.4), background: tint(AMBER, 0.09) }}
-      title={unattributedTitle(count)}
-    >
-      <Unlink size={9} strokeWidth={2.5} />
-      {count} unattributed
-    </span>
+    <Marker title={unattributedTitle(count)}>{count} unattributed</Marker>
   );
 }
 
@@ -250,14 +258,7 @@ const truncatedTitle = (n: number) =>
 
 function TruncatedMarker({ count }: { count: number }) {
   return (
-    <span
-      className="inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-chip border px-1.5 py-px text-[9.5px] font-semibold tracking-[.02em]"
-      style={{ color: AMBER, borderColor: tint(AMBER, 0.4), background: tint(AMBER, 0.09) }}
-      title={truncatedTitle(count)}
-    >
-      <Scissors size={9} strokeWidth={2.5} />
-      {count} truncated
-    </span>
+    <Marker title={truncatedTitle(count)}>{count} truncated</Marker>
   );
 }
 
@@ -271,22 +272,16 @@ const FAILED_REASON_DEFAULT = 'The application log holds the reason.';
 function FailedRunMarker({
   reason,
   at,
-  label = 'last run failed',
+  label = 'Last run failed',
 }: {
   reason: string | null | undefined;
   at: string | null;
   label?: string;
 }) {
   return (
-    <span
-      data-testid="last-run-failed"
-      className="inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-chip border px-1.5 py-px text-[9.5px] font-semibold tracking-[.02em]"
-      style={{ color: '#fca5a5', borderColor: 'rgba(240,68,56,.35)', background: 'rgba(240,68,56,.09)' }}
-      title={reason || FAILED_REASON_DEFAULT}
-    >
-      <AlertTriangle size={9} strokeWidth={2.5} />
+    <Marker tone="threat" testId="last-run-failed" title={reason || FAILED_REASON_DEFAULT}>
       {label} <RelTime iso={at} />
-    </span>
+    </Marker>
   );
 }
 
@@ -355,28 +350,28 @@ const NO_SWEEP_TITLE =
   'Sweeps are on and the sweep record has no rows. The first interval has not arrived yet, or no sweep has completed.';
 
 function SweepsTag({ data }: { data: HuntCatalog }) {
-  if (!data.sweeps_enabled) return <StatusTag color="#8b949e" label="Sweeps off" />;
+  if (!data.sweeps_enabled) return <StateChip tone="neutral">Sweeps off</StateChip>;
   // A failed sweep writes a trail row too, so the age of the newest row said
   // nothing about whether it read the grid. The tag read a green "Sweeps on"
   // over nine analytics whose last run failed (dogfood 2026-10-19 R5-D3).
   if (data.sweep_health?.last_outcome === 'failed') {
     return (
       <span title={data.sweep_health.last_error_text || FAILED_TAG_TITLE} data-testid="sweeps-failed">
-        <StatusTag color="#f04438" label="Sweeps on, last sweep failed" />
+        <StateChip tone="threat">Sweeps on, last sweep failed</StateChip>
       </span>
     );
   }
-  if (!sweepOverdue(data, Date.now())) return <StatusTag color="#3fb950" label="Sweeps on" />;
+  if (!sweepOverdue(data, Date.now())) return <StateChip tone="ok">Sweeps on</StateChip>;
   if (data.last_sweep_at === null) {
     return (
       <span title={NO_SWEEP_TITLE}>
-        <StatusTag color={AMBER} label="Sweeps on, no sweep recorded yet" />
+        <StateChip tone="waits">Sweeps on, no sweep recorded yet</StateChip>
       </span>
     );
   }
   return (
     <span title={OVERDUE_TITLE}>
-      <StatusTag color={AMBER} label="Sweeps on, overdue" />
+      <StateChip tone="waits">Sweeps on, overdue</StateChip>
     </span>
   );
 }
@@ -430,7 +425,7 @@ function LoopResult({
   if (!line) return null;
   const tone = health.last_outcome === 'ok' ? 'text-dim' : 'text-danger';
   return (
-    <div data-testid={testId} className={`mt-1 text-[12px] ${tone}`}>
+    <div data-testid={testId} className={`mt-1 text-meta ${tone}`}>
       {line}
     </div>
   );
@@ -457,7 +452,7 @@ function ProfileLoopState({ data }: { data: HuntCatalog }) {
   return (
     <div
       data-testid="profile-sweep-state"
-      className="border-b border-border-faint px-[15px] py-1.5 text-[12px]"
+      className="border-b border-border-faint px-4 py-1.5 text-meta"
     >
       {overdue && (
         <span className="text-warn" title={OVERDUE_PROFILE_TITLE}>
@@ -489,7 +484,7 @@ function SweepsLine({ data, demo }: { data: HuntCatalog; demo: boolean }) {
           <span className="text-dim">· the operator turns sweeps on in a live deployment.</span>
         ) : (
           <span className="text-dim">
-            · run <code className="font-mono text-[12px]">soc-ai spec-sweep --shadow</code>, then turn them on in{' '}
+            · run <code className="font-mono text-meta">soc-ai spec-sweep --shadow</code>, then turn them on in{' '}
             <Link to="/config#triage-automation" className="font-semibold text-accent hover:underline">
               Settings → Triage automation
             </Link>
@@ -531,19 +526,34 @@ const UNSCORED_TITLE =
 /** The analytic's title, and the way into its drawer. Operate listed an
  *  analytic and offered no way to read it. The Analytics tab opens the same
  *  drawer from the same click, so the two pages behave alike. */
-function RowTitle({ spec, onOpen }: { spec: HuntCatalogSpec; onOpen: (id: string) => void }) {
+function RowTitle({
+  spec,
+  onOpen,
+  children,
+}: {
+  spec: HuntCatalogSpec;
+  onOpen: (id: string) => void;
+  /** The markers of the row. They sit under the title, so a row with a
+   *  marker keeps its facts in the columns of the other rows. */
+  children?: ReactNode;
+}) {
   return (
-    // Two lines below xl rather than a truncate: the tail is what tells
-    // "Kerberos AS-REQ … (AS-REP roasting)" from the row above it, and a
-    // truncate keeps the head. At xl+ it fits on one.
-    <button
-      type="button"
-      onClick={() => onOpen(spec.id)}
-      className="break-words min-w-0 flex-1 text-left text-text-2 hover:text-accent hover:underline"
-      title={spec.title}
-    >
-      {spec.title}
-    </button>
+    <div className="min-w-0 flex-1 basis-[320px]">
+      {/* Two lines below xl rather than a truncate: the tail is what tells
+          "Kerberos AS-REQ … (AS-REP roasting)" from the row above it, and a
+          truncate keeps the head. At xl+ it fits on one. */}
+      <button
+        type="button"
+        onClick={() => onOpen(spec.id)}
+        className="break-words text-left text-text-2 hover:text-accent hover:underline"
+        title={spec.title}
+      >
+        {spec.title}
+      </button>
+      <div data-testid="row-markers" className="mt-1 flex flex-wrap items-center gap-1.5 empty:hidden">
+        {children}
+      </div>
+    </div>
   );
 }
 
@@ -566,66 +576,81 @@ function ProfileSpecRow({
   const c = spec.coverage;
   const failed = Boolean(spec.last_error_text || spec.last_error);
   return (
-    <li className="flex items-center gap-2.5 px-[15px] py-3 text-[13px]">
-      <RowTitle spec={spec} onOpen={onOpen} />
-      <LevelPill level={spec.level} />
-      <TierStatus spec={spec} running={running} />
+    <li className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-4 py-3 text-body">
+      <RowTitle spec={spec} onOpen={onOpen}>
       {/* The newest run of the loop failed or did not run. The row read live
           and quiet over four days of a dead grid (dogfood 2026-10-19). */}
       {failed && (
         <FailedRunMarker
           reason={spec.last_error_text}
           at={tried}
-          label="could not read the grid"
+          label="Could not read the grid"
         />
       )}
-      {c === null ? (
-        <span className="flex-none text-[12px] text-dim" title={rowTitle}>
-          not yet run · <code className="font-mono text-[11.5px]">soc-ai priors</code>
-        </span>
-      ) : (
+      {c !== null && (
+        <>
+          {spec.status === 'shadow' && !heldBySystem(spec) && (
+            // The analytic's status, the one source the Hunts tab reads too.
+            // The trail's own flag said shadow on every live prior, so this
+            // screen showed "live" and "shadow" on one row. A held analytic
+            // wears the "held by soc-ai" chip beside its status.
+            <Marker title="Recorded in shadow. soc-ai writes departures as observations and leads. No hunt starts from here until an analyst reads the shadow week.">Shadow</Marker>
+          )}
+          {/* The status beside the level already says "measured no host"
+              in amber for a run that read no host, so the chip shows only
+              for a run that read hosts and scored none (review 2026-12-05,
+              shell-r3: each row stated its state twice). */}
+          {c.measured === 0 && running !== 'unmeasured' && (
+            <Marker
+              testId="profile-unscored"
+              title={evaluations(c) === 0 ? MEASURED_NO_HOST_TITLE : UNSCORED_TITLE}
+            >
+              {evaluations(c) === 0 ? 'Measured no host' : 'Unscored'}
+            </Marker>
+          )}
+        </>
+      )}
+      </RowTitle>
+      <span data-testid="row-facts" className={FACTS}>
+      <span className={`${COL.level} flex-none`}>
+        <LevelPill level={spec.level} />
+      </span>
+      <TierStatus spec={spec} running={running} />
+      {c !== null ? (
         <>
           {/* The counts the shadow log prints, on the screen. `measured` is
               the only state a departure can be scored in; when it is zero the
               row says so in amber rather than reading as a quiet spec. */}
-          <span className="flex-none font-mono text-[11.5px] text-dim" title={COVERAGE_TITLE}>
+          <span data-testid="row-counts" className={`${COL.coverage} flex-none text-meta tabular-nums text-dim`} title={COVERAGE_TITLE}>
             fired {c.fired} · measured {c.measured} · learning {c.learning} · blind {c.blind}
             {c.not_applicable > 0 && ` · n/a ${c.not_applicable}`}
             {/* The totals of a run that reached the recent read's cap count
                 the cap, not the estate. */}
             {c.capped && ` · capped at ${c.recent_cap ?? 500}`}
           </span>
-          <span className="flex-none text-[12px] text-dim" title={c.last_run_at ? timeTitle(c.last_run_at) : undefined}>
+          <span className={`${COL.when} flex-none text-meta text-dim`} title={c.last_run_at ? timeTitle(c.last_run_at) : undefined}>
             last run {ago(c.last_run_at)}
           </span>
-          {spec.status === 'shadow' && !heldBySystem(spec) && (
-            // The analytic's status, the one source the Hunts tab reads too.
-            // The trail's own flag said shadow on every live prior, so this
-            // screen showed "live" and "shadow" on one row. A held analytic
-            // wears the "held by soc-ai" chip beside its status.
-            <span
-              className="inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-chip border px-1.5 py-px text-[9.5px] font-semibold tracking-[.02em]"
-              style={{ color: AMBER, borderColor: tint(AMBER, 0.35), background: tint(AMBER, 0.09) }}
-              title="Recorded in shadow. soc-ai writes departures as observations and leads. No hunt starts from here until an analyst reads the shadow week."
-            >
-              <Ghost size={9} strokeWidth={2.5} />
-              shadow
-            </span>
-          )}
-          {c.measured === 0 && (
-            <span
-              data-testid="profile-unscored"
-              className="inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-chip border px-1.5 py-px text-[9.5px] font-semibold tracking-[.02em]"
-              style={{ color: AMBER, borderColor: tint(AMBER, 0.35), background: tint(AMBER, 0.09) }}
-              title={evaluations(c) === 0 ? MEASURED_NO_HOST_TITLE : UNSCORED_TITLE}
-            >
-              <EyeOff size={9} strokeWidth={2.5} />
-              {evaluations(c) === 0 ? 'measured no host' : 'unscored'}
-            </span>
-          )}
         </>
+      ) : (
+        <span className={`${COL.coverageSpan} flex-none text-meta text-dim`} title={rowTitle}>
+          not yet run · <code className="font-mono text-meta">soc-ai priors</code>
+        </span>
       )}
+      </span>
     </li>
+  );
+}
+
+/** The count of the analytics of a group that wait on the operator, in amber
+ *  at the end of the line of the group. Nothing when the count is zero. */
+function GroupWaits({ count, words }: { count: number; words: string }) {
+  if (count === 0) return null;
+  return (
+    <span data-testid="group-waits" className="text-warn">
+      {' · '}
+      {count} {words}
+    </span>
   );
 }
 
@@ -633,53 +658,20 @@ function SpecRow({
   spec,
   running,
   onOpen,
+  quiet = false,
 }: {
   spec: HuntCatalogSpec;
   running: RunState;
   onOpen: (id: string) => void;
+  /** Each swept row of the group counts zero. The line of the group states
+   *  the zeros once, and the cell keeps its width with no text. Eleven rows
+   *  read "fired 0, fresh 0, handled 0 in 24 h" (walk 3, 2026-12-06,
+   *  shell-x6). */
+  quiet?: boolean;
 }) {
   return (
-    <li className="flex items-center gap-2.5 px-[15px] py-3 text-[13px]">
-      <RowTitle spec={spec} onOpen={onOpen} />
-      <LevelPill level={spec.level} />
-      <TierStatus spec={spec} running={running} />
-      {spec.last_swept_at === null ? (
-        // Null trail: the loop has never reached this spec. Zeros here would
-        // read as "swept, saw nothing", which is the confusion the trail
-        // exists to end.
-        <span className="flex-none text-[12px] text-dim" title={CHIP_NOT_SWEPT}>
-          not yet swept
-        </span>
-      ) : (
-        <>
-          <span className="flex-none font-mono text-[11.5px] text-dim" title={COUNTS_TITLE}>
-            {/* L5: the count states its window at the count. The Analytics
-                tab counts 7 days, and the two read as one number (review
-                2026-11-12). */}
-            fired {spec.fired_24h} · fresh {spec.fresh_24h} · handled {spec.already_handled_24h} in 24 h
-            {failedRuns(spec)}
-          </span>
-          {/* The age, not a boolean: "last fired never" on a critical spec
-              means one thing checked two minutes ago and another checked
-              last week, and the row is where an operator asks "was anyone
-              looking, and when". */}
-          {/* A failed last run swept nothing, and "last fired never" over
-              it reads as a quiet analytic. The failed-run chip says it. */}
-          {!spec.last_error && (
-            <>
-              <span className="flex-none text-[12px] text-dim" title={timeTitle(spec.last_swept_at)}>
-                last swept {ago(spec.last_swept_at)}
-              </span>
-              <span
-                className="flex-none text-[12px] text-dim"
-                title={spec.last_fired_at ? timeTitle(spec.last_fired_at) : undefined}
-              >
-                last fired {ago(spec.last_fired_at)}
-              </span>
-            </>
-          )}
-        </>
-      )}
+    <li className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-4 py-3 text-body">
+      <RowTitle spec={spec} onOpen={onOpen}>
       {spec.shadow_24h > 0 && <ShadowMarker count={spec.shadow_24h} />}
       {/* The three unaccounted-for counts, in the order the executor asks
           them: could not decide, could not group, could not fetch. A sweep
@@ -688,10 +680,67 @@ function SpecRow({
       {spec.undecided_docs > 0 && <UndecidedMarker count={spec.undecided_docs} />}
       {spec.unattributed_docs > 0 && <UnattributedMarker count={spec.unattributed_docs} />}
       {spec.truncated_docs > 0 && <TruncatedMarker count={spec.truncated_docs} />}
-      {spec.blind && <BlindMarker />}
+      {/* The status beside the level says "blind on the last run" in amber
+          when the loop runs. The chip shows only where the status cannot
+          say it (review 2026-12-05, shell-r3: each row stated its state
+          twice, and 15 amber chips stacked down Status). */}
+      {spec.blind && running !== 'blind' && <BlindMarker />}
       {(spec.last_error_text || spec.last_error) && (
         <FailedRunMarker reason={spec.last_error_text} at={spec.last_swept_at} />
       )}
+      </RowTitle>
+      <span data-testid="row-facts" className={FACTS}>
+      <span className={`${COL.level} flex-none`}>
+        <LevelPill level={spec.level} />
+      </span>
+      <TierStatus spec={spec} running={running} />
+      {spec.last_swept_at === null ? (
+        // Null trail: the loop has never reached this spec. Zeros here would
+        // read as "swept, saw nothing", which is the confusion the trail
+        // exists to end.
+        <span className={`${COL.sweptSpan} flex-none text-meta text-dim`} title={CHIP_NOT_SWEPT}>
+          not yet swept
+        </span>
+      ) : (
+        <>
+          <span data-testid="row-counts" className={`${COL.counts} flex-none text-meta tabular-nums text-dim`} title={COUNTS_TITLE}>
+            {/* L5: the count states its window at the count. The Analytics
+                tab counts 7 days, and the two read as one number (review
+                2026-11-12). */}
+            {quiet
+              ? failedRuns(spec).replace(/^ · /, '')
+              : `fired ${spec.fired_24h} · fresh ${spec.fresh_24h} · handled ${spec.already_handled_24h} in 24 h${failedRuns(spec)}`}
+          </span>
+          {/* The age, not a boolean: "last fired never" on a critical spec
+              means one thing checked two minutes ago and another checked
+              last week, and the row is where an operator asks "was anyone
+              looking, and when". */}
+          {/* A failed last run swept nothing, and "last fired never" over
+              it reads as a quiet analytic. The failed-run chip says it. */}
+          {/* The two time columns keep their width over a failed run, so
+              the columns of the rows below stay in line. */}
+          {spec.last_error && (
+            <>
+              <span aria-hidden className={`${COL.when} flex-none`} />
+              <span aria-hidden className={`${COL.when} flex-none`} />
+            </>
+          )}
+          {!spec.last_error && (
+            <>
+              <span className={`${COL.when} flex-none text-meta text-dim`} title={timeTitle(spec.last_swept_at)}>
+                last swept {ago(spec.last_swept_at)}
+              </span>
+              <span
+                className={`${COL.when} flex-none text-meta text-dim`}
+                title={spec.last_fired_at ? timeTitle(spec.last_fired_at) : undefined}
+              >
+                last fired {ago(spec.last_fired_at)}
+              </span>
+            </>
+          )}
+        </>
+      )}
+      </span>
     </li>
   );
 }
@@ -708,7 +757,7 @@ function HitsWeek() {
   const hits = useAsync(() => getAnalyticHits({ days: 7, limit: 1 }), [], { refetchInterval: 300_000 });
   const counts = hits.data?.counts;
   return (
-    <div data-testid="hits-week" className="mb-2 text-[12px] text-dim">
+    <div data-testid="hits-week" className="mb-2 text-meta text-dim">
       {counts ? (
         <>
           Analytic hits in the last 7 days:{' '}
@@ -742,12 +791,22 @@ export function HuntCatalogPanel() {
   const detectors = specs.filter((s) => s.evaluator === 'model');
   const profiled = specs.filter((s) => runsInProfileSweep(s.evaluator) && s.evaluator !== 'model');
   const swept = specs.filter((s) => !runsInProfileSweep(s.evaluator));
+  // Each swept row of the query group counts zero: the line of the group
+  // states it once. Two rows or more, because one row needs no summary.
+  const sweptRows = swept.filter((s) => s.last_swept_at !== null);
+  const sweptQuiet =
+    sweptRows.length >= 2 &&
+    sweptRows.every((s) => s.fired_24h === 0 && s.fresh_24h === 0 && s.already_handled_24h === 0);
   // The count of a method group, with its unit. "Method: query · 13" counted
   // four retired analytics and named no unit (dogfood 2026-10-19 R5-D26).
   const groupCount = (group: HuntCatalogSpec[]) => {
     const retired = group.filter((s) => s.status === 'retired').length;
     return `${plural(group.length, 'analytic')}${retired ? `, ${retired} retired` : ''}`;
   };
+  // The analytics that wait on the operator, counted once on the line of
+  // their group in amber. Each row says it in its status (shell-r3).
+  const countRun = (group: HuntCatalogSpec[], state: 'blind' | 'unmeasured') =>
+    data ? group.filter((s) => specRunState(data, s) === state).length : 0;
   // When the profile sweep last tried to run. A failed run wrote no trail
   // row, so the loop's own record dates it.
   const profileTried = data?.prior_sweep_health?.last_run_at ?? null;
@@ -757,7 +816,7 @@ export function HuntCatalogPanel() {
   const legend = (
     <div
       data-testid="profile-legend"
-      className="border-b border-border-faint px-[15px] py-1.5 text-[11px] leading-[1.6] text-faint"
+      className="mt-2 text-meta text-faint"
     >
       <div>
         <span className="font-semibold text-dim">measured</span>: soc-ai scored the host
@@ -792,7 +851,6 @@ export function HuntCatalogPanel() {
   return (
     <Panel id="catalog" className="md:col-span-2">
       <PanelHeader
-        icon={<Radar size={16} />}
         title="Analytics"
         right={<Freshness at={catalog.lastUpdated} />}
       />
@@ -802,7 +860,7 @@ export function HuntCatalogPanel() {
           // forever — that looks like a load in flight when the read has
           // failed outright. Quiet, not danger-red: this is "could not tell",
           // not a confirmed bad state. Same rule as the setup-health card.
-          <div className="px-[15px] py-3 text-[13px] text-dim">Could not read the hunt catalog.</div>
+          <div className="px-4 py-3 text-body text-dim">Could not read the hunt catalog.</div>
         ) : (
           <LoadingState label="Reading the hunt catalog" />
         )
@@ -822,12 +880,12 @@ export function HuntCatalogPanel() {
               onRefresh={catalog.refetch}
               reason="refresh-failed"
               retrying
-              className="mx-[15px] mt-3"
+              className="mx-4 mt-3"
             />
           ) : catalog.failCount >= 2 ? (
-            <StaleNotice since={catalog.lastUpdated} onRefresh={catalog.refetch} className="mx-[15px] mt-3" />
+            <StaleNotice since={catalog.lastUpdated} onRefresh={catalog.refetch} className="mx-4 mt-3" />
           ) : null}
-          <div data-tour="status-sweep" className="border-b border-border px-[15px] py-3 text-[13px] text-text-2">
+          <div data-tour="status-sweep" className="border-b border-border px-4 py-3 text-body text-text-2">
             <SweepsLine data={data} demo={demo} />
             <LoopResult health={data.sweep_health} testId="catalog-sweep-result" />
           </div>
@@ -839,34 +897,16 @@ export function HuntCatalogPanel() {
                   row, so it is said once where the eye lands before the
                   rows. The method word is one of the three the Analytics tab
                   filters on (C6): query, baseline, learned. */}
-              <div className="flex items-center justify-between gap-2 border-b border-border-faint px-[15px] py-1.5 text-[11px] text-dim">
+              <div className="flex items-center justify-between gap-2 border-b border-border-faint px-4 py-1.5 text-meta text-dim">
                 <span data-testid="method-query">
                   Method: query · {groupCount(swept)} · run by the analytic sweep
+                  <GroupWaits count={countRun(swept, 'blind')} words="blind on the last sweep" />
                 </span>
-                <span title={COUNTS_TITLE}>fired, fresh and handled cover the last 24 h</span>
-              </div>
-              {/* The three words, each on its own line. The tooltip held them,
-                  and nobody hovers a legend (dogfood 2026-10-06). */}
-              <div
-                data-testid="counts-legend"
-                className="border-b border-border-faint px-[15px] py-1.5 text-[11px] leading-[1.6] text-faint"
-              >
-                <div>
-                  <span className="font-semibold text-dim">fired</span>: a live sweep matched
-                  and wrote an observation.
-                </div>
-                <div>
-                  <span className="font-semibold text-dim">fresh</span>: a match no observation
-                  had covered.
-                </div>
-                <div>
-                  <span className="font-semibold text-dim">handled</span>: a match an earlier
-                  observation already covered.
-                </div>
-                <div>
-                  <span className="font-semibold text-dim">failed</span>: a run that read no
-                  document. The grid did not answer, or it refused the query.
-                </div>
+                <span title={COUNTS_TITLE} data-testid="method-query-window">
+                  {sweptQuiet
+                    ? 'no analytic fired, and none is fresh or handled, in the last 24 h'
+                    : 'fired, fresh and handled cover the last 24 h'}
+                </span>
               </div>
               <ul className="divide-y divide-border">
                 {swept.map((spec) => (
@@ -875,6 +915,7 @@ export function HuntCatalogPanel() {
                     spec={spec}
                     running={specRunState(data, spec)}
                     onOpen={setOpenId}
+                    quiet={sweptQuiet}
                   />
                 ))}
               </ul>
@@ -884,10 +925,11 @@ export function HuntCatalogPanel() {
                       classes answer different questions and share no
                       vocabulary: every column on a swept row is a fact about
                       the catalog sweep, and none of them apply here. */}
-                  <div className="flex items-center justify-between gap-2 border-y border-border-faint bg-surface-2/40 px-[15px] py-1.5 text-[11px] text-dim">
+                  <div className="flex items-center justify-between gap-2 border-y border-border-faint px-4 py-1.5 text-meta text-dim">
                     <span data-testid="method-baseline">
                       Method: baseline · {groupCount(profiled)} · each host against its own
                       baseline
+                      <GroupWaits count={countRun(profiled, 'unmeasured')} words="measured no host" />
                     </span>
                     <span title={PROFILE_ROW_TITLE}>
                       {data.prior_sweeps_enabled === false
@@ -898,7 +940,6 @@ export function HuntCatalogPanel() {
                   {/* The two chips on these rows are the vocabulary of the
                       layer, and a reader meets them here first. */}
                   <ProfileLoopState data={data} />
-                  {legend}
                   <ul className="divide-y divide-border">
                     {profiled.map((spec) => (
                       <ProfileSpecRow
@@ -918,9 +959,12 @@ export function HuntCatalogPanel() {
                       stored profile, so they carry their own label. */}
                   <div
                     data-testid="detector-group"
-                    className="flex items-center justify-between gap-2 border-y border-border-faint bg-surface-2/40 px-[15px] py-1.5 text-[11px] text-dim"
+                    className="flex items-center justify-between gap-2 border-y border-border-faint px-4 py-1.5 text-meta text-dim"
                   >
-                    <span>Method: learned · {groupCount(detectors)} · learned detectors</span>
+                    <span>
+                      Method: learned · {groupCount(detectors)} · learned detectors
+                      <GroupWaits count={countRun(detectors, 'unmeasured')} words="measured no host" />
+                    </span>
                     <span title={DETECTOR_ROW_TITLE}>
                       {data.prior_sweeps_enabled === false
                         ? 'The profile sweep is off. These detectors do not run.'
@@ -928,7 +972,6 @@ export function HuntCatalogPanel() {
                     </span>
                   </div>
                   {profiled.length === 0 && <ProfileLoopState data={data} />}
-                  {profiled.length === 0 && legend}
                   <ul className="divide-y divide-border">
                     {detectors.map((spec) => (
                       <ProfileSpecRow
@@ -945,24 +988,59 @@ export function HuntCatalogPanel() {
               )}
             </>
           )}
-          <div className="border-t border-border px-[15px] py-3">
+          {data.specs.length > 0 && (
+            // The words of the rows, defined once in a closed fold under the
+            // last row (design rule 3: no explainer before the first row).
+            // The tooltip held them, and nobody hovers a legend (dogfood
+            // 2026-10-06), so the fold keeps them on the page.
+            <details data-testid="catalog-words" className="border-t border-border px-4 py-3">
+              <summary className="cursor-pointer text-meta font-medium text-dim hover:text-text">
+                What the words on the rows mean
+              </summary>
+              <div className="mt-2">
+              {/* The three words, each on its own line. The tooltip held them,
+                      and nobody hovers a legend (dogfood 2026-10-06). */}
+                  <div
+                    data-testid="counts-legend"
+                    className="text-meta text-faint"
+                  >
+                    <div>
+                      <span className="font-semibold text-dim">fired</span>: a live sweep matched
+                      and wrote an observation.
+                    </div>
+                    <div>
+                      <span className="font-semibold text-dim">fresh</span>: a match no observation
+                      had covered.
+                    </div>
+                    <div>
+                      <span className="font-semibold text-dim">handled</span>: a match an earlier
+                      observation already covered.
+                    </div>
+                    <div>
+                      <span className="font-semibold text-dim">failed</span>: {FAILED_MEANS}
+                    </div>
+                    {/* Status showed "blind" on seven rows, and this legend did
+                        not define the word (lab round 2026-11-22, AN2). */}
+                    <div>
+                      <span className="font-semibold text-dim">blind</span>: {BLIND_MEANS}
+                    </div>
+                  </div>
+              </div>
+              {profiled.length + detectors.length > 0 && legend}
+            </details>
+          )}
+          <div className="border-t border-border px-4 py-3">
             <HitsWeek />
             {/* The sweep writes an observation. An observation from an
                 analytic is an analytic hit, and the hits block at the top of
-                the Hunts tab holds every one. The panel linked to the hunt
+                the Analytics tab holds every one. The panel linked to the hunt
                 rows the sweep wrote beside them, which read as agent runs. */}
             <div className="flex flex-wrap items-center gap-4">
-              <Link to="/hunts" className="flex w-fit items-center gap-1 text-[12px] font-semibold text-accent hover:underline">
-                Open analytic hits
-                <ArrowUpRight size={13} />
-              </Link>
+              <NavArrow to="/hunts?tab=analytics#analytic-hits">Open analytic hits</NavArrow>
               {/* The analyst half of the same list. This panel says whether an
                   analytic runs and what it can see. The Analytics tab says what
                   it found and lets an analyst change what it does. */}
-              <Link to="/hunts?tab=analytics" className="flex w-fit items-center gap-1 text-[12px] font-semibold text-accent hover:underline">
-                Open the Analytics tab
-                <ArrowUpRight size={13} />
-              </Link>
+              <NavArrow to="/hunts?tab=analytics">Open the Analytics tab</NavArrow>
             </div>
           </div>
         </>

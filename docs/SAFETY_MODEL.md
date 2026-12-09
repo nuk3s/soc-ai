@@ -7,12 +7,12 @@
 
 ## Tool classification
 
-- A read tool auto-executes. soc-ai registers it with `@tool(read_only=True)`.
+- A read tool auto-executes. soc-ai registers a read tool with `@tool(read_only=True)`.
 - soc-ai registers a write tool with `@tool(read_only=False)`. The agent never
-  executes one. The report *recommends* it, and the analyst executes each one
-  explicitly through the actions API at
+  executes one. The report *recommends* a write tool, and the analyst executes each
+  one explicitly through the actions API at
   `POST /api/v1/investigations/{id}/actions/{index}/execute`. That route is the
-  single write path, and it runs through the audited `execute_write_tool` in
+  single write path, and that route runs through the audited `execute_write_tool` in
   `soc_ai/tools/write_exec.py`.
 
 ## Auto-acknowledge
@@ -46,6 +46,7 @@ decision ends after the term or when the analyst ends the decision. A true posit
 verdict on an investigation of the rule ends the decision at once. Every other guard
 stays. soc-ai refuses a standing decision for a rule that holds a true positive
 verdict. soc-ai also refuses a standing decision while `auto_ack_fp_enabled` is off.
+The rule decision "Leave open" writes nothing to Security Onion and lifts no hold.
 
 ## Audit log hardening
 
@@ -62,64 +63,66 @@ apply:
   canonicalised record content and the hash of the previous record. Any edit,
   reorder, insertion or deletion of a record breaks the recomputed linkage.
   `soc_ai.audit.verify_chain(records)` recomputes the chain and reports the first
-  broken `seq`. `soc_ai.audit.verify_chain_detail` also reports what TYPE of
-  break it is. A position that two writers claimed reads differently from a
-  record whose content no longer matches its own hash. Read
+  broken `seq`. `soc_ai.audit.verify_chain_detail` also reports the TYPE of the
+  break. A position that two writers claimed reads differently from a record
+  whose content no longer matches the record's own hash. Read
   [Audit chain breaks](AUDIT-CHAIN.md).
 
-    The hash chain shows that a record changed. It cannot stop the change. A
-    privileged ES user can still alter records, and you can detect it.
+    The hash chain shows that a record changed. The hash chain cannot stop the
+    change. A privileged ES user can still alter records, and the change can be
+    detected.
 - **Atomic position claims.** soc-ai writes each
-  record with `op_type=create` at a deterministic `_id` that it derives from the
-  `seq`. The first writer to reach a position takes it. Any other writer gets a
+  record with `op_type=create` at a deterministic `_id` that soc-ai derives from the
+  `seq`. The first writer to reach a position takes that position. Any other writer gets a
   version conflict and moves to the next position. Allocation and persistence are
   one atomic operation. That makes the chain safe in three cases. The first is a
   second process, such as a `soc-ai` command that cron runs beside the server.
   The second is a second logger in the same process. The third is a write whose
   acknowledgement never arrived. The in-memory head stays as a cache. soc-ai
-  recovers it from the most recent record on startup, so the chain continues
+  recovers the head from the most recent record on startup, so the chain continues
   across restarts.
 - **Scheduled verification.** soc-ai re-runs the chain check on a schedule,
-  daily over the last 7 days. `AUDIT_VERIFY_SCHEDULE_ENABLED` controls it, and it
-  is on by default. It reports a break to a human in 3 ways: an audit record,
-  the notification webhook, and a standing entry on the in-app bell. soc-ai logs
-  a verification that could not run, and it raises no alarm for it.
+  daily over the last 7 days. `AUDIT_VERIFY_SCHEDULE_ENABLED` controls the
+  scheduled check, and the scheduled check is on by default. The scheduled check
+  reports a break to a human in 3 ways: an audit record, the notification
+  webhook, and a standing entry on the in-app bell. soc-ai logs a verification
+  that could not run, and soc-ai raises no alarm for that verification.
 - **Epoch-aware verification.** A restart is a legitimate reason why the chain
   cannot link all the way back. The `prev_hash` of a genesis record, at `seq=0`, is
-  the all-zero hash by construction, so it never links to the epoch that came
-  before it. From 2026-06-24 to 2026-08-16, a bug in chain-head recovery reset the
+  the all-zero hash by construction, so a genesis record never links to the
+  previous epoch. From 2026-06-24 to 2026-08-16, a bug in chain-head recovery reset the
   head on every restart. The bug made that rare case happen 134 times. The fix
   landed on 2026-08-17.
 
     `soc-ai audit verify` and the Diagnostics "Verify audit chain" control check
-    each restart boundary as its own epoch. They do not report every boundary
-    after the first as tamper. An all-clear that spans more than one epoch shows
+    each restart boundary as a separate epoch. These checks do not report every
+    boundary after the first as tamper. An all-clear that spans more than one epoch shows
     as a distinct state, amber and with no checkmark. Nobody can prove cross-epoch
     linkage, so soc-ai does not show such a result as one unbroken chain.
 - **Fail-closed for mutating writes.** `AUDIT_FAIL_CLOSED=true` is the default.
-  With it, soc-ai aborts an action that changes SO state if it cannot write the
-  audit record for that action. Those actions are ack, escalate, comment and
+  With this setting, soc-ai aborts an action that changes SO state if soc-ai
+  cannot write the audit record for that action. Those actions are ack, escalate, comment and
   auto-ack. Every acknowledgement and every escalation has an audit trail. The
   audit writes for a read, a triage and an enrichment stay fail-open.
 
 **Deployment recommendation: a least-privilege credential.** The audit index
-shares the read and write ES credential of soc-ai. It lives on a cluster that
-soc-ai itself can write to and delete from. A compromised soc-ai or a compromised
+shares the read and write ES credential of soc-ai. The audit index lives on a
+cluster that soc-ai can write to and delete from. A compromised soc-ai or a compromised
 credential could therefore rewrite the audit records despite the hash chain.
 
 To strengthen the trail, provision a distinct, least-privilege ES credential for
-the audit index. Give it the `create`, `create_doc` and `index` privileges
-on `soc-ai-audit-*` only, with no `delete` and no `manage`. Point the audit
-writer at that credential. Pair it with an append-only or read-only ILM policy
-on `soc-ai-audit-*`. A data-stream policy also works. Then nobody can rewrite a
-record in place. Put that policy on a separate monitoring cluster that the main
+the audit index. Give the credential the `create`, `create_doc` and `index`
+privileges on `soc-ai-audit-*` only, with no `delete` and no `manage`. Point the
+audit writer at that credential. Pair the credential with an append-only or
+read-only ILM policy on `soc-ai-audit-*`. A data-stream policy also works. Then
+nobody can rewrite a record in place. Put that policy on a separate monitoring cluster that the main
 credential of soc-ai cannot reach. The hash chain then gives
 tamper-evidence on top of an index that the application cannot edit.
 
 ## Out of scope
 
 - Detection mutation tools. The agent can *suggest* rule tuning, and the analyst
-  applies it.
+  applies the tuning.
 - VirusTotal / AlienVault OTX integrations.
 - Auto-resolution of an alert. Auto-creation of a case.
 
@@ -127,24 +130,24 @@ tamper-evidence on top of an index that the application cannot edit.
 
 This egress is optional and off by default. The hunt agent and the chat agent can
 reach a small set of external reputation services. The services are Shodan InternetDB, Shodan host with a paid key,
-GreyNoise, and the CIRCL CVE database. They can also reach SearXNG web search and
-crawl4ai page-fetch. These calls go to a third party, so they are an explicit
-egress surface. An IP address, a domain or a CVE that the agent looks up leaves
-your network.
+GreyNoise, and the CIRCL CVE database. The two agents can also reach SearXNG web
+search and crawl4ai page-fetch. These calls go to a third party, so these calls
+are an explicit egress surface. An IP address, a domain or a CVE that the agent
+looks up leaves the network.
 
 `WEB_SEARCH_ENABLED` and `CRAWL4AI_ENABLED` gate the web search and the crawl,
 and both are off by default. The Shodan, GreyNoise and CVE lookups reach public
-endpoints if the agent chooses to call them. None of them ever sends an alert
-payload. Each one sends only the single indicator under enrichment. Leave them
-unused on an air-gapped grid, because the local vendored blocklists and GeoIP
+endpoints if the agent chooses to call these lookups. None of these lookups ever
+sends an alert payload. Each of these lookups sends only the single indicator
+under enrichment. Leave these lookups unused on an air-gapped grid, because the local vendored blocklists and GeoIP
 cover the offline path.
 
 ## Egress redaction for a cloud model
 
 This redaction is opt-in. By default soc-ai assumes that `ANALYST_MODEL` points
-at a local model. It then sends that model the enriched alert context, the
-prompts and the tool results verbatim. If you point the analyst model at a cloud
-provider, set `ANALYST_CLOUD_REDACTION=true`. You can also change it live on
+at a local model. soc-ai then sends that model the enriched alert context, the
+prompts and the tool results verbatim. If the analyst model points at a cloud
+provider, set `ANALYST_CLOUD_REDACTION=true`. Or change the setting live on
 the Settings page, in the *Agent* section.
 
 
@@ -160,21 +163,21 @@ prompt can belong to an investigation, a hunt or a chat. A composed prompt inclu
 question text. soc-ai wraps each read tool at registration.
 
 On the inbound side, soc-ai restores the tool arguments that the model sends to
-their real values before they reach Elasticsearch. An example is an OQL query
+the real values before the arguments reach Elasticsearch. An example is an OQL query
 that cites `HOST_01`. soc-ai also restores the labels in the model's outputs
-before it stores or displays them. Those outputs are the verdicts, the
+before soc-ai stores or displays those outputs. Those outputs are the verdicts, the
 rationales, the reasoning traces, the hunt reports and the chat replies. The
-identifier set is the same *effective* set that the Oracle uses. It is
+identifier set is the same *effective* set that the Oracle uses. The set is
 `ORACLE_INTERNAL_SUFFIXES` and `ORACLE_EXTRA_HOSTS`, together with the
 discovered identifiers in the database.
 
 The guard learns a host name from free text. The sources are a UNC path, a logon
 name, an account domain, a NetBIOS name and a configured host name. A learned name joins
-the learned set only if it looks like a host name. The name has at least 3
-characters. It has no path separator, no run of dots and no dot at an end. It
-is not a word on a small list of common English words. soc-ai labels a name that
-fails this rule in place. soc-ai does not write it into other fields,
-and the residue sweep does not search for it elsewhere. Before this rule, the
+the learned set only if the name looks like a host name. The name has at least 3
+characters. The name has no path separator, no run of dots and no dot at an end.
+The name is not a word on a small list of common English words. soc-ai labels a
+name that fails this rule in place. soc-ai does not write the name into other
+fields, and the residue sweep does not search for the name elsewhere. Before this rule, the
 Oracle refused cases on a 2-letter token from an ICMP payload dump. A name from
 a structured field, such as `host.name`, always joins the learned set. If the
 Oracle residue sweep refuses on a learned name, the refusal reason names the
@@ -182,20 +185,20 @@ rule and the field that the name came from. The reason never holds the name.
 
 What redaction does NOT cover:
 
-- **It is best-effort.** It does not fail closed. The Oracle path has an
+- **Redaction is best-effort.** Redaction does not fail closed. The Oracle path has an
   independent residue sweep that refuses to transmit, and this path has none.
-  An internal FQDN on a public-looking suffix leaves verbatim if you did not list
-  the suffix. The Oracle gate carries the same caveat. Configure your suffixes and
-  hosts.
+  An internal FQDN on a public-looking suffix leaves verbatim if the operator did
+  not list the suffix. The Oracle gate carries the same caveat. Configure the
+  suffixes and the hosts.
 - **Lower verdict quality.** The model reasons over opaque labels, so
-  it cannot recognise `dc01` as a domain controller. soc-ai preserves the
+  the model cannot recognise `dc01` as a domain controller. soc-ai preserves the
   cross-references between labels, so behavioural reasoning still works.
-- The Oracle second-opinion path keeps its own independent sanitization pipeline,
-  and that pipeline fails closed. This setting does not change it.
+- The Oracle second-opinion path keeps an independent sanitization pipeline,
+  and that pipeline fails closed. This setting does not change that pipeline.
 
 Leave the setting off for a local analyst model.
  Off is the default. Redaction is
-pure overhead if nothing leaves your network.
+pure overhead if nothing leaves the network.
 
 ## Blocklist licenses
 
@@ -208,10 +211,10 @@ The `BlocklistDB` of soc-ai consumes public IOC blocklists by default:
 | Operator-curated `internal_seed.yaml` | n/a | ✅ ON |
 | Spamhaus DROP / EDROP | Free for non-commercial use only; commercial use requires a paid license | ⛔ OFF, opt-in |
 
-**To enable Spamhaus** in your deployment:
+**To enable Spamhaus** in the deployment:
 
 1. Read the Spamhaus terms at https://www.spamhaus.org/legal/terms/. Confirm that
-   your deployment qualifies for non-commercial use, or obtain a commercial
+   the deployment qualifies for non-commercial use, or obtain a commercial
    license.
 2. Set in `.env`:
 

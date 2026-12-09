@@ -73,11 +73,13 @@ const TOTALS: HuntTotals = {
   },
 };
 
-const BADGE_TITLE = 'The hunts in the window and the type on screen.';
+// The tab counts the hunts of the window and the type on screen. The section
+// head that repeated the count left the tab (review 2026-12-06, N7).
+const badge = () => screen.getByTestId('hunts-tab-hunts-count');
 
 function renderHunts() {
   return render(
-    <MemoryRouter initialEntries={['/hunts']}>
+    <MemoryRouter initialEntries={['/hunts?tab=hunts']}>
       <DemoProvider demo={false}>
         <ShellProvider>
           <Routes>
@@ -112,9 +114,14 @@ describe('Hunts window totals', () => {
     const line = await screen.findByTestId('hunt-stats-line');
     await waitFor(() => expect(line.textContent).toContain('140 hunts'));
     expect(line.textContent).toContain('(40 manual, 10 scheduled, 90 catalog)');
+    // hunt-w8: the count by type is in the hover and for a screen reader.
+    // On the line it wrapped the sentence, and the filter moved down.
+    const byType = screen.getByTestId('hunt-stats-by-type');
+    expect(byType.getAttribute('title')).toBe('By type: 40 manual, 10 scheduled, 90 catalog.');
+    expect(byType.querySelector('.sr-only')?.textContent).toBe(' (40 manual, 10 scheduled, 90 catalog)');
     expect(line.textContent).toContain('170 findings');
     expect(line.textContent).toContain('10 in progress');
-    expect(screen.getByTitle(BADGE_TITLE).textContent).toBe('140');
+    expect(badge().textContent).toBe('140');
   });
 
   it('says the table shows the newest page of a larger window', async () => {
@@ -148,7 +155,7 @@ describe('Hunts window totals', () => {
     expect(line.textContent).toContain('80 findings');
     expect(line.textContent).not.toContain('(');
     expect(chip('Manual').textContent).toBe('Manual40');
-    expect(screen.getByTitle(BADGE_TITLE).textContent).toBe('40');
+    expect(badge().textContent).toBe('40');
     // The page holds 10 manual hunts of the 40. The note comes from the page
     // read of the new type, which can land after the totals.
     await waitFor(() =>
@@ -164,7 +171,7 @@ describe('Hunts window totals', () => {
     const line = await screen.findByTestId('hunt-stats-line');
     await waitFor(() => expect(line.textContent).toContain('100+ hunts'));
     expect(line.textContent).toContain('100+ findings');
-    expect(screen.getByTitle(BADGE_TITLE).textContent).toBe('100+');
+    expect(badge().textContent).toBe('100+');
     fireEvent.click(chip('All'));
     expect(chip('All').textContent).toBe('All100+');
     expect(screen.queryByTestId('hunts-page-note')).toBeNull();
@@ -199,6 +206,6 @@ describe('Hunts window totals', () => {
     const line = await screen.findByTestId('hunt-stats-line');
     await waitFor(() => expect(line.textContent).toContain('3 hunts'));
     expect(line.textContent).not.toContain('+');
-    expect(screen.getByTitle(BADGE_TITLE).textContent).toBe('3');
+    expect(badge().textContent).toBe('3');
   });
 });

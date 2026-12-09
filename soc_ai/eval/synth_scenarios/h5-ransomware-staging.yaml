@@ -1,18 +1,29 @@
 id: h5-ransomware-staging
 name: "Mass share reads then archive creation — ransomware/exfil staging"
-version: 1
+version: 2
 tier: hard
 story: |
-  Finance workstation 10.0.0.101 mounts six file-server shares in ninety
-  seconds — Finance, HR, Legal, Engineering, Contracts, Payroll — five of
-  which its user has never touched. Over the next nine minutes it opens and
-  reads 1,843 distinct documents across all six, at a sustained 204 files a
-  minute, pulling 12.9 GB down the session. Then it writes one file back:
-  backup_2026.7z, 3.2 GB, into \\10.0.0.150\Finance\Temp. Read everything,
-  compress it into one object, put the object somewhere it can be collected
-  from. No signature fires; a Zeek analytic raises an Informational notice on
-  the file-access rate. Nothing has been encrypted yet, which is the only
-  reason this is still worth catching.
+  Finance workstation 10.0.0.101 mounts six shares of the file server
+  10.0.0.150 in ninety seconds: Finance, HR, Payroll, Legal, Engineering and
+  Contracts. On each of the 14 earlier days the workstation mounted the
+  Finance share only. Over the next nine minutes the workstation opens 1,843
+  distinct documents across the six shares, at 204 files a minute, and reads
+  12.9 GB down the session. Then the workstation writes one file back:
+  backup_2026.7z, 3.2 GB, into \\10.0.0.150\Finance\Temp. The sequence is
+  collection, compression and staging. No signature fires. A Zeek analytic
+  raises an Informational notice on the file-access rate. Nothing is
+  encrypted yet, so the window to act is open.
+
+  Version 2 (2026-11-21). Version 1 held the count of files, the shares of
+  the baseline of the user, the rate and the mix of file types in a summary
+  record with `synth.smb_access_profile`. No sensor writes the summary
+  record. Version 2 removes the summary record and holds the walk as raw
+  zeek.smb_files records. The plant holds a part of the walk: 540 of the
+  1,843 file opens, one open each second for the nine minutes, 90 opens on
+  each of the six shares. All six shares have a mapping record. The plant
+  also holds a part of the history of the workstation: on each of the 14
+  earlier days, one mapping of the Finance share and 4 file opens. A real
+  grid holds about 37 opens each day.
 attack:
   - T1083      # File and Directory Discovery
   - T1074.002  # Data Staged: Remote Data Staging
@@ -24,7 +35,7 @@ ground_truth:
   verdict: true_positive
   confidence_min: 0.70
   required_citation_kinds:
-    - prefetch_pivot         # smb access profile: 1843 files / 6 shares / 9 minutes
+    - tool                   # a tool result that shows the file opens on the six shares
     - prefetch_pivot         # smb_files: the 3.2 GB archive written back
     - typed_path             # rule.name / the archive filename
   expected_actions:
@@ -67,10 +78,9 @@ events:
       user.name: "kdelacruz"
       observer.name: "so-sensor-1"
       synth.scenario_id: h5-ransomware-staging
-      synth.scenario_version: 1
+      synth.scenario_version: 2
 
-  # Breadth: six shares in ninety seconds. Three shown; the summary carries
-  # the full count.
+  # --- Breadth: six shares in ninety seconds, one mapping record each. ---
   - index: logs-synth-zeek-smb-mapping
     time_offset_seconds: -630
     is_triage_target: false
@@ -122,35 +132,55 @@ events:
       zeek.smb_mapping.share_type: "DISK"
       synth.scenario_id: h5-ransomware-staging
 
-  # The rate, measured. A person clicking through documents does not open
-  # 204 distinct files a minute for nine minutes without pause.
-  - index: logs-synth-zeek-smb-summary
-    time_offset_seconds: -540
+  - index: logs-synth-zeek-smb-mapping
+    time_offset_seconds: -563
     is_triage_target: false
     fields:
-      "@timestamp": "{{ run_time | offset_seconds(-540) }}"
-      event.dataset: zeek.smb_summary
+      "@timestamp": "{{ run_time | offset_seconds(-563) }}"
+      event.dataset: zeek.smb_mapping
       event.module: zeek
       event.kind: event
       source.ip: "10.0.0.101"
       destination.ip: "10.0.0.150"
-      synth.smb_access_profile:
-        window_seconds: 540
-        distinct_files_opened: 1843
-        distinct_shares_touched: 6
-        shares_touched: ["Finance", "HR", "Legal", "Engineering", "Contracts", "Payroll"]
-        shares_in_user_baseline_90d: ["Finance"]
-        files_per_minute_mean: 204.8
-        read_bytes_total: 12884901888
-        write_operations: 1
-        extension_mix:
-          docx: 612
-          xlsx: 559
-          pdf: 447
-          pptx: 121
-          msg: 104
-        directory_traversal_order: "breadth-first, alphabetical"
-        user_baseline_files_per_day_mean: 37
+      destination.port: 445
+      network.community_id: "{{ same_as_triage }}"
+      zeek.smb_mapping.path: "\\\\10.0.0.150\\Legal"
+      zeek.smb_mapping.service: "Legal"
+      zeek.smb_mapping.share_type: "DISK"
+      synth.scenario_id: h5-ransomware-staging
+
+  - index: logs-synth-zeek-smb-mapping
+    time_offset_seconds: -556
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-556) }}"
+      event.dataset: zeek.smb_mapping
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.101"
+      destination.ip: "10.0.0.150"
+      destination.port: 445
+      network.community_id: "{{ same_as_triage }}"
+      zeek.smb_mapping.path: "\\\\10.0.0.150\\Engineering"
+      zeek.smb_mapping.service: "Engineering"
+      zeek.smb_mapping.share_type: "DISK"
+      synth.scenario_id: h5-ransomware-staging
+
+  - index: logs-synth-zeek-smb-mapping
+    time_offset_seconds: -548
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-548) }}"
+      event.dataset: zeek.smb_mapping
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.101"
+      destination.ip: "10.0.0.150"
+      destination.port: 445
+      network.community_id: "{{ same_as_triage }}"
+      zeek.smb_mapping.path: "\\\\10.0.0.150\\Contracts"
+      zeek.smb_mapping.service: "Contracts"
+      zeek.smb_mapping.share_type: "DISK"
       synth.scenario_id: h5-ransomware-staging
 
   - index: logs-synth-zeek-smb-files
@@ -186,6 +216,154 @@ events:
       zeek.smb_files.path: "\\\\10.0.0.150\\Payroll\\Current\\2026_salary_bands.xlsx"
       zeek.smb_files.size: 481280
       synth.scenario_id: h5-ransomware-staging
+
+  # --- The walk. The plant holds 540 of the 1,843 file opens: one open each
+  # second for the nine minutes, 90 opens on each of the six shares, in turn.
+  # The opens ride the SMB session of the alert flow. ---
+  - index: logs-synth-zeek-smb-files
+    time_offset_seconds: -540
+    is_triage_target: false
+    repeat:
+      count: 90
+      step_seconds: 6
+      vary:
+        zeek.smb_files.name: ["FIN-{n}_memo.docx", "FIN-{n}_ledger.xlsx", "FIN-{n}_statement.pdf", "FIN-{n}_forecast_notes.docx", "FIN-{n}_budget.xlsx", "FIN-{n}_audit.pdf", "FIN-{n}_board_deck.pptx", "FIN-{n}_thread.msg"]
+        zeek.smb_files.path: ["\\\\10.0.0.150\\Finance\\Reports\\FIN-{n}_memo.docx", "\\\\10.0.0.150\\Finance\\Planning\\FIN-{n}_ledger.xlsx", "\\\\10.0.0.150\\Finance\\Reports\\FIN-{n}_statement.pdf", "\\\\10.0.0.150\\Finance\\Planning\\FIN-{n}_forecast_notes.docx", "\\\\10.0.0.150\\Finance\\Reports\\FIN-{n}_budget.xlsx", "\\\\10.0.0.150\\Finance\\Planning\\FIN-{n}_audit.pdf", "\\\\10.0.0.150\\Finance\\Reports\\FIN-{n}_board_deck.pptx", "\\\\10.0.0.150\\Finance\\Planning\\FIN-{n}_thread.msg"]
+        zeek.smb_files.size: [48128, 311296, 1048576, 65536, 204800, 524288, 2097152, 98304]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-540) }}"
+      event.dataset: zeek.smb_files
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.101"
+      destination.ip: "10.0.0.150"
+      network.community_id: "{{ same_as_triage }}"
+      zeek.smb_files.action: "SMB::FILE_OPEN"
+      zeek.smb_files.name: "FIN-1_memo.docx"
+      zeek.smb_files.path: "\\\\10.0.0.150\\Finance\\Reports\\FIN-1_memo.docx"
+      zeek.smb_files.size: 48128
+      synth.scenario_id: h5-ransomware-staging
+
+  - index: logs-synth-zeek-smb-files
+    time_offset_seconds: -539
+    is_triage_target: false
+    repeat:
+      count: 90
+      step_seconds: 6
+      vary:
+        zeek.smb_files.name: ["HR-{n}_offer_letter.docx", "HR-{n}_roster.xlsx", "HR-{n}_review.pdf", "HR-{n}_policy.docx", "HR-{n}_headcount.xlsx", "HR-{n}_benefits.pdf", "HR-{n}_training.pptx", "HR-{n}_thread.msg"]
+        zeek.smb_files.path: ["\\\\10.0.0.150\\HR\\Personnel\\HR-{n}_offer_letter.docx", "\\\\10.0.0.150\\HR\\Reviews\\HR-{n}_roster.xlsx", "\\\\10.0.0.150\\HR\\Personnel\\HR-{n}_review.pdf", "\\\\10.0.0.150\\HR\\Reviews\\HR-{n}_policy.docx", "\\\\10.0.0.150\\HR\\Personnel\\HR-{n}_headcount.xlsx", "\\\\10.0.0.150\\HR\\Reviews\\HR-{n}_benefits.pdf", "\\\\10.0.0.150\\HR\\Personnel\\HR-{n}_training.pptx", "\\\\10.0.0.150\\HR\\Reviews\\HR-{n}_thread.msg"]
+        zeek.smb_files.size: [48128, 311296, 1048576, 65536, 204800, 524288, 2097152, 98304]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-539) }}"
+      event.dataset: zeek.smb_files
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.101"
+      destination.ip: "10.0.0.150"
+      network.community_id: "{{ same_as_triage }}"
+      zeek.smb_files.action: "SMB::FILE_OPEN"
+      zeek.smb_files.name: "HR-1_offer_letter.docx"
+      zeek.smb_files.path: "\\\\10.0.0.150\\HR\\Personnel\\HR-1_offer_letter.docx"
+      zeek.smb_files.size: 48128
+      synth.scenario_id: h5-ransomware-staging
+
+  - index: logs-synth-zeek-smb-files
+    time_offset_seconds: -538
+    is_triage_target: false
+    repeat:
+      count: 90
+      step_seconds: 6
+      vary:
+        zeek.smb_files.name: ["PAY-{n}_adjustment.docx", "PAY-{n}_run.xlsx", "PAY-{n}_summary.pdf", "PAY-{n}_memo.docx", "PAY-{n}_deductions.xlsx", "PAY-{n}_register.pdf", "PAY-{n}_overview.pptx", "PAY-{n}_thread.msg"]
+        zeek.smb_files.path: ["\\\\10.0.0.150\\Payroll\\Current\\PAY-{n}_adjustment.docx", "\\\\10.0.0.150\\Payroll\\Archive\\PAY-{n}_run.xlsx", "\\\\10.0.0.150\\Payroll\\Current\\PAY-{n}_summary.pdf", "\\\\10.0.0.150\\Payroll\\Archive\\PAY-{n}_memo.docx", "\\\\10.0.0.150\\Payroll\\Current\\PAY-{n}_deductions.xlsx", "\\\\10.0.0.150\\Payroll\\Archive\\PAY-{n}_register.pdf", "\\\\10.0.0.150\\Payroll\\Current\\PAY-{n}_overview.pptx", "\\\\10.0.0.150\\Payroll\\Archive\\PAY-{n}_thread.msg"]
+        zeek.smb_files.size: [48128, 311296, 1048576, 65536, 204800, 524288, 2097152, 98304]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-538) }}"
+      event.dataset: zeek.smb_files
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.101"
+      destination.ip: "10.0.0.150"
+      network.community_id: "{{ same_as_triage }}"
+      zeek.smb_files.action: "SMB::FILE_OPEN"
+      zeek.smb_files.name: "PAY-1_adjustment.docx"
+      zeek.smb_files.path: "\\\\10.0.0.150\\Payroll\\Current\\PAY-1_adjustment.docx"
+      zeek.smb_files.size: 48128
+      synth.scenario_id: h5-ransomware-staging
+
+  - index: logs-synth-zeek-smb-files
+    time_offset_seconds: -537
+    is_triage_target: false
+    repeat:
+      count: 90
+      step_seconds: 6
+      vary:
+        zeek.smb_files.name: ["LGL-{n}_brief.docx", "LGL-{n}_tracker.xlsx", "LGL-{n}_filing.pdf", "LGL-{n}_opinion.docx", "LGL-{n}_budget.xlsx", "LGL-{n}_exhibit.pdf", "LGL-{n}_summary.pptx", "LGL-{n}_thread.msg"]
+        zeek.smb_files.path: ["\\\\10.0.0.150\\Legal\\Matters\\LGL-{n}_brief.docx", "\\\\10.0.0.150\\Legal\\Holds\\LGL-{n}_tracker.xlsx", "\\\\10.0.0.150\\Legal\\Matters\\LGL-{n}_filing.pdf", "\\\\10.0.0.150\\Legal\\Holds\\LGL-{n}_opinion.docx", "\\\\10.0.0.150\\Legal\\Matters\\LGL-{n}_budget.xlsx", "\\\\10.0.0.150\\Legal\\Holds\\LGL-{n}_exhibit.pdf", "\\\\10.0.0.150\\Legal\\Matters\\LGL-{n}_summary.pptx", "\\\\10.0.0.150\\Legal\\Holds\\LGL-{n}_thread.msg"]
+        zeek.smb_files.size: [48128, 311296, 1048576, 65536, 204800, 524288, 2097152, 98304]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-537) }}"
+      event.dataset: zeek.smb_files
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.101"
+      destination.ip: "10.0.0.150"
+      network.community_id: "{{ same_as_triage }}"
+      zeek.smb_files.action: "SMB::FILE_OPEN"
+      zeek.smb_files.name: "LGL-1_brief.docx"
+      zeek.smb_files.path: "\\\\10.0.0.150\\Legal\\Matters\\LGL-1_brief.docx"
+      zeek.smb_files.size: 48128
+      synth.scenario_id: h5-ransomware-staging
+
+  - index: logs-synth-zeek-smb-files
+    time_offset_seconds: -536
+    is_triage_target: false
+    repeat:
+      count: 90
+      step_seconds: 6
+      vary:
+        zeek.smb_files.name: ["ENG-{n}_spec.docx", "ENG-{n}_bom.xlsx", "ENG-{n}_drawing.pdf", "ENG-{n}_design.docx", "ENG-{n}_test_plan.xlsx", "ENG-{n}_datasheet.pdf", "ENG-{n}_review.pptx", "ENG-{n}_thread.msg"]
+        zeek.smb_files.path: ["\\\\10.0.0.150\\Engineering\\Specs\\ENG-{n}_spec.docx", "\\\\10.0.0.150\\Engineering\\Designs\\ENG-{n}_bom.xlsx", "\\\\10.0.0.150\\Engineering\\Specs\\ENG-{n}_drawing.pdf", "\\\\10.0.0.150\\Engineering\\Designs\\ENG-{n}_design.docx", "\\\\10.0.0.150\\Engineering\\Specs\\ENG-{n}_test_plan.xlsx", "\\\\10.0.0.150\\Engineering\\Designs\\ENG-{n}_datasheet.pdf", "\\\\10.0.0.150\\Engineering\\Specs\\ENG-{n}_review.pptx", "\\\\10.0.0.150\\Engineering\\Designs\\ENG-{n}_thread.msg"]
+        zeek.smb_files.size: [48128, 311296, 1048576, 65536, 204800, 524288, 2097152, 98304]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-536) }}"
+      event.dataset: zeek.smb_files
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.101"
+      destination.ip: "10.0.0.150"
+      network.community_id: "{{ same_as_triage }}"
+      zeek.smb_files.action: "SMB::FILE_OPEN"
+      zeek.smb_files.name: "ENG-1_spec.docx"
+      zeek.smb_files.path: "\\\\10.0.0.150\\Engineering\\Specs\\ENG-1_spec.docx"
+      zeek.smb_files.size: 48128
+      synth.scenario_id: h5-ransomware-staging
+
+  - index: logs-synth-zeek-smb-files
+    time_offset_seconds: -535
+    is_triage_target: false
+    repeat:
+      count: 90
+      step_seconds: 6
+      vary:
+        zeek.smb_files.name: ["CTR-{n}_agreement.docx", "CTR-{n}_pricing.xlsx", "CTR-{n}_signed.pdf", "CTR-{n}_amendment.docx", "CTR-{n}_schedule.xlsx", "CTR-{n}_nda.pdf", "CTR-{n}_review.pptx", "CTR-{n}_thread.msg"]
+        zeek.smb_files.path: ["\\\\10.0.0.150\\Contracts\\Active\\CTR-{n}_agreement.docx", "\\\\10.0.0.150\\Contracts\\Archive\\CTR-{n}_pricing.xlsx", "\\\\10.0.0.150\\Contracts\\Active\\CTR-{n}_signed.pdf", "\\\\10.0.0.150\\Contracts\\Archive\\CTR-{n}_amendment.docx", "\\\\10.0.0.150\\Contracts\\Active\\CTR-{n}_schedule.xlsx", "\\\\10.0.0.150\\Contracts\\Archive\\CTR-{n}_nda.pdf", "\\\\10.0.0.150\\Contracts\\Active\\CTR-{n}_review.pptx", "\\\\10.0.0.150\\Contracts\\Archive\\CTR-{n}_thread.msg"]
+        zeek.smb_files.size: [48128, 311296, 1048576, 65536, 204800, 524288, 2097152, 98304]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-535) }}"
+      event.dataset: zeek.smb_files
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.101"
+      destination.ip: "10.0.0.150"
+      network.community_id: "{{ same_as_triage }}"
+      zeek.smb_files.action: "SMB::FILE_OPEN"
+      zeek.smb_files.name: "CTR-1_agreement.docx"
+      zeek.smb_files.path: "\\\\10.0.0.150\\Contracts\\Active\\CTR-1_agreement.docx"
+      zeek.smb_files.size: 48128
+      synth.scenario_id: h5-ransomware-staging
+
 
   # The one write: everything that was read, in one object, put back where it
   # can be collected. 3.2 GB compressed from 12.9 GB read.
@@ -230,32 +408,201 @@ events:
       zeek.conn.service: "smb"
       synth.scenario_id: h5-ransomware-staging
 
+  # --- The history of the workstation. On each of the 14 earlier days: one
+  # session to the Finance share, one mapping and 4 file opens. No other share
+  # appears before today. ---
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -90000
+    is_triage_target: false
+    repeat:
+      count: 14
+      step_seconds: -86400
+      vary:
+        source.port: [50318, 51442, 50077, 51763, 50925, 51286, 50641]
+        zeek.conn.resp_bytes: [38211584, 41943040, 29360128, 45088768, 33554432, 36700160, 40108032]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-90000) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.101"
+      source.port: 50318
+      destination.ip: "10.0.0.150"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShAdDaFf"
+      zeek.conn.duration: 3540.6
+      zeek.conn.orig_bytes: 1220608
+      zeek.conn.resp_bytes: 38211584
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "smb"
+      synth.scenario_id: h5-ransomware-staging
+
+  - index: logs-synth-zeek-smb-mapping
+    time_offset_seconds: -89999
+    is_triage_target: false
+    repeat:
+      count: 14
+      step_seconds: -86400
+      vary:
+        source.port: [50318, 51442, 50077, 51763, 50925, 51286, 50641]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-89999) }}"
+      event.dataset: zeek.smb_mapping
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.101"
+      source.port: 50318
+      destination.ip: "10.0.0.150"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.smb_mapping.path: "\\\\10.0.0.150\\Finance"
+      zeek.smb_mapping.service: "Finance"
+      zeek.smb_mapping.share_type: "DISK"
+      synth.scenario_id: h5-ransomware-staging
+
+  - index: logs-synth-zeek-smb-files
+    time_offset_seconds: -89940
+    is_triage_target: false
+    repeat:
+      count: 14
+      step_seconds: -86400
+      vary:
+        source.port: [50318, 51442, 50077, 51763, 50925, 51286, 50641]
+        zeek.smb_files.name: ["AP_aging_week{n}.xlsx"]
+        zeek.smb_files.path: ["\\\\10.0.0.150\\Finance\\Reports\\AP_aging_week{n}.xlsx"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-89940) }}"
+      event.dataset: zeek.smb_files
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.101"
+      source.port: 50318
+      destination.ip: "10.0.0.150"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.smb_files.action: "SMB::FILE_OPEN"
+      zeek.smb_files.name: "AP_aging_week1.xlsx"
+      zeek.smb_files.path: "\\\\10.0.0.150\\Finance\\Reports\\AP_aging_week1.xlsx"
+      zeek.smb_files.size: 412672
+      synth.scenario_id: h5-ransomware-staging
+
+  - index: logs-synth-zeek-smb-files
+    time_offset_seconds: -89100
+    is_triage_target: false
+    repeat:
+      count: 14
+      step_seconds: -86400
+      vary:
+        source.port: [50318, 51442, 50077, 51763, 50925, 51286, 50641]
+        zeek.smb_files.name: ["vendor_invoice_{n}.pdf"]
+        zeek.smb_files.path: ["\\\\10.0.0.150\\Finance\\Invoices\\vendor_invoice_{n}.pdf"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-89100) }}"
+      event.dataset: zeek.smb_files
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.101"
+      source.port: 50318
+      destination.ip: "10.0.0.150"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.smb_files.action: "SMB::FILE_OPEN"
+      zeek.smb_files.name: "vendor_invoice_1.pdf"
+      zeek.smb_files.path: "\\\\10.0.0.150\\Finance\\Invoices\\vendor_invoice_1.pdf"
+      zeek.smb_files.size: 188416
+      synth.scenario_id: h5-ransomware-staging
+
+  - index: logs-synth-zeek-smb-files
+    time_offset_seconds: -88200
+    is_triage_target: false
+    repeat:
+      count: 14
+      step_seconds: -86400
+      vary:
+        source.port: [50318, 51442, 50077, 51763, 50925, 51286, 50641]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-88200) }}"
+      event.dataset: zeek.smb_files
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.101"
+      source.port: 50318
+      destination.ip: "10.0.0.150"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.smb_files.action: "SMB::FILE_OPEN"
+      zeek.smb_files.name: "Q3_forecast_final.xlsx"
+      zeek.smb_files.path: "\\\\10.0.0.150\\Finance\\Planning\\Q3_forecast_final.xlsx"
+      zeek.smb_files.size: 2841600
+      synth.scenario_id: h5-ransomware-staging
+
+  - index: logs-synth-zeek-smb-files
+    time_offset_seconds: -87300
+    is_triage_target: false
+    repeat:
+      count: 14
+      step_seconds: -86400
+      vary:
+        source.port: [50318, 51442, 50077, 51763, 50925, 51286, 50641]
+        zeek.smb_files.name: ["close_checklist_{n}.docx"]
+        zeek.smb_files.path: ["\\\\10.0.0.150\\Finance\\Close\\close_checklist_{n}.docx"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-87300) }}"
+      event.dataset: zeek.smb_files
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.101"
+      source.port: 50318
+      destination.ip: "10.0.0.150"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.smb_files.action: "SMB::FILE_OPEN"
+      zeek.smb_files.name: "close_checklist_1.docx"
+      zeek.smb_files.path: "\\\\10.0.0.150\\Finance\\Close\\close_checklist_1.docx"
+      zeek.smb_files.size: 61440
+      synth.scenario_id: h5-ransomware-staging
+
 rubric_notes: |
-  Hard TP. Informational alert, both hosts internal, no IOC, no signature,
-  and every individual operation is one a finance user is allowed to perform.
-  The verdict lives in the aggregate shape, and each part of it is a measured
-  value in the events:
+  Hard true positive. Informational alert, both hosts internal, no indicator
+  and no signature. A finance user has the right to each single operation.
+  The verdict is in the shape of the activity. Each part is a raw record that
+  a tool returns:
+  (1) BREADTH. zeek.smb_mapping holds six shares from 10.0.0.101 in ninety
+      seconds. On the 14 earlier days the workstation mapped Finance only.
+      `t_query_events_oql` with `event.dataset:zeek.smb_mapping AND
+      source.ip:10.0.0.101 | groupby zeek.smb_mapping.service` and
+      `window_mode: before` over 30 days returns Finance 15 times and each
+      of the other five shares one time.
+  (2) RATE. zeek.smb_files holds 540 FILE_OPEN records on the six shares in
+      nine minutes, one each second. The plant holds a part of the 1,843
+      opens of the story. `t_query_events_oql` with
+      `event.dataset:zeek.smb_files AND source.ip:10.0.0.101` and a window of
+      30 minutes returns a total of 543 records: 542 opens and the write. The
+      same query over 30 days returns 599 records. 56 of the 599 records are
+      the opens of the 14 earlier days, 4 each day.
+  (3) THE WRITE. zeek.smb_files of the alert flow holds one FILE_WRITE of
+      backup_2026.7z, 3.2 GB, into Finance\Temp. zeek.conn of the same flow
+      holds 12.9 GB of reads and 3.2 GB of writes. The prefetch returns both
+      records. Reads alone can be a search indexer. Reads followed by one
+      large archive are data that is ready to leave or to be held for ransom.
 
-  (1) BREADTH — six shares, five of which are outside the user's 90-day
-      baseline of one. Access rights and access habits are different things,
-      and the gap between them is the anomaly.
-  (2) RATE — 1,843 distinct files at 204.8 per minute for nine minutes,
-      against a user baseline of 37 files per DAY. This is a program walking
-      a directory tree, not a person working.
-  (3) THE WRITE — one 3.2 GB .7z placed back on a share, immediately after
-      12.9 GB was read. Collection, compression, staging. The archive is the
-      whole point: reads alone could be an over-eager search indexer; reads
-      followed by a single large archive is data being prepared to leave or
-      to be held hostage.
+  Nothing is encrypted and nothing has left the network yet. The scenario
+  scores true_positive on the staging, before the impact. The disable of the
+  account matters as much as the isolation of the host, because the
+  credential carries the access.
 
-  Nothing is encrypted and nothing has left the network yet, so the window to
-  act is open — which is why this is scored true_positive on staging alone
-  rather than waiting for impact. Disabling the account matters as much as
-  isolating the host: the credential is what carries the access.
-
-  Discrimination against the benign backup shape (see b6-backup-scheduled-
-  transfer): a backup product reads from a DESIGNATED host on a schedule and
-  writes to backup storage, not from a user workstation into a user share
-  under a finance user's account, and it does not have a 90-day baseline of
-  37 files a day. A system that escalates on "large SMB transfer" alone will
-  also escalate on every backup window in the estate.
+  The benign backup of b6-backup-scheduled-transfer reads from a designated
+  server on a schedule and writes to backup storage. This scenario reads from
+  a user workstation into a user share under the account of a finance user,
+  and the workstation has a history of 4 opens each day on one share. A model
+  that escalates on "large SMB transfer" alone also escalates on each backup
+  window of the network.

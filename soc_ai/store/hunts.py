@@ -866,9 +866,10 @@ async def window_totals(
     it.
 
     ``findings`` counts what the list cells state. A hunt that could not run
-    or found no answer states no count in its cell, because its findings are
-    gaps and failed-query records. The header read "24 findings" over 24 rows
-    that each read "Could not run" (R3-D6). So a complete row with no threat
+    states no count in its cell, because its findings are failed-query
+    records. The header read "24 findings" over 24 rows that each read "Could
+    not run" (R3-D6). A hunt with no answer ran, and its cell and its page
+    state its findings (review 2026-12-05, hunt-f6). So a complete row with no threat
     finding is read from its report, and its outcome decides. A hunt that
     stopped states no count either. ``running`` counts every hunt that has not
     ended, an investigating hunt included (R3-D7).
@@ -915,7 +916,8 @@ async def window_totals(
         findings = report.get("findings") if isinstance(report, dict) else None
         rows_in = findings if isinstance(findings, list) else []
         text = narrative or (report.get("narrative") if isinstance(report, dict) else None)
-        outcome = public_outcome(str(status or ""), rows_in, str(text or ""))
+        stated = report.get("assessment") if isinstance(report, dict) else None
+        outcome = public_outcome(str(status or ""), rows_in, str(text or ""), None, stated)
         counted = 0 if outcome in _NO_COUNT_OUTCOMES else len(rows_in)
         base = out.get(str(kind), WindowTotals())
         out[str(kind)] = base._replace(
@@ -927,8 +929,8 @@ async def window_totals(
 
 
 # The outcomes whose list cell states no finding count (Hunts.tsx
-# NO_COUNT_OUTCOMES). Their findings are gaps and failed-query records.
-_NO_COUNT_OUTCOMES = frozenset({"could_not_run", "no_answer"})
+# NO_COUNT_OUTCOMES). Their findings are failed-query records.
+_NO_COUNT_OUTCOMES = frozenset({"could_not_run"})
 
 
 class HuntNotifRow(NamedTuple):
@@ -1030,13 +1032,23 @@ async def recent_run_seconds(db: AsyncSession, *, limit: int = 20) -> list[float
     ]
 
 
-async def outcome_inputs(db: AsyncSession, ids: Sequence[str]) -> dict[str, tuple[list[Any], str]]:
-    """The findings and the narrative of a few hunts, for the bell's outcome.
+class OutcomeInputs(NamedTuple):
+    """The parts of a stored report that the outcome of a hunt reads."""
+
+    findings: list[Any]
+    narrative: str
+    # The stored value of the report field ``assessment``, or None.
+    assessment: Any = None
+
+
+async def outcome_inputs(db: AsyncSession, ids: Sequence[str]) -> dict[str, OutcomeInputs]:
+    """The findings, the narrative and the assessment of a few hunts, for the bell's outcome.
 
     The bell reads the scalar columns first and calls this only for the hunts
     whose outcome the threat count cannot decide: a hunt with no threat can
-    be clean, unanswered or a failed run, and only the findings and the
-    narrative tell those apart. Bounded by the bell's own row cap.
+    be clean, unanswered, suspicious or a failed run, and only the findings,
+    the narrative and the assessment tell those apart. Bounded by the bell's
+    own row cap.
     """
     wanted = [i for i in ids if i]
     if not wanted:
@@ -1044,13 +1056,14 @@ async def outcome_inputs(db: AsyncSession, ids: Sequence[str]) -> dict[str, tupl
     rows = (
         await db.execute(select(Hunt.id, Hunt.report, Hunt.narrative).where(Hunt.id.in_(wanted)))
     ).all()
-    out: dict[str, tuple[list[Any], str]] = {}
+    out: dict[str, OutcomeInputs] = {}
     for hunt_id, report, narrative in rows:
         body = report if isinstance(report, dict) else {}
         findings = body.get("findings")
-        out[str(hunt_id)] = (
+        out[str(hunt_id)] = OutcomeInputs(
             findings if isinstance(findings, list) else [],
             str(narrative or body.get("narrative") or ""),
+            body.get("assessment"),
         )
     return out
 

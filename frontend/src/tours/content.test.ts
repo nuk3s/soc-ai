@@ -3,7 +3,17 @@
 // reader: the owner reviews content.ts, and the avoid-ai-writing skill runs
 // over it in detect mode before a commit.
 import { describe, expect, it } from 'vitest';
-import { ALL_TOURS, PAGE_TOURS, WELCOME_TOUR, pageTourFor, tourById } from './content';
+import {
+  ALERTS_TOUR,
+  ALL_TOURS,
+  INVESTIGATION_TOUR,
+  NEEDS_YOU_TOUR,
+  PAGE_TOURS,
+  STATUS_TOUR,
+  WELCOME_TOUR,
+  pageTourFor,
+  tourById,
+} from './content';
 import type { Tour } from './types';
 
 const BANNED: RegExp[] = [
@@ -116,6 +126,40 @@ describe('tour content', () => {
     }
   });
 
+  // The outcome chart now leads the Alerts page, and Setup health leads the
+  // operator panels of Status. Both came from the Dashboard, and its tour
+  // explained both. Each tour names its new panel, and each version moved, so
+  // a returning operator sees the tour again (design refresh review, R28 and
+  // R30).
+  it('names the panels that the Dashboard handed to Alerts and Status', () => {
+    const body = (t: Tour, anchor: string) => t.steps.find((s) => s.anchor === anchor)?.body ?? '';
+    expect(body(ALERTS_TOUR, 'alerts-outcomes')).toContain('sets the filter of the list');
+    expect(body(STATUS_TOUR, 'status-setup-health')).toContain(
+      'Re-check runs the checks now and ignores the 10 minute cache.',
+    );
+    expect(ALERTS_TOUR.version).toBeGreaterThanOrEqual(2);
+    expect(STATUS_TOUR.version).toBeGreaterThanOrEqual(2);
+    // The chart leads the Alerts page, so its step follows the header.
+    expect(ALERTS_TOUR.steps.map((s) => s.anchor).slice(0, 2)).toEqual(['alerts-header', 'alerts-outcomes']);
+    // NEGATIVE CONTROL. The steps that pin owner rules stay: Acknowledge
+    // writes with no confirm, and the window of Bulk Investigate.
+    expect(body(ALERTS_TOUR, 'alerts-select')).toContain('Acknowledge writes to Security Onion with no confirm.');
+    expect(body(ALERTS_TOUR, 'alerts-header')).toContain('The page time filter does not change this window.');
+  });
+
+  // Review of the design refresh, R36 and X8. The page, the breadcrumb and the
+  // row control name the page "Investigation". The first step of its tour
+  // named it "Investigation report".
+  it('names the investigation page Investigation, as the page does', () => {
+    const header = INVESTIGATION_TOUR.steps.find((s) => s.anchor === 'investigation-header');
+    expect(header?.title).toBe('Investigation');
+    for (const s of INVESTIGATION_TOUR.steps) {
+      expect(`${s.title} ${s.body}`).not.toMatch(/\breport\b/i);
+    }
+    // NEGATIVE CONTROL. The step keeps the facts of the header.
+    expect(header?.body).toContain('The header shows the name and the id of the investigation, its status and its duration.');
+  });
+
   it('gives every tour a unique id and a positive version', () => {
     const ids = ALL_TOURS.map((t) => t.id);
     expect(new Set(ids).size).toBe(ids.length);
@@ -142,7 +186,8 @@ describe('tour content', () => {
 
   it('maps every in-shell route to its page tour', () => {
     const cases: [string, string][] = [
-      ['/dashboard', 'dashboard'],
+      ['/needs-you', 'needs-you'],
+      ['/campaigns/7', 'campaign'],
       ['/alerts', 'alerts'],
       ['/investigations', 'investigations'],
       ['/investigation/01J0000000000000000000000', 'investigation'],
@@ -160,6 +205,19 @@ describe('tour content', () => {
     ];
     for (const [path, id] of cases) expect(pageTourFor(path)?.id, path).toBe(id);
     expect(pageTourFor('/no-such-page')).toBeUndefined();
+  });
+
+  // Each tab of the Hunt Console has its own tour (design refresh review,
+  // R13 and R41).
+  it('maps each tab of the Hunt Console to the tour of that tab', () => {
+    expect(pageTourFor('/hunts', '')?.id).toBe('hunts');
+    expect(pageTourFor('/hunts', '?tab=leads')?.id).toBe('hunts');
+    expect(pageTourFor('/hunts', '?tab=hunts&kind=chat')?.id).toBe('hunts-tab-hunts');
+    expect(pageTourFor('/hunts', '?tab=analytics&hits=unread')?.id).toBe('hunts-tab-analytics');
+    // NEGATIVE CONTROL. A tab parameter on a page with one tour keeps that
+    // tour, and a tour of a tab never answers for another page.
+    expect(pageTourFor('/alerts', '?tab=hunts')?.id).toBe('alerts');
+    expect(pageTourFor('/hunts/01J0000000000000000000000', '?tab=hunts')?.id).toBe('hunt');
   });
 
   it('catches the faults it names', () => {
@@ -181,5 +239,15 @@ describe('tour content', () => {
     for (const want of ['lowercase', 'punctuation', 'capital', 'em or en dash', 'exclamation', 'banned word', 'cap 20']) {
       expect(problems).toContain(want);
     }
+  });
+});
+
+// Walk 3 (2026-12-06, shell-x9): step 1 of the Needs you tour named two
+// counts, and the header of the page holds one count.
+describe('the Needs you tour', () => {
+  it('names the one count of the header in step 1', () => {
+    const body = NEEDS_YOU_TOUR.steps[0].body;
+    expect(body).not.toMatch(/two counts/);
+    expect(body).toContain('The header states the count.');
   });
 });

@@ -61,6 +61,18 @@ export function stateWaits(c: {
   return (s === 'open' || s === 'ended') && c.decision === null;
 }
 
+/** True when a list row holds something that waits on the analyst: the
+ *  campaign has no decision, or an investigation is beyond its
+ *  authorization. A row with a count of 0, and a row of an earlier server
+ *  with no count, wait only on a decision. */
+export function rowWaits(row: {
+  status: CampaignStatus;
+  decision?: CampaignDecision | CampaignDecisionType | null;
+  beyond?: number | null;
+}): boolean {
+  return decisionState(row) === 'waits' || (isActiveCampaign(row.status) && (row.beyond ?? 0) > 0);
+}
+
 /** The newest acknowledgement that followed the decision that stands. An
  *  acknowledgement of an earlier close, before the campaign opened again,
  *  does not count. */

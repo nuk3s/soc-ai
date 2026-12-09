@@ -14,7 +14,6 @@ import {
   CHIP_SUBJECT_HUNT,
   SUBJECT_FINDING,
   SUBJECT_HUNT_CONTEXT,
-  SUBJECT_OBJECTIVE,
   SUBJECT_OBJECTIVE_CONTEXT,
 } from '../lib/tooltips';
 import type { Investigation as Inv } from '../lib/types';
@@ -87,14 +86,21 @@ const judged = (): Inv => inv({ subject: { ...inv().subject!, judges: 'finding' 
 describe('an investigation that judges one finding', () => {
   it('names the finding as the subject when the run judges it', () => {
     mount(judged());
-    // K3: the finding by its number and title, with no code label.
-    expect(screen.getByTestId('promoted-finding').textContent).toContain(
-      'Finding 2: HTTP service executes id command as root',
-    );
+    // K3: the finding by its number, with no code label. The title of the
+    // brief is the title of the finding, and the block does not repeat it
+    // (system-5: the title showed three times in 300 px).
+    // Review N3: one line names the finding, the hunt and its lead.
+    expect(screen.getByTestId('promoted-line').textContent).toBe('Finding 2 from the hunt of lead 16.Open the hunt');
+    expect(screen.getByTestId('promoted-hunt-link').getAttribute('href')).toBe('/hunts/H1');
+    expect(screen.queryByTestId('verdict-lead')).toBeNull();
+    expect(screen.queryByTestId('promoted-from-hunt')).toBeNull();
+    expect(screen.getByTestId('investigation-page-title').textContent).toBe('HTTP service executes id command as root');
+    expect(within(screen.getByTestId('investigation-brief')).getAllByText(/HTTP service executes id command as root/)).toHaveLength(1);
     expect(screen.getByText('Context: hunt').getAttribute('title')).toBe(SUBJECT_HUNT_CONTEXT);
     expect(screen.queryByText('Subject: hunt')).toBeNull();
     expect(screen.getByTestId('subject-promoted').textContent).toBe('subject');
-    expect(screen.getByTestId('verdict-subject').getAttribute('title')).toBe(SUBJECT_FINDING);
+    expect(screen.getByText('Finding 2').getAttribute('title')).toBe(SUBJECT_FINDING);
+    expect(screen.queryByTestId('verdict-subject')).toBeNull();
     fireEvent.click(screen.getByTestId('show-objective'));
     expect(screen.getByText(PROMPT).getAttribute('title')).toBe(SUBJECT_OBJECTIVE_CONTEXT);
   });
@@ -103,9 +109,10 @@ describe('an investigation that judges one finding', () => {
     const note = 'The text names web-2. The hosts of this finding do not include web-2.';
     mount(inv({ promotedFinding: { ...inv().promotedFinding!, nameNote: note } }));
     const block = screen.getByTestId('promoted-finding');
+    fireEvent.click(within(block).getByRole('button', { name: 'The finding' }));
     expect(within(block).getByTestId('finding-name-note')).toHaveTextContent(note);
     // The model text stays as it is.
-    expect(block).toHaveTextContent('HTTP service executes id command as root');
+    expect(block).toHaveTextContent('The response from 192.0.2.40 holds uid=0.');
   });
 
   it('shows no name note for a finding with none (NEGATIVE CONTROL)', () => {
@@ -132,13 +139,12 @@ describe('an investigation that judges one finding', () => {
         },
       }),
     );
-    expect(screen.getByTestId('promoted-finding').textContent).toBe(
-      'Finding 2: HTTP service executes id command as root',
-    );
-    expect(screen.getByTestId('verdict-subject').textContent).toBe(
-      'Finding 2: HTTP service executes id command as root',
-    );
-    expect(screen.getByTestId('verdict-subject').getAttribute('title')).toBe(SUBJECT_FINDING);
+    // No paragraph and no evidence, so no fold.
+    expect(screen.getByTestId('promoted-finding').textContent).toBe('Finding 2 from the hunt of lead 16.Open the hunt');
+    expect(screen.queryByTestId('promoted-finding-fold')).toBeNull();
+    expect(screen.getByTestId('investigation-page-title').textContent).toBe('HTTP service executes id command as root');
+    expect(screen.queryByTestId('verdict-subject')).toBeNull();
+    expect(screen.getByText('Finding 2').getAttribute('title')).toBe(SUBJECT_FINDING);
     expect(screen.getByTestId('subject-promoted').textContent).toBe('subject');
     expect(screen.queryByTestId('promoted-direction')).toBeNull();
     expect(screen.queryByTestId('promoted-hosts')).toBeNull();
@@ -151,18 +157,22 @@ describe('a promoted investigation', () => {
     // A legacy row: no `judges` key. The run judged the whole hunt.
     mount(inv());
     const panel = screen.getByTestId('promoted-finding');
-    expect(panel.textContent).toContain('Promoted finding 2: HTTP service executes id command as root');
+    expect(screen.getByTestId('promoted-line').textContent).toBe('Promoted finding 2 from the hunt of lead 16.Open the hunt');
+    // The paragraph and the evidence are in a closed fold (review N3).
+    expect(within(panel).queryByText('The response from 192.0.2.40 holds uid=0.')).toBeNull();
+    expect(screen.queryByTestId('promoted-evidence')).toBeNull();
+    fireEvent.click(within(panel).getByRole('button', { name: 'The finding' }));
+    expect(within(panel).getByText(/holds uid=0/)).toBeTruthy();
     expect(screen.getByText('Subject: hunt').getAttribute('title')).toBe(CHIP_SUBJECT_HUNT);
     expect(screen.getByTestId('subject-promoted').textContent).toBe('promoted');
-    expect(screen.getByTestId('verdict-subject').getAttribute('title')).toBe(SUBJECT_OBJECTIVE);
+    // The finding block names the subject. The first sentence of the
+    // objective shows only on a hunt run with no finding.
+    expect(screen.queryByTestId('verdict-subject')).toBeNull();
     expect(within(screen.getByTestId('promoted-direction')).getAllByTestId('entity-link').map((a) => a.textContent)).toEqual([
       '198.51.100.30',
       '192.0.2.40',
     ]);
     expect(within(screen.getByTestId('promoted-evidence')).getAllByRole('button').length).toBe(2);
-    expect(screen.getByTestId('verdict-subject').textContent).toBe(
-      'Promoted finding 2: HTTP service executes id command as root',
-    );
     expect(screen.getByTestId('subject-promoted')).toBeTruthy();
   });
 
@@ -173,17 +183,59 @@ describe('a promoted investigation', () => {
     expect(screen.getByText(PROMPT)).toBeTruthy();
   });
 
+  // QU4 (usability study 2026-11-22, B5). The finding names the internal
+  // machine, and the anchor flow goes out from it. The block shows the flow.
+  it('shows the direction of the anchor flow, the rule of the Investigations list', () => {
+    mount(
+      inv({
+        promotedFinding: {
+          ...inv().promotedFinding!,
+          attacker: '198.51.100.30',
+          victim: '192.0.2.40',
+          source: '192.0.2.40',
+          target: '198.51.100.30',
+        },
+      }),
+    );
+    expect(within(screen.getByTestId('promoted-direction')).getAllByTestId('entity-link').map((a) => a.textContent)).toEqual([
+      '192.0.2.40',
+      '198.51.100.30',
+    ]);
+  });
+
+  it('shows no arrow when the run holds no flow direction (NEGATIVE CONTROL)', () => {
+    // The finding still names an attacker and a victim. The page draws no
+    // arrow from them.
+    mount(inv({ promotedFinding: { ...inv().promotedFinding!, source: null, target: null } }));
+    expect(screen.queryByTestId('promoted-direction')).toBeNull();
+    expect(screen.getByTestId('promoted-hosts').textContent).toContain('Hosts the finding names:');
+  });
+
   it('lists the hosts when the finding states no direction', () => {
     mount(inv({ promotedFinding: { ...inv().promotedFinding!, attacker: null, victim: null } }));
     expect(screen.queryByTestId('promoted-direction')).toBeNull();
     expect(screen.getByTestId('promoted-hosts').textContent).toContain('Hosts the finding names:');
   });
 
-  it('control: a hunt subject with no promoted finding keeps its objective open', () => {
+  it('control: a one-line objective with no promoted finding shows whole, with no fold', () => {
     mount(inv({ promotedFinding: null }));
     expect(screen.queryByTestId('promoted-finding')).toBeNull();
     expect(screen.queryByTestId('show-objective')).toBeNull();
-    expect(screen.getAllByText(PROMPT).length).toBeGreaterThan(0);
+    expect(screen.getByTestId('subject-objective-lead').textContent).toBe(PROMPT);
     expect(screen.getByText('Subject: hunt')).toBeTruthy();
+  });
+
+  // Review 2026-12-05, shell-f13: the raw prompt of a lead hunt folds behind
+  // its first paragraph, as on the hunt page.
+  it('folds a long objective behind its first paragraph', () => {
+    const objective = '[lead 10] Investigate 10.1.10.40.\n- lead 13 on 10.99.0.20: same analytic within 24 h\n' + PROMPT;
+    const base = inv({ promotedFinding: null });
+    mount({ ...base, subject: { ...base.subject!, objective } } as Inv);
+    expect(screen.getByTestId('subject-objective-lead').textContent).toBe('Investigate 10.1.10.40.');
+    expect(screen.queryByTestId('subject-objective')).toBeNull();
+    expect(screen.queryByText(/get_event_raw/)).toBeNull();
+    fireEvent.click(screen.getByTestId('show-objective'));
+    expect(screen.getByTestId('subject-objective').textContent).toContain('get_event_raw');
+    expect(screen.queryByTestId('subject-objective-lead')).toBeNull();
   });
 });

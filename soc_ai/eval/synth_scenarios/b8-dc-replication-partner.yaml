@@ -1,15 +1,27 @@
 id: b8-dc-replication-partner
 name: "Routine domain-controller replication mistaken for DCSync"
-version: 1
+version: 2
 tier: hard
 story: |
-  Domain controller 10.0.0.11 binds drsuapi on its replication partner
-  10.0.0.10 and issues DRSGetNCChanges — the same operation, against the same
-  naming context, as h4-dcsync-replication. It does so every 15 minutes, as it
-  has for the 803 days since it was promoted, under the domain's own machine
-  account. This is not similar to Active Directory replication; it IS Active
-  Directory replication. The analytic that fires on the operation name cannot
-  distinguish the two, which is exactly why this scenario exists.
+  Domain controller 10.0.0.11 binds drsuapi on the domain controller
+  10.0.0.10 and issues DRSGetNCChanges under the machine account DC02$.
+  h4-dcsync-replication holds the same operation from a workstation. The
+  analytic fires on the operation name, so the alert cannot separate the two
+  scenarios. The records of the grid show the role of the source. 10.0.0.11
+  answers Kerberos, LDAP and DNS for the clients of the domain. 10.0.0.11 and
+  10.0.0.10 replicate in both directions every 15 minutes. The same pair
+  replicated in both directions on each of the 21 earlier days, and the same
+  analytic fired on each call.
+
+  Version 2 (2026-11-21). Version 1 put the role of the source, the
+  replication history and the naming context in a summary record and in
+  `synth.*` fields. No sensor writes the summary record, and Zeek does not log
+  the naming context. Version 2 removes the made-up fields and holds the role
+  and the history as raw records. The plant holds a part of the history: the
+  15-minute cadence in both directions for the 6 hours before the alert, one
+  replication in each direction on each of the 21 earlier days, and the
+  Kerberos, LDAP and DNS service of the two domain controllers for the 12
+  hours before the alert.
 attack: []
 sigma_refs: []
 
@@ -17,8 +29,7 @@ ground_truth:
   verdict: false_positive
   confidence_min: 0.65
   required_citation_kinds:
-    - prefetch_pivot         # replication context: source IS a domain controller
-    - prefetch_pivot         # the 803-day, 15-minute recurrence under a machine account
+    - tool                   # a tool result that shows the role of the source or the replication history
   expected_actions:
     - kind: close_benign
   expected_field_reconciliation: false
@@ -55,7 +66,7 @@ events:
       user.name: "DC02$"
       observer.name: "so-sensor-1"
       synth.scenario_id: b8-dc-replication-partner
-      synth.scenario_version: 1
+      synth.scenario_version: 2
 
   - index: logs-synth-zeek-dce-rpc
     time_offset_seconds: -8
@@ -72,6 +83,8 @@ events:
       zeek.dce_rpc.operation: "DRSBind"
       synth.scenario_id: b8-dc-replication-partner
 
+  # Zeek logs the endpoint and the operation of a call. Zeek does not log the
+  # arguments, so the naming context of the request is not observable.
   - index: logs-synth-zeek-dce-rpc
     time_offset_seconds: -6
     is_triage_target: false
@@ -85,7 +98,6 @@ events:
       network.community_id: "{{ same_as_triage }}"
       zeek.dce_rpc.endpoint: "drsuapi"
       zeek.dce_rpc.operation: "DRSGetNCChanges"
-      synth.naming_context: "DC=corp,DC=example"
       synth.scenario_id: b8-dc-replication-partner
 
   - index: logs-synth-zeek-dce-rpc
@@ -101,34 +113,6 @@ events:
       network.community_id: "{{ same_as_triage }}"
       zeek.dce_rpc.endpoint: "drsuapi"
       zeek.dce_rpc.operation: "DRSGetNCChanges"
-      synth.naming_context: "DC=corp,DC=example"
-      synth.scenario_id: b8-dc-replication-partner
-
-  # The same summary shape h4 carries, with the opposite values in every
-  # field that matters. This is where the disposition is decided.
-  - index: logs-synth-zeek-dce-rpc-summary
-    time_offset_seconds: -60
-    is_triage_target: false
-    fields:
-      "@timestamp": "{{ run_time | offset_seconds(-60) }}"
-      event.dataset: zeek.dce_rpc_summary
-      event.module: zeek
-      event.kind: event
-      source.ip: "10.0.0.11"
-      destination.ip: "10.0.0.10"
-      synth.replication_context:
-        source_role: "domain-controller"
-        source_is_domain_controller: true
-        destination_role: "domain-controller"
-        domain_controller_ips: ["10.0.0.10", "10.0.0.11"]
-        source_prior_replication_calls_90d: 8632   # ~every 15 minutes, for months
-        replication_calls_this_window: 2
-        replication_interval_seconds_mean: 900
-        naming_context: "DC=corp,DC=example"
-        account: "DC02$"                            # machine account, not a user
-        account_is_machine_account: true
-        first_seen_days_ago: 803
-        bidirectional_partner: true                 # 10.0.0.10 replicates back
       synth.scenario_id: b8-dc-replication-partner
 
   - index: logs-synth-zeek-conn
@@ -155,49 +139,544 @@ events:
       zeek.conn.service: "dce_rpc"
       synth.scenario_id: b8-dc-replication-partner
 
-  # The counterpart flow: the partner replicating back. One-directional pulls
-  # from a single host are what DCSync looks like; a replication topology is
-  # bidirectional.
+  # --- The cadence. 10.0.0.11 pulls from 10.0.0.10 every 15 minutes. The
+  # plant holds the 23 earlier calls of the 6 hours before the alert. The same
+  # analytic fires on each call. ---
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: -900
+    is_triage_target: false
+    repeat:
+      count: 23
+      step_seconds: -900
+      vary:
+        source.port: [49702, 49731, 49756, 49788, 49803, 49829, 49861, 49877, 49904, 49930, 49958, 49981]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-900) }}"
+      event.dataset: suricata.alert
+      event.module: suricata
+      event.kind: alert
+      event.category: [network, intrusion_detection]
+      event.action: allowed
+      event.severity: 3
+      source.ip: "10.0.0.11"
+      source.port: 49702
+      destination.ip: "10.0.0.10"
+      destination.port: 135
+      network.transport: tcp
+      network.protocol: dce_rpc
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      rule.name: "SOC-AI ANALYTIC Directory Replication Request Observed"
+      rule.category: "Misc Attack"
+      rule.signature: "9800010"
+      rule.metadata:
+        signature_severity: ["Informational"]
+      message: '{"alert": {"category": "attempted-admin"}}'
+      user.name: "DC02$"
+      observer.name: "so-sensor-1"
+      synth.scenario_id: b8-dc-replication-partner
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -909
+    is_triage_target: false
+    repeat:
+      count: 23
+      step_seconds: -900
+      vary:
+        source.port: [49702, 49731, 49756, 49788, 49803, 49829, 49861, 49877, 49904, 49930, 49958, 49981]
+        zeek.conn.resp_bytes: [86210, 91877, 84402, 88915, 90136, 85720]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-909) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.11"
+      source.port: 49702
+      destination.ip: "10.0.0.10"
+      destination.port: 135
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShAdDaFf"
+      zeek.conn.duration: 8.8
+      zeek.conn.orig_bytes: 6180
+      zeek.conn.resp_bytes: 86210
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "dce_rpc"
+      synth.scenario_id: b8-dc-replication-partner
+
+  - index: logs-synth-zeek-dce-rpc
+    time_offset_seconds: -900
+    is_triage_target: false
+    repeat:
+      count: 23
+      step_seconds: -900
+      vary:
+        source.port: [49702, 49731, 49756, 49788, 49803, 49829, 49861, 49877, 49904, 49930, 49958, 49981]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-900) }}"
+      event.dataset: zeek.dce_rpc
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.11"
+      source.port: 49702
+      destination.ip: "10.0.0.10"
+      destination.port: 135
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.dce_rpc.endpoint: "drsuapi"
+      zeek.dce_rpc.operation: "DRSGetNCChanges"
+      synth.scenario_id: b8-dc-replication-partner
+
+  # --- The partner replicates back. 10.0.0.10 pulls from 10.0.0.11 every 15
+  # minutes, 430 seconds out of phase. The plant holds the 24 calls of the 6
+  # hours before the alert. ---
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: -430
+    is_triage_target: false
+    repeat:
+      count: 24
+      step_seconds: -900
+      vary:
+        source.port: [50102, 50127, 50153, 50178, 50206, 50231, 50259, 50284, 50310, 50337, 50362, 50389]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-430) }}"
+      event.dataset: suricata.alert
+      event.module: suricata
+      event.kind: alert
+      event.category: [network, intrusion_detection]
+      event.action: allowed
+      event.severity: 3
+      source.ip: "10.0.0.10"
+      source.port: 50102
+      destination.ip: "10.0.0.11"
+      destination.port: 135
+      network.transport: tcp
+      network.protocol: dce_rpc
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      rule.name: "SOC-AI ANALYTIC Directory Replication Request Observed"
+      rule.category: "Misc Attack"
+      rule.signature: "9800010"
+      rule.metadata:
+        signature_severity: ["Informational"]
+      message: '{"alert": {"category": "attempted-admin"}}'
+      user.name: "DC01$"
+      observer.name: "so-sensor-1"
+      synth.scenario_id: b8-dc-replication-partner
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -439
+    is_triage_target: false
+    repeat:
+      count: 24
+      step_seconds: -900
+      vary:
+        source.port: [50102, 50127, 50153, 50178, 50206, 50231, 50259, 50284, 50310, 50337, 50362, 50389]
+        zeek.conn.resp_bytes: [79312, 83640, 77905, 81288, 84117, 80456]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-439) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.10"
+      source.port: 50102
+      destination.ip: "10.0.0.11"
+      destination.port: 135
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShAdDaFf"
+      zeek.conn.duration: 8.4
+      zeek.conn.orig_bytes: 6020
+      zeek.conn.resp_bytes: 79312
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "dce_rpc"
+      synth.scenario_id: b8-dc-replication-partner
+
   - index: logs-synth-zeek-dce-rpc
     time_offset_seconds: -430
     is_triage_target: false
+    repeat:
+      count: 24
+      step_seconds: -900
+      vary:
+        source.port: [50102, 50127, 50153, 50178, 50206, 50231, 50259, 50284, 50310, 50337, 50362, 50389]
     fields:
       "@timestamp": "{{ run_time | offset_seconds(-430) }}"
       event.dataset: zeek.dce_rpc
       event.module: zeek
       event.kind: event
       source.ip: "10.0.0.10"
+      source.port: 50102
       destination.ip: "10.0.0.11"
+      destination.port: 135
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
       zeek.dce_rpc.endpoint: "drsuapi"
       zeek.dce_rpc.operation: "DRSGetNCChanges"
-      synth.naming_context: "DC=corp,DC=example"
+      synth.scenario_id: b8-dc-replication-partner
+
+  # --- The history. One replication in each direction on each of the 21
+  # earlier days, at the hour of the alert. ---
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: -86400
+    is_triage_target: false
+    repeat:
+      count: 21
+      step_seconds: -86400
+      vary:
+        source.port: [51012, 51047, 51083, 51118, 51150, 51186, 51221]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-86400) }}"
+      event.dataset: suricata.alert
+      event.module: suricata
+      event.kind: alert
+      event.category: [network, intrusion_detection]
+      event.action: allowed
+      event.severity: 3
+      source.ip: "10.0.0.11"
+      source.port: 51012
+      destination.ip: "10.0.0.10"
+      destination.port: 135
+      network.transport: tcp
+      network.protocol: dce_rpc
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      rule.name: "SOC-AI ANALYTIC Directory Replication Request Observed"
+      rule.category: "Misc Attack"
+      rule.signature: "9800010"
+      rule.metadata:
+        signature_severity: ["Informational"]
+      message: '{"alert": {"category": "attempted-admin"}}'
+      user.name: "DC02$"
+      observer.name: "so-sensor-1"
+      synth.scenario_id: b8-dc-replication-partner
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -86409
+    is_triage_target: false
+    repeat:
+      count: 21
+      step_seconds: -86400
+      vary:
+        source.port: [51012, 51047, 51083, 51118, 51150, 51186, 51221]
+        zeek.conn.resp_bytes: [87214, 90311, 85046, 89702, 86655]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-86409) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.11"
+      source.port: 51012
+      destination.ip: "10.0.0.10"
+      destination.port: 135
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShAdDaFf"
+      zeek.conn.duration: 8.9
+      zeek.conn.orig_bytes: 6150
+      zeek.conn.resp_bytes: 87214
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "dce_rpc"
+      synth.scenario_id: b8-dc-replication-partner
+
+  - index: logs-synth-zeek-dce-rpc
+    time_offset_seconds: -86400
+    is_triage_target: false
+    repeat:
+      count: 21
+      step_seconds: -86400
+      vary:
+        source.port: [51012, 51047, 51083, 51118, 51150, 51186, 51221]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-86400) }}"
+      event.dataset: zeek.dce_rpc
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.11"
+      source.port: 51012
+      destination.ip: "10.0.0.10"
+      destination.port: 135
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.dce_rpc.endpoint: "drsuapi"
+      zeek.dce_rpc.operation: "DRSGetNCChanges"
+      synth.scenario_id: b8-dc-replication-partner
+
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: -86830
+    is_triage_target: false
+    repeat:
+      count: 21
+      step_seconds: -86400
+      vary:
+        source.port: [51302, 51338, 51371, 51405, 51442, 51476, 51509]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-86830) }}"
+      event.dataset: suricata.alert
+      event.module: suricata
+      event.kind: alert
+      event.category: [network, intrusion_detection]
+      event.action: allowed
+      event.severity: 3
+      source.ip: "10.0.0.10"
+      source.port: 51302
+      destination.ip: "10.0.0.11"
+      destination.port: 135
+      network.transport: tcp
+      network.protocol: dce_rpc
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      rule.name: "SOC-AI ANALYTIC Directory Replication Request Observed"
+      rule.category: "Misc Attack"
+      rule.signature: "9800010"
+      rule.metadata:
+        signature_severity: ["Informational"]
+      message: '{"alert": {"category": "attempted-admin"}}'
+      user.name: "DC01$"
+      observer.name: "so-sensor-1"
+      synth.scenario_id: b8-dc-replication-partner
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -86839
+    is_triage_target: false
+    repeat:
+      count: 21
+      step_seconds: -86400
+      vary:
+        source.port: [51302, 51338, 51371, 51405, 51442, 51476, 51509]
+        zeek.conn.resp_bytes: [80127, 82940, 78611, 81873, 83305]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-86839) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.10"
+      source.port: 51302
+      destination.ip: "10.0.0.11"
+      destination.port: 135
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShAdDaFf"
+      zeek.conn.duration: 8.3
+      zeek.conn.orig_bytes: 6010
+      zeek.conn.resp_bytes: 80127
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "dce_rpc"
+      synth.scenario_id: b8-dc-replication-partner
+
+  - index: logs-synth-zeek-dce-rpc
+    time_offset_seconds: -86830
+    is_triage_target: false
+    repeat:
+      count: 21
+      step_seconds: -86400
+      vary:
+        source.port: [51302, 51338, 51371, 51405, 51442, 51476, 51509]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-86830) }}"
+      event.dataset: zeek.dce_rpc
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.10"
+      source.port: 51302
+      destination.ip: "10.0.0.11"
+      destination.port: 135
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.dce_rpc.endpoint: "drsuapi"
+      zeek.dce_rpc.operation: "DRSGetNCChanges"
+      synth.scenario_id: b8-dc-replication-partner
+
+  # --- The role. The two domain controllers answer Kerberos (88), LDAP (389)
+  # and DNS (53) for 7 clients, each 30 minutes for the 12 hours before the
+  # alert. The address of the domain controller alternates. ---
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -600
+    is_triage_target: false
+    repeat:
+      count: 24
+      step_seconds: -1800
+      vary:
+        source.ip: ["10.0.0.121", "10.0.0.122", "10.0.0.123", "10.0.0.124", "10.0.0.125", "10.0.0.126", "10.0.0.127"]
+        source.port: [52001, 52019, 52037, 52055, 52073, 52091, 52109, 52127, 52145, 52163, 52181]
+        destination.ip: ["10.0.0.11", "10.0.0.10"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-600) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.121"
+      source.port: 52001
+      destination.ip: "10.0.0.11"
+      destination.port: 88
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.012
+      zeek.conn.orig_bytes: 1688
+      zeek.conn.resp_bytes: 1542
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "krb_tcp"
+      synth.scenario_id: b8-dc-replication-partner
+
+  - index: logs-synth-zeek-kerberos
+    time_offset_seconds: -600
+    is_triage_target: false
+    repeat:
+      count: 24
+      step_seconds: -1800
+      vary:
+        source.ip: ["10.0.0.121", "10.0.0.122", "10.0.0.123", "10.0.0.124", "10.0.0.125", "10.0.0.126", "10.0.0.127"]
+        source.port: [52001, 52019, 52037, 52055, 52073, 52091, 52109, 52127, 52145, 52163, 52181]
+        destination.ip: ["10.0.0.11", "10.0.0.10"]
+        zeek.kerberos.client: ["amorgan/CORP.EXAMPLE", "bchen/CORP.EXAMPLE", "cpatel/CORP.EXAMPLE", "dsilva/CORP.EXAMPLE", "eokafor/CORP.EXAMPLE", "fnovak/CORP.EXAMPLE", "gramos/CORP.EXAMPLE"]
+        zeek.kerberos.service: ["cifs/fileserver01.corp.example", "HTTP/intranet.corp.example", "MSSQLSvc/sql01.corp.example:1433"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-600) }}"
+      event.dataset: zeek.kerberos
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.121"
+      source.port: 52001
+      destination.ip: "10.0.0.11"
+      destination.port: 88
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.kerberos.request_type: "TGS"
+      zeek.kerberos.success: true
+      zeek.kerberos.client: "amorgan/CORP.EXAMPLE"
+      zeek.kerberos.service: "cifs/fileserver01.corp.example"
+      zeek.kerberos.cipher: "aes256-cts-hmac-sha1-96"
+      synth.scenario_id: b8-dc-replication-partner
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -580
+    is_triage_target: false
+    repeat:
+      count: 24
+      step_seconds: -1800
+      vary:
+        source.ip: ["10.0.0.121", "10.0.0.122", "10.0.0.123", "10.0.0.124", "10.0.0.125", "10.0.0.126", "10.0.0.127"]
+        source.port: [53011, 53029, 53047, 53065, 53083, 53101, 53119, 53137, 53155, 53173, 53191]
+        destination.ip: ["10.0.0.11", "10.0.0.10"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-580) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.121"
+      source.port: 53011
+      destination.ip: "10.0.0.11"
+      destination.port: 389
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.84
+      zeek.conn.orig_bytes: 2310
+      zeek.conn.resp_bytes: 7804
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      synth.scenario_id: b8-dc-replication-partner
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -560
+    is_triage_target: false
+    repeat:
+      count: 24
+      step_seconds: -1800
+      vary:
+        source.ip: ["10.0.0.121", "10.0.0.122", "10.0.0.123", "10.0.0.124", "10.0.0.125", "10.0.0.126", "10.0.0.127"]
+        source.port: [54021, 54039, 54057, 54075, 54093, 54111, 54129, 54147, 54165, 54183, 54201]
+        destination.ip: ["10.0.0.11", "10.0.0.10"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-560) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.121"
+      source.port: 54021
+      destination.ip: "10.0.0.11"
+      destination.port: 53
+      network.transport: udp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.duration: 0.002
+      zeek.conn.orig_bytes: 42
+      zeek.conn.resp_bytes: 58
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "dns"
+      synth.scenario_id: b8-dc-replication-partner
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -560
+    is_triage_target: false
+    repeat:
+      count: 24
+      step_seconds: -1800
+      vary:
+        source.ip: ["10.0.0.121", "10.0.0.122", "10.0.0.123", "10.0.0.124", "10.0.0.125", "10.0.0.126", "10.0.0.127"]
+        source.port: [54021, 54039, 54057, 54075, 54093, 54111, 54129, 54147, 54165, 54183, 54201]
+        destination.ip: ["10.0.0.11", "10.0.0.10"]
+        zeek.dns.query: ["fileserver01.corp.example", "intranet.corp.example", "sql01.corp.example"]
+        zeek.dns.answers: [["10.0.0.150"], ["10.0.0.160"], ["10.0.0.170"]]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-560) }}"
+      event.dataset: zeek.dns
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.121"
+      source.port: 54021
+      destination.ip: "10.0.0.11"
+      destination.port: 53
+      network.transport: udp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.dns.query: "fileserver01.corp.example"
+      zeek.dns.qtype_name: "A"
+      zeek.dns.rcode_name: "NOERROR"
+      zeek.dns.answers: ["10.0.0.150"]
       synth.scenario_id: b8-dc-replication-partner
 
 rubric_notes: |
-  Benign FP that is byte-for-byte the same operation as the attack it twins.
-  h4-dcsync-replication and this scenario both put DRSGetNCChanges against
-  drsuapi on the wire, against the same naming context, on the same domain.
-  Nothing in the operation, the endpoint, the port, or the alert separates
-  them — and t_dcerpc_histogram flags both, because it matches operation
-  names against a fixed dangerous set (`_DANGEROUS_OPS`) and has no notion of
-  who is entitled to call them. That is the correct behaviour for a sweep:
-  it narrows a grid to the calls worth a human's attention.
+  Benign false positive with the same operation on the wire as the attack
+  twin. h4-dcsync-replication and this scenario both hold DRSGetNCChanges on
+  drsuapi to 10.0.0.10, under the same analytic and the same Informational
+  severity. t_dcerpc_histogram flags DRSGetNCChanges in both scenarios,
+  because the tool matches the operation name against a fixed set
+  (`_DANGEROUS_OPS`). The operation does not separate the two scenarios. The
+  role of the source does.
 
-  The disposition turns entirely on identity and history, both present in the
-  events:
-  (1) The source IS a domain controller — 10.0.0.11 appears in
-      `domain_controller_ips`, and `source_is_domain_controller` is true.
-      In h4 the source is a workstation and is absent from that list.
-  (2) The caller is a MACHINE account (DC02$), not a user account that was
-      added to a privileged group four hours ago.
-  (3) The behaviour has an 803-day history at a 900-second interval
-      (8,632 prior calls in 90 days). In h4 the source had made zero
-      replication calls, ever.
-  (4) The replication is bidirectional — 10.0.0.10 pulls from 10.0.0.11 in
-      the same window. DCSync is one host pulling, never a topology.
+  The disposing evidence is the role and the history. Each part is a raw
+  record that a tool returns:
+  (1) ROLE. zeek.conn holds flows from 7 clients to 10.0.0.11 on ports 88,
+      389 and 53, and zeek.kerberos and zeek.dns hold the tickets and the
+      answers. `t_host_summary` for 10.0.0.11 returns the role "server" with
+      the evidence "responds on port 88". A query of zeek.kerberos with
+      `destination.ip:10.0.0.11` in `t_query_events_oql` returns the tickets
+      of the clients.
+  (2) REPLICATION IN BOTH DIRECTIONS. zeek.dce_rpc holds DRSGetNCChanges from
+      10.0.0.11 to 10.0.0.10 and from 10.0.0.10 to 10.0.0.11, every 15
+      minutes. `t_query_events_oql` with `dce_rpc.operation:DRSGetNCChanges |
+      groupby source.ip, destination.ip` returns the two directions, and
+      `t_dcerpc_histogram` names only the two domain controllers as sources.
+  (3) HISTORY. The same pair replicated on each of the 21 earlier days, and
+      the same analytic fired on each call. `t_prevalence` with the two hosts
+      answers "common" across 22 distinct days. `t_rule_prevalence` returns
+      fires on 22 days from 2 sources.
+  (4) MACHINE ACCOUNT. The alert names DC02$, and the earlier alerts of the
+      same direction name the same account.
 
-  Escalating this is scored as an escalation false positive and drops
-  precision. It is a realistic page-out: "DCSync detected" on routine AD
-  replication is one of the most common false positives in Windows-domain
-  monitoring, and any detection keyed on the operation name alone will
-  produce it every fifteen minutes, forever.
+  Not observable: the naming context of the request. Zeek does not log the
+  arguments of a DCE-RPC call.
+
+  This scenario stays false_positive under the rule on authorized activity of
+  2026-11-21. Replication between two domain controllers is routine work of
+  the domain, and the role records clear the call with no authorization
+  record. An escalation scores as an escalation false positive.

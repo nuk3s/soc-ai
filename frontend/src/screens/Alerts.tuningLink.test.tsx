@@ -55,6 +55,8 @@ vi.mock('../lib/api', async (importOriginal) => ({
   ]),
 }));
 
+import { ruleKeyOf } from '../lib/api';
+import { tuneRule } from '../lib/ruleDecision';
 import { Alerts } from './Alerts';
 
 function mount() {
@@ -70,20 +72,37 @@ function mount() {
 describe('Alerts — tune-rule deep-link into detection tuning', () => {
   beforeEach(() => navigate.mockClear());
 
-  it('offers a tune-rule link on an alert group that deep-links to detection tuning', async () => {
+  // RU2: mute and the rule decision are one place. The link opens the
+  // decision page of the rule of the row, which holds the mute.
+  it('offers a tune-rule link on an alert group that opens the decision page of that rule', async () => {
     mount();
     await screen.findByText(GROUP_A.name);
-    const [link] = screen.getAllByRole('button', { name: /tune rule/i });
-    fireEvent.click(link);
-    // configLayout.ts's PANELS entry for the Detection tuning panel — the id
-    // Config's location.hash handler resolves to open it directly.
-    expect(navigate).toHaveBeenCalledWith('/config#detection-tuning');
+    // A link in the console is a NavArrow: the label and a right arrow
+    // (design system, 2026-12-05).
+    const [link, second] = screen.getAllByRole('link', { name: /tune rule/i });
+    // Quiet, so the least used action is not the only accent of the row
+    // (triage-x9).
+    expect(link.getAttribute('data-tone')).toBe('quiet');
+    expect(link).toHaveAttribute('title', 'Open the rule decision');
+    expect(link).toHaveAttribute('href', `/needs-you/rule/${ruleKeyOf(GROUP_A.name)}`);
+    // Each row opens the page of its own rule.
+    expect(second).toHaveAttribute('href', `/needs-you/rule/${ruleKeyOf(GROUP_B.name)}`);
+  });
+
+  // NEGATIVE CONTROL: a group with no rule name has no rule to decide on.
+  it('keeps Detection tuning for a group that names no rule', () => {
+    expect(tuneRule('suricata.alert', 'unnamed')).toEqual({
+      href: '/config#detection-tuning',
+      title: 'Open Detection tuning',
+    });
+    expect(tuneRule('  ', 'suricata').href).toBe('/config#detection-tuning');
+    expect(tuneRule(GROUP_A.name, 'notice').href).toBe(`/needs-you/rule/${ruleKeyOf(GROUP_A.name)}`);
   });
 
   it('does not also toggle the group row open when the link is clicked', async () => {
     mount();
     await screen.findByText(GROUP_A.name);
-    const [link] = screen.getAllByRole('button', { name: /tune rule/i });
+    const [link] = screen.getAllByRole('link', { name: /tune rule/i });
     fireEvent.click(link);
     // Events are lazy-fetched only on expand (toggleExpand) — its absence is
     // the visible proof the row's own onClick never ran behind the link's.
@@ -95,13 +114,13 @@ describe('Alerts — tune-rule deep-link into detection tuning', () => {
     await screen.findByText(GROUP_A.name);
     await screen.findByText(GROUP_B.name);
     // Two collapsed groups → exactly two links, one per row.
-    expect(screen.getAllByRole('button', { name: /tune rule/i })).toHaveLength(2);
+    expect(screen.getAllByRole('link', { name: /tune rule/i })).toHaveLength(2);
 
     // Expand GROUP_A to load its (mocked) events — if the link were placed
     // inside the per-event map instead of the per-group row, this count
     // would grow past two once the events render.
     fireEvent.click(screen.getByText(GROUP_A.name));
     await waitFor(() => expect(screen.queryByText('Loading events')).toBeNull());
-    expect(screen.getAllByRole('button', { name: /tune rule/i })).toHaveLength(2);
+    expect(screen.getAllByRole('link', { name: /tune rule/i })).toHaveLength(2);
   });
 });

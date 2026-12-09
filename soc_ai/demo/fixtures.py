@@ -85,6 +85,13 @@ SEEDED_TABLES: tuple[str, ...] = (
     "internal_identifier",
     "rule_prior_decisions",
     "rule_decisions",
+    # The campaign decisions of the demo (scripts/demo/story_states.py). A
+    # seeded campaign row is withdrawn: the first rebuild after the seed
+    # revives it with its id and keeps its decision.
+    "authorized_activity",
+    "campaigns",
+    "campaign_changes",
+    "hunt_answers",
 )
 
 # A full ISO-8601 datetime, the only string shape the rebase moves. A date

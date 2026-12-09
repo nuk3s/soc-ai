@@ -5,7 +5,6 @@
 // page already fetched; the parent only mounts this when the hunt is complete
 // AND has findings, so a chart can never render from nothing.
 
-import { BarChart3, LineChart as LineChartIcon, Network, Server } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -20,11 +19,12 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { useMemo, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import type { HuntChart, HuntFinding, Severity } from '../lib/types';
 import { SEVERITY } from '../lib/tokens';
-import { huntGraphView } from '../lib/huntGraph';
+import { HUNT_COLOR, huntGraphView } from '../lib/huntGraph';
 import { mapCountLabel } from '../lib/tooltips';
+import { Fold } from './campaign/Fold';
 import { Graph } from './Graph';
 import { Panel, PanelHeader } from './Panel';
 
@@ -39,9 +39,33 @@ const SEV_COLOR: Record<string, string> = Object.fromEntries(
 
 // Category colors for the stacked breakdown: only 'threat' segments carry the
 // severity color — gaps and observations stay deliberately muted so a wall of
-// coverage statements never reads as red.
-const GAP_COLOR = '#6b7484'; // verdict-untriaged grey
-const OBS_COLOR = '#6b87a8'; // sev-low dim blue
+// coverage statements never reads as red. The map of the page wears the same
+// two colors (lib/huntGraph.ts). The observation had the color of a low
+// threat, so one color carried two meanings (O8).
+const GAP_COLOR = HUNT_COLOR.gap;
+const OBS_COLOR = HUNT_COLOR.observation;
+
+/** The mark of a finding on both charts: its color and its legend words. A
+ *  threat wears its severity color. A gap and an observation wear their own
+ *  color at every severity. One color has one meaning across the page (O8). */
+interface FindingMark {
+  swatch: string;
+  label: string;
+  /** Worst first: the threats by severity, then a gap, then an observation. */
+  rank: number;
+}
+const GAP_MARK: FindingMark = { swatch: GAP_COLOR, label: 'visibility gap', rank: 100 };
+const OBS_MARK: FindingMark = { swatch: OBS_COLOR, label: 'observation', rank: 101 };
+// One mark object per severity, so a set of marks holds each mark once.
+const THREAT_MARKS = new Map<string, FindingMark>();
+const threatMark = (sev: string): FindingMark => {
+  let mark = THREAT_MARKS.get(sev);
+  if (!mark) {
+    mark = { swatch: SEV_COLOR[sev] ?? SEV_COLOR.info, label: `threat · ${sev}`, rank: sevRank(sev) };
+    THREAT_MARKS.set(sev, mark);
+  }
+  return mark;
+};
 
 const sevKey = (s: string | undefined): string => {
   const k = (s || 'info').toLowerCase();
@@ -51,32 +75,47 @@ const sevRank = (s: string): number => SEV_ORDER.indexOf(s);
 
 // Axis text shows whole. The hover tooltip repeats the value. A cut at a
 // character count hid the end of a host name (owner, 2026-10-07).
-const MONO_CHAR_PX = 6.4;
+const MONO_CHAR_PX = 6.6;
 const hostAxisWidth = (rows: { host: string }[]) =>
   Math.min(300, Math.max(118, Math.round(Math.max(0, ...rows.map((r) => r.host.length)) * MONO_CHAR_PX + 14)));
 
 // recharts defaults assume a light theme — style ticks/axes/tooltips
 // explicitly against the dark surface tokens.
-const TICK = { fill: '#8b94a3', fontSize: 11 };
-const MONO_TICK = { fill: '#8b94a3', fontSize: 10.5, fontFamily: 'JetBrains Mono, monospace' };
+// 11 px is the floor of the type scale. The mono ticks were 10.5 px
+// (review 2026-12-05, shell-f9). The advance of 11 px mono is 6.6 px.
+const TICK = { fill: 'rgb(var(--dim))', fontSize: 11 };
+const MONO_TICK = { fill: 'rgb(var(--dim))', fontSize: 11, fontFamily: 'IBM Plex Mono, monospace' };
 // Always-visible value labels (the non-hover path): mono, a touch brighter than
 // the ticks so a number reads off the bar without a pointer.
-const VALUE_LABEL = { fill: '#c9d1d9', fontSize: 11, fontFamily: 'JetBrains Mono, monospace' };
+const VALUE_LABEL = { fill: '#c9d1d9', fontSize: 11, fontFamily: 'IBM Plex Mono, monospace' };
 const AXIS_LINE = { stroke: '#1c232e' };
 const CURSOR = { fill: 'rgba(255,255,255,.04)' };
 const TIP_BOX =
-  'rounded-control border border-border-strong bg-surface-card px-2.5 py-2 text-[12px] shadow-dropdown';
+  'rounded-control border border-border-strong bg-surface-card px-2.5 py-2 text-meta shadow-dropdown';
 
-// legend row shared by the panels (EntityGraph's legend treatment)
-function LegendRow({ items }: { items: { swatch: string; round?: boolean; label: string }[] }) {
+// legend row shared by the panels (EntityGraph's legend treatment). An item
+// with no swatch is a note.
+function LegendRow({
+  items,
+  testId,
+}: {
+  items: { swatch?: string; round?: boolean; label: string }[];
+  testId?: string;
+}) {
   return (
-    <div className="flex flex-wrap gap-4 border-t border-border px-3.5 py-[9px] font-mono text-[11px] text-dim">
+    <div
+      data-testid={testId}
+      className="flex flex-wrap gap-4 border-t border-border px-3.5 py-2 text-meta text-dim"
+    >
       {items.map((it) => (
         <span key={it.label} className="flex items-center gap-1.5">
-          <span
-            className="h-[9px] w-[9px]"
-            style={{ background: it.swatch, borderRadius: it.round ? '50%' : '2px' }}
-          />
+          {it.swatch && (
+            <span
+              data-swatch={it.swatch}
+              className="h-[9px] w-[9px]"
+              style={{ background: it.swatch, borderRadius: it.round ? '50%' : '2px' }}
+            />
+          )}
           {it.label}
         </span>
       ))}
@@ -98,11 +137,11 @@ function TableDisclosure({
 }) {
   return (
     <details className="border-t border-border">
-      <summary className="cursor-pointer select-none px-3.5 py-[9px] font-mono text-[11px] text-dim hover:text-text-2">
+      <summary className="cursor-pointer select-none px-3.5 py-2 text-meta text-dim hover:text-text-2">
         View as table
       </summary>
       <div className="overflow-x-auto px-3.5 pb-3 pt-1">
-        <table className="w-full border-collapse text-left text-[12px]">
+        <table className="w-full border-collapse text-left text-meta">
           <caption className="sr-only">{caption}</caption>
           <thead>
             <tr>
@@ -110,7 +149,7 @@ function TableDisclosure({
                 <th
                   key={c}
                   scope="col"
-                  className="border-b border-border px-2 py-1 font-mono text-[10.5px] font-semibold uppercase tracking-[.04em] text-dim"
+                  className="label-caps border-b border-border px-2 py-1"
                 >
                   {c}
                 </th>
@@ -121,7 +160,7 @@ function TableDisclosure({
             {rows.map((r, i) => (
               <tr key={i}>
                 {r.map((cell, j) => (
-                  <td key={j} className="border-b border-border px-2 py-1 font-mono text-[11.5px] text-text-2">
+                  <td key={j} className="border-b border-border px-2 py-1 font-mono text-meta text-text-2">
                     {cell}
                   </td>
                 ))}
@@ -169,14 +208,15 @@ function BreakdownTip({ active, payload }: TooltipProps<number, string>) {
   ];
   return (
     <div className={TIP_BOX}>
-      <div className="mb-1 font-semibold uppercase tracking-[.04em]" style={{ color }}>
+      <div className="mb-1 flex items-center gap-1.5 font-semibold capitalize text-text">
+        <span aria-hidden className="h-1.5 w-1.5 flex-none" style={{ background: color }} />
         {row.severity}
       </div>
       {items
         .filter(([, n]) => n > 0)
         .map(([label, n, c]) => (
           <div key={label} className="flex items-center gap-1.5 text-text-2">
-            <span className="h-[8px] w-[8px] rounded-[2px]" style={{ background: c }} />
+            <span className="h-[8px] w-[8px] rounded-none" style={{ background: c }} />
             {label}
             <span className="ml-auto pl-3 font-mono text-dim">{n}</span>
           </div>
@@ -230,16 +270,29 @@ interface HostRow {
   count: number;
   /** worst severity among the findings naming it */
   worst: string;
+  /** The mark of the worst finding that names the host: the worst threat,
+   *  else a gap, else an observation. The bar wears its color, so a color
+   *  means on this chart what it means on the breakdown (O8). */
+  mark: FindingMark;
+}
+
+function findingMark(f: HuntFinding): FindingMark {
+  const cat = f.category ?? 'threat';
+  if (cat === 'visibility_gap') return GAP_MARK;
+  if (cat === 'observation') return OBS_MARK;
+  return threatMark(sevKey(f.severity));
 }
 
 function hostRows(findings: HuntFinding[]): HostRow[] {
   const byHost: Record<string, HostRow> = {};
   for (const f of findings) {
     const sev = sevKey(f.severity);
+    const mark = findingMark(f);
     for (const h of f.hosts) {
-      const row = (byHost[h] ??= { host: h, count: 0, worst: sev });
+      const row = (byHost[h] ??= { host: h, count: 0, worst: sev, mark });
       row.count += 1;
       if (sevRank(sev) < sevRank(row.worst)) row.worst = sev;
+      if (mark.rank < row.mark.rank) row.mark = mark;
     }
   }
   // top 8 by involvement; severity then name break ties so the cut is stable
@@ -257,13 +310,14 @@ function HostTip({ active, payload }: TooltipProps<number, string>) {
   const color = SEV_COLOR[row.worst] ?? SEV_COLOR.info;
   return (
     <div className={TIP_BOX}>
-      <div className="mb-0.5 font-mono text-mono-amber">{row.host}</div>
+      <div className="mb-0.5 font-mono text-text">{row.host}</div>
       <div className="text-text-2">
         named in {row.count} finding{row.count === 1 ? '' : 's'}
       </div>
       <div className="flex items-center gap-1.5 text-dim">
         worst severity
-        <span className="font-semibold uppercase tracking-[.04em]" style={{ color }}>
+        <span className="inline-flex items-center gap-1.5 font-medium capitalize text-text">
+          <span aria-hidden className="h-1.5 w-1.5 flex-none" style={{ background: color }} />
           {row.worst}
         </span>
       </div>
@@ -287,7 +341,7 @@ function HostChart({ rows }: { rows: HostRow[] }) {
         <Tooltip cursor={CURSOR} content={<HostTip />} isAnimationActive={false} />
         <Bar dataKey="count" barSize={14} radius={[0, 3, 3, 0]} isAnimationActive={false}>
           {rows.map((r) => (
-            <Cell key={r.host} fill={SEV_COLOR[r.worst] ?? SEV_COLOR.info} />
+            <Cell key={r.host} fill={r.mark.swatch} />
           ))}
           {/* top-8 cut means the axis never crowds — label every bar end */}
           <LabelList dataKey="count" position="right" style={VALUE_LABEL} />
@@ -313,9 +367,21 @@ function AgentChartTip({ active, payload, label }: TooltipProps<number, string>)
   const v = payload[0].value;
   return (
     <div className={TIP_BOX}>
-      <div className="mb-0.5 font-mono text-mono-amber">{String(label)}</div>
+      <div className="mb-0.5 font-mono text-text">{String(label)}</div>
       <div className="font-mono text-text-2">{typeof v === 'number' ? v : String(v ?? '')}</div>
     </div>
+  );
+}
+
+/** True when every x value of a series is a time or a number. A bar series of
+ *  such values is a histogram and keeps its vertical bars. */
+export function xIsOrdered(xs: readonly unknown[]): boolean {
+  return xs.every(
+    (x) =>
+      typeof x === 'number' ||
+      /^-?\d+(\.\d+)?$/.test(String(x)) ||
+      /^\d{4}-\d{2}-\d{2}/.test(String(x)) ||
+      /^\d{1,2}:\d{2}(:\d{2})?$/.test(String(x)),
   );
 }
 
@@ -323,7 +389,11 @@ function AgentChart({ chart, color }: { chart: HuntChart; color: string }) {
   // recharts wants {x,y} rows; x is the category/time axis, y the value.
   const data = chart.series.map((p) => ({ x: p.x, y: p.y }));
   const isBar = chart.kind === 'bar';
-  const height = 190;
+  // A bar series of categories (destinations, hosts) reads as horizontal
+  // bars with every label whole on the y axis. The vertical axis dropped
+  // every second label (review 2026-12-05, hunt-22).
+  const horizontal = isBar && !xIsOrdered(data.map((p) => p.x));
+  const height = horizontal ? Math.max(data.length * 28 + 26, 90) : 190;
   const common = (
     <>
       <CartesianGrid stroke="#1c232e" vertical={false} />
@@ -343,7 +413,7 @@ function AgentChart({ chart, color }: { chart: HuntChart; color: string }) {
         width={44}
         label={
           chart.yLabel
-            ? { value: chart.yLabel, angle: -90, position: 'insideLeft', fill: '#8b94a3', fontSize: 10.5 }
+            ? { value: chart.yLabel, angle: -90, position: 'insideLeft', fill: 'rgb(var(--dim))', fontSize: 11 }
             : undefined
         }
       />
@@ -353,19 +423,42 @@ function AgentChart({ chart, color }: { chart: HuntChart; color: string }) {
   return (
     <Panel>
       <PanelHeader
-        icon={isBar ? <BarChart3 size={15} /> : <LineChartIcon size={15} />}
         title={
           // A machine-generated chart title runs long. It wraps and shows whole.
           <span className="break-words" title={chart.title || 'Chart'}>
             {chart.title || 'Chart'}
           </span>
         }
-        right={<span className="font-mono text-[11px] text-accent">{data.length}</span>}
+        count={data.length}
       />
       <div className="px-2 pb-1 pt-3">
         <ResponsiveContainer width="100%" height={height}>
-          {isBar ? (
-            <BarChart accessibilityLayer aria-label={chart.title || 'Chart'} data={data} margin={{ top: 4, right: 14, bottom: 2, left: 0 }}>
+          {horizontal ? (
+            <BarChart
+              accessibilityLayer
+              aria-label={chart.title || 'Chart'}
+              data={data}
+              layout="vertical"
+              margin={{ top: 4, right: 30, bottom: 0, left: 4 }}
+            >
+              <XAxis type="number" allowDecimals={false} tick={TICK} axisLine={AXIS_LINE} tickLine={false} />
+              <YAxis
+                type="category"
+                dataKey="x"
+                width={hostAxisWidth(data.map((p) => ({ host: String(p.x) })))}
+                tick={MONO_TICK}
+                axisLine={AXIS_LINE}
+                tickLine={false}
+                interval={0}
+              />
+              <Tooltip cursor={CURSOR} content={<AgentChartTip />} isAnimationActive={false} />
+              <Bar dataKey="y" fill={color} barSize={14} radius={[0, 3, 3, 0]} isAnimationActive={false}>
+                <LabelList dataKey="y" position="right" style={VALUE_LABEL} />
+              </Bar>
+            </BarChart>
+          ) : isBar ? (
+            // The top margin holds the value label of the tallest bar.
+            <BarChart accessibilityLayer aria-label={chart.title || 'Chart'} data={data} margin={{ top: 18, right: 14, bottom: 2, left: 0 }}>
               {common}
               <Bar dataKey="y" fill={color} radius={[3, 3, 0, 0]} isAnimationActive={false}>
                 {/* label each bar end only for short series that won't collide */}
@@ -394,8 +487,12 @@ function AgentChart({ chart, color }: { chart: HuntChart; color: string }) {
         columns={[chart.xLabel || 'x', chart.yLabel || 'value']}
         rows={data.map((p) => [String(p.x), typeof p.y === 'number' ? p.y : String(p.y ?? '')])}
       />
-      {chart.xLabel && (
-        <div className="border-t border-border px-3.5 py-[7px] font-mono text-[10.5px] text-dim">
+      {/* A bar chart of names lays its bars across, so the names are the
+          labels of the bars and the name of the axis stood alone under the
+          table: a lone "Rule" (review 2026-12-06, round 4, shell-w12). The
+          table names the column. An ordered axis keeps its name. */}
+      {chart.xLabel && !horizontal && (
+        <div className="border-t border-border px-3.5 py-2 text-meta text-dim">
           {chart.xLabel}
         </div>
       )}
@@ -412,9 +509,18 @@ interface HuntVisualsProps {
   affectedHosts?: string[];
   /** model-authored charts that survived the post-hunt chart gate (optional) */
   charts?: HuntChart[];
+  /** The number of each finding on its card, 0-based. The page charts no
+   *  failed query, so the third chart finding can be card F4. Without it the
+   *  list position answers. */
+  ordinals?: number[];
 }
 
-export function HuntVisuals({ findings, affectedHosts = [], charts = [] }: HuntVisualsProps) {
+// The order is the map, the charts of the model, then the two bar charts in
+// one closed fold (design of 2026-11-24). The map answers how the findings
+// and the hosts connect. The bar charts count what the brief and the cards
+// already state, so they wait for a click.
+export function HuntVisuals({ findings, affectedHosts = [], charts = [], ordinals }: HuntVisualsProps) {
+  const [countsOpen, setCountsOpen] = useState(false);
   const sevRows = breakdownRows(findings);
   const hostR = hostRows(findings);
   // Distinct hosts NAMED by findings. hostRows caps at the top 8 by involvement,
@@ -423,19 +529,23 @@ export function HuntVisuals({ findings, affectedHosts = [], charts = [] }: HuntV
   const hostsNamed = new Set(findings.flatMap((f) => f.hosts)).size;
 
   // The map draws every host a finding names, then the affected hosts no
-  // finding names, up to MAX_MAP_HOSTS. lib/huntGraph.ts shapes it.
-  const map = useMemo(() => huntGraphView(findings, affectedHosts), [findings, affectedHosts]);
+  // finding names, up to MAX_MAP_HOSTS. lib/huntGraph.ts shapes it, and it
+  // numbers each finding as its card does.
+  const map = useMemo(() => huntGraphView(findings, affectedHosts, ordinals), [findings, affectedHosts, ordinals]);
+  const number = (i: number) => (ordinals?.[i] ?? i) + 1;
 
   const gaps = sevRows.reduce((n, r) => n + r.visibility_gap, 0);
   const obs = sevRows.reduce((n, r) => n + r.observation, 0);
-  const breakdownLegend = [
-    {
-      // no single swatch color can say "severity" — a mini severity ramp does
-      swatch: `linear-gradient(90deg,${SEV_COLOR.critical},${SEV_COLOR.medium},${SEV_COLOR.low})`,
-      label: 'threat · severity color',
-    },
-    ...(gaps > 0 ? [{ swatch: GAP_COLOR, label: 'visibility gap' }] : []),
-    ...(obs > 0 ? [{ swatch: OBS_COLOR, label: 'observation' }] : []),
+  // The legend holds the marks in use only. It listed "threat · severity
+  // color" for a hunt with no threat finding (O8).
+  const breakdownLegend: FindingMark[] = [
+    ...sevRows.filter((r) => r.threat > 0).map((r) => threatMark(r.severity)),
+    ...(gaps > 0 ? [GAP_MARK] : []),
+    ...(obs > 0 ? [OBS_MARK] : []),
+  ];
+  const hostLegend = [
+    ...[...new Set(hostR.map((r) => r.mark))].sort((a, b) => a.rank - b.rank),
+    { label: 'The color of a bar is the color of the worst finding that names the host.' },
   ];
 
   // Agent charts render as an additional block AFTER the deterministic panels;
@@ -443,118 +553,113 @@ export function HuntVisuals({ findings, affectedHosts = [], charts = [] }: HuntV
   const agentCharts = charts.filter((c) => c.series && c.series.length > 0);
 
   return (
-    <div className="flex flex-col gap-[18px]">
-      {/* Deterministic panels (unchanged) — always first. */}
-      <div className="grid grid-cols-1 gap-[18px] xl:grid-cols-2">
-        <Panel>
-          <PanelHeader
-            icon={<BarChart3 size={15} />}
-            title="Findings breakdown"
-            right={<span className="font-mono text-[11px] text-accent">{findings.length}</span>}
-          />
-          <div className="px-2 pt-3">
-            <BreakdownChart rows={sevRows} />
+    <div className="flex flex-col gap-4">
+      <Panel>
+        <PanelHeader
+          title="Host and finding map"
+          note={mapCountLabel(map.findings, map.hosts)}
+        />
+        <Graph
+          view={map.view}
+          ariaLabel="Host and finding map of this hunt"
+          emptyText="No hosts to map. No finding names a host."
+        />
+        {map.hostsCut > 0 && (
+          <div className="border-t border-border px-3.5 py-2 text-micro text-faint">
+            The map draws the {map.hosts} hosts that the most findings name. It leaves off {map.hostsCut} more.
           </div>
-          <LegendRow items={breakdownLegend} />
+        )}
+        {map.hosts > 0 && (
           <TableDisclosure
-            caption="Findings breakdown by severity and category"
-            columns={['Severity', 'Threat', 'Visibility gap', 'Observation', 'Total']}
-            rows={sevRows.map((r) => [
-              r.severity,
-              r.threat,
-              r.visibility_gap,
-              r.observation,
-              r.threat + r.visibility_gap + r.observation,
+            caption="Host and finding map · each finding and the hosts it names"
+            columns={['Finding', 'Severity', 'Category', 'Hosts']}
+            rows={findings.map((f, i) => [
+              `F${number(i)}: ${f.title}`,
+              sevKey(f.severity),
+              f.category ?? 'threat',
+              f.hosts.length ? f.hosts.join(', ') : 'No host',
             ])}
           />
-        </Panel>
-
-        <Panel>
-          <PanelHeader
-            icon={<Server size={15} />}
-            title="Host involvement"
-            right={
-              <span className="font-mono text-[11px] text-accent">
-                {hostsNamed > hostR.length ? `top ${hostR.length} of ${hostsNamed}` : hostR.length}
-              </span>
-            }
-          />
-          {hostR.length === 0 ? (
-            <div className="px-4 py-3.5 text-[12.5px] text-dim">No findings name a host.</div>
-          ) : (
-            <>
-              <div className="px-2 py-3">
-                <HostChart rows={hostR} />
-              </div>
-              <LegendRow
-                items={[
-                  {
-                    swatch: `linear-gradient(90deg,${SEV_COLOR.critical},${SEV_COLOR.medium},${SEV_COLOR.low})`,
-                    label: 'bar color is the worst severity',
-                  },
-                ]}
-              />
-              <TableDisclosure
-                caption="Host involvement · findings per host"
-                columns={['Host', 'Findings', 'Worst severity']}
-                rows={hostR.map((r) => [r.host, r.count, r.worst])}
-              />
-            </>
-          )}
-        </Panel>
-
-        <Panel className="xl:col-span-2">
-          <PanelHeader
-            icon={<Network size={15} />}
-            title="Host and finding map"
-            right={
-              <span className="font-mono text-[11px] text-accent">
-                {mapCountLabel(map.findings, map.hosts)}
-              </span>
-            }
-          />
-          <Graph
-            view={map.view}
-            ariaLabel="Host and finding map of this hunt"
-            emptyText="No hosts to map. No finding names a host."
-          />
-          {map.hostsCut > 0 && (
-            <div className="border-t border-border px-3.5 py-2 text-[11px] text-faint">
-              The map draws the {map.hosts} hosts that the most findings name. It leaves off {map.hostsCut} more.
-            </div>
-          )}
-          {map.hosts > 0 && (
-            <>
-              <TableDisclosure
-                caption="Host and finding map · each finding and the hosts it names"
-                columns={['Finding', 'Severity', 'Category', 'Hosts']}
-                rows={findings.map((f, i) => [
-                  `F${i + 1}: ${f.title}`,
-                  sevKey(f.severity),
-                  f.category ?? 'threat',
-                  f.hosts.length ? f.hosts.join(', ') : '—',
-                ])}
-              />
-            </>
-          )}
-        </Panel>
-      </div>
+        )}
+      </Panel>
 
       {/* Agent-authored charts — series the model pulled from tool results that a
           deterministic chart can't guess. Every chart here already traced its
           source_citations to gathered evidence (backend gate); an invented series
           never reaches this point. Only render the block when some survived. */}
       {agentCharts.length > 0 && (
-        <div className="grid grid-cols-1 gap-[18px] xl:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
           {agentCharts.map((c, i) => (
-            <AgentChart
+            // A lone chart, or the last of an odd count, takes the whole row.
+            <div
               key={`${c.title}-${i}`}
-              chart={c}
-              color={AGENT_CHART_COLORS[i % AGENT_CHART_COLORS.length]}
-            />
+              className={i === agentCharts.length - 1 && agentCharts.length % 2 === 1 ? 'xl:col-span-2' : undefined}
+            >
+              <AgentChart chart={c} color={AGENT_CHART_COLORS[i % AGENT_CHART_COLORS.length]} />
+            </div>
           ))}
         </div>
       )}
+
+      <Fold
+        title="Counts by severity and by host"
+        count={null}
+        // The bars count the hosts that a finding names. The map and the
+        // Hosts named panel add the affected hosts that no finding names, so
+        // a bare "3 hosts" read against "4 hosts" above it (review
+        // 2026-12-05, hunt-f10). The detail says what it counts.
+        detail={`${findings.length} ${findings.length === 1 ? 'finding' : 'findings'}, ${hostsNamed} ${hostsNamed === 1 ? 'host that a finding names' : 'hosts that a finding names'}`}
+        open={countsOpen}
+        onToggle={() => setCountsOpen((v) => !v)}
+        testId="hunt-counts"
+      >
+        <div className="grid grid-cols-1 divide-y divide-border xl:grid-cols-2 xl:divide-x xl:divide-y-0">
+          <div className="min-w-0">
+            <PanelHeader
+              title="Findings breakdown"
+              count={findings.length}
+            />
+            <div className="px-2 pt-3">
+              <BreakdownChart rows={sevRows} />
+            </div>
+            <LegendRow items={breakdownLegend} testId="hunt-legend-breakdown" />
+            <TableDisclosure
+              caption="Findings breakdown by severity and category"
+              columns={['Severity', 'Threat', 'Visibility gap', 'Observation', 'Total']}
+              rows={sevRows.map((r) => [
+                r.severity,
+                r.threat,
+                r.visibility_gap,
+                r.observation,
+                r.threat + r.visibility_gap + r.observation,
+              ])}
+            />
+          </div>
+
+          <div className="min-w-0">
+            <PanelHeader
+              title="Host involvement"
+              count={hostsNamed > hostR.length ? undefined : hostR.length}
+              note={hostsNamed > hostR.length ? `top ${hostR.length} of ${hostsNamed}` : undefined}
+            />
+            {hostR.length === 0 ? (
+              <div className="px-4 py-3.5 text-body text-dim">No findings name a host.</div>
+            ) : (
+              <>
+                <div className="px-2 py-3">
+                  <HostChart rows={hostR} />
+                </div>
+                <LegendRow items={hostLegend} testId="hunt-legend-hosts" />
+                <TableDisclosure
+                  caption="Host involvement · findings per host"
+                  columns={['Host', 'Findings', 'Worst severity']}
+                  rows={hostR.map((r) => [r.host, r.count, r.worst])}
+                />
+              </>
+            )}
+          </div>
+        </div>
+      </Fold>
     </div>
   );
 }

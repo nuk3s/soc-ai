@@ -139,7 +139,7 @@ export function MachinesPicture<P extends PictureParty, L extends PictureLine>({
   return (
     <div data-testid={`${testId}-picture`} className="mb-3">
       <div
-        className="mb-1.5 grid gap-0 text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint"
+        className="label-caps mb-1.5 grid gap-0"
         style={{ gridTemplateColumns: columns }}
       >
         <span>Actors</span>

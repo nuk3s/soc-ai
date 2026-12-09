@@ -34,6 +34,32 @@ describe('UtcTime', () => {
   });
 });
 
+// A time with its age in the hover dates a record (objects-w9). It carries
+// the mark of a record time, so the browser test of the time forms reads its
+// tooltip as the age and the local time (gate run 5).
+describe('UtcTime with the age', () => {
+  it('marks a record time and states the age and the local time in the tooltip', async () => {
+    const iso = new Date(Date.now() - 3 * 3_600_000).toISOString();
+    render(<UtcTime testId="t" iso={iso} seconds={false} age />);
+    const t = await screen.findByTestId('t');
+    expect(t.getAttribute('data-time')).toBe('utc');
+    expect(t.textContent).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/);
+    expect(t.getAttribute('title')).toMatch(/^3h ago\. Local time: \d{4}-\d{2}-\d{2} \d{2}:\d{2} \S+$/);
+  });
+
+  it('NEGATIVE CONTROL: a time with no age stays an absolute time', async () => {
+    render(<UtcTime testId="t" iso="2026-10-02T12:10:00Z" seconds={false} />);
+    const t = await screen.findByTestId('t');
+    expect(t.getAttribute('data-time')).toBe('absolute');
+    expect(t.getAttribute('title')).toBe(localTitle('2026-10-02T12:10:00Z'));
+  });
+
+  it('NEGATIVE CONTROL: a span with the age stays an absolute time', async () => {
+    render(<UtcTime testId="t" iso="2026-10-02T12:10:00Z" to="2026-10-02T13:40:00Z" seconds={false} age />);
+    expect((await screen.findByTestId('t')).getAttribute('data-time')).toBe('absolute');
+  });
+});
+
 // Round 3 part 2, P1: one component gives a relative time and one gives an
 // absolute time. A relative time states both clocks in its tooltip.
 describe('UtcTime span', () => {

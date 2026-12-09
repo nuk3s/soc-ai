@@ -170,7 +170,7 @@ describe('the Backtest tour', () => {
     await mount(RUNNING);
     await screen.findByRole('button', { name: 'Cancel backtest' });
     const runs = await screen.findByTestId('backtest-runs');
-    fireEvent.click(within(runs).getByRole('button', { name: 'Open' }));
+    fireEvent.click(within(runs).getAllByRole('button').find((b) => !b.hasAttribute('disabled'))!);
     await screen.findByTestId('backtest-viewed');
     await screen.findByText('Example rule 1');
     expect(missingAnchors(BACKTEST_TOUR)).toEqual([]);

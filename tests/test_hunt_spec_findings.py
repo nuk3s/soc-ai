@@ -105,7 +105,10 @@ def test_an_errored_run_is_unknown_rather_than_clean() -> None:
     (err,) = findings
     assert err["category"] == "visibility_gap"
     assert "The result is unknown." in err["detail"]
-    assert "mapping" in err["detail"]
+    # The raw text of an error that no phrase names stays in the trail and the
+    # log. The detail states the general sentence (lab round 2026-11-22, AN3).
+    assert "mapping" not in err["detail"]
+    assert "The grid returned an error." in err["detail"]
 
 
 def test_a_clean_run_says_it_could_see() -> None:

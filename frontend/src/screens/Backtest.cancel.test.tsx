@@ -187,9 +187,12 @@ describe('cancel a running backtest', () => {
 
   it('reads a pending cancel back from the server after a reload', async () => {
     await mount({ ...RUNNING, cancel_requested: true });
-    expect(
-      await screen.findByText('soc-ai stops the backtest after the current alert.'),
-    ).toBeInTheDocument();
+    const pending = await screen.findByText('soc-ai stops the backtest after the current alert.');
+    expect(pending).toBeInTheDocument();
+    // A stop in progress waits on nobody, so it is not amber (review
+    // 2026-12-06, shell S2).
+    expect(pending.className).not.toContain('text-warn');
+    expect(pending.className).toContain('text-dim');
     expect(screen.queryByRole('button', { name: 'Cancel backtest' })).toBeNull();
   });
 

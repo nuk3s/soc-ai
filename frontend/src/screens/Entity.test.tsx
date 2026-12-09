@@ -11,10 +11,13 @@ vi.mock('../lib/api', async (importOriginal) => ({
   resolveMachine: vi.fn(),
   getObservations: vi.fn(),
   getLeads: vi.fn(),
+  // The traffic read of an address page. It stays in work in these tests.
+  getHostActivity: vi.fn(() => new Promise(() => {})),
 }));
 
 import { ApiError, getEntity, getLeads, getObservations, resolveMachine, type Lead } from '../lib/api';
 import { ENTITY_ADDRESS, ENTITY_NAME } from '../lib/tooltips';
+import { utcStamp } from '../lib/timeRange';
 import { Entity } from './Entity';
 
 const HOUR = 3_600_000;
@@ -85,7 +88,8 @@ describe('Entity hunting panels', () => {
     mount();
     await waitFor(() => expect(getObservations).toHaveBeenCalledWith('svc_sql', 7));
     // The call is on record before its answer renders. Wait for the rows.
-    expect(await screen.findByText(/Observations on this entity/)).toBeTruthy();
+    // The panel names the type of the value, not the word "entity" (objects-18).
+    expect(await screen.findByText(/Observations on this name/)).toBeTruthy();
     expect(await screen.findByText('4769 for svc_sql from a workstation')).toBeTruthy();
   });
 
@@ -98,7 +102,7 @@ describe('Entity hunting panels', () => {
     mount();
     await waitFor(() => expect(getLeads).toHaveBeenCalledWith('all', { entity: 'svc_sql' }));
     const strip = await screen.findByTestId('leads-strip');
-    expect(within(strip).getByText(/Leads on this entity/)).toBeTruthy();
+    expect(within(strip).getByText(/Leads on this name/)).toBeTruthy();
     // The strip renders while the leads load. Wait for the row.
     expect(await within(strip).findByTestId('lead-12')).toBeTruthy();
   });
@@ -124,6 +128,74 @@ describe('Entity hunting panels', () => {
     mount('8.8.8.8');
     expect(await screen.findByTestId('entity-hunting')).toBeTruthy();
     await waitFor(() => expect(getObservations).toHaveBeenCalledWith('8.8.8.8', 7));
+  });
+});
+
+// Walk 2026-12-06, objects-w14: the observations of an address kept 7 days
+// under the 24h toggle, while the traffic and the alert lines followed it.
+describe('Entity observations follow the window of an address', () => {
+  const ADDRESS = { ...ENTITY, value: '198.51.100.7', kind: 'ip', type: 'external_address' };
+
+  it('reads 1 day under 24h and 7 days under 7d', async () => {
+    vi.mocked(getEntity).mockResolvedValue(ADDRESS as never);
+    mount('198.51.100.7?range=24h');
+    await waitFor(() => expect(getObservations).toHaveBeenCalledWith('198.51.100.7', 1));
+    expect(getObservations).not.toHaveBeenCalledWith('198.51.100.7', 7);
+  });
+
+  it('keeps 7 days on the default window of an address', async () => {
+    // NEGATIVE CONTROL: the recorded default of the address page is 7 days.
+    vi.mocked(getEntity).mockResolvedValue(ADDRESS as never);
+    mount('198.51.100.7');
+    await waitFor(() => expect(getObservations).toHaveBeenCalledWith('198.51.100.7', 7));
+  });
+});
+
+// Walk 2026-12-06, objects-w6: the brief had no part that states what waits.
+// A true positive that named the address was an item of Needs you.
+describe('Entity: what waits on you', () => {
+  const known = (waitingCount: number | null | undefined) => ({
+    ...ENTITY,
+    value: '185.220.101.45',
+    kind: 'ip',
+    type: 'external_address',
+    summary: {
+      investigationCount: 2,
+      huntFindingCount: 0,
+      latestVerdict: 'true_positive',
+      truePositiveCount: 2,
+      leadCount: 0,
+      openLeadCount: 0,
+      observationCount: 0,
+      ...(waitingCount === undefined ? {} : { waitingCount }),
+    },
+  });
+
+  it('states the investigations that wait, with a link, and sets the wait rail', async () => {
+    vi.mocked(getEntity).mockResolvedValue(known(1) as never);
+    mount('185.220.101.45');
+    const line = await screen.findByTestId('entity-wait-line');
+    expect(line).toHaveTextContent('1 true positive investigation that names this address waits on you.');
+    expect(within(line).getByRole('link', { name: 'Open the investigation' }).getAttribute('href')).toContain(
+      'view=needs_you',
+    );
+    expect(screen.getByTestId('entity-waits')).toHaveTextContent('What waits on you');
+    expect(screen.getByTestId('entity-header').getAttribute('data-tone')).toBe('waits');
+  });
+
+  it('states that nothing waits when the count is 0', async () => {
+    // NEGATIVE CONTROL: no wait, no amber rail.
+    vi.mocked(getEntity).mockResolvedValue(known(0) as never);
+    mount('185.220.101.45');
+    expect(await screen.findByTestId('entity-wait-line')).toHaveTextContent('Nothing waits on you for this address.');
+    expect(screen.getByTestId('entity-header').getAttribute('data-tone')).toBe('neutral');
+  });
+
+  it('states no wait line for a server that sends no count', async () => {
+    vi.mocked(getEntity).mockResolvedValue(known(undefined) as never);
+    mount('185.220.101.45');
+    await screen.findByTestId('entity-header');
+    expect(screen.queryByTestId('entity-wait-line')).toBeNull();
   });
 });
 
@@ -169,20 +241,102 @@ describe('Entity identity and worry lines', () => {
       last_seen: iso(2 * HOUR),
     } as never);
     mount('8.8.4.4');
-    expect((await screen.findByTestId('entity-identity')).textContent).toBe(
-      '8.8.4.4 is an external address. It is outside the internal ranges.',
-    );
+    // Walk 4, objects-y7: the chip and the top bar name the type, so the
+    // page drops the sentence "8.8.4.4 is an external address." The answer
+    // leads the frame.
+    expect((await screen.findByTestId('entity-worry')).className).toContain('text-lead');
+    expect(screen.queryByTestId('entity-identity')).toBeNull();
+    expect(screen.getByTestId('entity-header').textContent?.match(/external address/g)).toHaveLength(1);
     const worry = screen.getByTestId('entity-worry').textContent ?? '';
     expect(worry).toContain('1 open lead names it.');
-    expect(worry).toContain('2 investigations reached a true-positive verdict.');
+    expect(worry).toContain(
+      '2 investigations whose alert names it as source, destination or host reached a true-positive verdict.',
+    );
     expect(screen.getByTestId('entity-type').textContent).toBe('external address');
     const seen = screen.getByTestId('entity-seen').textContent ?? '';
     // Dogfood round 2 (V2-7): the entity page names soc-ai records as the
-    // source. The host page names the grid.
-    expect(seen).toContain('first soc-ai record 2d ago');
-    expect(seen).toContain('last soc-ai record 2h ago');
+    // source. The host page names the grid. Walk O10: the line names the
+    // time soc-ai wrote the record, and the chart names the time of the event.
+    // Every time is in UTC, and the age is in the hover (walk 2026-12-06,
+    // objects-w9).
+    expect(seen).toContain(`first soc-ai record written ${utcStamp(iso(48 * HOUR))}`);
+    expect(seen).toContain(`last soc-ai record written ${utcStamp(iso(2 * HOUR))}`);
+    expect(screen.getByTestId('entity-first-record').querySelector('time')?.getAttribute('title')).toMatch(/^2d ago\./);
     expect(seen).not.toContain('last seen');
+    // The worry line states the two true positives. The facts line does not
+    // repeat the count and the latest verdict (walk 2026-12-06, objects-w6).
+    expect(seen).not.toContain('investigations of all time');
+    expect(seen).not.toContain('latest verdict');
     expect(screen.queryByTestId('entity-nothing-known')).toBeNull();
+  });
+
+  // Walk O10: 198.51.100.77 read "first soc-ai record 2mo ago · last soc-ai
+  // record 34d ago" beside a chart that put its 2 records at 2026-09-04 18:29
+  // UTC, one mark on the other. The line reads the time soc-ai wrote a
+  // record, and the chart the time of the event that the investigation judges.
+  it('names the time of each date, and draws one mark with a count for two records of one time', async () => {
+    const inv = (n: number) => ({
+      ts: '2026-09-04T18:29:34Z',
+      kind: 'investigation',
+      title: `Rule ${n}`,
+      verdict: 'true_positive',
+      confidence: 0.85,
+      link: `/app/investigation/01INV${n}`,
+    });
+    vi.mocked(getEntity).mockResolvedValue({
+      ...ENTITY,
+      value: '198.51.100.77',
+      kind: 'ip',
+      type: 'address',
+      timeline: [inv(1), inv(2)],
+      summary: { investigationCount: 2, huntFindingCount: 0, latestVerdict: 'true_positive', truePositiveCount: 2 },
+      first_seen: '2026-09-19T10:00:00Z',
+      last_seen: '2026-10-19T10:00:00Z',
+    } as never);
+    mount('198.51.100.77');
+    const chart = await screen.findByTestId('record-timeline');
+    const marks = within(chart).getAllByTestId('record-timeline-mark');
+    expect(marks).toHaveLength(1);
+    expect(marks[0].getAttribute('data-count')).toBe('2');
+    expect(marks[0].getAttribute('title')).toMatch(/Rule 1\..*\n.*Rule 2\./s);
+    expect(within(chart).getByTestId('record-timeline-basis').textContent).toContain(
+      'The chart puts each investigation at the time of its event.',
+    );
+    const seen = screen.getByTestId('entity-seen').textContent ?? '';
+    expect(seen).toContain('first soc-ai record written 2026-09-19 10:00 UTC');
+    expect(seen).toContain('last soc-ai record written 2026-10-19 10:00 UTC');
+  });
+
+  // Review 2026-12-06, round 3, O7: the record rows wore a bordered caps
+  // chip in mono, a fourth chip type.
+  it('states the type of each record row in a neutral state chip in sentence case', async () => {
+    vi.mocked(getEntity).mockResolvedValue({
+      ...ENTITY,
+      value: '198.51.100.77',
+      kind: 'ip',
+      type: 'address',
+      timeline: [
+        { ts: '2026-09-04T18:29:34Z', kind: 'investigation', title: 'Rule 1', verdict: 'true_positive', confidence: 0.8, link: '/app/investigation/01INV1' },
+        { ts: '2026-09-05T18:29:34Z', kind: 'hunt_finding', title: 'Finding 1', severity: 'medium', link: '/app/hunts/01H1' },
+      ],
+      summary: { investigationCount: 1, huntFindingCount: 1, latestVerdict: 'true_positive', truePositiveCount: 1 },
+    } as never);
+    mount('198.51.100.77');
+    const chips = await screen.findAllByTestId('entity-row-type');
+    expect(chips.map((c) => c.textContent)).toEqual(expect.arrayContaining(['Investigation', 'Hunt finding']));
+    for (const chip of chips) {
+      expect(chip.getAttribute('data-tone')).toBe('neutral');
+      // NEGATIVE CONTROL of the old chip: no caps, no mono, no border.
+      expect(chip.className).not.toMatch(/\buppercase\b|\bfont-mono\b|\bborder\b/);
+    }
+    // Walk 2026-12-06, objects-w11: the records are rows of one panel with
+    // dividers, as the Leads list of the host page. Each was a bordered card.
+    const list = screen.getByTestId('entity-records');
+    const rows = within(list).getAllByTestId('entity-record');
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row.className).not.toMatch(/rounded-panel/);
+    expect(list.querySelectorAll('.rounded-panel')).toHaveLength(0);
+    expect(within(list).getByRole('link', { name: 'Finding 1' }).getAttribute('href')).toBe('/hunts/01H1');
   });
 
   it('says when nothing is known', async () => {
@@ -213,7 +367,7 @@ describe('Entity identity and worry lines', () => {
     expect((await screen.findByTestId('entity-identity')).textContent).toBe('svc_sql is a user account.');
     expect(screen.queryByTestId('entity-nothing-known')).toBeNull();
     expect(screen.getByTestId('entity-worry').textContent).toBe(
-      'No open lead names it. No investigation reached a true-positive verdict.',
+      'No open lead names it. No investigation whose alert names it as source, destination or host reached a true-positive verdict.',
     );
   });
 
@@ -228,5 +382,114 @@ describe('Entity identity and worry lines', () => {
     expect((await screen.findByTestId('entity-identity')).textContent).toBe(
       'corp.example is a domain. 3 addresses are joined to it.',
     );
+  });
+});
+
+// Walk of production 2026-11-23, P7. An external address page read "No
+// investigation reached a true-positive verdict." A waiting true positive
+// names the address as the peer of a download inside its evidence, and the
+// alert of that investigation names two internal addresses. The count reads
+// the source, the destination and the host of the alert of each
+// investigation (soc_ai/store/investigations.py, entity_match_sql). The
+// sentence now states that scope. The count does not change.
+describe('Entity worry line: the scope of the true-positive count', () => {
+  const external = (summary: Record<string, unknown>) =>
+    vi.mocked(getEntity).mockResolvedValue({
+      ...ENTITY,
+      value: '203.0.113.50',
+      kind: 'ip',
+      type: 'external_address',
+      summary,
+      first_seen: iso(48 * HOUR),
+      last_seen: iso(2 * HOUR),
+    } as never);
+
+  it('states that the count reads the alert of each investigation', async () => {
+    external({
+      investigationCount: 4,
+      huntFindingCount: 0,
+      latestVerdict: 'false_positive',
+      truePositiveCount: 0,
+      leadCount: 0,
+      openLeadCount: 0,
+      observationCount: 0,
+    });
+    mount('203.0.113.50');
+    const worry = (await screen.findByTestId('entity-worry')).textContent ?? '';
+    expect(worry).toBe(
+      'No open lead names it. No investigation whose alert names it as source, destination or host reached a true-positive verdict.',
+    );
+    expect(worry).not.toContain('No investigation reached');
+  });
+
+  // NEGATIVE CONTROL: a value that soc-ai holds nothing on states no count.
+  it('keeps the line of a value that soc-ai holds nothing on', async () => {
+    external({ investigationCount: 0, huntFindingCount: 0, leadCount: 0, observationCount: 0 });
+    mount('203.0.113.50');
+    expect((await screen.findByTestId('entity-nothing-known')).textContent).toBe(
+      'soc-ai knows nothing about 203.0.113.50 yet. No investigation, hunt finding, lead or observation names it.',
+    );
+    expect(screen.queryByTestId('entity-worry')).toBeNull();
+  });
+});
+
+// Walk of production 2026-11-23, P8. The facts line read "4 investigations ·
+// 0 hunt findings · 0 leads · 0 observations" under a page set to 7d. The
+// investigation count is of all time, and the observation count is of 30
+// days, stated only in a hover. Owner rule: a count that does not obey the
+// time filter of the page states its own window in words beside the count.
+// The windows are those of soc_ai/api/webui/routes_entity.py.
+describe('Entity facts line: the window of each count', () => {
+  const counts = () =>
+    Array.from(screen.getByTestId('entity-seen').querySelectorAll('[data-count]')).map((el) => [
+      el.getAttribute('data-count'),
+      el.textContent,
+    ]);
+
+  it('states the window of each of the four counts beside the count', async () => {
+    vi.mocked(getEntity).mockResolvedValue({
+      ...ENTITY,
+      value: '203.0.113.50',
+      kind: 'ip',
+      type: 'external_address',
+      summary: {
+        investigationCount: 4,
+        huntFindingCount: 0,
+        latestVerdict: 'false_positive',
+        truePositiveCount: 0,
+        leadCount: 0,
+        openLeadCount: 0,
+        observationCount: 0,
+      },
+      first_seen: iso(48 * HOUR),
+      last_seen: iso(2 * HOUR),
+    } as never);
+    mount('203.0.113.50');
+    await screen.findByTestId('entity-seen');
+    expect(counts()).toEqual([
+      ['investigations', '4 investigations of all time'],
+      ['hunt-findings', '0 hunt findings of the newest 100 complete hunts'],
+      ['leads', '0 leads of the newest 500 leads'],
+      ['observations', '0 observations of the last 30 days'],
+    ]);
+    // The traffic window of the page is 7 days. No count claims it.
+    expect(screen.getByTestId('entity-seen').textContent).not.toMatch(/7 days/);
+  });
+
+  // NEGATIVE CONTROL: one of each reads the singular noun with its window.
+  it('reads the singular noun for a count of one', async () => {
+    vi.mocked(getEntity).mockResolvedValue({
+      ...ENTITY,
+      type: 'user',
+      summary: { investigationCount: 1, huntFindingCount: 1, leadCount: 1, openLeadCount: 0, observationCount: 1 },
+    } as never);
+    mount();
+    await screen.findByTestId('entity-seen');
+    expect(counts().map(([, text]) => text)).toEqual([
+      '1 investigation of all time',
+      '1 hunt finding of the newest 100 complete hunts',
+      '1 lead of the newest 500 leads',
+      '1 observation of the last 30 days',
+    ]);
   });
 });

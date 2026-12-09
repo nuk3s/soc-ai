@@ -65,6 +65,7 @@ import { Link } from 'react-router-dom';
 import { cn } from '../lib/cn';
 import {
   LINE_METRICS,
+  lineMetrics,
   layoutGraph,
   type Arrowhead,
   type GraphEdgeView,
@@ -189,8 +190,8 @@ function NodeShape({ node }: { node: GraphNodeView }) {
           textAnchor="middle"
           fill={node.color}
           fontSize={node.size >= 30 ? 10 : 9}
-          fontWeight={700}
-          fontFamily="JetBrains Mono, monospace"
+          fontWeight={600}
+          fontFamily="IBM Plex Mono, monospace"
         >
           {node.glyph}
         </text>
@@ -205,8 +206,8 @@ function NodeShape({ node }: { node: GraphNodeView }) {
             textAnchor="middle"
             fill="#fff"
             fontSize={9}
-            fontWeight={700}
-            fontFamily="JetBrains Mono, monospace"
+            fontWeight={600}
+            fontFamily="IBM Plex Mono, monospace"
           >
             {node.badge}
           </text>
@@ -231,13 +232,14 @@ function EntityNode({ data }: NodeProps<FlowNode>) {
   };
 
   const label = node.lines.length > 0 && (
-    <div className={cn('flex flex-col items-center rounded-[4px] bg-surface-1/90 px-1', placed.labelAbove ? 'mb-1' : 'mt-1')}>
+    <div className={cn('flex flex-col items-center rounded-chip bg-surface-1 px-1', placed.labelAbove ? 'mb-1' : 'mt-1')}>
       {node.lines.map((l, i) => {
-        const m = LINE_METRICS[l.tone ?? 'primary'];
+        // A sentence reads in sans, and a datum in mono (round 3, H11).
+        const m = lineMetrics(l);
         return (
           <span
             key={i}
-            className={cn('whitespace-pre font-mono', LINE_CLASS[l.tone ?? 'primary'])}
+            className={cn('whitespace-pre', l.prose ? 'font-sans' : 'font-mono', LINE_CLASS[l.tone ?? 'primary'])}
             style={{ fontSize: m.font, lineHeight: `${m.height}px` }}
           >
             {l.text}
@@ -320,9 +322,8 @@ function LinkEdge({ data }: EdgeProps<FlowEdge>) {
       data-arrows={edge.arrows}
       style={{ opacity: faded ? 0.12 : 1, transition: 'opacity .15s' }}
     >
-      {edge.threat && (
-        <path d={placed.path} fill="none" stroke={edge.color} strokeOpacity={0.16} strokeWidth={edge.width + 7} strokeLinecap="round" />
-      )}
+      {/* A threat edge states its threat in its colour. The wide red glow
+          under it read as a 9 px band (round 3, H11). */}
       <path
         d={placed.path}
         fill="none"
@@ -356,7 +357,7 @@ function LinkEdge({ data }: EdgeProps<FlowEdge>) {
             fill={edge.threat ? THREAT : '#aeb6c2'}
             fontSize={LINE_METRICS.secondary.font}
             fontWeight={edge.threat ? 600 : 400}
-            fontFamily="JetBrains Mono, monospace"
+            fontFamily="IBM Plex Mono, monospace"
           >
             {placed.label.text}
           </text>
@@ -393,7 +394,7 @@ function LegendSwatch({ item }: { item: LegendItem }) {
   }
   if (item.kind === 'badge') {
     return (
-      <span className="flex h-[12px] w-[12px] items-center justify-center rounded-full bg-danger text-[8px] font-bold leading-none text-white">
+      <span className="flex h-[12px] w-[12px] items-center justify-center rounded-full bg-danger text-micro font-semibold leading-none text-white">
         {item.mark}
       </span>
     );
@@ -417,7 +418,9 @@ function Legend({ items }: { items: LegendItem[] }) {
   return (
     <div
       data-testid="graph-legend"
-      className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-border px-3.5 py-[9px] font-mono text-[11px] text-dim"
+      // The legend is words, so it is sans. Mono is for data (review
+      // 2026-12-06, round 4, shell-w12).
+      className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-border px-3.5 py-2 font-sans text-micro text-dim"
     >
       {items.map((it) => (
         <span key={`${it.kind}:${it.label}`} className={cn('flex items-center gap-1.5', it.kind === 'note' && 'text-faint')}>
@@ -461,7 +464,7 @@ function useWidth(ref: RefObject<HTMLDivElement>): number {
 function Toolbar() {
   const rf = useReactFlow();
   const btn =
-    'flex h-[26px] items-center gap-1 rounded-control border border-border-strong bg-surface-card/90 px-1.5 text-[11px] text-dim hover:border-accent/60 hover:text-text-2';
+    'flex h-[26px] items-center gap-1 rounded-control border border-border-strong bg-surface-card/90 px-1.5 text-micro text-dim hover:border-accent/60 hover:text-text-2';
   return (
     <div className="absolute right-2 top-2 z-10 flex items-center gap-1">
       <button type="button" className={btn} aria-label="Zoom in" title="Zoom in" onClick={() => void rf.zoomIn({ duration: 160 })}>
@@ -635,14 +638,14 @@ function GraphCanvas({ view, ariaLabel, height, showLegend = true, tint }: Omit<
             <Background variant={BackgroundVariant.Dots} gap={22} size={1.1} color="#1d2531" />
           </ReactFlow>
           <Toolbar />
-          <div className="pointer-events-none absolute bottom-1.5 left-2.5 z-10 text-[10.5px] text-ghost">
+          <div className="pointer-events-none absolute bottom-1.5 left-2.5 z-10 text-micro text-ghost">
             Drag to move. Hold Ctrl or Cmd and scroll to zoom.
           </div>
           {hover && (
             <div
               role="tooltip"
               data-testid="graph-tooltip"
-              className="pointer-events-none absolute z-20 rounded-control border border-border-strong bg-surface-card px-2.5 py-2 text-[12px] leading-[1.45] shadow-dropdown"
+              className="pointer-events-none absolute z-20 rounded-control border border-border-strong bg-surface-card px-2.5 py-2 text-meta leading-[1.45] shadow-dropdown"
               style={{
                 width: 'max-content',
                 maxWidth: CARD_WIDTH,
@@ -654,7 +657,14 @@ function GraphCanvas({ view, ariaLabel, height, showLegend = true, tint }: Omit<
               {hover.lines.map((line, i) => (
                 <div
                   key={i}
-                  className={i === 0 ? 'mb-0.5 font-mono text-[12px] text-text [overflow-wrap:anywhere]' : 'text-text-2'}
+                  // The head line is mono when it is a datum (an address, an
+                  // id), and sans when it is a sentence such as the title of a
+                  // finding (review 2026-12-06, hunt-x15).
+                  className={
+                    i === 0
+                      ? cn('mb-0.5 text-meta text-text [overflow-wrap:anywhere]', /\s/.test(line.trim()) ? 'font-sans' : 'font-mono')
+                      : 'text-text-2'
+                  }
                 >
                   {line}
                 </div>
@@ -675,7 +685,7 @@ function GraphCanvas({ view, ariaLabel, height, showLegend = true, tint }: Omit<
 export function Graph({ emptyText, ...props }: GraphProps) {
   if (props.view.nodes.length === 0) {
     return (
-      <div data-testid="graph-empty" role="status" className="px-[15px] py-8 text-center text-[12.5px] leading-[1.6] text-dim">
+      <div data-testid="graph-empty" role="status" className="px-4 py-8 text-center text-body leading-[1.6] text-dim">
         {emptyText}
       </div>
     );

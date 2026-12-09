@@ -14,6 +14,8 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getObservations: vi.fn(),
   getLeads: vi.fn(),
   getNeedsYou: vi.fn(),
+  // The traffic read of an address page. It stays in work in these tests.
+  getHostActivity: vi.fn(() => new Promise(() => {})),
 }));
 
 import { ApiError, getEntity, getLeads, getNeedsYou, getObservations, resolveMachine } from '../lib/api';
@@ -107,9 +109,10 @@ describe('Entity: a value a machine holds', () => {
     expect(screen.queryByTestId('here')).toBeNull();
   });
 
-  it('names the entity in the crumb', async () => {
+  it('names the entity in the heading, and holds no second crumb', async () => {
     mount('/entity/dc01');
-    expect((await screen.findByTestId('entity-crumb')).textContent).toBe('dc01');
+    expect((await screen.findByRole('heading', { level: 1 })).textContent).toBe('dc01');
+    expect(screen.queryByTestId('entity-crumb')).toBeNull();
   });
 
   it('offers no machine link for a name no machine answers to', async () => {

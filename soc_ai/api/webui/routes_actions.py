@@ -25,6 +25,7 @@ from soc_ai.api.webui._timeline import (
     _action_identity,
     _executed_actions,
 )
+from soc_ai.campaigns import case as campaign_case
 from soc_ai.campaigns import refresh as campaign_refresh
 from soc_ai.campaigns import service as campaign_svc
 from soc_ai.config import Settings
@@ -51,8 +52,11 @@ _BLOCK_STATUS = {
     action_rules.CODE_ANALYST: 409,
     action_rules.CODE_AUTHORIZED: 409,
     action_rules.CODE_CAMPAIGN: 409,
+    action_rules.CODE_NO_CAMPAIGN_CASE: 409,
     action_rules.CODE_ANCHOR_UNREAD: 503,
 }
+# The rules whose step is on the campaign page. The refusal carries its link.
+_CAMPAIGN_STEP = (action_rules.CODE_CAMPAIGN, action_rules.CODE_NO_CAMPAIGN_CASE)
 
 # Window for the group-scoped ack below. The drawer doesn't know which time
 # window the Alerts screen is showing, so use a generous fixed one — wide
@@ -78,6 +82,11 @@ class ExecuteActionResult(BaseModel):
     # How many alerts the write reached, when it wrote to alerts. The card
     # reports it after the write (dogfood 2026-10-06, first hour S2).
     count: int | None = None
+    # What an executed ack covered, from the plan that the route used: "group"
+    # for the alert group of the rule, "alert" for the one alert. A press of
+    # the group scope can fall back to the one alert. The Alerts list hides
+    # the whole rule only for "group". None for every other result.
+    covered: Literal["group", "alert"] | None = None
 
 
 def _case_id_from_result(result: Any) -> str:
@@ -94,11 +103,14 @@ def _observed_case_id(events: list[Any]) -> str | None:
     ``escalate_to_case`` execution and returns the case id the system observed:
     from SO's response when the press opened the case, or from the ledger or
     the case links when the alert of the run was already on one (persisted as
-    ``case_id`` in both cases). This is the ONLY case id an
-    ``add_case_comment`` action may target: ``RecommendedAction.tool_args`` is
-    fully model-authored and attacker-influenceable, so the model's free-form
-    ``case_id`` is never trusted as a write target (F07). Returns the most
-    recent one, or ``None`` when this investigation opened no case.
+    ``case_id`` in both cases). This is the first case id an
+    ``add_case_comment`` action may target. The second is the case of the
+    campaign that holds the investigation, and
+    :func:`soc_ai.api.webui.action_rules.comment_case` picks between the two.
+    ``RecommendedAction.tool_args`` is fully model-authored and
+    attacker-influenceable, so the model's free-form ``case_id`` is never
+    trusted as a write target (F07). Returns the most recent one, or ``None``
+    when this investigation opened no case.
     """
     found: str | None = None
     for e in events:
@@ -157,8 +169,12 @@ def _escalate_outcome(result: Any) -> tuple[bool, str]:
     return True, f"{created} The alert is attached to it and marked escalated."
 
 
-def _action_detail(tool_name: str, result: Any) -> str:
-    """One-line, analyst-facing confirmation of what the write tool did."""
+def _action_detail(tool_name: str, result: Any, *, case_id: str = "") -> str:
+    """One-line, analyst-facing confirmation of what the write tool did.
+
+    ``case_id`` is the case that the server bound a comment to. The receipt
+    names that case, whatever the answer of Security Onion holds.
+    """
     if not isinstance(result, dict):
         return ""
     if tool_name == "ack_alert":
@@ -166,7 +182,7 @@ def _action_detail(tool_name: str, result: Any) -> str:
     if tool_name == "escalate_to_case":
         return _escalate_outcome(result)[1]
     if tool_name == "add_case_comment":
-        case_id = result.get("case_id") or ""
+        case_id = case_id or result.get("case_id") or ""
         return f"Comment added to case {case_id}." if case_id else "Comment added to case."
     return ""
 
@@ -186,6 +202,19 @@ class _AckPlan:
     hosts: int
     # Alerts the plan leaves alone because a person has to look at them.
     held: int
+
+
+@dataclass(frozen=True)
+class _GroupAckRead:
+    """The group read of an ack: the plan, and whether the grid answered.
+
+    plan None: the ack falls back to the one alert. unread True: the grid did
+    not answer the group read. unread False with no plan: the group is empty
+    or the rule has no Suricata name.
+    """
+
+    plan: _AckPlan | None
+    unread: bool = False
 
 
 # Verdicts a group ack does not close. A true positive needs a case, and a
@@ -241,14 +270,14 @@ async def _held_alert_ids(
     return held
 
 
-async def _group_ack_plan(
+async def _group_ack_read(
     request: Request,
     *,
     rule_name: str,
     settings: Settings,
     elastic: ElasticClient,
     own_alert_id: str | None,
-) -> _AckPlan | None:
+) -> _GroupAckRead:
     """Group-scoped ack: the unacked alerts of *rule_name* the ack will write.
 
     The recommendation card says "Acknowledge alert", but the analyst's intent
@@ -261,12 +290,15 @@ async def _group_ack_plan(
     the plan even when it sits outside the window, because the ack the analyst
     asked for must reach it.
 
-    Returns ``None`` — so the caller falls back to the single-alert ack — both
+    Returns no plan — so the caller falls back to the single-alert ack — both
     when the group fetch FAILED and when it came back EMPTY: an empty result is
     ambiguous (an already-clear Suricata group, OR a wrong-field miss on a
     non-Suricata detection, since ``kind`` is hardcoded ``suricata`` and a Zeek
     notice's name lives in ``notice.note``, not ``rule.name``). The single-alert
     path is dataset-agnostic and idempotent, so it is correct for both (F28).
+    A FAILED fetch also sets ``unread``: the scope read then states the alerts
+    of the rule with no count, and the result of a fallback says that soc-ai
+    acknowledged no other alert (owner decision 2026-11-23).
     """
     from soc_ai.api.webui.routes_alert_actions import _ACK_CAP  # noqa: PLC0415
 
@@ -287,13 +319,13 @@ async def _group_ack_plan(
             rule_name,
             exc_info=True,
         )
-        return None
+        return _GroupAckRead(plan=None, unread=True)
     if not events:
         # Ambiguous empty result — do NOT claim group success with acked=0 (that
         # falsely marks a non-Suricata alert handled while it stays unacked in SO,
         # F28). Fall back to the single-alert ack keyed on this investigation's own
         # alert_es_id, which is dataset-agnostic and idempotent.
-        return None
+        return _GroupAckRead(plan=None)
     try:
         held = await _held_alert_ids(request, settings, rule_name, events)
     except Exception:
@@ -310,7 +342,7 @@ async def _group_ack_plan(
     ):
         ids.append(own_alert_id)
     hosts = {h for h in (_event_host(ev) for ev in keep) if h}
-    return _AckPlan(ids=ids, hosts=len(hosts), held=len(held))
+    return _GroupAckRead(plan=_AckPlan(ids=ids, hosts=len(hosts), held=len(held)))
 
 
 def _alerts(n: int) -> str:
@@ -322,7 +354,9 @@ def _ack_scope_sentence(plan: _AckPlan) -> str:
     if not plan.ids:
         head = f"soc-ai has no alert of this rule to acknowledge from {_GROUP_ACK_RANGE_LABEL}."
     else:
-        hosts = f", on {plan.hosts} host{'s' if plan.hosts != 1 else ''}" if plan.hosts else ""
+        # The count of the machines in the plan. It is no filter of the write:
+        # ", on 1 host" read as one (RU3c).
+        hosts = f" on {plan.hosts} machine{'s' if plan.hosts != 1 else ''}" if plan.hosts else ""
         head = (
             f"Acknowledge {_alerts(len(plan.ids))} of this rule from "
             f"{_GROUP_ACK_RANGE_LABEL}{hosts}."
@@ -350,6 +384,30 @@ def _ack_done_sentence(plan: _AckPlan, acked: int, failed: int) -> str:
             "info verdict open."
         )
     return text
+
+
+# The grid did not answer the group read. The press plans the group again, so
+# the scope states the alerts of the rule with no count. ACK_COUNT_FAILED in
+# frontend/src/components/ActionCard.tsx holds the same words.
+_ACK_GROUP_UNREAD = (
+    "soc-ai could not count the alerts. The ack covers the unacknowledged alerts of this "
+    f"rule from {_GROUP_ACK_RANGE_LABEL}. If the grid does not answer again, the ack "
+    "covers this alert only."
+)
+# The grid did not answer the group read at the press either, and the press
+# wrote the one alert. The result says so.
+_ACK_OTHERS_UNREAD = (
+    f"soc-ai could not read the other alerts of this rule from {_GROUP_ACK_RANGE_LABEL}. "
+    "soc-ai acknowledged no other alert."
+)
+
+
+def _with_others_unread(detail: str, unread: bool) -> str:
+    """The detail of a one-alert ack, with ``_ACK_OTHERS_UNREAD`` when the
+    press asked for the group and the grid did not answer the group read."""
+    if not unread:
+        return detail
+    return " ".join(x for x in (detail, _ACK_OTHERS_UNREAD) if x)
 
 
 async def _reserve_escalate(
@@ -1284,6 +1342,36 @@ def _action_lock(inv_id: str, index: int) -> asyncio.Lock:
     return lock
 
 
+async def _lock_address(request: Request, inv_id: str, index: int) -> str:
+    """The id that the lock and the read of one execute key on.
+
+    The address of a request is the id of an investigation, or the id of an
+    alert: :func:`_load_action` resolves an alert id to its latest
+    investigation. The lock keyed on the address, so the two addresses of one
+    investigation took two locks. Each request then read the events before
+    the other stored its receipt, and one comment action wrote two comments
+    (review 2026-11-22, C11). A comment has no second guard. An escalate
+    reserves its alert in the ledger, and an acknowledge of an acknowledged
+    alert changes nothing.
+
+    So a comment keys on the id of its investigation, whatever address
+    reached the route. Each other action keeps the address of the request.
+    The execute then refuses a comment that it finds under the lock of
+    another address (:func:`_execute_action_locked`).
+    """
+    async with request.app.state.db_sessionmaker() as db:
+        if await db.get(Investigation, inv_id) is not None:
+            return inv_id
+        inv = (await inv_svc.latest_for_alerts(db, [inv_id])).get(inv_id)
+        if inv is None:
+            return inv_id
+        report = inv.report if isinstance(inv.report, dict) else {}
+        recs = report.get("recommended_actions") or []
+        rec = recs[index] if isinstance(recs, list) and 0 <= index < len(recs) else None
+        comment = isinstance(rec, dict) and rec.get("tool_name") == "add_case_comment"
+        return str(inv.id) if comment else inv_id
+
+
 @dataclass(frozen=True)
 class _LoadedAction:
     """One recommended action and the run it belongs to, read under one session."""
@@ -1348,6 +1436,17 @@ async def _load_action(request: Request, inv_id: str, index: int) -> _LoadedActi
             inv.authorization_id or 0
         )
         campaign = (await campaign_svc.links_of(db, [inv.id])).get(inv.id)
+        # The case of the campaign that holds the run: the second case a
+        # comment may target. A campaign that does not hold the run gives none.
+        held_case = (
+            await campaign_case.case_of(db, campaign.id)
+            if campaign is not None and campaign_svc.held(campaign)
+            else None
+        )
+        # The stored exclusion of an analyst, read on this session. The member
+        # row behind ``campaign`` stays until a rebuild removes it, and a
+        # rebuild can fail. An excluded run gets no case of the campaign.
+        excluded = inv.id in await campaign_svc.excluded_runs(db, [inv.id])
     # The grid read waits until the store session is closed. A real alert
     # that a promotion anchors takes the write (dogfood 2026-10-21).
     anchor_status = (
@@ -1369,10 +1468,17 @@ async def _load_action(request: Request, inv_id: str, index: int) -> _LoadedActi
         analyst_verdict=analyst.verdict if analyst is not None else None,
         analyst_by=analyst.resolved_by if analyst is not None else None,
         case_id=_observed_case_id(list(events)),
+        # The fact that closes the comment card (_timeline._build_actions).
+        case_unknown=_timeline._escalate_done_with_no_case(_executed_actions(list(events))),
         authorized=mark.label if mark is not None and mark.holds else None,
     )
     # The campaign that holds the run. The action stays executable.
-    facts = action_rules.with_campaign(facts, campaign)
+    facts = action_rules.with_campaign(
+        facts,
+        campaign,
+        case_id=held_case.case_id if held_case is not None else None,
+        excluded=excluded,
+    )
     recs = report.get("recommended_actions") or []
     if index < 0 or index >= len(recs):
         raise HTTPException(status_code=404, detail={"reason": "no_such_action"})
@@ -1406,6 +1512,10 @@ class ExecuteActionIn(BaseModel):
     # result. The analyst confirmed that Security Onion holds no case with the
     # title. Only that state reads it.
     retry: bool = False
+    # The case that the card of a comment named. It is never a write target:
+    # the server binds the case from its own records. A press for another case
+    # than the bound one writes nothing. Only a comment reads it.
+    caseId: str | None = Field(default=None, max_length=128)
 
 
 @router.post(
@@ -1433,20 +1543,23 @@ async def execute_action(
     """
     # Serialize per (inv_id, index): a second concurrent caller blocks here, then
     # re-reads the event stream inside `_execute_action_locked` and sees the first
-    # call's persisted marker — so it never fires a duplicate write.
-    async with _action_lock(inv_id, index):
+    # call's persisted marker — so it never fires a duplicate write. A comment
+    # keys on its investigation, by each address of it (`_lock_address`).
+    address = await _lock_address(request, inv_id, index)
+    async with _action_lock(address, index):
         return await _execute_action_locked(
             request,
-            inv_id=inv_id,
+            inv_id=address,
             index=index,
             scope=(body or ExecuteActionIn()).scope,
             retry=(body or ExecuteActionIn()).retry,
+            confirmed_case=(body or ExecuteActionIn()).caseId,
             settings=settings,
             elastic=elastic,
         )
 
 
-def _bound_tool_args(act: _LoadedAction) -> dict[str, Any]:
+def _bound_tool_args(act: _LoadedAction, *, confirmed_case: str | None = None) -> dict[str, Any]:
     """The arguments of the write, with its target bound on the server.
 
     SECURITY (F07): the write TARGET is bound server-side, never taken from the
@@ -1454,6 +1567,10 @@ def _bound_tool_args(act: _LoadedAction) -> dict[str, Any]:
     validator) and assembled from attacker-influenceable enriched-alert context,
     so a present-but-wrong alert_id/case_id would ack/escalate/comment on a
     DIFFERENT SO object than the one the analyst approved in this investigation.
+
+    ``confirmed_case`` is the case that the card of a comment named. It is
+    compared with the bound case and never written to: a press for another
+    case than the bound one is refused.
     """
     tool_name = act.tool_name
     # A stored report is not schema-checked on read. Arguments that are not an
@@ -1479,13 +1596,28 @@ def _bound_tool_args(act: _LoadedAction) -> dict[str, Any]:
             )
     elif tool_name == "add_case_comment":
         # Bind to a case THIS investigation itself opened (a prior escalate the
-        # system executed and observed), never the model's free-form case_id. No
+        # system executed and observed), else to the case of the campaign that
+        # holds this investigation, never the model's free-form case_id. No
         # such case → refuse rather than comment on an arbitrary/hostile case id.
-        bound_case_id = _observed_case_id(act.events)
+        bound_case_id = action_rules.comment_case(act.facts)
         if not bound_case_id:
             raise HTTPException(
                 status_code=400,
                 detail={"reason": "no_case_for_comment", "tool": tool_name},
+            )
+        if confirmed_case is not None and confirmed_case != bound_case_id:
+            # The card named one case, and the records now give another: the
+            # campaign changed between the read and the press. No write.
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "reason": "case_changed",
+                    "hint": (
+                        "The case for this comment changed. soc-ai wrote no comment. "
+                        "Load the page again."
+                    ),
+                    "tool": tool_name,
+                },
             )
         tool_args["case_id"] = bound_case_id
     return tool_args
@@ -1537,13 +1669,38 @@ async def _refuse_a_superseded_run(db: Any, inv: Investigation) -> None:
         )
 
 
-async def _execute_action_locked(
+def _refuse_a_comment_under_another_lock(act: _LoadedAction, address: str) -> None:
+    """Refuse a comment that the execute finds under the lock of another address.
+
+    The lock of a comment is the lock of its investigation
+    (:func:`_lock_address`), and ``address`` is the key of the lock that this
+    request holds. The two differ when the actions of the investigation
+    changed after the route read the address. A request by the id of the
+    investigation can hold the right lock at this moment, so this one writes
+    nothing.
+    """
+    if act.tool_name == "add_case_comment" and address != act.inv_real_id:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "reason": "action_changed",
+                "hint": (
+                    "The actions of this investigation changed. soc-ai wrote no comment. "
+                    "Load the page again."
+                ),
+                "tool": act.tool_name,
+            },
+        )
+
+
+async def _execute_action_locked(  # noqa: PLR0915 - one linear write path, a short branch per tool
     request: Request,
     *,
     inv_id: str,
     index: int,
     scope: str = "group",
     retry: bool = False,
+    confirmed_case: str | None = None,
     settings: Settings,
     elastic: ElasticClient,
 ) -> ExecuteActionResult:
@@ -1561,6 +1718,7 @@ async def _execute_action_locked(
             status_code=400,
             detail={"reason": "not_executable", "tool": tool_name},
         )
+    _refuse_a_comment_under_another_lock(act, inv_id)
 
     # The one action rule, the one the card, the list row and the needs-you
     # count read (V3-N2). A promoted finding's anchor is cited telemetry, not
@@ -1572,7 +1730,7 @@ async def _execute_action_locked(
     block = action_rules.action_block(act.facts, tool_name)
     if block is not None:
         refusal: dict[str, Any] = {"reason": block.code, "hint": block.reason, "tool": tool_name}
-        if block.code == action_rules.CODE_CAMPAIGN:
+        if block.code in _CAMPAIGN_STEP:
             refusal["href"] = f"/campaigns/{act.facts.campaign_id}"
         raise HTTPException(status_code=_BLOCK_STATUS.get(block.code, 400), detail=refusal)
 
@@ -1604,7 +1762,7 @@ async def _execute_action_locked(
             elastic=elastic,
         )
 
-    tool_args = _bound_tool_args(act)
+    tool_args = _bound_tool_args(act, confirmed_case=confirmed_case)
 
     user = await identify_caller(request)
     receipt: dict[str, Any] = {
@@ -1618,20 +1776,25 @@ async def _execute_action_locked(
     # handled", not "ack one event of it" — a single-event ack left the rest of
     # the group in the queue after a successful "Executed ✓". Falls back to the
     # single-alert ack when the run has no rule_name or the group fetch fails.
+    # A failed fetch also sets ``group_unread``: the single-alert result then
+    # says that soc-ai acknowledged no other alert. The writes do not change.
+    group_unread = False
     if tool_name == "ack_alert" and act.rule_name and not only_this_alert:
         from soc_ai.api.webui.routes_alert_actions import _ack_many  # noqa: PLC0415
 
-        plan = await _group_ack_plan(
+        read = await _group_ack_read(
             request,
             rule_name=act.rule_name,
             settings=settings,
             elastic=elastic,
             own_alert_id=alert_es_id,
         )
+        plan, group_unread = read.plan, read.unread
         if plan is not None:
             if not plan.ids:
                 # Every alert the window holds waits on a person. Nothing was
-                # written, so nothing is recorded and the card stays open.
+                # written, so nothing is recorded and the card stays open. The
+                # result states no cover, so the Alerts list keeps the rule.
                 return ExecuteActionResult(
                     status="executed", title=title, detail=_ack_scope_sentence(plan), count=0
                 )
@@ -1658,7 +1821,9 @@ async def _execute_action_locked(
                     "held": plan.held,
                 },
             )
-            return ExecuteActionResult(status="executed", title=title, detail=detail, count=acked)
+            return ExecuteActionResult(
+                status="executed", title=title, detail=detail, count=acked, covered="group"
+            )
 
     # Acking an alert that is ALREADY acked in SO (group-ack, auto-ack of
     # another run, the SO web UI): ok-with-note, and persist the execution so
@@ -1667,17 +1832,20 @@ async def _execute_action_locked(
     if tool_name == "ack_alert" and await _timeline._alert_currently_acked(
         elastic, settings, tool_args.get("alert_id") or alert_es_id
     ):
-        await _persist_action_executed(
-            request,
-            inv_real_id,
-            next_seq,
-            {**receipt, "success": True, "by": user, "note": "already_acknowledged"},
-        )
+        marker = {**receipt, "success": True, "by": user, "note": "already_acknowledged"}
+        if group_unread:
+            # The card reads the receipt after a reload. It then states that
+            # soc-ai acknowledged no other alert, as the other fallback does.
+            marker["detail"] = _ACK_OTHERS_UNREAD
+        await _persist_action_executed(request, inv_real_id, next_seq, marker)
         return ExecuteActionResult(
             status="executed",
             title=title,
-            detail="This alert is already acknowledged in Security Onion.",
+            detail=_with_others_unread(
+                "This alert is already acknowledged in Security Onion.", group_unread
+            ),
             count=0,
+            covered="alert",
         )
 
     if tool_name == "escalate_to_case":
@@ -1708,7 +1876,11 @@ async def _execute_action_locked(
     )
     if error is not None:
         return ExecuteActionResult(status="error", title=title, error=error)
-    detail = _action_detail(tool_name, result)
+    # The receipt keeps the same detail, so the card reads it after a reload.
+    detail = _with_others_unread(
+        _action_detail(tool_name, result, case_id=str(tool_args.get("case_id") or "")),
+        group_unread,
+    )
     # An escalate that put the alert on no case is a failed escalate, whatever
     # Security Onion answered the case create with. It decides the status, the
     # persisted receipt and which ledger row is written.
@@ -1736,6 +1908,11 @@ async def _execute_action_locked(
             case_id=case_id,
             linked=escalated,
         )
+    if tool_name == "add_case_comment":
+        # The case that the comment went to, so the card of the done action
+        # names and links it. The escalate filter of _observed_case_id keeps
+        # this id out of the case binding.
+        exec_payload["case_id"] = tool_args["case_id"]
     await _persist_action_executed(request, inv_real_id, next_seq, exec_payload)
     if not escalated:
         return ExecuteActionResult(status="error", title=title, error=detail)
@@ -1744,6 +1921,7 @@ async def _execute_action_locked(
         title=title,
         detail=detail,
         count=1 if tool_name in ("ack_alert", "escalate_to_case") else None,
+        covered="alert" if tool_name == "ack_alert" else None,
     )
 
 
@@ -1755,8 +1933,9 @@ class ActionScopeOut(BaseModel):
 
     ``scope`` is "group" for a rule-wide ack, "alert" for a write to the one
     alert of this run, "finding" for the case of a promoted finding, and
-    "case" for a comment on the case this run opened.
-    ``count`` and ``hosts`` are None when the grid did not answer.
+    "case" for a comment on the case that covers this run.
+    ``count`` and ``hosts`` are None when the grid did not answer. A group
+    ack whose group read failed reads scope group with no count.
     """
 
     tool: str
@@ -1766,9 +1945,10 @@ class ActionScopeOut(BaseModel):
     held: int = 0
     rangeLabel: str = ""
     sentence: str
-    # An escalate only: the cases the alert is already on. The press then
-    # opens no second case (V3-N2). ``casesComplete`` is False when the grid
-    # did not confirm the list.
+    # An escalate: the cases the alert is already on. The press then opens no
+    # second case (V3-N2). ``casesComplete`` is False when the grid did not
+    # confirm the list. A comment: the one case that the press writes to, from
+    # the records of soc-ai, or no case when the rule blocks the press.
     cases: list[_timeline.CaseRefOut] = []
     casesComplete: bool = False
     # The case of a finding only: an earlier press recorded no result, so a
@@ -1781,7 +1961,27 @@ class ActionScopeOut(BaseModel):
 _ALERT_ONLY_ACK = "Acknowledge this alert in Security Onion."
 _ESCALATE_SENTENCE = "Open one Security Onion case for this alert."
 _FINDING_CASE_SENTENCE = "Open one Security Onion case for this finding."
-_COMMENT_SENTENCE = "Add a comment to the Security Onion case this investigation opened."
+_COMMENT_SENTENCE = "Add a comment to a Security Onion case."
+
+
+def comment_scope_sentence(facts: action_rules.ActionFacts) -> str:
+    """What a comment writes, with the case by its id and where the case comes from.
+
+    The card named no case, and the analyst could not tell which case a
+    press writes to (range walk 2026-11-22, w2). With no case the sentence
+    stays general: the rule then blocks the press. It named "the case this
+    investigation opened" when no stored receipt showed a case, also for an
+    escalate that found the alert on a case and opened none (V4).
+    """
+    case_id = action_rules.comment_case(facts)
+    if not case_id:
+        return _COMMENT_SENTENCE
+    head = f"Add a comment to Security Onion case {case_id}."
+    if action_rules.comment_case_source(facts) == action_rules.CASE_FROM_CAMPAIGN:
+        return f"{head} The case belongs to the campaign {facts.campaign_title}."
+    return f"{head} The escalate of this investigation recorded the case."
+
+
 _NO_SECOND_CASE = "soc-ai opens no second case."
 
 
@@ -1857,6 +2057,8 @@ async def action_scope(
     The ack plan is the one the execute route then writes, from the same
     helper, so the count on the card is the count of the write. The grid can
     move between the two reads. The receipt then states the real count.
+    A failed group read answers scope group with no count, because the press
+    plans the group again.
     """
     act = await _load_action(request, inv_id, index)
     if action_rules.opens_finding_case(act.facts, act.tool_name) and act.finding_case is not None:
@@ -1888,14 +2090,25 @@ async def action_scope(
             tool=act.tool_name, scope="alert", count=1, sentence=_ESCALATE_SENTENCE
         )
     if act.tool_name == "add_case_comment":
-        return ActionScopeOut(tool=act.tool_name, scope="case", sentence=_COMMENT_SENTENCE)
+        bound = action_rules.comment_case(act.facts)
+        return ActionScopeOut(
+            tool=act.tool_name,
+            scope="case",
+            sentence=comment_scope_sentence(act.facts),
+            cases=(
+                [_timeline.CaseRefOut(id=bound, url=case_links.case_url(settings, bound))]
+                if bound
+                else []
+            ),
+            casesComplete=bool(bound),
+        )
     if act.tool_name != "ack_alert" or act.anchors_a_hunt:
         raise HTTPException(
             status_code=400,
             detail={"reason": "not_executable", "tool": act.tool_name},
         )
-    plan = (
-        await _group_ack_plan(
+    read = (
+        await _group_ack_read(
             request,
             rule_name=act.rule_name,
             settings=settings,
@@ -1903,8 +2116,16 @@ async def action_scope(
             own_alert_id=act.alert_es_id,
         )
         if act.rule_name
-        else None
+        else _GroupAckRead(plan=None)
     )
+    if read.unread:
+        return ActionScopeOut(
+            tool=act.tool_name,
+            scope="group",
+            rangeLabel=_GROUP_ACK_RANGE_LABEL,
+            sentence=_ACK_GROUP_UNREAD,
+        )
+    plan = read.plan
     if plan is None:
         return ActionScopeOut(tool=act.tool_name, scope="alert", count=1, sentence=_ALERT_ONLY_ACK)
     return ActionScopeOut(
@@ -1937,8 +2158,14 @@ async def _record_dismissal(
     first hour S4). The record is an investigation event, keyed on the
     action's identity like the execute receipt, so it follows the action
     across a chat-resolve re-index.
+
+    The lock is the lock of the execute (:func:`_lock_address`). A dismissal
+    by the alert address took the lock of the address, and a comment by any
+    address took the lock of its investigation. The dismissal then answered
+    "dismissed" while Security Onion wrote the comment (review 2026-11-22, V1).
     """
-    async with _action_lock(inv_id, index):
+    address = await _lock_address(request, inv_id, index)
+    async with _action_lock(address, index):
         act = await _load_action(request, inv_id, index)
         executed = _executed_actions(act.events)
         if act.action_key in executed or f"#idx:{index}" in executed:

@@ -32,7 +32,7 @@ export function StageMeter({
       title={words}
       data-testid={testId}
       data-stage={stage ?? ''}
-      className={`inline-flex flex-none items-center gap-[2px] ${className}`}
+      className={`inline-flex flex-none items-center gap-0.5 ${className}`}
     >
       {STAGE_SEQUENCE.map((s, i) => {
         const filled = i <= reached;
@@ -41,7 +41,7 @@ export function StageMeter({
             key={s}
             aria-hidden
             data-filled={filled}
-            className={`${SEGMENT[size]} rounded-[2px] ${filled ? '' : 'bg-border-strong'}`}
+            className={`${SEGMENT[size]} rounded-chip ${filled ? '' : 'bg-border-strong'}`}
             style={filled ? { background: STAGE_COLOR[s] } : undefined}
           />
         );

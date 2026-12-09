@@ -122,6 +122,8 @@ async def lead_seed_context(db: Any, lead: Any, *, ctx: InvestigationContext) ->
     the dossier block states a host the sweep has never met (``known_only``
     stays off, as on the alert path).
     """
+    from soc_ai.hunting.wording import reword_legacy_summary  # noqa: PLC0415 - lazy
+
     observations = await leads_store.timeline(db, lead.id)
     entities = _entity_pairs(lead.entities_json)
     block = build_lead_context_block(
@@ -129,7 +131,13 @@ async def lead_seed_context(db: Any, lead: Any, *, ctx: InvestigationContext) ->
         status=str(lead.status),
         entities=entities,
         kinds=[kind_label(str(k)) for k in (lead.kinds_json or [])],
-        observations=[(o.summary or kind_label(o.kind)).strip() for o in observations],
+        # The words of today, as the lead page states them.
+        observations=[
+            (
+                reword_legacy_summary(o.summary, observed_at=o.observed_at) or kind_label(o.kind)
+            ).strip()
+            for o in observations
+        ],
     )
     evidence = leads_store.evidence_block_for(observations) if observations else ""
     hosts = {

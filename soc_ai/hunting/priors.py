@@ -46,7 +46,7 @@ from soc_ai.dossier.profile_math import (
 from soc_ai.hunting.spec import HuntSpec
 from soc_ai.hunting.weight import Kind, kind_for_dimension
 from soc_ai.hunting.window import DEFAULT_RECENT_HOURS
-from soc_ai.hunting.wording import baseline_noun, plural, result_note
+from soc_ai.hunting.wording import baseline_noun, local_hour, plural, result_note
 from soc_ai.store.entity_profiles import ProfileRow
 
 if TYPE_CHECKING:
@@ -151,7 +151,8 @@ class Departure:
     # Fewer hosts than the rare bar hold it. The observation is born heavier.
     estate_rare: bool = False
     # A rate departure is a run of hours. How many, where it starts and ends
-    # in UTC, and the local hour of the week of its furthest hour.
+    # in UTC, and the local hour of the week of its furthest hour with its
+    # zone. An off-hours departure keeps its local hour of the day here.
     run_hours: int = 0
     run_start: datetime | None = None
     run_end: datetime | None = None
@@ -407,8 +408,6 @@ class _Hour:
     entry: Any
 
 
-_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
-
 # How many document ids a rate departure keeps across the hours of its run.
 _RUN_SAMPLE_IDS = 10
 
@@ -420,6 +419,27 @@ def _zone_of(tz: str) -> Any:
         return ZoneInfo(tz)
     except (ZoneInfoNotFoundError, ValueError):
         return ZoneInfo("UTC")
+
+
+def _hour_label(member: str, value: Any, tz: str) -> str | None:
+    """The local hour of an off-hours departure with its zone: "19:00 EST".
+
+    The member is the local hour and holds no zone. The newest document of the
+    hour dates it, so the zone is the zone of that date, EST or EDT. With no
+    document time the date is today. The sentence said "around 19:00 UTC" for
+    19:00 in New York (walk 2026-11-23, lane D9).
+    """
+    try:
+        hour = int(member)
+    except ValueError:
+        return None
+    if not 0 <= hour <= 23:
+        return None
+    zone = _zone_of(tz)
+    at = _observed_at(value)
+    if at is None or at.astimezone(zone).hour != hour:
+        at = datetime.now(zone).replace(hour=hour, minute=0, second=0, microsecond=0)
+    return local_hour(at, tz, weekday=False)
 
 
 def _crossing(
@@ -557,10 +577,6 @@ def _rate_departures(
             stamp = _observed_at(hour.entry)
             if stamp is not None and (newest is None or stamp > newest):
                 newest = stamp
-        local = peak.at.astimezone(_zone_of(tz))
-        # The label names its zone. A shadow hit read "Tuesday 03:00" beside
-        # "Busiest hours ... UTC" on the host page (round 3 part 2, P1).
-        zone = local.tzname() or "UTC"
         out.append(
             Departure(
                 dimension=test.dimension,
@@ -580,7 +596,10 @@ def _rate_departures(
                 run_hours=len(run),
                 run_start=run[0].at,
                 run_end=run[-1].at + timedelta(hours=1),
-                peak_label=f"{_WEEKDAYS[local.weekday()]} {local.hour:02d}:00 {zone}",
+                # The label names its zone. A shadow hit read "Tuesday 03:00"
+                # beside "Busiest hours ... UTC" on the host page (round 3
+                # part 2, P1).
+                peak_label=local_hour(peak.at, tz),
             )
         )
     return out
@@ -746,6 +765,7 @@ def evaluate_prior(  # noqa: PLR0912, PLR0915 - one function reads as one proced
                         observed_count=count,
                         sample_ids=_sample_ids(value),
                         observed_at=_observed_at(value),
+                        peak_label=_hour_label(member, value, tz),
                         # The documents in an hour the baseline holds none in.
                         statistic=STATISTIC_HOUR_DOCUMENTS,
                         statistic_value=float(count),

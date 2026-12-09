@@ -114,7 +114,9 @@ const mount = async (last_summary: Record<string, unknown> | null) => {
     </MemoryRouter>,
   );
   // The table resolving proves the admin-gated status call has resolved too.
-  await screen.findByText('192.0.2.24');
+  // The row of the machine: its link reads the address, as the machine has
+  // no name (objects-10).
+  await screen.findByTestId('machine-link-ip:192.0.2.24');
 };
 
 /** The same screen with nothing built, which is the first-run branch. */
@@ -218,7 +220,7 @@ describe('Hosts sweep report — a degraded sweep vs a quiet one', () => {
   it('says nothing about degradation when the server sent no summary at all', async () => {
     // An older server, or a fresh process that has not swept yet.
     await mount(null);
-    expect(await screen.findByText('192.0.2.24')).toBeTruthy();
+    expect(await screen.findByTestId('machine-link-ip:192.0.2.24')).toBeTruthy();
     expect(screen.queryByTestId('sweep-degraded')).toBeNull();
   });
 
@@ -519,7 +521,9 @@ describe('Hosts sweep report for a NON-admin — the projection keeps the screen
     asAnalyst();
     stubSweepHealth({ running: false, degraded: true, last_run: LAST_RUN, error_count: 3 });
     mountScreen();
-    await screen.findByText('192.0.2.24');
+    // The row of the machine: its link reads the address, as the machine has
+  // no name (objects-10).
+  await screen.findByTestId('machine-link-ip:192.0.2.24');
     const note = await screen.findByTestId('sweep-degraded');
     expect(note.textContent).toMatch(/3 errors/);
     expect(note.textContent).toMatch(/incomplete/i);

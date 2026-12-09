@@ -81,10 +81,10 @@ export function huntProposalRow(m: ChatMessage, i: number, launch: HuntLaunch): 
           half of the reply the analyst judges the proposal by. */}
       <AssistantBubble text={m.text} tools={m.tools} linkEntities />
       <div
-        className="rounded-card border px-3 py-2.5"
+        className="rounded-panel border px-3 py-2.5"
         style={{ borderColor: 'rgba(75,139,245,.35)', background: 'rgba(75,139,245,.06)' }}
       >
-        <div className="mb-1.5 flex items-center gap-1.5 text-[12px] font-semibold text-text-2">
+        <div className="mb-1.5 flex items-center gap-1.5 text-meta font-semibold text-text-2">
           <span className="flex text-accent">
             <Crosshair size={13} />
           </span>
@@ -93,20 +93,20 @@ export function huntProposalRow(m: ChatMessage, i: number, launch: HuntLaunch): 
         {/* The agent has already looked at the grid, so its objective is
             sharper than the analyst's raw sentence — but the analyst is the
             one who decides a multi-minute sweep is worth running. */}
-        <div className="break-words text-[13px] leading-[1.5] text-text-2">{objective}</div>
-        {why && <div className="mt-1 break-words text-[12px] leading-[1.45] text-dim">{why}</div>}
+        <div className="break-words text-body leading-[1.5] text-text-2">{objective}</div>
+        {why && <div className="mt-1 break-words text-meta leading-[1.45] text-dim">{why}</div>}
         <button
           type="button"
           disabled={launch.starting !== null}
           onClick={() => launch.start(i, objective)}
-          className="mt-2 flex items-center gap-1.5 rounded-[7px] border px-[11px] py-1.5 text-[12.5px] font-semibold text-[#cfe0ff] disabled:opacity-60"
+          className="mt-2 flex items-center gap-1.5 rounded-control border px-3 py-1.5 text-body font-semibold text-[#cfe0ff] disabled:opacity-60"
           style={{ background: 'rgba(75,139,245,.14)', borderColor: 'rgba(75,139,245,.4)' }}
         >
           {launch.starting === i && <Spinner size={12} />}
           {launch.starting === i ? 'Starting' : 'Start this hunt'}
         </button>
         {launch.startError[i] && (
-          <div className="mt-1.5 break-words text-[11.5px] text-danger">{launch.startError[i]}</div>
+          <div className="mt-1.5 break-words text-meta text-danger">{launch.startError[i]}</div>
         )}
       </div>
     </div>

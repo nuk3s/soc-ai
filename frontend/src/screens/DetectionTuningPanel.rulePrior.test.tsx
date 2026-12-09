@@ -91,7 +91,7 @@ describe('DetectionTuningPanel: Rule prior column', () => {
     );
     clearRulePriorMock.mockResolvedValue({ rule_name: RULE, cleared: 1 });
     render(<DetectionTuningPanel />);
-    const chip = await screen.findByText('Suspended');
+    const chip = (await screen.findByText('Suspended')).closest('[title]')!;
     expect(chip).toHaveAttribute('title', RULE_PRIOR_SUSPENDED);
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     await waitFor(() => expect(clearRulePriorMock).toHaveBeenCalledWith(RULE));

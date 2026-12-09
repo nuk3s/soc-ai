@@ -23,6 +23,7 @@ approve an analytic to live and can never retire one. Both stay human.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -38,12 +39,17 @@ if TYPE_CHECKING:
 __all__ = [
     "ALLOWED_TRANSITIONS",
     "CATALOG_ACTOR",
+    "DAILY_LIMIT_KEY",
     "SHIPPED_IN_SHADOW_REASON",
     "STATUSES",
     "SYSTEM_ACTOR",
+    "AnalystLimit",
     "SystemActorRefused",
     "allowed_transitions",
+    "analyst_limits",
     "create_local",
+    "daily_limit_in_force",
+    "daily_limit_of",
     "demote_to_shadow",
     "drafted_for_finding",
     "drafted_for_hunt",
@@ -55,6 +61,7 @@ __all__ = [
     "latest_system_demotion",
     "pinned_analytics",
     "pins_of",
+    "receipts_of",
     "retire_shipped",
     "seed_shipped_shadow",
     "states",
@@ -72,6 +79,10 @@ STATUSES: tuple[str, ...] = ("candidate", "shadow", "live", "retired")
 # cannot approve or retire, and a refusal is the safe side of that mistake.
 SYSTEM_ACTOR = "system:self-heal"
 CATALOG_ACTOR = "system:catalog"
+
+# The key of the daily hit limit that an analyst sets at an approval, in the
+# ``receipts_json`` of the version row (:func:`transition`).
+DAILY_LIMIT_KEY = "daily_limit"
 
 # The reason on the first row of a shipped analytic that ships in shadow.
 SHIPPED_IN_SHADOW_REASON = (
@@ -315,13 +326,21 @@ async def transition(
     why: str | None,
     receipts: Any | None = None,
     now: datetime | None = None,
+    daily_limit: int | None = None,
 ) -> AnalyticState:
     """Move one analytic to a new status. Writes one version row.
 
     A system actor is refused a move to live or to retired, before the row is
     read. The system has one transition of its own, :func:`demote_to_shadow`.
+
+    ``daily_limit`` is the daily hit limit an analyst sets with an approval to
+    live. It rides on the version row of the approval, with the hand that set
+    it (:func:`analyst_limits`). The caller checks it against the limit of the
+    file. A limit on any other move is refused.
     """
     _refuse_system(by, to_status)
+    if daily_limit is not None and (to_status != "live" or int(daily_limit) < 1):
+        raise ValueError("a daily limit is set with an approval to live, and it is 1 or more")
     state = await db.get(AnalyticState, analytic_id)
     if state is None:
         raise LookupError(analytic_id)
@@ -330,6 +349,14 @@ async def transition(
             f"{state.status} -> {to_status} is not allowed for a {state.tier} analytic"
         )
     at = _now(now)
+    # An empty list is not a receipt. Stored as [], the detail view showed an
+    # approval that brought evidence and then showed none.
+    packet: Any | None = receipts or None
+    if daily_limit is not None:
+        packet = {
+            "receipts": list(receipts or []),
+            DAILY_LIMIT_KEY: {"value": int(daily_limit), "by": by[:80]},
+        }
     db.add(
         AnalyticVersion(
             analytic_id=analytic_id,
@@ -340,9 +367,7 @@ async def transition(
             why=(why or "").strip() or None,
             spec_before=state.spec_text,
             spec_after=state.spec_text,
-            # An empty list is not a receipt. Stored as [], the detail view
-            # showed an approval that brought evidence and then showed none.
-            receipts_json=receipts or None,
+            receipts_json=packet,
         )
     )
     state.status = to_status
@@ -556,6 +581,79 @@ async def demote_to_shadow(
     await db.commit()
     await db.refresh(state)
     return state
+
+
+def receipts_of(version: AnalyticVersion) -> list[Any]:
+    """The receipts an approval row carries. Empty for any other row.
+
+    An approval stores its receipts as a list. An approval that also set a
+    daily limit stores ``{"receipts": [...], "daily_limit": {...}}``.
+    """
+    packet = version.receipts_json
+    if isinstance(packet, list):
+        return packet
+    found = packet.get("receipts") if isinstance(packet, dict) else None
+    return found if isinstance(found, list) else []
+
+
+def daily_limit_of(version: AnalyticVersion) -> int | None:
+    """The daily hit limit an approval row set. None for any other row."""
+    packet = version.receipts_json
+    found = packet.get(DAILY_LIMIT_KEY) if isinstance(packet, dict) else None
+    value = found.get("value") if isinstance(found, dict) else None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
+
+
+@dataclass(frozen=True)
+class AnalystLimit:
+    """The daily hit limit an analyst set at an approval, and who set it when."""
+
+    value: int
+    by: str
+    at: datetime
+
+
+async def analyst_limits(
+    db: AsyncSession, analytic_ids: Sequence[str] | None = None
+) -> dict[str, AnalystLimit]:
+    """The daily hit limit an analyst set, per analytic, while that limit is in force.
+
+    The newest approval that set a limit sets it. An approval with no limit
+    keeps the limit in force, so a demotion by soc-ai and a new approval do
+    not drop it. A retirement or a return to candidate ends it: a rejection
+    is a retirement, and a candidate is a new text. One query.
+    """
+    stmt = (
+        select(AnalyticVersion)
+        .where(AnalyticVersion.to_status.in_(("live", "retired", "candidate")))
+        .order_by(AnalyticVersion.id.asc())
+    )
+    if analytic_ids is not None:
+        wanted = list(dict.fromkeys(str(i) for i in analytic_ids))
+        if not wanted:
+            return {}
+        stmt = stmt.where(AnalyticVersion.analytic_id.in_(wanted))
+    out: dict[str, AnalystLimit] = {}
+    for row in await db.scalars(stmt):
+        if row.to_status != "live":
+            out.pop(row.analytic_id, None)
+            continue
+        value = daily_limit_of(row)
+        if value is not None:
+            out[row.analytic_id] = AnalystLimit(value=value, by=row.who, at=row.at)
+    return out
+
+
+def daily_limit_in_force(file_limit: int, raised: AnalystLimit | None) -> int:
+    """The daily hit limit that the hold reads.
+
+    An analyst raises the limit of the file and never lowers it. The approve
+    route refuses a lower limit. A file that a later release raised above the
+    limit of the analyst wins.
+    """
+    return max(file_limit, raised.value) if raised is not None else file_limit
 
 
 def evidence_of(version: AnalyticVersion) -> dict[str, Any] | None:

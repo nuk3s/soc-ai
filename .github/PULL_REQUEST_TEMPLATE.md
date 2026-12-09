@@ -1,6 +1,6 @@
 ## What this changes
 
-<!-- One or two sentences. Link the issue it closes (e.g. "Closes #12"). -->
+<!-- One or two sentences. Link the issue that the change closes (e.g. "Closes #12"). -->
 
 ## Checklist
 

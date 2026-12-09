@@ -12,6 +12,7 @@
 // The control matters as much as the outage: a healthy grid with genuinely zero
 // alerts is an ordinary, good answer, and it must still say zero.
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { flushEffects } from '../test/flushEffects';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, type AutoTriageStatus } from '../lib/api';
@@ -31,7 +32,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 }));
 
 import { queueOf } from '../test/alertQueue';
-import { Alerts } from './Alerts';
+import { ALERTS_FOOTER, Alerts, wideWindowReason } from './Alerts';
 import { getAlerts, getAlertsEmptyReason, getAutoTriageStatus, startAutoTriage } from '../lib/api';
 
 // The 503 the grid routes actually return, verbatim off the wire: `detail.hint`
@@ -64,19 +65,31 @@ const mount = () =>
 
 /** The header's count line and the footer's, by their own prose. */
 const headerLine = () => screen.getByText(/untriaged ·/).textContent ?? '';
-const footerLine = () =>
-  screen.getByText(/grouped · select a row to expand its events/).textContent ?? '';
+// The line under the rows states no count (review 2026-12-06, triage-w7).
+const footerLine = () => screen.queryByTestId('alerts-footer')?.textContent ?? null;
 
 /**
- * The view chips, read off the toolbar. They are the only text-bearing
- * `aria-pressed` buttons on the screen (the density pair is icon-only), and a
+ * The view chips, read off the toolbar. They are the text-bearing
+ * `aria-pressed` buttons outside the time filter (the density pair is
+ * icon-only), and a
  * chip's text is its label with its badge appended — "All6", or just "All" when
  * it carries no badge.
  */
 const chipTexts = (): string[] =>
   screen
     .getAllByRole('button')
-    .filter((b) => b.hasAttribute('aria-pressed') && (b.textContent ?? '').trim() !== '')
+    // The segments of the time filter state their pressed state too, so the
+    // filter leaves them out.
+    .filter(
+      (b) =>
+        b.hasAttribute('aria-pressed') &&
+        !b.closest('[data-tour="time-filter"]') &&
+        // Hide acknowledged is a toggle with aria-pressed, no view chip
+        // (triage-x15).
+        !b.hasAttribute('data-on') &&
+        (b.textContent ?? '').trim() !== 'Hide acknowledged' &&
+        (b.textContent ?? '').trim() !== '',
+    )
     .map((b) => (b.textContent ?? '').trim());
 
 beforeEach(() => {
@@ -94,15 +107,20 @@ describe('Alerts on a grid that refused the query (D2)', () => {
 
   it('does not report zero untriaged for a count it never obtained', async () => {
     mount();
-    await screen.findByText("Could not load this view");
+    await screen.findByText("Could not load the alerts");
 
-    expect(headerLine()).not.toContain('0 untriaged');
-    expect(headerLine()).toContain('— untriaged');
+    expect(screen.queryByText(/untriaged ·/)).toBeNull();
+    // One sentence with no number and no dash, the same on each list page
+    // (review 2026-12-06, shell-y5).
+    const line = screen.getByTestId('alerts-count-failed').textContent ?? '';
+    expect(line).toBe('soc-ai could not read the count.');
+    expect(line).not.toContain('—');
+    expect(line).not.toMatch(/\d/);
   });
 
   it('renders no badge on any view chip rather than a zero badge', async () => {
     mount();
-    await screen.findByText("Could not load this view");
+    await screen.findByText("Could not load the alerts");
 
     // The chips are still there — degrade the claim, not the screen.
     expect(chipTexts()).toEqual(['Mine', 'In review', 'Critical', 'Needs decision', 'All']);
@@ -111,10 +129,10 @@ describe('Alerts on a grid that refused the query (D2)', () => {
 
   it('does not report zero detections in the footer', async () => {
     mount();
-    await screen.findByText("Could not load this view");
+    await screen.findByText("Could not load the alerts");
 
-    expect(footerLine()).not.toContain('0 detections');
-    expect(footerLine()).toContain('— detections');
+    expect(footerLine()).toBeNull();
+    expect(screen.queryByText(/^0 detections/)).toBeNull();
   });
 });
 
@@ -123,7 +141,7 @@ describe('the failed-view card (D16)', () => {
   it('offers a Retry that re-runs the query the card is about', async () => {
     vi.mocked(getAlerts).mockRejectedValue(gridDown());
     mount();
-    await screen.findByText("Could not load this view");
+    await screen.findByText("Could not load the alerts");
     expect(vi.mocked(getAlerts)).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByText('Retry'));
@@ -142,8 +160,9 @@ describe('a Bulk Investigate that never started (D7)', () => {
 
   const clickBulkInvestigate = async () => {
     mount();
-    await screen.findByText("Could not load this view");
+    await screen.findByText("Could not load the alerts");
     fireEvent.click(screen.getByText('Bulk Investigate'));
+    fireEvent.click(screen.getByRole('button', { name: 'Start the sweep' }));
   };
 
   /**
@@ -181,7 +200,7 @@ describe('a Bulk Investigate that never started (D7)', () => {
     expect(notice.textContent).not.toContain('failed to start');
     // …and it names the surface that does know, so the analyst checks there
     // rather than clicking again and running the same sweep twice.
-    expect(notice.textContent).toContain('Auto-Investigate tile');
+    expect(notice.textContent).toContain('Auto-Investigate panel on Status');
     expect(notice.textContent).not.toMatch(DOUBLED_STOP);
   });
 
@@ -243,8 +262,9 @@ describe('a Bulk Investigate that never started (D7)', () => {
       }),
     );
     const { unmount } = mount();
-    await screen.findByText("Could not load this view");
+    await screen.findByText("Could not load the alerts");
     fireEvent.click(screen.getByText('Bulk Investigate'));
+    fireEvent.click(screen.getByRole('button', { name: 'Start the sweep' }));
     unmount();
 
     vi.mocked(getAutoTriageStatus).mockClear();
@@ -298,13 +318,14 @@ describe('Alerts whose refresh failed on top of rows it already has (D2 control)
 
     // A dependency change re-runs the query in the foreground; this one 503s.
     fireEvent.click(screen.getByText('Hide acknowledged'));
-    await screen.findByText("Could not load this view");
+    await screen.findByText("Could not load the alerts");
 
     expect(screen.getByText('ET SCAN Test Detection')).toBeTruthy();
     expect(headerLine()).toContain('1 detection');
     expect(headerLine()).toContain('3 events');
     expect(headerLine()).not.toContain('—');
-    expect(footerLine()).toContain('1 detection');
+    // The stale row stays, so the line under the rows stays.
+    expect(footerLine()).toBe(ALERTS_FOOTER);
   });
 });
 
@@ -315,10 +336,10 @@ describe('Alerts on a healthy grid with nothing in the window (D2 control)', () 
 
   it('still says zero, because a quiet shift is a real answer', async () => {
     mount();
-    await screen.findByText('No open detection in this window. The list hides acknowledged and escalated groups. Widen the time range.');
+    await screen.findByText('No open detection in this window. The list hides acknowledged and escalated groups.');
 
-    expect(headerLine()).toBe('0 untriaged · 0 detections · 0 events in window · acknowledged alerts hidden');
-    expect(footerLine()).toBe('0 detections · grouped · select a row to expand its events');
+    expect(headerLine()).toBe('0 untriaged · 0 detections · 0 events in window');
+    expect(footerLine()).toBeNull();
     expect(chipTexts()).toEqual(['Mine0', 'In review0', 'Critical0', 'Needs decision0', 'All0']);
     expect(screen.queryByText("Could not load this view")).toBeNull();
   });
@@ -368,8 +389,14 @@ describe('Alerts telling a quiet grid apart from a filter that matched nothing',
       hint: 'No alert in this window matches an alert label. The grid is quiet.',
     });
     mount();
-    await screen.findByText('No open detection in this window. The list hides acknowledged and escalated groups. Widen the time range.');
+    await screen.findByText('No open detection in this window. The list hides acknowledged and escalated groups.');
+    await waitFor(() => expect(getAlertsEmptyReason).toHaveBeenCalled());
+    flushEffects();
     expect(screen.queryByText(literal(MISMATCH))).toBeNull();
+    // A quiet grid adds no sentence: the list states the empty window once
+    // (review 2026-12-06, shell-y6). The mismatch test above is the
+    // negative control: a hint with a new fact shows.
+    expect(screen.queryByText(/The grid is quiet/)).toBeNull();
   });
 
   it('keeps the bare sentence when the explanation itself fails', async () => {
@@ -379,9 +406,11 @@ describe('Alerts telling a quiet grid apart from a filter that matched nothing',
     // show would still leave the sentence on screen.
     vi.mocked(getAlertsEmptyReason).mockRejectedValue(gridDown());
     mount();
-    const zero = await screen.findByText('No open detection in this window. The list hides acknowledged and escalated groups. Widen the time range.');
+    const zero = await screen.findByText('No open detection in this window. The list hides acknowledged and escalated groups.');
     expect(screen.queryByText("Could not load this view")).toBeNull();
-    expect(zero.parentElement?.getAttribute('data-empty-reason')).toBe('unchecked');
+    // The sentence sits in the shared EmptyState inside the marked box
+    // (review 2026-12-05, shell-f11).
+    expect(zero.closest('[data-empty-reason]')?.getAttribute('data-empty-reason')).toBe('unchecked');
   });
 
   it('never asks why while the list still has rows', async () => {
@@ -391,5 +420,20 @@ describe('Alerts telling a quiet grid apart from a filter that matched nothing',
     mount();
     await screen.findByText(GROUP.name);
     expect(vi.mocked(getAlertsEmptyReason)).not.toHaveBeenCalled();
+  });
+});
+
+// triage-14: a grid that did not answer a window wider than 30 days names the
+// way out. A failure on a shorter window states nothing more.
+describe('wideWindowReason', () => {
+  const wide = { from: '2026-08-15T00:00:00.000Z', to: '2026-12-06T00:00:00.000Z' };
+  it('names the width of a wide window that got no answer', () => {
+    expect(wideWindowReason(new ApiError('', 503, 'grid_unavailable'), 'custom', wide)).toBe(
+      'The grid did not answer for this window. The window is wider than 30 days. Choose a shorter window.',
+    );
+  });
+  it('states nothing for a short window or another error (negative control)', () => {
+    expect(wideWindowReason(new ApiError('', 503, 'grid_unavailable'), '24h', null)).toBeNull();
+    expect(wideWindowReason(new ApiError('', 400, 'query_rejected'), 'custom', wide)).toBeNull();
   });
 });

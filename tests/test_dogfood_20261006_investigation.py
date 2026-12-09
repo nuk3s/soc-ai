@@ -233,7 +233,7 @@ def test_the_ack_scope_names_count_hosts_window_and_held(client: TestClient) -> 
     assert body["hosts"] == 1
     assert body["held"] == 1
     assert body["sentence"] == (
-        "Acknowledge 3 alerts of this rule from the last 7 days, on 1 host. "
+        "Acknowledge 3 alerts of this rule from the last 7 days on 1 machine. "
         "soc-ai leaves 1 alert with a true positive or needs more info verdict open."
     )
 
@@ -310,6 +310,241 @@ def test_an_ack_with_no_group_falls_back_to_this_alert(client: TestClient) -> No
         body = client.get(f"/api/v1/investigations/{inv_id}/actions/0/scope").json()
     assert body["scope"] == "alert"
     assert body["sentence"] == "Acknowledge this alert in Security Onion."
+
+
+# ── Owner decision 2026-11-23: a failed group read states the press ────────
+# The scope read answered "this alert" when the grid did not answer the group
+# read, and the button read "Acknowledge this alert". The press plans the group
+# again and can acknowledge the alerts of the rule. A failed read now answers
+# scope group with no count. The write does not change.
+
+# The same words as ACK_COUNT_FAILED in frontend/src/components/ActionCard.tsx.
+# frontend/src/components/ActionCard.test.tsx pins the same literal.
+_UNREAD_SCOPE = (
+    "soc-ai could not count the alerts. The ack covers the unacknowledged alerts "
+    "of this rule from the last 7 days. If the grid does not answer again, the "
+    "ack covers this alert only."
+)
+_OTHERS_UNREAD = (
+    "soc-ai could not read the other alerts of this rule from the last 7 days. "
+    "soc-ai acknowledged no other alert."
+)
+
+
+def _receipts(client: TestClient, inv_id: str) -> list[dict[str, Any]]:
+    from soc_ai.store import investigations as inv_svc
+
+    async def read() -> list[dict[str, Any]]:
+        async with client.app.state.db_sessionmaker() as db:  # type: ignore[attr-defined]
+            found = await inv_svc.get_with_events(db, inv_id)
+            assert found is not None
+            return [dict(e.payload) for e in found[1] if e.kind == "action_executed"]
+
+    return asyncio.run(read())
+
+
+def test_the_unread_scope_sentence_is_the_words_of_the_console() -> None:
+    from soc_ai.api.webui import routes_actions
+
+    assert routes_actions._ACK_GROUP_UNREAD == _UNREAD_SCOPE
+    assert routes_actions._ACK_OTHERS_UNREAD == _OTHERS_UNREAD
+
+
+def test_the_ack_scope_names_the_rule_when_the_group_read_fails(client: TestClient) -> None:
+    inv_id = _ack_fixture(client)
+    with (
+        patch(
+            "soc_ai.webui.alerts_query.fetch_group_events",
+            AsyncMock(side_effect=RuntimeError("down")),
+        ),
+        patch("soc_ai.api.webui._timeline._alert_ack_state", AsyncMock(return_value=False)),
+    ):
+        body = client.get(f"/api/v1/investigations/{inv_id}/actions/0/scope").json()
+    assert body == {
+        "tool": "ack_alert",
+        "scope": "group",
+        "count": None,
+        "hosts": None,
+        "held": 0,
+        "rangeLabel": "the last 7 days",
+        "sentence": _UNREAD_SCOPE,
+        "cases": [],
+        "casesComplete": False,
+        "retry": False,
+        "retrySentence": None,
+    }
+
+
+def test_an_ack_with_no_rule_name_is_this_alert(client: TestClient) -> None:
+    """NEGATIVE CONTROL: no rule name gives no group read and no group scope."""
+    inv_id = asyncio.run(_seed(client, alert_es_id="own", actions=[_ACK]))
+    fetch = AsyncMock(side_effect=RuntimeError("down"))
+    with patch("soc_ai.webui.alerts_query.fetch_group_events", fetch):
+        body = client.get(f"/api/v1/investigations/{inv_id}/actions/0/scope").json()
+    assert body["scope"] == "alert"
+    assert body["count"] == 1
+    assert body["sentence"] == "Acknowledge this alert in Security Onion."
+    fetch.assert_not_called()
+
+
+def test_the_label_and_the_write_agree_when_the_grid_returns_between_the_reads(
+    client: TestClient,
+) -> None:
+    """The scope read fails and the press read answers. The press writes the
+    group plan and states the real count."""
+    inv_id = _ack_fixture(client)
+    calls: list[dict[str, Any]] = []
+    fetch = AsyncMock(side_effect=[RuntimeError("down"), _GROUP])
+    with (
+        patch("soc_ai.webui.alerts_query.fetch_group_events", fetch),
+        patch("soc_ai.api.webui._timeline._alert_ack_state", AsyncMock(return_value=False)),
+        patch("soc_ai.tools.write_exec.get_tool", return_value=_write_tool(calls, {"ok": True})),
+    ):
+        scope = client.get(f"/api/v1/investigations/{inv_id}/actions/0/scope").json()
+        body = client.post(f"/api/v1/investigations/{inv_id}/actions/0/execute").json()
+    assert scope["scope"] == "group"
+    assert scope["count"] is None
+    assert body["status"] == "executed"
+    assert body["count"] == 3
+    assert body["covered"] == "group"
+    assert body["detail"].startswith("Acknowledged 3 alerts of this rule from the last 7 days.")
+    assert _OTHERS_UNREAD not in body["detail"]
+    assert sorted(c["alert_id"] for c in calls) == ["e1", "e2", "own"]
+    assert "e3" not in {c["alert_id"] for c in calls}
+
+
+def test_the_result_states_that_a_fallback_acked_no_other_alert(client: TestClient) -> None:
+    """The grid fails at the press too. The press writes the one alert, and
+    the result says that soc-ai acknowledged no other alert."""
+    inv_id = _ack_fixture(client)
+    calls: list[dict[str, Any]] = []
+    with (
+        patch(
+            "soc_ai.webui.alerts_query.fetch_group_events",
+            AsyncMock(side_effect=RuntimeError("down")),
+        ),
+        patch("soc_ai.api.webui._timeline._alert_ack_state", AsyncMock(return_value=False)),
+        patch("soc_ai.tools.write_exec.get_tool", return_value=_write_tool(calls, {"ok": True})),
+    ):
+        body = client.post(f"/api/v1/investigations/{inv_id}/actions/0/execute").json()
+    assert body["status"] == "executed"
+    assert body["count"] == 1
+    assert body["detail"] == f"Alert acknowledged in Security Onion. {_OTHERS_UNREAD}"
+    assert [c["alert_id"] for c in calls] == ["own"]
+
+
+def test_an_already_acked_alert_names_the_unread_group(client: TestClient) -> None:
+    """The grid fails at the press and the alert is already acknowledged. The
+    answer states that soc-ai acknowledged no other alert. The receipt keeps
+    the keys of an already-acknowledged receipt."""
+    inv_id = _ack_fixture(client)
+    calls: list[dict[str, Any]] = []
+    with (
+        patch(
+            "soc_ai.webui.alerts_query.fetch_group_events",
+            AsyncMock(side_effect=RuntimeError("down")),
+        ),
+        patch("soc_ai.api.webui._timeline._alert_ack_state", AsyncMock(return_value=True)),
+        patch("soc_ai.tools.write_exec.get_tool", return_value=_write_tool(calls, {"ok": True})),
+    ):
+        body = client.post(f"/api/v1/investigations/{inv_id}/actions/0/execute").json()
+        action = client.get(f"/api/v1/investigations/{inv_id}").json()["actions"][0]
+    assert body["status"] == "executed"
+    assert body["count"] == 0
+    assert body["detail"] == (
+        f"This alert is already acknowledged in Security Onion. {_OTHERS_UNREAD}"
+    )
+    assert calls == []
+    assert action["appliedNote"] == "Already acknowledged"
+    # The card states after a reload that soc-ai acknowledged no other alert.
+    assert action["appliedDetail"] == _OTHERS_UNREAD
+    (receipt,) = _receipts(client, inv_id)
+    assert set(receipt) == {
+        "index", "action_key", "tool_name", "title", "success", "by", "note", "at", "detail",
+    }  # fmt: skip
+    assert receipt["detail"] == _OTHERS_UNREAD
+
+
+def test_an_already_acked_alert_of_an_empty_group_names_no_unread_group(
+    client: TestClient,
+) -> None:
+    """NEGATIVE CONTROL: an empty group read is no failed read."""
+    inv_id = _ack_fixture(client)
+    with (
+        patch("soc_ai.webui.alerts_query.fetch_group_events", AsyncMock(return_value=[])),
+        patch("soc_ai.api.webui._timeline._alert_ack_state", AsyncMock(return_value=True)),
+    ):
+        body = client.post(f"/api/v1/investigations/{inv_id}/actions/0/execute").json()
+    assert body["detail"] == "This alert is already acknowledged in Security Onion."
+
+
+def test_this_alert_only_while_the_grid_is_down_reads_no_group(client: TestClient) -> None:
+    """NEGATIVE CONTROL: "Acknowledge this alert only" does no group read, and
+    its result names no unread group."""
+    inv_id = _ack_fixture(client)
+    calls: list[dict[str, Any]] = []
+    fetch = AsyncMock(side_effect=RuntimeError("down"))
+    with (
+        patch("soc_ai.webui.alerts_query.fetch_group_events", fetch),
+        patch("soc_ai.api.webui._timeline._alert_ack_state", AsyncMock(return_value=False)),
+        patch("soc_ai.tools.write_exec.get_tool", return_value=_write_tool(calls, {"ok": True})),
+    ):
+        body = client.post(
+            f"/api/v1/investigations/{inv_id}/actions/0/execute", json={"scope": "alert"}
+        ).json()
+    fetch.assert_not_called()
+    assert [c["alert_id"] for c in calls] == ["own"]
+    assert body["detail"] == "Alert acknowledged in Security Onion."
+
+
+# The Alerts drawer hid the whole rule after any executed press of the group
+# scope, also after a one-alert fallback. The result now states what the ack
+# covered, from the plan that the route used, and the console reads it.
+
+
+def _press(client: TestClient, inv_id: str, *, acked: bool, body: Any = None) -> dict[str, Any]:
+    calls: list[dict[str, Any]] = []
+    with (
+        patch(
+            "soc_ai.webui.alerts_query.fetch_group_events",
+            AsyncMock(side_effect=RuntimeError("down")),
+        ),
+        patch("soc_ai.api.webui._timeline._alert_ack_state", AsyncMock(return_value=acked)),
+        patch("soc_ai.tools.write_exec.get_tool", return_value=_write_tool(calls, {"ok": True})),
+    ):
+        out: dict[str, Any] = client.post(
+            f"/api/v1/investigations/{inv_id}/actions/0/execute", json=body
+        ).json()
+    return out
+
+
+def test_the_result_states_that_a_fallback_covered_this_alert_only(client: TestClient) -> None:
+    written = _press(client, _ack_fixture(client), acked=False)
+    assert (written["status"], written["count"], written["covered"]) == ("executed", 1, "alert")
+    already = _press(client, _ack_fixture(client), acked=True)
+    assert (already["status"], already["count"], already["covered"]) == ("executed", 0, "alert")
+    only = _press(client, _ack_fixture(client), acked=False, body={"scope": "alert"})
+    assert (only["status"], only["count"], only["covered"]) == ("executed", 1, "alert")
+
+
+def test_a_real_group_ack_states_that_it_covered_the_group(client: TestClient) -> None:
+    """NEGATIVE CONTROL: a group ack with a healthy grid says group. A repeat
+    press writes nothing and states no cover."""
+    inv_id = _ack_fixture(client)
+    calls: list[dict[str, Any]] = []
+    with (
+        patch("soc_ai.webui.alerts_query.fetch_group_events", AsyncMock(return_value=_GROUP)),
+        patch("soc_ai.api.webui._timeline._alert_ack_state", AsyncMock(return_value=False)),
+        patch("soc_ai.tools.write_exec.get_tool", return_value=_write_tool(calls, {"ok": True})),
+    ):
+        body = client.post(f"/api/v1/investigations/{inv_id}/actions/0/execute").json()
+        again = client.post(f"/api/v1/investigations/{inv_id}/actions/0/execute").json()
+    assert body["covered"] == "group"
+    assert body["count"] == 3
+    assert set(body) == {"status", "title", "detail", "error", "count", "covered"}
+    assert again["detail"] == "Already executed. soc-ai did not repeat it."
+    assert again["covered"] is None
+    assert len(calls) == 3
 
 
 # ── First hour S4: a dismissal is stored with the actor and the time ───────
@@ -661,3 +896,23 @@ def test_a_finished_run_carries_no_estimate(client: TestClient) -> None:
         detail = client.get(f"/api/v1/investigations/{inv_id}").json()
     assert detail["currentStep"] is None
     assert detail["typicalRun"] is None
+
+
+def test_a_group_ack_that_wrote_nothing_states_no_cover(client: TestClient) -> None:
+    """Every alert of the rule waits on a person, and the alert of the press is
+    acknowledged already. The press writes nothing. The result states no
+    cover, so the Alerts list keeps the rule."""
+    inv_id = _ack_fixture(client)
+    calls: list[dict[str, Any]] = []
+    with (
+        patch(
+            "soc_ai.webui.alerts_query.fetch_group_events",
+            AsyncMock(return_value=[_ev("e3", "192.0.2.2")]),
+        ),
+        patch("soc_ai.api.webui._timeline._alert_ack_state", AsyncMock(return_value=True)),
+        patch("soc_ai.tools.write_exec.get_tool", return_value=_write_tool(calls, {"ok": True})),
+    ):
+        body = client.post(f"/api/v1/investigations/{inv_id}/actions/0/execute").json()
+    assert (body["status"], body["count"], body["covered"]) == ("executed", 0, None)
+    assert calls == []
+    assert _receipts(client, inv_id) == []

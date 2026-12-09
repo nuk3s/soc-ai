@@ -149,7 +149,7 @@ export function TopbarClock() {
   // The hint sits outside the label, so the name of the choice stays short
   // and a screen reader reads the hint after it.
   const radio = (mode: Mode, label: string, beside?: string | null, hint?: string) => (
-    <div className="rounded-control px-2.5 py-2 hover:bg-[#141b25]">
+    <div className="rounded-control px-2.5 py-2 hover:bg-surface-3">
       <label className="flex cursor-pointer items-start gap-2">
         <input
           type="radio"
@@ -158,17 +158,17 @@ export function TopbarClock() {
           checked={checked === mode}
           onChange={() => choose(mode)}
           aria-describedby={hint ? hintId : undefined}
-          className="mt-[3px] flex-none accent-[#4b8bf5]"
+          className="mt-1 flex-none accent-accent"
         />
-        <span className="min-w-0 flex-1 text-[12.5px] text-text-2">
+        <span className="min-w-0 flex-1 text-body text-text-2">
           {label}
           {beside && (
-            <span className="mt-0.5 block break-words font-mono text-[11px] text-faint">{beside}</span>
+            <span className="mt-0.5 block break-words font-mono text-micro text-faint">{beside}</span>
           )}
         </span>
       </label>
       {hint && (
-        <div id={hintId} className="ml-[21px] mt-0.5 text-[11px] leading-[1.4] text-faint">
+        <div id={hintId} className="ml-5 mt-0.5 text-micro leading-[1.4] text-faint">
           {hint}
         </div>
       )}
@@ -185,7 +185,7 @@ export function TopbarClock() {
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         onClick={toggle}
-        className="flex items-center gap-2 whitespace-nowrap rounded-control font-mono text-[11.5px] text-dim outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-accent"
+        className="flex items-center gap-2 whitespace-nowrap rounded-control font-mono text-meta text-dim hover:text-text"
       >
         <time dateTime={minuteIso(now)} title={utcClockTitle(now)} data-testid="topbar-clock-utc">
           {utcClock(now)}
@@ -209,11 +209,11 @@ export function TopbarClock() {
           aria-labelledby={headId}
           className="absolute right-0 top-[42px] z-[33] w-[288px] animate-fadeUp rounded-panel border border-border-input bg-surface-card p-1.5 shadow-dropdown"
         >
-          <div id={headId} className="px-2.5 pb-1.5 pt-1.5 text-[13px] font-semibold text-text">
+          <div id={headId} className="px-2.5 pb-1.5 pt-1.5 text-body font-semibold text-text">
             Second clock
           </div>
           {second && zone && (
-            <div data-testid="clock-menu-second" className="break-words px-2.5 pb-1.5 font-mono text-[11.5px] text-dim">
+            <div data-testid="clock-menu-second" className="break-words px-2.5 pb-1.5 font-mono text-meta text-dim">
               <time dateTime={minuteIso(now)} title={second.title}>
                 {second.text}
               </time>{' '}
@@ -238,7 +238,7 @@ export function TopbarClock() {
                 aria-label="Filter the zones"
                 placeholder="Filter the zones"
                 data-testid="clock-zone-filter"
-                className="w-full rounded-control border border-border-input bg-surface-1 px-2 py-1.5 text-[12.5px] text-text outline-none placeholder:text-faint focus:border-accent"
+                className="w-full rounded-control border border-border-input bg-surface-1 px-2 py-1.5 text-body text-text outline-none placeholder:text-faint focus:border-accent"
               />
               <div
                 ref={listRef}
@@ -249,7 +249,7 @@ export function TopbarClock() {
                 className="mt-1.5 max-h-[220px] overflow-y-auto"
               >
                 {shown.length === 0 && (
-                  <div className="px-1.5 py-2 text-[12px] text-faint">No zone holds this text.</div>
+                  <div className="px-1.5 py-2 text-meta text-faint">No zone holds this text.</div>
                 )}
                 {shown.map((z) => {
                   const current = choice.mode === 'zone' && choice.zone === z;
@@ -259,7 +259,7 @@ export function TopbarClock() {
                       type="button"
                       aria-pressed={current}
                       onClick={() => pick(z)}
-                      className="flex w-full items-center gap-2 rounded-control px-1.5 py-1 text-left font-mono text-[11.5px] text-text-2 outline-none hover:bg-[#141b25] focus:bg-[#141b25]"
+                      className="flex w-full items-center gap-2 rounded-control px-1.5 py-1 text-left font-mono text-meta text-text-2 outline-none hover:bg-surface-3 focus:bg-surface-3"
                     >
                       <span className="min-w-0 flex-1 break-words">{z}</span>
                       {current && (

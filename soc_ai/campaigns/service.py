@@ -40,6 +40,7 @@ import asyncio
 import contextlib
 import dataclasses
 import hashlib
+import ipaddress
 import json
 import logging
 import weakref
@@ -163,6 +164,8 @@ class RebuildResult:
     basis: str = ""
     session_ids: frozenset[str] = frozenset()
     revived: int = 0
+    # The ids of the campaigns that the rebuild withdraws.
+    withdrawn_ids: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -709,6 +712,28 @@ async def overrides(db: AsyncSession) -> tuple[frozenset[str], dict[str, str]]:
     return frozenset(excluded), included
 
 
+async def excluded_runs(db: AsyncSession, run_ids: Iterable[str]) -> frozenset[str]:
+    """The investigations among ``run_ids`` that an analyst excluded, by the stored override.
+
+    One read for each chunk of ids, and no rebuild. The exclude route commits
+    the override first, and the rebuild removes the member row after. A
+    rebuild that failed or did not finish leaves the member row in place, so
+    :func:`links_of` still names the campaign (review 2026-11-22, C5). A
+    caller that gives the case of a campaign to an investigation reads this
+    answer on the same session: the override is the newer fact.
+    """
+    out: set[str] = set()
+    for ids in chunked(sorted({str(r) for r in run_ids if r})):
+        rows = await db.scalars(
+            select(CampaignRunOverride.run_id).where(
+                CampaignRunOverride.run_id.in_(ids),
+                CampaignRunOverride.type == OVERRIDE_EXCLUDED,
+            )
+        )
+        out.update(str(run_id) for run_id in rows.all())
+    return frozenset(out)
+
+
 async def _included_runs(db: AsyncSession, run_ids: Sequence[str]) -> list[Investigation]:
     """The standing investigations among ``run_ids``, with any verdict."""
     out: list[Investigation] = []
@@ -807,6 +832,7 @@ async def rebuild(
     refresh_facts: bool = False,
     now: datetime | None = None,
     audit: Any = None,
+    also_excluded: frozenset[str] = frozenset(),
 ) -> RebuildResult:
     """Build the campaigns from the stored runs and write them. One commit.
 
@@ -815,16 +841,22 @@ async def rebuild(
     plans the ids and writes the rows. ``dry_run`` stops after the plan and
     writes nothing: no campaign row and no facts row. ``refresh_facts`` reads
     the facts of every run again, for a change of the Hosts data.
+    ``also_excluded`` adds run ids to the exclusions of the analysts, for a
+    dry run only: the plan then states what an exclusion would do
+    (:func:`exclude_scope`).
 
     The rebuild ends the transaction of the session and detaches the objects
     that the session holds.
     """
+    if also_excluded and not dry_run:
+        raise ValueError("also_excluded is for a dry run only")
     at = _naive_now(now)
     runs = await _standing_true_positives(db, at)
     attack_facts, attack_fresh = await facts.read(db, runs, refresh=refresh_facts)
     session_ids = frozenset(cid for f in attack_facts.values() for cid, _at in f.sessions)
     others = await _session_runs(db, session_ids, exclude={inv.id for inv in runs})
     excluded, included = await overrides(db)
+    excluded |= also_excluded
     # An investigation that an analyst joined to a campaign is read even when
     # it is on no session of a campaign: the engine needs its facts.
     held = {inv.id for inv in runs} | {inv.id for inv in others}
@@ -848,8 +880,12 @@ async def rebuild(
         excluded=excluded,
         included=included,
     )
+    # A lookup through a relay has no target by the relay rule. That end is
+    # resolved: the activity has no machine as its target.
     unresolved = sum(
-        1 for f in attack_facts.values() if f.is_attack and (f.source is None or f.target is None)
+        1
+        for f in attack_facts.values()
+        if f.is_attack and (f.source is None or (f.target is None and f.relay_address is None))
     )
     try:
         active = {
@@ -881,6 +917,7 @@ async def rebuild(
             basis=basis,
             session_ids=session_ids,
             revived=len(plan.revived),
+            withdrawn_ids=tuple(plan.withdrawn),
         )
         if dry_run:
             await db.rollback()
@@ -912,6 +949,44 @@ async def rebuild(
 
     await case_comments.after_rebuild(db)
     return result
+
+
+@dataclass(frozen=True)
+class ExcludeScope:
+    """What an exclusion of one investigation does to its campaign (lab round, EX1).
+
+    ``withdraws`` is true when the rebuild after the exclusion withdraws the
+    campaign: no draft takes it and no draft holds one of its members
+    (:func:`plan_ids`). ``only`` is true when the investigation is the one
+    investigation that the campaign holds: every other member has a verdict
+    that differs.
+    """
+
+    withdraws: bool
+    only: bool
+
+
+async def exclude_scope(db: AsyncSession, campaign_id: int, run_id: str) -> ExcludeScope | None:
+    """The scope of an exclusion of ``run_id`` from ``campaign_id``, or None for no member.
+
+    A dry run of :func:`rebuild` with the run added to the exclusions: the
+    engine and the plan of the ids decide, as they do after the press. It
+    writes nothing. The range walk of 2026-11-22 excluded the only
+    investigation of a campaign, and the confirm did not say that the
+    campaign was then withdrawn (w1).
+    """
+    rows = (
+        await db.execute(
+            select(CampaignMember.run_id, CampaignMember.verdict_differs).where(
+                CampaignMember.campaign_id == campaign_id
+            )
+        )
+    ).all()
+    if run_id not in {str(r) for r, _differs in rows}:
+        return None
+    held = {str(r) for r, differs in rows if not differs}
+    result = await rebuild(db, dry_run=True, also_excluded=frozenset({run_id}))
+    return ExcludeScope(withdraws=campaign_id in result.withdrawn_ids, only=held == {run_id})
 
 
 # ── Freshness ──────────────────────────────────────────────────────────────
@@ -1070,6 +1145,9 @@ class CampaignRow:
     members: int
     # The alert events of the stored grid read, or None before the first read.
     alerts: int | None = None
+    # The part of ``alerts`` on the pairs whose two ends are parties
+    # (:func:`party_alerts`), or None before the first read.
+    party_alerts: int | None = None
     # The decision of the analyst, or None. ``waits_since`` is None when the
     # campaign holds a decision or is not active.
     decision: str | None = None
@@ -1093,6 +1171,10 @@ class CampaignRow:
     # The last alert event of a confirmed rule that a grid read saw, or None
     # (``Campaign.last_alert_at``). The status reads the same time.
     last_alert_at: datetime | None = None
+    # The decision in force with its analyst, its time and its reason, or
+    # None. The decided row of the list states its receipt (walk 3,
+    # objects-x8).
+    decided: decisions.DecisionView | None = None
 
     @property
     def state(self) -> str:
@@ -1226,6 +1308,25 @@ class CampaignAuthorizationView:
 
 
 @dataclass(frozen=True)
+class BeyondMachine:
+    """The machine behind the reason of an investigation beyond the authorization.
+
+    ``place`` is where soc-ai read ``found``: ``source``, ``target``,
+    ``finding`` or ``report``. ``found`` is the address or the name as read.
+    ``key``, ``name`` and ``address`` state the one machine that carries it
+    today, and each is None when soc-ai does not know it. ``carriers`` counts
+    the machines that carry it: 0 for none, and above 1 for a shared name.
+    """
+
+    place: str
+    found: str
+    key: str | None = None
+    name: str | None = None
+    address: str | None = None
+    carriers: int = 0
+
+
+@dataclass(frozen=True)
 class BeyondView:
     """One true positive investigation of the campaign that its authorization does not cover."""
 
@@ -1235,6 +1336,7 @@ class BeyondView:
     source_key: str | None
     target_key: str | None
     why: str
+    machine: BeyondMachine | None = None
 
 
 @dataclass(frozen=True)
@@ -1250,7 +1352,10 @@ class ExcludedView:
 
 @dataclass(frozen=True)
 class CampaignView:
-    """One campaign with its sections. A merged or withdrawn campaign has empty sections."""
+    """One campaign with its sections. A merged or withdrawn campaign has empty sections.
+
+    A withdrawn campaign keeps ``excluded`` as the record of its exclusions.
+    """
 
     id: int
     title: str
@@ -1334,6 +1439,19 @@ def _status_of(
         return status
     ended = now - last_activity(last_event, last_alert_at) > _horizon()
     return STATUS_ENDED if ended else STATUS_OPEN
+
+
+def ends_at(status: str, last_activity: datetime) -> datetime | None:
+    """The time one horizon after the last activity of a campaign, or None.
+
+    An ``open`` campaign ends after this time when no new activity comes.
+    An ``ended`` campaign ended at it. This is the edge of :func:`_status_of`.
+    A merged or a withdrawn campaign ends at no time. A decision does not
+    change the time: the console states the activity beside the decision.
+    """
+    if status not in (STATUS_OPEN, STATUS_ENDED):
+        return None
+    return last_activity + _horizon()
 
 
 def open_sql(now: datetime) -> Any:
@@ -1457,6 +1575,24 @@ async def waiting_campaigns(db: AsyncSession) -> list[CampaignRow]:
     ids = (await db.scalars(select(Campaign.id).where(*_waiting_sql()))).all()
     rows = await list_campaigns(db, ids=ids)
     return sorted(rows, key=lambda r: (r.waits_since or r.first_event, r.id))
+
+
+async def member_run_ids(db: AsyncSession, campaign_id: int) -> list[str]:
+    """The ids of the investigations that one campaign holds, the newest event first.
+
+    Each member whose verdict does not differ: the fold "Investigations" of
+    the campaign page counts the same runs. ``GET /investigations?campaign=``
+    filters on them.
+    """
+    rows = await db.scalars(
+        select(CampaignMember.run_id)
+        .where(
+            CampaignMember.campaign_id == campaign_id,
+            CampaignMember.verdict_differs.is_(False),
+        )
+        .order_by(CampaignMember.event_time.desc(), CampaignMember.run_id)
+    )
+    return [str(i) for i in rows.all()]
 
 
 async def links_of(
@@ -1588,6 +1724,9 @@ class HostCampaign:
     # The last alert event of a confirmed rule that a grid read saw, or None
     # (``Campaign.last_alert_at``). The status reads the same time.
     last_alert_at: datetime | None = None
+    # The part of ``alerts`` on the pairs whose two ends are parties
+    # (:func:`party_alerts`), the count of the list row (walk 3, objects-x4).
+    party_alerts: int | None = None
 
     @property
     def state(self) -> str:
@@ -1621,8 +1760,11 @@ async def campaigns_of_machine(
             roles.setdefault(int(cid), set()).add(str(role))
     if not roles:
         return []
-    # The members that name the machine at one end. A true positive member
-    # adds the role of its end, so a target that acts as a source is both.
+    # The members that name the machine at one end. They decide whether every
+    # verdict that names the machine differs. The role comes from the party
+    # rows only, which the campaign page reads too: a reply flow named the
+    # actor as a destination, and the host page read "Actor and target" for
+    # the actor of the campaign (review 2026-12-05, objects-11).
     named: dict[int, list[bool]] = {}
     for ids in chunked(sorted(roles)):
         rows = await db.execute(
@@ -1636,14 +1778,19 @@ async def campaigns_of_machine(
                 or_(CampaignMember.actor_key.in_(keys), CampaignMember.target_key.in_(keys)),
             )
         )
-        for cid, differs, actor, target in rows.all():
+        for cid, differs, _actor, _target in rows.all():
             named.setdefault(int(cid), []).append(bool(differs))
-            if differs:
-                continue
-            if actor in keys:
-                roles[int(cid)].add(ROLE_ACTOR)
-            if target in keys:
-                roles[int(cid)].add(ROLE_TARGET)
+    # Every party of each campaign: the list row counts the alerts between
+    # the parties, and the host page states the same count (objects-x4).
+    party_keys: dict[int, set[str]] = {}
+    for ids in chunked(sorted(roles)):
+        rows = await db.execute(
+            select(CampaignParty.campaign_id, CampaignParty.machine_key).where(
+                CampaignParty.campaign_id.in_(ids)
+            )
+        )
+        for cid, machine_key in rows.all():
+            party_keys.setdefault(int(cid), set()).add(str(machine_key))
     out: list[HostCampaign] = []
     for ids in chunked(sorted(roles)):
         rows = await db.execute(
@@ -1693,6 +1840,7 @@ async def campaigns_of_machine(
                     alerts_at=read if _grid_alerts(events) is not None else None,
                     alerts_behind=alerts_behind(events, read, built),
                     last_alert_at=last_alert,
+                    party_alerts=party_alerts(events, party_keys.get(int(cid), set())),
                 )
             )
     out.sort(key=lambda c: (c.last_event, c.id), reverse=True)
@@ -1777,6 +1925,7 @@ async def list_campaigns(
                 last_event=row.last_event,
                 members=row.member_count,
                 alerts=_grid_alerts(row.events),
+                party_alerts=party_alerts(row.events, (p.machine_key for p in held)),
                 decision=row.decision,
                 waits_since=_waits(row, reopened),
                 alerts_at=row.events_at if _grid_alerts(row.events) is not None else None,
@@ -1788,6 +1937,7 @@ async def list_campaigns(
                 case_opened_at=(opened.get(row.id) or row.decided_at) if has_case else None,
                 since_decision=since.get(row.id),
                 last_alert_at=row.last_alert_at,
+                decided=decisions.decision_of(row),
             )
         )
     return out
@@ -1829,6 +1979,34 @@ def _grid_alerts(value: Any) -> int | None:
     if not isinstance(value, Mapping) or value.get("source") != campaign_events.SOURCE_GRID:
         return None
     return _int(value.get("alerts"))
+
+
+def party_alerts(events: Any, party_keys: Iterable[str]) -> int | None:
+    """The alerts of a stored grid read on the pairs whose two ends are parties.
+
+    A stored read of an earlier set of parties can put alerts on a machine
+    that is no party now: a rebuild dropped 10.99.0.50 from campaign 1, and
+    the list said "903 alerts" for a campaign of 10.99.0.40 and 10.99.0.30
+    while each of the 903 alerts went to 10.99.0.50 (walk 2026-12-06,
+    objects-w3). The count leaves out the alerts of each stored pair with an
+    end that is no party. The party rule of the engine does not change.
+
+    None when the row holds no grid read. With no party row the count is the
+    whole count, because no pair can be checked.
+    """
+    total = _grid_alerts(events)
+    if total is None:
+        return None
+    keys = set(party_keys)
+    if not keys:
+        return total
+    outside = sum(
+        _int(pair.get("alerts"))
+        for pair in events.get("pairs") or []
+        if isinstance(pair, Mapping)
+        and (pair.get("source") not in keys or pair.get("target") not in keys)
+    )
+    return max(0, total - outside)
 
 
 def alerts_behind(events: Any, read_at: datetime | None, built_at: datetime | None) -> bool:
@@ -2084,6 +2262,97 @@ async def _false_positives_from(
     return count
 
 
+def _is_address(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
+
+
+async def _beyond_machines(
+    db: AsyncSession, runs: Sequence[authorization.BeyondRun]
+) -> dict[str, BeyondMachine]:
+    """The machine behind the reason of each investigation, by investigation id.
+
+    One read of the Hosts data for all investigations. A word that one
+    machine carries gets the key, the name and the address of that machine.
+    A word that no machine carries, or more than one, names no machine: an
+    address then stays the address, and a name has no address.
+    """
+    single = {
+        next(iter(run.found.keys))
+        for run in runs
+        if run.found is not None and len(run.found.keys) == 1
+    }
+    rows = await _rows_by_id(db, HostMachine, HostMachine.machine_key, sorted(single))
+    out: dict[str, BeyondMachine] = {}
+    for run in runs:
+        found = run.found
+        if found is None:
+            continue
+        is_address = _is_address(found.word)
+        key = next(iter(found.keys)) if len(found.keys) == 1 else None
+        machine = rows.get(key) if key is not None else None
+        out[run.inv.id] = BeyondMachine(
+            place=found.place,
+            found=found.word,
+            key=key,
+            name=(machine.name or machine.agent_name or None) if machine is not None else None,
+            address=found.word
+            if is_address
+            else (machine.primary_ip if machine is not None else None),
+            carriers=len(found.keys),
+        )
+    return out
+
+
+@dataclass(frozen=True)
+class BeyondReason:
+    """Why the authorization of its campaign does not cover one investigation."""
+
+    why: str
+    machine: BeyondMachine | None = None
+
+
+async def beyond_reason(
+    db: AsyncSession, link: CampaignLink | None, inv: Investigation
+) -> BeyondReason | None:
+    """The reason of one investigation beyond the authorization of its campaign, or None.
+
+    The answer is the answer of the campaign page: a complete true positive
+    whose mark does not hold and that the record of the campaign does not
+    cover. None for each other investigation. A failure logs one warning and
+    gives None: the investigation page then states no reason.
+    """
+    if link is None or not link.beyond or link.differs:
+        return None
+    if inv.verdict != TRUE_POSITIVE or inv.status != "complete":
+        return None
+    try:
+        row = await db.get(Campaign, link.id)
+        record = (
+            await authorized_svc.get(db, row.authorization_id)
+            if row is not None and row.authorization_id is not None
+            else None
+        )
+        if record is None or record.campaign_id is None or record.revoked_at is not None:
+            return None
+        runs = await authorization.beyond_of(db, authorized_svc.scope_of(record), [inv])
+        if not runs:
+            return None
+        machines = await _beyond_machines(db, runs)
+        return BeyondReason(why=runs[0].why, machine=machines.get(inv.id))
+    except Exception:
+        _LOGGER.warning(
+            "campaigns: soc-ai could not read why investigation %s is beyond the "
+            "authorization. The page states no reason.",
+            inv.id,
+            exc_info=True,
+        )
+        return None
+
+
 async def _authorization_of(
     db: AsyncSession, row: Campaign, invs: Sequence[Investigation], now: datetime
 ) -> tuple[CampaignAuthorizationView | None, tuple[BeyondView, ...]]:
@@ -2104,7 +2373,9 @@ async def _authorization_of(
     positives = [i for i in invs if i.verdict == TRUE_POSITIVE and i.status == "complete"]
     beyond: list[BeyondView] = []
     if state != authorized_svc.STATE_REVOKED and row.status == STATUS_ACTIVE:
-        for run in await authorization.beyond_of(db, scope, positives):
+        runs = await authorization.beyond_of(db, scope, positives)
+        machines = await _beyond_machines(db, runs)
+        for run in runs:
             ends = run.ends
             beyond.append(
                 BeyondView(
@@ -2114,6 +2385,7 @@ async def _authorization_of(
                     source_key=ends.source_key if ends is not None else None,
                     target_key=ends.target_key if ends is not None else None,
                     why=run.why,
+                    machine=machines.get(run.inv.id),
                 )
             )
     view = CampaignAuthorizationView(
@@ -2226,25 +2498,30 @@ async def get_campaign(
         other = await db.get(Campaign, row.earlier_campaign_id)
         if other is not None:
             earlier = CampaignRef(other.id, other.title)
+    decision = decisions.decision_of(row)
     view = CampaignView(
         id=row.id,
         title=row.title,
         status=api_status(row, at),
         merged_into=row.merged_into_id,
         earlier=earlier,
-        bottom_line=row.bottom_line,
+        bottom_line=words.with_close(row.bottom_line, decisions.false_positive_at(decision)),
         stage=row.stage,
         first_event=row.first_event,
         last_event=row.last_event,
         built_at=row.built_at,
         last_alert_at=row.last_alert_at if row.status == STATUS_ACTIVE else None,
-        decision=decisions.decision_of(row),
+        decision=decision,
         waits_since=_waits(row, await decisions.last_reopened(db, [row.id])),
         changes=tuple(await decisions.changes_of(db, row.id)),
     )
     if row.status != STATUS_ACTIVE:
         held_authorization, _beyond = await _authorization_of(db, row, [], at)
-        return dataclasses.replace(view, authorization=held_authorization)
+        # A withdrawn campaign keeps its exclusions as a record: who excluded
+        # which investigation, when and why (w1). The route refuses an Include
+        # on it (Y1).
+        excluded = await _excluded_of(db, row.id) if row.status == STATUS_WITHDRAWN else ()
+        return dataclasses.replace(view, authorization=held_authorization, excluded=excluded)
 
     held = await _held(db, row.id)
     members, party_rows, runs = held.members, held.parties, held.runs
@@ -2294,9 +2571,13 @@ async def get_campaign(
         events = dataclasses.replace(events, later=None)
     return dataclasses.replace(
         view,
-        # The bottom line states the period to the last activity.
-        bottom_line=words.with_last_activity(
-            row.bottom_line, row.first_event, row.last_event, row.last_alert_at
+        # The bottom line states the period to the last activity, and a close
+        # as a false positive before the story.
+        bottom_line=words.with_close(
+            words.with_last_activity(
+                row.bottom_line, row.first_event, row.last_event, row.last_alert_at
+            ),
+            decisions.false_positive_at(decision),
         ),
         # The line "covers N of the M investigations" counts the investigations
         # that the campaign holds, as the fold "Investigations" does (G5).
@@ -3158,6 +3439,8 @@ __all__ = [
     "CAMPAIGN_SCAN_MAX",
     "ActorWavesView",
     "AuthorizationView",
+    "BeyondMachine",
+    "BeyondReason",
     "CampaignLink",
     "CampaignRef",
     "CampaignRow",
@@ -3174,12 +3457,15 @@ __all__ = [
     "alerts_behind",
     "api_state",
     "api_status",
+    "beyond_reason",
     "campaigns_of_machine",
     "check_end",
     "close_basis",
     "close_scope",
     "ended_sql",
+    "ends_at",
     "ensure_fresh",
+    "excluded_runs",
     "get_campaign",
     "held",
     "held_sql",
@@ -3187,7 +3473,9 @@ __all__ = [
     "links_by_id",
     "links_of",
     "list_campaigns",
+    "member_run_ids",
     "open_sql",
+    "party_alerts",
     "plan_ids",
     "rebuild",
     "refresh_behind",

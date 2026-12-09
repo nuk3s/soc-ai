@@ -35,7 +35,7 @@ const GAP: GridGap = {
 
 function renderHunts() {
   return render(
-    <MemoryRouter initialEntries={['/hunts']}>
+    <MemoryRouter initialEntries={['/hunts?tab=hunts']}>
       <DemoProvider demo={false}>
         <Routes>
           <Route path="/hunts" element={<Hunts />} />

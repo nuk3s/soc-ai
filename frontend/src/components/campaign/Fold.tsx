@@ -1,20 +1,28 @@
 import { useId, type ReactNode, type Ref } from 'react';
 import { AlertTriangle } from 'lucide-react';
-import { CollapseChevron, Panel } from '../Panel';
+import { SectionHead } from '../ui/SectionHead';
 
-/** One table of the campaign page under the graphics, as one panel. The
- *  header row is one button: the chevron, the title and the count. The
- *  content renders only when the fold is open. The page decides when a fold
- *  has nothing to show and does not render it. */
+/** One table of the campaign page under the graphics, as one section of the
+ *  panel of the folds (review 2026-12-05, objects-8): the folds read as one
+ *  panel with dividers, not as seven panels of equal weight. The parent
+ *  draws the panel and the dividers (`FoldPanel`).
+ *
+ *  The head is the framed SectionHead: the chevron and the title are the
+ *  button, then the count, the counts in words, and the words of what waits
+ *  on the analyst in the fold, in amber. The content
+ *  renders only when the fold is open. The page decides when a fold has
+ *  nothing to show and does not render it. */
 export function Fold({
   title,
   count,
   detail,
+  waits,
   open,
   onToggle,
   testId,
   foldRef,
   tone,
+  tour,
   children,
 }: {
   title: string;
@@ -22,48 +30,76 @@ export function Fold({
   count: number | null;
   /** The counts in words after the title, for a fold of two lists: "2 leads, 3 hunts". */
   detail?: string;
+  /** What in the fold waits on the analyst, in words: "2 open leads wait". */
+  waits?: string | null;
   open: boolean;
   onToggle: () => void;
   testId: string;
   foldRef?: Ref<HTMLDivElement>;
-  /** `danger`: the fold is an alarm. Its title and its border wear the danger tone. */
+  /** `danger`: the fold is an alarm. Its title wears the danger tone. */
   tone?: 'danger';
+  /** The `data-tour` anchor of the fold, for the page tour. */
+  tour?: string;
   children: ReactNode;
 }) {
   const bodyId = useId();
   const danger = tone === 'danger';
   return (
-    <div ref={foldRef} data-testid={testId} data-open={open} data-tone={tone}>
-      <Panel className={danger ? 'border-danger/55' : undefined}>
-        <CollapseChevron
-          collapsed={!open}
-          onToggle={onToggle}
-          // The name states the action and the fold: "Expand Members". The
-          // shared tooltip says a fold stays closed on this browser, and these
-          // folds do not, so the button sets its own name and no tooltip.
-          label={`${open ? 'Collapse' : 'Expand'} ${title}`}
-          controls={open ? bodyId : undefined}
-          className="flex w-full items-center gap-[9px] px-[15px] py-3 text-left"
-        >
-          {danger && <AlertTriangle size={14} aria-hidden className="flex-none text-danger" />}
-          <span className={`text-[13px] font-semibold ${danger ? 'text-danger' : 'text-text'}`}>{title}</span>
-          {count !== null && (
-            <span data-testid={`${testId}-count`} className="font-mono text-[11.5px] tabular-nums text-faint">
-              {count.toLocaleString()}
+    <div
+      ref={foldRef}
+      data-testid={testId}
+      data-open={open}
+      data-tone={tone}
+      data-waits={waits ? true : undefined}
+      data-tour={tour}
+      className="border-t border-border-2 first:border-t-0"
+    >
+      {/* The head is the framed SectionHead with a fold: one section recipe
+          on every object page (review 2026-12-06, round 4, fC). The name of
+          the button states the action and the fold: "Expand Members". The
+          shared tooltip says a fold stays closed on this browser, and these
+          folds do not, so the button sets its own name and no tooltip. */}
+      <SectionHead
+        framed
+        title={
+          danger ? (
+            <span className="inline-flex items-center gap-1.5 text-danger">
+              <AlertTriangle size={14} aria-hidden className="flex-none" />
+              {title}
             </span>
-          )}
-          {detail && (
-            <span data-testid={`${testId}-detail`} className="text-[11.5px] text-faint">
-              {detail}
+          ) : (
+            title
+          )
+        }
+        open={open}
+        onToggle={onToggle}
+        toggleLabel={`${open ? 'Collapse' : 'Expand'} ${title}`}
+        controls={open ? bodyId : undefined}
+        count={count === null ? undefined : count}
+        countTestId={`${testId}-count`}
+        note={detail}
+        noteTestId={`${testId}-detail`}
+        actions={
+          waits ? (
+            <span data-testid={`${testId}-waits`} className="text-meta font-medium text-warn">
+              {waits}
             </span>
-          )}
-        </CollapseChevron>
-        {open && (
-          <div id={bodyId} className="border-t border-border">
-            {children}
-          </div>
-        )}
-      </Panel>
+          ) : undefined
+        }
+      />
+      {open && <div id={bodyId}>{children}</div>}
     </div>
+  );
+}
+
+/** The one panel that holds the folds of the campaign page. */
+export function FoldPanel({ children, testId }: { children: ReactNode; testId?: string }) {
+  return (
+    <section
+      data-testid={testId}
+      className="overflow-hidden rounded-panel border border-border bg-surface-1 empty:hidden"
+    >
+      {children}
+    </section>
   );
 }

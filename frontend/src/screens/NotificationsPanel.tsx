@@ -9,6 +9,7 @@ import {
   testNotifyWebhook,
 } from '../lib/api';
 import type { NotifyWebhookStatus } from '../lib/api';
+import { Button } from '../components/ui/Button';
 
 /**
  * Notifications — the outbound-webhook secret + a "Send test" validation.
@@ -118,10 +119,10 @@ export function NotificationsPanel({
   const storeHint = canStore ? null : store?.store_hint ?? 'soc-ai cannot store the webhook URL.';
 
   return (
-    <div id="notifications-webhook" className="mb-[22px] scroll-mt-6">
+    <div id="notifications-webhook" className="mb-6 scroll-mt-6">
       <div className="mb-1 flex items-center gap-2">
         <Bell size={14} className="text-faint" />
-        <div className="text-[15px] font-semibold">Notification webhook</div>
+        <div className="text-lead font-semibold">Notification webhook</div>
         {onToggleCollapse && (
           <CollapseChevron
             collapsed={collapsed}
@@ -135,7 +136,7 @@ export function NotificationsPanel({
           {/* The Settings page shows one section at a time, so "above" named a
               section the operator could not see (dogfood 2026-10-19, R5-D18).
               HelpText makes each "Settings > <section>" a link. */}
-          <div className="mb-3 text-[12.5px] leading-[1.5] text-dim">
+          <div className="mb-3 text-body leading-[1.5] text-dim">
             <HelpText text="This webhook is one of the outbound egress paths in soc-ai. Settings > Egress policy lists every path." />{' '}
             soc-ai stores the URL encrypted, applies it live and never shows it again. soc-ai
             sends nothing until you set this URL <strong>and</strong>{' '}
@@ -143,31 +144,31 @@ export function NotificationsPanel({
             <strong>Send test</strong> to check the destination first. The test sends a synthetic
             message with no internal data. The test does not need "Notifications enabled".
           </div>
-          <div className="overflow-hidden rounded-card border border-border bg-surface-1">
-            <div className="border-b border-border-faint px-[15px] py-3 last:border-0">
+          <div className="overflow-hidden rounded-panel border border-border bg-surface-1">
+            <div className="border-b border-border-faint px-4 py-3 last:border-0">
               <div className="flex items-center gap-3">
                 <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-medium">Webhook URL</div>
-                  <div className="mt-0.5 text-[11.5px] leading-[1.4] text-faint">
+                  <div className="text-body font-medium">Webhook URL</div>
+                  <div className="mt-0.5 text-meta leading-[1.4] text-faint">
                     <HelpText text="soc-ai sends notifications to this destination. Pick the generic JSON, Slack or Matrix format in Settings > Notifications." />
                   </div>
                 </div>
                 <span
-                  className="flex-none rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                  className="flex-none rounded-chip px-1.5 py-0.5 text-micro font-semibold"
                   style={{
-                    background: isSet ? 'rgba(63,185,80,.15)' : 'rgba(139,148,163,.12)',
-                    color: isSet ? '#3fb950' : '#8b94a3',
+                    background: isSet ? 'rgb(var(--success) / .15)' : 'rgb(var(--dim) / .12)',
+                    color: isSet ? 'rgb(var(--success))' : 'rgb(var(--dim))',
                   }}
                 >
                   {isSet ? 'Set' : 'Not set'}
                 </span>
                 {status && status.source !== 'unset' && (
-                  <span className="flex-none rounded border border-border px-1.5 py-0.5 text-[10px] font-semibold text-faint">
+                  <span className="flex-none rounded-chip border border-border px-1.5 py-0.5 text-micro font-semibold text-faint">
                     {status.source}
                   </span>
                 )}
                 {!editing && (
-                  <button
+                  <Button
                     onClick={() => {
                       setEditing(true);
                       setValue('');
@@ -176,51 +177,45 @@ export function NotificationsPanel({
                     }}
                     disabled={!canStore}
                     title={storeHint ?? undefined}
-                    className="flex-none rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-text hover:border-accent disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {isSet ? 'Replace' : 'Set'}
-                  </button>
+                  </Button>
                 )}
                 {!editing && isSet && pendingClear && (
                   <>
-                    <button
+                    <Button variant="danger"
                       onClick={() => {
                         void clear();
                       }}
                       disabled={busy}
-                      className="flex-none rounded-[7px] border border-danger px-[11px] py-[5px] text-[11.5px] font-semibold text-danger hover:bg-[rgba(240,68,56,.12)] disabled:opacity-50"
                     >
                       Confirm clear
-                    </button>
-                    <button
+                    </Button>
+                    <Button variant="quiet"
                       onClick={() => setPendingClear(false)}
                       disabled={busy}
-                      className="flex-none rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-dim hover:text-text disabled:opacity-50"
                     >
                       Cancel
-                    </button>
+                    </Button>
                   </>
                 )}
                 {!editing && isSet && !pendingClear && (
-                  <button
+                  <Button variant="danger"
                     onClick={() => setPendingClear(true)}
                     disabled={busy}
-                    className="flex-none rounded-[7px] border px-[11px] py-[5px] text-[11.5px] font-semibold text-danger hover:bg-[rgba(240,68,56,.12)] disabled:opacity-50"
-                    style={{ borderColor: 'rgba(240,68,56,.3)' }}
                   >
                     Clear
-                  </button>
+                  </Button>
                 )}
                 {!editing && isSet && (
-                  <button
+                  <Button
                     onClick={() => {
                       void sendTest();
                     }}
                     disabled={testing}
-                    className="flex-none rounded-[7px] border border-accent px-[11px] py-[5px] text-[11.5px] font-semibold text-accent hover:bg-accent/15 disabled:opacity-50"
                   >
                     {testing ? 'Sending' : 'Send test'}
-                  </button>
+                  </Button>
                 )}
               </div>
               {editing && (
@@ -231,42 +226,40 @@ export function NotificationsPanel({
                     value={value}
                     onChange={(e) => setValue(e.target.value)}
                     placeholder="https://hooks.example.com/your-hook"
-                    className="w-[300px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-[12.5px] text-text outline-none focus:border-accent"
+                    className="w-[300px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent"
                   />
-                  <button
+                  <Button variant="primary"
                     onClick={() => {
                       void save();
                     }}
                     disabled={busy || !value.trim()}
-                    className="rounded-[7px] border border-accent px-[11px] py-1.5 text-[12px] font-semibold text-accent disabled:opacity-50"
                   >
                     {busy ? 'Saving' : 'Save'}
-                  </button>
-                  <button
+                  </Button>
+                  <Button variant="quiet"
                     onClick={() => {
                       cancel();
                       setMsg(null);
                     }}
-                    className="rounded-[7px] border border-border-strong px-[11px] py-1.5 text-[12px] font-semibold text-dim hover:text-text"
                   >
                     Cancel
-                  </button>
+                  </Button>
                 </div>
               )}
               {storeHint && (
-                <div data-testid="webhook-store-hint" className="mt-1.5 text-[11.5px] text-warn">
+                <div data-testid="webhook-store-hint" className="mt-1.5 text-meta text-warn">
                   {storeHint}
                 </div>
               )}
               {msg && (
-                <div className="mt-1.5 text-[11.5px]" style={{ color: msg.ok ? '#3fb950' : '#f04438' }}>
+                <div className="mt-1.5 text-meta" style={{ color: msg.ok ? 'rgb(var(--success))' : 'rgb(var(--danger))' }}>
                   {msg.text}
                 </div>
               )}
               {testResult && (
                 <div
-                  className="mt-1.5 text-[11.5px]"
-                  style={{ color: testResult.ok ? '#3fb950' : '#f04438' }}
+                  className="mt-1.5 text-meta"
+                  style={{ color: testResult.ok ? 'rgb(var(--success))' : 'rgb(var(--danger))' }}
                 >
                   {testResult.ok ? '✓ ' : '✗ '}
                   {testResult.detail}

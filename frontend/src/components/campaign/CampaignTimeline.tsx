@@ -19,17 +19,26 @@ import {
   huntAnswerSentence,
   partyName,
   periodBandWords,
+  FLAG_INFERRED_TITLE,
+  FLAG_KEY,
   provedWords,
   stageFlagWords,
   stageLabel,
+  stageOwnProofWords,
+  TIMELINE_ALERT_KEY,
+  TIMELINE_COLOR_RULE,
   timelineNote,
+  offAxisWords,
 } from '../../lib/campaignWords';
 import {
   LISTED_COLOR,
+  NO_STAGE_COLOR,
   TIMELINE_GUTTER,
   TIMELINE_RIGHT,
   bucketMs,
   clusterPoints,
+  countPlace,
+  joinForCounts,
   highestStage,
   investigationsIn,
   markSpan,
@@ -48,16 +57,21 @@ import { useElementWidth } from '../../lib/useElementWidth';
 import { Panel, PanelHeader } from '../Panel';
 import { StageLegend } from './AttackGraph';
 import { HoverTip } from './HoverTip';
+import { huntAnswerTone } from './HuntAnswerLine';
 import { sameSelection, type CampaignSelection } from './selection';
 
 const GUTTER = TIMELINE_GUTTER;
 const RIGHT = TIMELINE_RIGHT;
 const LANE = 36;
 const FLAG_ROW = 17;
+/** The space between the band of the stages and the lane of the decisions. */
+const BAND_GAP = 5;
 const AXIS = 26;
 const MARK = 14;
 /** The changes that draw a mark on the time axis. */
 const MARKED: ReadonlySet<string> = new Set(['decided', 'reopened', 'case', 'case_comment']);
+/** The marks that Order of events counts as decisions. */
+const DECISION_MARKS: ReadonlySet<string> = new Set(['decided', 'reopened', 'case']);
 /** A case decision this close to a case change is the same case. */
 const CASE_TWIN_MS = 60_000;
 
@@ -66,6 +80,92 @@ const CLUSTER_GAP = 18;
 const MINUTE = 60_000;
 /** The most titles of findings that the tooltip of a mark lists. */
 const MAX_FINDINGS = 3;
+
+/** The three stage marks of the timeline. `proof` is the first proof of a
+ *  stage: a solid diamond. `inferred` is the time by which a later stage
+ *  proves the stage: a hollow diamond with a dashed outline. `own` is the
+ *  first proof of an inferred stage itself: a small solid diamond. */
+type StageMarkType = 'proof' | 'inferred' | 'own';
+
+function StageDiamond({ x, y, color, type }: { x: number; y: number; color: string; type: StageMarkType }) {
+  const size = type === 'own' ? 6 : 9;
+  const hollow = type === 'inferred';
+  return (
+    <rect
+      data-mark={type}
+      x={x - size / 2}
+      y={y - size / 2}
+      width={size}
+      height={size}
+      transform={`rotate(45 ${x} ${y})`}
+      fill={hollow ? 'rgb(var(--surface-1))' : color}
+      stroke={hollow ? color : 'rgb(var(--surface-1))'}
+      strokeWidth={hollow ? 1.5 : type === 'own' ? 1 : 2}
+      strokeDasharray={hollow ? '2.5 1.5' : undefined}
+    />
+  );
+}
+
+/** The key of the alert mark. Each alert mark of a machine wore the stage of
+ *  the machine, and no text said so (O9). The rule of its color is in the
+ *  closed fold under the chart (review 2026-12-05, objects-7). */
+function AlertMarkKey() {
+  return (
+    <span data-testid="timeline-alert-key" className="inline-flex items-center gap-1.5 whitespace-nowrap">
+      <svg aria-hidden width={20} height={14} className="flex-none">
+        <rect x={1} y={2} width={18} height={10} rx={5} fill={NO_STAGE_COLOR} />
+      </svg>
+      {TIMELINE_ALERT_KEY}
+    </span>
+  );
+}
+
+/** The words that explain the chart, in a closed fold under it. The chart
+ *  leads with its key alone: no explainer paragraph stands above it (review
+ *  2026-12-05, objects-7, and the owner rule "no generic explainer"). */
+function TimelineHelp({ note }: { note: string }) {
+  return (
+    <details data-testid="timeline-help" className="mt-2 text-meta text-dim">
+      <summary className="cursor-pointer select-none text-meta text-dim transition-colors duration-120 ease-out hover:text-text">
+        How to read the timeline
+      </summary>
+      <div className="mt-1.5 flex max-w-[80ch] flex-col gap-1">
+        {note && <p data-testid="timeline-note">{note}</p>}
+        <p data-testid="timeline-color-rule">{TIMELINE_COLOR_RULE}</p>
+      </div>
+    </details>
+  );
+}
+
+/** The key of the stage marks. It holds a mark type only when the chart
+ *  draws that type, so each mark of the key is on the chart. */
+function StageMarkKey({ proof, inferred, own }: { proof: boolean; inferred: boolean; own: boolean }) {
+  const entries: { type: StageMarkType; label: string; title?: string }[] = [];
+  if (proof) entries.push({ type: 'proof', label: FLAG_KEY.proof });
+  if (inferred) entries.push({ type: 'inferred', label: FLAG_KEY.inferred, title: FLAG_INFERRED_TITLE });
+  if (own) entries.push({ type: 'own', label: FLAG_KEY.own });
+  if (entries.length === 0) return null;
+  return (
+    <div data-testid="timeline-mark-key" className="contents">
+      {entries.map((e) => (
+        <span
+          key={e.type}
+          data-testid={`timeline-key-${e.type}`}
+          title={e.title}
+          className="inline-flex items-center gap-1.5 whitespace-nowrap"
+        >
+          <svg aria-hidden width={14} height={14} className="flex-none">
+            <StageDiamond x={7} y={7} color={NO_STAGE_COLOR} type={e.type} />
+          </svg>
+          {e.label}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** The hover of a mark whose span holds no investigation. */
+export const NO_INVESTIGATION_IN_SPAN = 'No investigation in this span.';
 
 function iso(t: number): string {
   return new Date(t).toISOString();
@@ -187,7 +287,7 @@ export function CampaignTimeline({
         t: answerAt,
         text: huntAnswerMarkLabel(answer.outcome),
         words: huntAnswerSentence('campaign', answer),
-        color: answer.outcome === 'new_activity' ? 'rgb(var(--danger))' : 'rgb(var(--text-2))',
+        color: huntAnswerTone(answer),
         comment: false,
         id: Number.MAX_SAFE_INTEGER,
       });
@@ -245,18 +345,15 @@ export function CampaignTimeline({
   const full = useMemo<[number, number] | null>(() => {
     const times = lanes.flatMap((l) => l.points.map((p) => p.t));
     if (times.length === 0) return null;
-    // A future expiry does not stretch the axis: the band then runs to now.
-    const now = Date.now();
-    const sinceAt = since ? Date.parse(since.boundary) : Number.NaN;
-    const marks = [
-      ...decisions.map((d) => d.t),
-      ...(period ? [period.from, Math.min(period.to, now)] : []),
-      ...(Number.isNaN(sinceAt) ? [] : [sinceAt]),
-    ];
-    const lo = Math.min(Math.min(...times) - bucket / 2, ...marks);
-    const hi = Math.max(Math.max(...times) + bucket / 2, ...marks);
+    // The axis fits the activity: the alert events of the machines. A
+    // decision, a hunt and the period of an authorization do not stretch it.
+    // The axis covered them, and a campaign of 6 minutes was one dot on an
+    // axis of 6 hours (usability study 2026-11-22, C7). A mark outside the
+    // axis sits at the near edge of the lane "Decisions" and names its time.
+    const lo = Math.min(...times) - bucket / 2;
+    const hi = Math.max(...times) + bucket / 2;
     return padDomain(lo, hi);
-  }, [lanes, bucket, decisions, period, since]);
+  }, [lanes, bucket]);
   if (!note || !full || lanes.length === 0) return null;
 
   const [d0, d1] = zoom ?? full;
@@ -264,16 +361,36 @@ export function CampaignTimeline({
   const scale = (t: number): number => GUTTER + ((t - d0) / (d1 - d0)) * plot;
   const invert = (x: number): number => d0 + ((x - GUTTER) / plot) * (d1 - d0);
 
-  // The first time of each reached stage, in two rows when two labels meet.
-  const flags = ladder
-    .filter((s) => s.reached && s.firstAt)
-    .map((s) => ({
+  // The time of each stage, in rows when two labels meet. A stage with no
+  // earlier hold sits at its own first proof. A stage that a later stage
+  // holds sits at the inferred "by" time of the ladder, in the inferred
+  // style, and its own first proof is a second mark. The mark sat at the own
+  // proof, so "Access" showed after "Action on the target" (usability study
+  // 2026-11-22, C6).
+  const stageTimes = ladder.map((s) => {
+    const own = s.reached && s.firstAt ? Date.parse(s.firstAt) : NaN;
+    const by = s.heldBy ? Date.parse(s.heldBy.at) : NaN;
+    const inferred = !Number.isNaN(by) && (Number.isNaN(own) || by < own);
+    return { step: s, own, by, inferred };
+  });
+  const inDomain = (t: number) => !Number.isNaN(t) && t >= d0 && t <= d1;
+  const flags = stageTimes
+    .map(({ step: s, own, by, inferred }) => ({
       stage: s.stage,
-      t: Date.parse(s.firstAt as string),
-      words: stageFlagWords(s.stage, s.firstAt as string, s.heldBy ?? null),
+      t: inferred ? by : own,
+      inferred,
+      words: stageFlagWords(s.stage, s.reached ? s.firstAt : null, inferred ? (s.heldBy ?? null) : null),
     }))
-    .filter((f) => !Number.isNaN(f.t) && f.t >= d0 && f.t <= d1)
+    .filter((f) => inDomain(f.t))
     .sort((a, b) => a.t - b.t || stageRank(a.stage) - stageRank(b.stage));
+  // The own first proof of each inferred stage: the second mark.
+  const ownProofs = stageTimes
+    .filter(({ own, inferred }) => inferred && inDomain(own))
+    .map(({ step: s, own }) => ({
+      stage: s.stage,
+      t: own,
+      words: stageOwnProofWords(s.stage, s.firstAt as string),
+    }));
   // A name takes the first of three rows that has room. With no room it does
   // not draw: the mark, the ladder above and the hover still state the stage.
   const rowEnd = [-Infinity, -Infinity, -Infinity];
@@ -286,25 +403,54 @@ export function CampaignTimeline({
     if (row >= 0) rowEnd[row] = start + labelWidth;
     return { ...f, x, row: Math.max(0, row), left, named: row >= 0 };
   });
-  // The decisions take a row after the stages. A name with no room does not
+  // The decisions have a lane of their own, under the stages: the closes,
+  // the reopens, the case, the hunt answer and the expiry. A name takes the
+  // first of four rows of the lane that has room. With no room it does not
   // draw: the mark, its hover and the Changes fold still state it.
-  const placedDecisions = marks
-    .filter((d) => d.t >= d0 && (d.t <= d1 || ('future' in d && d.future)))
-    .map((d) => {
-      // A mark after the end of the axis sits at the right edge and names its day.
-      const clamped = d.t > d1;
-      const x = clamped ? GUTTER + plot : scale(d.t);
-      const text = clamped ? `${d.text} ${utcStamp(iso(d.t))}` : d.text;
-      const labelWidth = text.length * 6.3 + 18;
-      const left = x + labelWidth > GUTTER + plot;
-      const start = left ? x - labelWidth : x - 8;
-      const row = rowEnd.findIndex((end) => start > end + 4);
-      if (row >= 0) rowEnd[row] = start + labelWidth;
-      return { ...d, x, text, clamped, row: Math.max(0, row), left, named: row >= 0 };
-    });
-  const rowsUsed = [...placed, ...placedDecisions].map((f) => f.row);
-  const flagRows = rowsUsed.length === 0 ? 0 : Math.max(...rowsUsed) + 1;
-  const top = flagRows * FLAG_ROW + 8;
+  //
+  // A mark before or after the axis sits at that edge. One such mark names
+  // its time. Two or more on one edge share one name: the count and the
+  // newest of them. The edge listed the four oldest in four rows and hid the
+  // newest, so the decision in force never showed on the chart (review
+  // 2026-12-06, objects-r2). Order of events and Changes hold the full list.
+  const edgeOf = (t: number): 'before' | 'after' | null => (t < d0 ? 'before' : t > d1 ? 'after' : null);
+  const edgeMarks = { before: marks.filter((d) => edgeOf(d.t) === 'before'), after: marks.filter((d) => edgeOf(d.t) === 'after') };
+  const edgeName = (side: 'before' | 'after', d: (typeof marks)[number]): string | null => {
+    const group = edgeMarks[side];
+    const newest = group[group.length - 1];
+    if (group.length === 1) return `${d.text} ${utcStamp(iso(d.t))}`;
+    if (d !== newest) return null;
+    const counted = group.filter((m) => DECISION_MARKS.has(m.type)).length;
+    return offAxisWords(counted, side, group.length - counted);
+  };
+  const decisionEnd = [-Infinity, -Infinity, -Infinity, -Infinity];
+  const placedDecisions = marks.map((d) => {
+    const side = edgeOf(d.t);
+    const clamped = side !== null;
+    const x = side === 'before' ? GUTTER : side === 'after' ? GUTTER + plot : scale(d.t);
+    const named0 = side ? edgeName(side, d) : d.text;
+    const text = named0 ?? d.text;
+    if (named0 === null) return { ...d, x, text, clamped, row: 0, left: side === 'after', named: false };
+    const labelWidth = text.length * 6.3 + 18;
+    const left = x + labelWidth > GUTTER + plot;
+    const start = left ? x - labelWidth : x - 8;
+    const row = decisionEnd.findIndex((end) => start > end + 4);
+    if (row >= 0) decisionEnd[row] = start + labelWidth;
+    return { ...d, x, text, clamped, row: Math.max(0, row), left, named: row >= 0 };
+  });
+  // The unnamed marks of an edge sit on the row of the name of their group.
+  for (const side of ['before', 'after'] as const) {
+    const group = edgeMarks[side];
+    if (group.length < 2) continue;
+    const newest = placedDecisions.find((p) => p.key === group[group.length - 1].key);
+    for (const p of placedDecisions) if (edgeOf(p.t) === side && !p.named && newest) p.row = newest.row;
+  }
+  const rowsOf = (rows: number[]) => (rows.length === 0 ? 0 : Math.max(...rows) + 1);
+  // The two bands above the machine lanes: the stages, then the decisions.
+  const stageRows = rowsOf(placed.map((f) => f.row));
+  const decisionRows = rowsOf(placedDecisions.map((d) => d.row));
+  const decisionTop = stageRows * FLAG_ROW + (stageRows > 0 && decisionRows > 0 ? BAND_GAP : 0);
+  const top = decisionTop + decisionRows * FLAG_ROW + 8;
   const height = top + lanes.length * LANE + AXIS;
   const { step, ticks } = timeTicks(d0, d1, Math.max(3, Math.floor(plot / 84)));
 
@@ -319,6 +465,11 @@ export function CampaignTimeline({
   const pick = (lane: TimelineLane, c: TimeCluster) => {
     const span = markSpan(c, bucket);
     const runIds = investigationsIn(lane, span).map((r) => r.runId);
+    // A mark counts alert events, and its press selects the investigations
+    // of its span. A span with no investigation selected 0 rows and scrolled
+    // the page to an empty fold (walk 3, objects-x5). The press then selects
+    // nothing, and the hover says so.
+    if (runIds.length === 0) return;
     const next: CampaignSelection = {
       kind: 'runs',
       runIds,
@@ -333,14 +484,30 @@ export function CampaignTimeline({
       <PanelHeader
         title="Timeline"
         right={
-          <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1 text-[11px] text-faint">
-            <StageLegend />
+          <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1 text-micro text-faint">
+            <StageLegend
+              // The stage of each flag and of each mark that the chart draws.
+              stages={[
+                ...placed.map((f) => f.stage),
+                ...ownProofs.map((f) => f.stage),
+                ...lanes.flatMap((lane) =>
+                  joinForCounts(
+                    clusterPoints(
+                      lane.points.filter((p) => p.t >= d0 && p.t <= d1),
+                      scale,
+                      CLUSTER_GAP,
+                    ),
+                    MARK,
+                  ).map((c) => markStage(lane, markSpan(c, bucket))),
+                ),
+              ]}
+            />
             {zoom && (
               <button
                 type="button"
                 data-testid="timeline-reset"
                 onClick={() => setZoom(null)}
-                className="rounded-control border border-border-strong bg-surface-2 px-2 py-0.5 text-[11px] text-text-2 hover:border-accent"
+                className="rounded-control border border-border-strong bg-surface-2 px-2 py-0.5 text-micro text-text-2 hover:border-accent"
               >
                 Show the whole period
               </button>
@@ -348,9 +515,15 @@ export function CampaignTimeline({
           </div>
         }
       />
-      <div className="px-[15px] pb-2 pt-3">
-        <div data-testid="timeline-note" className="mb-1 text-[11px] text-faint">
-          {note}
+      <div className="px-4 pb-2 pt-3">
+        {/* The key of the marks, in one row. */}
+        <div className="mb-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-micro text-dim">
+          <StageMarkKey
+            proof={placed.some((f) => !f.inferred)}
+            inferred={placed.some((f) => f.inferred)}
+            own={ownProofs.length > 0}
+          />
+          {lanes.some((lane) => lane.points.some((p) => p.t >= d0 && p.t <= d1)) && <AlertMarkKey />}
         </div>
         <div
           ref={ref}
@@ -395,7 +568,7 @@ export function CampaignTimeline({
                 x={scale(t)}
                 y={top + lanes.length * LANE + 16}
                 textAnchor="middle"
-                className="fill-faint font-mono text-[10.5px]"
+                className="fill-faint font-mono text-micro"
               >
                 {tickLabel(t, step)}
               </text>
@@ -493,11 +666,20 @@ export function CampaignTimeline({
               </g>
             )}
 
-            {/* The first time of each stage: a hairline down the lanes, a mark and its name. */}
+            {/* The time of each stage: a hairline down the lanes, a mark and
+                its name. An inferred time wears a hollow mark with a dashed
+                outline and a dashed hairline. */}
             {placed.map((f) => {
               const y = f.row * FLAG_ROW + 9;
               return (
-                <g key={f.stage} data-testid="timeline-flag" data-stage={f.stage} role="img" aria-label={f.words}>
+                <g
+                  key={f.stage}
+                  data-testid="timeline-flag"
+                  data-stage={f.stage}
+                  data-inferred={f.inferred}
+                  role="img"
+                  aria-label={f.words}
+                >
                   {/* The hover states the time of the mark and, for a stage
                       that a later stage holds, the earlier "by" time of the
                       ladder (dogfood 2026-11-17, N11). */}
@@ -510,24 +692,16 @@ export function CampaignTimeline({
                     y2={top + lanes.length * LANE}
                     stroke={stageColor(f.stage)}
                     strokeWidth={1}
+                    strokeDasharray={f.inferred ? '2 3' : undefined}
                     opacity={0.55}
                   />
-                  <rect
-                    x={f.x - 4.5}
-                    y={y - 4.5}
-                    width={9}
-                    height={9}
-                    transform={`rotate(45 ${f.x} ${y})`}
-                    fill={stageColor(f.stage)}
-                    stroke="rgb(var(--surface-1))"
-                    strokeWidth={2}
-                  />
+                  <StageDiamond x={f.x} y={y} color={stageColor(f.stage)} type={f.inferred ? 'inferred' : 'proof'} />
                   {f.named && (
                     <text
                       x={f.left ? f.x - 10 : f.x + 10}
                       y={y + 3.5}
                       textAnchor={f.left ? 'end' : 'start'}
-                      className="fill-text-2 text-[11px]"
+                      className="fill-text-2 text-micro"
                       pointerEvents="none"
                     >
                       {stageLabel(f.stage)}
@@ -537,11 +711,43 @@ export function CampaignTimeline({
               );
             })}
 
+            {/* The own first proof of an inferred stage: a small mark on
+                the row of its stage, with no name. */}
+            {ownProofs.map((f) => {
+              const row = placed.find((p) => p.stage === f.stage)?.row ?? 0;
+              return (
+                <g
+                  key={`own-${f.stage}`}
+                  data-testid="timeline-flag-proof"
+                  data-stage={f.stage}
+                  role="img"
+                  aria-label={f.words}
+                >
+                  <title>{f.words}</title>
+                  <StageDiamond x={scale(f.t)} y={row * FLAG_ROW + 9} color={stageColor(f.stage)} type="own" />
+                </g>
+              );
+            })}
+
             {/* Each decision and each reopen: a dashed hairline down the
                 lanes, a square and its word. A close reads calm, a reopen
                 wears the warning tone. */}
+            {/* The lane of the decisions: a faint band, so the marks of a
+                decision do not read as stages. */}
+            {decisionRows > 0 && (
+              <rect
+                data-testid="timeline-decision-lane"
+                x={GUTTER}
+                y={decisionTop}
+                width={plot}
+                height={decisionRows * FLAG_ROW + 1}
+                rx={3}
+                fill="rgb(var(--surface-2))"
+                pointerEvents="none"
+              />
+            )}
             {placedDecisions.map((d) => {
-              const y = d.row * FLAG_ROW + 9;
+              const y = decisionTop + d.row * FLAG_ROW + 9;
               const color = d.color;
               const words = d.words;
               return (
@@ -550,6 +756,7 @@ export function CampaignTimeline({
                   data-testid="timeline-decision"
                   data-type={d.type}
                   data-x={d.x}
+                  data-clamped={d.clamped}
                   role="img"
                   aria-label={words}
                 >
@@ -560,7 +767,7 @@ export function CampaignTimeline({
                     <line
                       x1={d.x}
                       x2={d.x}
-                      y1={d.row === flagRows - 1 ? y + 5 : top}
+                      y1={d.row === decisionRows - 1 ? y + 5 : top}
                       y2={top + lanes.length * LANE}
                       stroke={color}
                       strokeWidth={1}
@@ -589,7 +796,7 @@ export function CampaignTimeline({
                       x={d.left ? d.x - 10 : d.x + 10}
                       y={y + 3.5}
                       textAnchor={d.left ? 'end' : 'start'}
-                      className="fill-text-2 text-[11px]"
+                      className="fill-text-2 text-micro"
                     >
                       {d.text}
                     </text>
@@ -602,7 +809,7 @@ export function CampaignTimeline({
               const cy = top + i * LANE + LANE / 2;
               const name = laneName(lane);
               const visible = lane.points.filter((p) => p.t >= d0 && p.t <= d1);
-              const clusters = clusterPoints(visible, scale, CLUSTER_GAP);
+              const clusters = joinForCounts(clusterPoints(visible, scale, CLUSTER_GAP), MARK);
               return (
                 <g key={lane.key} data-testid="timeline-lane" data-lane={lane.key}>
                   {clusters.map((c, index) => {
@@ -610,17 +817,21 @@ export function CampaignTimeline({
                     const w = c.x1 - c.x0 + MARK;
                     const n = c.count;
                     const text = n.toLocaleString();
-                    const fits = w >= text.length * 6.6 + 8;
-                    // A count beside its mark needs room before the next mark. With no
-                    // room it does not draw: the hover and the Alerts table state it.
-                    const next = clusters[index + 1];
-                    const room = next ? next.x0 - MARK / 2 - (x + w) : Infinity;
-                    const beside = room >= text.length * 6.2 + 10;
+                    // A count beside its mark needs room before the next mark.
+                    // joinForCounts joins a mark with no room to a neighbor,
+                    // so only a mark of one alert can draw no count.
+                    const place = countPlace(clusters, index, MARK);
+                    const fits = place === 'inside';
+                    const beside = place === 'beside';
                     const span = markSpan(c, bucket);
                     const stage = markStage(lane, span);
                     const chosen =
                       picked !== null && picked.lane === lane.key && span.from < picked.to && picked.from < span.to;
                     const fill = stageColor(stage);
+                    const empty = investigationsIn(lane, span).length === 0;
+                    const words = `${name}: ${alertsWords(n)}, ${spanWords(span)}. ${
+                      stage ? stageLabel(stage) : 'No proven stage'
+                    }.${empty ? ` ${NO_INVESTIGATION_IN_SPAN}` : ''}`;
                     return (
                       <g
                         key={c.key}
@@ -629,6 +840,9 @@ export function CampaignTimeline({
                         data-stage={stage ?? 'none'}
                         opacity={picked && !chosen ? 0.35 : 1}
                       >
+                        {/* A mark with no room for its count states it in its
+                            title. The counts on screen summed to 601 of 903 (O9). */}
+                        {!fits && !beside && <title>{words}</title>}
                         <rect
                           x={x}
                           y={cy - MARK / 2}
@@ -646,7 +860,7 @@ export function CampaignTimeline({
                             textAnchor="middle"
                             pointerEvents="none"
                             fill={inkOn(stage)}
-                            className="font-mono text-[10px] font-semibold"
+                            className="font-mono text-micro font-semibold"
                           >
                             {text}
                           </text>
@@ -656,7 +870,7 @@ export function CampaignTimeline({
                               x={x + w + 4}
                               y={cy + 3.5}
                               pointerEvents="none"
-                              className="fill-dim font-mono text-[10px]"
+                              className="fill-dim font-mono text-micro"
                             >
                               {text}
                             </text>
@@ -672,9 +886,7 @@ export function CampaignTimeline({
                           className="cursor-pointer outline-none focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
                           tabIndex={0}
                           role="button"
-                          aria-label={`${name}: ${alertsWords(n)}, ${spanWords(span)}. ${
-                            stage ? stageLabel(stage) : 'No proven stage'
-                          }.`}
+                          aria-label={words}
                           onPointerMove={() => setHover({ lane, cluster: c, x: x + w / 2, y: cy + LANE / 2 })}
                           onFocus={() => setHover({ lane, cluster: c, x: x + w / 2, y: cy + LANE / 2 })}
                           onBlur={() => setHover(null)}
@@ -691,11 +903,30 @@ export function CampaignTimeline({
             })}
           </svg>
 
+          {/* The names of the two bands above the machine lanes. */}
+          {stageRows > 0 && (
+            <div
+              data-testid="timeline-band-stages"
+              className="absolute left-0 flex items-center text-meta text-dim"
+              style={{ top: 0, height: FLAG_ROW, width: GUTTER }}
+            >
+              Stages
+            </div>
+          )}
+          {decisionRows > 0 && (
+            <div
+              data-testid="timeline-band-decisions"
+              className="absolute left-0 flex items-center text-meta text-dim"
+              style={{ top: decisionTop, height: FLAG_ROW, width: GUTTER }}
+            >
+              Decisions
+            </div>
+          )}
           {/* The lane names are HTML, so a long name wraps and stays whole. */}
           {lanes.map((lane, i) => (
             <div
               key={lane.key}
-              className="absolute left-0 flex items-center pr-3 text-[12px] font-semibold leading-tight text-text-2"
+              className="absolute left-0 flex items-center pr-3 text-meta font-semibold leading-tight text-text-2"
               style={{ top: top + i * LANE, height: LANE, width: GUTTER }}
             >
               <span className="break-words">{laneName(lane)}</span>
@@ -716,6 +947,7 @@ export function CampaignTimeline({
             </HoverTip>
           )}
         </div>
+        <TimelineHelp note={note} />
       </div>
     </Panel>
   );
@@ -731,7 +963,7 @@ function ClusterTip({ lane, cluster, bucket }: { lane: TimelineLane; cluster: Ti
   const titles = [...new Set(findings.map((f) => f.label))];
   return (
     <>
-      <div className="font-mono text-[10.5px] text-faint">{spanWords(span)}</div>
+      <div className="font-mono text-micro text-faint">{spanWords(span)}</div>
       <div className="mt-1 text-text-2">
         <span className="font-semibold text-text">{alertsWords(cluster.count)}</span> of {laneName(lane)}
       </div>
@@ -746,6 +978,11 @@ function ClusterTip({ lane, cluster, bucket }: { lane: TimelineLane; cluster: Ti
           {title}
         </div>
       ))}
+      {investigationsIn(lane, span).length === 0 && (
+        <div data-testid="timeline-no-investigation" className="mt-1 text-dim">
+          {NO_INVESTIGATION_IN_SPAN}
+        </div>
+      )}
     </>
   );
 }

@@ -110,6 +110,22 @@ def test_demo_blocks_writes(method):
         assert r.headers["x-frame-options"] == "DENY"
 
 
+@pytest.mark.parametrize("suffix", ["dismiss-error", "dismiss-error/undo"])
+def test_demo_refuses_the_dismissal_of_a_failed_investigation(suffix):
+    """The Dismiss and its Undo write the store. Neither is on the demo allow list."""
+    with _app_client(_demo_app_settings()) as client:
+        r = client.post(f"/api/v1/investigations/INV-1/{suffix}", json={})
+        assert _is_demo_refusal(r)
+
+
+@pytest.mark.parametrize("suffix", ["handled", "handled/undo"])
+def test_demo_refuses_the_mark_and_its_undo(suffix):
+    """Mark as handled and its put back stay out of the demo write allow list."""
+    with _app_client(_demo_app_settings()) as client:
+        r = client.post(f"/api/v1/investigations/01JNOSUCHRUN000000000000AA/{suffix}")
+        assert _is_demo_refusal(r), r.text
+
+
 def test_demo_allows_reads():
     with _app_client(_demo_app_settings()) as client:
         assert client.get("/healthz").status_code == 200

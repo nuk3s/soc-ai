@@ -14,6 +14,7 @@ import {
 import { chipNotApplicable } from '../lib/tooltips';
 import { useAsync } from '../lib/useAsync';
 import { Drawer } from './Drawer';
+import { Button } from './ui/Button';
 
 // ---------------------------------------------------------------------------
 // New hunt — the composer, in a drawer.
@@ -249,7 +250,7 @@ function TemplatePicker({
   return (
     <div className="mb-2">
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="mr-0.5 text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint">
+        <span className="mr-0.5 text-meta text-dim">
           Starters
         </span>
         {useFallback
@@ -259,7 +260,7 @@ function TemplatePicker({
                 type="button"
                 onClick={() => onPick(p.objective)}
                 title={p.objective}
-                className="rounded-badge border border-border-strong bg-surface-2 px-[9px] py-[3px] text-[11.5px] font-medium text-dim transition-colors hover:border-accent hover:text-accent"
+                className="rounded-chip border border-border-strong bg-surface-2 px-2 py-1 text-meta font-medium text-dim transition-colors hover:border-accent hover:text-accent"
               >
                 {p.label}
               </button>
@@ -311,10 +312,10 @@ function TemplatePicker({
                     data-backfill={backfill ? 'true' : undefined}
                     className={
                       unknown
-                        ? 'flex items-center gap-1 rounded-badge border border-border-strong bg-surface-2 px-[9px] py-[3px] text-[11.5px] font-medium text-dim transition-colors hover:border-accent hover:text-accent'
+                        ? 'flex items-center gap-1 rounded-chip border border-border-strong bg-surface-2 px-2 py-1 text-meta font-medium text-dim transition-colors hover:border-accent hover:text-accent'
                         : flagged
-                          ? 'flex items-center gap-1 rounded-badge border border-warn/40 bg-warn/5 px-[9px] py-[3px] text-[11.5px] font-medium text-warn/80 opacity-70 transition-opacity hover:opacity-100'
-                          : 'flex items-center gap-1 rounded-badge border border-accent/40 bg-accent/5 px-[9px] py-[3px] text-[11.5px] font-medium text-accent transition-colors hover:border-accent hover:bg-accent/10'
+                          ? 'flex items-center gap-1 rounded-chip border border-border bg-surface-2 px-2 py-1 text-meta font-medium text-faint transition-colors hover:text-text-2'
+                          : 'flex items-center gap-1 rounded-chip border border-accent/40 bg-accent/5 px-2 py-1 text-meta font-medium text-accent transition-colors hover:border-accent hover:bg-accent/10'
                     }
                   >
                     {flagged && <AlertTriangle size={11} className="flex-none" />}
@@ -338,15 +339,14 @@ function TemplatePicker({
             network just hasn't shown the machinery), each chip still fills the
             objective box exactly like an inline one. */}
         {!useFallback && demoted.length > 0 && (
-          <button
-            type="button"
+          <Button
+            variant="quiet"
+            icon={showDemoted ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
             onClick={() => setShowDemoted((v) => !v)}
             title={chipNotApplicable(demoted.length)}
-            className="flex items-center gap-1 rounded-badge border border-dashed border-border-strong bg-transparent px-[9px] py-[3px] text-[11px] font-medium text-faint transition-colors hover:text-dim"
           >
-            {showDemoted ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
             Not applicable here · {demoted.length}
-          </button>
+          </Button>
         )}
         {!useFallback &&
           showDemoted &&
@@ -363,18 +363,20 @@ function TemplatePicker({
                   }
                   className={
                     flagged
-                      ? 'flex items-center gap-1 rounded-badge border border-warn/40 bg-warn/5 px-[9px] py-[3px] text-[11.5px] font-medium text-warn/80 opacity-70 transition-opacity hover:opacity-100'
-                      : 'flex items-center gap-1 rounded-badge border border-border bg-surface-2 px-[9px] py-[3px] text-[11.5px] font-medium text-faint opacity-70 transition-opacity hover:opacity-100'
+                      ? 'flex items-center gap-1 rounded-chip border border-border bg-surface-2 px-2 py-1 text-meta font-medium text-faint transition-colors hover:text-text-2'
+                      : 'flex items-center gap-1 rounded-chip border border-border bg-surface-2 px-2 py-1 text-meta font-medium text-faint opacity-70 transition-opacity hover:opacity-100'
                   }
                 >
-                  {flagged && <AlertTriangle size={11} className="flex-none" />}
+                  {/* No icon and no amber: a starter that does not apply
+                      waits on no one (review 2026-12-06, hunt-x13). The
+                      reason stands beside it. */}
                   {t.name}
                 </button>
                 {/* The reason in plain view. It lived in the hover alone. */}
                 {notApplicableReason(t) && (
                   <span
                     data-testid={`starter-reason-${t.id}`}
-                    className="text-[10.5px] text-faint"
+                    className="text-micro text-faint"
                   >
                     {notApplicableReason(t)}
                   </span>
@@ -393,14 +395,14 @@ function TemplatePicker({
             );
           })}
         {/* add-custom toggle */}
-        <button
-          type="button"
+        <Button
+          variant="quiet"
+          icon={<Plus size={12} />}
           onClick={() => setAdding((v) => !v)}
           title="Save a starter of your own. It joins the chips above."
-          className="flex items-center gap-1 rounded-badge border border-dashed border-border-strong bg-transparent px-[9px] py-[3px] text-[11.5px] font-medium text-faint transition-colors hover:border-accent hover:text-accent"
         >
-          <Plus size={11} /> Starter
-        </button>
+          Starter
+        </Button>
       </div>
 
       {/* legend — only when at least one template is known to be unavailable
@@ -410,7 +412,7 @@ function TemplatePicker({
           gated on `!fitUnknown` because the claim it makes ("these match live
           telemetry") is exactly the one an unread inventory cannot support. */}
       {!useFallback && !fitUnknown && templates.some(telemetryMissing) && (
-        <div className="mt-1.5 text-[10.5px] text-accent/80">
+        <div className="mt-1.5 text-micro text-faint">
           The highlighted starters match the telemetry this grid sees.
         </div>
       )}
@@ -420,7 +422,7 @@ function TemplatePicker({
           came back available because that is what fail-open means. Say the axis
           is unevaluated rather than let six confident chips imply it passed. */}
       {fitUnknown && (
-        <div className="mt-1.5 text-[10.5px] text-faint">
+        <div className="mt-1.5 text-micro text-faint">
           The availability is unknown. The grid inventory could not be read. These starters are
           unchecked against live telemetry.
         </div>
@@ -429,7 +431,7 @@ function TemplatePicker({
       {/* Fallback pills carry NO annotation (neither axis is knowable without
           the template service) — say so once, muted, instead of per-pill. */}
       {useFallback && !!error && (
-        <div className="mt-1.5 text-[10.5px] text-faint">
+        <div className="mt-1.5 text-micro text-faint">
           The availability is unknown. The list of starters could not be read.
         </div>
       )}
@@ -441,36 +443,33 @@ function TemplatePicker({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Starter name"
-            className="min-w-[140px] flex-none rounded-control border border-border-input bg-bg px-2.5 py-1.5 text-[12px] text-text outline-none focus:border-accent"
+            className="min-w-[140px] flex-none rounded-control border border-border-input bg-bg px-2.5 py-1.5 text-meta text-text outline-none focus:border-accent"
           />
           <input
             value={objective}
             onChange={(e) => setObjective(e.target.value)}
             placeholder="The objective the chip loads"
-            className="min-w-[220px] flex-1 rounded-control border border-border-input bg-bg px-2.5 py-1.5 text-[12px] text-text outline-none focus:border-accent"
+            className="min-w-[220px] flex-1 rounded-control border border-border-input bg-bg px-2.5 py-1.5 text-meta text-text outline-none focus:border-accent"
           />
           <input
             value={datasets}
             onChange={(e) => setDatasets(e.target.value)}
             placeholder="Required datasets, comma separated. Example: zeek.dns"
-            className="min-w-[180px] flex-none rounded-control border border-border-input bg-bg px-2.5 py-1.5 text-[12px] text-text outline-none focus:border-accent"
+            className="min-w-[180px] flex-none rounded-control border border-border-input bg-bg px-2.5 py-1.5 text-meta text-text outline-none focus:border-accent"
           />
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            icon={<Check size={12} />}
+            loading={busy}
             onClick={() => { void saveCustom(); }}
-            disabled={!name.trim() || !objective.trim() || busy}
-            className="flex items-center gap-1 rounded-control bg-accent px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-accent-deep disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={!name.trim() || !objective.trim()}
           >
-            {busy ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />} Save
-          </button>
-          <button
-            type="button"
-            onClick={resetForm}
-            className="rounded-control border border-border-strong bg-bg px-3 py-1.5 text-[12px] font-semibold text-dim hover:text-text"
-          >
+            Save
+          </Button>
+          <Button variant="quiet" onClick={resetForm}>
             Cancel
-          </button>
-          {formErr && <div className="w-full text-[11.5px] text-danger">{formErr}</div>}
+          </Button>
+          {formErr && <div className="w-full text-meta text-danger">{formErr}</div>}
         </div>
       )}
     </div>
@@ -540,20 +539,16 @@ export function NewHuntDrawer({
       onClose={onClose}
       header={
         <div className="flex min-w-0 flex-1 items-center justify-between gap-2.5">
-          <span className="text-[13.5px] font-semibold">New hunt</span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-control border border-border-strong px-2.5 py-1 text-[12px] font-semibold text-dim hover:text-text"
-          >
+          <span className="text-body font-semibold">New hunt</span>
+          <Button variant="quiet" onClick={onClose}>
             Close
-          </button>
+          </Button>
         </div>
       }
     >
       <div className="flex h-full flex-col">
         <div className="flex-1 overflow-y-auto p-4">
-          <div className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint">
+          <div className="mb-1.5 text-meta text-dim">
             Objective
           </div>
           <div className="relative">
@@ -581,23 +576,23 @@ export function NewHuntDrawer({
               rows={4}
               maxLength={MAX_OBJECTIVE_CHARS}
               placeholder="Describe a hunt in plain language. Example: hunt for beaconing to rare external IPs, or credential-abuse lockouts on the DCs."
-              className="w-full resize-y overflow-y-auto rounded-control border border-border-input bg-bg py-2 pl-9 pr-3 text-[13px] leading-[20px] text-text outline-none focus:border-accent"
+              className="w-full resize-y overflow-y-auto rounded-control border border-border-input bg-bg py-2 pl-9 pr-3 text-body leading-[20px] text-text outline-none focus:border-accent"
             />
           </div>
-          <div className="mt-1.5 text-[11px] text-faint">
+          <div className="mt-1.5 text-micro text-faint">
             The agent correlates the events across the hosts and the time range. It reports findings
             and a narrative. The agent is read-only. Press Shift+Enter for a new line. Name the
             scope, the exclusions and the behaviors. A detailed objective gives a better hunt.
           </div>
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-[12px]">
-            <label htmlFor="new-hunt-range" className="text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint">
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-meta">
+            <label htmlFor="new-hunt-range" className="text-meta text-dim">
               Time range
             </label>
             <select
               id="new-hunt-range"
               value={rangeDays}
               onChange={(e) => setRangeDays(Number(e.target.value))}
-              className="rounded-control border border-border-input bg-bg px-2 py-1 text-[12px] text-text"
+              className="rounded-control border border-border-input bg-bg px-2 py-1 text-meta text-text"
             >
               <option value={0}>As the objective states</option>
               {ranges.map((d) => (
@@ -607,18 +602,18 @@ export function NewHuntDrawer({
               ))}
             </select>
             {maxDays !== null && (
-              <span data-testid="new-hunt-range-cap" className="text-[11px] text-faint">
+              <span data-testid="new-hunt-range-cap" className="text-micro text-faint">
                 {`The grid answers up to ${maxDays} days back.`}
               </span>
             )}
           </div>
           {runLine && (
-            <div data-testid="new-hunt-run-time" className="mt-1 text-[11px] text-faint">
+            <div data-testid="new-hunt-run-time" className="mt-1 text-micro text-faint">
               {runLine}
             </div>
           )}
           {objective.length > MAX_OBJECTIVE_CHARS * 0.8 && (
-            <div className="mt-1 text-right text-[11px] text-faint">
+            <div className="mt-1 text-right text-micro text-faint">
               {objective.length.toLocaleString()} / {MAX_OBJECTIVE_CHARS.toLocaleString()} characters
             </div>
           )}
@@ -635,19 +630,20 @@ export function NewHuntDrawer({
               }}
             />
           </div>
-          {startError && <div className="mt-2 text-[12px] text-danger">{startError}</div>}
+          {startError && <div className="mt-2 text-meta text-danger">{startError}</div>}
         </div>
 
         <div className="flex flex-none flex-wrap items-center gap-3 border-t border-border px-4 py-3">
-          <button
+          <Button
+            variant="primary"
+            size="md"
+            icon={starting ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
             onClick={launch}
             disabled={!objective.trim() || starting}
-            className="flex flex-none items-center gap-1.5 rounded-control bg-accent px-[15px] py-2 text-[13px] font-semibold text-white hover:bg-accent-deep disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {starting ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
             {starting ? 'Starting' : 'Start hunt'}
-          </button>
-          <span className="text-[11.5px] text-faint">
+          </Button>
+          <span className="text-meta text-faint">
             The hunt starts at once. It appears in the hunt list as Running.
           </span>
         </div>

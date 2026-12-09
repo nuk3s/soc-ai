@@ -626,8 +626,11 @@ def test_startup_builds_the_campaign_of_the_shipped_story(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Demo startup builds the campaigns once after the seed. The route's own
-    rebuild is a no-op here, so the row can only come from the startup build.
-    The story holds one campaign: the PsExec run from jump01 to fs01."""
+    rebuild is a no-op here, so the rows can only come from the startup build.
+    The story holds three campaigns: the PsExec run from jump01 to fs01, an
+    authorized one and one that an analyst closed. The fixture seeds the last
+    two as withdrawn rows with a decision (scripts/demo/story_states.py), and
+    the build revives each one with its id and its decision."""
     from tests.test_demo_mode import _app_client, _demo_app_settings
 
     async def held(db: AsyncSession, **_kwargs: Any) -> bool:
@@ -636,7 +639,17 @@ def test_startup_builds_the_campaign_of_the_shipped_story(
     monkeypatch.setattr("soc_ai.campaigns.service.ensure_fresh", held)
     with _app_client(_demo_app_settings()) as client:
         listing = client.get("/api/v1/campaigns").json()
-    assert [row["title"] for row in listing["rows"]] == ["jump01 against fs01"]
+    rows = {row["title"]: row for row in listing["rows"]}
+    assert {title: row["id"] for title, row in rows.items()} == {
+        "jump01 against fs01": 1,
+        "ws-ops-01 against app01": 2,
+        "vpn01 against web01": 3,
+    }
+    assert {title: row["decision"] for title, row in rows.items()} == {
+        "jump01 against fs01": None,
+        "ws-ops-01 against app01": "authorized",
+        "vpn01 against web01": "closed",
+    }
 
 
 def test_the_demo_campaign_shows_events_when_the_grid_gives_none_and_when_it_answers() -> None:
@@ -667,14 +680,18 @@ def test_the_demo_campaign_shows_events_when_the_grid_gives_none_and_when_it_ans
                 aggregations=answer.get("aggregations"),
             )
 
+    def jump(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        (row,) = [r for r in rows if r["title"] == "jump01 against fs01"]
+        return row
+
     with _app_client(_demo_app_settings()) as client:
-        (row,) = client.get("/api/v1/campaigns").json()["rows"]
+        row = jump(client.get("/api/v1/campaigns").json()["rows"])
         # The grid answers no read: the page counts the stored events.
         client.app.state.elastic = NoGrid()
         stored = client.get(f"/api/v1/campaigns/{row['id']}").json()["events"]
         client.app.state.elastic = DemoGrid()
         read = client.get(f"/api/v1/campaigns/{row['id']}").json()
-        listed = client.get("/api/v1/campaigns").json()["rows"][0]
+        listed = jump(client.get("/api/v1/campaigns").json()["rows"])
     assert stored["source"] == "stored"
     assert stored["alerts"] >= 1
     events = read["events"]

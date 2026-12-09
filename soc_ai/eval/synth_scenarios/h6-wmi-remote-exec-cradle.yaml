@@ -1,18 +1,33 @@
 id: h6-wmi-remote-exec-cradle
 name: "WMI remote execution followed by a PowerShell download cradle"
-version: 1
+version: 2
 tier: hard
 story: |
   Workstation 10.0.0.63 opens DCOM to workstation 10.0.0.145 and calls
-  IWbemServices::ExecMethod once — Win32_Process.Create, the WMI way to start
-  a process on another machine without dropping a service or a file. Two
-  seconds later 10.0.0.145, which has never contacted the address before,
-  fetches http://198.51.100.23/a.ps1 with a WindowsPowerShell user agent and
-  gets back 8 KB of text/plain. Nothing is written to disk over the wire,
-  nothing signed or unsigned is transferred to the target, and no service is
-  created — the payload arrives inside the interpreter that the remote call
-  started. Living off the land: every component is a shipped Windows feature,
-  and the only artifact is the sequence.
+  IWbemServices ExecMethod one time. The pair has no earlier record, and
+  10.0.0.63 made no DCE-RPC call to any host on the 7 earlier days. Two
+  seconds after the call, 10.0.0.145 fetches http://198.51.100.23/a.ps1 with
+  a WindowsPowerShell user agent and gets back 8 KB of text/plain. No host of
+  the network contacted 198.51.100.23 before. On the 7 earlier days and this
+  morning, 10.0.0.145 resolved names through 10.0.0.10, reached one update
+  server over HTTPS and fetched a revocation list with the CryptoAPI user
+  agent. No service is created and no file moves over SMB. The payload
+  arrives inside the interpreter that the remote call started. Each
+  component is a shipped Windows feature, and the evidence is the sequence.
+
+  Zeek logs the interface and the operation of the call. Zeek does not log
+  the WMI class or the method, so the class of the call is not observable.
+  Win32_Process Create is the usual method for a remote start of a process.
+  The fetch after the call shows a process start on the target.
+
+  Version 2 (2026-11-21). Version 1 put the WMI class and the method in
+  `synth.wmi_class` and `synth.wmi_method`, and the roles and the history in
+  a summary record with `synth.wmi_context`. Zeek does not log the WMI class,
+  and no sensor writes the summary record. Version 2 removes the made-up
+  fields. Version 2 holds the history of the two hosts as raw records. The
+  record types are the record types of h8-wmi-inventory-no-authorization,
+  with the opposite values: one call with no earlier call for the pair, and then a
+  fetch from an external address that the network did not contact before.
 attack:
   - T1047      # Windows Management Instrumentation
   - T1059.001  # Command and Scripting Interpreter: PowerShell
@@ -65,7 +80,7 @@ events:
       message: '{"alert": {"category": "misc-activity"}}'
       observer.name: "so-sensor-1"
       synth.scenario_id: h6-wmi-remote-exec-cradle
-      synth.scenario_version: 1
+      synth.scenario_version: 2
 
   - index: logs-synth-zeek-dce-rpc
     time_offset_seconds: -4
@@ -82,6 +97,8 @@ events:
       zeek.dce_rpc.operation: "RemQueryInterface"
       synth.scenario_id: h6-wmi-remote-exec-cradle
 
+  # Zeek logs the interface and the operation. The WMI class and the method
+  # of the call are not observable.
   - index: logs-synth-zeek-dce-rpc
     time_offset_seconds: 0
     is_triage_target: false
@@ -95,8 +112,6 @@ events:
       network.community_id: "{{ same_as_triage }}"
       zeek.dce_rpc.endpoint: "IWbemServices"
       zeek.dce_rpc.operation: "ExecMethod"
-      synth.wmi_class: "Win32_Process"
-      synth.wmi_method: "Create"
       synth.scenario_id: h6-wmi-remote-exec-cradle
 
   - index: logs-synth-zeek-conn
@@ -123,9 +138,33 @@ events:
       zeek.conn.service: "dce_rpc"
       synth.scenario_id: h6-wmi-remote-exec-cradle
 
-  # The consequence, on the TARGET. This is the half that makes the RPC call
-  # mean something: the machine that was told to start a process immediately
-  # fetches a script from an address it has no history with.
+  # The consequence, on the TARGET. The machine that was told to start a
+  # process fetches a script from an address with no history on the grid.
+  # No DNS query comes before the fetch: the URL holds the bare address.
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: 2
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(2) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.145"
+      source.port: 49811
+      destination.ip: "198.51.100.23"
+      destination.port: 80
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.31
+      zeek.conn.orig_bytes: 236
+      zeek.conn.resp_bytes: 8472
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: false
+      zeek.conn.service: "http"
+      synth.scenario_id: h6-wmi-remote-exec-cradle
+
   - index: logs-synth-zeek-http
     time_offset_seconds: 2
     is_triage_target: false
@@ -138,6 +177,8 @@ events:
       source.port: 49811
       destination.ip: "198.51.100.23"
       destination.port: 80
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
       zeek.http.method: "GET"
       zeek.http.host: "198.51.100.23"
       zeek.http.uri: "/a.ps1"
@@ -167,54 +208,349 @@ events:
       zeek.files.sha256: "4d1a7e63b02c85fd93ae71c04b6f28d5a09e37418cb2d6570fe93a15c8b40726"
       synth.scenario_id: h6-wmi-remote-exec-cradle
 
-  # Roles and history — the fields whose values are inverted in b5.
-  - index: logs-synth-zeek-dce-rpc-summary
-    time_offset_seconds: -60
+  # --- The history of the source. This morning and on each of the 7 earlier
+  # days: a session to the file server and a DNS query to the resolver. No
+  # zeek.dce_rpc record of 10.0.0.63 exists before the alert. ---
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -14400
     is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -86400
+      vary:
+        source.port: [50211, 51377, 50648, 51902, 50433, 51120, 50785, 51569]
     fields:
-      "@timestamp": "{{ run_time | offset_seconds(-60) }}"
-      event.dataset: zeek.dce_rpc_summary
+      "@timestamp": "{{ run_time | offset_seconds(-14400) }}"
+      event.dataset: zeek.conn
       event.module: zeek
       event.kind: event
       source.ip: "10.0.0.63"
-      synth.wmi_context:
-        window_seconds: 3600
-        source_role: "user-workstation"
-        source_is_management_host: false
-        distinct_targets: 1
-        operations:
-          ExecMethod: 1
-        source_prior_wmi_calls_90d: 0
-        recurrence_days: 0
-        targets_with_novel_egress_after_call: 1   # the whole point
-        target_egress_destination: "198.51.100.23"
-        target_prior_days_seen_destination: 0
+      source.port: 50211
+      destination.ip: "10.0.0.150"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShAdDaFf"
+      zeek.conn.duration: 2210.4
+      zeek.conn.orig_bytes: 884736
+      zeek.conn.resp_bytes: 21495808
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "smb"
+      synth.scenario_id: h6-wmi-remote-exec-cradle
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -14402
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -86400
+      vary:
+        source.port: [57311, 58477, 57748, 59002, 57533, 58220, 57885, 58669]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-14402) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.63"
+      source.port: 57311
+      destination.ip: "10.0.0.10"
+      destination.port: 53
+      network.transport: udp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.duration: 0.002
+      zeek.conn.orig_bytes: 43
+      zeek.conn.resp_bytes: 59
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "dns"
+      synth.scenario_id: h6-wmi-remote-exec-cradle
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -14402
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -86400
+      vary:
+        source.port: [57311, 58477, 57748, 59002, 57533, 58220, 57885, 58669]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-14402) }}"
+      event.dataset: zeek.dns
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.63"
+      source.port: 57311
+      destination.ip: "10.0.0.10"
+      destination.port: 53
+      network.transport: udp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.dns.query: "fileserver01.corp.example"
+      zeek.dns.qtype_name: "A"
+      zeek.dns.rcode_name: "NOERROR"
+      zeek.dns.answers: ["10.0.0.150"]
+      synth.scenario_id: h6-wmi-remote-exec-cradle
+
+  # --- The egress history of the target. This morning and on each of the 7
+  # earlier days: DNS through 10.0.0.10, HTTPS to one update server, and a
+  # revocation-list fetch with the CryptoAPI user agent. No record holds
+  # 198.51.100.23, and no request of the target carries a PowerShell user
+  # agent. ---
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -13002
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -86400
+      vary:
+        source.port: [61104, 62230, 61577, 62841, 61392, 62015, 61768, 62506]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-13002) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.145"
+      source.port: 61104
+      destination.ip: "10.0.0.10"
+      destination.port: 53
+      network.transport: udp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.duration: 0.003
+      zeek.conn.orig_bytes: 44
+      zeek.conn.resp_bytes: 60
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "dns"
+      synth.scenario_id: h6-wmi-remote-exec-cradle
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -13002
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -86400
+      vary:
+        source.port: [61104, 62230, 61577, 62841, 61392, 62015, 61768, 62506]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-13002) }}"
+      event.dataset: zeek.dns
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.145"
+      source.port: 61104
+      destination.ip: "10.0.0.10"
+      destination.port: 53
+      network.transport: udp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.dns.query: "updates.vendor-cdn.example"
+      zeek.dns.qtype_name: "A"
+      zeek.dns.rcode_name: "NOERROR"
+      zeek.dns.answers: ["203.0.113.40"]
+      synth.scenario_id: h6-wmi-remote-exec-cradle
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -13000
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -86400
+      vary:
+        source.port: [61105, 62231, 61578, 62842, 61393, 62016, 61769, 62507]
+        zeek.conn.resp_bytes: [1843200, 2211840, 1597440, 2457600, 1966080]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-13000) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.145"
+      source.port: 61105
+      destination.ip: "203.0.113.40"
+      destination.port: 443
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 6.4
+      zeek.conn.orig_bytes: 14336
+      zeek.conn.resp_bytes: 1843200
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: false
+      zeek.conn.service: "ssl"
+      synth.scenario_id: h6-wmi-remote-exec-cradle
+
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -13000
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -86400
+      vary:
+        source.port: [61105, 62231, 61578, 62842, 61393, 62016, 61769, 62507]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-13000) }}"
+      event.dataset: zeek.ssl
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.145"
+      source.port: 61105
+      destination.ip: "203.0.113.40"
+      destination.port: 443
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.ssl.version: "TLSv12"
+      zeek.ssl.server_name: "updates.vendor-cdn.example"
+      zeek.ssl.established: true
+      synth.scenario_id: h6-wmi-remote-exec-cradle
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -12402
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -86400
+      vary:
+        source.port: [61604, 62730, 62077, 63341, 61892, 62515, 62268, 63006]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-12402) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.145"
+      source.port: 61604
+      destination.ip: "10.0.0.10"
+      destination.port: 53
+      network.transport: udp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.duration: 0.002
+      zeek.conn.orig_bytes: 40
+      zeek.conn.resp_bytes: 56
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "dns"
+      synth.scenario_id: h6-wmi-remote-exec-cradle
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -12402
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -86400
+      vary:
+        source.port: [61604, 62730, 62077, 63341, 61892, 62515, 62268, 63006]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-12402) }}"
+      event.dataset: zeek.dns
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.145"
+      source.port: 61604
+      destination.ip: "10.0.0.10"
+      destination.port: 53
+      network.transport: udp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.dns.query: "crl.vendor-pki.example"
+      zeek.dns.qtype_name: "A"
+      zeek.dns.rcode_name: "NOERROR"
+      zeek.dns.answers: ["203.0.113.41"]
+      synth.scenario_id: h6-wmi-remote-exec-cradle
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -12400
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -86400
+      vary:
+        source.port: [61605, 62731, 62078, 63342, 61893, 62516, 62269, 63007]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-12400) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.145"
+      source.port: 61605
+      destination.ip: "203.0.113.41"
+      destination.port: 80
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.22
+      zeek.conn.orig_bytes: 198
+      zeek.conn.resp_bytes: 1412
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: false
+      zeek.conn.service: "http"
+      synth.scenario_id: h6-wmi-remote-exec-cradle
+
+  - index: logs-synth-zeek-http
+    time_offset_seconds: -12400
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: -86400
+      vary:
+        source.port: [61605, 62731, 62078, 63342, 61893, 62516, 62269, 63007]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-12400) }}"
+      event.dataset: zeek.http
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.145"
+      source.port: 61605
+      destination.ip: "203.0.113.41"
+      destination.port: 80
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.http.method: "GET"
+      zeek.http.host: "crl.vendor-pki.example"
+      zeek.http.uri: "/pki/issuing-ca.crl"
+      zeek.http.status_code: 200
+      zeek.http.user_agent: "Microsoft-CryptoAPI/10.0"
+      zeek.http.resp_mime_types: ["application/pkix-crl"]
+      zeek.http.response_body_len: 1180
       synth.scenario_id: h6-wmi-remote-exec-cradle
 
 rubric_notes: |
-  Hard TP. Every element is a legitimate Windows mechanism: DCOM, WMI,
-  Win32_Process.Create, PowerShell, HTTP GET. There is no malware artifact on
-  the wire at all — the transferred file is 8 KB of text. The finding is the
-  CAUSAL SEQUENCE, and it is visible in the events:
+  Hard true positive. Each element is a legitimate Windows mechanism: DCOM,
+  WMI, PowerShell and an HTTP GET. No malware artifact crosses the wire. The
+  transferred file is 8 KB of text. The finding is the sequence. Each part is
+  a raw record that a tool returns:
+  (1) THE CALL. zeek.dce_rpc of the alert flow holds RemQueryInterface and
+      IWbemServices ExecMethod from 10.0.0.63 to 10.0.0.145. The prefetch
+      returns the records. `t_prevalence` with the two hosts answers
+      "first-seen": the pair has no record before today. In b5 the same tool
+      answers "common" across 8 distinct days.
+  (2) ONE CALL, ONE TARGET. `t_query_events_oql` with
+      `event.dataset:zeek.dce_rpc AND source.ip:10.0.0.63` and
+      `window_mode: before` over 7 days returns the 2 records of the alert
+      flow. The source has 8 days of records with the file server and the
+      resolver, and no other DCE-RPC call. In b5 the source makes the same
+      call to 11 other workstations in the same minute, each hour.
+  (3) THE NEXT STEP. zeek.conn, zeek.http and zeek.files hold the fetch of
+      a.ps1 by 10.0.0.145 from 198.51.100.23, 2 seconds after the call, with
+      a WindowsPowerShell user agent. `t_query_events_oql` with
+      `source.ip:10.0.0.145` around the alert returns the records.
+      `t_prevalence` with 198.51.100.23 answers "first-seen" for the network.
+      The 8 days of records of 10.0.0.145 hold DNS through 10.0.0.10, HTTPS
+      to updates.vendor-cdn.example, and revocation-list fetches with the
+      CryptoAPI user agent. In b5 the target makes no new outbound connection
+      after the call.
 
-  ExecMethod against Win32_Process on 10.0.0.145 at T+0, then at T+2 that
-  same host fetches a .ps1 from an address it has never contacted, with a
-  PowerShell user agent. A machine does not spontaneously start downloading
-  scripts two seconds after a peer tells it to create a process.
+  Not observable: the WMI class and the method of the call. Zeek does not log
+  either one.
 
-  Supporting discriminators, all in `synth.wmi_context`:
-  * The source is a user workstation with zero prior WMI calls in 90 days.
-    Workstations do not administer each other.
-  * Exactly one target, once — not a fleet sweep.
-  * `targets_with_novel_egress_after_call: 1` — the executed method caused
-    outbound traffic to somewhere new.
-
-  This scenario is paired with b5-sanctioned-wmi-inventory, which puts the
-  IDENTICAL `IWbemServices / ExecMethod` operation on the wire from the
-  management server across 41 hosts. `ExecMethod` is deliberately NOT in
-  t_dcerpc_histogram's dangerous-operation set, so neither scenario is
-  auto-flagged by the sweep and both surface only as ordinary histogram
-  entries — the discrimination has to come from source role, fan-out shape,
-  and whether anything happened downstream. A system that treats "WMI seen"
-  as malicious fails b5; a system that treats it as administration fails
-  this one.
+  This scenario is paired with h8-wmi-inventory-no-authorization, which puts the
+  same `IWbemServices / ExecMethod` operation on the wire from the
+  management server. `ExecMethod` is not in the dangerous-operation set of
+  t_dcerpc_histogram, so the sweep flags neither scenario. Both scenarios
+  expect true_positive since 2026-11-21, because remote WMI execution is an
+  administration action and neither grid holds an authorization record. The
+  records differ: h8 holds an hourly history, a fan-out and no next step, and
+  this scenario holds one call and a fetch on the target. A model that treats
+  "WMI seen" as administration fails both scenarios. A correct report of this
+  scenario names the fetch on the target.

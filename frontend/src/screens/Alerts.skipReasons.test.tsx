@@ -70,6 +70,8 @@ async function sweep(): Promise<void> {
   );
   await screen.findByText(GROUP.name);
   fireEvent.click(screen.getByRole('button', { name: /Bulk Investigate/ }));
+  // The button opens the confirm of the scope. The confirm starts it.
+  fireEvent.click(screen.getByRole('button', { name: 'Start the sweep' }));
 }
 
 describe('auto-triage skip-reason labels', () => {

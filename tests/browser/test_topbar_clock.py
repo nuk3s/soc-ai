@@ -2,8 +2,10 @@
 
 The top bar states the time now in UTC, and the analyst can add a second
 clock for a local time. At 1100 px with both clocks, the longest breadcrumb
-and a large needs-you count, no text of the top bar is cut and nothing wraps
-to a second line. The search field gives way first, and the clocks stay.
+and a large needs-you count, no text of the top bar is cut. The search field
+gives way first, and the clocks stay. Only the name of the page in the
+breadcrumb may wrap, on two lines at most, and only after the search field
+hid its words and its shortcut.
 Below the smallest supported width the second clock shows in its panel only.
 
 The test fixes the time of the page at 12:00 UTC on Thursday 2026-11-19. The
@@ -62,7 +64,8 @@ _TOPBAR_TEXT = """() => {
         .map((r) => Math.round(r.top)));
       lines = Math.max(lines, tops.size);
     }
-    texts.push({text: el.textContent.trim(), inline: cs.display === 'inline',
+    texts.push({text: el.textContent.trim(), id: el.dataset.testid || null,
+                inline: cs.display === 'inline',
                 scroll: el.scrollWidth, client: el.clientWidth, lines});
   }
   const box = (el) => {
@@ -75,7 +78,10 @@ _TOPBAR_TEXT = """() => {
     .filter((el) => el.getBoundingClientRect().width > 0)
     .filter((el) => getComputedStyle(el).position !== 'absolute')
     .map(box);
-  return {texts, items, bar: box(bar)};
+  const gone = (id) =>
+    getComputedStyle(bar.querySelector(`[data-testid="${id}"]`)).display === 'none';
+  return {texts, items, bar: box(bar),
+          searchGone: gone('topbar-search-words') && gone('topbar-search-key')};
 }"""
 
 
@@ -117,11 +123,16 @@ def _pick_zone(page: Page, filter_text: str, zone: str) -> None:
     expect(panel).to_be_hidden()
 
 
-def _pages(base: str) -> dict[str, tuple[str, str]]:
+# The short name of a hunt: 40 characters or fewer, and no bare "Hunt".
+_HUNT_SHORT_NAME = re.compile(r"^(?!Hunt$)\S.{0,39}$")
+
+
+def _pages(base: str) -> dict[str, tuple[str, str | re.Pattern[str]]]:
     """The pages with the longest breadcrumbs, and the text of each one.
 
-    An id stays on one line. A name may wrap only when the search field has
-    no more room to give, so a short machine name stays on one line.
+    A name may wrap only when the search field has no more room to give, so
+    a short machine name stays on one line. The top bar names an
+    investigation by its rule, and that name wraps at 1100 px.
     """
     inv_id = _get(base, "/api/v1/investigations?limit=1")["rows"][0]["id"]
     campaign = _get(base, "/api/v1/campaigns")["rows"][0]
@@ -130,9 +141,13 @@ def _pages(base: str) -> dict[str, tuple[str, str]]:
     rows = _get(base, "/api/v1/hosts?limit=200")["rows"]
     jump = next(r for r in rows if r["name"] == "jump01")
     return {
-        "investigation": (f"/investigation/{inv_id}", inv_id),
+        # The bar states the list and the short name of the object. An
+        # investigation states the list alone (walk 4, 2026-12-07, shell-y3).
+        # A hunt states its short name of 40 characters or fewer. The bar
+        # read "Hunt" on each hunt page (walk 5, hunt-objects-z1).
+        "investigation": (f"/investigation/{inv_id}", ""),
         "campaign": (f"/campaigns/{campaign['id']}", f"Campaign {campaign['id']}"),
-        "hunt": (f"/hunts/{hunt_id}", hunt_id),
+        "hunt": (f"/hunts/{hunt_id}", _HUNT_SHORT_NAME),
         "host": (f"/hosts/{quote(jump['key'], safe='')}", "jump01"),
     }
 
@@ -149,7 +164,13 @@ def _holds_whole(page: Page, where: str, width: int) -> dict:
     bar = boxes["bar"]
     assert bar["scroll"] <= bar["client"], f"{where}: the bar overflows {bar}"
     for t in boxes["texts"]:
-        assert t["lines"] == 1, f"{where}: a text wraps {t}"
+        if t["id"] == "topbar-crumb2" and t["lines"] > 1:
+            # The name of the page wraps after the search field gave all its
+            # room, on two lines at most (review 2026-12-05, shell-f4).
+            assert boxes["searchGone"], f"{where}: the name wraps first {t}"
+            assert t["lines"] == 2, f"{where}: the name uses more than two lines {t}"
+        else:
+            assert t["lines"] == 1, f"{where}: a text wraps {t}"
         if not t["inline"]:
             assert t["scroll"] <= t["client"], f"{where}: a text is cut {t}"
     items = boxes["items"]
@@ -175,7 +196,13 @@ def test_the_top_bar_holds_both_clocks_whole_at_1100(
     _pick_zone(page, "chatham", _ZONE)
     for name, (path, shown) in pages.items():
         page.goto(f"{base}/app{path}", wait_until="networkidle")
-        expect(page.get_by_test_id("topbar-crumb2")).to_have_text(shown, timeout=_WAIT_MS)
+        if shown:
+            expect(page.get_by_test_id("topbar-crumb2")).to_have_text(shown, timeout=_WAIT_MS)
+        else:
+            expect(page.get_by_test_id("topbar-crumb")).to_have_text(
+                "Investigations", timeout=_WAIT_MS
+            )
+            expect(page.get_by_test_id("topbar-crumb2")).to_have_count(0)
         expect(page.get_by_test_id("notif-badge")).to_have_text("9999+", timeout=_WAIT_MS)
         # The stored choice holds on each new page. UTC comes first.
         clocks = page.get_by_test_id("topbar-clock-button")

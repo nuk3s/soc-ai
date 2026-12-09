@@ -7759,6 +7759,44 @@ def test_hunt_narrative_leads_with_the_bottom_line() -> None:
     HUNT_SYNTH_PROMPT.format(objective="probe")
 
 
+def test_hunt_prompts_and_schema_name_the_assessment_field() -> None:
+    """Design 2026-11-24: both report writers set the `assessment` field to the
+    assessment of the first sentence, and the schema names its four values.
+    The word is "cannot determine" on every writer, the spelling of the value."""
+    from soc_ai.agent.hunt import HUNT_SYNTH_PROMPT, HUNT_SYSTEM_PROMPT, HuntReport
+    from soc_ai.hunting.assessment import ASSESSMENTS
+
+    for prompt in (HUNT_SYSTEM_PROMPT, HUNT_SYNTH_PROMPT):
+        assert "Set the `assessment` field to the same assessment." in prompt
+        assert "suspicious, malicious and cannot determine." in prompt
+        assert "`cannot_determine`" in prompt
+        assert "can't determine" not in prompt
+    for value in ASSESSMENTS:
+        assert f"`{value}`" in HUNT_SYSTEM_PROMPT
+    # The grid outage, the clean hunt and the headline name the field too.
+    assert "LOW. Set `assessment` to `cannot_determine`." in HUNT_SYSTEM_PROMPT
+    assert "the assessment `no_malicious_indication`" in HUNT_SYSTEM_PROMPT
+    assert "derives its headline from the `assessment`" in HUNT_SYSTEM_PROMPT
+    assert "derives its headline from the worst THREAT" not in HUNT_SYSTEM_PROMPT
+
+    schema = HuntReport.model_json_schema()
+    prop = schema["properties"]["assessment"]
+    enum = next(branch["enum"] for branch in prop["anyOf"] if "enum" in branch)
+    assert tuple(enum) == ASSESSMENTS
+    assert {"type": "null"} in prop["anyOf"]
+    assert "assessment" not in schema.get("required", [])
+    for value in ASSESSMENTS:
+        assert f"'{value}'" in prop["description"]
+    narrative = HuntReport.model_fields["narrative"].description
+    assert narrative is not None
+    assert "The `assessment` field states the same assessment." in narrative
+    # The docstring is the description of the output tool that the model reads.
+    assert "no verdict on one alert" in schema["description"]
+    # The model picks the value after it writes the first sentence.
+    fields = list(HuntReport.model_fields)
+    assert fields.index("assessment") == fields.index("narrative") + 1
+
+
 # ── Host naming: the dossier's answer, in the verdict's own words ────────────
 
 

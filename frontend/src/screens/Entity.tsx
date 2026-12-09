@@ -1,29 +1,54 @@
-import { ChevronLeft, Crosshair, Globe, Server, ShieldAlert, User } from 'lucide-react';
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { usePageScroll } from '../lib/pageScroll';
+import { Brief } from '../components/ui/Brief';
+import { StateChip } from '../components/ui/Chip';
+import { Row } from '../components/ui/Row';
+import { Panel } from '../components/Panel';
+import { ChevronLeft, Globe, Server, User } from 'lucide-react';
+import { useEffect } from 'react';
+import { WindowSegment } from '../components/ui/WindowSegment';
+import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { SeverityTag, VerdictPill } from '../components/Badges';
+import { AddressActivity } from '../components/entity/AddressActivity';
+import { RecordTimeline } from '../components/entity/RecordTimeline';
+import { alertsHref } from '../components/HostKpis';
+import { investigationsHref } from '../components/HostInvestigations';
 import { HostObservations } from '../components/HostObservations';
 import { LeadsStrip } from '../components/LeadsStrip';
-import { EmptyState, ErrorState, LoadingState } from '../components/States';
-import { getEntity, isNotFound, resolveMachine } from '../lib/api';
+import { ErrorState, ObjectSkeleton } from '../components/States';
+import { getEntity, getHostActivity, isNotFound, resolveMachine } from '../lib/api';
+import { cn } from '../lib/cn';
 import {
   ENTITY_TYPE_LABEL,
+  countWindowWords,
   entityType,
+  entityWaitLine,
+  factsStatedAbove,
   identityLine,
+  identityRestatesType,
   machineKeysLine,
   machineKeysShown,
   nothingKnown,
   nothingKnownLine,
   worryLines,
 } from '../lib/entityIdentity';
-import { relativeAge } from '../lib/hostDossier';
+import { activityState } from '../lib/hostActivity';
 import { machineHref } from '../lib/hostsList';
 import { isIpKey } from '../lib/ip';
 import { plural } from '../lib/plural';
-import { timeTitle } from '../lib/timeRange';
 import { UtcTime } from '../components/UtcTime';
 import { ENTITY_ADDRESS, ENTITY_NAME } from '../lib/tooltips';
-import type { EntityDetail, EntityTimelineItem, EntityType, Severity, Verdict } from '../lib/types';
+import type {
+  EntityDetail,
+  EntityTimelineItem,
+  EntityType,
+  HostActivity,
+  HostActivityRange,
+  Severity,
+  Verdict,
+} from '../lib/types';
 import { useAsync } from '../lib/useAsync';
+import { useOptionalShell } from '../shell/ShellContext';
+import { pageFrame } from '../components/ui/PageFrame';
 
 // The narrow frontend severity union the pill understands; a hunt finding can
 // carry "info" (or an odd value) — coerce so the chip never sees an off-union sev.
@@ -38,41 +63,45 @@ function feSev(sev?: string | null): Severity {
   return FE_SEV.includes(v) ? v : 'unknown';
 }
 
-/** One card in the entity timeline — an investigation or a hunt finding — a link
- *  to its source run, with the verdict / severity chip for its kind. */
-function TimelineCard({ item }: { item: EntityTimelineItem }) {
+/** One record of the entity: an investigation or a hunt finding, as the one
+ *  row of a list (design system, 2026-12-05). The records were four bordered
+ *  cards, and the Leads list of the host page is one panel with dividers
+ *  (walk 2026-12-06, objects-w11). The state column holds the verdict or the
+ *  severity, the headline is the link, and line 2 states the type and the
+ *  time in UTC. The type keeps its neutral state chip (round 3, O7). */
+function RecordRow({ item }: { item: EntityTimelineItem }) {
   const isInv = item.kind === 'investigation';
+  const kind = isInv ? 'Investigation' : 'Hunt finding';
   return (
-    <Link
-      to={item.link.replace(/^\/app/, '')}
-      className="group flex items-start gap-3 rounded-card border border-border bg-surface-2 px-3.5 py-3 transition-colors hover:border-accent"
-    >
-      <span
-        className="mt-0.5 flex-none"
-        style={{ color: isInv ? '#4b8bf5' : '#f0883e' }}
-        title={isInv ? 'Investigation' : 'Hunt finding'}
-      >
-        {isInv ? <ShieldAlert size={15} /> : <Crosshair size={15} />}
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className="rounded-chip border border-border-input bg-surface-3 px-1.5 py-px font-mono text-[9.5px] font-semibold uppercase tracking-[.04em] text-dim">
-            {isInv ? 'Investigation' : 'Hunt finding'}
-          </span>
-          <UtcTime testId="entity-row-time" className="font-mono text-[10.5px] text-faint" iso={item.ts} />
-        </div>
-        <div className="mt-1 break-words text-[13px] font-medium text-text group-hover:text-white">
-          {item.title || (isInv ? 'Investigation' : 'Hunt finding')}
-        </div>
-      </div>
-      <div className="flex-none self-center">
-        {isInv ? (
-          <VerdictPill verdict={(item.verdict ?? 'untriaged') as Verdict} conf={item.confidence} />
+    <Row
+      data-testid="entity-record"
+      // The verdict chips are up to 121 px wide: "Needs more info".
+      stateWidth="wide"
+      state={
+        isInv ? (
+          <VerdictPill verdict={(item.verdict ?? 'untriaged') as Verdict} showConf={false} />
         ) : (
           <SeverityTag sev={feSev(item.severity)} />
-        )}
-      </div>
-    </Link>
+        )
+      }
+      headline={item.title || kind}
+      to={item.link.replace(/^\/app/, '')}
+      data={
+        <>
+          <StateChip tone="neutral" testId="entity-row-type" data-type={item.kind}>
+            {kind}
+          </StateChip>
+          <UtcTime testId="entity-row-time" className="font-mono text-meta text-faint" iso={item.ts} />
+          {/* The confidence has its word: a bare number beside the verdict
+              read as a score (review 2026-12-06, decide-f8). */}
+          {isInv && item.confidence != null && (
+            <span data-testid="entity-row-confidence" className="text-meta text-dim">
+              confidence <span className="font-mono tabular-nums">{item.confidence.toFixed(2)}</span>
+            </span>
+          )}
+        </>
+      }
+    />
   );
 }
 
@@ -108,10 +137,55 @@ interface MachineRead {
  * shares a name with a machine never opens the machine.
  */
 
+/** The name of the page for each type: the first part of the breadcrumb. An
+ *  external address read "Hosts / 198.51.100.44", and it is no host
+ *  (usability study 2026-11-22). */
+export const ENTITY_PAGE_NAME: Record<EntityType, string> = {
+  address: 'Address',
+  external_address: 'External address',
+  host: 'Host name',
+  user: 'User',
+  domain: 'Domain',
+  name: 'Name',
+};
+
+/** The noun of the panels for each type: "Observations on this address".
+ *  The panels read "entity", a word of the code (review 2026-12-05,
+ *  objects-18). */
+export const ENTITY_NOUN: Record<EntityType, string> = {
+  address: 'address',
+  external_address: 'address',
+  host: 'host',
+  user: 'user',
+  domain: 'domain',
+  name: 'name',
+};
+
+
+/** Router state of the address page. `firstPage` holds the decision of the
+ *  back link across a change of the window (walk 4, objects-y1). */
+interface EntityLocationState {
+  firstPage?: boolean;
+}
+
+/** The window of the traffic picture. An address page opens on 7 days: the
+ *  records of an address are days apart. */
+function readRange(params: URLSearchParams): HostActivityRange {
+  return params.get('range') === '24h' ? '24h' : '7d';
+}
+
 export function Entity() {
   const { value = '' } = useParams();
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
+  // The first page of the session: the router gives it the key "default",
+  // and no earlier page of the console lies behind it. A press on 24h or 7d
+  // replaces the entry, and the router gives the new entry a new key. The
+  // link then read Back and left the console (walk 4, objects-y1). So the
+  // replace carries the decision in the router state, and the link holds.
+  const location = useLocation();
+  const firstPage =
+    location.key === 'default' || (location.state as EntityLocationState | null)?.firstPage === true;
   const hint = params.get('type');
   const stay = params.get('view') === 'entity';
   const notMachine = hint === 'user' || hint === 'domain';
@@ -138,6 +212,41 @@ export function Entity() {
     () => getEntity(value, notMachine ? hint : null),
     [value, hint],
   );
+  const type = data && data.value === value ? entityType(data) : null;
+
+  // The traffic of an address that no machine holds, from the grid. A user
+  // and a domain have no such read. The read waits for the type, so a value
+  // that moves on to a machine page asks the grid nothing here.
+  const isAddress = (type === 'address' || type === 'external_address') && !(machine?.key && !stay);
+  const range = readRange(params);
+  const activity = useAsync<{ key: string; activity: HostActivity } | null>(
+    () =>
+      isAddress
+        ? getHostActivity(trimmed, range).then((a) => ({ key: `${trimmed}|${range}`, activity: a }))
+        : Promise.resolve(null),
+    [trimmed, range, isAddress],
+  );
+  const shownActivity = activity.data?.key === `${trimmed}|${range}` ? activity.data.activity : null;
+  const setRange = (next: HostActivityRange) => {
+    const p = new URLSearchParams(params);
+    if (next === '7d') p.delete('range');
+    else p.set('range', next);
+    const state: EntityLocationState = { ...(location.state as EntityLocationState | null), firstPage };
+    setParams(p, { replace: true, state });
+  };
+
+  // The top bar names the page by the type of the value.
+  const setCrumbName = useOptionalShell()?.setCrumbName;
+  const pageName = type ? ENTITY_PAGE_NAME[type] : null;
+  useEffect(() => {
+    if (!setCrumbName || !pageName) return;
+    setCrumbName({ key: value, name: value, page: pageName });
+    return () => setCrumbName(null);
+  }, [setCrumbName, value, pageName]);
+
+  // The place of the page on Back (lib/pageScroll.ts). The traffic of an
+  // address reads after the entity, and the restore tries again as it lands.
+  const pageScrollRef = usePageScroll(type !== null);
 
   // A machine holds the value: its page is the answer.
   if (machine?.key && !stay) {
@@ -148,147 +257,345 @@ export function Entity() {
   const hostLink = machine?.key ? { to: machineHref(machine.key), ip: machine.primaryIp ?? '' } : null;
 
   return (
-    <div className="px-[22px] pb-[60px] pt-[18px] font-sans text-text">
-      <div className="mb-3.5 flex flex-wrap items-center gap-3">
-        <button
-          type="button"
-          onClick={() => navigate(-1)}
-          className="flex items-center gap-1.5 text-[12.5px] text-dim hover:text-text"
-        >
-          <ChevronLeft size={13} /> Back
-        </button>
-        <span className="text-ghost">/</span>
-        {/* The crumb names the entity. "Alerts / Entity" named the screen. */}
-        <div data-testid="entity-crumb" className="font-mono text-[15px] font-semibold">
-          {value}
-        </div>
+    <div ref={pageScrollRef} className={pageFrame('object', 'font-sans text-text')}>
+      {/* The back row is one line of text tall, 12 px above the Brief, as on
+          the campaign and the host page. The window toggle is 28 px tall. It
+          overhangs the row by 4 px above and below and does not set its height (review
+          2026-12-06, round 3, O9). */}
+      <div data-testid="entity-back-row" className="mb-3 flex min-h-5 flex-wrap items-center gap-3">
+        {/* A direct load has no earlier page of the console, and Back left
+            the console for a blank tab (walk 3, objects-x15). The link then
+            names the list of the machines, as the host page does. */}
+        {firstPage ? (
+          <Link
+            data-testid="entity-back-hosts"
+            to="/hosts"
+            className="flex items-center gap-1.5 text-body text-dim hover:text-text"
+          >
+            <ChevronLeft size={13} /> Hosts
+          </Link>
+        ) : (
+          <button
+            type="button"
+            onClick={() => navigate(-1)}
+            className="flex items-center gap-1.5 text-body text-dim hover:text-text"
+          >
+            <ChevronLeft size={13} /> Back
+          </button>
+        )}
+        {/* One back control, as on the host page. The top bar holds the
+            crumb: the type of the value, then the value. The chip of the
+            Brief names the type too, so the page named the value a third
+            time in a second crumb (review 2026-12-06, objects-18). */}
+        {isAddress && (
+          // The time segment of the list pages (walk 4, shell-y4). It
+          // overhangs the row by 6 px above and below.
+          <div className="-my-1.5 ml-auto">
+            <WindowSegment
+              range={range}
+              onChange={setRange}
+              testId="entity-range"
+              label="Window of the traffic"
+              title={(r) => `Show the traffic and the alert count of the last ${r === '7d' ? '7 days' : '24 hours'}.`}
+            />
+          </div>
+        )}
       </div>
 
       <div className="mx-auto max-w-workstation">
         {!machineSettled || (loading && !data) ? (
-          <LoadingState label="Loading entity" />
+          <ObjectSkeleton label="Loading entity" back={false} />
         ) : error ? (
           <ErrorState error={error} onRetry={refetch} label="this entity" />
         ) : !data ? (
           <ErrorState error={new Error('Entity not found')} />
         ) : (
-          <EntityBody data={data} hostLink={hostLink} />
+          <EntityBody
+            data={data}
+            hostLink={hostLink}
+            traffic={
+              isAddress
+                ? {
+                    range,
+                    activity: shownActivity,
+                    error: activity.error,
+                    loading: activity.loading,
+                    onRetry: activity.refetch,
+                  }
+                : null
+            }
+          />
         )}
       </div>
     </div>
   );
 }
 
+/** The traffic read of an address page, and its window. */
+interface Traffic {
+  range: HostActivityRange;
+  activity: HostActivity | null;
+  error: Error | null;
+  loading: boolean;
+  onRetry: () => void;
+}
+
+/** The line that opens the alerts of an address. It states the count of the
+ *  window when the grid answered. A read in work states no count. */
+function AlertsLine({ value, traffic }: { value: string; traffic: Traffic }) {
+  const window = traffic.range === '7d' ? '7 days' : '24 hours';
+  const count = traffic.activity ? (traffic.activity.alerts ?? null) : null;
+  const to = alertsHref(value, traffic.range);
+  return (
+    <p data-testid="entity-alerts" className="text-body text-text-2">
+      {count === null ? (
+        <Link to={to} className="font-semibold text-accent hover:underline">
+          Open the alerts that name this address in the last {window}.
+        </Link>
+      ) : count === 0 ? (
+        `No alert names this address in the last ${window}.`
+      ) : (
+        <>
+          {`${plural(count, 'alert names', 'alerts name')} this address in the last ${window}. `}
+          <Link to={to} className="font-semibold text-accent hover:underline">
+            Open the alerts.
+          </Link>
+        </>
+      )}
+    </p>
+  );
+}
+
 function EntityBody({
   data,
   hostLink,
+  traffic,
 }: {
   data: EntityDetail;
   hostLink: { to: string; ip: string } | null;
+  traffic: Traffic | null;
 }) {
   const type = entityType(data);
   const empty = nothingKnown(data);
   const worry = worryLines(data);
+  // An external address leads with the answer: what soc-ai found on it. The
+  // lead sentence said "external address", which the chip and the top bar
+  // say too, and the finding stood in small text (walk 3, objects-x13).
+  const answerLeads = type === 'external_address' && !empty && worry.length > 0;
+  // When the answer leads, the sentence of a plain external address says
+  // the type a third time after the top bar and the chip (walk 4,
+  // objects-y7). The page then drops it. A loopback and a link-local
+  // address keep it: it names another class.
+  const identity =
+    answerLeads && identityRestatesType(data) ? null : (
+      <p data-testid="entity-identity" className={answerLeads ? 'text-body text-text-2' : 'text-lead text-text'}>
+        {identityLine(data)}
+      </p>
+    );
   const keys = machineKeysShown(data);
   const s = data.summary;
+  const noun = ENTITY_NOUN[type];
+  // What waits on the analyst for this value (walk 2026-12-06, objects-w6).
+  // A true positive that names the value was an item of Needs you, and the
+  // page could not say so.
+  const waiting = empty ? null : (s.waitingCount ?? null);
+  const waitLine = empty ? null : entityWaitLine(waiting, noun);
+  const stated = factsStatedAbove(s);
   return (
     <>
-      {/* Header: the value, what it is, and the answer to "should I worry". */}
-      <div
-        data-testid="entity-header"
-        data-tour="entity-header"
-        className="mb-4 rounded-panel-lg border border-border bg-surface-2 px-5 py-4"
-      >
-        <div className="flex flex-wrap items-center gap-3">
-          <TypeIcon type={type} />
-          <span className="font-mono text-[17px] font-semibold text-white">{data.value}</span>
-          <span
-            data-testid="entity-type"
-            title={type === 'address' || type === 'external_address' ? ENTITY_ADDRESS : ENTITY_NAME}
-            className="rounded-chip border border-border-input bg-surface-3 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase tracking-[.04em] text-dim"
-          >
-            {ENTITY_TYPE_LABEL[type]}
-          </span>
-          {hostLink && (
-            <Link
-              data-testid="entity-host-link"
-              to={hostLink.to}
-              title="This entity belongs to a machine. The machine page holds its addresses, profile, observations and leads."
-              className="rounded-chip border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11.5px] font-semibold text-accent hover:bg-accent/20"
+      {/* Header: the value, what it is, and the answer to "should I worry",
+          as one Brief (design system, 2026-12-05). */}
+      <Brief
+        testId="entity-header"
+        tour="entity-header"
+        // The amber rail only while an open lead names the value. worryLines
+        // always holds one line for a known value ("No open lead names
+        // it."), so every known value wore the wait rail (review
+        // 2026-12-06, objects-f12).
+        tone={!empty && ((s.openLeadCount ?? 0) > 0 || (waiting ?? 0) > 0) ? 'waits' : 'neutral'}
+        className="mb-6"
+        asideLabel="What waits on you"
+        asideTestId="entity-waits"
+        asideWaits={(waiting ?? 0) > 0}
+        aside={
+          waitLine ? (
+            <p
+              data-testid="entity-wait-line"
+              className={cn('text-body', (waiting ?? 0) > 0 ? 'font-medium text-text' : 'text-text-2')}
             >
-              machine {hostLink.ip} →
-            </Link>
-          )}
-        </div>
-        <p data-testid="entity-identity" className="mt-2.5 text-[14px] leading-[1.6] text-text-2">
-          {identityLine(data)}
-        </p>
-        {empty ? (
-          <p data-testid="entity-nothing-known" className="mt-1 text-[13px] leading-[1.6] text-dim">
-            {nothingKnownLine(data.value)}
-          </p>
-        ) : (
-          <ul data-testid="entity-worry" className="mt-1 text-[13px] leading-[1.6] text-text-2">
-            {worry.map((line) => (
-              <li key={line}>{line}</li>
-            ))}
-          </ul>
-        )}
-        <div
-          data-testid="entity-seen"
-          data-tour="entity-seen"
-          className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-faint"
-        >
-          {/* The source of each time is named: soc-ai records here, grid
-              events on the host page. Both said "last seen" (dogfood round 2,
-              V2-7). */}
-          {data.first_seen || data.last_seen ? (
-            <>
-              <span title={data.first_seen ? timeTitle(data.first_seen) : undefined}>
-                first soc-ai record {data.first_seen ? relativeAge(data.first_seen) : 'never'}
-              </span>
-              <span title={data.last_seen ? timeTitle(data.last_seen) : undefined}>
-                last soc-ai record {data.last_seen ? relativeAge(data.last_seen) : 'never'}
-              </span>
-            </>
-          ) : (
-            <span>no soc-ai record</span>
-          )}
-          <span>{plural(s.investigationCount, 'investigation')}</span>
-          <span>{plural(s.huntFindingCount, 'hunt finding')}</span>
-          <span>{plural(s.leadCount ?? 0, 'lead')}</span>
-          <span title="Observations in the last 30 days, from every source.">
-            {plural(s.observationCount ?? 0, 'observation')}
+              {waitLine}
+              {(waiting ?? 0) > 0 && (
+                <>
+                  {' '}
+                  <Link
+                    to={`${investigationsHref(data.value)}&view=needs_you&verdict=true_positive`}
+                    className="font-normal text-accent hover:underline"
+                  >
+                    {waiting === 1 ? 'Open the investigation' : 'Open the investigations'}
+                  </Link>
+                </>
+              )}
+            </p>
+          ) : undefined
+        }
+        title={
+          <span className="inline-flex max-w-full items-center gap-2.5">
+            <TypeIcon type={type} />
+            <span className="min-w-0 break-all font-mono">{data.value}</span>
           </span>
-          {s.latestVerdict && (
-            <span className="flex items-center gap-1.5 font-sans">
-              latest verdict
-              <VerdictPill verdict={s.latestVerdict as Verdict} showConf={false} />
-            </span>
+        }
+        chips={
+          <>
+            <StateChip
+              tone="neutral"
+              testId="entity-type"
+              title={type === 'address' || type === 'external_address' ? ENTITY_ADDRESS : ENTITY_NAME}
+            >
+              {ENTITY_TYPE_LABEL[type]}
+            </StateChip>
+            {hostLink && (
+              <Link
+                data-testid="entity-host-link"
+                to={hostLink.to}
+                title="This entity belongs to a machine. The machine page holds its addresses, profile, observations and leads."
+                className="text-meta font-medium text-accent transition-colors duration-120 ease-out hover:underline"
+              >
+                machine {hostLink.ip} →
+              </Link>
+            )}
+          </>
+        }
+        footer={
+          <>
+            <div
+              data-testid="entity-seen"
+              data-tour="entity-seen"
+              className="flex flex-wrap items-center gap-x-4 gap-y-1 text-meta text-dim"
+            >
+              {/* The source of each time is named: soc-ai records here, grid
+                  events on the host page. Both said "last seen" (dogfood round 2,
+                  V2-7). The time is when soc-ai wrote the record. The chart below
+                  puts an investigation at the time of its event, and the two read
+                  as one contradiction (walk O10). Sentences in sans, the counts
+                  in mono (review 2026-12-05, objects-13). */}
+              {data.first_seen || data.last_seen ? (
+                <>
+                  {/* Every time is in UTC, with the age in the hover (walk
+                      2026-12-06, objects-w9). */}
+                  <span data-testid="entity-first-record">
+                    first soc-ai record written{' '}
+                    {data.first_seen ? (
+                      <UtcTime iso={data.first_seen} seconds={false} age className="font-mono text-text-2" />
+                    ) : (
+                      'never'
+                    )}
+                  </span>
+                  <span data-testid="entity-last-record">
+                    last soc-ai record written{' '}
+                    {data.last_seen ? (
+                      <UtcTime iso={data.last_seen} seconds={false} age className="font-mono text-text-2" />
+                    ) : (
+                      'never'
+                    )}
+                  </span>
+                </>
+              ) : (
+                <span>no soc-ai record</span>
+              )}
+              {/* Each count states its window beside it. The page time filter
+                  scopes the traffic and the alert count only (walk P8). */}
+              {/* A count that the worry line states shows once (objects-w6). */}
+              {countWindowWords(s)
+                .filter((c) => !(c.key === 'investigations' && stated.investigations))
+                .map((c) => (
+                  <span
+                    key={c.key}
+                    data-count={c.key}
+                    title={c.key === 'observations' ? 'Observations from every source.' : undefined}
+                  >
+                    {c.text}
+                  </span>
+                ))}
+              {s.latestVerdict && !stated.latestVerdict && (
+                <span className="flex items-center gap-1.5">
+                  latest verdict
+                  <VerdictPill verdict={s.latestVerdict as Verdict} showConf={false} />
+                </span>
+              )}
+            </div>
+            {/* The counts read every key of the machine. The address and the
+                name of one machine gave two sets of counts (dogfood
+                2026-10-19, R4-D2). */}
+            {keys.length > 0 && (
+              <p data-testid="entity-keys" className="mt-1 break-words text-meta text-faint">
+                {machineKeysLine(keys)}
+              </p>
+            )}
+          </>
+        }
+      >
+        <div className="flex max-w-[80ch] flex-col gap-1">
+          {!answerLeads && identity}
+          {empty ? (
+            <p data-testid="entity-nothing-known" className="text-body text-dim">
+              {nothingKnownLine(data.value)}
+            </p>
+          ) : (
+            <ul data-testid="entity-worry" className={answerLeads ? 'text-lead text-text' : 'text-body text-text-2'}>
+              {worry.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          )}
+          {answerLeads && identity}
+          {traffic && <AlertsLine value={data.value} traffic={traffic} />}
+        </div>
+      </Brief>
+
+      {/* The picture follows the bottom line (owner rule: a graph and a
+          timeline lead a page). The records on a time axis, then the machines
+          that talked with an address. */}
+      {(data.timeline.length > 0 || traffic) && (
+        // One gap of 24 px between the panels of an object page, as on the
+        // campaign page (walk 3, shell-x10).
+        <div data-testid="entity-picture" data-tour="entity-picture" className="mb-6 flex flex-col gap-6">
+          <RecordTimeline items={data.timeline} value={data.value} investigationTotal={s.investigationCount} />
+          {traffic && (
+            <AddressActivity
+              ip={data.value}
+              activity={traffic.activity}
+              state={activityState(traffic.activity, traffic.error)}
+              error={traffic.error}
+              loading={traffic.loading}
+              range={traffic.range}
+              onRetry={traffic.onRetry}
+            />
           )}
         </div>
-        {/* The counts read every key of the machine. The address and the
-            name of one machine gave two sets of counts (dogfood
-            2026-10-19, R4-D2). */}
-        {keys.length > 0 && (
-          <p data-testid="entity-keys" className="mt-1 break-words text-[11.5px] leading-[1.5] text-faint">
-            {machineKeysLine(keys)}
-          </p>
-        )}
-      </div>
+      )}
 
-      {/* The leads and the observations that name the entity come first:
-          they are the open work. The timeline is the history. */}
+      {/* The leads and the observations that name the entity are the open
+          work. The list of the records is the history. */}
       <div data-testid="entity-hunting" data-tour="entity-hunting">
-        <LeadsStrip entityKey={data.value} status="all" noun="entity" className="mb-4" />
-        <HostObservations entityKey={data.value} noun="entity" />
+        <LeadsStrip entityKey={data.value} status="all" noun={ENTITY_NOUN[type]} className="mb-6" />
+        {/* The panel of an address follows the 24h and 7d toggle, as the
+            host page does. It kept 7 days under 24h (walk 2026-12-06,
+            objects-w14). A user or a domain page has no toggle. */}
+        <HostObservations
+          entityKey={data.value}
+          noun={ENTITY_NOUN[type]}
+          days={traffic ? (traffic.range === '24h' ? 1 : 7) : undefined}
+        />
       </div>
 
-      <div data-tour="entity-timeline" className="mt-4">
-        {data.timeline.length === 0 ? (
-          <EmptyState>
+      <div data-tour="entity-timeline" className="mt-6">
+        {data.timeline.length === 0 && empty && !hostLink ? null : data.timeline.length === 0 ? (
+          // One left dim line, the one empty style of the console (review
+          // 2026-12-05, system-19). A value that soc-ai knows nothing about
+          // says so in the header, so the line does not say it again.
+          <p data-testid="entity-records-empty" className="break-words text-body text-dim">
             No investigation or hunt finding names{' '}
-            <span className="font-mono text-dim">{data.value}</span>.
+            <span className="font-mono text-text-2">{data.value}</span>.
             {hostLink && (
               <>
                 {' '}
@@ -297,13 +604,15 @@ function EntityBody({
                 </Link>
               </>
             )}
-          </EmptyState>
+          </p>
         ) : (
-          <div className="flex flex-col gap-2">
-            {data.timeline.map((item, i) => (
-              <TimelineCard key={`${item.kind}-${item.link}-${i}`} item={item} />
-            ))}
-          </div>
+          <Panel>
+            <ul data-testid="entity-records" aria-label="Records">
+              {data.timeline.map((item, i) => (
+                <RecordRow key={`${item.kind}-${item.link}-${i}`} item={item} />
+              ))}
+            </ul>
+          </Panel>
         )}
       </div>
     </>

@@ -310,3 +310,26 @@ describe('palette hand-off', () => {
     expect(row.getAttribute('data-highlighted')).toBe('true');
   });
 });
+
+// shell-product-z1 (review 2026-12-06): the head of a settings section had
+// its chevron at the right end and no aria-expanded. The fold head of the
+// console has the chevron before the words and the count as dim text.
+describe('the head of a settings section', () => {
+  it('shows the chevron before the title, the count at the right, and its state', async () => {
+    renderAt('/config');
+    const head = await screen.findByTestId('settings-section-toggle');
+    expect(head.getAttribute('aria-expanded')).toBe('true');
+    const marks = head.querySelectorAll('svg');
+    expect(marks).toHaveLength(1);
+    expect(marks[0].getAttribute('class')).toContain('lucide-chevron-right');
+    // The chevron comes before the title in document order.
+    const title = Array.from(head.querySelectorAll('span')).find((n) => n.textContent === 'Agent')!;
+    expect(title.firstElementChild).toBe(marks[0]);
+    // NEGATIVE CONTROL: the count at the right end carries no chevron.
+    const count = Array.from(head.querySelectorAll('span')).find((n) => n.textContent === '1')!;
+    expect(count.querySelector('svg')).toBeNull();
+    expect(count.className).toContain('text-dim');
+    fireEvent.click(head);
+    await waitFor(() => expect(head.getAttribute('aria-expanded')).toBe('false'));
+  });
+});

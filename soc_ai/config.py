@@ -1695,6 +1695,23 @@ class Settings(BaseSettings):
     keep it off until an anchoring-bias A/B validates default-on. Editable
     live in the config console."""
 
+    earlier_verdicts_enabled: bool = False
+    """Show every verdict writer the earlier verdicts on the same rule and pair.
+
+    When this setting is on, soc-ai reads its earlier verdicts for the same
+    rule, the same source and the same destination in the 90 days before the
+    alert time. The read takes complete alert investigations only. It skips
+    hunt findings, leads, fallbacks, backtests, synthetic evaluation runs and
+    earlier runs of the same alert. The block states the count for each
+    verdict and the 3 newest verdicts with the first sentence of each summary.
+
+    Round 1, round 2, the investigator and the loop synthesizer read the
+    block. The block is context. It is not evidence. The setting is apart from
+    ``memory_enabled``, and the two can be on together. The default is off,
+    because an earlier verdict can bias the model. An evaluation arm measures
+    the effect. An operator can change it live in the config console. The env variable is
+    ``EARLIER_VERDICTS_ENABLED``."""
+
     memory_window_days: int = 90
     """How far back (days) the prior-outcome lookup searches for similar
     COMPLETED investigations. Bounded [1, 365]. 90 balances institutional
@@ -1981,6 +1998,9 @@ class Settings(BaseSettings):
     guard of the automatic acknowledge stays. The decision ends after this
     term, when the analyst ends it, or when an investigation of the rule
     gets a true positive verdict (:mod:`soc_ai.webui.rule_decisions`).
+
+    The decision ``leave_open`` has the same term and the same ends. It
+    writes nothing to Security Onion and lifts no hold.
     """
 
     auto_triage_min_severity: str = "high"

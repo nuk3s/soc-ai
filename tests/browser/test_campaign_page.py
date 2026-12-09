@@ -2,9 +2,11 @@
 
 The checks run against the real demo stack (``demo_mode_stack``): the app in
 SOC_AI_DEMO mode seeds ``soc_ai/demo/fixtures.json`` and builds the
-campaigns at startup. The demo story holds one campaign: the PsExec run from
-jump01 to fs01 seeds it, and the SMB write on the same flow joins it as a
-verdict that differs.
+campaigns at startup. The PsExec run from jump01 to fs01 seeds the campaign
+of these checks, and the SMB write on the same flow joins it as a verdict
+that differs. The story holds two more campaigns, one authorized and one
+closed (scripts/demo/story_states.py). tests/browser/test_demo_content.py
+checks those two.
 
 The checks read the title, the bottom line, the parties, the members and the
 sections from the API, and assert that the pages show them: the three
@@ -67,14 +69,27 @@ def _no_failure(page: Page) -> None:
     expect(page.get_by_text(_FAILED)).to_have_count(0)
 
 
+# The campaign of these checks: it holds no decision as the demo starts.
+_JUMP_TITLE = "jump01 against fs01"
+
+
 def _campaign(base: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The newest campaign of the list, and its page."""
+    """The campaign of jump01 against fs01 on the list, and its page."""
     listing = _get(base, "/api/v1/campaigns")
     assert listing["rows"], listing
     assert listing["total"] == len(listing["rows"])
     assert listing["stale"] is False
-    row = listing["rows"][0]
+    (row,) = [r for r in listing["rows"] if r["title"] == _JUMP_TITLE]
     return row, _get(base, f"/api/v1/campaigns/{row['id']}")
+
+
+def _campaign_of_each_run(base: str) -> dict[str, int]:
+    """The campaign of each investigation that a campaign of the demo holds."""
+    out: dict[str, int] = {}
+    for row in _get(base, "/api/v1/campaigns")["rows"]:
+        for m in _get(base, f"/api/v1/campaigns/{row['id']}")["members"]:
+            out[m["runId"]] = row["id"]
+    return out
 
 
 def test_the_demo_holds_a_campaign_with_a_seed_two_parties_and_a_reached_stage(
@@ -140,8 +155,17 @@ def test_the_campaign_page_shows_the_bottom_line_the_graphics_and_the_folds(
         folds.append("Verdicts that differ")
     if detail["detection"]:
         folds.append("Detection record")
+    # The fold Investigations starts open when the campaign waits on a decision
+    # (review 2026-12-05, objects-8). The demo campaign waits: no decision yet.
+    waits = detail["status"] == "open" and detail["decision"] is None
     for title in folds:
-        expect(page.get_by_role("button", name=f"Expand {title}")).to_be_visible()
+        act = "Collapse" if title == "Investigations" and waits else "Expand"
+        expect(page.get_by_role("button", name=f"{act} {title}")).to_be_visible()
+    if waits:
+        for m in detail["members"]:
+            if not m["verdictDiffers"]:
+                expect(page.get_by_test_id(f"member-{m['runId']}")).to_be_attached()
+        page.get_by_role("button", name="Collapse Investigations").click()
     # A closed fold holds no table. A click opens it.
     expect(page.get_by_test_id("campaign-members")).to_have_count(0)
     page.get_by_role("button", name="Expand Investigations").click()
@@ -151,6 +175,8 @@ def test_the_campaign_page_shows_the_bottom_line_the_graphics_and_the_folds(
     for m in detail["members"]:
         if not m["verdictDiffers"]:
             expect(page.get_by_test_id(f"member-{m['runId']}")).to_be_attached()
+    for p in detail["parties"]:
+        expect(page.get_by_test_id(f"party-{p['machineKey']}")).to_have_count(0)
     page.get_by_role("button", name="Expand Machines").click()
     for p in detail["parties"]:
         expect(page.get_by_test_id(f"party-{p['machineKey']}")).to_be_attached()
@@ -220,17 +246,28 @@ def test_the_investigations_of_the_demo_name_their_campaign(demo_mode_stack: dic
         link = rows[run_id]["campaign"]
         assert set(link) == _LINK_KEYS
         assert link == _link(row, differs=members[run_id]["verdictDiffers"])
-    # An investigation in no campaign has no link.
-    others = [r for run_id, r in rows.items() if run_id not in members]
+    # An investigation in no campaign has no link. An investigation of
+    # another campaign of the demo links that campaign.
+    held = _campaign_of_each_run(base)
+    others = [r for run_id, r in rows.items() if run_id not in held]
     assert others
     assert all(r["campaign"] is None for r in others)
+    for run_id, cid in held.items():
+        if run_id in rows and run_id not in members:
+            assert rows[run_id]["campaign"]["id"] == cid, run_id
     seed = next(m for m in detail["members"] if m["link"] == "seed")
     page = _get(base, f"/api/v1/investigations/{seed['runId']}")
     # The investigation page also states when the analyst decided on the
     # campaign (round "decide once" part 2, OW4).
     decided = row.get("decision") is not None
-    assert {k: v for k, v in page["campaign"].items() if k != "decidedAt"} == _link(row)
+    # The page link also states an investigation beyond an authorization
+    # (lab round of 2026-11-22). No investigation of this campaign is beyond one.
+    page_only = {"decidedAt", "beyondAuthorization", "beyondWhy", "beyondMachine"}
+    assert {k: v for k, v in page["campaign"].items() if k not in page_only} == _link(row)
     assert (page["campaign"]["decidedAt"] is not None) == decided
+    assert page["campaign"]["beyondAuthorization"] is False
+    assert page["campaign"]["beyondWhy"] is None
+    assert page["campaign"]["beyondMachine"] is None
 
 
 def test_the_alert_groups_and_the_host_pages_of_the_demo_name_the_campaign(
@@ -239,6 +276,7 @@ def test_the_alert_groups_and_the_host_pages_of_the_demo_name_the_campaign(
     base = demo_mode_stack["base_url"]
     row, detail = _campaign(base)
     members = {m["runId"]: m for m in detail["members"]}
+    held = _campaign_of_each_run(base)
     groups = _get(base, "/api/v1/alerts?range=30d")["groups"]
     assert groups
     for group in groups:
@@ -246,6 +284,8 @@ def test_the_alert_groups_and_the_host_pages_of_the_demo_name_the_campaign(
             assert group["campaign"] == _link(
                 row, differs=members[group["invId"]]["verdictDiffers"]
             ), group["name"]
+        elif group.get("invId") in held:
+            assert group["campaign"]["id"] == held[group["invId"]], group["name"]
         else:
             assert group["campaign"] is None, group["name"]
     # The group of the seed alert names the campaign.
@@ -307,14 +347,15 @@ def test_the_campaign_of_the_demo_waits_on_a_decision_with_its_changes(
 def test_the_campaign_of_the_demo_lists_its_leads_and_its_hunts(demo_mode_stack: dict) -> None:
     """The fold "Leads and hunts" reads ``leads`` and ``hunts``. Both are lists.
 
-    The demo may hold no lead and no hunt of the campaign. Each row that it
-    holds has the shape of the contract, and no lead of the campaign is a
+    The campaign holds two hunts that read it (scripts/demo/story_states.py).
+    Each row has the shape of the contract, and no lead of the campaign is a
     Needs you item.
     """
     base = demo_mode_stack["base_url"]
     _row, detail = _campaign(base)
     assert isinstance(detail["leads"], list)
     assert isinstance(detail["hunts"], list)
+    assert detail["hunts"], "the campaign holds no hunt"
     states = {"open", "hunting", "dismissed", "promoted", "fleet_condition"}
     for lead in detail["leads"]:
         assert set(lead) == {"id", "title", "state", "hunted", "related"}, lead
@@ -328,6 +369,8 @@ def test_the_campaign_of_the_demo_lists_its_leads_and_its_hunts(demo_mode_stack:
             "startedAt",
             "findings",
             "threatFindings",
+            "answer",
+            "steps",
         }, hunt
         assert hunt["starter"] in {"analyst", "schedule", "lead", "campaign", "catalog"}, hunt
     started = [h["startedAt"] for h in detail["hunts"]]
@@ -455,14 +498,14 @@ def _number(text: str) -> int:
     return int(found.group(0).replace(",", ""))
 
 
-def test_the_top_bar_the_tile_and_the_needs_you_page_state_one_number(
+def test_the_top_bar_the_sidebar_and_the_needs_you_page_state_one_number(
     page: Page, demo_mode_stack: dict
 ) -> None:
     """The top bar counted each waiting action, and the page counted each investigation.
 
     The number of ``GET /needs-you`` is the total of ``GET /needs-you/items``,
-    and the bell badge, the Dashboard tile and the heading of the Needs you
-    page state it. The page lists the campaign first.
+    and the bell badge, the sidebar badge and the heading of the Needs you
+    page state it. The two counts of the header add up to it. The page lists the campaign first.
     """
     base = demo_mode_stack["base_url"]
     count = _get(base, "/api/v1/needs-you")
@@ -491,16 +534,20 @@ def test_the_top_bar_the_tile_and_the_needs_you_page_state_one_number(
     expect(first).to_have_attribute("data-type", "campaign", timeout=_WAIT_MS)
     titles = {row["title"] for row in _get(base, "/api/v1/campaigns")["rows"]}
     assert first.get_by_test_id("needs-you-item-title").inner_text() in titles
-    expect(first.get_by_test_id("stage-meter")).to_be_visible()
+    # The stage chip states the stage once. The stage meter left the row
+    # (seam X5, commit f80e9a34); the Campaigns list keeps its meter.
+    expect(first.get_by_test_id("campaign-stage")).to_be_visible()
+    expect(first.get_by_test_id("stage-meter")).to_have_count(0)
     _no_failure(page)
 
-    _open(page, base, "/dashboard")
-    tile = page.get_by_test_id("kpi-needs-you").get_by_test_id("needs-you-total")
-    expect(tile).to_have_text(str(count["decisions"]), timeout=_WAIT_MS)
-    # The lines of the tile add up to the number above them.
-    lines = page.get_by_test_id("kpi-needs-you").get_by_role("listitem")
-    expect(lines.first).to_be_visible(timeout=_WAIT_MS)
-    assert sum(_number(text) for text in lines.all_inner_texts()) == count["decisions"]
+    # The two counts of the header add up to the number, and the sidebar
+    # badge states it. The Dashboard tile held this place until the design
+    # refresh of 2026-11-22.
+    threat = page.get_by_test_id("needs-you-count-threat")
+    housekeeping = page.get_by_test_id("needs-you-count-housekeeping")
+    expect(threat).to_be_visible(timeout=_WAIT_MS)
+    assert _number(threat.inner_text()) + _number(housekeeping.inner_text()) == count["decisions"]
+    expect(page.get_by_test_id("sidebar-needs-you-total")).to_have_text(str(count["decisions"]))
     expect(page.get_by_text("last all")).to_have_count(0)
 
 

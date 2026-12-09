@@ -27,9 +27,11 @@ export function BacktestReplayChip({ testId }: { testId?: string }) {
     <span
       data-testid={testId ?? 'backtest-replay-chip'}
       title={CHIP_BACKTEST_REPLAY}
-      className="inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-badge border border-border-2 bg-surface-2 px-[6px] py-[2px] text-[10.5px] font-semibold text-dim"
+      className="inline-flex flex-none items-center gap-1 whitespace-nowrap text-meta text-dim"
     >
-      <History size={10} strokeWidth={2.5} />
+      {/* A fact of the run: plain dim text with no box (design system,
+          2026-12-05, finding system-3). */}
+      <History size={11} strokeWidth={2.25} aria-hidden />
       Backtest replay
     </span>
   );

@@ -40,8 +40,10 @@ def test_the_record_rule_exists_and_is_plain() -> None:
     assert "t_origin_chain" in rule
     assert "4624" in rule
     assert "—" not in rule
-    # Short enough to sit in three prompts.
-    assert len(rule) < 2200
+    # Short enough to sit in three prompts. The boundary between machine
+    # routine and an administration action (2026-11-21) took the limit from
+    # 2200 to 3300.
+    assert len(rule) < 3300
 
 
 def test_the_record_rule_forbids_world_knowledge_as_the_benign_explanation() -> None:
@@ -76,6 +78,27 @@ def test_the_record_rule_says_absence_of_corroboration_is_not_a_record() -> None
     lowered = rule.lower()
     assert "absence" in lowered
     assert "not a disconfirming record" in lowered
+
+
+def test_history_clears_machine_routine_and_no_administration_action() -> None:
+    """Range baseline of 2026-11-21: a weekly software push to ADMIN$ with a
+    service creation, no authorization on record. The same events gave true
+    positive in 2 of 5 investigations and false positive in 3 of 5. One
+    sentence of the rule said that an earlier day clears a detection, and a
+    second sentence said that no record of authorization leaves the benign
+    explanation with no record. The model picked either."""
+    from soc_ai.agent.prompts import DISCONFIRMING_RECORD_RULE as rule
+
+    flat = " ".join(rule.split())
+    assert "History is a third record. History clears machine routine only." in flat
+    assert "History does not clear an administration action on another machine." in flat
+    for action in ("remote execution", "service creation", "software push", "a scan"):
+        assert action in flat
+    for routine in ("a backup", "an updater", "a resolver lookup", "two domain controllers"):
+        assert routine in flat
+    assert "no authorization is on record" in flat
+    # The older sentence let an earlier day clear every detection.
+    assert "the same account did the same operation on an earlier day" not in flat
 
 
 # ---------------------------------------------------------------------------

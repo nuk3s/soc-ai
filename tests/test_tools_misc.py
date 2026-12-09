@@ -66,8 +66,15 @@ async def test_query_cases_with_status_filter(
     await query_cases("malware", elastic=elastic, settings=settings_kratos, status="closed")
 
     body = fake_es.search.call_args.kwargs["body"]
-    must_clauses = body["query"]["bool"]["must"]
-    assert any(c.get("term", {}).get("status") == "closed" for c in must_clauses)
+    status_clauses = [
+        c["bool"]["should"]
+        for c in body["query"]["bool"]["filter"]
+        if {"term": {"status": "closed"}} in c["bool"]["should"]
+    ]
+    # The flat field and the ``so_case.*`` nesting, one of the two.
+    assert status_clauses == [
+        [{"term": {"status": "closed"}}, {"term": {"so_case.status": "closed"}}]
+    ]
 
 
 @pytest.mark.asyncio
@@ -79,7 +86,19 @@ async def test_query_cases_match_all_when_query_is_star(
     await query_cases("*", elastic=elastic, settings=settings_kratos)
 
     body = fake_es.search.call_args.kwargs["body"]
-    assert body["query"] == {"match_all": {}}
+    # No text clause. The one filter keeps the case documents.
+    assert body["query"]["bool"]["must"] == []
+    assert body["query"]["bool"]["filter"] == [
+        {
+            "bool": {
+                "should": [
+                    {"term": {"so_kind": "case"}},
+                    {"bool": {"must_not": {"exists": {"field": "so_kind"}}}},
+                ],
+                "minimum_should_match": 1,
+            }
+        }
+    ]
 
 
 @pytest.mark.asyncio

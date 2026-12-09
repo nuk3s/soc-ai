@@ -454,6 +454,8 @@ def test_every_summary_count_equals_its_list_total(estate: TestClient) -> None:
         return int(_list(estate, activity="all", **params)["total"])
 
     assert summary["machines"] == total() == 5
+    # The window of the Events column (objects-12): the lookback setting.
+    assert summary["lookback_days"] == 14
     assert summary["with_agent"] == total(agent="yes")
     assert summary["without_agent"] == total(agent="no")
     assert summary["new_7d"] == total(seen="new")

@@ -183,6 +183,107 @@ describe('the answer on the campaign page', () => {
   });
 });
 
+// C10 (dogfood 2026-11-22): the line raised the alarm of new activity while
+// the investigation of the finding was a false positive 0.62.
+describe('the verdict of the finding behind new activity (CB3)', () => {
+  const FP: CampaignHuntAnswer = {
+    ...NEW,
+    findingRunId: '01RUNFP',
+    findingVerdict: 'false_positive',
+    findingConfidence: 0.62,
+    findingWaits: false,
+  };
+  const TP_WAITS: CampaignHuntAnswer = { ...FP, findingVerdict: 'true_positive', findingConfidence: 0.8, findingWaits: true };
+  const TP_DONE: CampaignHuntAnswer = { ...TP_WAITS, findingWaits: false };
+  const NO_VERDICT: CampaignHuntAnswer = { ...FP, findingVerdict: null, findingConfidence: null };
+
+  const line = (answer: CampaignHuntAnswer) => {
+    render(
+      <MemoryRouter>
+        <HuntAnswerLine subject="campaign" answer={answer} testId="answer" />
+      </MemoryRouter>,
+    );
+    return screen.getByTestId('answer');
+  };
+
+  it('states a false positive and drops the alarm', () => {
+    const el = line(FP);
+    expect(el).toHaveTextContent(
+      'found new activity: Web shell command on web-1. The investigation of the finding: false positive 0.62.',
+    );
+    expect(el).toHaveAttribute('data-alarm', 'false');
+    expect(el.querySelector('svg')?.getAttribute('style')).toContain('rgb(var(--text-2))');
+    expect(forbiddenWords(el)).toEqual([]);
+  });
+
+  it('keeps the alarm for a true positive that waits', () => {
+    const el = line(TP_WAITS);
+    expect(el).toHaveTextContent('The investigation of the finding: true positive 0.80. It waits on you.');
+    expect(el).toHaveAttribute('data-alarm', 'true');
+    expect(el.querySelector('svg')?.getAttribute('style')).toContain('rgb(var(--danger))');
+  });
+
+  it('keeps the alarm for a finding with no verdict yet', () => {
+    const el = line(NO_VERDICT);
+    expect(el).toHaveTextContent('The finding has no verdict yet.');
+    expect(el).toHaveAttribute('data-alarm', 'true');
+  });
+
+  it('drops the alarm for a true positive that waits on nothing', () => {
+    const el = line(TP_DONE);
+    expect(el).toHaveTextContent('The investigation of the finding: true positive 0.80.');
+    expect(el).not.toHaveTextContent('It waits on you.');
+    expect(el).toHaveAttribute('data-alarm', 'false');
+  });
+
+  it('keeps the words and the alarm of an answer with no verdict field', () => {
+    // The negative control: a lead and an earlier server send no verdict.
+    expect(huntAnswerSentence('campaign', NEW)).toBe(
+      'The hunt of 2026-10-28 22:41 UTC read this campaign and found new activity: Web shell command on web-1.',
+    );
+    expect(line(NEW)).toHaveAttribute('data-alarm', 'true');
+  });
+
+  it('gives the timeline mark and the fold the tone of the line', () => {
+    render(
+      <MemoryRouter>
+        <CampaignTimeline
+          events={EVENTS}
+          members={CAMPAIGN.members}
+          parties={CAMPAIGN.parties}
+          ladder={CAMPAIGN.ladder}
+          changes={[]}
+          selection={null}
+          onSelect={() => {}}
+          answer={FP}
+        />
+        <CampaignLeadsHunts
+          leads={[]}
+          hunts={[
+            {
+              id: FP.huntId,
+              starter: 'schedule',
+              status: 'complete',
+              startedAt: FP.huntAt,
+              findings: 2,
+              threatFindings: 1,
+              answer: 'new_activity',
+            },
+          ]}
+          changes={[]}
+          firstEvent={CAMPAIGN.firstEvent}
+          lastEvent={CAMPAIGN.lastEvent}
+          answers={[FP]}
+        />
+      </MemoryRouter>,
+    );
+    const mark = screen.getAllByTestId('timeline-decision').find((m) => m.getAttribute('data-type') === 'hunt_answer');
+    expect(mark?.getAttribute('aria-label')).toBe(huntAnswerSentence('campaign', FP));
+    expect(mark?.outerHTML).not.toContain('--danger');
+    expect(screen.getByTestId(`campaign-hunt-answer-${FP.huntId}`).getAttribute('style')).toContain('rgb(var(--text-2))');
+  });
+});
+
 describe('the campaign and the answers on the lead page', () => {
   it('names the campaign, its decision, the close and the authorized observations', () => {
     render(

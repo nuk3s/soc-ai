@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { useConsoleTimeZone } from '../lib/clock';
-import { ago, timeTitle } from '../lib/timeRange';
+import { ago, localTitle, timeTitle, utcStamp } from '../lib/timeRange';
 
 /** A relative time as a page shows it: "4h ago". The tooltip states the
  *  time in UTC and the local time with its zone, "2026-11-18 15:08 UTC. Local
@@ -41,6 +41,43 @@ export function RelTime({
       data-time="relative"
     >
       {text ?? ago(iso)}
+    </time>
+  );
+}
+
+/** The minute of a time, as an ISO string. Two times that read the same
+ *  minute in UTC then read the same age. */
+export function minuteOf(iso: string): string {
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? iso : new Date(Math.floor(ms / 60_000) * 60_000).toISOString();
+}
+
+/** A time that dates a record on an object page: the UTC time, with the age
+ *  and the local time in the hover, "2mo ago. Local time: 2026-10-01 07:58
+ *  EDT". The lead header read "formed 2mo ago" (round 3, H2). A list row
+ *  keeps RelTime, the age first. `now` is the one clock of the render. */
+export function UtcTime({
+  iso,
+  now,
+  className,
+  testId,
+}: {
+  iso: string | null | undefined;
+  now?: number;
+  className?: string;
+  testId?: string;
+}) {
+  const timeZone = useConsoleTimeZone();
+  if (!iso) return null;
+  return (
+    <time
+      dateTime={iso}
+      title={`${ago(minuteOf(iso), now)}. ${localTitle(iso, { timeZone }) ?? ''}`.trim()}
+      className={className}
+      data-testid={testId}
+      data-time="utc"
+    >
+      {utcStamp(iso)}
     </time>
   );
 }

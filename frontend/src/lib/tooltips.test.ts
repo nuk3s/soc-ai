@@ -111,7 +111,7 @@ describe('the analytic and hit chips', () => {
 describe('the filters and the statuses', () => {
   it('states each hit filter on its own chip and all of them together', () => {
     expect(HIT_FILTER_ALL).toBe(
-      'Every hit from the last 7 days, and every unread shadow hit of any age.',
+      'Every hit seen in the window of the block, and every unread shadow hit at any age.',
     );
     expect(HIT_FILTER_UNREAD).toBe(
       'Every shadow hit that nobody has opened or acted on, at any age.',

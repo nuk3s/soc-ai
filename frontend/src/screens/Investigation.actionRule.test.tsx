@@ -3,7 +3,7 @@
 // promoted lead anchors, the card offered "Escalate to case" while the row
 // of the pending-action list and the server refused it. The card now obeys
 // the reason the server states, from the one rule of every surface.
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { Investigation as Inv, RecommendedAction } from '../lib/types';
@@ -58,6 +58,11 @@ function page(i: Inv) {
   );
 }
 
+// A card that a rule blocks folds under one closed toggle when nothing can
+// write (review 2026-12-06, triage-x7). The tests of the card open it.
+const openLocked = () =>
+  fireEvent.click(within(screen.getByTestId('locked-actions-fold')).getByRole('button'));
+
 describe('the action card obeys the server rule', () => {
   it('turns the write off on a lead run, which the card read as a live alert', () => {
     page(
@@ -69,9 +74,12 @@ describe('the action card obeys the server rule', () => {
         writeBlockedReason: LEAD_REASON,
       }),
     );
-    const write = screen.getByRole('button', { name: /^Escalate to case$/ });
-    expect(write).toBeDisabled();
-    expect(write).toHaveAttribute('title', LEAD_REASON);
+    // The blocked write is no button. The head names no wait, and the card
+    // folds under one closed toggle (shell-f1, triage-f2, triage-x7).
+    expect(screen.getByTestId('actions-head').textContent).toBe('Nothing waits on you.');
+    expect(screen.queryByTestId('action-blocked')).toBeNull();
+    openLocked();
+    expect(screen.queryByRole('button', { name: /^Escalate to case$/ })).toBeNull();
     expect(screen.getByTestId('action-blocked').textContent).toBe(LEAD_REASON);
     expect(screen.getByRole('button', { name: /Dismiss/ })).toBeEnabled();
   });
@@ -88,7 +96,8 @@ describe('the action card obeys the server rule', () => {
         alertCasesComplete: true,
       }),
     );
-    expect(screen.getByRole('button', { name: /^Escalate to case$/ })).toBeDisabled();
+    openLocked();
+    expect(screen.queryByRole('button', { name: /^Escalate to case$/ })).toBeNull();
     expect(screen.getByTestId('action-blocked').textContent).toBe(ANCHOR_REASON);
     expect(screen.getByTestId('action-cases').textContent).toBe(
       'The alert is already on cases case-a, case-b.',

@@ -94,6 +94,10 @@ def test_the_campaign_and_the_lead_show_the_answer_of_a_hunt_that_read_them(
         "outcome": "no_new_event",
         "findingOrdinal": None,
         "findingTitle": None,
+        "findingRunId": None,
+        "findingVerdict": None,
+        "findingConfidence": None,
+        "findingWaits": False,
     }
     # The fold lists the hunt that read the campaign, with its answer.
     hunts = {h["id"]: h for h in detail["hunts"]}
@@ -211,3 +215,121 @@ def test_the_lead_counts_its_authorized_observations(client: TestClient) -> None
     # The negative control: a lead whose observations match no authorization.
     other = client.get(f"/api/v1/hunts/leads/{seeded['other']}").json()
     assert other["authorized"] == []
+
+
+# ── The verdict of the finding behind new activity (CB3) ──────────────────
+
+
+def _threat_hunt(client: TestClient, hunt_id: str, campaign_id: int, *, verdict: str) -> str:
+    """A hunt that found new activity on a machine of the campaign, and the
+    investigation of its finding with ``verdict``. The answer row is written
+    as the hunt wrote it: the outcome and the ordinal, with no verdict."""
+    from soc_ai.store.models import HuntAnswer
+
+    from tests.test_campaign_facts import ACTOR, TARGET, seed_run
+
+    finding = {"title": "SSH sessions continue", "category": "threat", "hosts": [ACTOR]}
+
+    async def work(db: Any) -> str:
+        now = utcnow()
+        db.add(
+            Hunt(
+                id=hunt_id,
+                objective="Hunt the network.",
+                kind="scheduled",
+                starter="schedule",
+                status="complete",
+                report={"findings": [finding], "narrative": "New activity."},
+                findings_count=1,
+                created_at=now - timedelta(minutes=30),
+                finished_at=now - timedelta(minutes=10),
+            )
+        )
+        await db.flush()
+        run_id = await seed_run(
+            db,
+            f"{hunt_id}-f0",
+            src=ACTOR,
+            dst=TARGET,
+            verdict=verdict,
+            finding=(hunt_id, 0),
+            event_hours_ago=0.5,
+        )
+        await db.execute(
+            update(Investigation).where(Investigation.id == run_id).values(confidence=0.62)
+        )
+        await db.execute(
+            update(Hunt)
+            .where(Hunt.id == hunt_id)
+            .values(finding_investigations={"0": {"state": "ended", "investigation_id": run_id}})
+        )
+        db.add(
+            HuntAnswer(
+                hunt_id=hunt_id,
+                subject_type=hunt_answers.SUBJECT_CAMPAIGN,
+                subject_id=campaign_id,
+                outcome=hunt_answers.NEW_ACTIVITY,
+                finding_ordinal=0,
+                answered_at=now,
+            )
+        )
+        await db.commit()
+        return run_id
+
+    out: str = _do(client, work)
+    return out
+
+
+def test_the_answer_of_new_activity_states_the_verdict_of_the_finding(
+    client: TestClient,
+) -> None:
+    seeded = _seed(client)
+    campaign_id = seeded["campaign"]
+    run_id = _threat_hunt(client, "01HUNTFP", campaign_id, verdict="false_positive")
+    (answer,) = client.get(f"/api/v1/campaigns/{campaign_id}").json()["answers"]
+    assert (answer["outcome"], answer["findingTitle"]) == ("new_activity", "SSH sessions continue")
+    assert (answer["findingRunId"], answer["findingVerdict"]) == (run_id, "false_positive")
+    assert answer["findingConfidence"] == 0.62
+    # A false positive waits on nothing.
+    assert answer["findingWaits"] is False
+
+
+def test_a_true_positive_of_the_finding_that_waits_says_so(client: TestClient) -> None:
+    seeded = _seed(client)
+    campaign_id = seeded["campaign"]
+    run_id = _threat_hunt(client, "01HUNTTP", campaign_id, verdict="true_positive")
+    (answer,) = client.get(f"/api/v1/campaigns/{campaign_id}").json()["answers"]
+    assert (answer["findingRunId"], answer["findingVerdict"]) == (run_id, "true_positive")
+    assert answer["findingWaits"] is True
+
+    # The negative control: the analyst decides on the investigation. The
+    # true positive then waits on nothing, and the answer reads it at once.
+    async def settle(db: Any) -> None:
+        await db.execute(
+            update(Investigation).where(Investigation.id == run_id).values(verdict="false_positive")
+        )
+        await db.commit()
+
+    _do(client, settle)
+    (answer,) = client.get(f"/api/v1/campaigns/{campaign_id}").json()["answers"]
+    assert (answer["findingVerdict"], answer["findingWaits"]) == ("false_positive", False)
+
+
+def test_a_finding_with_no_investigation_has_no_verdict(client: TestClient) -> None:
+    seeded = _seed(client)
+    campaign_id = seeded["campaign"]
+    run_id = _threat_hunt(client, "01HUNTRUN", campaign_id, verdict="true_positive")
+
+    async def running(db: Any) -> None:
+        await db.execute(
+            update(Investigation)
+            .where(Investigation.id == run_id)
+            .values(status="running", verdict=None, confidence=None)
+        )
+        await db.commit()
+
+    _do(client, running)
+    (answer,) = client.get(f"/api/v1/campaigns/{campaign_id}").json()["answers"]
+    assert answer["findingRunId"] == run_id
+    assert (answer["findingVerdict"], answer["findingConfidence"]) == (None, None)
+    assert answer["findingWaits"] is False

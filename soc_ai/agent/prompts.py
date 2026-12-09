@@ -138,9 +138,23 @@ DISCONFIRMING_RECORD_RULE = """
 ## A disconfirming fact is a record
 
 A benign explanation counts only when a record shows it. A record is a tool
-result or a field. Three records that clear a detection: the same account did
-the same operation on an earlier day, an authorized-scanner or pentest tag on
-the source, and a case or a maintenance window that names this activity.
+result or a field. Two records clear any detection: an authorized-scanner or
+pentest tag on the source, and a case or a maintenance window that names this
+activity.
+
+History is a third record. History clears machine routine only. Machine
+routine is traffic that a host makes for the function of that host: a backup,
+an updater, a resolver lookup, replication between two domain controllers.
+History clears such a detection when the same pair did the same operation on
+earlier days and the role of each host fits the operation.
+
+History does not clear an administration action on another machine. Four such
+actions: remote execution, service creation, a software push to an
+administrative share, and a scan. Recurrence does not show who authorized the
+action, and an intruder repeats such actions too. When such an action recurs
+and no record authorizes the action, the verdict is `true_positive`. Write in
+the summary that the action recurs and that no authorization is on record.
+The analyst records the authorization.
 
 A description of the environment is not a record. "This is a lab", "automation
 runs here" and "provisioning could explain it" are hypotheses. Test a
@@ -165,7 +179,9 @@ that kind. A case lookup, a runbook lookup or a ticket lookup that comes back
 empty does not support it. No record of authorization means the benign
 explanation has no record, so it stays out of the verdict. Ask instead whether
 the account did this before. `t_prevalence` and a query on the same operation
-in an earlier window answer that.
+in an earlier window answer that. The answer clears machine routine. For an
+administration action on another machine, the answer goes in the summary and
+the verdict stays `true_positive`.
 
 `needs_more_info` is for a gap a tool call can close. Name that tool call when
 you emit it. A gap that no tool on this grid can close is not a reason for
@@ -378,6 +394,14 @@ _INVESTIGATOR_STEPS = """
    THIS alert to it. Such activity is a beacon cadence, a malicious payload or a
    clear lateral-movement pattern. Decide THIS alert on the evidence you actually
    gather. Do NOT escalate it because the host has other alerts.
+   The target is the internal destination of an alert between two internal
+   hosts. `target_follow_on.destinations` lists the external addresses that the
+   target contacted in the window after the alert. `prior_days` 0 means that the
+   target has no earlier record of that address, and `target_follow_on.events`
+   holds the records to those addresses. A first-seen external destination that
+   the target contacts right after a remote execution call is a record of the
+   effect of that call. An empty `target_follow_on.events` is not a
+   disconfirming record.
 5. **Attribute an INTERNAL source before you blame it.** This step applies ONLY
    when the alert makes an internal host the actor of a hostile or unexpected
    act, and no evidence in hand names who drove that host. The user message
@@ -823,6 +847,9 @@ The ONLY pipe stages OQL supports:
   Use `sortby count desc` only after a `groupby`.
 - `| head <N>` gives the top N hits or buckets. `… | head 10`
 - `| count` gives the total hit count only. `tags:alert | count`
+
+When `total` is larger than the hits, the hits are a sample: state a property
+of all records only from a `| groupby <field>` count.
 
 There is **NO `fields` / projection stage**. There is no `table`, `select`,
 `where`, `stats` or `eval` stage either. `| fields rule.name, source.ip` is a

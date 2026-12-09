@@ -20,13 +20,27 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getLead: vi.fn(),
   promoteLead: vi.fn(),
   dismissLead: vi.fn(),
+  closeLeadAsPromoted: vi.fn(),
   deleteHunt: vi.fn(),
   getHuntChat: vi.fn().mockResolvedValue({ messages: [], pending: false }),
   postHuntChat: vi.fn(),
   getAbout: vi.fn(),
+  huntLead: vi.fn(),
+  startHuntConsole: vi.fn(),
 }));
 
-import { deleteHunt, dismissLead, getAbout, getHunt, getLead, promoteLead } from '../lib/api';
+import {
+  closeLeadAsPromoted,
+  deleteHunt,
+  dismissLead,
+  getAbout,
+  getHunt,
+  getLead,
+  huntLead,
+  promoteLead,
+  startHuntConsole,
+} from '../lib/api';
+import { LEAD_BAR_NO_ANSWER, LEAD_BAR_NO_THREAT, LEAD_BAR_SUSPICIOUS, LEAD_BAR_THREAT } from '../lib/huntBrief';
 import { HuntDetail } from './HuntDetail';
 
 const about: AboutInfo = {
@@ -183,6 +197,295 @@ describe('HuntDetail lead decision', () => {
     expect(screen.queryByTestId('hunt-lead-decision')).toBeNull();
   });
 
+  // hunt-f2: the lead page asked "Close the lead on this investigation?" and
+  // the hunt page of the same lead offered only Dismiss lead.
+  it('asks the verdict question of the lead page, with Close the lead as the primary', async () => {
+    vi.mocked(getHunt).mockResolvedValue(hunt({ outcome: 'threat_found', outcome_label: 'Threat found' }));
+    vi.mocked(getLead).mockResolvedValue({
+      ...lead('hunting'),
+      promoted_findings: [
+        {
+          investigation_id: 'inv-f2',
+          hunt_id: 'H-6',
+          finding_ordinal: 1,
+          finding_title: 'HTTP service runs id as root',
+          promoted_by: 'avery',
+          promoted_at: '2026-10-06T00:00:00Z',
+          status: 'complete',
+          verdict: 'true_positive',
+          confidence: 0.75,
+        },
+      ],
+    } as never);
+    vi.mocked(closeLeadAsPromoted).mockResolvedValue(lead('promoted'));
+    mount();
+    const ask = await screen.findByTestId('hunt-lead-verdict');
+    expect(ask.textContent).toContain(
+      "An investigation holds this lead's evidence. Verdict: true positive 0.75. Close the lead on this investigation?",
+    );
+    const close = within(ask).getByRole('button', { name: 'Close the lead' });
+    expect(close.className).toMatch(/bg-accent/);
+    expect(within(ask).getByRole('button', { name: 'Keep open' })).toBeTruthy();
+    expect(within(ask).getByRole('button', { name: 'Dismiss lead' })).toBeTruthy();
+    // The fixed sentence of a threat hunt does not show beside the question.
+    expect(screen.queryByTestId('hunt-lead-sentence')).toBeNull();
+    fireEvent.click(close);
+    await waitFor(() => expect(closeLeadAsPromoted).toHaveBeenCalledWith(6, 'inv-f2'));
+  });
+
+  it('NEGATIVE CONTROL: a lead with no verdict to answer asks no question', async () => {
+    vi.mocked(getHunt).mockResolvedValue(hunt({ outcome: 'threat_found', outcome_label: 'Threat found' }));
+    vi.mocked(getLead).mockResolvedValue(lead('hunting'));
+    mount();
+    await screen.findByTestId('hunt-lead-decision');
+    expect(screen.queryByTestId('hunt-lead-verdict')).toBeNull();
+    expect(screen.getByTestId('hunt-lead-sentence').textContent).toBe(LEAD_BAR_THREAT);
+  });
+
+  // hunt-f3: one fixed sentence asked for the verdicts of investigations on a
+  // hunt with no threat finding.
+  it.each([
+    ['no_answer', LEAD_BAR_NO_ANSWER],
+    ['no_threat', LEAD_BAR_NO_THREAT],
+    ['suspicious', LEAD_BAR_SUSPICIOUS],
+  ])('states the sentence of a %s hunt', async (outcome, sentence) => {
+    vi.mocked(getHunt).mockResolvedValue(hunt({ outcome: outcome as HuntDetailData['outcome'] }));
+    vi.mocked(getLead).mockResolvedValue(lead('hunting'));
+    mount();
+    expect((await screen.findByTestId('hunt-lead-sentence')).textContent).toBe(sentence);
+    const bar = screen.getByTestId('hunt-lead-decision');
+    // A hunt with no answer holds Hunt again in the bar, and the toolbar
+    // holds none. The other outcomes keep it in the toolbar.
+    const inBar = within(bar).queryByRole('button', { name: 'Hunt again' });
+    expect(Boolean(inBar)).toBe(outcome === 'no_answer');
+    expect(screen.getAllByRole('button', { name: 'Hunt again' })).toHaveLength(1);
+  });
+
+  // Round 3, H5: the bar follows the newest hunt of the lead, from the one
+  // function that the Leads row and the lead page call. An older hunt that
+  // found no threat advised from its own result.
+  it('asks for Hunt again on an older hunt when the newest hunt of the lead gave no answer', async () => {
+    vi.mocked(getHunt).mockResolvedValue(hunt({ outcome: 'no_threat' as HuntDetailData['outcome'] }));
+    vi.mocked(getLead).mockResolvedValue({
+      ...lead('hunting'),
+      hunt_status: 'complete',
+      hunt_outcome: 'no_answer',
+    } as never);
+    mount();
+    expect((await screen.findByTestId('hunt-lead-sentence')).textContent).toBe(LEAD_BAR_NO_ANSWER);
+    const bar = screen.getByTestId('hunt-lead-decision');
+    expect(within(bar).getByRole('button', { name: 'Hunt again' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Hunt again' })).toHaveLength(1);
+  });
+
+  // hunt-y1: an older hunt of the lead found a threat, and the bar advised
+  // "The hunt found no threat. Dismiss the lead if it is noise." from the
+  // newest hunt. The bar names the newest hunt, links it as the primary, and
+  // gives no advice.
+  it('names the newest hunt on an older hunt, links it as the primary, and gives no advice', async () => {
+    vi.mocked(getHunt).mockResolvedValue(
+      hunt({ outcome: 'threat_found' as HuntDetailData['outcome'], outcome_label: 'Threat found' }),
+    );
+    vi.mocked(getLead).mockResolvedValue({
+      ...lead('hunting'),
+      id: 8,
+      hunt_id: 'H-9',
+      hunt_status: 'complete',
+      hunt_outcome: 'no_threat',
+      hunts: [
+        { id: 'H-9', status: 'complete', outcome: 'no_threat', started_at: '2026-10-01T11:30:00Z' },
+        { id: 'H-6', status: 'complete', outcome: 'threat_found', started_at: '2026-09-28T16:59:00Z' },
+      ],
+    } as never);
+    mount();
+    const sentence = await screen.findByTestId('hunt-lead-sentence');
+    expect(sentence.textContent).toBe('The newest hunt of Lead 8 found no threat.');
+    const bar = screen.getByTestId('hunt-lead-decision');
+    expect(bar.textContent).not.toMatch(/Dismiss the lead if it is noise|Read each finding/);
+    const primary = within(bar).getByRole('link', { name: 'Read the newest hunt' });
+    expect(primary.getAttribute('href')).toBe('/hunts/H-9');
+    expect(primary.getAttribute('data-variant')).toBe('primary');
+    expect(within(bar).queryByTestId('hunt-lead-read')).toBeNull();
+    expect(within(bar).queryByRole('button', { name: 'Hunt again' })).toBeNull();
+    // Hunt again stays in the toolbar.
+    expect(screen.getAllByRole('button', { name: 'Hunt again' })).toHaveLength(1);
+  });
+
+  it('NEGATIVE CONTROL: the newest hunt of the lead keeps the advice of its outcome', async () => {
+    vi.mocked(getHunt).mockResolvedValue(hunt({ id: 'H-9', outcome: 'no_threat' as HuntDetailData['outcome'] }));
+    vi.mocked(getLead).mockResolvedValue({
+      ...lead('hunting'),
+      id: 8,
+      hunt_id: 'H-9',
+      hunt_status: 'complete',
+      hunt_outcome: 'no_threat',
+      hunts: [
+        { id: 'H-9', status: 'complete', outcome: 'no_threat', started_at: '2026-10-01T11:30:00Z' },
+        { id: 'H-6', status: 'complete', outcome: 'threat_found', started_at: '2026-09-28T16:59:00Z' },
+      ],
+    } as never);
+    mount();
+    expect((await screen.findByTestId('hunt-lead-sentence')).textContent).toBe(LEAD_BAR_NO_THREAT);
+    expect(screen.queryByRole('link', { name: 'Read the newest hunt' })).toBeNull();
+  });
+
+  // Review hunt-r2: Hunt again of an open lead started a console hunt of the
+  // objective with no link to the lead. It now starts the hunt of the lead,
+  // after the confirm of the lead page.
+  it('starts the hunt of the open lead, after a confirm, and opens it', async () => {
+    vi.mocked(getHunt).mockResolvedValue(hunt({ outcome: 'no_answer' as HuntDetailData['outcome'] }));
+    vi.mocked(getLead).mockResolvedValue(lead('hunting'));
+    vi.mocked(huntLead).mockResolvedValue({ hunt_id: 'H-7' });
+    mount();
+    const bar = await screen.findByTestId('hunt-lead-decision');
+    fireEvent.click(within(bar).getByRole('button', { name: 'Hunt again' }));
+    const confirm = within(bar).getByTestId('hunt-lead-again-confirm');
+    expect(confirm.textContent).toMatch(/^This lead has a hunt/);
+    expect(huntLead).not.toHaveBeenCalled();
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Start another hunt' }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/hunts/H-7'));
+    expect(huntLead).toHaveBeenCalledWith(6);
+    expect(startHuntConsole).not.toHaveBeenCalled();
+  });
+
+  // Skeptic round 4, hunt-r2: no test guarded the aside and the toolbar.
+  const pressHuntAgain = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Hunt again' }));
+    const confirm = await screen.findByTestId('hunt-lead-again-confirm');
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Start another hunt' }));
+    await waitFor(() => expect(huntLead).toHaveBeenCalledWith(6));
+    expect(startHuntConsole).not.toHaveBeenCalled();
+  };
+
+  it('starts the hunt of the open lead from the aside of a stopped hunt', async () => {
+    vi.mocked(getHunt).mockResolvedValue(hunt({ status: 'cancelled', outcome: null as never }));
+    vi.mocked(getLead).mockResolvedValue(lead('open'));
+    vi.mocked(huntLead).mockResolvedValue({ hunt_id: 'H-7' });
+    mount();
+    await screen.findByTestId('hunt-title');
+    // The aside holds the button once the read of the lead landed. Before
+    // that the toolbar holds it (a8f33db4), and the move drops an open
+    // confirm. The loaded runner clicked in the toolbar before the move.
+    await screen.findByTestId('hunt-lead-decision');
+    await pressHuntAgain();
+  });
+
+  it('starts the hunt of the open lead from the toolbar of a complete hunt', async () => {
+    vi.mocked(getHunt).mockResolvedValue(hunt());
+    vi.mocked(getLead).mockResolvedValue(lead('hunting'));
+    vi.mocked(huntLead).mockResolvedValue({ hunt_id: 'H-7' });
+    mount();
+    await screen.findByTestId('hunt-lead-decision');
+    await pressHuntAgain();
+  });
+
+  // Skeptic round 4, hunt-r2: while the read of the lead was pending, or
+  // after it failed, Hunt again started an unlinked console hunt.
+  it('starts no console hunt while the read of the lead is pending', async () => {
+    vi.mocked(getHunt).mockResolvedValue(hunt());
+    vi.mocked(getLead).mockReturnValue(new Promise(() => {}));
+    vi.mocked(huntLead).mockResolvedValue({ hunt_id: 'H-7' });
+    mount();
+    await screen.findByTestId('hunt-title');
+    await pressHuntAgain();
+  });
+
+  it('starts no console hunt after the read of the lead failed', async () => {
+    vi.mocked(getHunt).mockResolvedValue(hunt());
+    vi.mocked(getLead).mockRejectedValue(new Error('not read'));
+    vi.mocked(huntLead).mockResolvedValue({ hunt_id: 'H-7' });
+    mount();
+    await screen.findByTestId('hunt-title');
+    await waitFor(() => expect(getLead).toHaveBeenCalled());
+    await pressHuntAgain();
+  });
+
+  // Skeptic round 4: Escape or Cancel in the confirm dropped the focus to
+  // the body. The lead page puts it back on Hunt again.
+  it('puts the focus back on Hunt again after Cancel or Escape in the confirm', async () => {
+    vi.mocked(getHunt).mockResolvedValue(hunt());
+    vi.mocked(getLead).mockResolvedValue(lead('hunting'));
+    mount();
+    await screen.findByTestId('hunt-lead-decision');
+    fireEvent.click(screen.getByRole('button', { name: 'Hunt again' }));
+    fireEvent.click(within(screen.getByTestId('hunt-lead-again-confirm')).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Hunt again' })));
+    fireEvent.click(screen.getByRole('button', { name: 'Hunt again' }));
+    fireEvent.keyDown(screen.getByTestId('hunt-lead-again-confirm'), { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Hunt again' })));
+  });
+
+  // Review 2026-12-06, hunt-x12: the confirm of the toolbar opened in the
+  // flow and moved the brief 26 px. It is a popover under the button now.
+  it('opens the confirm of the toolbar as a popover that a press outside closes', async () => {
+    vi.mocked(getHunt).mockResolvedValue(hunt());
+    vi.mocked(getLead).mockResolvedValue(lead('hunting'));
+    mount();
+    await screen.findByTestId('hunt-lead-decision');
+    fireEvent.click(screen.getByRole('button', { name: 'Hunt again' }));
+    const confirm = await screen.findByTestId('hunt-lead-again-confirm');
+    expect(confirm.getAttribute('data-floating')).toBe('true');
+    expect(confirm.className).toContain('absolute');
+    // NEGATIVE CONTROL: a press inside keeps it open.
+    fireEvent.mouseDown(within(confirm).getByRole('button', { name: 'Start another hunt' }));
+    expect(screen.getByTestId('hunt-lead-again-confirm')).toBeTruthy();
+    fireEvent.mouseDown(screen.getByTestId('hunt-title'));
+    await waitFor(() => expect(screen.queryByTestId('hunt-lead-again-confirm')).toBeNull());
+    expect(huntLead).not.toHaveBeenCalled();
+  });
+
+  it('NEGATIVE CONTROL: a hunt with no open lead starts a console hunt of its objective', async () => {
+    vi.mocked(getHunt).mockResolvedValue(hunt({ outcome: 'no_answer' as HuntDetailData['outcome'] }));
+    // The page holds the button of the lead hunt while the read of the lead
+    // is pending (a8f33db4). The test clicks after the read gave the closed
+    // lead. A click in the pending state opened the confirm of the lead
+    // hunt, and the test failed on a loaded runner.
+    let giveLead: (value: ReturnType<typeof lead>) => void = () => undefined;
+    vi.mocked(getLead).mockReturnValue(new Promise((resolve) => (giveLead = resolve)) as never);
+    vi.mocked(startHuntConsole).mockResolvedValue({ hunt_id: 'H-8' } as never);
+    mount();
+    await screen.findByTestId('hunt-title');
+    await screen.findByTestId('hunt-lead-hunt-again');
+    giveLead(lead('dismissed'));
+    await waitFor(() => expect(screen.queryByTestId('hunt-lead-hunt-again')).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Hunt again' }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/hunts/H-8'));
+    expect(huntLead).not.toHaveBeenCalled();
+  });
+
+  // hunt-w14: the bar of a suspicious hunt asked to read the narrative and
+  // held only a bordered Dismiss lead. The primary now opens the narrative.
+  it('opens the narrative from the primary of a suspicious hunt, and Dismiss lead is quiet', async () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    vi.mocked(getHunt).mockResolvedValue(
+      hunt({
+        outcome: 'suspicious' as HuntDetailData['outcome'],
+        narrative: 'One. Two. Three. Four. The fourth sentence holds the rest of the story.',
+      }),
+    );
+    vi.mocked(getLead).mockResolvedValue(lead('hunting'));
+    mount();
+    const bar = await screen.findByTestId('hunt-lead-decision');
+    const read = within(bar).getByRole('button', { name: 'Read the narrative' });
+    expect(read).toHaveAttribute('data-variant', 'primary');
+    expect(within(bar).getByTestId('hunt-lead-dismiss')).toHaveAttribute('data-variant', 'quiet');
+    expect(screen.getByTestId('hunt-narrative')).toHaveAttribute('data-open', 'false');
+    fireEvent.click(read);
+    await waitFor(() => expect(screen.getByTestId('hunt-narrative')).toHaveAttribute('data-open', 'true'));
+    expect(scroll).toHaveBeenCalled();
+    expect(bar.querySelectorAll('[data-variant="primary"]')).toHaveLength(1);
+  });
+
+  it('NEGATIVE CONTROL: a hunt whose bar asks for Hunt again holds no read primary', async () => {
+    vi.mocked(getHunt).mockResolvedValue(hunt({ outcome: 'no_answer' as HuntDetailData['outcome'] }));
+    vi.mocked(getLead).mockResolvedValue(lead('hunting'));
+    mount();
+    const bar = await screen.findByTestId('hunt-lead-decision');
+    expect(within(bar).queryByTestId('hunt-lead-read')).toBeNull();
+    expect(bar.querySelectorAll('[data-variant="primary"]')).toHaveLength(1);
+  });
+
   it('keeps Delete behind the overflow menu', async () => {
     vi.mocked(getHunt).mockResolvedValue(hunt({ leadId: null, kind: 'chat', objective: 'x' }));
     vi.mocked(deleteHunt).mockResolvedValue({ ok: true } as never);
@@ -193,5 +496,27 @@ describe('HuntDetail lead decision', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /Delete hunt/ }));
     fireEvent.click(screen.getByRole('button', { name: /Confirm delete/ }));
     await waitFor(() => expect(deleteHunt).toHaveBeenCalledWith('H-6'));
+  });
+
+  // Review 2026-12-06, hunt-x8: the menu stayed open after Escape and after
+  // a press outside, until a second press of its button.
+  it('closes the overflow menu on Escape and on a press outside', async () => {
+    vi.mocked(getHunt).mockResolvedValue(hunt({ leadId: null, kind: 'chat', objective: 'x' }));
+    mount();
+    await screen.findByTestId('hunt-title');
+    const more = screen.getByTestId('hunt-more');
+    fireEvent.click(more);
+    expect(await screen.findByRole('menu')).toBeTruthy();
+    // NEGATIVE CONTROL: a press inside the menu keeps it open.
+    fireEvent.mouseDown(screen.getByRole('menuitem', { name: /Delete hunt/ }));
+    expect(screen.getByRole('menu')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    expect(document.activeElement).toBe(more);
+    fireEvent.click(more);
+    expect(await screen.findByRole('menu')).toBeTruthy();
+    fireEvent.mouseDown(screen.getByTestId('hunt-title'));
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    expect(deleteHunt).not.toHaveBeenCalled();
   });
 });

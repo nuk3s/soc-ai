@@ -3,9 +3,43 @@
 @import '@fontsource/ibm-plex-sans/500.css';
 @import '@fontsource/ibm-plex-sans/600.css';
 @import '@fontsource/ibm-plex-sans/700.css';
-@import '@fontsource/jetbrains-mono/400.css';
-@import '@fontsource/jetbrains-mono/500.css';
-@import '@fontsource/jetbrains-mono/600.css';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/500.css';
+@import '@fontsource/ibm-plex-mono/600.css';
+
+/* IBM Plex Mono shares the x-height (516) and the cap height (698) of IBM
+   Plex Sans, so a datum in mono sits level with the sans text beside it. The
+   600 file carries a VDMX table that the other weights lack. Chromium on
+   Linux reads it and gives the semibold face an ascent of 1.14 em and a
+   descent of 0.36 em, where the file states 1.025 and 0.275. In a flex row
+   with items-center a semibold mono count then sat 1 px below the sans
+   baseline (measured 2026-12-05). These faces repeat the latin subsets of
+   the 600 file with the metrics of the file, and they win because they come
+   last. */
+@font-face {
+  font-family: 'IBM Plex Mono';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url('@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-ext-600-normal.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+  ascent-override: 102.5%;
+  descent-override: 27.5%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: 'IBM Plex Mono';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url('@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-600-normal.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+  ascent-override: 102.5%;
+  descent-override: 27.5%;
+  line-gap-override: 0%;
+}
 
 @tailwind base;
 @tailwind components;
@@ -79,9 +113,17 @@
     background: rgb(var(--bg));
     color: rgb(var(--text));
     font-family: 'IBM Plex Sans', system-ui, sans-serif;
-    font-size: 14px;
-    line-height: 1.45;
+    /* The body role of the type scale: 13 px on a 20 px line. */
+    font-size: 13px;
+    line-height: 20px;
     -webkit-font-smoothing: antialiased;
+  }
+  /* Three weights: 400, 500 and 600. A bare strong took the bolder weight of
+     the browser, 700, on Runbooks and in Settings (review 2026-12-05,
+     shell-f9). */
+  b,
+  strong {
+    font-weight: 600;
   }
   ::-webkit-scrollbar {
     width: 10px;
@@ -95,10 +137,40 @@
   ::-webkit-scrollbar-track {
     background: transparent;
   }
+  /* One fold recipe: a native fold draws the chevron of the panel folds,
+     and not the triangle of the browser. The console showed both on one
+     page (walk 3, 2026-12-06, shell-x13). A summary with `list-none` draws
+     its own mark. The chevron points right when the fold is closed and
+     down when it is open. */
+  summary:not(.list-none) {
+    list-style: none;
+  }
+  summary:not(.list-none)::-webkit-details-marker {
+    display: none;
+  }
+  summary:not(.list-none)::before {
+    content: '';
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    margin-right: 6px;
+    vertical-align: -1px;
+    background-color: currentColor;
+    -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m9 18 6-6-6-6'/></svg>")
+      center / 12px no-repeat;
+    mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m9 18 6-6-6-6'/></svg>")
+      center / 12px no-repeat;
+    transition: transform 120ms ease-out;
+  }
+  details[open] > summary:not(.list-none)::before {
+    transform: rotate(90deg);
+  }
   ::selection {
     background: rgb(var(--accent) / 0.32);
   }
-  /* Accessible focus ring for keyboard users */
+  /* Accessible focus ring for keyboard users. One ring for every control:
+     a button, a link, a chip, a tab, a segment and a text field (review
+     2026-12-06, round 4, fC). */
   :focus-visible {
     outline: 2px solid rgb(var(--focus));
     outline-offset: 2px;
@@ -121,10 +193,12 @@
 @layer components {
   /* Inputs share a consistent dark-fill treatment */
   .input-base {
-    @apply w-full bg-bg border border-border-input rounded-control px-3 py-2.5 text-text text-[13.5px] outline-none;
+    @apply w-full bg-bg border border-border-input rounded-control px-3 py-2.5 text-text text-body outline-none;
   }
-  .input-base:focus {
-    @apply border-accent;
+  /* The one caps label. Caps are for a table column head and a brief
+     section label only. Every other label is sentence case. */
+  .label-caps {
+    @apply text-micro font-semibold uppercase tracking-caps text-faint;
   }
 }
 
@@ -133,19 +207,36 @@
    then the shortcut, so no part shows cut. The query reads the box of the
    field, so it sees the sidebar, the breadcrumb and the Ask button. The
    widths are the content box: the icon, the gaps and the natural width of
-   each part (181 px with the words, 70 px with the shortcut in Chromium),
-   with a margin for the font. */
+   each part (185 px with the words at 13 px, 74 px with the shortcut at
+   11 px in Chromium, measured 2026-12-05 with JetBrains Mono and again with
+   IBM Plex Mono), with a margin for the font.
+   The field has two forms (walk 3, 2026-12-06, shell-x8): the whole field,
+   or the icon alone. The words and the shortcut hide together, and the inner
+   box with the border takes the icon width, so a key cap never stands alone
+   in a wide box. The outer box holds no border and no padding, so its
+   content box is the inner box: 199 px of words and shortcut plus the
+   padding and the border of the inner box (22 px). */
 .topbar-search {
   container-type: inline-size;
 }
-@container (max-width: 195px) {
-  .topbar-search-words {
-    display: none;
-  }
+/* The outer box takes no pointer and draws no ring: the empty part beside
+   the icon form is no control. The inner box takes the pointer and the
+   ring. */
+.topbar-search:focus-visible {
+  outline: none;
 }
-@container (max-width: 79px) {
+.topbar-search:focus-visible .topbar-search-box {
+  outline: 2px solid rgb(var(--focus));
+  outline-offset: 2px;
+}
+@container (max-width: 221px) {
+  .topbar-search-words,
   .topbar-search-key {
     display: none;
+  }
+  .topbar-search-box {
+    width: 36px;
+    justify-content: center;
   }
 }
 
@@ -155,19 +246,25 @@
    this investigation" of the Ask button hide whole. The button keeps its full
    name and its title, and the breadcrumb names the page. A query reads the
    content box of the bar: the bar less its padding of 30 px. The widths are
-   the room at which the longest breadcrumb, an investigation id, fits beside
-   the full Ask label, the clocks and the shortcut of the search field in
-   Chromium, with a margin for the font: 904 px with the UTC clock alone, and
-   1046 px with the longest second clock, "Fri 01:45 GMT+13:45". */
+   the room at which the longest one-line breadcrumb, an id of 26 characters,
+   fits beside the full Ask label, the clocks and the shortcut of the search
+   field in Chromium, with a margin for the font. A name of a page is longer
+   but wraps, on two lines at most, and a longer name falls back to the id
+   (shell/crumbFit.ts). The widths: 917 px with the UTC clock alone, and
+   1058 px with the longest second clock, "Fri 01:45 GMT+13:45". The bar has
+   a gap of 10 px. Measured 2026-12-05 at the type sizes of the design
+   system: the clocks at 12 px, the shortcut at 11 px. Measured again with
+   IBM Plex Mono: its advance is 0.6 em, the advance of JetBrains Mono before
+   it, so each width and each breakpoint stays the same. */
 .topbar {
   container: topbar / inline-size;
 }
-@container topbar (max-width: 909px) {
+@container topbar (max-width: 922px) {
   .topbar-ask-about {
     display: none;
   }
 }
-@container topbar (max-width: 1049px) {
+@container topbar (max-width: 1061px) {
   .topbar[data-second-clock='on'] .topbar-ask-about {
     display: none;
   }
@@ -175,7 +272,7 @@
 /* A long health label, "soc-ai API unreachable" or "2 down, 1 degraded",
    takes the room of the second clock. Then the second clock shows in its
    panel only, and the UTC clock stays in the bar. */
-@container topbar (max-width: 1049px) {
+@container topbar (max-width: 1061px) {
   .topbar[data-health-long='on'] .topbar-clock-second {
     display: none;
   }
@@ -232,4 +329,47 @@
   background: rgb(var(--accent) / 0.14);
   background-clip: content-box;
   opacity: 1;
+}
+
+/* The Ask soc-ai panel docks only where the page column keeps about 1000 px:
+   the column of the top bar and the page then ends at the left edge of the
+   panel, so the page reflows beside it (shell/AppShell.tsx ShellColumn,
+   components/AskPanel.tsx, review 2026-12-05, system-17 and shell-r1).
+   440 px is ASK_PANEL_WIDTH. With the sidebar open (212 px) the dock starts
+   at 1652 px, so the column is 1000 px. With the sidebar collapsed (64 px)
+   it starts at 1440 px, so the column is 936 px. At 1440 px with the sidebar
+   open the column was 788 px, and Alerts and the investigation header broke
+   up. Below these widths the panel lies over the page with a dim. The
+   numbers are ASK_DOCK_MIN_PX and ASK_DOCK_MIN_COLLAPSED_PX. */
+@media (min-width: 1652px) {
+  .shell-column[data-ask-docked] {
+    margin-right: 440px;
+  }
+}
+@media (min-width: 1440px) {
+  .shell-column[data-ask-docked][data-nav-collapsed] {
+    margin-right: 440px;
+  }
+}
+
+/* A text field of the console sets `outline-none` and turns its border
+   accent on focus, so it showed no ring. The field recipe keeps its
+   border and takes the one ring. The selector outranks `outline-none`
+   and `focus:outline-none`. A bare field with no border, such as the
+   search of the command palette, keeps no ring: the dialog is its frame.
+   The rule stands outside the Tailwind layers: in a layer, Tailwind drops a
+   rule whose class it reads as a variant of a utility. */
+:is(input, textarea, select):is(.input-base, .focus\:border-accent):focus-visible {
+  outline: 2px solid rgb(var(--focus));
+  outline-offset: 2px;
+}
+
+/* The ring is the one mark of focus. The accent border of a focused field
+   drew a second frame inside the ring (review 2026-12-06, round 4, fC;
+   seams Y10). The border of a focused field keeps its rest color: every
+   field with `focus:border-accent` and the `.input-base` recipe rests on
+   `border-border-input`. Unlayered, so it outranks the focus variant of the
+   utilities layer. */
+:is(input, textarea, select):is(.input-base, .focus\:border-accent):focus {
+  border-color: rgb(var(--border-input));
 }

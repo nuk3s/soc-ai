@@ -1488,7 +1488,7 @@ async def test_notifications_query_takes_the_display_status_and_hides_dismissed(
         await inv_svc.finalize(db, blank.id, status="complete", verdict="  ")
         acked = await inv_svc.create(db, alert_es_id="ev-d3", started_by="t", rule_name="ET Acked")
         await inv_svc.finalize(db, acked.id, status="error")
-        await inv_svc.dismiss_error(db, acked.id)
+        await inv_svc.dismiss_error(db, acked.id, by="t")
         good = await inv_svc.create(db, alert_es_id="ev-d4", started_by="t", rule_name="ET Good")
         await inv_svc.finalize(db, good.id, status="complete", verdict="true_positive")
 
@@ -1507,6 +1507,56 @@ async def test_notifications_query_takes_the_display_status_and_hides_dismissed(
             db, status="complete", limit=20, finished_since=since
         )
         assert {r.id for r in done} == {good.id}
+    await engine.dispose()
+
+
+async def test_undo_dismiss_error_clears_the_stamp(settings_kratos: Settings) -> None:
+    """The Undo of a Dismiss writes NULL back, the state before the Dismiss.
+
+    Every reader of the field then gives its earlier answer. The bell query is
+    the store's own reader, so it lists the failure again. A second dismissed
+    failure keeps its stamp: the Undo acts on one row.
+    """
+    engine, maker = await _db(settings_kratos)
+    since = utcnow() - timedelta(hours=24)
+    async with maker() as db:
+        died = await inv_svc.create(db, alert_es_id="ev-u1", started_by="t", rule_name="ET Died")
+        await inv_svc.finalize(db, died.id, status="error")
+        other = await inv_svc.create(db, alert_es_id="ev-u2", started_by="t", rule_name="ET Other")
+        await inv_svc.finalize(db, other.id, status="error")
+        await inv_svc.dismiss_error(db, other.id, by="t")
+
+        first = await inv_svc.dismiss_error(db, died.id, by="t")
+        assert first is not None
+        assert first.row.error_dismissed_at is not None
+
+        undone = await inv_svc.undo_dismiss_error(db, died.id)
+        assert undone is not None
+        assert undone.row.error_dismissed_at is None
+        failed = await inv_svc.list_recent_notifications(
+            db,
+            status="error",
+            limit=20,
+            finished_since=since,
+            no_verdict=True,
+            exclude_dismissed=True,
+        )
+        assert {r.id for r in failed} == {died.id}
+
+        # Negative control: the other dismissed failure keeps its stamp.
+        kept = await db.get(Investigation, other.id)
+        assert kept is not None
+        assert kept.error_dismissed_at is not None
+
+        # A repeat changes nothing, and a new Dismiss stamps a new time.
+        again = await inv_svc.undo_dismiss_error(db, died.id)
+        assert again is not None
+        assert again.row.error_dismissed_at is None
+        second = await inv_svc.dismiss_error(db, died.id, by="t")
+        assert second is not None
+        assert second.row.error_dismissed_at is not None
+
+        assert await inv_svc.undo_dismiss_error(db, "INV-NONE") is None
     await engine.dispose()
 
 

@@ -49,6 +49,7 @@ from __future__ import annotations
 import logging
 import math
 from collections import Counter
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -182,7 +183,9 @@ _NON_GLOBAL_CIDRS = (
 )
 
 
-def _internal_dest_exclusion(settings: Settings) -> dict[str, Any]:
+def _internal_dest_exclusion(
+    settings: Settings, internal_cidrs: Sequence[Any] | None = None
+) -> dict[str, Any]:
     """Build a ``must_not`` clause excluding internal ``destination.ip`` in ES.
 
     Combines the fixed non-global ranges (:data:`_NON_GLOBAL_CIDRS`) with the
@@ -191,9 +194,12 @@ def _internal_dest_exclusion(settings: Settings) -> dict[str, Any]:
     duplicates the RFC1918 blocks. Returned as ONE ``terms`` clause (ES
     treats each CIDR value as its own range match on an ``ip`` field), ready
     to append to a query's ``must_not`` list.
+
+    ``internal_cidrs`` replaces ``settings.internal_cidrs`` when given. The
+    prefetch passes the effective internal set of the orchestrator.
     """
     cidrs = list(_NON_GLOBAL_CIDRS)
-    for net in settings.internal_cidrs:
+    for net in settings.internal_cidrs if internal_cidrs is None else internal_cidrs:
         cidr = str(net)
         if cidr not in cidrs:
             cidrs.append(cidr)

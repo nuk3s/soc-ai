@@ -1,10 +1,13 @@
 import { Radar } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { HUNT_ANSWER_TITLE, huntAnswerSentence } from '../../lib/campaignWords';
+import { HUNT_ANSWER_TITLE, huntAnswerAlarm, huntAnswerSentence, type HuntFindingFacts } from '../../lib/campaignWords';
 
-/** The tone of an answer: new activity is an alarm, the other two are calm. */
-export function huntAnswerTone(outcome: string): string {
-  return outcome === 'new_activity' ? 'rgb(var(--danger))' : 'rgb(var(--text-2))';
+/** The tone of an answer. An outcome alone: new activity is an alarm, the
+ *  other two are calm. An answer with the facts of its finding is an alarm
+ *  only for a true positive that waits or a finding with no verdict yet (CB3). */
+export function huntAnswerTone(answer: string | HuntFindingFacts): string {
+  const alarm = typeof answer === 'string' ? answer === 'new_activity' : huntAnswerAlarm(answer);
+  return alarm ? 'rgb(var(--danger))' : 'rgb(var(--text-2))';
 }
 
 /** The newest answer of a hunt that read a campaign or a lead, as one line
@@ -17,25 +20,33 @@ export function HuntAnswerLine({
   testId,
   className = '',
   later = null,
+  linkText = 'Open the hunt',
 }: {
   subject: 'campaign' | 'lead';
-  answer: { huntId: string; outcome: string; huntAt: string | null; findingTitle: string | null } | null | undefined;
+  answer:
+    | (HuntFindingFacts & { huntId: string; huntAt: string | null; findingTitle: string | null })
+    | null
+    | undefined;
   testId: string;
   className?: string;
   later?: string | null;
+  /** The words of the link to the hunt. */
+  linkText?: string;
 }) {
   if (!answer) return null;
-  const tone = huntAnswerTone(answer.outcome);
+  const alarm = huntAnswerAlarm(answer);
+  const tone = huntAnswerTone(answer);
   return (
     <div
       data-testid={testId}
       data-outcome={answer.outcome}
+      data-alarm={alarm}
       title={HUNT_ANSWER_TITLE}
-      className={`flex items-start gap-2 text-[12.5px] leading-snug text-text-2 ${className}`}
+      className={`flex items-start gap-2 text-body leading-snug text-text-2 ${className}`}
     >
       <Radar size={14} aria-hidden className="mt-px flex-none" style={{ color: tone }} />
       <span className="min-w-0 break-words">
-        <span className={answer.outcome === 'new_activity' ? 'font-semibold text-text' : undefined}>
+        <span className={alarm ? 'font-semibold text-text' : undefined}>
           {huntAnswerSentence(subject, answer)}
         </span>{' '}
         {later && (
@@ -44,7 +55,7 @@ export function HuntAnswerLine({
           </>
         )}
         <Link to={`/hunts/${encodeURIComponent(answer.huntId)}`} className="text-accent hover:underline">
-          Open the hunt
+          {linkText}
         </Link>
       </span>
     </div>

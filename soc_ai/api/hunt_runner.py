@@ -57,6 +57,7 @@ from soc_ai.dossier.prompt import host_dossier_prompt_block, internal_ips_in_tex
 from soc_ai.hunting import authorized as authorized_block
 from soc_ai.hunting import campaign_block
 from soc_ai.hunting import outcome as hunt_outcome
+from soc_ai.hunting.assessment import read_assessment
 from soc_ai.hunting.hunt_words import DEGRADED_FINDING_NOTE
 from soc_ai.hunting.outcome import FindingVerdicts
 from soc_ai.run_meter import start_search_meter
@@ -950,6 +951,22 @@ async def run_hunt(  # noqa: PLR0915 - one linear streaming flow, like the triag
         )
         report = _mark_no_reasoning(report)
 
+    # ── Assessment reading (monitoring only, design 2026-11-24) ──────────────
+    # The model states its answer to the objective in ``assessment``. The
+    # reading checks the value against the findings after every gate. The
+    # stored report keeps the value of the model: a reader decides on the
+    # reading on read, so a stored row and a gate that failed soft read the
+    # same way. The log line counts how often the two differ.
+    reading, reading_reason = read_assessment(report.assessment, report.findings)
+    if reading_reason is not None:
+        _LOGGER.warning(
+            "hunt: the model states the assessment %s. The findings give the reading %s, "
+            "reason %s. The report keeps the value of the model.",
+            report.assessment,
+            reading,
+            reading_reason,
+        )
+
     report_payload = report.model_dump(mode="json")
     if no_reasoning:
         # A key beside the HuntReport fields, on the stored report. The hunt
@@ -983,6 +1000,11 @@ async def run_hunt(  # noqa: PLR0915 - one linear streaming flow, like the triag
             # trace. The lead settle rule reads it: such a hunt did not read
             # all its evidence, so it never closes a lead as clean.
             "partial": partial_synthesis,
+            # Monitoring keys, read by no rule: the value of the model after
+            # the fold or null, and the text rule on the same narrative. The
+            # rate at which the two agree measures the field after a deploy.
+            "assessment": report.assessment,
+            "assessment_text_undecided": hunt_outcome.bottom_line_undecided(report.narrative),
         },
     )
 

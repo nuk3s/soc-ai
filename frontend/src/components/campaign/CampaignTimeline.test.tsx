@@ -1,7 +1,9 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import type { CampaignChange, CampaignEvents, CampaignMember } from '../../lib/api';
+import type { CampaignChange, CampaignEvents, CampaignLadderStep, CampaignMember } from '../../lib/api';
+import { FLAG_KEY } from '../../lib/campaignWords';
+import { forbiddenWords } from '../../test/analystWords';
 import { ACTOR, CAMPAIGN, CASE_AT, CASE_CHANGES, CLOSED_CHANGES, EVENTS, TARGET } from '../../test/campaign';
 import { CampaignTimeline } from './CampaignTimeline';
 import type { CampaignSelection } from './selection';
@@ -98,6 +100,128 @@ describe('CampaignTimeline', () => {
     expect(own).toHaveAccessibleName('Attempt: 2026-10-24 01:11:05 UTC.');
   });
 
+  // Usability study 2026-11-22, C6: the Access mark sat at its own first
+  // proof of 11-12, after "Action on the target" of 10-28. The ladder stated
+  // "Access by 10-28". The stage mark now sits at the inferred time.
+  const withAccess = (access: Partial<CampaignLadderStep>): CampaignLadderStep[] =>
+    CAMPAIGN.ladder.map((s) => (s.stage === 'access' ? { ...s, ...access } : s));
+  const ACTION_AT = '2026-10-28T22:44:56Z';
+  const HELD_ACCESS = {
+    reached: true,
+    firstAt: '2026-10-28T23:30:00Z',
+    members: 1,
+    heldBy: { at: ACTION_AT, stage: 'action' as const },
+  };
+  const timeline = (ladder: CampaignLadderStep[]) =>
+    render(
+      <CampaignTimeline
+        events={EVENTS}
+        members={CAMPAIGN.members}
+        parties={CAMPAIGN.parties}
+        ladder={ladder}
+        selection={null}
+        onSelect={() => {}}
+      />,
+    );
+  const flagOf = (stage: string) =>
+    screen.getAllByTestId('timeline-flag').find((f) => f.getAttribute('data-stage') === stage) as HTMLElement;
+  const xOf = (el: Element) => Number(el.querySelector('rect')?.getAttribute('x'));
+
+  it('draws an inferred stage at the time a later stage proves it, and its own proof as a second mark', () => {
+    timeline(withAccess(HELD_ACCESS));
+    const access = flagOf('access');
+    const action = flagOf('action');
+    expect(access).toHaveAttribute('data-inferred', 'true');
+    expect(access.querySelector('rect')).toHaveAttribute('data-mark', 'inferred');
+    expect(access.querySelector('rect')?.getAttribute('stroke-dasharray')).toBeTruthy();
+    expect(access.querySelector('line')?.getAttribute('stroke-dasharray')).toBeTruthy();
+    // The two stage marks sit at one time: Access no longer shows after Action.
+    expect(xOf(access)).toBeCloseTo(xOf(action), 1);
+    // The hover sentence stays.
+    expect(access).toHaveAccessibleName(
+      'Access by 2026-10-28 22:44:56 UTC. Action on the target needs this stage and has proof at this time. ' +
+        'First proof of this stage itself: 2026-10-28 23:30:00 UTC.',
+    );
+    // The own first proof is a second, smaller mark to the right, with no name.
+    const proofs = screen.getAllByTestId('timeline-flag-proof');
+    expect(proofs.map((f) => f.getAttribute('data-stage'))).toEqual(['access']);
+    expect(proofs[0].querySelector('rect')).toHaveAttribute('data-mark', 'own');
+    expect(proofs[0]).toHaveAccessibleName('Access. First proof of this stage itself: 2026-10-28 23:30:00 UTC.');
+    expect(Number(proofs[0].querySelector('rect')?.getAttribute('x'))).toBeGreaterThan(xOf(access));
+    expect(proofs[0].querySelector('text')).toBeNull();
+    // NEGATIVE CONTROL: a stage with no earlier hold keeps the solid mark at its own proof.
+    expect(action).toHaveAttribute('data-inferred', 'false');
+    expect(action.querySelector('rect')).toHaveAttribute('data-mark', 'proof');
+    expect(action.querySelector('line')?.getAttribute('stroke-dasharray')).toBeNull();
+  });
+
+  it('draws a stage with no proof of its own at the inferred time, with no second mark', () => {
+    timeline(withAccess({ reached: false, firstAt: null, heldBy: { at: ACTION_AT, stage: 'action' } }));
+    const access = flagOf('access');
+    expect(access).toHaveAttribute('data-inferred', 'true');
+    expect(access).toHaveAccessibleName(
+      'Access by 2026-10-28 22:44:56 UTC. Action on the target needs this stage and has proof at this time. ' +
+        'No investigation proves this stage itself.',
+    );
+    expect(screen.queryByTestId('timeline-flag-proof')).toBeNull();
+  });
+
+  it('keeps the mark at the own proof when the hold is not earlier', () => {
+    // NEGATIVE CONTROL: a hold at a later time moves no mark.
+    timeline(withAccess({ ...HELD_ACCESS, firstAt: '2026-10-28T22:00:00Z' }));
+    const access = flagOf('access');
+    expect(access).toHaveAttribute('data-inferred', 'false');
+    expect(access).toHaveAccessibleName('Access: 2026-10-28 22:00:00 UTC.');
+    expect(screen.queryByTestId('timeline-flag-proof')).toBeNull();
+  });
+
+  it('holds each stage mark type of the chart in the key, and no other', () => {
+    const typesOnChart = () =>
+      [
+        ...new Set(
+          [...document.querySelectorAll('[data-testid="timeline-flag"] rect, [data-testid="timeline-flag-proof"] rect')].map(
+            (r) => r.getAttribute('data-mark'),
+          ),
+        ),
+      ].sort();
+    const typesInKey = () =>
+      [...document.querySelectorAll('[data-testid^="timeline-key-"]')]
+        .map((e) => (e.getAttribute('data-testid') ?? '').replace('timeline-key-', ''))
+        .sort();
+    const cases: [CampaignLadderStep[], string[]][] = [
+      // Each stage at its own proof: one mark type.
+      [CAMPAIGN.ladder, ['proof']],
+      // One inferred stage with its own proof beside the proven stages.
+      [withAccess(HELD_ACCESS), ['inferred', 'own', 'proof']],
+      // An inferred stage with no proof of its own: no second mark.
+      [withAccess({ reached: false, firstAt: null, heldBy: { at: ACTION_AT, stage: 'action' } }), ['inferred', 'proof']],
+    ];
+    for (const [ladder, types] of cases) {
+      const view = timeline(ladder);
+      expect(typesOnChart()).toEqual(types);
+      expect(typesInKey()).toEqual(types);
+      // The key draws the same mark as the chart for each type.
+      for (const type of types) {
+        const key = screen.getByTestId(`timeline-key-${type}`).querySelector('rect');
+        expect(key).toHaveAttribute('data-mark', type);
+      }
+      expect(forbiddenWords(screen.getByTestId('timeline-mark-key'))).toEqual([]);
+      view.unmount();
+    }
+    expect(FLAG_KEY).toEqual({
+      proof: 'First proof of a stage',
+      inferred: 'Inferred time of a stage',
+      own: 'First proof of an inferred stage',
+    });
+  });
+
+  it('shows no key of the stage marks when the chart draws no stage mark', () => {
+    // NEGATIVE CONTROL: no mark on the chart, no entry in the key.
+    timeline(CAMPAIGN.ladder.map((s) => ({ ...s, reached: false, firstAt: null, heldBy: null })));
+    expect(screen.queryByTestId('timeline-flag')).toBeNull();
+    expect(screen.queryByTestId('timeline-mark-key')).toBeNull();
+  });
+
   it('states the alert sum of a mark and joins the buckets of one evening', () => {
     mount();
     // The buckets of 00:40 and 01:10 are one mark of 12 + 31 alerts. The bucket four days later is its own.
@@ -122,7 +246,7 @@ describe('CampaignTimeline', () => {
       [TARGET.machineKey, 'none'],
     ]);
     expect(within(marks()[2]).getByRole('button')).toHaveAccessibleName(
-      'web-1: 2 alerts, 2026-10-29 08:00 to 08:10 UTC. No proven stage.',
+      'web-1: 2 alerts, 2026-10-29 08:00 to 08:10 UTC. No proven stage. No investigation in this span.',
     );
   });
 
@@ -146,15 +270,21 @@ describe('CampaignTimeline', () => {
     expect(onSelect).toHaveBeenLastCalledWith(null);
   });
 
-  it('selects no investigation for a mark that holds none, and tells two such marks apart', () => {
+  // Walk 3, objects-x5: a press on a mark with no investigation selected 0
+  // rows and scrolled the page to an empty fold. It now selects nothing, and
+  // the hover says why.
+  it('selects nothing for a mark that holds no investigation, and says so in the hover', () => {
     const { onSelect } = mount(TWO_LANES);
     fireEvent.click(markButton(2));
-    expect(onSelect).toHaveBeenLastCalledWith(
-      expect.objectContaining({ kind: 'runs', runIds: [], label: 'web-1, 2026-10-29 08:00 to 08:10 UTC' }),
-    );
-    // NEGATIVE CONTROL: a click on another mark selects it. It does not clear the pick.
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(markButton(2)).toHaveAccessibleName(/No investigation in this span\.$/);
+    fireEvent.focus(markButton(2));
+    expect(screen.getByTestId('timeline-no-investigation')).toHaveTextContent('No investigation in this span.');
+    fireEvent.blur(markButton(2));
+    // NEGATIVE CONTROL: a mark with an investigation selects it and says no such thing.
     fireEvent.click(markButton(1));
     expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ runIds: ['run-shell'] }));
+    expect(markButton(1)).not.toHaveAccessibleName(/No investigation/);
   });
 
   it('states the alerts of a mark and the stage that a finding inside it proves', () => {
@@ -255,27 +385,59 @@ describe('CampaignTimeline decisions', () => {
       '2026-11-02 08:00 UTC: A later event opened the campaign again.',
       '2026-11-14 21:00 UTC: admin closed the campaign. Reason: Test that is over.',
     ]);
+    // Each decision is after the activity of 2026-10-24 to 2026-10-28. Each
+    // mark sits at the right edge of the lane "Decisions". The marks of one
+    // edge share one name on the newest mark: the count. The edge named the
+    // oldest four and hid the newest (review 2026-12-06, objects-r2). The
+    // name stated the newest time too, and the reopen time then showed four
+    // times in one screen (walk 2026-12-06, objects-w5). The hover of the
+    // newest mark states its time.
     expect(screen.getAllByTestId('timeline-decision-label').map((m) => m.textContent)).toEqual([
-      'Closed',
-      'Opened again',
-      'Closed',
+      '3 decisions after the activity.',
     ]);
+    const named = screen.getAllByTestId('timeline-decision').filter((m) => m.querySelector('[data-testid=timeline-decision-label]'));
+    expect(named.map((m) => m.getAttribute('aria-label'))).toEqual([
+      '2026-11-14 21:00 UTC: admin closed the campaign. Reason: Test that is over.',
+    ]);
+    expect(screen.getByTestId('timeline-band-decisions')).toHaveTextContent('Decisions');
+    expect(screen.getByTestId('timeline-decision-lane')).toBeInTheDocument();
   });
 
-  it('widens the axis so that a close after the last event stays on it', () => {
+  // C7 (usability study 2026-11-22): the axis covered each decision, and a
+  // short campaign was one dot on a long axis. The axis fits the activity.
+  it('keeps the axis on the activity, and puts a later close at the right edge', () => {
     mount(EVENTS, CAMPAIGN.members, CLOSED_CHANGES);
     const svg = screen.getByTestId('campaign-timeline').querySelector('svg') as SVGSVGElement;
     const width = Number(svg.getAttribute('width'));
     const xs = screen.getAllByTestId('timeline-decision').map((m) => Number(m.getAttribute('data-x')));
-    // In time order, and inside the plot.
-    expect([...xs].sort((a, b) => a - b)).toEqual(xs);
-    for (const x of xs) {
-      expect(x).toBeGreaterThan(148);
-      expect(x).toBeLessThanOrEqual(width - 20);
+    // Each close is after the activity: one edge for each, inside the plot.
+    expect(new Set(xs).size).toBe(1);
+    expect(xs[0]).toBeLessThanOrEqual(width - 20);
+    for (const m of screen.getAllByTestId('timeline-decision')) {
+      expect(m).toHaveAttribute('data-clamped', 'true');
+      // A mark at the edge draws no line down the lanes: its time is not on the axis.
+      expect(m.querySelector('line')).toBeNull();
     }
-    // The marks of the alert events sit left of the first close.
+    // The marks of the alert events use the width of the plot: the last mark
+    // sits in the right half.
     const markXs = screen.getAllByTestId('timeline-mark').map((m) => Number(m.querySelector('rect')?.getAttribute('x')));
     expect(Math.max(...markXs)).toBeLessThan(xs[0]);
+    expect(Math.max(...markXs)).toBeGreaterThan(width / 2);
+  });
+
+  // NEGATIVE CONTROL: a decision inside the activity sits at its time, with a line.
+  it('draws a decision inside the activity at its time', () => {
+    const inside: CampaignChange = {
+      id: 50,
+      type: 'decided',
+      at: '2026-10-26T12:00:00Z',
+      detail: { decision: 'closed', reason: 'accepted_risk', by: 'analyst-2' },
+    };
+    mount(EVENTS, CAMPAIGN.members, [inside]);
+    const mark = screen.getByTestId('timeline-decision');
+    expect(mark).toHaveAttribute('data-clamped', 'false');
+    expect(mark.querySelector('line')).not.toBeNull();
+    expect(within(mark).getByTestId('timeline-decision-label').textContent).toBe('Closed');
   });
 
   it('draws no marker for the other changes, nor with no changes', () => {
@@ -310,8 +472,11 @@ describe('CampaignTimeline case', () => {
     // A comment is a smaller round mark. The case is a square, as a decision.
     expect(markers.map((m) => (m.querySelector('circle') ? 'circle' : 'square'))).toEqual(['square', 'circle', 'circle']);
     const labels = screen.getAllByTestId('timeline-decision-label').map((m) => m.textContent);
-    expect(labels[0]).toBe('Case');
-    for (const label of labels.slice(1)) expect(label).toBe('Comment');
+    // Each mark is after the activity. The edge names the count (objects-r2,
+    // objects-w5).
+    // A comment is no decision, so the count agrees with Order of events
+    // (review 2026-12-06, objects-f14).
+    expect(labels).toEqual(['1 decision and 2 other marks after the activity.']);
   });
 
   it('draws one mark for a case that the server states twice', () => {
@@ -327,6 +492,8 @@ describe('CampaignTimeline case', () => {
     mount(EVENTS, CAMPAIGN.members, [decided]);
     const markers = screen.getAllByTestId('timeline-decision');
     expect(markers.map((m) => m.getAttribute('data-type'))).toEqual(['decided']);
-    expect(screen.getAllByTestId('timeline-decision-label').map((m) => m.textContent)).toEqual(['Case']);
+    expect(screen.getAllByTestId('timeline-decision-label').map((m) => m.textContent)).toEqual([
+      'Case 2026-11-15 09:00 UTC',
+    ]);
   });
 });

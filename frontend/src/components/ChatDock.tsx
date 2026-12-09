@@ -1,4 +1,5 @@
 import { Send, Wrench } from 'lucide-react';
+import { Button } from './ui/Button';
 import { type ReactNode, useEffect, useRef } from 'react';
 import { DocumentChip } from './DocumentDrawer';
 import { Markdown } from './Markdown';
@@ -195,14 +196,14 @@ export function AssistantBubble({
     <>
       {text ? (
         <div
-          className="overflow-hidden break-words rounded-[12px_12px_12px_3px] border border-border-2 bg-surface-3 px-[13px] py-2.5 text-[13px] leading-[1.55] text-text-2 [&_pre]:max-w-full [&_pre]:overflow-x-auto"
+          className="overflow-hidden break-words rounded-panel rounded-bl-chip border border-border-2 bg-surface-3 px-3 py-2.5 text-body leading-[1.55] text-text-2 [&_pre]:max-w-full [&_pre]:overflow-x-auto"
           style={{ textWrap: 'pretty' }}
         >
           {linkEntities ? <Markdown appLinks>{linkifyChatAnswer(text)}</Markdown> : <Markdown>{text}</Markdown>}
         </div>
       ) : null}
       {ids.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-faint">
+        <div className="flex flex-wrap items-center gap-1.5 text-micro text-faint">
           <span>Cited events:</span>
           {ids.map((id) => (
             <DocumentChip key={id} id={id} />
@@ -210,7 +211,7 @@ export function AssistantBubble({
         </div>
       ) : null}
       {summary ? (
-        <div className="flex items-center gap-1.5 text-[11px] text-faint">
+        <div className="flex items-center gap-1.5 text-micro text-faint">
           <span className="text-accent">
             <Wrench size={11} />
           </span>
@@ -284,7 +285,7 @@ export function ChatThreadView<M extends ChatDockMessage>({
         role="log"
         aria-live="polite"
         aria-label={label}
-        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-[15px]"
+        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4"
       >
         {emptyHint != null && messages.length === 0 && !pending && emptyHint}
         {messages.map((m, i) => {
@@ -298,7 +299,7 @@ export function ChatThreadView<M extends ChatDockMessage>({
           return m.role === 'user' ? (
             <div
               key={i}
-              className="max-w-[82%] min-w-0 self-end break-words rounded-[12px_12px_3px_12px] border border-accent-deep bg-[#1d3a6b] px-[13px] py-[9px] text-[13px] leading-[1.5]"
+              className="max-w-[82%] min-w-0 self-end break-words rounded-panel rounded-br-chip border border-accent-deep bg-accent-deep/30 px-3 py-2 text-body leading-[1.5]"
             >
               {m.text}
             </div>
@@ -313,7 +314,7 @@ export function ChatThreadView<M extends ChatDockMessage>({
         })}
         {pending && (
           <div className="flex flex-col items-start gap-1 self-start">
-            <div className="flex items-center gap-1 rounded-[12px_12px_12px_3px] border border-border-2 bg-surface-3 px-3.5 py-[11px]">
+            <div className="flex items-center gap-1 rounded-panel rounded-bl-chip border border-border-2 bg-surface-3 px-3.5 py-3">
               <span className="h-1.5 w-1.5 animate-blink rounded-full bg-faint" />
               <span className="h-1.5 w-1.5 animate-blink rounded-full bg-faint" style={{ animationDelay: '.2s' }} />
               <span className="h-1.5 w-1.5 animate-blink rounded-full bg-faint" style={{ animationDelay: '.4s' }} />
@@ -321,7 +322,7 @@ export function ChatThreadView<M extends ChatDockMessage>({
             {/* What the agent is actually DOING. A long multi-tool turn used to
                 look identical to a hung one (dogfood 2026-08-06). */}
             {progressTools != null && progressTools.length > 0 && (
-              <span className="pl-1 text-[11px] text-faint">
+              <span className="pl-1 text-micro text-faint">
                 {toolLabel(progressTools[progressTools.length - 1])}
                 {progressTools.length > 1 && ` · ${progressTools.length} steps`}
               </span>
@@ -333,14 +334,14 @@ export function ChatThreadView<M extends ChatDockMessage>({
         <div
           data-testid="chat-state"
           role="status"
-          className={`flex-none border-t border-border px-[13px] pt-2 text-[11.5px] leading-[1.45] ${blocked ? 'text-warn' : 'text-faint'}`}
+          className={`flex-none border-t border-border px-3 pt-2 text-meta leading-[1.45] ${blocked ? 'text-warn' : 'text-faint'}`}
         >
           {blockedReason ?? stateNote}
           {blockedReason && stateNote ? ` ${stateNote}` : ''}
         </div>
       )}
       <div
-        className={`flex items-end gap-[9px] px-[13px] py-[11px]${blockedReason || stateNote ? '' : ' border-t border-border'}`}
+        className={`flex items-end gap-2 px-3 py-3${blockedReason || stateNote ? '' : ' border-t border-border'}`}
       >
         <textarea
           ref={inputRef}
@@ -355,17 +356,21 @@ export function ChatThreadView<M extends ChatDockMessage>({
             }
           }}
           placeholder={placeholder}
-          className="max-h-[120px] flex-1 resize-none overflow-y-auto rounded-control border border-border-input bg-bg px-3 py-[9px] text-[13px] leading-[1.45] text-text outline-none focus:border-accent"
+          className="max-h-[120px] flex-1 resize-none overflow-y-auto rounded-control border border-border-input bg-bg px-3 py-2 text-body leading-[1.45] text-text outline-none focus:border-accent"
         />
-        <button
+        {/* The one primary of the panel. White on the bright accent was 3.33
+            to 1 (review 2026-12-05, B1). */}
+        <Button
+          variant="primary"
+          size="md"
           onClick={onSend}
           aria-label="Send"
           disabled={blocked}
           title={blockedReason ?? undefined}
-          className="flex h-9 w-[38px] flex-none items-center justify-center rounded-control bg-accent text-white hover:bg-accent-deep disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-accent"
+          className="h-9 w-[38px] flex-none px-0"
         >
           <Send size={16} />
-        </button>
+        </Button>
       </div>
     </div>
   );

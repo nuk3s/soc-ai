@@ -617,7 +617,12 @@ def test_dismiss_error_acks_pipeline_fallback_run(client: TestClient) -> None:
 
     resp = client.post(f"/api/v1/investigations/{inv_id}/dismiss-error")
     assert resp.status_code == 200
-    assert resp.json() == {"ok": True}
+    body = resp.json()
+    assert (body["ok"], body["errorDismissed"], body["errorDismissedBy"]) == (
+        True,
+        True,
+        "anonymous",
+    )
 
     row = {r["id"]: r for r in client.get("/api/v1/investigations").json()["rows"]}[inv_id]
     assert row["fallback"] is True  # still historically a pipeline error…
@@ -628,7 +633,7 @@ def test_dismiss_error_acks_pipeline_fallback_run(client: TestClient) -> None:
     # Idempotent: a second dismiss is a no-op 200, not a conflict.
     resp2 = client.post(f"/api/v1/investigations/{inv_id}/dismiss-error")
     assert resp2.status_code == 200
-    assert resp2.json() == {"ok": True}
+    assert resp2.json() == body
 
 
 def test_dismiss_error_rejects_non_fallback_run(client: TestClient) -> None:
@@ -643,6 +648,95 @@ def test_dismiss_error_unknown_id_is_404(client: TestClient) -> None:
     resp = client.post("/api/v1/investigations/NO-SUCH-RUN/dismiss-error")
     assert resp.status_code == 404
     assert resp.json()["detail"]["reason"] == "not_found"
+
+
+def _row_of(client: TestClient, inv_id: str, query: str = "") -> dict[str, Any] | None:
+    rows = client.get(f"/api/v1/investigations{query}").json()["rows"]
+    return {r["id"]: r for r in rows}.get(inv_id)
+
+
+def test_undo_dismiss_error_on_a_fallback(client: TestClient) -> None:
+    """The Undo takes back the Dismiss of an E1.2 fallback: the row stays a
+    fallback, and errorDismissed returns to False on the row and the detail."""
+    inv_id = _seed_finalized_run(client, _FALLBACK_REPORT)
+    assert client.post(f"/api/v1/investigations/{inv_id}/dismiss-error").status_code == 200
+    row = _row_of(client, inv_id)
+    assert row is not None
+    assert row["errorDismissed"] is True
+
+    resp = client.post(f"/api/v1/investigations/{inv_id}/dismiss-error/undo")
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "ok": True,
+        "errorDismissed": False,
+        "errorDismissedAt": None,
+        "errorDismissedBy": None,
+    }
+    row = _row_of(client, inv_id)
+    assert row is not None
+    assert row["fallback"] is True
+    assert row["errorDismissed"] is False
+    assert client.get(f"/api/v1/investigations/{inv_id}").json()["errorDismissed"] is False
+
+
+def test_undo_dismiss_error_is_idempotent(client: TestClient) -> None:
+    """An Undo with no dismissal standing answers 200 and changes nothing, as a
+    repeat Dismiss does."""
+    inv_id = _seed_finalized_run(client, _FALLBACK_REPORT)
+    first = client.post(f"/api/v1/investigations/{inv_id}/dismiss-error/undo")
+    assert first.status_code == 200
+    assert first.json() == {
+        "ok": True,
+        "errorDismissed": False,
+        "errorDismissedAt": None,
+        "errorDismissedBy": None,
+    }
+    row = _row_of(client, inv_id)
+    assert row is not None
+    assert row["errorDismissed"] is False
+
+    assert client.post(f"/api/v1/investigations/{inv_id}/dismiss-error").status_code == 200
+    assert client.post(f"/api/v1/investigations/{inv_id}/dismiss-error/undo").status_code == 200
+    again = client.post(f"/api/v1/investigations/{inv_id}/dismiss-error/undo")
+    assert again.status_code == 200
+    row = _row_of(client, inv_id)
+    assert row is not None
+    assert row["errorDismissed"] is False
+
+
+def test_undo_dismiss_error_unknown_id_is_404(client: TestClient) -> None:
+    resp = client.post("/api/v1/investigations/NO-SUCH-RUN/dismiss-error/undo")
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == {"reason": "not_found", "hint": "No investigation has this id."}
+
+
+def test_undo_dismiss_error_refuses_a_verdict_and_keeps_its_stamp(client: TestClient) -> None:
+    """Negative control on the guard path: a real needs_more_info verdict with a
+    stamp in the store. The Undo answers 409 and the stamp stays. The two routes
+    accept the same set of investigations."""
+    from soc_ai.store import investigations as inv_svc
+    from soc_ai.store.models import Investigation as InvModel
+
+    inv_id = _seed_finalized_run(client, {"verdict": "needs_more_info", "citations": ["ev-1"]})
+
+    async def _stamp() -> None:
+        async with client.app.state.db_sessionmaker() as db:
+            await inv_svc.dismiss_error(db, inv_id, by="tester")
+
+    async def _stamp_of() -> object:
+        async with client.app.state.db_sessionmaker() as db:
+            inv = await db.get(InvModel, inv_id)
+            assert inv is not None
+            return inv.error_dismissed_at
+
+    asyncio.run(_stamp())
+    resp = client.post(f"/api/v1/investigations/{inv_id}/dismiss-error/undo")
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == {
+        "reason": "not_pipeline_error",
+        "hint": "This investigation reached a verdict and did not fail. There is nothing to undo.",
+    }
+    assert asyncio.run(_stamp_of()) is not None
 
 
 def test_alerts_badge_marks_pipeline_fallback(client: TestClient) -> None:
@@ -2234,6 +2328,38 @@ def test_auto_triage_status_surfaces_skipped_reasons(client: TestClient) -> None
     assert sum(s["skipped_reasons"].values()) == s["skipped"]
 
 
+def test_auto_triage_status_keeps_the_last_finish_during_a_batch(client: TestClient) -> None:
+    """SH3 (usability study 2026-11-22, E3).
+
+    During a batch Status read "running · never": ``reset()`` clears
+    ``finished_at`` for the new batch. ``last_finished_at`` keeps the finish of
+    the batch before it.
+    """
+    from soc_ai.webui import autotriage as at
+
+    status = at.get_status(client.app.state)
+    s = client.get("/api/v1/auto-triage").json()
+    # NEGATIVE CONTROL: no batch finished since soc-ai started.
+    assert (s["finished_at"], s["last_finished_at"]) == (None, None)
+
+    status.reset(active=False, total=0, skipped=139)
+    status.finished_at = "2026-11-22T13:56:35+00:00"
+    s = client.get("/api/v1/auto-triage").json()
+    assert s["last_finished_at"] == s["finished_at"] == "2026-11-22T13:56:35+00:00"
+
+    # The next batch starts. finished_at is empty, the last finish stays.
+    status.reset(active=True, total=0, skipped=139)
+    s = client.get("/api/v1/auto-triage").json()
+    assert (s["active"], s["finished_at"]) == (True, None)
+    assert s["last_finished_at"] == "2026-11-22T13:56:35+00:00"
+
+    # The batch ends: both state the new finish.
+    status.active = False
+    status.finished_at = "2026-11-22T14:02:10+00:00"
+    s = client.get("/api/v1/auto-triage").json()
+    assert s["last_finished_at"] == s["finished_at"] == "2026-11-22T14:02:10+00:00"
+
+
 def test_auto_triage_nothing_to_hunt(client: TestClient) -> None:
     with patch("soc_ai.api.webui_api.at.plan_targets", AsyncMock(return_value=([], 0, []))):
         s = client.post("/api/v1/auto-triage", json={}).json()
@@ -2982,9 +3108,18 @@ def test_execute_ack_action_falls_back_to_single_on_es_error(client: TestClient)
         ),
     ):
         body = client.post(f"/api/v1/investigations/{inv_id}/actions/0/execute").json()
+        action = client.get(f"/api/v1/investigations/{inv_id}").json()["actions"][0]
+    # The result states that the press covered the one alert (owner decision
+    # 2026-11-23). The receipt keeps the same text.
+    fallback = (
+        "Alert acknowledged in Security Onion. soc-ai could not read the other "
+        "alerts of this rule from the last 7 days. soc-ai acknowledged no other alert."
+    )
     assert body["status"] == "executed"
-    assert body["detail"] == "Alert acknowledged in Security Onion."
+    assert body["detail"] == fallback
+    assert body["count"] == 1
     assert [c["alert_id"] for c in calls] == ["es-fb-1"]
+    assert action["appliedDetail"] == fallback
 
 
 def test_execute_action_surfaces_tool_error(client: TestClient) -> None:
@@ -7020,6 +7155,33 @@ def test_timeline_reads_a_hunt_subject_as_a_hunt_subject() -> None:
     alert_steps = {s.id: s for s in _build_timeline(alert_events)[0]}
     assert alert_steps["e1"].title == "soc-ai loaded the alert and its enrichments"
     assert alert_steps["e2"].title == "No pattern matched: a full investigation ran"
+    # triage-9: the unmatched template routes the run. It gives no verdict,
+    # so it is not in the Decision group.
+    assert alert_steps["e2"].group == "Routing"
+
+
+def test_template_step_group_routes_or_decides() -> None:
+    """triage-9: an unmatched template routes the run, a matched one decides."""
+    from types import SimpleNamespace
+
+    from soc_ai.api.webui_api import _build_timeline
+
+    events = [
+        SimpleNamespace(
+            kind="decision_template_match",
+            sequence=1,
+            payload={"matched": False, "template_id": None},
+        ),
+        SimpleNamespace(
+            kind="decision_template_match",
+            sequence=2,
+            payload={"matched": True, "template_id": "scan"},
+        ),
+    ]
+    steps = {s.id: s for s in _build_timeline(events)[0]}
+    assert steps["e1"].group == "Routing"
+    assert steps["e2"].group == "Decision"
+    assert steps["e2"].title.startswith("Matched pattern:")
 
 
 def test_tool_outcome_no_double_failed_prefix() -> None:
@@ -7452,6 +7614,70 @@ def test_failed_run_is_countable_and_clearable(client: TestClient) -> None:
     assert row["errorDismissed"] is True  # still listed as history, no longer nagging
     detail = client.get(f"/api/v1/investigations/{inv_id}").json()
     assert detail["errorDismissed"] is True
+
+
+def test_undo_dismiss_error_puts_a_failed_run_back(client: TestClient) -> None:
+    """After the Undo, each reader of the dismissal gives its answer of before
+    the Dismiss: the list row, the Needs retry and Handled split, the detail and
+    the failed rows of the bell. Needs you never counts a failed investigation,
+    so its totals stay the same at each step."""
+    inv_id = _seed_failed_run(client, alert_es_id="ev-undo", rule_name="ET UNDO")
+    live = "?verdict=pipeline_error&error_state=live"
+    handled = "?verdict=pipeline_error&error_state=handled"
+
+    def bell() -> set[str]:
+        return {n["id"] for n in client.get("/api/v1/notifications").json()}
+
+    def needs_you() -> tuple[int, int]:
+        return (
+            client.get("/api/v1/needs-you").json()["total"],
+            client.get("/api/v1/needs-you/items").json()["total"],
+        )
+
+    before = needs_you()
+    assert f"inv-failed:{inv_id}" in bell()
+    assert _row_of(client, inv_id, live) is not None
+
+    assert client.post(f"/api/v1/investigations/{inv_id}/dismiss-error").status_code == 200
+    assert f"inv-failed:{inv_id}" not in bell()
+    assert _row_of(client, inv_id, live) is None
+    dismissed = _row_of(client, inv_id, handled)
+    assert dismissed is not None
+    assert dismissed["errorDismissed"] is True
+    assert needs_you() == before
+
+    resp = client.post(f"/api/v1/investigations/{inv_id}/dismiss-error/undo")
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "ok": True,
+        "errorDismissed": False,
+        "errorDismissedAt": None,
+        "errorDismissedBy": None,
+    }
+    row = _row_of(client, inv_id, live)
+    assert row is not None
+    assert row["errorDismissed"] is False
+    assert _row_of(client, inv_id, handled) is None
+    assert client.get(f"/api/v1/investigations/{inv_id}").json()["errorDismissed"] is False
+    assert f"inv-failed:{inv_id}" in bell()
+    assert needs_you() == before
+
+
+def test_undo_dismiss_error_leaves_another_dismissal(client: TestClient) -> None:
+    """Negative control: the Undo of one failed investigation acts on that row.
+    A second dismissed failure stays out of the bell and under Handled."""
+    one = _seed_failed_run(client, alert_es_id="ev-undo-1", rule_name="ET UNDO ONE")
+    two = _seed_failed_run(client, alert_es_id="ev-undo-2", rule_name="ET UNDO TWO")
+    for inv_id in (one, two):
+        assert client.post(f"/api/v1/investigations/{inv_id}/dismiss-error").status_code == 200
+
+    assert client.post(f"/api/v1/investigations/{one}/dismiss-error/undo").status_code == 200
+    ids = {n["id"] for n in client.get("/api/v1/notifications").json()}
+    assert f"inv-failed:{one}" in ids
+    assert f"inv-failed:{two}" not in ids
+    kept = _row_of(client, two, "?verdict=pipeline_error&error_state=handled")
+    assert kept is not None
+    assert kept["errorDismissed"] is True
 
 
 def test_the_bell_does_not_call_a_visibility_gap_a_finding(client: TestClient) -> None:

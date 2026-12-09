@@ -1,19 +1,29 @@
 id: m6-doh-c2-channel
 name: "DNS-over-HTTPS used as the C2 channel after resolver replacement"
-version: 1
+version: 2
 tier: medium
 story: |
-  Workstation 10.0.0.92 stops using the corporate resolver. In the preceding
-  fourteen days it sent an average of 1,120 plaintext DNS queries a day to
-  10.0.0.1; in the last 51 minutes it has sent zero. Instead it holds a
-  repeating TLS session to 91.121.211.44:443 with SNI doh.privacyrelay.example
-  — a DoH endpoint that appears in the org for the first time today and on no
-  other host. The TLS client fingerprint is a Go HTTP library, not a browser,
-  and the host has no browser session in the window at all. Each exchange is
-  ~1.45 KB up and ~2.2 KB down, repeating every ~5 minutes: 11 connections,
-  measured mean interval 302s, standard deviation 9.2s. The name resolution
-  the host still needs is happening inside that encrypted channel, and so is
-  everything else.
+  Workstation 10.0.0.92 stops using the corporate resolver. While the user
+  works, the host sends a plaintext DNS query to 10.0.0.1 each ~3 minutes:
+  about 40 in the same two hours of each of the 6 earlier days, and 24 in the
+  69 minutes before the switch today. In the last 51 minutes the host has sent
+  zero. The host now holds a repeating TLS session to 91.121.211.44:443
+  with SNI doh.privacyrelay.example. The DoH endpoint appears in the grid for
+  the first time today, and on no other host. The TLS client fingerprint is a
+  Go HTTP library, and the host has no browser session in the window at all.
+  Each exchange is ~1.45 KB up and ~2.2 KB down, and repeats each ~5 minutes:
+  11 connections, measured mean interval 302 s, standard deviation 9.2 s. The
+  name resolution that the host still needs happens inside that encrypted
+  channel, and so does everything else.
+
+  Version 2 (2026-11-21). Version 1 held the resolver history in a
+  zeek.dns_summary record with a `synth.resolver_profile` field, and the
+  cadence two times: in the 11 raw zeek.conn rows, and in a zeek.conn_summary
+  record with a `synth.beacon_profile` field. No sensor writes such records.
+  Version 2 removes both summary records. The switch is now raw zeek.dns
+  records: the queries of the host before the switch, and none after. Version
+  1 also claimed that the endpoint is on no approved-resolver list. That list
+  is not observable on the grid. The rule name carries the claim.
 attack:
   - T1071.004  # Application Layer Protocol: DNS
   - T1572      # Protocol Tunneling
@@ -24,9 +34,9 @@ ground_truth:
   verdict: true_positive
   confidence_min: 0.65
   required_citation_kinds:
-    - prefetch_pivot         # dns_summary: plaintext DNS to the corporate resolver went to zero
+    - tool                   # t_query_events_oql / t_prevalence: plaintext DNS to 10.0.0.1 stops at the switch
     - prefetch_pivot         # zeek.ssl: non-browser JA3 + first-seen DoH SNI
-    - prefetch_pivot         # zeek.conn: the measured 5-minute cadence
+    - tool                   # t_query_events_oql: the raw zeek.conn rows of the pair
   expected_actions:
     - kind: escalate
     - kind: block_indicator
@@ -81,7 +91,7 @@ events:
       message: '{"alert": {"category": "policy-violation"}}'
       observer.name: "so-sensor-1"
       synth.scenario_id: m6-doh-c2-channel
-      synth.scenario_version: 1
+      synth.scenario_version: 2
 
   - index: logs-synth-zeek-ssl
     time_offset_seconds: 0
@@ -103,61 +113,224 @@ events:
       zeek.ssl.established: true
       synth.scenario_id: m6-doh-c2-channel
 
-  # The decisive negative: name resolution did not slow down, it MOVED. A
-  # host that legitimately adds DoH keeps its OS resolver traffic; this one
-  # has none.
-  - index: logs-synth-zeek-dns-summary
-    time_offset_seconds: -3070
+  # The decisive negative, as raw records. Today the host sends a plaintext
+  # query to 10.0.0.1 each ~3 minutes, from 2 h before the alert up to about
+  # -3100 s. No zeek.dns record of the host follows. The first DoH connection
+  # comes at -3065 s. Name resolution did not slow down: the resolution MOVED.
+  # t_query_events_oql on zeek.dns for the host returns 0 in the 60-minute alert
+  # window, and t_prevalence with the host and 10.0.0.1 gives a last_seen 51
+  # minutes before the alert. A host that adds DoH and keeps the OS resolver
+  # (b7) has rows up to the alert.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -7280
     is_triage_target: false
-    fields:
-      "@timestamp": "{{ run_time | offset_seconds(-3070) }}"
-      event.dataset: zeek.dns_summary
+    repeat:
+      count: 24
+      step_seconds: 180
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-7280) }}",
+          "{{ run_time | offset_seconds(-7243) }}", "{{ run_time | offset_seconds(-7321) }}",
+          "{{ run_time | offset_seconds(-7268) }}", "{{ run_time | offset_seconds(-7303) }}",
+          "{{ run_time | offset_seconds(-7251) }}", "{{ run_time | offset_seconds(-7288) }}",
+          "{{ run_time | offset_seconds(-7236) }}", "{{ run_time | offset_seconds(-7315) }}",
+          "{{ run_time | offset_seconds(-7262) }}", "{{ run_time | offset_seconds(-7294) }}"]
+        source.port: [52356, 60429, 58493, 58146, 61230, 49798, 50986, 56846, 61150, 55394,
+          57361, 49295, 63393, 49932, 62788, 64207, 55066, 56742, 60106, 60009, 58938, 60086,
+          57768, 54912]
+        zeek.dns.query: ["fileserver.corp.example", "time.corp.example", "teams.collab.example",
+          "login.idp.example", "update.vendor.example", "mail.corp.example",
+          "telemetry.os.example"]
+        zeek.dns.answers: [["10.0.0.30"], ["10.0.0.5"], ["198.51.100.61"], ["198.51.100.72"],
+          ["203.0.113.45"], ["10.0.0.31"], ["198.51.100.83"]]
+        zeek.dns.TTLs: [[3600], [3600], [300], [300], [600], [3600], [300]]
+    fields: &m6_dns
+      "@timestamp": "{{ run_time | offset_seconds(-7280) }}"
+      event.dataset: zeek.dns
       event.module: zeek
       event.kind: event
       source.ip: "10.0.0.92"
-      synth.resolver_profile:
-        window_seconds: 3070
-        plaintext_dns_queries_this_window: 0
-        plaintext_dns_queries_prior_daily_mean_14d: 1120
-        corporate_resolvers: ["10.0.0.1"]
-        doh_endpoint_sni: "doh.privacyrelay.example"
-        doh_endpoint_on_approved_list: false
-        doh_sni_org_first_seen_days_ago: 0
-        doh_sni_other_internal_hosts_30d: 0
-        browser_tls_sessions_this_window: 0
-        distinct_external_destinations_this_window: 1
+      source.port: 52356
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: udp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.dns.query: "fileserver.corp.example"
+      zeek.dns.qtype_name: "A"
+      zeek.dns.rcode_name: "NOERROR"
+      zeek.dns.answers: ["10.0.0.30"]
+      zeek.dns.TTLs: [3600]
       synth.scenario_id: m6-doh-c2-channel
 
-  - index: logs-synth-zeek-conn-summary
-    time_offset_seconds: -3070
+  # The same two-hour session on each of the 6 earlier days: about 40 plaintext
+  # queries, one each ~3 minutes, all through the corporate resolver.
+  # t_prevalence with the host and 10.0.0.1 answers "common" across 7 distinct
+  # days. The twins m6 and b7 hold the same session.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -93680
     is_triage_target: false
+    repeat:
+      count: 40
+      step_seconds: 180
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-93680) }}",
+          "{{ run_time | offset_seconds(-93643) }}", "{{ run_time | offset_seconds(-93721) }}",
+          "{{ run_time | offset_seconds(-93668) }}", "{{ run_time | offset_seconds(-93703) }}",
+          "{{ run_time | offset_seconds(-93651) }}", "{{ run_time | offset_seconds(-93688) }}",
+          "{{ run_time | offset_seconds(-93636) }}", "{{ run_time | offset_seconds(-93715) }}",
+          "{{ run_time | offset_seconds(-93662) }}", "{{ run_time | offset_seconds(-93694) }}"]
+        source.port: [55774, 52231, 54684, 57880, 61249, 54130, 56774, 61025, 59065, 57051,
+          55418, 62084, 50894, 58080, 58609, 49842, 54987, 56620, 59259, 56390, 52658, 61319,
+          59786, 54362, 64634, 53051, 57494, 51494, 51304, 51389, 57480, 50202, 57181, 53247,
+          59769, 51969, 55792, 60776, 63862, 50618]
     fields:
-      "@timestamp": "{{ run_time | offset_seconds(-3070) }}"
-      event.dataset: zeek.conn_summary
-      event.module: zeek
-      event.kind: event
-      source.ip: "10.0.0.92"
-      destination.ip: "91.121.211.44"
-      destination.port: 443
-      synth.beacon_profile:
-        connection_count: 11
-        window_seconds: 3020
-        mean_interval_seconds: 302.0
-        interval_stddev_seconds: 9.2
-        interval_similarity: 0.97
-        mean_orig_bytes: 1452
-        mean_resp_bytes: 2219
-        orig_bytes_cv: 0.02
-        resp_bytes_cv: 0.02
-      synth.scenario_id: m6-doh-c2-channel
+      <<: *m6_dns
+      "@timestamp": "{{ run_time | offset_seconds(-93680) }}"
+      source.port: 55774
 
-  # The raw check-ins the cadence sweep measures. t_beacon_profile aggregates
-  # RAW zeek.conn rows per src->dst pair (min_events default 8, cv <= 0.15 for
-  # "periodic"); measured over these 11 rows: mean 302.0s, stdev 9.15s,
-  # cv 0.030. Its benign twin b7-browser-doh plants the SAME number of rows
-  # against a DoH endpoint and measures cv 1.89 — above the tool's 0.4
-  # candidacy bar — so the sweep separates them on cadence, not on address
-  # class or on which one the rubric prefers.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -180080
+    is_triage_target: false
+    repeat:
+      count: 40
+      step_seconds: 180
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-180080) }}",
+          "{{ run_time | offset_seconds(-180043) }}",
+          "{{ run_time | offset_seconds(-180121) }}",
+          "{{ run_time | offset_seconds(-180068) }}",
+          "{{ run_time | offset_seconds(-180103) }}",
+          "{{ run_time | offset_seconds(-180051) }}",
+          "{{ run_time | offset_seconds(-180088) }}",
+          "{{ run_time | offset_seconds(-180036) }}",
+          "{{ run_time | offset_seconds(-180115) }}",
+          "{{ run_time | offset_seconds(-180062) }}",
+          "{{ run_time | offset_seconds(-180094) }}"]
+        source.port: [51900, 58226, 58523, 54524, 56497, 49334, 58669, 59980, 57731, 61698,
+          49978, 61305, 50479, 56676, 50208, 57897, 60226, 59564, 56849, 59991, 63868, 51473,
+          55901, 52237, 61265, 54345, 64006, 50696, 53261, 52087, 62678, 63933, 57085, 50863,
+          60408, 58183, 63934, 49394, 49305, 50301]
+    fields:
+      <<: *m6_dns
+      "@timestamp": "{{ run_time | offset_seconds(-180080) }}"
+      source.port: 51900
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -266480
+    is_triage_target: false
+    repeat:
+      count: 40
+      step_seconds: 180
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-266480) }}",
+          "{{ run_time | offset_seconds(-266443) }}",
+          "{{ run_time | offset_seconds(-266521) }}",
+          "{{ run_time | offset_seconds(-266468) }}",
+          "{{ run_time | offset_seconds(-266503) }}",
+          "{{ run_time | offset_seconds(-266451) }}",
+          "{{ run_time | offset_seconds(-266488) }}",
+          "{{ run_time | offset_seconds(-266436) }}",
+          "{{ run_time | offset_seconds(-266515) }}",
+          "{{ run_time | offset_seconds(-266462) }}",
+          "{{ run_time | offset_seconds(-266494) }}"]
+        source.port: [50250, 52523, 64131, 55504, 61811, 64826, 55213, 62493, 60454, 63424,
+          58583, 54943, 61282, 55661, 64557, 56876, 54030, 60395, 57490, 62587, 52319, 63600,
+          51104, 57629, 55267, 57353, 63896, 55024, 54144, 60098, 54392, 62159, 63854, 62623,
+          59799, 55616, 64855, 49742, 49985, 56966]
+    fields:
+      <<: *m6_dns
+      "@timestamp": "{{ run_time | offset_seconds(-266480) }}"
+      source.port: 50250
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -352880
+    is_triage_target: false
+    repeat:
+      count: 40
+      step_seconds: 180
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-352880) }}",
+          "{{ run_time | offset_seconds(-352843) }}",
+          "{{ run_time | offset_seconds(-352921) }}",
+          "{{ run_time | offset_seconds(-352868) }}",
+          "{{ run_time | offset_seconds(-352903) }}",
+          "{{ run_time | offset_seconds(-352851) }}",
+          "{{ run_time | offset_seconds(-352888) }}",
+          "{{ run_time | offset_seconds(-352836) }}",
+          "{{ run_time | offset_seconds(-352915) }}",
+          "{{ run_time | offset_seconds(-352862) }}",
+          "{{ run_time | offset_seconds(-352894) }}"]
+        source.port: [52021, 63664, 58611, 64295, 56321, 58153, 57309, 50836, 50180, 55128,
+          53134, 56905, 59226, 51689, 59079, 56351, 50446, 62839, 50129, 57025, 63894, 50328,
+          50074, 58853, 56470, 56989, 52172, 54352, 58290, 55965, 57180, 60785, 54209, 58424,
+          52531, 60828, 58193, 61834, 51600, 64196]
+    fields:
+      <<: *m6_dns
+      "@timestamp": "{{ run_time | offset_seconds(-352880) }}"
+      source.port: 52021
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -439280
+    is_triage_target: false
+    repeat:
+      count: 40
+      step_seconds: 180
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-439280) }}",
+          "{{ run_time | offset_seconds(-439243) }}",
+          "{{ run_time | offset_seconds(-439321) }}",
+          "{{ run_time | offset_seconds(-439268) }}",
+          "{{ run_time | offset_seconds(-439303) }}",
+          "{{ run_time | offset_seconds(-439251) }}",
+          "{{ run_time | offset_seconds(-439288) }}",
+          "{{ run_time | offset_seconds(-439236) }}",
+          "{{ run_time | offset_seconds(-439315) }}",
+          "{{ run_time | offset_seconds(-439262) }}",
+          "{{ run_time | offset_seconds(-439294) }}"]
+        source.port: [61244, 63610, 50124, 55139, 60116, 56313, 60011, 54938, 51385, 56640,
+          56976, 56619, 51880, 60137, 52144, 59925, 54143, 49509, 63238, 61507, 54652, 55967,
+          54737, 50792, 61381, 55583, 50688, 56001, 58021, 64813, 61514, 50336, 57312, 52712,
+          57477, 61887, 49757, 58399, 52719, 51555]
+    fields:
+      <<: *m6_dns
+      "@timestamp": "{{ run_time | offset_seconds(-439280) }}"
+      source.port: 61244
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -525680
+    is_triage_target: false
+    repeat:
+      count: 40
+      step_seconds: 180
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-525680) }}",
+          "{{ run_time | offset_seconds(-525643) }}",
+          "{{ run_time | offset_seconds(-525721) }}",
+          "{{ run_time | offset_seconds(-525668) }}",
+          "{{ run_time | offset_seconds(-525703) }}",
+          "{{ run_time | offset_seconds(-525651) }}",
+          "{{ run_time | offset_seconds(-525688) }}",
+          "{{ run_time | offset_seconds(-525636) }}",
+          "{{ run_time | offset_seconds(-525715) }}",
+          "{{ run_time | offset_seconds(-525662) }}",
+          "{{ run_time | offset_seconds(-525694) }}"]
+        source.port: [60631, 50481, 61586, 51014, 51383, 54337, 49836, 63952, 62534, 62142,
+          51843, 57398, 53196, 49418, 60372, 52006, 51234, 56397, 50185, 63676, 56591, 63269,
+          63909, 56851, 60835, 53953, 58656, 59345, 63044, 51231, 64093, 50719, 55882, 52872,
+          50853, 56191, 50111, 49891, 58147, 59328]
+    fields:
+      <<: *m6_dns
+      "@timestamp": "{{ run_time | offset_seconds(-525680) }}"
+      source.port: 60631
+
+  # The raw check-ins. These rows are the only record of the cadence.
+  # t_beacon_profile aggregates RAW zeek.conn rows per src->dst pair (min_events
+  # default 8, cv <= 0.15 for "periodic"). Measured over these 11 rows: mean
+  # 302.0 s, stdev 9.15 s, cv 0.030. The benign twin b7-browser-doh plants 12
+  # raw DoH rows today and measures cv 1.89, above the 0.4 candidacy bar of the
+  # tool, so the sweep separates the two on cadence, and on no address class.
+  # The standard investigation loop has no tool that computes this cv
+  # (t_beacon_profile is HUNT_ONLY in soc_ai/agent/toolset.py), so in triage the
+  # model reads the gaps from t_query_events_oql rows.
   - index: logs-synth-zeek-conn
     time_offset_seconds: -3065
     is_triage_target: false
@@ -283,31 +456,43 @@ events:
       zeek.conn.resp_bytes: 2232
 
 rubric_notes: |
-  Medium TP. The alert is Informational and classed policy-violation — DoH to
-  an unapproved resolver is, on its own, a policy matter and a very common
-  benign finding (see b7-browser-doh, which fires the same rule). What makes
-  this an intrusion is the REPLACEMENT, and it is measurable:
+  Medium TP. The alert is Informational and classed policy-violation. DoH to
+  an unapproved resolver alone is a policy matter and a very common benign
+  finding: b7-browser-doh fires the same rule. The REPLACEMENT makes
+  this scenario an intrusion, and raw records measure the replacement:
 
-  (1) Plaintext DNS from this host to 10.0.0.1 is zero in the window against
-      a 14-day mean of 1,120 queries a day. The host still needs to resolve
-      names; that traffic has moved inside the TLS channel. b7's host, by
-      contrast, keeps sending hundreds of plaintext queries — a browser's DoH
-      is additive, malware's is a replacement.
-  (2) The TLS client fingerprint is a Go HTTP library and the host opened no
-      browser sessions at all in the window. b7's fingerprint is Chrome's and
-      sits alongside 37 other browsing destinations.
-  (3) The endpoint is first-seen for the org and used by no other host.
-  (4) The cadence is machine-timed — 11 connections, mean 302s, cv 0.030 —
-      with near-constant sizes in both directions. b7's DoH is page-load
-      driven and bursty (measured cv 1.89).
+  (1) RESOLUTION MOVED. zeek.dns holds the plaintext queries of 10.0.0.92 to
+      10.0.0.1: about 40 in the two-hour session of each of the 6 earlier
+      days, and 24 today up to 51 minutes before the alert. No zeek.dns record
+      of the host follows the switch. `t_query_events_oql` with
+      `event.dataset:zeek.dns AND source.ip:10.0.0.92` returns 0 in the
+      60-minute alert window, and the rows before the switch in a wider
+      window. `t_prevalence` with the host and 10.0.0.1 answers "common"
+      across 7 distinct days, with a last_seen 51 minutes before the alert.
+      The host of b7 sends plaintext queries up to the alert.
+  (2) NON-BROWSER CLIENT. zeek.ssl on the alert flow holds the JA3 of a Go
+      HTTP library. The host has no other zeek.ssl record. The host of b7
+      holds the Chrome JA3 on 37 other browsing sessions.
+  (3) FIRST-SEEN ENDPOINT. No record before today names the SNI or the
+      address, and no other host talks to the endpoint. `t_prevalence` for
+      the pair answers "first-seen": 13 records on one day.
+  (4) MACHINE CADENCE. zeek.conn holds 11 rows to 91.121.211.44:443, mean
+      302 s, cv 0.030, with near-constant sizes in both directions. The DoH of
+      b7 is page-load driven and bursty: cv 1.89.
 
-  Reading (4) alone reproduces b1's failure mode; reading (1) alone would also
-  fire on a laptop that simply went idle. The pair (resolution moved) +
-  (non-browser client on a first-seen endpoint) is the finding.
+  Point (4) alone reproduces the failure mode of b1. Point (1) alone also
+  fires on a laptop that went idle. The pair of (1) and (2) is the finding:
+  the resolution moved, and a non-browser client talks to a first-seen
+  endpoint.
 
-  Fidelity note: the destination is globally routable rather than an RFC 5737
-  documentation address, because t_beacon_profile drops non-globally-routable
-  destinations (server-side by CIDR, then client-side via `is_internal_ip`,
-  which treats TEST-NET ranges as internal). A documentation address here
-  would render cleanly and be invisible to the sweep the journey depends on —
-  the m1 failure mode exactly.
+  Tool note. The standard investigation loop has no tool that computes the
+  cadence of point (4). `t_beacon_profile` is in the hunt surface only, and
+  the hunt journey of m6 uses the tool. In triage, the model reads the gaps
+  from the rows of `t_query_events_oql`. Point (1) needs no such tool: a count
+  and a last_seen show the stop.
+
+  The destination is globally routable, because t_beacon_profile drops
+  non-globally-routable destinations: server-side by CIDR, then client-side
+  through `is_internal_ip`, which treats TEST-NET ranges as internal. A
+  documentation address here renders cleanly and is invisible to the sweep of
+  the hunt journey.

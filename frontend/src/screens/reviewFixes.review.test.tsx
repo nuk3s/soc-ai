@@ -3,7 +3,7 @@
 // F39 (Backtest): a run that fails to start returns { active:false, note } from
 //   the POST; the screen must surface that note instead of swallowing it and
 //   leaving a stale/empty panel with no explanation.
-// F41 (Runbooks): a row Delete must arm a two-step confirm — one click must NOT
+// F41 (Runbooks): the Delete of the open runbook must arm a two-step confirm — one click must NOT
 //   destroy the runbook; only a second Confirm click deletes it.
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -84,6 +84,8 @@ describe('Runbook delete confirmation (F41)', () => {
       </MemoryRouter>,
     );
     await screen.findByText('Triage an ET SCAN Nmap alert');
+    // Delete is in the editor of the open runbook, not on the row (8eca5f55).
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
 
     // First click only arms the confirm — nothing is deleted.
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));

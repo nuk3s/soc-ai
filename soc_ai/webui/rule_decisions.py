@@ -19,6 +19,8 @@ investigation whose acknowledge no one carried out:
   subject;
 * the primary run of its alert (:func:`inv_svc.superseded_sql`);
 * no analyst verdict on the alert, on this run or on any other run of it;
+* the rule has no active mute (:func:`override_svc.muted_rule_names`): the
+  analyst hid the alerts of the rule in soc-ai, so the rule waits on no one;
 * the report recommends ``ack_alert``;
 * no ``auto_ack`` that succeeded, no ``action_executed`` of ``ack_alert``
   that succeeded, no event of the old approval gate, and the analyst did not
@@ -52,6 +54,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.campaigns.facts import chunked
 from soc_ai.so_client.fields import get_dotted
+from soc_ai.store import detection_overrides as override_svc
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store import rule_decisions as rd_store
 from soc_ai.store.auth import utcnow
@@ -351,11 +354,19 @@ async def open_false_positives(
     run with no hold event in its group (:func:`_reason_of`), so every caller
     passes the same value. ``rule_names`` limits the read to those rules.
     None reads every rule.
-    Four reads: the runs, their events, the analyst verdicts of their
+    Five reads: the mutes, the runs, their events, the analyst verdicts of their
     alerts, and the grid states of the alerts. A run that the analyst decided
     on is in no group. An alert that the grid states as acknowledged or gone
     is in no group. An alert with no stored state counts as open.
+
+    A muted rule is in no group (RU2). The mute reader is the reader of the
+    Alerts feed: one more read of a small table. A mute only takes rows out
+    of the selection, so it starts no write and lifts no hold.
     """
+    conds = selection_conds(rule_names)
+    muted = await override_svc.muted_rule_names(db)
+    if muted:
+        conds.append(Investigation.rule_name.not_in(sorted(muted)))
     rows = (
         await db.execute(
             select(
@@ -373,7 +384,7 @@ async def open_false_positives(
                 Investigation.tool_calls,
                 Investigation.es_searches,
             )
-            .where(*selection_conds(rule_names))
+            .where(*conds)
             .order_by(Investigation.event_at.desc(), Investigation.id.desc())
             .limit(SCAN_MAX)
         )
@@ -1131,11 +1142,14 @@ async def execute(app_state: Any, decision_id: int) -> None:
     state ``failed`` with ``unread`` and no write and no receipt. Each write
     has its own audit records. Each investigation whose alert the grid then
     holds acknowledged gets a receipt, so no page offers its Acknowledge.
+
+    A decision that writes nothing has no work here (RU1). ``leave_open``
+    returns before the first read, so no caller can make it acknowledge.
     """
     maker = app_state.db_sessionmaker
     async with maker() as db:
         row = await db.get(RuleDecision, decision_id)
-        if row is None:
+        if row is None or row.decision not in rd_store.WRITING_DECISIONS:
             return
         rule_name, by, include_weak = row.rule_name, row.decided_by, bool(row.include_weak)
         include_tp = rd_store.includes_true_positive_pairs(row)
@@ -1232,7 +1246,7 @@ SYSTEM_ACTOR = "soc-ai"
 
 
 async def settle_decisions(app_state: Any) -> list[RuleDecision]:
-    """End each standing decision whose term is over or whose rule got a true positive.
+    """End each decision with a term whose term is over or whose rule got a true positive.
 
     Each end gets the audit record ``rule_decision_ended``, best effort: the
     end is already stored.
@@ -1243,6 +1257,7 @@ async def settle_decisions(app_state: Any) -> list[RuleDecision]:
             {
                 "decision_id": int(row.id),
                 "rule_name": row.rule_name,
+                "decision": row.decision,
                 "cause": row.end_cause,
                 "ended_at": row.ended_at.isoformat() if row.ended_at else None,
             }

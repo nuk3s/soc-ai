@@ -1,8 +1,9 @@
-import { Activity } from 'lucide-react';
 import { useState } from 'react';
 
 import type { ProfileDimension } from '../lib/types';
+import { FixedWindowNote } from './FixedWindowNote';
 import { Panel, PanelHeader } from './Panel';
+import { StateChip, type StateTone } from './ui/Chip';
 
 // ---------------------------------------------------------------------------
 // What is normal for this host — the baseline the hunting layer scores
@@ -31,45 +32,52 @@ const LABEL: Record<string, string> = {
   connection_rate: 'connection rate',
 };
 
-const COVERAGE: Record<string, { label: string; color: string; title: string }> = {
+// The coverage chip is a StateChip (design system, 2026-12-05). The three
+// states that must never read the same keep three tones and three words:
+// measured is ok, learning is info, and blind, behind proxy and
+// unmeasurable are neutral. The chip was a bordered mono chip with hex
+// colors, and it put amber on states that wait on nobody (review
+// 2026-12-06, shell-f10).
+const COVERAGE: Record<string, { label: string; tone: StateTone; title: string }> = {
   measured: {
     label: 'measured',
-    color: '#3fb950',
+    tone: 'ok',
     title: 'The row has a baseline. A member that is absent from it is a departure. An empty baseline means that this host never shows this activity.',
   },
   learning: {
     label: 'learning',
-    color: '#d29922',
+    tone: 'info',
     title: 'This row has under 7 days of history. soc-ai scores nothing against it yet.',
   },
   blind: {
     label: 'blind',
-    color: '#d29922',
+    tone: 'neutral',
     title: 'No log source on this grid can measure this dimension for this host. soc-ai can score no departure here.',
   },
   behind_proxy: {
     label: 'behind proxy',
-    color: '#8b949e',
+    tone: 'neutral',
     title: 'The external destinations of this host all resolve to a proxy. The proxy carries this dimension.',
   },
   unmeasurable: {
     label: 'unmeasurable',
-    color: '#f85149',
+    tone: 'neutral',
     title: 'The grid refused the query that measures this dimension. soc-ai can score no departure here. The row shows the reason the grid gave.',
   },
 };
 
 function CoverageChip({ coverage, days }: { coverage: string; days: number }) {
-  const c = COVERAGE[coverage] ?? { label: coverage, color: '#8b949e', title: '' };
+  const c = COVERAGE[coverage] ?? { label: coverage, tone: 'neutral' as const, title: '' };
   return (
-    <span
-      className="inline-flex flex-none items-center gap-1.5 whitespace-nowrap rounded-chip border px-1.5 py-px font-mono text-[10px] font-semibold"
-      style={{ color: c.color, borderColor: `${c.color}59`, background: `${c.color}17` }}
-      title={c.title}
-      data-testid={`profile-coverage-${coverage}`}
-    >
-      {c.label}
-      {days > 0 && <span className="font-normal opacity-80" title={`This row has ${days} days of history.`}>· {days}d of history</span>}
+    <span className="inline-flex flex-none flex-wrap items-center gap-x-1.5">
+      <StateChip tone={c.tone} title={c.title} testId={`profile-coverage-${coverage}`} className="whitespace-nowrap">
+        {c.label}
+      </StateChip>
+      {days > 0 && (
+        <span className="whitespace-nowrap text-meta text-dim" title={`This row has ${days} days of history.`}>
+          {days}d of history
+        </span>
+      )}
     </span>
   );
 }
@@ -183,8 +191,15 @@ function ProfileSummary({ d }: { d: ProfileDimension }) {
   );
 }
 
-/** Why a host has no profile, from the setting the dossier read carries. */
-export function noProfileText(profilesEnabled: boolean | null | undefined): string {
+/** Why a host has no profile, from the setting the dossier read carries.
+ *
+ *  `events` is the event count of the machine. A host with events and no
+ *  profile read "too few events" under a brief of 1,009,505 events (walk 3,
+ *  objects-x11). The sweep has not built its profile, so the line says so. */
+export function noProfileText(profilesEnabled: boolean | null | undefined, events?: number | null): string {
+  if (profilesEnabled === true && typeof events === 'number' && events > 0) {
+    return 'The profile sweep has not built a profile for this host. It builds one from up to 30 days of history. soc-ai scores nothing here until then.';
+  }
   if (profilesEnabled === true) {
     // The panel said "Turn profiles on in Config" while profiles were on
     // (dogfood 2026-10-06). The cause on a deployment that runs them is the
@@ -200,8 +215,11 @@ export function noProfileText(profilesEnabled: boolean | null | undefined): stri
 export function BehaviouralProfile({
   profile,
   profilesEnabled,
+  events,
 }: {
   profile: ProfileDimension[];
+  /** The event count of the machine, for the line of a host with no profile. */
+  events?: number | null;
   /** Whether the profile sweep runs on this deployment. Null or absent when
    *  the server does not say. */
   profilesEnabled?: boolean | null;
@@ -211,9 +229,9 @@ export function BehaviouralProfile({
     // indistinguishable from "this host has no unusual behaviour".
     return (
       <Panel className="mt-4">
-        <PanelHeader icon={<Activity size={16} />} title="Behavioural profile" />
-        <div data-testid="profile-empty" className="px-[15px] py-3 text-[13px] text-dim">
-          {noProfileText(profilesEnabled)}
+        <PanelHeader title="Behavior profile" />
+        <div data-testid="profile-empty" className="px-4 py-3 text-body text-dim">
+          {noProfileText(profilesEnabled, events)}
         </div>
       </Panel>
     );
@@ -222,21 +240,21 @@ export function BehaviouralProfile({
   return (
     <Panel className="mt-4">
       <PanelHeader
-        icon={<Activity size={16} />}
-        title="Behavioural profile"
+        title="Behavior profile"
         right={
-          <span className="text-[11px] text-dim" title={`The sweep builds the profile from up to ${window} days of history. The chip on each row shows the days available for that dimension.`}>
-            what is normal here · built from up to {window} days of history
+          <span className="text-micro text-dim" title={`The sweep builds the profile from up to ${window} days of history. The chip on each row shows the days available for that dimension.`}>
+            what is normal here ·{' '}
+            <FixedWindowNote testId="profile-window" window={`up to ${window} days of history`} />
           </span>
         }
       />
-      <div data-testid="profile-legend" className="border-b border-border px-[15px] py-2 text-[11px] leading-[1.5] text-faint">
+      <div data-testid="profile-legend" className="border-b border-border px-4 py-2 text-micro leading-[1.5] text-faint">
         {PROFILE_LEGEND}
       </div>
       <ul className="divide-y divide-border" data-testid="behavioural-profile">
         {profile.map((d) => (
-          <li key={d.dimension} className="flex items-start gap-3 px-[15px] py-2.5 text-[13px]">
-            <span className="w-[120px] flex-none pt-px text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint">
+          <li key={d.dimension} className="flex items-start gap-3 px-4 py-2.5 text-body">
+            <span className="w-[120px] flex-none pt-px text-meta text-dim first-letter:uppercase">
               {LABEL[d.dimension] ?? d.dimension}
             </span>
             <ProfileSummary d={d} />

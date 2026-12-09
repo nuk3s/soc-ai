@@ -76,7 +76,7 @@ describe('the investigation page of an open false positive', () => {
     const head = await screen.findByTestId('actions-rule-decision');
     expect(head).toHaveTextContent('This false positive is 1 of 29 open on its rule. Decide on the rule');
     expect(within(head).getByRole('link', { name: 'Decide on the rule' })).toHaveAttribute('href', HREF);
-    expect(screen.queryByText('0 actions wait for you')).toBeNull();
+    expect(screen.queryByText('Nothing waits on you.')).toBeNull();
     expect(screen.getByTestId('flow-control-action')).toHaveTextContent('Decide on the rule');
     expect(screen.queryByText(/Acknowledge, next/)).toBeNull();
   });

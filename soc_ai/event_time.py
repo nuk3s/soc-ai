@@ -42,14 +42,32 @@ MAX_ENTRIES = 200
 MAX_PROMPT_VALUE = 120
 # The document lists the enriched alert context stores. The id resolvers of the
 # gates and the orchestrator read the same lists; a test holds the three equal.
+# A name is a dotted path: ``target_follow_on.events`` is the list inside the
+# target follow-on record. Read a list with :func:`context_documents`.
 STORED_DOCUMENT_LISTS: tuple[str, ...] = (
     "community_id_events",
     "host_events",
     "user_events",
     "process_events",
     "file_events",
+    "target_follow_on.events",
     "subject_documents",
 )
+
+
+def context_documents(context: Any, name: str) -> list[Any]:
+    """The documents of one list of an alert context, from a model or a dump.
+
+    ``name`` is a dotted path, such as ``target_follow_on.events``. Each step
+    reads a mapping key or an attribute. A missing step or a value that is not
+    a list gives an empty list. Never raises.
+    """
+    node: Any = context
+    for part in name.split("."):
+        if node is None:
+            return []
+        node = node.get(part) if isinstance(node, Mapping) else getattr(node, part, None)
+    return list(node) if isinstance(node, list | tuple) else []
 
 
 def as_utc(value: Any) -> datetime | None:

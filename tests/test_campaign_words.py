@@ -5,7 +5,14 @@ from __future__ import annotations
 from datetime import datetime
 
 from soc_ai.campaigns.types import STAGES, CampaignDraft, Link, Member, Party, RunFacts
-from soc_ai.campaigns.words import bottom_line, party_name, stage_sentence, stage_words, title
+from soc_ai.campaigns.words import (
+    bottom_line,
+    party_name,
+    stage_sentence,
+    stage_words,
+    title,
+    with_close,
+)
 
 
 def _draft(
@@ -132,6 +139,8 @@ def test_the_backend_texts_of_a_stage_use_the_words() -> None:
         targets = ()
         actors = ()
         targets_more = 0
+        # The item names the activity status of the campaign (ee75dd5e).
+        status = "open"
 
     for stage, words in _STAGE_WORDS.items():
         bell = campaign_change_title("stage", "actor-a against web-1", {"from": None, "to": stage})
@@ -145,3 +154,18 @@ def test_the_backend_texts_of_a_stage_use_the_words() -> None:
         assert f"Stage reached: {words}." in line
     unknown = campaign_change_title("stage", "actor-a against web-1", {"to": "pivot"})
     assert "pivot" not in unknown
+
+
+def test_a_close_as_a_false_positive_states_the_close_before_the_story() -> None:
+    line = bottom_line(_draft([_actor("actor-a")], [_target(10)]))
+    assert with_close(line, datetime(2026, 1, 12, 23, 59)) == (
+        "The analyst closed this campaign as a false positive on 2026-01-12. "
+        "soc-ai reported: actor-a acted against 198.51.100.10 on 2026-01-10. "
+        "Stage reached: Attempt. No activity beyond the target."
+    )
+
+
+def test_a_line_with_no_close_as_a_false_positive_stays_as_it_is() -> None:
+    # The negative control: every other decision, and no decision, passes None.
+    line = bottom_line(_draft([_actor("actor-a")], [_target(10)]))
+    assert with_close(line, None) == line

@@ -283,7 +283,10 @@ async def test_the_objective_names_the_lead_and_nothing_else(settings_kratos: Se
         text = leads_store.objective_for(lead, rows)
     assert text.startswith(f"[lead {lead.id}] ")
     assert "198.51.100.7" in text
-    assert "new outbound peer" in text and "03:00 UTC" in text
+    # The objective holds the words of today, as the lead page states them. An
+    # older row named a local hour UTC (review 2026-11-25).
+    assert "New outbound peer" in text
+    assert "03:00 in the local time of the analytic" in text and "03:00 UTC" not in text
     assert "novel_destination" not in text  # kinds are named in words, not enum values
     assert "d1" not in text  # evidence ids ride in the case, not in the sentence
 
@@ -799,7 +802,12 @@ async def _hunt_row(
     status: str = "complete",
     findings: list[dict[str, Any]] | None = None,
     started_by: str = "auto-hunt",
+    narrative: str = "n",
+    assessment: str | None = None,
 ) -> Hunt:
+    report = None if findings is None else {"findings": findings, "narrative": narrative}
+    if report is not None and assessment is not None:
+        report["assessment"] = assessment
     hunt = Hunt(
         id=hunt_id,
         objective="o",
@@ -809,7 +817,7 @@ async def _hunt_row(
         starter="lead",
         status=status,
         lead_id=lead_id,
-        report=None if findings is None else {"findings": findings, "narrative": "n"},
+        report=report,
     )
     db.add(hunt)
     await db.commit()
@@ -1058,6 +1066,153 @@ async def test_threat_findings_and_a_visibility_gap_leave_the_lead_on_the_analys
         gap = await leads_store.get(db, gap.id)
     assert threats.status == "hunting" and threats.dismissed_reason is None
     assert gap.status == "hunting" and gap.dismissed_reason is None
+
+
+# The first sentence of range hunt O4 (owner decision 2026-11-23).
+_CANNOT_DETERMINE = (
+    "I cannot determine whether any internal host reached or exposed a new external service "
+    "this week, because the network capture plane carries no external traffic in the week. "
+    "This hunt found no threat activity."
+)
+
+
+async def test_a_hunt_that_cannot_determine_does_not_close_its_lead(
+    settings_kratos: Settings,
+) -> None:
+    """The hunt page reads "No answer", so the lead waits on the analyst.
+
+    The store code of both hunts is clean. The range closed the lead of O4
+    with "The lead hunt found no threat."
+    """
+    _engine, maker = await _db(settings_kratos)
+    async with maker() as db:
+        undecided = await _lead_row(db, hunt_id="01UNDECIDED")
+        hunt = await _hunt_row(
+            db,
+            hunt_id="01UNDECIDED",
+            lead_id=undecided.id,
+            findings=[_OBSERVATION, _GAP],
+            narrative=_CANNOT_DETERMINE,
+        )
+        assert leads_store.hunt_outcome_of(hunt) == "clean"
+        assert leads_store.hunt_gave_no_clean_answer(hunt)
+        assert await leads_store.settle_after_hunt(db, hunt) == "waits"
+        # The loop does not hunt it again: the hunt ran.
+        assert not leads_store.hunt_did_not_run(hunt)
+        unruled = await _lead_row(db, hunt_id="01UNRULED")
+        hunt = await _hunt_row(
+            db,
+            hunt_id="01UNRULED",
+            lead_id=unruled.id,
+            findings=[],
+            narrative=(
+                "The answer cannot be confirmed or ruled out because the data is 34 days old."
+            ),
+        )
+        assert await leads_store.settle_after_hunt(db, hunt) == "waits"
+        # Negative control: an answer with a later caveat closes its lead.
+        answered = await _lead_row(db, hunt_id="01ANSWERED")
+        hunt = await _hunt_row(
+            db,
+            hunt_id="01ANSWERED",
+            lead_id=answered.id,
+            findings=[_OBSERVATION],
+            narrative=(
+                "No malicious indication. I cannot determine whether SMB was used, because the "
+                "grid ships no SMB telemetry."
+            ),
+        )
+        assert not leads_store.hunt_gave_no_clean_answer(hunt)
+        assert await leads_store.settle_after_hunt(db, hunt) == "closed"
+        waiting = set(
+            (
+                await db.scalars(
+                    select(Lead.id)
+                    .outerjoin(Hunt, Hunt.id == Lead.hunt_id)
+                    .where(leads_store.needs_decision_clause(auto_hunt=True))
+                )
+            ).all()
+        )
+        undecided = await leads_store.get(db, undecided.id)
+        unruled = await leads_store.get(db, unruled.id)
+        answered = await leads_store.get(db, answered.id)
+    for lead in (undecided, unruled):
+        assert lead.status == "hunting" and lead.dismissed_reason is None
+        # No hold: the row states the result of the hunt, as for a gap.
+        assert leads_store.decisions_of(lead) == []
+    assert waiting == {undecided.id, unruled.id}
+    assert answered.status == "dismissed"
+    assert answered.dismissed_reason == leads_store.HUNT_CLEAN_REASON
+
+
+@pytest.mark.parametrize(
+    ("assessment", "findings", "narrative", "settled"),
+    [
+        # The field states a suspicion: the lead waits on the analyst.
+        ("suspicious", [_OBSERVATION], "Suspicious. The host sends 3 GB at night.", "waits"),
+        ("suspicious", [], "Suspicious. The host sends 3 GB at night.", "waits"),
+        # Malicious with no threat finding reads suspicious.
+        ("malicious", [_OBSERVATION], "Malicious. The host sends 3 GB at night.", "waits"),
+        ("cannot_determine", [_OBSERVATION], "No malicious indication. One note.", "waits"),
+        # Owner decision 2026-11-24: the field and the first sentence disagree.
+        # The text rule still holds the lead.
+        ("no_malicious_indication", [_OBSERVATION], _CANNOT_DETERMINE, "waits"),
+        # The negative controls: the field and the text agree on an answer.
+        ("no_malicious_indication", [_OBSERVATION], "No malicious indication.", "closed"),
+        ("no_malicious_indication", [_OBSERVATION, _GAP], "No malicious indication.", "closed"),
+        # A value outside the four is no field: the rules of 2026-11-23.
+        ("benign", [_OBSERVATION], "No malicious indication.", "closed"),
+    ],
+)
+async def test_the_assessment_holds_a_lead_that_the_hunt_did_not_answer(
+    settings_kratos: Settings,
+    assessment: str,
+    findings: list[dict[str, Any]],
+    narrative: str,
+    settled: str,
+) -> None:
+    """A wrong match keeps a lead open and closes none."""
+    _engine, maker = await _db(settings_kratos)
+    async with maker() as db:
+        lead = await _lead_row(db, hunt_id="01ASSESSED")
+        hunt = await _hunt_row(
+            db,
+            hunt_id="01ASSESSED",
+            lead_id=lead.id,
+            findings=findings,
+            narrative=narrative,
+            assessment=assessment,
+        )
+        assert leads_store.hunt_outcome_of(hunt) == "clean"
+        assert leads_store.hunt_gave_no_clean_answer(hunt) is (settled == "waits")
+        assert await leads_store.settle_after_hunt(db, hunt) == settled
+        lead = await leads_store.get(db, lead.id)
+    if settled == "waits":
+        assert lead.status == "hunting" and lead.dismissed_reason is None
+        # No hold: the row states the result of the hunt, as for a gap.
+        assert leads_store.decisions_of(lead) == []
+    else:
+        assert lead.dismissed_reason == leads_store.HUNT_CLEAN_REASON
+
+
+async def test_derived_hold_reason_is_none_for_a_hunt_that_cannot_determine(
+    settings_kratos: Settings,
+) -> None:
+    """A reopened lead whose hunt gave no answer has no clean answer to explain."""
+    _engine, maker = await _db(settings_kratos)
+    async with maker() as db:
+        lead = await _lead_row(db, hunt_id="01REOPENNOANSWER")
+        await _hunt_row(db, hunt_id="01EARLYTHREAT", lead_id=lead.id, findings=[_THREAT])
+        await _hunt_row(
+            db,
+            hunt_id="01REOPENNOANSWER",
+            lead_id=lead.id,
+            findings=[_OBSERVATION],
+            narrative=_CANNOT_DETERMINE,
+        )
+        lead.status = "open"
+        await db.commit()
+        assert await leads_store.derived_hold_reason(db, lead) is None
 
 
 async def test_a_hunt_that_did_not_run_returns_the_lead_to_open(

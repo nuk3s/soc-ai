@@ -98,7 +98,7 @@ describe('a queued hunt on a new lead', () => {
     mount();
     const row = await screen.findByTestId('lead-7');
     const pill = within(row).getByTestId('lead-status');
-    expect(pill.textContent).toBe('New · hunt queued');
+    expect(pill.getAttribute('data-label')).toBe('New · hunt queued');
     expect(pill.getAttribute('title')).toBe(PILL_HUNT_QUEUED);
   });
 
@@ -107,7 +107,7 @@ describe('a queued hunt on a new lead', () => {
     mount();
     const row = await screen.findByTestId('lead-7');
     const pill = within(row).getByTestId('lead-status');
-    expect(pill.textContent).toBe('New');
+    expect(pill.getAttribute('data-label')).toBe('New');
     expect(pill.getAttribute('title')).toBe(PILL_NEW);
   });
 

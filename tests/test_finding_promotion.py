@@ -1428,7 +1428,7 @@ _BULK_SKIP_REASON = {"hunt": "hunt_kind", "lead": "lead_kind"}
 _NO_RERUN_HINT = {
     "hunt": "Use Re-run on the investigation of the finding.",
     "lead": (
-        "Request more info does not apply to a promoted lead. "
+        '"Investigate again with these questions" does not apply to a promoted lead. '
         "Use Resolve in chat to settle the verdict."
     ),
 }

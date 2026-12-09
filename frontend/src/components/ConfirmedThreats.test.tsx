@@ -18,8 +18,10 @@ import { THREAT_CAMPAIGN } from '../test/campaign';
 import {
   ConfirmedThreats,
   HostThreatStrip,
+  RecentConfirmedThreats,
   type ThreatsRead,
   authorizedLine,
+  olderWaitingWords,
   runsWords,
   sourcesWords,
   useThreats,
@@ -124,10 +126,13 @@ describe('ConfirmedThreats panel', () => {
       'print01 (printer)',
     ]);
     const chips = rows.map((r) => within(r).getByTestId('impact-chip'));
-    expect(chips.map((c) => c.textContent)).toEqual(['Succeeded', 'Attempted', 'Impact unknown', 'No impact']);
-    // Only Succeeded and Attempted wear the danger and the warning tokens.
-    expect(chips[0].className).toContain('text-danger');
-    expect(chips[1].className).toContain('text-warn');
+    expect(chips.map((c) => c.textContent)).toEqual(['Attack succeeded', 'Attack attempted', 'Impact unknown', 'No impact']);
+    // Only Succeeded and Attempted are a state chip. Red is for a confirmed
+    // impact only, and an attempt waits on nobody, so it is neutral and not
+    // amber. Unknown and none are one dim word (design system 2026-12-05).
+    expect(chips[0]).toHaveAttribute('data-tone', 'threat');
+    expect(chips[1]).toHaveAttribute('data-tone', 'neutral');
+    expect(chips[1].className).not.toMatch(/text-warn|bg-warn/);
     for (const quiet of chips.slice(2)) {
       expect(quiet.className).not.toMatch(/text-danger|text-warn/);
       expect(quiet.className).toContain('text-dim');
@@ -384,7 +389,7 @@ describe('HostThreatStrip', () => {
     expect(within(strip).getByTestId('host-threats-count').textContent).toBe(
       'This host has 12 true positive investigations in the last 30 days.',
     );
-    expect(within(strip).getByTestId('impact-chip').textContent).toBe('Succeeded');
+    expect(within(strip).getByTestId('impact-chip').textContent).toBe('Attack succeeded');
     expect(strip.textContent).toContain(LIST.rows[0].headline);
     expect(strip.textContent).toContain('9 alerts, 3 findings');
     const link = within(strip).getByTestId('host-threats-primary');
@@ -520,7 +525,7 @@ describe('ConfirmedThreats campaigns', () => {
       ]),
     );
     expect(screen.getByTestId('campaign-state').getAttribute('title')).toBe(
-      'The authorization of this campaign expired 2026-11-01 09:00 UTC, and a later event waits on you.',
+      'The authorization of this campaign expired 2026-11-01 09:00 UTC. A later event keeps normal handling.',
     );
   });
 
@@ -624,7 +629,8 @@ describe('ConfirmedThreats with decided campaigns', () => {
   });
 
   it('states that nothing waits, then one quiet line for the decided campaigns', () => {
-    panel(readOf({ data: { key: 'k', list: decidedList() } }), 'last 7 days');
+    // NEGATIVE CONTROL of SH1: no older true positive waits, so the line is as before.
+    panel(readOf({ data: { key: 'k', list: decidedList({ olderWaiting: 0, olderNewestEventAt: null }) } }), 'last 7 days');
     expect(screen.getByTestId('confirmed-threats-total').textContent).toBe('0 true positives wait');
     expect(screen.getByTestId('confirmed-threats-empty').textContent).toBe('No confirmed threat waits for a decision.');
     const line = screen.getByTestId('threat-decided');
@@ -718,5 +724,81 @@ describe('ConfirmedThreats with a campaign that opened again', () => {
       }),
     );
     expect(screen.queryByTestId('threat-earlier')).toBeNull();
+  });
+});
+
+// Usability study 2026-11-22, A1 and B2. The block said "No confirmed threat
+// waits for a decision." while Needs you held 18 true positives with an event
+// of 1 day and more. The server now counts them by the list of Needs you.
+describe('ConfirmedThreats with older true positives that wait (SH1)', () => {
+  const emptyList = (over: Partial<ThreatList> = {}): ThreatList => ({
+    ...LIST,
+    rows: [],
+    authorized: [],
+    campaigns: [],
+    total: 0,
+    waiting: 0,
+    waitingHosts: 0,
+    decided: { campaigns: 0, investigations: 0 },
+    olderWaiting: 18,
+    olderNewestEventAt: minutesAgo(26 * 60),
+    ...over,
+  });
+
+  it('states the empty window, the older count and the age of the newest event, with a link', () => {
+    panel(readOf({ data: { key: 'k', list: emptyList() } }));
+    const line = screen.getByTestId('confirmed-threats-empty');
+    expect(line.textContent).toBe(
+      'No confirmed threat in the last 24 hours. 18 older true positives wait. The newest event is 1 day old. Open Needs you.',
+    );
+    expect(within(line).getByTestId('threat-older-link').getAttribute('href')).toBe('/needs-you?type=investigation');
+    expect(screen.queryByText(/waits for a decision/)).toBeNull();
+    expect(forbiddenWords(screen.getByTestId('confirmed-threats'))).toEqual([]);
+  });
+
+  it('says that the window holds decided true positives and none of them waits', () => {
+    const list = emptyList({ total: 4, decided: { campaigns: 1, investigations: 4 }, olderWaiting: 1 });
+    panel(readOf({ data: { key: 'k', list } }), 'last 7 days');
+    expect(screen.getByTestId('confirmed-threats-empty').textContent).toBe(
+      'No confirmed threat in the last 7 days waits for a decision. 1 older true positive waits. The newest event is 1 day old. Open Needs you.',
+    );
+    expect(screen.getByTestId('threat-decided')).toBeTruthy();
+  });
+
+  it('states the older count under the rows when the window holds rows', () => {
+    panel(readOf({ data: { key: 'k', list: { ...LIST, olderWaiting: 3, olderNewestEventAt: minutesAgo(3 * 60) } } }));
+    expect(screen.getAllByTestId('threat-row').length).toBeGreaterThan(0);
+    const line = screen.getByTestId('threat-older');
+    expect(line.textContent).toBe('3 older true positives wait. The newest event is 3 hours old. Open Needs you.');
+    expect(screen.queryByTestId('confirmed-threats-empty')).toBeNull();
+  });
+
+  it('keeps the line of before when no older true positive waits', () => {
+    // NEGATIVE CONTROL (SH1 d): 0 in the window and 0 older.
+    panel(readOf({ data: { key: 'k', list: emptyList({ olderWaiting: 0, olderNewestEventAt: null }) } }));
+    expect(screen.getByTestId('confirmed-threats-empty').textContent).toBe('No confirmed threat waits for a decision.');
+    expect(screen.queryByTestId('threat-older-link')).toBeNull();
+    expect(screen.queryByTestId('threat-older')).toBeNull();
+    // An older server sends no count: the same line.
+    expect(olderWaitingWords({})).toBeNull();
+    expect(olderWaitingWords({ olderWaiting: null, olderNewestEventAt: null })).toBeNull();
+  });
+
+  it('states the count with no age when the server sends no event time', () => {
+    expect(olderWaitingWords({ olderWaiting: 2, olderNewestEventAt: null })).toBe('2 older true positives wait.');
+  });
+
+  it('follows the window of 7 days on the Hunt Console', async () => {
+    vi.mocked(getThreats).mockReset().mockResolvedValue(emptyList({ olderWaiting: 2, olderNewestEventAt: minutesAgo(9 * 1440) }));
+    render(
+      <MemoryRouter>
+        <RecentConfirmedThreats days={7} />
+      </MemoryRouter>,
+    );
+    expect((await screen.findByTestId('confirmed-threats-empty')).textContent).toBe(
+      'No confirmed threat in the last 7 days. 2 older true positives wait. The newest event is 9 days old. Open Needs you.',
+    );
+    const q = vi.mocked(getThreats).mock.calls[0][0];
+    expect(Math.abs(Date.now() - Date.parse(q.since) - 7 * 86_400_000)).toBeLessThan(60_000);
   });
 });

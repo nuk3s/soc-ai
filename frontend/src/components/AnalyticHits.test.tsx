@@ -469,10 +469,10 @@ describe('the card', () => {
     const shadow = await card(42);
     expect(
       within(await groupOf(41)).getByRole('button', { name: LIVE.analytic_title }).className,
-    ).toContain('font-bold');
+    ).toContain('font-semibold');
     expect(
       within(await groupOf(42)).getByRole('button', { name: SHADOW.analytic_title }).className,
-    ).not.toContain('font-bold');
+    ).not.toContain('font-semibold');
     // The border is the weight of the hit: solid for live, dashed for shadow.
     expect(live.style.borderLeft).toContain('solid');
     expect(shadow.style.borderLeft).toContain('dashed');
@@ -499,23 +499,37 @@ describe('the card', () => {
 
   // The note said "Decide there" over a lead that had been promoted a day
   // earlier. The decision was made, and the card sent the analyst to make it
-  // again. The note follows the lead's status.
-  it('follows the lead status in the note beside the lead link', async () => {
-    const note = async (lead_status: string) => {
+  // again. The note follows the lead's state. A closed lead prints the end
+  // state the server sends, in the words of the lead list (study 2026-11-22,
+  // D6): the card read "was dismissed" beside "Closed. The lead hunt found no
+  // threat." on the list.
+  it('follows the lead state in the note beside the lead link', async () => {
+    const note = async (lead_status: string, lead_label?: string | null) => {
       vi.mocked(getAnalyticHits).mockResolvedValue({
-        hits: [{ ...LIVE, lead_status }],
+        hits: [{ ...LIVE, lead_status, lead_label }],
         counts: COUNTS,
       });
       const view = mount();
       const live = await card(41);
-      const text = within(live).getByText(/lead/i, { selector: 'span' }).textContent;
+      const text = within(live).getByText('Open lead 6').nextElementSibling?.textContent;
       view.unmount();
       return text;
     };
     expect(await note('open')).toBe('The lead holds this hit. Decide there.');
-    expect(await note('hunting')).toBe('The lead holds this hit. Decide there.');
-    expect(await note('dismissed')).toBe('The lead that held this hit was dismissed.');
-    expect(await note('promoted')).toBe('The lead that held this hit was promoted.');
+    expect(await note('hunting', null)).toBe('The lead holds this hit. Decide there.');
+    expect(await note('dismissed', 'Closed. The lead hunt found no threat.')).toBe(
+      'Closed. The lead hunt found no threat.',
+    );
+    expect(
+      await note('promoted', 'Closed. The lead hunt did not confirm a threat · 1 finding needs more info.'),
+    ).toBe('Closed. The lead hunt did not confirm a threat · 1 finding needs more info.');
+    expect(await note('promoted', 'Closed. An investigation closed the lead.')).toBe(
+      'Closed. An investigation closed the lead.',
+    );
+    // An older server sends the status alone. The word "promoted" stays off
+    // the card: the console never defines it.
+    expect(await note('promoted')).toBe('The lead is closed.');
+    expect(await note('dismissed')).toBe('The lead is closed.');
   });
 
   it('offers the hunt on a hit that formed no lead, and says so', async () => {

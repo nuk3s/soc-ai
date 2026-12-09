@@ -10,7 +10,7 @@
 // These tests hold the two facts the strip now has to separate: how much is
 // left for another press, and how much the grid will keep showing whatever
 // anyone does.
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../lib/toast';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -50,6 +50,7 @@ vi.mock('../lib/notifications', async (importOriginal) => ({
 }));
 
 import {
+  ApiError,
   ackEvents,
   ackGroup,
   getAlertGroupEvents,
@@ -261,6 +262,48 @@ describe('the row Investigate button', () => {
     expect(screen.queryByText(/Starting investigation on/)).toBeNull();
     // The strip naming the chosen event described a hunt that never started.
     expect(screen.queryByText(/uses the representative event/)).toBeNull();
+  });
+
+  // triage-2: the drawer closed, the row still read "Untriaged", and the one
+  // notice was an info toast that closed by itself. The failure now stays on
+  // the row, with the server's sentence and a Try again, until the next try.
+  it('leaves a lasting line on the row after a refused start, with Try again', async () => {
+    vi.mocked(startHunt).mockImplementation(() =>
+      Promise.reject(new ApiError('The grid is busy. Retry shortly.', 503)),
+    );
+    renderAlerts();
+    await screen.findByText(GROUP.name);
+    fireEvent.click(screen.getAllByLabelText('Investigate')[0]);
+    const line = await screen.findByTestId(`start-failed-${GROUP.id}`);
+    expect(line).toHaveAttribute('role', 'alert');
+    expect(line.textContent).toContain(
+      'soc-ai could not start the investigation. The server refused the request with HTTP 503.',
+    );
+    expect(line.textContent).toContain('The grid is busy. Retry shortly.');
+    // Review N7: a failed write is red, and the icon sits inline with the
+    // text. The line wrapped and left the icon alone on its own line.
+    const icon = within(line).getByTestId('start-failed-icon');
+    expect(icon.getAttribute('class')).toContain('text-danger');
+    expect(icon.getAttribute('class')).not.toContain('text-warn');
+    expect(line.className).not.toContain('flex-wrap');
+    // Try again starts a new attempt and clears the line while it runs.
+    vi.mocked(startHunt).mockImplementation(() => new Promise(() => {}));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.queryByTestId(`start-failed-${GROUP.id}`)).toBeNull());
+    expect(startHunt).toHaveBeenCalledTimes(2);
+  });
+
+  // NEGATIVE CONTROL. A 409 is no failure: an investigation of the alert is
+  // in progress. The row gets no failure line.
+  it('puts no failure line on the row for an investigation in progress', async () => {
+    vi.mocked(startHunt).mockImplementation(() =>
+      Promise.reject(new ApiError('An investigation of this alert is in progress.', 409, 'hunt_in_progress')),
+    );
+    renderAlerts();
+    await screen.findByText(GROUP.name);
+    fireEvent.click(screen.getAllByLabelText('Investigate')[0]);
+    await screen.findByText('An investigation of this alert is in progress.');
+    expect(screen.queryByTestId(`start-failed-${GROUP.id}`)).toBeNull();
   });
 
   it('reports a failed representative lookup the same way', async () => {

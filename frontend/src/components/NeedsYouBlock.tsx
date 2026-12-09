@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 
 import {
   NEEDS_YOU_PAGE,
+  REVIEW_APART,
   type NeedsYouState,
   decisionCount,
   decisionFloor,
@@ -33,10 +34,15 @@ export function NeedsYouBlock({
   state,
   onFollow,
   className = '',
+  showTotal = true,
 }: {
   state: NeedsYouState;
   onFollow?: () => void;
   className?: string;
+  /** State the decision count beside the heading. A page whose sidebar and
+   *  bell state the count already leaves it out: the Notifications page
+   *  stated it three times in one screen (spec rule 3). */
+  showTotal?: boolean;
 }) {
   const { data, failed } = state;
   const lines = needsYouLines(data);
@@ -48,16 +54,22 @@ export function NeedsYouBlock({
         onClick={onFollow}
         data-testid="needs-you-page-link"
         title="Open the Needs you page"
-        className="inline-flex items-baseline gap-1.5 text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint hover:text-accent"
+        className="inline-flex items-baseline gap-1.5 text-meta text-dim hover:text-accent"
       >
         Needs you
-        {data && (
+        {data && showTotal && (
           <span className="font-mono normal-case tracking-normal text-text-2">
             {`${decisionCount(data).toLocaleString()}${decisionFloor(data) ? '+' : ''}`}
           </span>
         )}
       </Link>
-      <div className="mt-1 text-[12px] leading-[1.5] text-dim">
+      {/* While the count loads, the block holds the height of the three
+          lines that it shows after the read: it grew 38 px when the count
+          landed (walk 3 2026-12-06, decide-x8). */}
+      <div
+        data-testid="needs-you-block-body"
+        className={`mt-1 text-meta leading-[1.5] text-dim ${!data && !failed ? 'min-h-[58px]' : ''}`}
+      >
         {!data ? (
           failed ? (
             'Could not read what needs you.'
@@ -89,18 +101,25 @@ export function NeedsYouBlock({
             ))}
           </ul>
         )}
+        {/* The review line, set apart under its caption: it is not in the
+            number of the heading (SH2). */}
         {review && (
-          <div data-testid="needs-you-review" className="mt-1">
-            {review.count === null ? (
-              <span className="text-faint">{review.unknown}</span>
-            ) : (
-              <>
-                <Link to={review.to} onClick={onFollow} className="text-text-2 hover:underline">
-                  {review.text}
-                </Link>
-                <span className="text-faint">, {review.scope}</span>
-              </>
-            )}
+          <div data-testid="needs-you-review-part" className="mt-1.5 border-t border-border-faint pt-1.5">
+            <div data-testid="needs-you-review-apart" className="text-micro leading-[1.4] text-faint">
+              {REVIEW_APART}
+            </div>
+            <div data-testid="needs-you-review">
+              {review.count === null ? (
+                <span className="text-faint">{review.unknown}</span>
+              ) : (
+                <>
+                  <Link to={review.to} onClick={onFollow} className="text-text-2 hover:underline">
+                    {review.text}
+                  </Link>
+                  <span className="text-faint">, {review.scope}</span>
+                </>
+              )}
+            </div>
           </div>
         )}
       </div>

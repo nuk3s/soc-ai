@@ -1,4 +1,7 @@
-import { useState } from 'react';
+import { X } from 'lucide-react';
+import { Fragment, useState } from 'react';
+import { Button } from './ui/Button';
+import { firstSentence } from '../lib/text';
 import { Link, useNavigate } from 'react-router-dom';
 
 import {
@@ -7,6 +10,7 @@ import {
   setAnalyticStatus,
   startHuntConsole,
   type AnalyticBreach,
+  type AnalyticDailyLimit,
   type AnalyticDetail,
   type AnalyticRow,
   type HuntCatalog,
@@ -32,9 +36,11 @@ import {
 } from '../lib/analyticRuns';
 import { entityPath } from '../lib/entityPath';
 import { plural } from '../lib/plural';
+import { windowHitWords } from '../lib/hitCounts';
 import { ago, timeTitle } from '../lib/timeRange';
 import { AnalyticPins } from './AnalyticPins';
 import {
+  APPROVE_LIMIT_INVALID,
   CHIP_CANDIDATE,
   CHIP_HELD_BY_SYSTEM,
   CHIP_IN_LEAD,
@@ -52,6 +58,10 @@ import {
   LEDGER_LEADS,
   LEDGER_OBSERVATIONS,
   LEDGER_VERSION,
+  approveLargestDayLine,
+  approveLimitFieldHint,
+  approveLimitLine,
+  approveLimitSetByLine,
 } from '../lib/tooltips';
 import { useAsync } from '../lib/useAsync';
 import { Definition } from './Definition';
@@ -79,6 +89,10 @@ export const COVERAGE_TITLE =
   'The newest profile run, in entity evaluations. measured means soc-ai scored the entity ' +
   'against its baseline. blind means no baseline, no confident role, or no telemetry on ' +
   'the grid that can answer.';
+
+/** The ring of an analytic whose newest run saw nothing, or whose earlier
+ *  runs of the day failed: a plain state, in the dim neutral. */
+export const UNSEEN_RING = 'rgb(var(--dim))';
 
 /** The dot of an analytic whose newest run failed. */
 const FAILED_COLOR = '#f04438';
@@ -137,7 +151,9 @@ export function StatusDot({
   const live = status === 'live' || status === 'shadow';
   const idle = (running === false || running === 'waiting') && live;
   // A failed, blind or unmeasured newest run. The dot keeps no green: a
-  // failed run reads red, and a run that saw nothing reads as an amber ring.
+  // failed run reads red, and a run that saw nothing reads as a dim ring.
+  // Amber marks a wait on the analyst, and a blind run is a state of the
+  // grid (review 2026-12-05, hunt-f12). The words say which state.
   const failed = live && running === 'failed';
   const unseen = live && (running === 'blind' || running === 'unmeasured');
   // The newest run completed, and earlier runs of the day failed.
@@ -157,22 +173,24 @@ export function StatusDot({
             ? WAITING_TITLE
             : NOT_RUNNING_TITLE;
   return (
+    // The words wrap under themselves in a narrow column, and the dot stays
+    // on the first line (review 2026-12-06, hunt-w11).
     <span
-      className="inline-flex items-center gap-1.5 whitespace-nowrap"
+      className="inline-flex items-start gap-1.5"
       title={title}
       data-testid="status-dot"
       data-run={typeof running === 'string' ? running : dayFailed ? 'failed_runs' : undefined}
     >
       <span
-        className="h-[7px] w-[7px] flex-none rounded-full"
+        className="mt-1.5 h-[7px] w-[7px] flex-none rounded-full"
         style={
           failed
             ? { background: FAILED_COLOR }
             : unseen || dayFailed
-              ? { border: `1.5px solid ${STATUS_COLOR.shadow}` }
+              ? { border: `1.5px solid ${UNSEEN_RING}` }
               : idle
                 ? { border: `1.5px solid ${STATUS_COLOR[status]}` }
-                : { background: STATUS_COLOR[status] ?? '#8b949e' }
+                : { background: STATUS_COLOR[status] ?? 'rgb(var(--sev-info))' }
         }
       />
       {dayFailed && failedRuns
@@ -221,7 +239,10 @@ const ASK_TARGET: Record<string, string> = { discard: 'retired' };
 /** The shadow record an approval is taken on. */
 export interface ShadowRecord {
   sweeps: number;
+  /** The new hits since the shadow began, by the rule of every surface. */
   hits: number;
+  /** ISO time the shadow began, or null when none is on record. */
+  since?: string | null;
   /** ISO time the shadow week ends, or null when no shadow start is on record. */
   endsAt: string | null;
 }
@@ -232,6 +253,7 @@ export function shadowRecordOf(a: Partial<AnalyticDetail>): ShadowRecord | null 
   return {
     sweeps: a.shadow_sweeps ?? 0,
     hits: a.shadow_hits ?? 0,
+    since: a.shadow_since ?? null,
     endsAt: a.shadow_ends_at ?? null,
   };
 }
@@ -241,15 +263,87 @@ export function shadowWeekOpen(record: ShadowRecord | null, now = Date.now()): b
   return !!record?.endsAt && Date.parse(record.endsAt) > now;
 }
 
-/** "Shadow record: 0 sweeps, 0 hits. The shadow week ends on 2026-10-12." */
+/** "Shadow record: 0 sweeps, 0 new hits since 2026-10-05 UTC. The shadow
+ *  week ends on 2026-10-12 UTC." The hits are new hits: first seen since the
+ *  shadow began (WI2). */
 export function shadowRecordLine(record: ShadowRecord, now = Date.now()): string {
-  const head = `Shadow record: ${plural(record.sweeps, 'sweep')}, ${plural(record.hits, 'hit')}.`;
+  const since = record.since ? ` since ${record.since.slice(0, 10)} UTC` : '';
+  const head = `Shadow record: ${plural(record.sweeps, 'sweep')}, ${plural(record.hits, 'new hit')}${since}.`;
   if (!record.endsAt) return head;
   // The UTC day, with the zone named (round 3 part 2, P1).
   const day = `${record.endsAt.slice(0, 10)} UTC`;
   return shadowWeekOpen(record, now)
     ? `${head} The shadow week ends on ${day}.`
     : `${head} The shadow week ended on ${day}.`;
+}
+
+/** The label of the limit field at Approve. */
+const APPROVE_LIMIT_LABEL = 'New daily limit';
+
+/** The words beside the shadow badge of an analytic that soc-ai moved. The
+ *  hits view reads them. */
+export const MOVED_BY_SOC_AI = 'Paused by soc-ai';
+
+/** The value the limit field opens with: the largest count of one day in the
+ *  last 7 days when it is above the limit in force, and empty otherwise. */
+export function limitPrefill(limit: AnalyticDailyLimit | null | undefined): string {
+  return limit && limit.largest_day_7d > limit.limit ? String(limit.largest_day_7d) : '';
+}
+
+/** The limit an approval sends. `undefined`: the field is empty or holds the
+ *  limit in force, and the approval keeps that limit. `null`: the field holds
+ *  no whole number of 1 or more. The server refuses a limit under the file. */
+export function limitToSend(
+  value: string,
+  limit: AnalyticDailyLimit | null | undefined,
+): number | undefined | null {
+  const text = value.trim();
+  if (!limit || text === '') return undefined;
+  const n = Number(text);
+  if (!Number.isInteger(n) || n < 1) return null;
+  return n === limit.limit ? undefined : n;
+}
+
+/** The daily hit limit at an approval: the count against the limit, and a
+ *  field for a new limit. The Approve control and the Approve of the hits
+ *  block show the same lines. */
+export function ApprovalLimit({
+  limit,
+  value,
+  onValue,
+}: {
+  limit: AnalyticDailyLimit;
+  value: string;
+  onValue: (value: string) => void;
+}) {
+  const invalid = limitToSend(value, limit) === null;
+  return (
+    <div data-testid="approve-daily-limit" className="flex flex-col gap-1 text-meta text-dim">
+      <div data-testid="approve-daily-limit-line">{approveLimitLine(limit.count_24h, limit.limit)}</div>
+      {limit.set_by && <div>{approveLimitSetByLine(limit.set_by, limit.file_limit)}</div>}
+      {limit.largest_day_7d > limit.limit && <div>{approveLargestDayLine(limit.largest_day_7d)}</div>}
+      <label className="flex flex-wrap items-center gap-2">
+        <span className="font-semibold text-text-2">{APPROVE_LIMIT_LABEL}</span>
+        <input
+          data-testid="approve-daily-limit-input"
+          type="number"
+          inputMode="numeric"
+          min={limit.file_limit}
+          step={1}
+          value={value}
+          placeholder={String(limit.limit)}
+          onChange={(e) => onValue(e.target.value)}
+          className="w-[90px] rounded-control border border-border bg-surface-2 px-2 py-1 tabular-nums"
+        />
+        <span className="text-faint">{approveLimitFieldHint(limit.limit, limit.file_limit)}</span>
+      </label>
+      {invalid && (
+        <div role="alert" className="text-warn">
+          {APPROVE_LIMIT_INVALID}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** The analyst actions on one analytic. Shared by the Analytics tab and this
@@ -262,6 +356,12 @@ export function shadowRecordLine(record: ShadowRecord, now = Date.now()): string
 const HELD_NEXT_STEP =
   'Read the evidence under Versions. Then select Approve or Reject. Approve puts the analytic ' +
   'back to live. Reject retires it. soc-ai does neither.';
+
+/** What Hunt with this starts, in the hover. */
+export const HUNT_WITH_THIS_EFFECT =
+  'The hunt runs this analytic over the last 30 days and investigates each entity that it returns. It starts at once and takes some minutes. The hunt page opens.';
+/** The confirm, short, because it opens in the narrow Actions column. */
+export const HUNT_WITH_THIS_CONFIRM = 'The hunt starts at once. It reads the last 30 days.';
 
 export function AnalyticActions({
   analytic,
@@ -277,6 +377,10 @@ export function AnalyticActions({
   const [why, setWhy] = useState('');
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  // Hunt with this asks first and states what the press starts, as Hunt again
+  // does on a lead. The press started a hunt of 3 to 10 minutes at the first
+  // click (review 2026-12-06, hunt-x4).
+  const [confirmHunt, setConfirmHunt] = useState(false);
   // A hunt runs the analytic with `t_run_analytic`, which runs a `match`
   // analytic only. The control on a profile or a model analytic started a
   // hunt whose first step failed.
@@ -287,10 +391,15 @@ export function AnalyticActions({
   const [second, setSecond] = useState(false);
   const record = shadowRecordOf(analytic as Partial<AnalyticDetail>) ?? fetched;
   const early = shadowWeekOpen(record);
+  // The daily hit limit: the list row and the drawer both carry it.
+  const limit = analytic.daily_limit ?? null;
+  const [limitValue, setLimitValue] = useState('');
+  const limitSent = asking === 'live' ? limitToSend(limitValue, limit) : undefined;
 
   const askApprove = () => {
     setAsking('live');
     setSecond(false);
+    setLimitValue(limitPrefill(limit));
     if (shadowRecordOf(analytic as Partial<AnalyticDetail>) === null) {
       getAnalytic(analytic.id)
         .then((d) => setFetched(shadowRecordOf(d)))
@@ -298,14 +407,16 @@ export function AnalyticActions({
     }
   };
 
-  const move = async (to: string, reason?: string) => {
+  const move = async (to: string, reason?: string, dailyLimit?: number) => {
     setBusy(true);
     setFailed(null);
     try {
-      await setAnalyticStatus(analytic.id, to, reason);
+      if (dailyLimit === undefined) await setAnalyticStatus(analytic.id, to, reason);
+      else await setAnalyticStatus(analytic.id, to, reason, dailyLimit);
       setAsking(null);
       setWhy('');
       setSecond(false);
+      setLimitValue('');
       onChanged?.();
     } catch (e) {
       setFailed(e instanceof Error ? e.message : 'The status did not change.');
@@ -334,74 +445,126 @@ export function AnalyticActions({
 
   // `whitespace-nowrap`: "Run in shadow" wrapped to two lines in the Actions
   // column and pushed the row to twice its height.
-  const btn = `whitespace-nowrap rounded-control border border-border-strong px-2.5 py-1 text-[11.5px] font-semibold hover:bg-surface-2 disabled:opacity-50`;
+  // One quiet control for the way out (Discard, Reject, Retire), so a
+  // write that ends an analytic is never the loudest control of the row
+  // (review 2026-12-05, hunt-14).
+  const btn = 'whitespace-nowrap';
 
   return (
-    <div className={compact ? 'flex flex-wrap items-center gap-1.5' : 'flex flex-col gap-2'}>
+    <div
+      className={compact ? 'flex flex-wrap items-center gap-1.5' : 'flex flex-col gap-2'}
+      title={!compact && analytic.status === 'live' && !hunts ? NO_HUNT_LINE : undefined}
+    >
       <div className="flex flex-wrap items-center gap-1.5">
         {analytic.status === 'candidate' && (
           <>
-            <button type="button" disabled={busy} className={btn} onClick={() => move('shadow')}>
+            <Button variant="secondary" disabled={busy} className={btn} onClick={() => move('shadow')}>
               Run in shadow
-            </button>
+            </Button>
             {/* A draft the analyst will not ship had no way out but shadow
                 (W8). Discard retires it with a reason, and the finding can
                 be drafted again. */}
-            <button
-              type="button"
+            <Button variant="quiet"
               disabled={busy}
               className={btn}
               onClick={() => setAsking('discard')}
             >
               Discard
-            </button>
+            </Button>
           </>
         )}
         {analytic.status === 'shadow' && (
           <>
-            <button type="button" disabled={busy} className={btn} onClick={askApprove}>
+            <Button variant="secondary" disabled={busy} className={btn} onClick={askApprove}>
               Approve
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button variant="quiet"
               disabled={busy}
               className={btn}
               onClick={() => setAsking('retired')}
             >
               Reject
-            </button>
+            </Button>
           </>
         )}
         {analytic.status === 'live' && (
           <>
             {hunts && (
-              <button type="button" disabled={busy} className={btn} onClick={hunt}>
+              <Button
+                variant="secondary"
+                disabled={busy || confirmHunt}
+                className={btn}
+                aria-expanded={confirmHunt}
+                onClick={() => {
+                  setFailed(null);
+                  setAsking(null);
+                  setConfirmHunt(true);
+                }}
+                title={HUNT_WITH_THIS_EFFECT}
+              >
                 Hunt with this
-              </button>
+              </Button>
             )}
-            <button
-              type="button"
+            <Button variant="quiet"
               disabled={busy}
               className={btn}
               onClick={() => setAsking('retired')}
             >
               Retire
-            </button>
+            </Button>
           </>
         )}
         {analytic.status === 'retired' && (
-          <button type="button" disabled={busy} className={btn} onClick={() => setAsking('shadow')}>
+          <Button variant="secondary" disabled={busy} className={btn} onClick={() => setAsking('shadow')}>
             Reinstate
-          </button>
+          </Button>
         )}
       </div>
+      {/* The drawer states why there is no Hunt with this. A list row keeps
+          the sentence for a screen reader and in the hover of the cell, and
+          the end fold of the table states it once (review 2026-12-06, N11). */}
       {analytic.status === 'live' && !hunts && (
-        <div data-testid="analytic-no-hunt" className="basis-full text-[11px] text-dim">
+        <div
+          data-testid="analytic-no-hunt"
+          className={compact ? 'basis-full text-meta text-dim' : 'sr-only'}
+        >
           {NO_HUNT_LINE}
         </div>
       )}
+      {confirmHunt && (
+        <div
+          data-testid="analytic-hunt-confirm"
+          className="flex basis-full flex-col gap-2"
+          onKeyDown={(e) => {
+            if (e.key !== 'Escape') return;
+            e.stopPropagation();
+            setConfirmHunt(false);
+          }}
+        >
+          <span className="max-w-[80ch] text-meta text-dim" title={HUNT_WITH_THIS_EFFECT}>
+            {HUNT_WITH_THIS_CONFIRM}
+          </span>
+          <span className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setConfirmHunt(false);
+                void hunt();
+              }}
+            >
+              Start the hunt
+            </Button>
+            {/* The keyboard lands on Cancel, so Enter starts nothing. */}
+            <Button variant="quiet" size="sm" autoFocus onClick={() => setConfirmHunt(false)}>
+              Cancel
+            </Button>
+          </span>
+        </div>
+      )}
       {asking && (
-        <div className="flex flex-col gap-1.5 text-[12px]">
+        <div className="flex flex-col gap-1.5 text-meta">
           {/* The record an approval is taken on (W9). An analytic went live
               after 0 sweeps with a box that asked for a reason and nothing
               else. */}
@@ -409,6 +572,9 @@ export function AnalyticActions({
             <div data-testid="approve-shadow-record" className="text-dim">
               {shadowRecordLine(record)}
             </div>
+          )}
+          {asking === 'live' && limit && (
+            <ApprovalLimit limit={limit} value={limitValue} onValue={setLimitValue} />
           )}
           {asking === 'live' && early && second && (
             <div data-testid="approve-early" role="alert" className="text-warn">
@@ -422,36 +588,96 @@ export function AnalyticActions({
               placeholder={REASON_PLACEHOLDER[asking] ?? 'Why'}
               className="min-w-[220px] flex-1 rounded-control border border-border bg-surface-2 px-2 py-1"
             />
-            <button
+            <Button
+              variant="primary"
               type="button"
-              disabled={!why || busy}
+              disabled={!why || busy || limitSent === null}
               onClick={() => {
                 // An approval before the shadow week ends asks twice.
                 if (asking === 'live' && early && !second) {
                   setSecond(true);
                   return;
                 }
-                void move(ASK_TARGET[asking] ?? asking, why);
+                void move(ASK_TARGET[asking] ?? asking, why, limitSent ?? undefined);
               }}
-              className="rounded-control bg-accent px-3 py-1 font-semibold text-white disabled:opacity-50"
             >
               {asking === 'live' && early && second ? 'Approve anyway' : 'Confirm'}
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="quiet"
               onClick={() => {
                 setAsking(null);
                 setWhy('');
                 setSecond(false);
+                setLimitValue('');
               }}
-              className="text-dim"
             >
               Cancel
-            </button>
+            </Button>
           </div>
         </div>
       )}
-      {failed && <div className="text-[11.5px] text-warn">{failed}</div>}
+      {/* A failed write is red, on a line of its own, so the buttons keep
+          their place (review 2026-12-06, hunt-x4). */}
+      {failed && (
+        <div role="alert" className="basis-full text-meta text-danger">
+          {failed}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A text with its markdown code spans set in mono. The catalog text of an
+ *  analytic names a field as `source.ip`, and the drawer showed the
+ *  backticks raw (review 2026-12-06, hunt-w13). */
+export function CodeSpans({ text }: { text: string }) {
+  const parts = text.split(/`([^`]+)`/);
+  return (
+    <>
+      {parts.map((part, i) =>
+        i % 2 === 1 ? (
+          <code key={i} className="rounded-chip bg-surface-3 px-1 font-mono text-meta text-text-2">
+            {part}
+          </code>
+        ) : (
+          <Fragment key={i}>{part}</Fragment>
+        ),
+      )}
+    </>
+  );
+}
+
+/** The description of an analytic: its first sentence, and the rest behind
+ *  a quiet toggle. A paragraph of 20 lines came before the outcome ledger
+ *  (review 2026-12-06, hunt-w13). */
+function Description({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const head = firstSentence(text);
+  const rest = text.trim().slice(head.length).trim();
+  return (
+    <div data-testid="analytic-description" className="mt-1.5 max-w-[80ch] text-body text-text-2">
+      <CodeSpans text={head} />
+      {rest && open && (
+        <>
+          {' '}
+          <CodeSpans text={rest} />
+        </>
+      )}
+      {rest && (
+        <div>
+          <Button
+            variant="quiet"
+            size="sm"
+            className="-ml-2.5 mt-0.5"
+            aria-expanded={open}
+            data-testid="analytic-description-toggle"
+            onClick={() => setOpen((v) => !v)}
+          >
+            {open ? 'Hide the rest of the description' : 'Show the whole description'}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -461,23 +687,43 @@ function Cell({
   value,
   sub,
   title,
+  wide = false,
 }: {
   label: string;
   value: string;
   sub?: string;
   title?: string;
+  /** Two columns of the ledger, for a figure with words. */
+  wide?: boolean;
 }) {
   return (
     <div
       data-testid={`ledger-${label.toLowerCase().replace(/[^a-z]+/g, '-').replace(/^-|-$/g, '')}`}
-      className="rounded-panel border border-border bg-surface-2/40 px-3 py-2"
+      // A cell of the ledger is a figure with its label, with no box: a
+      // panel holds dividers and whitespace (spec, one border depth).
+      className={`border-l border-border-2 py-1 pl-3${wide ? ' col-span-2' : ''}`}
       title={title}
     >
-      <div className="text-[10.5px] font-semibold uppercase tracking-[.05em] text-faint">
+      <div className="text-meta text-dim">
         {label}
       </div>
-      <div className="mt-1 text-[17px] font-semibold leading-none tabular-nums">{value}</div>
-      {sub && <div className="mt-1 text-[11px] text-dim">{sub}</div>}
+      {/* A word in the slot of a figure reads as a dim word, and a figure
+          reads in the numeral weight (review 2026-12-06, hunt-w13). */}
+      {/* A figure with words, such as "0 new · 0 seen again", reads one size
+          smaller, so it holds one line. */}
+      <div
+        data-kind={/\d/.test(value) ? 'figure' : 'word'}
+        className={
+          !/\d/.test(value)
+            ? 'mt-1 text-meta text-dim'
+            : /[a-z]/i.test(value)
+              ? 'mt-1 text-body font-semibold tabular-nums'
+              : 'mt-1 text-lead font-semibold leading-tight tabular-nums'
+        }
+      >
+        {value}
+      </div>
+      {sub && <div className="mt-1 text-micro text-dim">{sub}</div>}
     </div>
   );
 }
@@ -541,7 +787,7 @@ export function nothingObserved(detail: AnalyticDetail, sweep: SweepFacts | null
   if (sweep && state === 'blind') {
     return (
       `The last run ${ago(sweep.at)} matched nothing that this analytic reads. ` +
-      `The telemetry is absent. ${tail}`
+      `The grid holds no event of that type. ${tail}`
     );
   }
   if (sweep && state === 'unmeasured') {
@@ -632,7 +878,7 @@ function Body({
   return (
     <div className="flex flex-col gap-4 p-4">
       <div>
-        <div className="text-[12px] text-dim">
+        <div className="text-meta text-dim">
           {/* The words of the filters (C6). "shipped · live · match analytic ·
               scope: host" needed the manual. */}
           <span title={detail.tier === 'local' ? CHIP_LOCAL : CHIP_SHIPPED}>
@@ -642,9 +888,9 @@ function Body({
           {methodWord(detail.evaluator)} · {detail.level} · applies to:{' '}
           {appliesWord(detail.scope_kind)}
         </div>
-        <div className="mt-1.5 text-[13px] text-text-2">{detail.description}</div>
+        <Description text={detail.description} />
         {detail.no_benign_baseline && (
-          <div className="mt-1.5 text-[11.5px] text-dim" title={CHIP_NO_BENIGN_BASELINE}>
+          <div className="mt-1.5 text-meta text-dim" title={CHIP_NO_BENIGN_BASELINE}>
             no benign baseline
           </div>
         )}
@@ -652,14 +898,14 @@ function Body({
             approves it to live after the shadow week" and the drawer named
             no date (W9). */}
         {detail.status === 'shadow' && shadowRecordOf(detail) && (
-          <div data-testid="analytic-shadow-week" className="mt-1.5 text-[11.5px] text-dim">
+          <div data-testid="analytic-shadow-week" className="mt-1.5 text-meta text-dim">
             {shadowRecordLine(shadowRecordOf(detail) as ShadowRecord)}
           </div>
         )}
         {detail.held_by_system ? (
           <div
             data-testid="analytic-held"
-            className="mt-2 rounded-panel border px-3 py-2 text-[12px]"
+            className="mt-2 rounded-panel border px-3 py-2 text-meta"
             style={{ borderColor: 'rgba(210,153,34,.45)' }}
             title={CHIP_HELD_BY_SYSTEM}
           >
@@ -674,7 +920,7 @@ function Body({
           </div>
         ) : (
           detail.reason && (
-            <div className="mt-1.5 text-[11.5px] text-dim">Reason on record: {detail.reason}</div>
+            <div className="mt-1.5 text-meta text-dim">Reason on record: {detail.reason}</div>
           )
         )}
         <AnalyticPins
@@ -690,23 +936,32 @@ function Body({
         <button
           type="button"
           onClick={() => setSpecOpen((v) => !v)}
-          className="text-[11.5px] font-semibold text-accent hover:underline"
+          className="text-meta font-semibold text-accent hover:underline"
         >
           {specOpen ? 'Hide definition' : 'Show definition'}
         </button>
         {specOpen && (
-          <pre className="mt-1.5 max-h-[280px] overflow-auto rounded-panel border border-border bg-surface-2/40 p-2.5 font-mono text-[11px] leading-[1.5] text-text-2">
+          <pre className="mt-1.5 max-h-[280px] overflow-auto rounded-panel border border-border bg-surface-2/40 p-2.5 font-mono text-micro leading-[1.5] text-text-2">
             {detail.spec_text}
           </pre>
         )}
       </div>
 
       <div>
-        <div className="mb-2 text-[13px] font-semibold">Outcome ledger · last 30 days</div>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div className="mb-2 text-body font-semibold">Outcome ledger · last 30 days</div>
+        <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+          {/* The three numbers of every surface (WI2). The heading states
+              the window of the ledger. */}
+          {/* "0 new · 0 seen again" wrapped in one column of the ledger
+              (review 2026-12-06, hunt-w13). The cell takes two columns. */}
           <Cell
-            label="Observations"
-            value={String(ledger.observations)}
+            label="Hits"
+            wide={typeof ledger.seen_again === 'number'}
+            value={
+              typeof ledger.seen_again === 'number'
+                ? windowHitWords({ new: ledger.observations, seen_again: ledger.seen_again })
+                : String(ledger.observations)
+            }
             sub={plural(ledger.entities, 'entity', 'entities')}
             title={LEDGER_OBSERVATIONS}
           />
@@ -748,37 +1003,37 @@ function Body({
       <div>
         {/* An analytic scoped to user accounts linked every account to the
             host dossier, which is keyed on an address and cannot hold one. */}
-        <div className="mb-1.5 text-[13px] font-semibold">Recent observations · by entity</div>
+        <div className="mb-1.5 text-body font-semibold">Recent observations · by entity</div>
         {detail.recent.length === 0 ? (
-          <div data-testid="analytic-nothing-observed" className="text-[12px] text-dim">
+          <div data-testid="analytic-nothing-observed" className="text-meta text-dim">
             {nothingObserved(detail, sweep)}
           </div>
         ) : (
           <ul className="divide-y divide-border-faint">
             {detail.recent.map((r) => (
-              <li key={r.entity} className="flex flex-wrap items-center gap-2 py-1.5 text-[12.5px]">
+              <li key={r.entity} className="flex flex-wrap items-center gap-2 py-1.5 text-body">
                 <Link
                   to={entityPath(detail.scope_kind, r.entity)}
-                  className="font-mono text-[12px] font-semibold text-accent hover:underline"
+                  className="font-mono text-meta font-semibold text-accent hover:underline"
                 >
                   {r.entity}
                 </Link>
                 {/* Observations, the unit the ledger counts. "seen 7 times"
                     sat beside "OBSERVATIONS 5" and counted repeat sightings. */}
                 <span
-                  className="text-[11.5px] text-dim"
+                  className="text-meta text-dim"
                   title="Observations this analytic wrote on this entity in the last 30 days."
                 >
                   {plural(r.count, 'observation')}
                 </span>
-                <span className="text-[11.5px] text-dim" title={timeTitle(r.last)}>
+                <span className="text-meta text-dim" title={timeTitle(r.last)}>
                   · {ago(r.last)}
                 </span>
                 {r.lead_id !== null && (
                   <Link
                     to={`/leads/${r.lead_id}`}
                     title={CHIP_IN_LEAD}
-                    className="rounded-chip border border-border-strong px-1.5 py-px text-[10.5px] text-accent hover:underline"
+                    className="rounded-chip border border-border-strong px-1.5 py-px text-micro text-accent hover:underline"
                   >
                     in lead {r.lead_id}
                   </Link>
@@ -790,19 +1045,19 @@ function Body({
       </div>
 
       <div>
-        <div className="mb-1.5 text-[13px] font-semibold">Versions</div>
+        <div className="mb-1.5 text-body font-semibold">Versions</div>
         {detail.versions.length === 0 ? (
-          <div className="text-[12px] text-dim">
+          <div className="text-meta text-dim">
             This analytic has no status change on record. It has always been {detail.status}.
           </div>
         ) : (
           <ul data-testid="analytic-versions" className="divide-y divide-border-faint">
             {numberedVersions(detail.versions).map(({ version: v, number }, i) => (
-              <li key={`${v.at}-${i}`} className="flex flex-wrap items-center gap-2 py-1.5 text-[12px]">
-                <span className="font-mono text-[11.5px] text-dim" title={timeTitle(v.at)}>
+              <li key={`${v.at}-${i}`} className="flex flex-wrap items-center gap-2 py-1.5 text-meta">
+                <span className="font-mono text-meta text-dim" title={timeTitle(v.at)}>
                   {ago(v.at)}
                 </span>
-                <span className="font-mono text-[11.5px] text-faint" title={CHIP_VERSION}>
+                <span className="font-mono text-meta text-faint" title={CHIP_VERSION}>
                   v{number}
                 </span>
                 <span className="text-text-2">
@@ -813,7 +1068,7 @@ function Body({
                 {v.who === CATALOG_ACTOR ? (
                   <span
                     data-testid="version-shipped"
-                    className="rounded-chip border border-border-strong px-1.5 py-px text-[10.5px] text-dim"
+                    className="rounded-chip border border-border-strong px-1.5 py-px text-micro text-dim"
                     title={CHIP_SHIPPED_IN_SHADOW}
                   >
                     shipped in shadow
@@ -822,7 +1077,7 @@ function Body({
                   v.system && (
                     <span
                       data-testid="version-system"
-                      className="rounded-chip border px-1.5 py-px text-[10.5px] text-warn"
+                      className="rounded-chip border px-1.5 py-px text-micro text-warn"
                       style={{ borderColor: 'rgba(210,153,34,.45)' }}
                       title={CHIP_SYSTEM_CHANGE}
                     >
@@ -832,21 +1087,21 @@ function Body({
                 )}
                 {/* The chip already says soc-ai on a system row. */}
                 {!(v.system && v.who !== CATALOG_ACTOR) && (
-                  <span data-testid="version-actor" className="text-[11.5px] text-dim">
+                  <span data-testid="version-actor" className="text-meta text-dim">
                     {actorWord(v.who)}
                   </span>
                 )}
-                {v.why && <span className="text-[11.5px] text-dim">"{v.why}"</span>}
+                {v.why && <span className="text-meta text-dim">"{v.why}"</span>}
                 {v.has_receipts && (
                   <span
-                    className="rounded-chip border border-border-strong px-1.5 py-px text-[10.5px] text-dim"
+                    className="rounded-chip border border-border-strong px-1.5 py-px text-micro text-dim"
                     title="This row stores the evidence for this decision."
                   >
                     evidence
                   </span>
                 )}
                 {(v.evidence?.breaches ?? []).length > 0 && (
-                  <div data-testid="version-evidence" className="basis-full pl-1 text-[11px] text-dim">
+                  <div data-testid="version-evidence" className="basis-full pl-1 text-micro text-dim">
                     {(v.evidence?.breaches ?? []).map((breach, j) => (
                       <div key={`${breach.rule}-${j}`}>{breachLine(breach)}</div>
                     ))}
@@ -909,10 +1164,10 @@ export function AnalyticDrawer({
               same from the title alone, and the id is what an objective and a
               CLI call take. */}
           <span className="min-w-0 flex-1">
-            <span className="block break-words text-[13.5px] font-semibold">
+            <span className="block break-words text-body font-semibold">
               {data?.title ?? analyticId ?? ''}
             </span>
-            <span data-testid="analytic-id" className="block break-all font-mono text-[11px] text-faint">
+            <span data-testid="analytic-id" className="block break-all font-mono text-micro text-faint">
               {analyticId ?? ''}
             </span>
           </span>
@@ -924,18 +1179,37 @@ export function AnalyticDrawer({
               failedRuns={failedRunsOf(sweep)}
             />
           )}
+          {/* The drawer closed on Escape and on the scrim only. A visible
+              control closes it too (review 2026-12-06, hunt-w13). */}
+          <Button
+            variant="quiet"
+            size="sm"
+            aria-label="Close"
+            title="Close the analytic"
+            data-testid="analytic-drawer-close"
+            onClick={onClose}
+            icon={<X size={14} />}
+            className="-mr-2 flex-none px-1.5"
+          />
         </div>
       }
     >
-      {/* What an analytic is, under the title. The drawer is where an analytic
-          is judged, and it never said what one was. */}
-      <Definition of="analytic" className="border-b border-border px-4 py-2.5" />
       {!data ? (
-        <div className="p-4 text-[12.5px] text-dim">
+        <div className="p-4 text-body text-dim">
           {detail.error ? 'Could not read the analytic.' : <LoadingInline>Reading the analytic</LoadingInline>}
         </div>
       ) : (
-        <Body detail={data} onChanged={changed} sweep={sweep} />
+        <>
+          <Body detail={data} onChanged={changed} sweep={sweep} />
+          {/* What an analytic is, at the end of the drawer. The drawer is
+              where an analytic is judged, and it never said what one was. The
+              sentence came before the analytic itself (review 2026-12-06,
+              hunt-14). It renders with the analytic, so the first focus of
+              the drawer never lands on its link. */}
+          <div className="border-t border-border-2 px-4 py-2.5">
+            <Definition of="analytic" className="max-w-[80ch]" />
+          </div>
+        </>
       )}
     </Drawer>
   );

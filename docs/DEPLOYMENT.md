@@ -1,15 +1,15 @@
 # Deployment
 
-> **This page is the systemd path, without Docker.** Most users want the guided
+> **This page is the systemd path, without Docker.** Most operators want the guided
 > `./setup.sh` installer or the container path in [DOCKER.md](DOCKER.md). Start
-> there, unless you need a bare rsync, systemd and uv deploy. This guide installs
+> there, unless the install needs a bare rsync, systemd and uv deploy. This guide installs
 > soc-ai under a system user, with a hardened systemd unit and a uv-managed venv.
 
 This is the end-to-end deployment guide for soc-ai against a Security Onion
 3.x grid. The procedure produces a working install on a fresh VM in 30 minutes
 or less.
 
-> **The addresses below are example values. Substitute your own.** The
+> **The addresses below are example values. Substitute the real addresses.** The
 > `203.0.113.x` and `198.51.100.x` addresses are RFC 5737 documentation ranges.
 > `<soc-ai-host>`, `<so-host>` and `<vm-host>` are placeholders.
 
@@ -49,22 +49,22 @@ The install has this layout:
 ## 1. Prerequisites
 
 - **A VM** that runs Fedora 43, or any modern Linux, with sudo. The v1 lab used
-  4 vCPU, 8 GB RAM and 20 GB disk. Adjust that for your concurrent
+  4 vCPU, 8 GB RAM and 20 GB disk. Adjust that for the expected concurrent
   investigation load.
 - **Network reachability** from the soc-ai VM to:
   - Port `:9200` on the SO manager, for Elasticsearch
   - Port `:443` on the SO manager, for the web UI and Kratos
   - The HTTPS endpoint of the LiteLLM gateway
   - An embeddings model on the gateway, `RAG_EMBED_MODEL`. This one is optional.
-    Add it if you want semantic runbook search in addition to the built-in
+    Add this model for semantic runbook search in addition to the built-in
     keyword ranking.
-- **Security Onion 3.0.0** with an analyst account whose password you know. The SO
-  grid does not create this account for soc-ai. Create it in SOC under
+- **Security Onion 3.0.0** with an analyst account and a known password for that account.
+  The SO grid does not create this account for soc-ai. Create the account in SOC under
   Administration → Users. [SECURITY-ONION-SETUP.md](SECURITY-ONION-SETUP.md) states
   the privileges that the account needs.
 - **A LiteLLM gateway** with the analyst model alias `soc-ai-analyst`
-  configured. You can also set `ANALYST_MODEL` to any model that the gateway
-  serves. You need a bearer token for the gateway.
+  configured. `ANALYST_MODEL` can also name any model that the gateway
+  serves. Access to the gateway needs a bearer token.
 
 ---
 
@@ -110,7 +110,7 @@ uv sync  # populates /opt/soc-ai/.venv
 
 ## 3. Configuration
 
-Copy `.env.example` to `.env`. Then fill it in:
+Copy `.env.example` to `.env`. Then fill in the file:
 
 ```ini
 # --- Security Onion grid -----------------------------------------------
@@ -208,8 +208,8 @@ sudo chmod 640 key.pem cert.pem
 sudo chgrp soc-ai key.pem cert.pem
 ```
 
-In production, replace it with a certificate from your internal CA or from Let's
-Encrypt.
+In production, replace the self-signed certificate with a certificate from an internal CA
+or from Let's Encrypt.
 
 For a browser-trusted certificate with renewal, run Caddy on the host in front of soc-ai.
 In `/opt/soc-ai/.env`, leave `SOC_AI_TLS_CERT` and `SOC_AI_TLS_KEY` blank. Set
@@ -219,7 +219,7 @@ on `127.0.0.1:8443`. Copy the `Caddyfile` from the repository root to
 `{$SOC_AI_CADDY_TLS}` with the `tls` directive, or delete that line. Change
 `reverse_proxy soc-ai:8443` to `reverse_proxy 127.0.0.1:8443`. Then run
 `sudo systemctl reload caddy`. See [DOCKER.md](DOCKER.md), TLS paths, for the `tls`
-choices. For an ACME CA of your own, copy the `acme_ca` snippet from the `Caddyfile` too.
+choices. For an ACME CA of the operator, copy the `acme_ca` snippet from the `Caddyfile` too.
 
 ---
 
@@ -240,12 +240,13 @@ The unit applies the safe hardening set: `PrivateTmp`, `ProtectSystem=full`,
 `scripts/systemd/soc-ai.service` for the full list and the rationale.
 
 The unit sets `UMask=0077`, so only the service user can read a file that the service makes.
-The SQLite store holds the password hashes. soc-ai makes the store file and its WAL files mode
-0600 and the data directory mode 0700. It also tightens an older 0644 store when it opens it.
+The SQLite store holds the password hashes. soc-ai makes the store file and the WAL files of the
+store mode 0600, and the data directory mode 0700. soc-ai also tightens an older 0644 store when
+soc-ai opens that store.
 A copy of the unit from an older release has no `UMask` line. Copy the unit again after an
 update, then run `sudo systemctl daemon-reload`.
 
-> **Do not use `ProtectSystem=strict`.** It makes /opt read-only. That breaks
+> **Do not use `ProtectSystem=strict`.** That setting makes /opt read-only. That breaks
 > the symlink-based venv layout of uv.
 
 ---
@@ -263,8 +264,8 @@ sudo firewall-cmd --reload
 
 Run this step one time. The default SO `analyst` role lacks `auto_configure` and
 `create_index` on `soc-ai-audit-*`. As a result, every audit write from soc-ai
-fails with a 403. You can verify that in `journalctl -u soc-ai`. A read-only
-investigation still completes, without its forensic trail. soc-ai aborts a write.
+fails with a 403. `journalctl -u soc-ai` shows that failure. A read-only
+investigation still completes, with no forensic trail. soc-ai aborts a write.
 
 soc-ai ships with `AUDIT_FAIL_CLOSED=true`. Under that setting, soc-ai aborts every
 acknowledge, escalate-to-case and add-comment until the grant exists. The tool result
@@ -279,27 +280,27 @@ ssh <admin>@<so-manager> 'sudo bash -s' \
   < /opt/soc-ai/scripts/setup-audit-index.sh
 ```
 
-The script grants the missing privileges to the `analyst` role. It also
+The script grants the missing privileges to the `analyst` role. The script also
 creates today's audit index.
 
 ---
 
 ## 8. Reasoning trace on the gateway
 
-**This optional section applies only if your gateway serves a reasoning model that
+**This optional section applies only if the gateway serves a reasoning model that
 emits `<think>`.** The setup is specific to the model. soc-ai carries the `<think>`
 traces of a model into the SSE stream as `model_response.reasoning_trace` payloads. If
-your `ANALYST_MODEL` emits no reasoning, skip this section. soc-ai works without it.
+the `ANALYST_MODEL` emits no reasoning, skip this section. soc-ai works without the trace.
 
-To turn it on, configure the LiteLLM and vLLM gateway to split `<think>` into the
+To turn on the trace, configure the LiteLLM and vLLM gateway to split `<think>` into the
 `reasoning_content` field on the response. Set these:
 
 - The vLLM serving arguments `--enable-reasoning --reasoning-parser <parser>`.
-  `<parser>` must match the reasoning model that you serve. Each model family has
-  its own parser, so check the `--reasoning-parser` choices in your vLLM build.
+  `<parser>` must match the served reasoning model. Each model family has a
+  separate parser, so check the `--reasoning-parser` choices in the local vLLM build.
 - The LiteLLM config key `merge_reasoning_content_in_choices: false`.
 
-Verify it with a direct curl:
+Verify the split with a direct curl:
 
 ```bash
 curl -ks -X POST "$LITELLM_BASE_URL/v1/chat/completions" \
@@ -311,7 +312,7 @@ curl -ks -X POST "$LITELLM_BASE_URL/v1/chat/completions" \
   | jq '.choices[0].message | {reasoning_content, content}'
 ```
 
-If `reasoning_content` is not empty, soc-ai picks it up automatically.
+If `reasoning_content` is not empty, soc-ai picks up the field automatically.
 
 ---
 
@@ -339,12 +340,13 @@ Create a token in the console under Settings → API tokens. Without a token, `h
 and `triage` get a 401, and the CLI prints a one-line reminder of the fix.
 
 With `API_AUTH_REQUIRED=false`, the doctor row "authentication" lists the addresses that listen
-on `SOC_AI_PORT`. The doctor reads them from `/proc/net/tcp` and `/proc/net/tcp6`. A listener on
-an address other than loopback reads WARN, because another host can call the API with no login.
+on `SOC_AI_PORT`. The doctor reads the addresses from `/proc/net/tcp` and `/proc/net/tcp6`. A
+listener on an address other than loopback reads WARN, because another host can call the API with
+no login.
 The start log line names the bind only under `soc-ai serve`. Under the systemd unit and the
 container, uvicorn holds the bind. The line then says "The bind is the server's".
 
-A sample of a successful SSE transcript follows. It comes from alert
+A sample of a successful SSE transcript follows. The transcript comes from alert
 KDG7CZ4BVBs3R9hXQbPY, with verdict=false_positive and confidence=0.7:
 
 ```
@@ -367,8 +369,8 @@ done           recommended_count=1 rounds=1
 
 ### First sign-in and admin recovery
 
-Sign in as `admin` with the bootstrap password. Then change it in the account
-menu with **Change password**. Until you change it, the doctor row
+Sign in as `admin` with the bootstrap password. Then change the password in the account
+menu with **Change password**. Until that change, the doctor row
 `admin password` is WARN. The doctor reads the sidecar file and
 `BOOTSTRAP_ADMIN_PASSWORD` in `.env` for that check.
 
@@ -380,10 +382,10 @@ uv run soc-ai users reset-password admin
 docker compose exec soc-ai soc-ai users reset-password admin
 ```
 
-The command prints a new random password once. It ends every session of the
+The command prints a new random password once. The command ends every session of the
 account and revokes the API tokens that the account created. Sign in with the
-new password, then change it. A locked username unlocks after 5 minutes.
-`soc-ai users list` prints each account with its role and state.
+new password, then change the password. A locked username unlocks after 5 minutes.
+`soc-ai users list` prints each account with the role and the state of the account.
 
 ---
 
@@ -391,9 +393,9 @@ new password, then change it. A locked username unlocks after 5 minutes.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `audit log write failed (event dropped) … indices:admin/auto_create … unauthorized for [analyst]` | The audit-index role grant is missing. `AUDIT_FAIL_CLOSED=true` is the default. Under it, soc-ai aborts every ack, escalate and comment until the grant exists. | Run `scripts/setup-audit-index.sh` on the SO manager. |
-| `ContextWindowExceededError … input_tokens 65537` | The accumulated tool results exceeded the 64K serving window. | Lower `AGENT_TOOL_CALLS_LIMIT`. Its default is 25. Or raise `SYNTHESIS_CONFIDENCE_FLOOR`, so the retask happens later. |
-| "writes fail with `Kratos login flow init failed`" | The Kratos auth prefix is wrong for SO 3.0. | Set `SO_KRATOS_PATH_PREFIX=/auth`. That is the default. A write uses the SO web API and the Kratos session. It does not use the Connect API. |
+| `audit log write failed (event dropped) … indices:admin/auto_create … unauthorized for [analyst]` | The audit-index role grant is missing. `AUDIT_FAIL_CLOSED=true` is the default. Under that setting, soc-ai aborts every ack, escalate and comment until the grant exists. | Run `scripts/setup-audit-index.sh` on the SO manager. |
+| `ContextWindowExceededError … input_tokens 65537` | The accumulated tool results exceeded the 64K serving window. | Lower `AGENT_TOOL_CALLS_LIMIT`. The default is 25. Or raise `SYNTHESIS_CONFIDENCE_FLOOR`, so the retask happens later. |
+| "writes fail with `Kratos login flow init failed`" | The Kratos auth prefix is wrong for SO 3.0. | Set `SO_KRATOS_PATH_PREFIX=/auth`. That is the default. A write uses the SO web API and the Kratos session. A write does not use the Connect API. |
 | `TypeError: Failed to fetch` on the first page load of the console | The browser does not trust the self-signed certificate of section 4. | Open `https://<soc-ai-host>:8443/healthz` once in the same browser. Accept the certificate warning. Load the console again. |
 | The service does not start after a code update | The venv is out of sync. | `cd /opt/soc-ai && uv sync && sudo systemctl restart soc-ai`. |
 
@@ -425,14 +427,14 @@ ssh soc-ai@<vm-host> '
 
 ## 12. Authentication notes
 
-soc-ai authenticates to ES directly with the analyst basic-auth credentials. It
+soc-ai authenticates to ES directly with the analyst basic-auth credentials. soc-ai
 needs no separate ES service account.
 
 The write tools are `ack_alert`, `escalate_to_case`, `add_case_comment`,
-`open_finding_case` and `open_campaign_case`. They
+`open_finding_case` and `open_campaign_case`. The write tools
 go through the Security Onion web API with the analyst's Kratos session
-cookie. They use the same always-available routes that the SO web UI itself
-uses:
+cookie. The write tools use the same always-available routes as the SO web
+UI:
 
 | Tool | Routes |
 | --- | --- |
@@ -440,21 +442,21 @@ uses:
 | `escalate_to_case` | `POST /api/case/` then `POST /api/case/events` |
 | `add_case_comment` | `POST /api/case/comments` |
 
-These routes work on an OSS grid. They do not need the licensed Connect API.
+These routes work on an OSS grid. These routes do not need the licensed Connect API.
 The `/connect/*` paths of that API are an nginx alias for `/api/*`. A grid
-without the `api` feature never serves them. SO 3.0.0 mounts Kratos under
-`/auth/...`. The default `SO_KRATOS_PATH_PREFIX=/auth` matches it.
+without the `api` feature never serves these paths. SO 3.0.0 mounts Kratos under
+`/auth/...`. The default `SO_KRATOS_PATH_PREFIX=/auth` matches that mount.
 
 soc-ai still accepts `SO_CLIENT_ID` and `SO_CLIENT_SECRET` for an environment
-that prefers Connect API OAuth on an SO Pro grid with Hydra. They are optional.
-The default web-API path covers ack, escalate and comment without
+that prefers Connect API OAuth on an SO Pro grid with Hydra. These two settings are
+optional. The default web-API path covers ack, escalate and comment without
 SO Pro. See [SECURITY-ONION-SETUP.md](SECURITY-ONION-SETUP.md) for the full
-account and role breakdown. It covers the `soc-ai-audit-*` Elasticsearch write
+account and role breakdown. That page covers the `soc-ai-audit-*` Elasticsearch write
 grant. Under `AUDIT_FAIL_CLOSED=true`, ack and escalate depend on that grant.
 
 ### Reverse proxy and `PROXY_TRUSTED_IPS`
 
-If you put a reverse proxy in front of soc-ai, set `PROXY_TRUSTED_IPS` to the IP
+With a reverse proxy in front of soc-ai, set `PROXY_TRUSTED_IPS` to the IP
 addresses of the proxy. nginx, Caddy and Traefik are examples of such a proxy. An
 example value is `PROXY_TRUSTED_IPS=203.0.113.10`. `PROXY_TRUSTED_IPS` takes addresses
 and CIDR blocks.
@@ -472,10 +474,10 @@ directly.
 
 ## 13. PostgreSQL
 
-soc-ai keeps its store in SQLite by default. SQLite has one writer. At corporate scale, the
+soc-ai keeps the store in SQLite by default. SQLite has one writer. At corporate scale, the
 scheduler, the sweeps and the console contend for that writer. Set `SOC_AI_DATABASE_URL` to keep
-the store in PostgreSQL. The same migration chain builds both stores, and soc-ai runs it at each
-start on both.
+the store in PostgreSQL. The same migration chain builds both stores, and soc-ai runs the chain at
+each start on both.
 
 ### Differences from SQLite
 
@@ -491,14 +493,15 @@ start on both.
 | Start order | None | soc-ai waits up to 60 s for the server to accept connections |
 
 The data directory still holds the decision-record signing key, the pinned sensor
-`known_hosts` and the bootstrap credential. Keep it on a persistent disk.
+`known_hosts` and the bootstrap credential. Keep the data directory on a persistent disk.
 
 ### Requirements
 
 - A PostgreSQL server. CI tests soc-ai on PostgreSQL 17.
-- The asyncpg driver. The container image includes it. On the systemd path, run
+- The asyncpg driver. The container image includes the driver. On the systemd path, run
   `uv sync --extra postgres`.
-- An empty database and a role that owns it. soc-ai creates the tables at the first start.
+- An empty database and a role that owns the database. soc-ai creates the tables at the first
+  start.
 
 ```sql
 CREATE ROLE soc_ai LOGIN PASSWORD 'change-me';
@@ -517,9 +520,9 @@ row shows the URL without the password.
 ### Migration from SQLite to PostgreSQL
 
 `soc-ai store migrate --to <url>` copies every table of the configured store into an empty store.
-It copies in foreign key order and in one transaction. It moves each PostgreSQL sequence past the
-highest copied key. It then counts every table on both sides and reports the counts that the
-target holds. A failure rolls the copy back.
+The command copies in foreign key order and in one transaction. The command moves each
+PostgreSQL sequence past the highest copied key. The command then counts every table on both
+sides and reports the counts that the target holds. A failure rolls the copy back.
 
 1. Stop soc-ai.
 
@@ -534,8 +537,8 @@ target holds. A failure rolls the copy back.
    uv run soc-ai backup --out /var/backups/soc-ai-before-postgres.tar.gz
    ```
 
-3. Create the empty database. Do not start soc-ai on it yet. The first start writes the admin
-   user, and the copy refuses a target that holds rows.
+3. Create the empty database. Do not start soc-ai on that database yet. The first start writes
+   the admin user, and the copy refuses a target that holds rows.
 
 4. Run the copy with `--dry-run`. Put the password in `PGPASSWORD`. The password then stays out of
    the process list and the shell history.
@@ -546,8 +549,9 @@ target holds. A failure rolls the copy back.
      --to postgresql+asyncpg://soc_ai@db.example.test:5432/soc_ai
    ```
 
-   The dry run reads both stores and writes nothing. It prints the rows per table. It also lists
-   each stored value that PostgreSQL refuses. PostgreSQL refuses text longer than its column,
+   The dry run reads both stores and writes nothing. The dry run prints the rows per table. The
+   dry run also lists each stored value that PostgreSQL refuses. PostgreSQL refuses text longer
+   than the column,
    text with a NUL character, an integer outside 32 bits and a row with no parent row. SQLite
    accepts all four. Fix or delete those rows in the SQLite store, then run the dry run again.
 
@@ -566,24 +570,24 @@ target holds. A failure rolls the copy back.
    uv run soc-ai doctor
    ```
 
-7. Keep the SQLite file and the backup until you trust the new store. soc-ai does not read them
-   while `SOC_AI_DATABASE_URL` is set.
+7. Keep the SQLite file and the backup until the new store is trusted. soc-ai does not read
+   the SQLite file or the backup while `SOC_AI_DATABASE_URL` is set.
 
 The command exits with one of three codes:
 
 - 0: the copy finished, or the dry run found nothing that stops the copy.
 - 1: the copy failed. The target then holds no copied row.
-- 2: the command refused to copy. It refuses a URL that it cannot use and a source behind the
-  migration head of this build. It also refuses a target that holds rows and a source value
-  that the target cannot hold.
+- 2: the command refused to copy. The command refuses a URL that the command cannot use and a
+  source behind the migration head of this build. The command also refuses a target that holds
+  rows and a source value that the target cannot hold.
 
 `--from <url>` names another source store.
 
 ### PostgreSQL store backup
 
 `soc-ai backup` and `soc-ai restore` act on a SQLite store only. With `SOC_AI_DATABASE_URL` set,
-both refuse and name `pg_dump`. They would otherwise back up or restore a SQLite file that soc-ai
-no longer reads. Pass `--data-dir` to act on a SQLite store on purpose.
+both refuse and name `pg_dump`. Otherwise the two commands would back up or restore a SQLite
+file that soc-ai no longer reads. Pass `--data-dir` to act on a SQLite store on purpose.
 
 ```bash
 pg_dump --format=custom --file="soc-ai-$(date -u +%Y%m%dT%H%M%SZ).dump" \
@@ -611,5 +615,5 @@ uv run soc-ai store migrate \
   FTS5.
 - Chat memory on PostgreSQL has no text-search index. Each retrieval reads the whole chat
   projection.
-- PostgreSQL refuses text with a NUL character, text longer than its column and an integer
+- PostgreSQL refuses text with a NUL character, text longer than the column and an integer
   outside 32 bits. SQLite stores all three. A write of such a value fails on PostgreSQL.

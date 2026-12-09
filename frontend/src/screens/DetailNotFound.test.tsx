@@ -36,6 +36,7 @@ vi.mock('./Investigation', () => ({
 import {
   ApiError,
   getDossier,
+  getMachine,
   getHostActivity,
   getHunt,
   getHuntChat,
@@ -129,6 +130,18 @@ describe('an unknown id is a calm answer, not an alarm', () => {
     expect(await screen.findByText(/No such host/i)).toBeTruthy();
     expect(screen.queryByText(/Could not load/i)).toBeNull();
     expect(screen.queryByRole('button', { name: /retry/i })).toBeNull();
+    // NEGATIVE CONTROL of the address link below: a bare id offers none.
+    expect(screen.queryByTestId('host-not-found-address')).toBeNull();
+  });
+
+  // Walk 3, objects-x15: /hosts/ip:185.220.101.45 answered "No such host"
+  // with only "Back to Hosts", while the address page exists.
+  it('host: a 404 for an address id offers the address page', async () => {
+    vi.mocked(getDossier).mockImplementation(notFound);
+    vi.mocked(getMachine).mockImplementation(notFound);
+    at('/hosts/ip:185.220.101.45', <HostDetail />, '/hosts/:key');
+    expect(await screen.findByText(/No such host/i)).toBeTruthy();
+    expect(await screen.findByTestId('host-not-found-address')).toHaveAttribute('href', '/entity/185.220.101.45');
   });
 });
 

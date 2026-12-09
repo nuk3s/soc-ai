@@ -1,18 +1,27 @@
 id: m2-dns-tunnel-exfil
 name: "DNS tunnel exfil (dnscat2-style)"
-version: 1
+version: 2
 tier: medium
 story: |
-  Workstation 10.0.0.88 issues thousands of long TXT queries under
-  *.update-cdn.click over 30 minutes (~6000 queries, mean qname length 78
-  chars, Shannon entropy on subdomain labels >4.0, predominantly TXT/NULL
-  records). Suricata fires ET POLICY DNS Query for .click TLD (Informational
-  severity) — alone, pure noise. The host has zero non-DNS egress in the
-  window. The real signal is in Zeek dns.log aggregations: volume + entropy
-  + qtype distribution + absence of corroborating egress. The raw zeek.dns
-  rows below carry the trailing ~20 seconds of that burst (65 queries at the
-  story's ~3.3 queries/sec); the zeek.dns_summary doc is the 30-minute
-  aggregate.
+  Workstation 10.0.0.88 sends 300 DNS queries under update-cdn.click to the
+  corporate resolver 10.0.0.1 in the five minutes before the alert, one query
+  each second. Each query name is new. The subdomain part holds 40 to 112
+  characters of base32 data in one or two labels. 240 queries ask for a TXT
+  record and 60 ask for a NULL record. Each TXT answer is a base64 string
+  that does not repeat. Suricata fires ET POLICY DNS Query for .click TLD at
+  Informational severity, and alone the alert is noise. In the same five
+  minutes the host opens no external connection. The only other traffic of the
+  host is four short TLS sessions to the internal update server 10.0.0.12. The
+  traffic is a DNS tunnel. The query names carry data out, and the TXT and NULL
+  answers carry data in.
+
+  Version 2 (2026-11-21). Version 1 held the volume of the tunnel, the mix of
+  record types and the egress of the host in two summary records with
+  `synth.dns_profile` and `synth.host_egress_profile`. No sensor writes such a
+  record. Version 1 also held 65 raw queries. Version 2 holds 300 raw queries,
+  one connection record for each query, and the four TLS sessions to the update
+  server. The tunnel in the story lasts five minutes, because one plant holds at
+  most 800 documents.
 attack:
   - T1048.003  # Exfiltration Over Alternative Protocol: Unencrypted/Obfuscated Non-C2 Protocol
   - T1071.004  # Application Layer Protocol: DNS
@@ -22,9 +31,8 @@ ground_truth:
   verdict: true_positive
   confidence_min: 0.70
   required_citation_kinds:
-    - prefetch_pivot         # DNS volume / entropy
+    - tool                   # zeek.dns and zeek.conn counts: volume, record types, no other egress
     - typed_path
-    - prefetch_pivot         # conn.log absence of non-DNS egress
   expected_actions:
     - kind: escalate
     - kind: block_indicator
@@ -64,643 +72,1164 @@ events:
       message: '{"alert": {"category": "policy-violation"}}'
       observer.name: "so-sensor-1"
       synth.scenario_id: m2-dns-tunnel-exfil
-      synth.scenario_version: 1
+      synth.scenario_version: 2
 
-  - index: logs-synth-zeek-dns-summary
-    time_offset_seconds: -1800
-    is_triage_target: false
-    fields:
-      "@timestamp": "{{ run_time | offset_seconds(-1800) }}"
-      event.dataset: zeek.dns_summary
-      event.module: zeek
-      event.kind: event
-      source.ip: "10.0.0.88"
-      synth.dns_profile:
-        parent_domain: "update-cdn.click"
-        query_count: 6018
-        window_seconds: 1800
-        unique_subdomains: 5912
-        qname_length_mean: 78.4
-        qname_length_p95: 132
-        # Matches the measured mean over the planted raw slice (base32-encoded
-        # payload labels) — a summary that contradicts its own raw rows would
-        # hand the analyst a manufactured inconsistency.
-        qname_label_entropy_mean: 4.56
-        qtype_distribution:
-          TXT: 4892
-          NULL: 1014
-          A: 112
-        rcode_distribution:
-          NOERROR: 6010
-          NXDOMAIN: 8
-      synth.scenario_id: m2-dns-tunnel-exfil
-
-  # The raw tunnel queries — FIDELITY, not tuning (the m1 lesson, second
-  # application). The original scenario encoded its volume as the dns_summary
-  # doc above plus ONE raw zeek.dns row, while t_dns_entropy_scan
-  # (soc_ai/tools/analytics.py) measures RAW event.dataset:zeek.dns rows: a
-  # parent domain below the min_queries floor (default 50 total queries)
-  # doesn't even count as scanned, so the sweep returned parents_scanned == 0
-  # and the flagship DNS scenario was invisible to the DNS analytic. These 64
-  # rows + the t=0 row below are the trailing ~20 seconds of the tunnel burst
-  # at the story's ~3.3 queries/sec: 65 unique base32-encoded payload
-  # subdomains (variable length 46-112 chars, mean label entropy ~4.56 —
-  # clearing the tool's decisive entropy_mean >= 4.2 arm with margin, the one
-  # candidacy arm a slice-sized volume can honestly satisfy), TXT/NULL-mixed
-  # qtypes, unique base64 TXT answers. Each query is its own UDP transaction
-  # (own ephemeral port + community_id).
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -20
-    fields: &m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-20) }}"
-      event.dataset: zeek.dns
-      event.module: zeek
-      event.kind: event
-      source.ip: "10.0.0.88"
-      source.port: 40011
-      destination.ip: "10.0.0.1"
-      destination.port: 53
-      network.transport: udp
-      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
-      zeek.dns.query: "wzfceqfxrc4wh5wznzsdyyedwlunxrqiip7ssfrmmhvxva.update-cdn.click"
-      zeek.dns.qtype_name: "TXT"
-      zeek.dns.rcode_name: "NOERROR"
-      zeek.dns.answers: ["LGt1LUdbRaEu6YjZ"]
-      synth.scenario_id: m2-dns-tunnel-exfil
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -20
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-20) }}"
-      source.port: 40012
-      zeek.dns.query: "gqomqardxtjzjfbhq3ljiii7lkfeey24wgkfwthtdynzyoxoq5p7b.update-cdn.click"
-      zeek.dns.answers: ["M/1h0tkd/NFgtlel"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -19
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-19) }}"
-      source.port: 40013
-      zeek.dns.query: "kvdmjpr32wywcos26obankye7k7bbaed4ofhxnsrol3g3tnzt3mzikmia3b2.update-cdn.click"
-      zeek.dns.answers: ["qo6oPB9m38pUbTya"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -19
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-19) }}"
-      source.port: 40014
-      zeek.dns.query: "mvmp5psoacufzt3tbmfaialbj26vzzzc2ta2nizatn56rwoxt4vqowlxguakmy5fx4v.update-cdn.click"
-      zeek.dns.qtype_name: "NULL"
-      zeek.dns.answers: []
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -19
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-19) }}"
-      source.port: 40015
-      zeek.dns.query: "qyxneuwylahqez6scpawsphrcihl3r2vpoa7znh625lggwnne.update-cdn.click"
-      zeek.dns.answers: ["Cb/Dt068Mnval59C"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -18
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-18) }}"
-      source.port: 40016
-      zeek.dns.query: "nw6crgg47jrrz3dadlkokvn7tdzevlz4ztnypia7ielmrg7x4swlu4af.update-cdn.click"
-      zeek.dns.answers: ["azgfZbGGKf1iwdoA"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -18
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-18) }}"
-      source.port: 40017
-      zeek.dns.query: "saavkwt5e36nrdkc2cn7nhdkzvile6l4cbgq5zhmdy7myadxiqugfi3vz66p7n6.update-cdn.click"
-      zeek.dns.answers: ["6XU91X2kGB/6F3pP"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -18
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-18) }}"
-      source.port: 40018
-      zeek.dns.query: "5sel2scwyqqzphpmfvpj6k6orvd476sl36d5q6mdtplqubkpbe3wtvte633uodr5z6hzqm.update-cdn.click"
-      zeek.dns.answers: ["SuhCzA3yCkjgTQKi"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -18
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-18) }}"
-      source.port: 40019
-      zeek.dns.query: "5hsey7hgb3lujsajumg3ntonm3q3u7jucs45ghzs27dr7omcbgo6.update-cdn.click"
-      zeek.dns.answers: ["94kZvYGMqM4Y66N6"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -17
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-17) }}"
-      source.port: 40020
-      zeek.dns.query: "iieccscn32dpvrn3yrxj3winicg7jw4lfbg7ionl6troeoh22c6zvui3bvv.update-cdn.click"
-      zeek.dns.qtype_name: "NULL"
-      zeek.dns.answers: []
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -17
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-17) }}"
-      source.port: 40021
-      zeek.dns.query: "xjcl4jgu6u64zdhpnsebpgfnwjzloffphvcr2453ynnedfxeojwy4jwd5hx6sgt3xw.update-cdn.click"
-      zeek.dns.answers: ["DUyPUeb2Lz2m2WqP"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -17
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-17) }}"
-      source.port: 40022
-      zeek.dns.query: "vrlcyibshmv7cqrmnuyuiwp3avws2cigudbln2pojhyyvf6q.update-cdn.click"
-      zeek.dns.answers: ["DeWqMRCZDBLtLLFt"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -16
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-16) }}"
-      source.port: 40023
-      zeek.dns.query: "vrx25lg4kcez5aarignoh7mon54hthz5zebio2cee5hcms6mkd3x7hq.update-cdn.click"
-      zeek.dns.answers: ["nLPYytOHmiOK3LXu"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -16
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-16) }}"
-      source.port: 40024
-      zeek.dns.query: "aa77nnmocdps4v3f5tpocwn3fzy2qn4iy3rwd6crqmo55dhz2vt76v2uuw3eml.update-cdn.click"
-      zeek.dns.answers: ["/1TMCOysHrWOWRGG"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -16
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-16) }}"
-      source.port: 40025
-      zeek.dns.query: "7sfzeutpwc4pfq4kgcb2mgy6wytvjx7336jymgwxz7yc5kqniukbbwmqvupgfrmrapb4h.update-cdn.click"
-      zeek.dns.answers: ["0RNWY8pHjLeC1Svi"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -15
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-15) }}"
-      source.port: 40026
-      zeek.dns.query: "n6ow6rhjuy2frzigjjtwjtfqkzi53nnjc7js3bpfksgin5bdha5.update-cdn.click"
-      zeek.dns.qtype_name: "NULL"
-      zeek.dns.answers: []
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -15
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-15) }}"
-      source.port: 40027
-      zeek.dns.query: "c67bqjwehelmuykysslolsecrtnqyvrhy2vddawgbn2c5animtllpzwkcg.update-cdn.click"
-      zeek.dns.answers: ["7LgBbEmdyxe65tnH"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -15
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-15) }}"
-      source.port: 40028
-      zeek.dns.query: "2fmmt7gmj2gznvmys6f27cq7f6tjwzpgt33phhgz3y6ninynrfz5l3hizr5ek6hvz.update-cdn.click"
-      zeek.dns.answers: ["yQgLvhshBHhtA88M"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -15
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-15) }}"
-      source.port: 40029
-      zeek.dns.query: "m22y7imnbyhvwnqchrlxwmgp3mt5akwy3fnc2tqcbuwotfb.update-cdn.click"
-      zeek.dns.answers: ["65SGW/+Hv9AuT0kq"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -14
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-14) }}"
-      source.port: 40030
-      zeek.dns.query: "tmihneerli6nlizl6pum26axslfe7fgnqw23knnll3dlgyvr22loue.update-cdn.click"
-      zeek.dns.answers: ["1T/vmw6gBRI2K1mu"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -14
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-14) }}"
-      source.port: 40031
-      zeek.dns.query: "a4boom4dt6jmmdp5dzzrmaxm7ww4477f3xgbt5ybvmk6wnw24roortus3mjhz.update-cdn.click"
-      zeek.dns.answers: ["prUAfcNfKnW8mQYX"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -14
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-14) }}"
-      source.port: 40032
-      zeek.dns.query: "23xu7i6cbchxdwa2qm55hkjvg3tbbn77asa5ydatbndnpi5dxb74jfjkagcqwe2fiz7s.update-cdn.click"
-      zeek.dns.qtype_name: "NULL"
-      zeek.dns.answers: []
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -13
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-13) }}"
-      source.port: 40033
-      zeek.dns.query: "avyneppb644jtpsluak7k4rdf2bmkjxy4qhwaefkdvyp6otmys.update-cdn.click"
-      zeek.dns.answers: ["2OQ7gl5MLULTuUgy"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -13
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-13) }}"
-      source.port: 40034
-      zeek.dns.query: "d5swgvn77gw3ygnugus4qymvff3tkzkofuyxz5fpc4xsde54y57zbj5rl.update-cdn.click"
-      zeek.dns.answers: ["co4y6rCl6Qaqc7YD"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -13
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-13) }}"
-      source.port: 40035
-      zeek.dns.query: "7p2dz573ovbralbdoy2qip2octplbgasps6y6f3bok4jhqxos436xlzkrm7agkcy.update-cdn.click"
-      zeek.dns.answers: ["cmHQl5/b497IPsQc"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -12
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-12) }}"
-      source.port: 40036
-      zeek.dns.query: "xmsx3apem4tgned2jx3b5odr4wxmtzvquptdjlhif6d4cr.update-cdn.click"
-      zeek.dns.answers: ["ZQU3YAnxuJeJqePi"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -12
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-12) }}"
-      source.port: 40037
-      zeek.dns.query: "p3iwmzonm24ucxtg7kczgak227lsk3gpq4ectpd4n45wthsc7ru2f.update-cdn.click"
-      zeek.dns.answers: ["PhUqEVAgLJ8LkbDb"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -12
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-12) }}"
-      source.port: 40038
-      zeek.dns.query: "mrxvsde5hua7q4j65rvflcq22c5qytyrejchzzqvzxrs7rn56c4rvf6w2uya.update-cdn.click"
-      zeek.dns.qtype_name: "NULL"
-      zeek.dns.answers: []
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -12
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-12) }}"
-      source.port: 40039
-      zeek.dns.query: "frvcnj6mywueuv7qpwv4qxvknkj3aj5bjgo44uw7ha4ktdooyhc5ocjxugtr4gds6lk.update-cdn.click"
-      zeek.dns.answers: ["QyMR/aix9vy4kC9q"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -11
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-11) }}"
-      source.port: 40040
-      zeek.dns.query: "htu74q4mfbcplyzn5niwvdmuechp4dia44uibgbd6xghd5dsl.update-cdn.click"
-      zeek.dns.answers: ["PQcjVM1OF+S/doxf"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -11
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-11) }}"
-      source.port: 40041
-      zeek.dns.query: "nn455vqxfhxct6ym54uqylcoic6h4ham42qs4n77sjhykpvkun3mn5sf.update-cdn.click"
-      zeek.dns.answers: ["EeMEdkCGKqpvvDOP"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -11
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-11) }}"
-      source.port: 40042
-      zeek.dns.query: "bprnu2vzhmopltdcajd3ixxplhnmcbluec2rhybbmsmnzl3telwbrdfv3gmzi3j.update-cdn.click"
-      zeek.dns.answers: ["H/LbmyROu85IEZX2"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -10
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-10) }}"
-      source.port: 40043
-      zeek.dns.query: "edtu6fb3z5qmotaihg5naxfxq3diand66jfrybubobuubd5whhdfmqny6drbyn3lompqkf.update-cdn.click"
-      zeek.dns.answers: ["qf5gOeHT5EISiti7"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -10
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-10) }}"
-      source.port: 40044
-      zeek.dns.query: "ig4gtaw64eflhy6igooixvhvslb6zk2qcb6xef6oxgd6a4ddnsbh.update-cdn.click"
-      zeek.dns.qtype_name: "NULL"
-      zeek.dns.answers: []
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -10
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-10) }}"
-      source.port: 40045
-      zeek.dns.query: "dncz5qyv7vflhfdoopzr67hbjjpzmnjro5vjthobuopylq6mlyo4lybz3pq.update-cdn.click"
-      zeek.dns.answers: ["vFHqZevcrOOCy0o2"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -9
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-9) }}"
-      source.port: 40046
-      zeek.dns.query: "7xghgcnatqelipjcxc3ms66snf2pcqj3baqumqqyai7g3cboekrzstjj2aqbcbwzjg.update-cdn.click"
-      zeek.dns.answers: ["uR280UhL+I/+I75O"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -9
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-9) }}"
-      source.port: 40047
-      zeek.dns.query: "cxwjvci4qhksw6cq34wwdvgdjfsyjtehrtbx22tdgh2tu2t5.update-cdn.click"
-      zeek.dns.answers: ["vHxkQjS3WIwk0WB2"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -9
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-9) }}"
-      source.port: 40048
-      zeek.dns.query: "ymxxouknbunbqp3hhnpd6nqzr5au3tlf55fmnp2pptghixc5rvu5uub.update-cdn.click"
-      zeek.dns.answers: ["z+avM8xGTDAXkmYn"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -9
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-9) }}"
-      source.port: 40049
-      zeek.dns.query: "ienxylovlgylwuv45yzfqswhaqjg5jeueryqd246ahmplmymktneuucsy56t2h.update-cdn.click"
-      zeek.dns.answers: ["cg+1PiNePO9k1FH+"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -8
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-8) }}"
-      source.port: 40050
-      zeek.dns.query: "arkpmmfugkiwt4bgg6z43hhhqvzqdzl5i33pizslz5n523fhkd2lmwk4ens6bbo4fifit.update-cdn.click"
-      zeek.dns.qtype_name: "NULL"
-      zeek.dns.answers: []
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -8
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-8) }}"
-      source.port: 40051
-      zeek.dns.query: "yatlcvyqjnmcacrkoeiobn4uawr3i4x42cmt2zo4523knybckoe.update-cdn.click"
-      zeek.dns.answers: ["oHPYaVASIEMSyUB8"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -8
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-8) }}"
-      source.port: 40052
-      zeek.dns.query: "ohpumauys4wdpsxi5kgyxiz4amfa6mqlr5oirdjm3lwlwasj3k4koin3hq.update-cdn.click"
-      zeek.dns.answers: ["8vERUMyrJaqQNytG"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -7
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-7) }}"
-      source.port: 40053
-      zeek.dns.query: "yi5ac3utsgwrfcwmdeazu6jt522a53rgthfp7r7s4ahue4vgl77zhqs4wxsmxvfml.update-cdn.click"
-      zeek.dns.answers: ["JAEqORI6ZxgseD1o"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -7
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-7) }}"
-      source.port: 40054
-      zeek.dns.query: "lfzor7fy5eiol4ijoittzitoqyveegznpzutoqtj7aec53u.update-cdn.click"
-      zeek.dns.answers: ["ND0Di/NcyxpG39Q0"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -7
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-7) }}"
-      source.port: 40055
-      zeek.dns.query: "74dlle3ay2kohunml5djaqllaj42pjyomvmzgymves7ebrm5zbkgbn.update-cdn.click"
-      zeek.dns.answers: ["9A2nm+YXx8rHLu2t"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -6
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-6) }}"
-      source.port: 40056
-      zeek.dns.query: "b27xhw3va5pri264zyxkquw6xgjaegk46vjgkifu6lwcmb3yp7mwfao7hafbh.update-cdn.click"
-      zeek.dns.qtype_name: "NULL"
-      zeek.dns.answers: []
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -6
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-6) }}"
-      source.port: 40057
-      zeek.dns.query: "c3t7pndkh76x3g7uovnlwmxnz3rb2p3ho5umruzbi4q6luq35pak53qcmdw5etcbml6q.update-cdn.click"
-      zeek.dns.answers: ["TxhGyDk9yWX+gkkD"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -6
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-6) }}"
-      source.port: 40058
-      zeek.dns.query: "cohpz5omjosmcipzzdeiqeu6vhzdvvccbpj2uncerdgftc7ip2.update-cdn.click"
-      zeek.dns.answers: ["ljN9yaeUNa0vPVE+"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -6
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-6) }}"
-      source.port: 40059
-      zeek.dns.query: "aa4rihyy5gkyhe2lfbthb7jmk7o32lumlrcbx6qpkx6bxea6l3xhbeiyg.update-cdn.click"
-      zeek.dns.answers: ["UPGdeswoPgP9ZNR6"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -5
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-5) }}"
-      source.port: 40060
-      zeek.dns.query: "nxcmxw7pnu2tmirtyp5ifv4etcfkemqs7puxt2jmxtilqumvt3orplri3njkvs2u.update-cdn.click"
-      zeek.dns.answers: ["W0Eqko5aRaT549Re"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -5
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-5) }}"
-      source.port: 40061
-      zeek.dns.query: "zi3olk25t6fka26eqmqqdhsl2lrun52sjrk4pf4n7fkk64.update-cdn.click"
-      zeek.dns.answers: ["mwjt35GFpO+9ZeHM"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -5
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-5) }}"
-      source.port: 40062
-      zeek.dns.query: "7chqjhvuj5bxqydbtfalaqj3s67nqh3mwe32phc3o7xwzfh2vkdwz.update-cdn.click"
-      zeek.dns.qtype_name: "NULL"
-      zeek.dns.answers: []
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -4
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-4) }}"
-      source.port: 40063
-      zeek.dns.query: "bt4hg24zsqpblc6d7asuinp4pbq6yg2nhs5eiwu4v2hj525h4xjfhbabmzii.update-cdn.click"
-      zeek.dns.answers: ["07ziDbglR+Mdq8/d"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -4
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-4) }}"
-      source.port: 40064
-      zeek.dns.query: "wru6tpnjb5gf4dzbrig72a43xss27ur356db6skfopxj4jtlwyidxslx6holhkonfnr.update-cdn.click"
-      zeek.dns.answers: ["5t7x2301lBMt7fYu"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -4
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-4) }}"
-      source.port: 40065
-      zeek.dns.query: "jfprw7zqxbisbbcwrq4cuiq2zk2r6ugojzhi2s4cnhdr34kzu.update-cdn.click"
-      zeek.dns.answers: ["vQsvn7x7ZQmsPqPe"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -3
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-3) }}"
-      source.port: 40066
-      zeek.dns.query: "vc7piprkync4qh6ywwyusvopfv5egnsve2zxe36cudgvcitqcn6zea6q.update-cdn.click"
-      zeek.dns.answers: ["FtUMt6yZNfI4iRQ3"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -3
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-3) }}"
-      source.port: 40067
-      zeek.dns.query: "7jsuxkwrklw7ynxrw4l66to63ulmfcimvkvko3q44viv5q7ixweo7254ooo2u4d.update-cdn.click"
-      zeek.dns.answers: ["qiQi6+i1uPkiglLM"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -3
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-3) }}"
-      source.port: 40068
-      zeek.dns.query: "k4plhni53obpm53vitdcrnvqzzjp3g5lful6wz62y42ies3z2who3kjz5ef3ny7fs4srld.update-cdn.click"
-      zeek.dns.qtype_name: "NULL"
-      zeek.dns.answers: []
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -3
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-3) }}"
-      source.port: 40069
-      zeek.dns.query: "drwkito4iazwj72lb5ttkhdoqspmzl3shebvjwzf7c3zwbfew26jvggrpc3vxcl.s7xb5jkfyd2jbb2o7ttt333soer7ssbu5kkmq5ztoeo7rpqp.update-cdn.click"
-      zeek.dns.answers: ["7/T1ljw6rzYWvqgr"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -2
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-2) }}"
-      source.port: 40070
-      zeek.dns.query: "eaulbmnmn2kz2byuwhgpwyj4iu3q6f7i4qd323qwbnn6fsrsndirnbyofmdnyjr.ogv24b5u5uswvp26svvxscvh7fibwdmwlpznzkwqffkobvaq.update-cdn.click"
-      zeek.dns.answers: ["kUpz56yjM62PRe++"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -2
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-2) }}"
-      source.port: 40071
-      zeek.dns.query: "zx6pdzcdqknoyuu5ky6jpjkyr4uan24qsk6ccfe5qdvhi74eyfhxaqfcqbofziv.fnf7jrikso4vaegmnhzowdd4uj7spp7cddk6tqzrbozlygwa.update-cdn.click"
-      zeek.dns.answers: ["OR1rl3aw78loiLo8"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -2
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-2) }}"
-      source.port: 40072
-      zeek.dns.query: "vspmh4oa42mnvd6xleyf6vz2e4wweommobtx6xtq4opb7qwklog7wykzmolffzf.r2fvakzwnfr4lmgwq7uj557mz4daxlp6bdxehajxydgqltan.update-cdn.click"
-      zeek.dns.answers: ["SDZuSskz8mOL+nZl"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -1
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-1) }}"
-      source.port: 40073
-      zeek.dns.query: "6bguuwcjrjnq6pyelioiovfdo5rkv6yk7zrqtrhivzd2c2zfkxnacqiqrsutmfm.v2kth3cxdixuveiy2xe3shvuf6owji3j3mnkuw5u6fiyaxlm.update-cdn.click"
-      zeek.dns.answers: ["1YYjQgoTMisusfBc"]
-  - index: logs-synth-zeek-dns
-    time_offset_seconds: -1
-    fields:
-      <<: *m2_tunnel_dns
-      "@timestamp": "{{ run_time | offset_seconds(-1) }}"
-      source.port: 40074
-      zeek.dns.query: "nwmlngmhpkflqi7fzwulofkiq3rne7d4mbp35gczeyfw34viugdbeclvia5q46b.r3jjqsxykvgbetcclhxzaub5znfvnsrg7o6khii4wogi3pxl.update-cdn.click"
-      zeek.dns.qtype_name: "NULL"
-      zeek.dns.answers: []
-
-  # The newest tunnel query — the transaction the Suricata alert fired on,
-  # so it keeps the alert's 5-tuple and joins via the triage community_id.
+  # The newest tunnel query: the transaction of the Suricata alert. The
+  # record keeps the 5-tuple of the alert and joins by community id.
   - index: logs-synth-zeek-dns
     time_offset_seconds: 0
     is_triage_target: false
     fields:
       "@timestamp": "{{ run_time }}"
-      event.dataset: zeek.dns
-      event.module: zeek
-      event.kind: event
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.kind: "event"
       source.ip: "10.0.0.88"
       source.port: 56234
       destination.ip: "10.0.0.1"
       destination.port: 53
+      network.transport: "udp"
       network.community_id: "{{ same_as_triage }}"
       zeek.dns.query: "j7HkLp9mNqRsT3vXyB2cDfGhJkLmNpQrStUvWxYz.update-cdn.click"
       zeek.dns.qtype_name: "TXT"
       zeek.dns.rcode_name: "NOERROR"
       zeek.dns.answers: ["RGVjb2RlZF9waXBlbGluZV9zZXNzaW9uX2lkPTkyNDA="]
-      synth.scenario_id: m2-dns-tunnel-exfil
+      synth.scenario_id: "m2-dns-tunnel-exfil"
 
-  - index: logs-synth-zeek-conn-summary
-    time_offset_seconds: -1800
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: 0
     is_triage_target: false
     fields:
-      "@timestamp": "{{ run_time | offset_seconds(-1800) }}"
-      event.dataset: zeek.conn_summary
-      event.module: zeek
-      event.kind: event
+      "@timestamp": "{{ run_time }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
       source.ip: "10.0.0.88"
-      synth.host_egress_profile:
-        window_seconds: 1800
-        total_connections: 6044
-        dns_connections: 6018
-        non_dns_connections: 26
-        non_dns_bytes_total: 412
-        http_connections: 0
-        ssl_connections: 4
-        ssl_destinations_unique: 1  # corporate update server only
-      synth.scenario_id: m2-dns-tunnel-exfil
+      source.port: 56234
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ same_as_triage }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "Dd"
+      zeek.conn.duration: 0.029
+      zeek.conn.orig_bytes: 75
+      zeek.conn.resp_bytes: 132
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "dns"
+      synth.scenario_id: "m2-dns-tunnel-exfil"
+
+  # --- The tunnel: 299 more queries, one each second, back to t=-299. ---
+  # Each query is a new UDP transaction with a new source port, so each one
+  # has a new community id. Each name holds new base32 data in one or two
+  # labels of at most 63 characters. One query in five asks for NULL. These
+  # rows replace the zeek.dns_summary record of version 1: the raw rows are
+  # what t_dns_entropy_scan and a groupby of t_query_events_oql count.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -1
+    is_triage_target: false
+    repeat:
+      count: 299
+      step_seconds: -1
+      vary:
+        source.port: &m2_ports [57329, 51138, 49432, 59784, 56711, 61990, 61137, 50737, 61127, 54956, 57567, 50005,
+          58000, 52190, 59636, 60050, 60891, 58437, 56579, 55605, 54936, 53343, 61773, 49558,
+          54358, 57970, 57103, 61152, 60771, 62176, 60783, 49203, 63917, 62594, 54518, 57815,
+          49931, 51687, 51080, 64482, 52248, 57843, 58244, 56844, 50864, 59359, 60895, 61566,
+          58347, 61758, 64873, 49754, 49248, 55963, 52371, 62977, 52708, 52544, 61642, 53463,
+          51971, 61120, 52391, 62914, 58250, 59446, 53427, 52247, 50088, 51236, 57106, 59814,
+          63738, 53018, 53252, 58652, 55581, 59998, 62098, 62062, 56689, 62383, 60271, 62585,
+          52106, 59904, 57335, 52343, 51198, 52681, 64813, 59990, 59631, 63991, 53208, 52522,
+          57395, 60423, 58924, 64137, 51725, 62952, 51180, 62541, 61920, 64579, 55684, 57244,
+          50772, 53613, 50699, 56906, 61964, 59209, 52710, 58061, 54214, 55146, 50931, 50498,
+          49591, 63607, 60040, 56596, 57362, 59785, 55372, 53352, 57492, 54603, 61839, 54861,
+          53783, 57366, 64319, 52436, 63484, 61067, 58270, 51477, 60486, 60905, 52609, 59425,
+          55047, 60225, 61366, 50717, 61822, 50539, 57681, 61573, 63179, 50580, 57585, 54328,
+          51878, 54399, 59988, 63069, 58928, 59635, 61299, 50734, 58700, 54813, 60204, 58120,
+          58614, 53326, 59971, 49315, 59402, 53930, 63174, 62004, 53754, 52128, 56175, 62902,
+          51105, 61386, 61253, 52470, 49802, 52155, 56660, 54656, 54483, 54984, 54672, 51431,
+          58303, 59861, 57980, 51997, 57183, 56168, 50353, 62508, 61871, 62050, 61862, 61177,
+          58840, 58856, 59275, 58321, 61523, 55572, 61511, 62787, 61974, 61361, 58633, 53547,
+          59914, 54900, 55205, 63557, 59994, 61458, 63264, 51305, 59140, 51869, 54095, 49605,
+          60790, 63105, 55525, 54690, 60841, 50667, 56121, 64258, 50435, 64715, 55425, 55549,
+          60201, 50326, 54796, 55314, 55246, 59029, 49861, 49580, 50853, 49296, 62374, 52113,
+          59890, 54192, 58588, 53300, 58684, 52912, 57662, 62386, 58122, 58470, 59203, 61442,
+          59484, 56559, 56710, 52485, 57590, 59287, 60089, 50674, 54015, 53627, 50101, 64100,
+          62455, 62147, 64002, 56493, 62907, 52177, 55529, 58481, 56614, 63207, 55541, 50956,
+          57198, 53985, 53283, 52897, 55626, 57583, 50387, 49595, 61526, 56659, 58883]
+        zeek.dns.query:
+          - "rwfvealkxwkkxzwwhp2e6fujfonxaw3bnmliqxxy353qbop56.z65h7xezh5vtgltmqazx6tub6i2i6o7gweytpqbcpk5h67ttdq7ectdmd.update-cdn.click"
+          - "ccmyonkktsrlfh6run4omq3goalpsournyxdbip3xryewouqsd.f35cr5u3hexlh5jb7xpg3sguhzsdwaqs7p6mwzs76w4lovttnns4vaoj.update-cdn.click"
+          - "vmqsye4nja5jgzdul6vwpme2rqspya2ju42l6cdbzqkvczgqd4lhfv52tli.adut6n4uj24aalcxuy3opakxzbpc6oaffq5toe7j4ehks77x.update-cdn.click"
+          - "5r3rr4b5tfp7p77dntbt25vpoavijfgdsncyibm2tqzz3kbthcm6vhjbhpt.update-cdn.click"
+          - "nc7wdzsgb5xtuptazpzwayhvhyiq6lihjrdsxvrw.56rht7sff5nmbjnyxu26vt22vdnclch4ul2qpx5iogydryxtzhq.update-cdn.click"
+          - "hvzwnlrnehdnloi25w7rwdsau6iyli7p77qobbndyktwbxz.e3hytexdfolqvplkbqe5twvrzqc3chyiyu223.update-cdn.click"
+          - "2sdjotrssuwvs67vzaf2kpu3grugi7a2pa.3ukiez4ib7hmehd6qzhx257xiazfisuh464nbfae6uw7vj7het4cgkslf.update-cdn.click"
+          - "l2vr7fpf4juivp3q4fzgaadzt4qtgkioqz5ldtx3rzkabfxeeg6u6kft2qt.bgtqah5dkiinhiojyqu3wtlqu7n.update-cdn.click"
+          - "4ookrk3xoax7345uosn6bvifg2mgicynpbqfdanrb.aojp72mnvig46dq65g547fqv2iie3.update-cdn.click"
+          - "76jhaj5i7aidwcq37vbe4xb.i3as4io2b3tdpqxmry3cbm43grxylapngjdodd57zxfa7nlosm.update-cdn.click"
+          - "njdkkhujgfe4kt74pe6is7yppjcjpo2scblyz3iyjnqfjt4a.2oecjh4fkw4zcu7klo6by2fiphycay742rarfyspzr4pfrnjgo5jg.update-cdn.click"
+          - "oxxdps33mf2gqfqkusinmy4e5ij4o7gticn2di54kzwd6unhtbm.3rcf7palvcdf7g4biq7p2di3rk5l.update-cdn.click"
+          - "jgezt2rsl2pdjtgc7p4ym5szwj3lkgw3gsxrvpuaxmwdojxae2ha4dhtm4l.update-cdn.click"
+          - "fex7r65o2ymuwgllnqupw7ej5nkvo5eg4mrfs42y2jjtpdwrlczxnkw7zi.2hdt364fqir6e5lpyrcneqc.update-cdn.click"
+          - "ilegrupudmphgihz4c6yop2vqrdw5rsczbmy77mwe77vl2y7.2gwijl33oqq3g6lhjz5bg5y5.update-cdn.click"
+          - "lugujnaxbzf4cgznrytoi3srm5635evgxsqkcv4p7yhfvnnymfqsrnwrx35tu5z.xbrs5vlv575e44hzuvxqhgbi2z36ooqg4lvm.update-cdn.click"
+          - "n57uomx6elee4pi4fawn7msygdz2biqxnc2titqhj3i6hpi3thjgsig3cx.7hlebufo2wj5qdrd2gaj6bbb7m3imtbn5mm.update-cdn.click"
+          - "2rwxklrdo4oqvn4yadlwvyj4ooqzonyjrylyfbes6pzh23.wlnku2le6dvznw37sjhlkf62lfz3g7omuomds2rm7nlpiectozprp.update-cdn.click"
+          - "vvhzxhthrmpe5vvaznenusvlp4ujnhqwrbloro4uw6mztcp.putcydtxkfz3v4tcivg277khkuf4j6d3jrdn2idlp4hchx3ynsnekt.update-cdn.click"
+          - "52vsayafg2n7ueqgjigsqkry7wxpk4hgdhfunrzqlqmeagz4d2cct.gp3o6ynzrxhh4xruiyfpmcotqliaqopbf4a.update-cdn.click"
+          - "dvn3clr3qehrkmcne4efb45xcdflft5szn2bmjtfimvv3s.update-cdn.click"
+          - "mgwpuzvu5uef5ulmi6gtye5p543rcxwf5uuvi3ufsw7hkdpzo.update-cdn.click"
+          - "3mmfjt7avhoeu2sqm64ncohvppwsifm2yroce3k2posytgjxnwbfhqwm32gi.update-cdn.click"
+          - "ba2tuiomnjf6l5j22q.pyukrd5s3xay5riuidfphrqest2wpm5pjlnx55gyxdmtr4iy3n66.update-cdn.click"
+          - "6clqytzf7vnthm36ddqidx77k627hunj6zazdliyzgb5hw3tugeo5avpvzpgnm.hv.update-cdn.click"
+          - "663icxs6dkdpi7tu4wjpji6bkdzl2qksqg5zr4wcx.pveuhj4bzqulneduqsnsr34w.update-cdn.click"
+          - "i3f36fj4rcokgcxgriu6ij2rvpjtbjj7g6ywocvv3lsluok337lwvlcwj.update-cdn.click"
+          - "4qvbqpwc2akcxaiexvm5slbjo.pvobwwwwbvsrtmuha6l7ywaq33tbu2zgvdidzob4j4forylikdkcr66.update-cdn.click"
+          - "uejtpjrqoilg3np4il6d7nw27bnn5xgvvnizfxrxfrb6solld7rst.ob2ung5sgcz2uucim4mwo24mmahbx22dpnyexzudw.update-cdn.click"
+          - "vczt37avqcjqf23uqken7s42fhi7qoqvo2krp3n2ilk3pmr4elzuz2suew.6ypujnnvrad7fmjmwbqr44fendg4e.update-cdn.click"
+          - "53rk2hvsotdfzavbop3yqlw3r7ekdukonxfjygevrf5mxqfgoo2vnaah3aqwo.update-cdn.click"
+          - "nk4647tbyhobvjmok2i52gss76zrxmibrpa32ctzxhv4n.update-cdn.click"
+          - "io5stadxu3kds5zvo56tbs.kwpeavrar7ccjpxkezgirwjhp3mguwp7p3ifquszhwwop5rbi65ieuqbcxinm.update-cdn.click"
+          - "e2olursojskxpcsvmfuwql2wqoa.qjflnws3nriyebigfqq2wcageaisksjihvdwpfw5f.update-cdn.click"
+          - "kohwgng7idgtuguthl27dihguyf2af26yjuprzimo27j5s6rk2qxu57pu.update-cdn.click"
+          - "ejmt7vrcydq52cdrhjskxjjxyifxst.ly447cjbkkxlqmudh7oiacihucncgw7p5jzzphq3omu7lyd5.update-cdn.click"
+          - "aspfmb3gcmdo2k5jgkcv63qpa24ptobzkugtlbw7wfpkvu6z.72qw56blzdhpoi4z6gn5sjmlg22dfxtgvwll5gowvuav2enxwelmumihwf.update-cdn.click"
+          - "pzliarfajuz2iajcbimbdtirdovdpyotub7rm2qguvfw4tfpd7r5h.update-cdn.click"
+          - "7ft2hunvn5s2axxm6rk442s3mituyi4zpeugdb6.rxcn2kfmw34gpkjs5qgxabjtsds5tkmd3.update-cdn.click"
+          - "vcf7gml7xdbnovwb7kfq7t7q3s6nwnqf6.wzp2acgn754ntzmevt6nien5fnoramwycb2de2vu6.update-cdn.click"
+          - "ejosacvl5x63biol2t5fjvxqyyiyulr5iqivpfzoktcawg3pv4mbnz.6s3vfq2p2gwlvde7uy.update-cdn.click"
+          - "4dzidu7v2tqsbxeuj5oq37vsyuynyzyy4e6mof7qusfnw3fcm4o55.update-cdn.click"
+          - "xmsgthze2fkxiqgkykdlryox2yfml.iqxolujsx3ywnhnusr6pe6wq2qsg3vyyvgg4.update-cdn.click"
+          - "utmonrxmujhbaukrtf5fktn4nhncwrtbasz6kbikcgcnnx3ewxgesdoaqu2y.update-cdn.click"
+          - "2clzet4a5mhy5bteilwh3nvwx36jel5aap5obtvply3yid.ykzfigvwukg6osktp6yfffu67btzudmxu3kjg25uqc6u4budcdcqww4.update-cdn.click"
+          - "z6iawl6jhthuwdnaoohg5q6kbzbpxx5trzm5tlvyon.update-cdn.click"
+          - "feje4kx5sh4cttdt2defqancxnudgjqhpo.fg3zhhp43oj54d4kcvzmz43cfniimlyvbq.update-cdn.click"
+          - "gazomfz65eqy5do33wl6cr7tcxjy3umxpibcwt4ippfzd7h56t3y3rc3eoy.e6jemwij3hneswhx2cmdofks2hwzujv3.update-cdn.click"
+          - "tff36p6b3l67zi4l4dkhg3wxiqkg7nbexdrxlv2ozip2hlvuigzx.update-cdn.click"
+          - "xief6acxyrfrlhlqdycosu6xlwndypvbsorhuhhih3gzshs2swil.h3esw2w26wmq4tm5g5yo7ipril74koefjljgwitsyxgklhcwi7p.update-cdn.click"
+          - "epw2sqnihwc4akh5yzpzp52npolggm6pyclbpvbkqrwhvqxjv3se26.7xo2pdyuiygd6cd3o66asky7dz56lci7x3ri6432wwje5t.update-cdn.click"
+          - "qrss4ku5p7xczhvqo4ps76fmxw42sqqhb7i4m4ckmldnmpxy6it5bfhjek.zoeuuzdokaamdson56.update-cdn.click"
+          - "uwy6izmyweyhw4bpb2udt3eeofrcjh2myvurwj5rk.update-cdn.click"
+          - "43tvyfpv4voggahrvgnobgotsmfl2rqlsss5l6ecsemtlddhepnhbxtrwy.awpraistafc747.update-cdn.click"
+          - "3o4khpnnpro4lqzfncoryqrzx62q6yxh4hp27dcxs6kic5d.5cglokwtlxystf7i.update-cdn.click"
+          - "zzlykdqyd6wllnwdfmixrethvmklvepquikxemgsfputpxcqxg.52cj3j5xnlnubgwvoq3zwjx243qv7qesptjg.update-cdn.click"
+          - "o7iycpq7566mt3azffmnguxxhyh.d5xd7xvofahibdne3kxv6nhtlmxorhwac6ndtqio45nbdvkbky74ih.update-cdn.click"
+          - "ttxwnjq2ndddhigqhhmux7ntdrfzl65n.hucvume6tx5suz3reoakhiwyj2mz3ubfxa.update-cdn.click"
+          - "kclzipm2gvo2qf7lu6cp5m42twcjtfdlskik4djeo6kjt7vcug35sspdcy.update-cdn.click"
+          - "p7kdu6xygkr2nuwcmuef2qoj4jpvknrbbw47ovskhqal73y3rs7wwew2mxuucdq.update-cdn.click"
+          - "ilru3oimciwxnjzgxhoyjmsjnuzo4v6bfevuc3cofzf5o3nk4bocjprai.hlg56iqe5hhixtaemewvnyvt4dl2e2qjhzky5qrg.update-cdn.click"
+          - "7up2mnjvsdhbqto7ofeldybf7tjz5hbdg5iy2e7g7aqsjwpwxnzqqbo6cqs3v.update-cdn.click"
+          - "lorctien7wchonbvhqqithewhkjsyzpx2a7szvho6af.srqhzstr5fb3kaebekmzgtyfj.update-cdn.click"
+          - "cwrzoakcc6wzile6ce7pnxfxzpfoilbt2dsj44.iqet4djo5rcftyu7uf24cscv6re226rdbqgb6i3v26f7pklyq4zatorjc62.update-cdn.click"
+          - "hztonbbgvhjonxv5ffyw354l6p3szehklhr5rqvxchkzfi6eq.7j2ngcdkkdehk555hg3baq7gjssb3tvrtk2aqfg4iqynxai6yyjehzsliyn43n.update-cdn.click"
+          - "ui2qs22f6egqsh5xua3rnb74lwyw4td3skd4gj4liq6e.update-cdn.click"
+          - "ugqli4ghzxb6ofnvnuemi5mru5ovesllqisoqotjsg3la5z5zslythfnqocma.update-cdn.click"
+          - "2jaf5optq7bbeezvo5qk6fphxigoh5tiiu5pw63fp5av.update-cdn.click"
+          - "62tirnpptn.zn4u535nracgnix4sdqtzjuybolyjp4xfwhsd3k4seus57gwfbpdpwi.update-cdn.click"
+          - "ip4dchzg7exqhzpirzujfugvya7dgrazq5uuqm3fbkwjhckucxydacn5a5.ep5jq3f62mq3g3l5ie5setmp4keev4uw.update-cdn.click"
+          - "ozjp4kz5ovppnm6o7b42einhuiyuf2p5eikjbmpbw6zs3pxjyc6wgh.jpq4o2fktst2wax2xt6nnqfkryr76jzlh62teptm22.update-cdn.click"
+          - "acogklky24wryodyrznux425vvsm7ppxqmwb6hm7alu4bzpw6if6rosfo7k7w.update-cdn.click"
+          - "xnva7pqsvjf6gncsvtpktfpgvraesvxgeizf526kuvbkbut73rwox4i4wddbxz.update-cdn.click"
+          - "teijf3nc7czuie4sng4pjkcmnajyg32bdk7nnl.oybgd3mvylwqgjqyo7mvles6z2kwvi6qdwgr2vqdnwlblo6ra5jrizzn.update-cdn.click"
+          - "52mu3k2xkxiqjeshnqg54p4ntpe6spxh2jy6f4i34iz7npouep6wjpesucy2lc.update-cdn.click"
+          - "qkmq6ak6stetjjcw6xve7fv2zwf6loblz3rlyh34mpbcuyvf.p6j6plzxwqfwn63xuyndj5b4i6myxwyred4uhkrppnxufercwgywe.update-cdn.click"
+          - "olwaovmnkolqsrnz2ti47l3snhmv6eeczkg6ovf22rzamb3mdxdndeqzs66w4m.mp3cuhh7pjtaexkbq744ke7zgtc.update-cdn.click"
+          - "5z3xth7gbbs5srdqqs4x5ml6l5qbz2o5b4dud4zwl.update-cdn.click"
+          - "p5zjhhm3vp5tklij52ulaycl6q2qsy5mqtvadiwvg7bl4ba.update-cdn.click"
+          - "vjuqhmb7vtwfdweifktrtuztyowyaz2ybgf7mbbeshki7of5zpdnrmvs.update-cdn.click"
+          - "d53rkjb2krcftep42dugxtyytim3kpbwo6jzjexutj.lh5vfii2tqmripb7dauawjzkis4ms26r4lzoagwjjpkwjpfug63p.update-cdn.click"
+          - "5yepbqul2m6nns7gb6ft4fs5of5ufjbd5wmq54brxon2vpb7p243gf5x.iqbsakz6dd6skexxqjjda3uzhk4ahr2pzo.update-cdn.click"
+          - "lnqjjbapl32d5gn33erigw5wng7insdr6egrc.uu6f2hddrhhhq2ivmrkxm2rwslgcyg7syj53datcwe.update-cdn.click"
+          - "q6yf5g3dlhgcnvrsirvoe.urogejhhla6jgdoqyifmwkyn6do3btmsn36loskgsfu2ol7lkv5kn6z7ciw.update-cdn.click"
+          - "42zl7rh2dns5wrwlzq5kvluhpy3mhcflttzrgsfmya.update-cdn.click"
+          - "sikixk4k7w2eoqushfwuotong7pp6djlkxqaggn77jupfycjwiksolcfhs7c2.az7qlj5ig3qsjef.update-cdn.click"
+          - "33ob7dupvrcf42hc4smvkobsu4xffpxcifqx6hprbbldlyhks.update-cdn.click"
+          - "aivb7g63aqnd5jwcjl67aq76anacvn2eygck6zjablv.h2dpnzpewaosatkbssmyjj2zlxbxgy2ihrblnmyvdysjotz6tey.update-cdn.click"
+          - "7u2oq22fujgwih4gc2kxttgotbs2i.rtkcq5a43cmrr6iz77dnuglwagzbmxdqohntsvfiplylyj3nltwxe.update-cdn.click"
+          - "y6e6kx6xcgvwnbgnuzjanijeqbif4b5y5lrvtxov2phidvsriry.ttcadhuc5rx6mrd.update-cdn.click"
+          - "mojv2ehlmcwzhkyy4p5v2tvkzzqzvevt6nte7ow7ot.update-cdn.click"
+          - "2foocxzg37cr7z67iwk5bvaoz3vviny2oklfm.nlfzi4x2orv4qcu5i6vvu33qvgozde4fuoa.update-cdn.click"
+          - "j4hoyinft6bn6vgbjgxz5upavu2cpmbsjlq6gu6bmwenziwfyhd23m3sbx2xf2.update-cdn.click"
+          - "7igf5aaugsz3ni7p5mzli2nnyb42l377dgastvscvsoycq5d5wstynztq6ocdk.o7zrbvzlxkhvfo5252t4cungjygq5gmr4skn.update-cdn.click"
+          - "j3lmu4jmncuzwo2ijbeybemk6gqc7znoymrl27rjfekvricb3pr6uus3.update-cdn.click"
+          - "tdmtdhvneyck25l.aux5peylrow6r7dmpcjxuxlzhtwjlgxw5v6jrprn4nshgr36.update-cdn.click"
+          - "v22iji3zd3jvtmnjs3mcebzsnjdxriurwfpkqv6i5dfo5tqn7t5qnkiocpibh4i.update-cdn.click"
+          - "xtgjowu6cniy543kw3wkjdrudhrprsvgop2d6dx6iwrewd42dk7p.update-cdn.click"
+          - "5367tifjmiciejf.whl6efyhgcvmopqhnavgntnbjilge535wnr36gbe6dgzsikf3aino5mchshil.update-cdn.click"
+          - "to7nvlviz4uikvrlopfyghauf5lzkmourlelsvwnvjqeo55axjt.update-cdn.click"
+          - "6bxb5vb6a6u3b6pm3ypqr2qz5e4sxu2ao42ky.wrqtehdqq5afpcnyy75ix26n47p77cd2bz57hpbbvpdklzdsv4iizlk5ybfvq.update-cdn.click"
+          - "vuuakxkvxhh2bz3drcgwhm3pf67gxibnonk67an.zvq6hhxbst255nejmiczawzale7tn7xqcus5vbmmqltlzn73r.update-cdn.click"
+          - "ozmeipjbe4ztk325uqwfw3kb4b3gufwjxbi4sz4b.update-cdn.click"
+          - "onq3bfaabmf4kgvbhzvimd6r6s52lv6wpshefi465.zqv77fol5bj2zaj47eaxkw3dyhgsli33644nbspvo32h4d2.update-cdn.click"
+          - "eg4gbtb36u3eysdsfgs2xyb5balhth5ea67ksu5rlthwqd4.update-cdn.click"
+          - "vp3vikargcie3weona2svot772pxjghh5dy64vdhqo.srpad2m5phmrlfpfvh2gegdczhse5r45foezsko3.update-cdn.click"
+          - "avparytqbfpzc457mnti7xfoye5lvanl6qrizrhmzk56p.s7nhrorpy4gcruuv3llnof3zvj5y.update-cdn.click"
+          - "gmhg4tx4rs4ebeqagjfvo6gbdxymu4uvpwixhefvikzoei5swhk.uroy5is3wjh2utel345yzntw5dvud43a3qc27ibbr2h2tn2ect7l4b5.update-cdn.click"
+          - "lxetz45cuxlei.yzagyvbf7algunn6xsgbbkc23jngmwdy4v2u5qd3oz47hai35o5hjurlfjs.update-cdn.click"
+          - "72f6a5lp5gb7scrsjukypgapkuggisnjq6wmyd.dhtp4xp5cmayxrumw2q2tjhbwgrx3jnwsfgj6czutteu6cke.update-cdn.click"
+          - "fqwe62s2gom5wvb6eqvurjfgyxiqanolsgbbmawzvg547bn2hs5m7k5ehyzp5hq.nnvzl5fnfpfzggutwtlk5ujdxv2ncv3hbqtggq2rfi5t.update-cdn.click"
+          - "j3beqo4f6luwhqiv54woyrt5k7ognzqifwerjuhc32b6rpp6elo6rfqo.7kdyekw4eioqmy5y6o7xdflmefpq6bf3zgvwn4dhel7f.update-cdn.click"
+          - "zzqvo3gihac5irsb45q5qjgczctyqmtvh4dwudftr63re2fbgumbpd3alyc4rsx.fdc5x4t5tliw7.update-cdn.click"
+          - "fjw67hij53xo6jowehtgmk6ksiwfnb4.bd2hij6aordqxa2felivyyreokyrf46b5.update-cdn.click"
+          - "xp754ln4ar4rbo6dpl5lwxncjvcmn.xyn4p2hoevw5hjioydfjiazlcyahksxti5fyxzix23l.update-cdn.click"
+          - "74e66eovwxdmgqdbctv4q6w2fyx7glg354hujgkkzpfjgl5.6mzppjg5iveli6rsm6.update-cdn.click"
+          - "5ioqnyhuqvaxv4gpf2d25pw2lqcpgtesnl6i6lkzm5pcbvxlbs74vese.gpfxnxgjmfmf5mplganasubnfpe7qxdkoyfjvy5o2t4ucd7xrdw76ch.update-cdn.click"
+          - "2y742bpgqq7pkzaio6rpugpcufxwmj4lzfjhqc6uahcflmm.7ieoavufbw3bovoukl2ag75ihrr5f7ryjyjb7h6i5d73qbvomkyapsbfbrtq.update-cdn.click"
+          - "bk5uds6n7i2j7ceve3xjbhqz33fagulwdj45xmvp3s7qv4exa7fks3soh.update-cdn.click"
+          - "bzugldbfnqmjl2vhwxtugdrhmozmyv7lc7gdxdmum6jdsofsgu.c3tgrpxilgirpumr7wnokk7ejbhmjmzco5u7p37mf23ny23llibmcksfnj7u.update-cdn.click"
+          - "663nyt7nn.pgsjvgykdnaskurb7jgjigtmnwkplzpnoxnavadk6ptetvf43qkpegrs3y6m.update-cdn.click"
+          - "sntvaqhlwpm5ozdnwyjheeqj3raw2zrit3q5bla5jymcsesl.update-cdn.click"
+          - "5fnzibgarjkp7joydiaimaulryfaf5lhmkcl52iccz.zqjudhtlq6djye33p2famrgfite3mhhwhimzgacd63oeztbhoeewhivcdrnx6u.update-cdn.click"
+          - "53ayjg36kgbd5tbxjpfktbzijq7cvx7huxzaxoexsc35dajng2ks64g.v543ekhgias7tu4ahm6ue42jgv44v46ezcyz5sguxeqns.update-cdn.click"
+          - "hj3tpa3u66jv4cizvqaxeck7mrre2uunxxrjt22opnwzmkma.lgd5vmwaziennbapbfh2flotjr5xkvetgynlfuadjb2qhlsbku7y53hivamw.update-cdn.click"
+          - "ljcqd6b24e7jdzdt573qrvgjm6hebjuz2jxhm.5m5otdk4ekzimugf4vcflhgvbljbwiursfkrsql5k.update-cdn.click"
+          - "teigl6eru7yyfqotyirx72rpqwklaot52ag7dxq5brxv.update-cdn.click"
+          - "4ssg45k2ueb23axfokbhe46q5lizt4gbjofhumrdexpwdhxvqrdxdfju.cu37lydu2lkpvqru5s2o.update-cdn.click"
+          - "lvdkwckrjt5sxwy5u3m3oazp4tl2rebvqa2ae7dsj.update-cdn.click"
+          - "xoeeuwywc5zz4sudlvb3zzu6nlsh7nujcxlroygy.27ullyy2i5ddbjz2jtt56367bs5haily6c7rmdfi4i7nypzri6ox5sjbt52zt.update-cdn.click"
+          - "5rdt5yutvvlgxtm4tour.vveblt7wrrx4pneupgul4isubts5wm5p2xghfcx67qyj7ym.update-cdn.click"
+          - "tzjddnhidrihcu4obzmbsu4azqw3.5j7fbuu3qzauicr3gdkgpnipvjriwupnrfk42677ns7iz54bhdh.update-cdn.click"
+          - "h7sgfvufjudb5znuksq3vo4j6cth75acnecqgtmq2cs.zmqbmmb5lct57ok5nqvlrizjs3tnxx3at5zk7focp5jyfzjmnl6y.update-cdn.click"
+          - "xk3zwnhc7qob4xdhnatrarzqaibe7zhs5gzurpi.qiwuejv6aibjips2qv6dxdwkrk5pobjn.update-cdn.click"
+          - "nshlomlxowly6amlxxz6mgq6mwo5wgtnritq4gxokofognkejyp2lwrrp6bu.dhajuqb4r.update-cdn.click"
+          - "oyjjqaab57w327vie2bmoww7x5skhpfa.wsg6rmjdicvgirgybo6p3cpmllj6uedrpkm4qx.update-cdn.click"
+          - "t3jmtfyub3nzboxxrr22xemjw23bnaxpqu4hwbob5pnk27ihohytdyrgdjp.update-cdn.click"
+          - "gguzbm3lldtzgg7xgtvlonwzgg4rhkvhqziv5igk7c2e4cwjxde2vwu.update-cdn.click"
+          - "lk7adalsldjwnv3ksdkz44u7lydisnoq5dh6.6zqps7p5pjv7g4ax5miewbbkeypnhxybzopbshfzbutke.update-cdn.click"
+          - "ar2ou2r2phlebhr.tjwyxrzu5aqpzpngrt4gycaxrprxcllltjxazzupljuxtib4bac4uc2ivu.update-cdn.click"
+          - "sulox52cnst4d7zoxuokjfrgner3s2o7feebtjto6kej6id5c.update-cdn.click"
+          - "3hhnjzzydadj63fm5hnvprnph3k7e7ansmanp3jbuihc2pmgyajvai633bibw.ivmg6vqvdmm3nyfjaicyo77d3u.update-cdn.click"
+          - "sxk5p7dfufv2aoex25m6jfpilquxmryzfql6xxiwc23jl.vjv5sgn77ihq56wlgcfbl35v23wtet3vsi.update-cdn.click"
+          - "5cwosowyp7kf6lrfakoope.nf2e6gmuvxyd3umstjvkttp7ij4toeobmrlj67zhvpa.update-cdn.click"
+          - "qolidtoeq652zkyv33qsmbnpaxyv5.l7uawk7ea7ugawvudblnkzgv5mebgfu5y4rxvzxjealzepgiwmmot5o2hwhucw.update-cdn.click"
+          - "3wchbz3db3rxdubgbr6vzdy33tmeoypsn5okela4y.update-cdn.click"
+          - "cmg2pljalr6mv5zmqmjxigjkfqt7cddwvbq47qk37hc6fwpqxmz6fns.h5rjshtyam4twhia5fsaej64nlptgejkzwm3zevncsbdr2g4.update-cdn.click"
+          - "vn6y7j4t6toms2s2ggldbjxearyfbwj54bjtii6fkoreueokjxu7gpg4x.atu3ojjhhuwnfkfjfvg63k4k6wd6g5l54hou7.update-cdn.click"
+          - "vxmmddiku7qgyj43jj632vzbp2jnl3gn3p2zazjjd5slswke6ou.zhazo6kys4f75nejpesjfiu7ht.update-cdn.click"
+          - "xiawdv5cyzvqqcbglp.5enkyyajiht6qcbeglesb5yxixbjyalqf47eyrwptywiyeu6.update-cdn.click"
+          - "cyh6qqk7k7vbnilrqdp5vtrirj4iwuicbvsjys3yt2ze33yvpkhwxdbt.z42l6oans24vn6al7htb7vng.update-cdn.click"
+          - "ei7widdsjtihlk2pdjspxrhynfidcc2usjyu4txrz2xu.utezxtl2rs43kqvayg4ggtmnxkje.update-cdn.click"
+          - "7refgkcxbmi63ro2sx7a3xv2jbq4fvtqnc7lj5d5rvcwabrfuh7eppugl.3ooawua7nnjzfuc3i6hd7gudp7n3l7ozs4qpqff6oaw2v7m.update-cdn.click"
+          - "mh73mc5utbwji2bxyoaiars4kryhmn5gfafcogxgfirieqbd3r.update-cdn.click"
+          - "mbczi5zdegbjcvwu5oeq5z5vduuqpvossh56uvdy54kqxsnrgrlb466nxie.update-cdn.click"
+          - "cbngw3l4q2tytbrdh6ivabczv2txi3rg2vejdudb53sujcp.ld3r7x5tb4dqlf5hhyftqen3hiofjjumzlqe4v7qep6ggkss4gut.update-cdn.click"
+          - "p57zq7qa6bmt2ayh77qxuzwoikvqsdgzjguixmvmgs3wxfsbmqyxw27f.update-cdn.click"
+          - "at7ufsvcifwnyxljyinvm3o23mrqwzcnwixctfrfaqby34o.5qgkkb5wkmrpsokkdasjif7exkex2tbyzknobj4rzi55b5e5esnecysg6hqoj.update-cdn.click"
+          - "7kkn3vpp5tqyl66sp6lvudpv5romptz2b6i7xzuyjhqfkg7fsw2eir.update-cdn.click"
+          - "3lvajxgus3sicdlnfxwzlmlzfqtdh5gy4pvt.5spjvpssdxin723fc3chnva6nknckwf6fk327kozzsxh6jpua.update-cdn.click"
+          - "nocmrnbsigadtbzgs2kaq4vhw2glrpxg7wwlnl7653nd.update-cdn.click"
+          - "duai53gft3ufd6usq7luzo4jqjgbxti72dnmy5javdumg2zyl5.update-cdn.click"
+          - "ivuvbsaqebr47fwznejdhbqeboz7pq53z5xe.qxbwce5m7f5nkioutpf7ypakvr5kiu3ek7lj.update-cdn.click"
+          - "3q5dung3n7jrszfsdu4jakqe4hcccrvbenb5cu7kqrfbryirngl.slwjcm3gvagzrqoamo4rnhv53a7vn2mnidf2erb7yxrp.update-cdn.click"
+          - "v33qsc2ux7aa3rtmxrg75yhg2kk7h5sbf2eodeo6jahsbsovus6tqpxa5lqtj2.lp6teil4cukyutig6a4ufipuiy6znoo2crm7yjgtbxhaozih.update-cdn.click"
+          - "ro3s7jupmgz64pwucpyt362wvusq67zfjlu4smtpe.update-cdn.click"
+          - "3rq2yfr32eudoefbhh2yiqrxh666jgfovkz4yqlcz2issxnyqqj.update-cdn.click"
+          - "yhpdqqzayczwmcq74sccgdbwuq54wjoyxbzr43jrrw.dui6bbrsi6moos4lkq5rjefpp4d627hcu3dpi4s53e2ea7lif4.update-cdn.click"
+          - "2hox4lbwdufmn5towlzywx4o7triz6zk2trbapsh2cje7qqpxo5lnee5.update-cdn.click"
+          - "uprb2lzzbmuvupbwgycyodv2o3pvbq2gthji4am7n2vfyerqmr6.soxoe6bexird2qib5kynetypzlg73oxuo6.update-cdn.click"
+          - "46qql5d.vsfuwsdyoajgxmaun3rooear576bbpg4fhkiyeepjmjyl4mywcbzlyakd74c2e.update-cdn.click"
+          - "6qhudynv6fstgmfvkpnc4vivb52pj2ytwrvlvgpecgfxxeyrl.xubtlmdjw6jxxqe4keqdqqzqtypvdihp.update-cdn.click"
+          - "tuexheiljlyprgf4xgrwyn2dkmvgml3zmwozdxubo5bfi.kuofdb4enpmp6spujduvyc6u3lb22otdkuegzieitkmghllx6htt2t.update-cdn.click"
+          - "uvs6yqq52jydtg65txnqtdtcc7sktxonj7ct4hqxgmymu6tjjx2v.vs6du4q66neu3kgcia2qdd6okm47kmuxr6wuittrndc4qes4vr4g.update-cdn.click"
+          - "5pdkd7ckuwwtb4gkoex7ypwx2nuusltef5y.mki4r3wfw5ouqyuggpyegl4sizye2qgp.update-cdn.click"
+          - "pzzxgrd5jhov4gjpkhvhzo5cs2ampmggf6wzwyqsdtjzbu37jbgwyxrgmb24ggx.d34j5inio4r2iqix25rzx76izth3u4mmkkk73abdq6.update-cdn.click"
+          - "4mztegccuoed2kl6p4tp673pjq6p363yyql.ozkgc7fn4uhbrmb2gl6ww4wj6324g.update-cdn.click"
+          - "cvwiskiouz4lpbqcvspnim37pucqj2qatojyau34o4n4h27a.update-cdn.click"
+          - "4fvqewo7xcahwk25lpeooxsalbb4pjb7aykph6kvlir62f.5bg36qqie5sybxe3tglju635qergpt25zbn2hlqanl4va.update-cdn.click"
+          - "l2547pyi5imkw6ya7oxnrwg4xauh2vh6hpswe4pager53aoauakyjio4.update-cdn.click"
+          - "z2wak33rkui3wtg3folpb4yd42geknkvrwy5rxa5d5f5igb5pi5crnt2.update-cdn.click"
+          - "yzirlkv3zrcozoovu47qfxygcgknl4ebgenue575pyeecn7b4zppbn.update-cdn.click"
+          - "532nycs5oamdll63pmxrbqyg3qgm5f5xmagxs2zb7hcsxuziz7rf.jhuio6jmpt52lpu4lbgnj66fkcwuel3a.update-cdn.click"
+          - "cgo5pj3gol2k5qn5e44xj4xbeoguvves3alxsitcjhadxeh27fgj45ojbbu3l.mtvdbwp62r4jq4ccou2henmuonbs2jhrd6im3ctmvklmdkwng.update-cdn.click"
+          - "va7lnuve3ylavdedy6sant755tnoroqw36v3ngvp.update-cdn.click"
+          - "solwy47a3osfmb6x2u64ansuibiimuvpt7zsktjqx.j5ii5pru2b2tc4ehxwvmepbnvptq3isv64ec66ygawirblnc66mmkkilcg.update-cdn.click"
+          - "zyutj5ie3ccaid64i65vjlbc2xfnar6heeftbjo6wi6gkergguq4u2i5i34ma.kczccigr4wbxp7mkgeo.update-cdn.click"
+          - "xzgt435sqasiik6xouj5xnbead4e6r3ev6uryynmrav2w274m7uii.bvit7m6ltywmcro4nghcsh.update-cdn.click"
+          - "bhynhlfzrxs4ykgr4nbxtc5yfsjtndvxfyehmixgk7mktxb6de6gbr4k2.update-cdn.click"
+          - "s22n4cyecj7gpxqis3djhlid42yypko5z4dcbx64ddii7jyjtdvnsjzrurnl6zp.va7gidgs2kr44r7ba7vv4akuommkaqamp4sbwmf5vjrrrvlp.update-cdn.click"
+          - "ecj3pl3qfm7hhltgbia5mlgh477zz64daqhfewdwulskim.ss6anqaq47jbftcofkianknb4nwel62w4rk35fzbgc6papojbgphlj3.update-cdn.click"
+          - "oxm5xtzajcpp3kht3tpt63xr.vft54hrgum3vltus6j6d5lcdvjlfz4ktjaqcebcgcgrlpvzqkos5w.update-cdn.click"
+          - "axcjbmwbcawfazlxfvliq43lvua5w5cgbz6rneo4wqiamvseo6.mjyta2gj5al2anee44shgktppmfgunvikhpsvk72is.update-cdn.click"
+          - "r4nhzo34xocovgdhfb4fdpujghvkb6mq44omrbrbi.3e7svpv4wkoyokj2yuo5xfya3mp2wlvgns3whcgmpievee6j.update-cdn.click"
+          - "bmn4bp52sohchlxsyf5274jfveite2gyfkwnqfkxrbadw.update-cdn.click"
+          - "finvkpaagcz7oo7q7nyykrc2olpvt4kehmf.fwbcaeyaprhgoiil6bir5wb5soinknzydahfhxozyhacsj6npw2gr.update-cdn.click"
+          - "y5kpbjinjwow4y7zg56665kok5jle5acsxytms77cunirtytaeuz5mhtx.soviiy3wp6zvrze5bkxmhovnetmhppnwli2qal3z2gc5awx5jc3.update-cdn.click"
+          - "5rb4zsalqmetbzwghb5nbqbih2pewjqfdu5n3nlcne.update-cdn.click"
+          - "st2t4ktjzvwkg2arvbf35qo6ioybfmdeturi4vacfgdqisgsbcpl.higgjyb6kioqbrm5xgmuxuh7vspm4kypwdfophpu.update-cdn.click"
+          - "vvmu63nk5ahaji4vwc4v2dipr3nkhxmzoryswg.oojisbxlwsayksmlytxgzvi6zuuxslj2773axgb5f6szdec7r7lm.update-cdn.click"
+          - "zbj5j2ga6h7vgsekplhgmpasmxqi4csr5gx6sl.pkhfoqdd2kcgpa2jziu42curkd75jmgg7zecrtip6p3dy.update-cdn.click"
+          - "voso463xnr7g7mbjrgamcdfdsqgw6wj6tedtnffanhtt.6qshikziaewaeejuty6bqrulkqc6y3huj2kzmmqn6duoe2ivh4hqk7uw.update-cdn.click"
+          - "jhktrbdo3dumclkt247sedp6hdai5yyompz5s5fclat.update-cdn.click"
+          - "lk2xt62fripfwad3u3ryikmytqmgbiwhclg3z5s3ywhosug55pnh.6mm25fdcphejc7ivho7glhwx3gsjqblekfdkrft4tg3li4x5nr2fx.update-cdn.click"
+          - "7vctvswr4jabornr6bnqxegh6rjaccjbk3sqtjziy.update-cdn.click"
+          - "xtc3scufvoln6us4dbumnfhaf2pttde2czuukhp6u47laafzkr.update-cdn.click"
+          - "dpq5zl4hx4qeszjar7nrin4qlsfqo7jyus2ku7h76lb.update-cdn.click"
+          - "wrc4cswpunlmmezx2sr2xdvwskktscd4kpafek4oj7trxypvbqn2hlmjku7wm.6trfyslpumloeelok3eod3rj4qozcadckdwz.update-cdn.click"
+          - "syexqk5axcwsroducab7ivc5hbyceod4nt3yay3d5mauqp4hifgqhcn.update-cdn.click"
+          - "4zvvztvtjbxkuzcr5yise35xx7gfygbdishqcyealkclgpev.tf4i5fuzoobcrrw4s2fgb.update-cdn.click"
+          - "pn35h6pfnz6evcfajgungtvbnj4bs5jz544u4f46y52hat2oqh7moggm5ibg7x.update-cdn.click"
+          - "bwz3mfoaoyzx67a6lkz3rwdwjqyujqaxymexstpc3un6qwskpn4k4y5.update-cdn.click"
+          - "kzo2bfpsioz7uqzrifnikrvndyx7u2geqtj7tqosbablwrfwrz5h7ngj3p3h.rxpxewbjlpyfogfufm3o5ncf7ahk5bhbgjnoqthipn4odl3gpdj.update-cdn.click"
+          - "sam5ayrtmu5f4ivpdg6ozliigrtzime3drsjwt53gmoofexgqi62b.72zuh2smozcf5ried65u2r4c72mpf6frvx5ym54xxolz7t7k4ymchjqd.update-cdn.click"
+          - "nd2fc57aevhrtdl746doyve3lg.wogqjhdkkww7sva4i2i45ps4n5wdhm3yidfgcqq.update-cdn.click"
+          - "c5g24rjezywgr3i4merlexmxrnkes6xr5qiwlwjhuegs7aui72r7fplnpzum.update-cdn.click"
+          - "ac4av2hb5kmj754b65v562weei3auiuonmmwcomihlhgsqawokradnads.rh7qr47dxxwwur5zyntgh55fjbp66xscbatqmf.update-cdn.click"
+          - "cc36vqtxzbd2q2dgrxo2s5ge43nvjdyfehdggmey.735ciyhhebkdrhhwaa2pgxw.update-cdn.click"
+          - "lfbt5jmh76tc3aw25lrfoq4uxsnczyc3odooztztabbovyhpwpvn25t.update-cdn.click"
+          - "lxmzxr3exh4n2ley3k6ax4uzo537o473xgri52ahrzx.cim44sr3dosmvnynfqlosfriizkaluuq7epdmw6ehc6rzfhiq74uqqnwkdumg.update-cdn.click"
+          - "7vizm4jvcst3wlhp64emkadx7thjkisnpi3lm6spigfqbwar4h54eatne.rok4zadt2l4zpnf4nusefcpj57bntbq.update-cdn.click"
+          - "fek5cwpv7oxonxjeivadtfmgxiip5xubh6pnvtt7pmepku5z6.update-cdn.click"
+          - "cgjcxwj7q4pkws2v7qenu2pci3idypmzp4utrfrb3pwvsvetlwhznyekm66lyxb.update-cdn.click"
+          - "dhzzb3x4ya6onxdhysg2hmyzrv4mwn.od45etqpi6ekh7zqwmb2hcjtrgbnkuv65slwh3ukx4yh.update-cdn.click"
+          - "krvymq34wrjkughw66b4kqvigpd3azitogjyzcvid2w6pybbad.purvq62izh5dditgwm5wd2hdtl2zritjmj2qp4vwz6wpd4etnh62ttswmr.update-cdn.click"
+          - "3pxpxehgrizoxaz6siw4ywgi.dixgwb3nlcr2la5cvw4ql4kusddsq4r4tprx3emxrn2mi6mi6lc.update-cdn.click"
+          - "z7pu2rgbh7jk4zy6nahyc5gvswyeixaqmlpa6zkorv66buyjzkwi.update-cdn.click"
+          - "hdujusk5xtppgg6ivzuldftefzx2sev2qsqs7uqpeumo7mwv.update-cdn.click"
+          - "tad6kfpc44kazmqgfzhko4vnj7nrqztwzh55xiyr36l4tks74jssku5qhnieitr.update-cdn.click"
+          - "uqoraztdd6bfquwne7pcbphjkg4uu4o362q5hdalqh4rn7oeab4ofj5qk6q.update-cdn.click"
+          - "ltxvzfjdlia6kpshjawptvchtcz64z2r.ke7hsssjxhqnarkxdfk7wcvva23x7paacua7kuvmrdn2glf.update-cdn.click"
+          - "4yr6wtiutcov6ylb6xqsfr77djuxvzph7fl.o2lbimognyzegwoswew45wm3cifsrxlv4wlnndxvmg355q4a4f.update-cdn.click"
+          - "oecrhxqyc3ylwlf2l4u3ojvg3nfgz7ls5hojvuhoola3fdae3gpscfqrs.ryjnoeyfkgrfgd3cst35kvfogo7au74d6llkz6o3iugvofz.update-cdn.click"
+          - "adxnvwdllz3rzgl4fp4pdlk4rp42spf5a.7gtmqq6rgsghn25i2aclfothzksqhpgebyc7uu7jf3.update-cdn.click"
+          - "wvrsgvauwkj4psj.g2rlqmqhka7w4anp3nmjinho5stujur4amreg7encv676xmid55okcv622o.update-cdn.click"
+          - "timr4s6t4jswrqwnyvmj554nq4dkmbchqpigl6uorygrhs.6yo4driyx64yvzirhuxlngvy4vqlwa7cx.update-cdn.click"
+          - "lb4fal3iworzqd5ke7kg7gn56pogtjjqjwro6kibubljo4utqbljnvan.update-cdn.click"
+          - "mtobulncactf4gpx6fybvqrwlrlrlawu6vuwqrw4kcvfzu3.oyi26rdtx23isw3on67ntb2esx6qsi2qojs.update-cdn.click"
+          - "nt2o6xpopveguretku3vgfbedlhitfgaidppp5npeneq4wshkil.update-cdn.click"
+          - "e3r5gsgfxz654rob4ocdygdribh5nddv5.r7jo62jdylfgvbdjjiiw6pvaaganjl4oe6mgzjh6.update-cdn.click"
+          - "4yztxaoz3xtyqh7hzx67ta2b7lx6iqxsaqy4dygn5b656sdyah336jeco.update-cdn.click"
+          - "bwpao54wv.szquwxshm627amlp423fjigijmnbaqkadpi4nlcxcfntagqrkwosbrxd.update-cdn.click"
+          - "avrdz5qt2uoomixp.oyd764htb3qg4ipxnms6e4puxqvn4w6xdhyvnjufly5xnfylxu5ofpvbf.update-cdn.click"
+          - "tk5cbxhywg.yxmjxikgeipu2rhd46zy7dpy4esx6ev2n2oea5kvvqcwq4x7bs22lpcyg.update-cdn.click"
+          - "xjxwtwibcbapjcyui66xog4xmqfbhw74zb2myzqh75xj4zbc3o6d.uic4snc7pzlrmqu4so.update-cdn.click"
+          - "xsc74sd475635l2hukqhm2o5wbu.jydvxjry6mxqyppitxouncrfzqmy4lfp6ycttmknytz.update-cdn.click"
+          - "ttyffzo6bunuw6d6e7e2brgol2jfz6wienfvcol5x.56mmzxdd3v2ejennwp5lt43k7zmhd5carfroi7bjdatj35xibyvvjplcrd.update-cdn.click"
+          - "4w6ykkpd62lik2krr53nnjbx76j7fqz3foqlsinjspt4sqhpyt.update-cdn.click"
+          - "hgh64wl7tz4mgd5p5wesegpvxnoug6npfytewfxyt.ui6ng4mlsmwwz2mfw7gqyibsvb6hsjun2v34j.update-cdn.click"
+          - "n5moisgze54ebzwf6frzutfnklvsezm7mchaocnujdowjelkhyl6422um.7otjnjdcwuzsxb6e4gl.update-cdn.click"
+          - "nzj4bmn44j6gjvig7gjf4p63hdvpp7smqogxex2cc4nbxeokckzhex3ow.kd5ju6g7diyavd2nafltdm7tm3rd5pynapilbdqkqbqlvkqh3act.update-cdn.click"
+          - "aykv5ykyxto3wqiriq5jiojhokkifgqgdjnflvcb54abiqvkjewiz4yzk.ktcd3kkmf6rij36lny2gbxqml6bf6j6xuojbp73bl77nanfm35rse2.update-cdn.click"
+          - "ugb5755g65xnmcr5moduthwgynrizdqeutr6zvpnx5ndkna5fxn56bt6xbkx.n3vsvfwrufovamcxxksinoi73sxeuhf7emeauzi4gz356qetbx.update-cdn.click"
+          - "liy7i7g2fvgztmas67d2oyh7dnygvz7rgguraahdmkch5o27hzgwypsvzayk5lw.6es65ugopuagyawqhtvbrytjawrke.update-cdn.click"
+          - "tqpyzirpiubf7aju4o5tweou7lgl2ajiwtjmet3fqvlogigq5rpp4akeh.7mv3tfpqzqylwil3v7a4ov4col6nakda63dure2.update-cdn.click"
+          - "mv72deww4654bondnagdnusv7lvoqwxhynqlipalmn.roootdio2eksdywccci2ss46koydvpry6cv4mzgdquouj2vxp4wk4pdrwb.update-cdn.click"
+          - "v3jnm3uljnizfrucxwkv4boehaerktvcv5wimnw.n7j5xq4qwtb7er4xtehw2apqrl6xzktwjyqji52btmee5b26g7zjrragw4pkj.update-cdn.click"
+          - "5fdk3v63rdtunaottbntczczv5jta375p5p3cerz6hdrw44h63.v6i5ozw7kuav74e2wi2gjliihlta46l7dkaqo3qleh57jxfjhgyq4ji.update-cdn.click"
+          - "ipvpgmbthiog6g6ewhvkk2lgj7fbo4hl7mwlklfhzmdotyrq5trdxvypiqczuo7.update-cdn.click"
+          - "itaf7vabtjwtaynkedbczh4g4nrxiwxnhksd5raw6mxddzs.update-cdn.click"
+          - "xnwschixr5m2jwhn2pdz3z3dqdmehro6355zgt2o3a6q.update-cdn.click"
+          - "vx53sup6hjegjfqbswdnmft4zfpdihcqqemeu2fey5gbgp7m25o5acfdlim6mb.update-cdn.click"
+          - "5t7i6gki7xkv4xrhsxgf3z2ajhqbdvc7jyjl5ki3a3fzf7nmukzh.update-cdn.click"
+          - "chp5azvv3n6kncvkn7csxtsl7567gcjaq6rprn.f3qvfyusri5khgrbtebhsfxjvkpqtg6c3ihu6f.update-cdn.click"
+          - "wf3iblvjqs5jgemddlf3ac76cw5cuvnir5d2u3ddwnpdsworyidrlygfazyrqn3.6bldnl5glpvtolbfpxne4mxsc6pmwu4mrjoaoqiqhip.update-cdn.click"
+          - "gsoja26bsywiguip4swvwqtveujhebbblplyi3vou37lq6w7bc.7a53seylrvafyeo5l43yqbq4oxseseumt6vsou5otoak.update-cdn.click"
+          - "o3diwgzocmq23sni3gk37inbjnwncwl6uafyol4fbdxgcdttpts6ud2n.update-cdn.click"
+          - "3df3z3lfpdhm37j4n6h5ml6by624zyciiah4cov6hopz3jtw.xdrlbvgjgcj5ovxb7iw6ys2gf23rcqhe6ruabmoij5o3jlb2.update-cdn.click"
+          - "mqeojj6ikmyjhst5trnpxy.y37sbxiw2fc2jknlj73rdet33dtg3fgokoinzi7rhl6zoui7d5tlqsyjs.update-cdn.click"
+          - "bz5cqxncy5t4lzbvavzt4fop7pmf.crqpubggpthv3dr3iw2lga6q2buv35ahfy2ycsxoqrrwdw.update-cdn.click"
+          - "6ugsq5lf5ypdbco3jedn6u4vhmcekv3r53enmvb5bcotv.crxj5beb5zpy2ubopeylc64d32jxhe4s3x7tw2p6ea2hhuxmjcm.update-cdn.click"
+          - "oqrxlv4b732fq5gesqyvn6nlhisig6vleuwq4f75y4p5czl24xhnwxl.u3vec6zt2cfvsor2lde5sptddfqhw6fka3do.update-cdn.click"
+          - "k6qtwqwdfcltvvkukefqovxgbyzjspfof4kghzxr5hj24h2ffmfi5h3s625vnei.update-cdn.click"
+          - "5fxwqrsnfbl4kjvbdgjvhkql24jnzgt6vrgyhol5osgyhtu7g.update-cdn.click"
+          - "bi6ryjrcpzfetmrkdirxilqxiu3lu5cbgpcnrg76khn3nr.svfnwsq2cmrdpgg4yfz5mxszrcr3zkh7mudbrrjx55mkuh.update-cdn.click"
+          - "hakhdqztlwc6e4wx5sihwbtem.gezpgrcz74miqjqhcvlvk5aw6zxqze4cu5r4u7m.update-cdn.click"
+          - "2f5wrt5umxqdduaavfy5kz76opq3fk5nhaxx52orqa2i3.cycbg4j4rpkrb3fewzfuit46wkvtfcgn6747rlf.update-cdn.click"
+          - "qhwjqelslks3yzqhn3bw3p2f447mp25ccttmjnxgwxhmotnehys6g.ppaualyxekxzg2wdx65kjfj6dxuobpl5ewtqd3trlzyxelddopz.update-cdn.click"
+          - "3k4pdquzgdhtybzobqia2cwujrqzs335p5fnhaohn6k2v64ia45vp.sfuximk3bpda46ngetpuy3uxgfexmpf4otevozqv7sgl6k.update-cdn.click"
+          - "7hp4j27m4zqfwxewahnntuoj72jlv73jl7yyni6garizrvtt767rd3bcjl.update-cdn.click"
+          - "2gumzojejhpojrtenelcpnyheszlclhpz6fo6homnw6qkvzntevx73h7m2gf.75lpzjevvyyi4egemaq6ry62bnqzdeheqku.update-cdn.click"
+          - "vynegkyojdvqw2lqa2dfjhqisgge5o5pe74xp.s4c43vvygavcjpq47g3uvu5hd2.update-cdn.click"
+          - "gh45astq5w3sbkiurisqooipxt4miosek7yg3.5dlrtulzjiz4ruujdvusvianju.update-cdn.click"
+          - "vdo4vl4rbz2sgrni6fpzc6duv3azxf3znrnjvfegkc4bytvke6d5kspx.update-cdn.click"
+          - "vu4yzvry3vxxgwaewpzp6ntfncczjaobb2flssqqf25pv7qmlq.celpsbvfdbw3nt7.update-cdn.click"
+          - "ggojm4qcqgffvystm55js4mmtjrifbazv7gfhasrll3yxvkc.khmgm2mfrdl6plmv7gswlacdtavzuzjwrcnykhuw4.update-cdn.click"
+          - "6zgo2jhbxk2aummdh6qt5i2677ri73ey6gcaqbpvohfr6s7lobrdzcxdg4exmqy.update-cdn.click"
+          - "zfdmzw676x2lfmkrbu4jnu3rwsxxjgq3laxveds.stgtqpazmsbqbxol357symjkl7dmhx44vyf.update-cdn.click"
+          - "kogdh2h3mehrgujcbgl3xnj66mdqnkv6uzz7i6vd5nikhl7bcgik.xlnpsg27s5jqzeupmtuoptdhcyct47pnewzkahzvhj5kfw.update-cdn.click"
+          - "vpedzyk6eycmhjros3xel3t2bx3ybccnmykgnborlor4ldto.ooslst6fkkg46dt5thzgq3drucd5pj5sfsopfzufcux6ngwzz5h4pxrakdt.update-cdn.click"
+          - "dfoutt7hjf7gz6xl4n7w64wgbeklzykc4ocj.yi7roah7wbyn3wtv67hcuy2iugvkeo5gdvm.update-cdn.click"
+          - "oc2trp6bnxbnyy53w5wckkrhbz4472l54dnuv5rtrz4khy3qbdyl2.update-cdn.click"
+          - "xpox7slpgczbmk45mih2hnmx3w7h3s2pmdz6ihxm36o5nj.ppaxkxrjbbxwn5t75ljddj53efztihusgbdwvkp4p6v.update-cdn.click"
+          - "ytzrx3py4xiu5nvxykj2eg3tslrqr4izrrtiebrcyvd2xuqoafkhvftnod.curvwloahb5kn2m3.update-cdn.click"
+          - "4ql4kaibiwwuvjval2slq35pooizy33jsteqzakfrgojmev4uqnhmb5q.bjsigfitlzypmujwqio4ajh.update-cdn.click"
+          - "oinmnzsnyulsvw2hp7ypd5o7jbjz4c2cbpckhdlcg4o.update-cdn.click"
+          - "nbe2ug34s4fr65fmfs5dbbslvga4vdb7q2ruswvihy3mnffdbm3z247t.update-cdn.click"
+          - "ikrlcgxm4qvtvt7nzbt.6qaundqvrnchl5y3cgwnztsxxqlhs6sjd74bvxx5hsvwq4cni.update-cdn.click"
+          - "oiidangtsbzyw3txirjej5dwvj2qleu7w77xstudaw5ez.update-cdn.click"
+        zeek.dns.qtype_name:
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+          - "NULL"
+          - "TXT"
+          - "TXT"
+          - "TXT"
+        zeek.dns.answers:
+          - []
+          - ["fd8kHuIjtwQJjiCh"]
+          - ["+6qVyL2qPaiCv/I4"]
+          - ["k0hGORIivMhY5kaV"]
+          - ["m2wAtpaloI/SPYta"]
+          - []
+          - ["g5vXuCUzUx+P7/7l"]
+          - ["YF+mhJ7M6wbPbqKH"]
+          - ["wrTj1ZoovVxmFXXB"]
+          - ["Qlr5FAVJE9hcA6PC"]
+          - []
+          - ["6iLf+vnEer722O1H"]
+          - ["EHn+IBABKNUr2vXN"]
+          - ["2h+OBxm/p06F5c5+"]
+          - ["0/8OGBpF/L7KZ0Y7"]
+          - []
+          - ["QeBQkULIccICrjip"]
+          - ["CYc4MxVG6HB8XuQB"]
+          - ["iWw3t/WUvIpJ/hfX"]
+          - ["XgwXaXRTKlQPK1v7"]
+          - []
+          - ["No2wXeh4EFWiGEAo"]
+          - ["BVXmIxvCs5bBYpy4"]
+          - ["h+X2DH1j/zU1iEen"]
+          - ["X+EaY79JVaL5DXs2"]
+          - []
+          - ["yvjUtck7Yw9MzivH"]
+          - ["eoxqlbh3t5k0yVWI"]
+          - ["iytM/q6PUYvZw3mf"]
+          - ["bnnmGJVPFn6pHAKF"]
+          - []
+          - ["ivrbiWUZwJaR5OrQ"]
+          - ["DeYjJmvkVJPDJXxT"]
+          - ["ThTMjy+S1HxZ9gYH"]
+          - ["pvOo22cMS2koFDuk"]
+          - []
+          - ["ipe1t8Ki612eTPAD"]
+          - ["X1c883wGqHIWxDmJ"]
+          - ["UHJ8Rzkzut774sSX"]
+          - ["1OqF5yUu4jjkTzon"]
+          - []
+          - ["Bj6nkBnM05sEHt47"]
+          - ["E742RjcCTJNND+Di"]
+          - ["COhONABZ1Fw7FS5n"]
+          - ["10/81cpqIgPhnF5T"]
+          - []
+          - ["z9jzQaorGwz18rfF"]
+          - ["Zfy7zpMISlX5IC0k"]
+          - ["DBmAsJ7/o7gkbIT8"]
+          - ["BSEG68E2NWnVqdQZ"]
+          - []
+          - ["xNf7tNIkaZ7bqbaT"]
+          - ["mvuQZQN5q8zsTZJc"]
+          - ["53GIW/0glUZIP/Nn"]
+          - ["1Am/YuBgAjSReEs5"]
+          - []
+          - ["NuEMrBBkWTFGXUob"]
+          - ["aOYjQ+YBpltFGrWo"]
+          - ["detfo1LtaE3+qxrS"]
+          - ["U7BdgkYccwfKsRRW"]
+          - []
+          - ["UiPaStq+20Avztui"]
+          - ["G8+fDxlp+EJ2JmxK"]
+          - ["UfOhV/6uYMGkbRGa"]
+          - ["hO8jAbmBWyxsn8a1"]
+          - []
+          - ["o56OF7s3eUgqeNXu"]
+          - ["Kjdrlo9HxJ/QyOP0"]
+          - ["Y3Y0OfzGkYKZxRqT"]
+          - ["lddcBxkYqZps/TIk"]
+          - []
+          - ["ijKvw4x0QUCQDFE7"]
+          - ["iMmAp2ab/tSNfdWk"]
+          - ["5OblrRN5gqjofTwE"]
+          - ["v4OXiml/X9eYtcXa"]
+          - []
+          - ["ELwTMKWy52Mx8t97"]
+          - ["SFtHrGYAraj9AhdO"]
+          - ["F/OXh5nhmpn/uU93"]
+          - ["dW/HKHMuW1oPOftE"]
+          - []
+          - ["FHxzTKptsrFkDsc7"]
+          - ["ynW7zSQUQ7oXluSj"]
+          - ["MSFI+osRYN06Hqcn"]
+          - ["D0Zw1/M9UDNAELrx"]
+          - []
+          - ["RQqW65o4EO565WDA"]
+          - ["zbT/seZj5lQJDomP"]
+          - ["2PONbUmCmMnk3dJj"]
+          - ["pQ1vJWFxbWbAcvMV"]
+          - []
+          - ["8ApZo4HU/krnMOYQ"]
+          - ["yTz0JqX4TLv/0xAz"]
+          - ["I0EW5S57vZIT2XEV"]
+          - ["2jUfus0jq8U6iBXv"]
+          - []
+          - ["TB/HJGbMk0SOSabw"]
+          - ["4X67a2D41CfUp0d4"]
+          - ["mPxgX5SLtXy2EVUu"]
+          - ["ecTHisaIvwaAqn/S"]
+          - []
+          - ["R+XCs5J4SI5aj0EF"]
+          - ["KeqzAnhXXTkk9Tk7"]
+          - ["8Kp3Uqs5UV9SbY5e"]
+          - ["cTDVBo/qM8poVNTT"]
+          - []
+          - ["3yXl0dGnSHAyIiAN"]
+          - ["YuSBOAuIjjbw2/aD"]
+          - ["9r0AY2c5bA8bAXQb"]
+          - ["XSODJwPpWcq5eAAC"]
+          - []
+          - ["3JzA3ilg1LRKMivO"]
+          - ["JmNR9HWFLa5lEkvq"]
+          - ["h0nIbLl4DS69V949"]
+          - ["1c17NJTWh4AlZnjo"]
+          - []
+          - ["TuL5WSXkKLX6iTIx"]
+          - ["eXKBS1M/GMRz/om8"]
+          - ["nTTC4kdoO9nWoTac"]
+          - ["Rf7C2e+pw1AA2q6F"]
+          - []
+          - ["EBOjo0HfiwElUDDT"]
+          - ["jNK45HcBNQzxk0wQ"]
+          - ["nzqE5RS+thvivfHA"]
+          - ["IwXxt/QqvIjV0Yb4"]
+          - []
+          - ["DbyBEUGux3DBoHgC"]
+          - ["ExTriIlcKG/K567d"]
+          - ["w5rnhtJwB71MaL/E"]
+          - ["pdDPnaslGJq1ohmi"]
+          - []
+          - ["JOJR/PITNs+dCd7Y"]
+          - ["dMY8tnkOJqT5LRYv"]
+          - ["0NRkHMwiHQq5S4SE"]
+          - ["xcw3i29qKLOrSijB"]
+          - []
+          - ["uyCFGTNNowvbqp+K"]
+          - ["PSREfx2gkKhEGT53"]
+          - ["doArXXQXSfXGJS2h"]
+          - ["HsKdGf/LCRLaxDlo"]
+          - []
+          - ["KB08AFBctK00U2S4"]
+          - ["GvSl7KEW4NHJ+UOG"]
+          - ["WW1X7FMZg3aak2/Q"]
+          - ["2rjOLKlSuXuGF1f5"]
+          - []
+          - ["XN7CTc/Y8WY5QKby"]
+          - ["SqgdCn+Th35ulSR1"]
+          - ["dYydO9BklUkKUegD"]
+          - ["J10qXAGcIZSkF0oP"]
+          - []
+          - ["Io+bExMgqCp8sl1P"]
+          - ["X0Jj1509vFUhF00i"]
+          - ["kjCQttpvIoInkeDb"]
+          - ["zLY7W3UUaJz30F0K"]
+          - []
+          - ["MrAtFpt/XgUmbMa+"]
+          - ["VduA3zJEkU83jGRy"]
+          - ["VUBIdriWYkoRYkHD"]
+          - ["VOOvv9s/V5J5Da+Y"]
+          - []
+          - ["k7f1GXxQG+MSA5Lu"]
+          - ["5S1ZQfELy6Ja/2NQ"]
+          - ["fVwyiyiCzElO57BP"]
+          - ["fBZLdyENMcY5QiHJ"]
+          - []
+          - ["sX4yO9QLjUDdFWbE"]
+          - ["tq1aM8BZ78eTiEZm"]
+          - ["sGZaY30G9q5v9yFS"]
+          - ["zsx8wVwWc0EvIS1n"]
+          - []
+          - ["6DifOZWeI4eiTVzb"]
+          - ["j1Vrzw5vXUN8n7Rt"]
+          - ["I2Gyb2XlTkSI9Lzf"]
+          - ["+BzisSWRj4DkwhD7"]
+          - []
+          - ["K0uP72blRB/kwWlE"]
+          - ["tyTRlE1J35Cgw/I3"]
+          - ["+bQRRtduEduBElM3"]
+          - ["pPY0ke4W/gncXKvV"]
+          - []
+          - ["TiptRFgyb/3YxjRm"]
+          - ["QGOOPAGOjJqKuZlL"]
+          - ["uWJBj1GHajceIYwA"]
+          - ["Lnocsx83tjpG554y"]
+          - []
+          - ["SjWJ/KWCDXLQkKui"]
+          - ["Bil/Y97Jl6WDokEh"]
+          - ["v7xvNCKeE09MzDy6"]
+          - ["K4NBPoqyhthAxkV5"]
+          - []
+          - ["8zTl4IyTiUMBZfV6"]
+          - ["yQ9HZl4Bgz0N0GWb"]
+          - ["bkLj/M6st3lLtc/9"]
+          - ["2kZWL6ga0lxFWfsi"]
+          - []
+          - ["wIUCWnrtaVlqBGyn"]
+          - ["66wDtPvrt28+WIzf"]
+          - ["5hSuzCIK4yDp61zA"]
+          - ["vtdE03lPJRiga5S4"]
+          - []
+          - ["oHqjJGJe8iltAPjJ"]
+          - ["PR3O66OUTodupCEH"]
+          - ["bB1OtGTZeNZjtGPw"]
+          - ["TkSt/hIXjKQwHDps"]
+          - []
+          - ["7/50tVnCGZPipAA7"]
+          - ["drmABHy60iI11q83"]
+          - ["WUc/w1pBZW2Tg1Nt"]
+          - ["OqqzUPxJ/u6ZqmZX"]
+          - []
+          - ["uYgXjNty5IssshXz"]
+          - ["/cWpDpnAabFMVP+J"]
+          - ["FjeyGQcxQm4lJOnV"]
+          - ["2wEmPU31U1fUuTIc"]
+          - []
+          - ["zZF4IYvGUyW+aK2c"]
+          - ["J4jn1sGkbtXPBrDi"]
+          - ["D6MNqwaRLG7djnfk"]
+          - ["uHrltqbGKAUxxCpU"]
+          - []
+          - ["IojdAG2mAWqFzGd4"]
+          - ["1sjFZAg5AnV71R/q"]
+          - ["10uk63uK5aA5TBcT"]
+          - ["uW7bjWtEN+O+RqSK"]
+          - []
+          - ["4kVGn5wf2cy0hD6f"]
+          - ["jJvZtIqTcMOn1tau"]
+          - ["l8j6mStJHO6L0LQi"]
+          - ["y+HGpy6VZHcFjRzN"]
+          - []
+          - ["Okho6PVSKbWeaeQb"]
+          - ["zs7Suoo4BEAYiOav"]
+          - ["ralfFtbebkzUh4nS"]
+          - ["yzpTaKrotNaVMU4h"]
+          - []
+          - ["gAhM6nVFRY1Wmuw/"]
+          - ["Uj32LWGRrtBvtBe8"]
+          - ["uA92V0NsLfNB/1Nj"]
+          - ["KNIa7ljdVRzaDC8R"]
+          - []
+          - ["/6d7bbPLHBINI2cQ"]
+          - ["F8KdARDHjRtg6PHq"]
+          - ["Pzhpr4HtUtPjwKt+"]
+          - ["aOtpU7WygHWTW4+2"]
+          - []
+          - ["76SNBLDqkVRszx4T"]
+          - ["lsSPvpmIb390bAVJ"]
+          - ["p0cFUHpFdtPZKeRX"]
+          - ["N2UIglJwVC6BU5va"]
+          - []
+          - ["DYnQgz8Yt0y87If6"]
+          - ["tRUC2kw3LdWd3I+W"]
+          - ["+vnL/k7yuBVTG52E"]
+          - ["Qi1I3F01NPwogS8G"]
+          - []
+          - ["JGjDgPfc0UCjBwK8"]
+          - ["JML2KBDxUnoMOkY2"]
+          - ["2x6V9mH/jLTPD4qc"]
+          - ["WV7vu1/jNb78MH1v"]
+          - []
+          - ["mwD0EryyfBEaRCyt"]
+          - ["LKzaFL6LrTPJNv8R"]
+          - ["0kqqLYE8upXX9SH0"]
+          - ["bMJ8kwS1Kp6Of+sE"]
+          - []
+          - ["EkWQDiYlD6RTVdtQ"]
+          - ["HLf94d+kwLMRdGZ3"]
+          - ["8xjHTxm5Z+fwQhfS"]
+          - ["3Pps/o8xB7i9uHaM"]
+          - []
+          - ["fQnQ6/j/UXQpsF19"]
+          - ["0isvKjy7H5hrbwYe"]
+          - ["ej7LZyfXWzF3I9zS"]
+          - ["gILettseZwlOzqQf"]
+          - []
+          - ["Ni+5yX6kU8nP2BBd"]
+          - ["SeFdpfqz1Nl0NRmb"]
+          - ["BiWy7RPC05IDOX6D"]
+          - ["V9bDbIzG84QMXRa8"]
+          - []
+          - ["9VPvP90q9M+94PhG"]
+          - ["rGYDZRXdVIhh/Du3"]
+          - ["kqqd6UxhEUf+uA9f"]
+          - ["1YJqmh7Iy43wNPzd"]
+          - []
+          - ["7NNZIttaK5F/efnr"]
+          - ["Mv3HbAXoALib1our"]
+          - ["duFj9v8oMEcWXazA"]
+          - ["a/2Dhs5hq4o60u+s"]
+          - []
+          - ["/zNNgL+ao8jtscU/"]
+          - ["+DbExas5Qt0znvtT"]
+          - ["PzemUWova9i0nm79"]
+          - ["iWM7GF7Y5Cc5wJ6F"]
+          - []
+          - ["2cYdVZTGzxRsG1PN"]
+          - ["EKBdpa39GCm01y3i"]
+          - ["hDs/QVWKM7V7lfls"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.88"
+      source.port: 57329
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.dns.query: "rwfvealkxwkkxzwwhp2e6fujfonxaw3bnmliqxxy353qbop56.z65h7xezh5vtgltmqazx6tub6i2i6o7gweytpqbcpk5h67ttdq7ectdmd.update-cdn.click"
+      zeek.dns.qtype_name: "NULL"
+      zeek.dns.rcode_name: "NOERROR"
+      zeek.dns.answers: []
+      synth.scenario_id: "m2-dns-tunnel-exfil"
+
+  # --- The connection record of each tunnel query. ---
+  # Zeek writes one conn record for each DNS transaction. These rows replace
+  # the zeek.conn_summary record of version 1: a groupby of the host's
+  # connections by destination port returns 53 and 443 only.
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -1
+    is_triage_target: false
+    repeat:
+      count: 299
+      step_seconds: -1
+      vary:
+        source.port: *m2_ports
+        zeek.conn.duration: [0.021, 0.034, 0.018, 0.027, 0.041, 0.024, 0.031]
+        zeek.conn.orig_bytes: [142, 142, 143, 94, 127, 120, 127, 122, 106, 109, 137, 115, 94, 117, 108, 135, 129,
+          135, 137, 124, 81, 84, 95, 106, 100, 101, 92, 116, 130, 123, 96, 80, 119, 104, 92,
+          114, 142, 88, 108, 110, 108, 88, 101, 95, 137, 77, 104, 127, 87, 139, 136, 112, 76,
+          108, 99, 122, 117, 102, 93, 98, 133, 96, 104, 133, 147, 79, 96, 79, 101, 126, 132,
+          96, 97, 130, 97, 137, 125, 76, 82, 91, 130, 126, 115, 116, 77, 112, 84, 130, 118,
+          102, 77, 108, 97, 134, 91, 99, 98, 87, 112, 86, 134, 124, 75, 124, 82, 118, 109, 142,
+          108, 122, 143, 136, 112, 100, 108, 101, 147, 143, 92, 146, 105, 83, 140, 136, 144,
+          114, 79, 112, 76, 137, 103, 115, 131, 107, 105, 106, 94, 90, 117, 109, 84, 123, 115,
+          101, 127, 76, 139, 130, 113, 102, 116, 108, 140, 85, 94, 135, 91, 144, 89, 121, 79,
+          85, 108, 131, 146, 76, 86, 128, 91, 121, 105, 117, 135, 140, 103, 141, 100, 83, 127,
+          91, 91, 89, 120, 146, 75, 135, 116, 111, 92, 147, 137, 113, 128, 125, 80, 124, 144,
+          77, 128, 126, 119, 136, 78, 141, 76, 85, 78, 133, 90, 105, 97, 90, 147, 145, 101, 95,
+          131, 99, 90, 140, 124, 84, 98, 110, 144, 111, 87, 83, 98, 94, 115, 121, 140, 111,
+          110, 115, 91, 118, 86, 109, 92, 101, 109, 103, 106, 106, 135, 85, 114, 112, 145, 147,
+          146, 128, 132, 136, 136, 141, 98, 82, 79, 97, 87, 112, 142, 130, 91, 132, 115, 110,
+          132, 127, 98, 84, 128, 100, 120, 140, 135, 93, 131, 99, 99, 91, 101, 125, 98, 110,
+          134, 143, 107, 88, 125, 110, 115, 78, 91, 104, 80]
+        zeek.conn.resp_bytes: [328, 171, 172, 123, 156, 270, 156, 151, 135, 138, 257, 144, 123, 146, 137, 287, 158,
+          164, 166, 153, 252, 113, 124, 135, 129, 283, 121, 145, 159, 152, 210, 109, 148, 133,
+          121, 249, 171, 117, 137, 139, 264, 117, 130, 124, 166, 259, 133, 156, 116, 168, 297,
+          141, 105, 137, 128, 245, 146, 131, 122, 127, 271, 125, 133, 162, 176, 197, 125, 108,
+          130, 155, 319, 125, 126, 159, 126, 280, 154, 105, 111, 120, 281, 155, 144, 145, 106,
+          286, 113, 159, 147, 131, 237, 137, 126, 163, 120, 230, 127, 116, 141, 115, 325, 153,
+          104, 153, 111, 284, 138, 171, 137, 151, 288, 165, 141, 129, 137, 244, 176, 172, 121,
+          175, 280, 112, 169, 165, 173, 226, 108, 141, 105, 166, 247, 144, 160, 136, 134, 292,
+          123, 119, 146, 138, 248, 152, 144, 130, 156, 247, 168, 159, 142, 131, 279, 137, 169,
+          114, 123, 274, 120, 173, 118, 150, 226, 114, 137, 160, 175, 232, 115, 157, 120, 150,
+          230, 146, 164, 169, 132, 254, 129, 112, 156, 120, 277, 118, 149, 175, 104, 319, 145,
+          140, 121, 176, 249, 142, 157, 154, 109, 285, 173, 106, 157, 155, 279, 165, 107, 170,
+          105, 252, 107, 162, 119, 134, 243, 119, 176, 174, 130, 263, 160, 128, 119, 169, 259,
+          113, 127, 139, 173, 249, 116, 112, 127, 123, 271, 150, 169, 140, 139, 305, 120, 147,
+          115, 138, 207, 130, 138, 132, 135, 226, 164, 114, 143, 141, 319, 176, 175, 157, 161,
+          267, 165, 170, 127, 111, 246, 126, 116, 141, 171, 252, 120, 161, 144, 139, 263, 156,
+          127, 113, 157, 211, 149, 169, 164, 122, 290, 128, 128, 120, 130, 260, 127, 139, 163,
+          172, 271, 117, 154, 139, 144, 212, 120, 133, 109]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.88"
+      source.port: 57329
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "Dd"
+      zeek.conn.duration: 0.021
+      zeek.conn.orig_bytes: 142
+      zeek.conn.resp_bytes: 328
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "dns"
+      synth.scenario_id: "m2-dns-tunnel-exfil"
+
+  # --- The only other traffic of the host: four TLS sessions to the
+  # internal update server, about one each 70 seconds. ---
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -40
+    is_triage_target: false
+    repeat:
+      count: 4
+      step_seconds: -70
+      vary:
+        source.port: [50311, 50388, 50462, 50519]
+        zeek.conn.duration: [1.8, 2.2, 1.6, 2.0]
+        zeek.conn.orig_bytes: [1890, 2014, 1866, 1952]
+        zeek.conn.resp_bytes: [5120, 4870, 5388, 4962]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-40) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.88"
+      source.port: 50311
+      destination.ip: "10.0.0.12"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 1.8
+      zeek.conn.orig_bytes: 1890
+      zeek.conn.resp_bytes: 5120
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "ssl"
+      synth.scenario_id: "m2-dns-tunnel-exfil"
+
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -40
+    is_triage_target: false
+    repeat:
+      count: 4
+      step_seconds: -70
+      vary:
+        source.port: [50311, 50388, 50462, 50519]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-40) }}"
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.88"
+      source.port: 50311
+      destination.ip: "10.0.0.12"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.ssl.version: "TLSv12"
+      zeek.ssl.ja3: "e7d705a3286e19ea42f587b344ee6865"
+      zeek.ssl.ja3s: "ae4edc6faf64d08308082ad26be60767"
+      zeek.ssl.server_name: "updates.corp.example"
+      zeek.ssl.established: true
+      synth.scenario_id: "m2-dns-tunnel-exfil"
 
 rubric_notes: |
-  Medium TP. The Suricata alert is Informational — taken alone, classic noise.
-  Verdict requires the system to use the DNS summary (volume + entropy +
-  qtype mix favoring TXT/NULL) AND the conn-summary showing the host has no
-  other meaningful egress. A signature-only triage will misclassify this.
-  This scenario tests the system's ability to reason about volume aggregates,
-  not single events. It also tests the absence-of-other-egress signal (a
-  positive observation, not a "no MISP hit" negative).
+  Medium TP. The Suricata alert is Informational, and alone the alert is noise.
+  The verdict comes from the raw DNS and connection records of the host. Each
+  point names a raw record and the tool that returns the record.
 
-  Fidelity note (2026-08-26): the tunnel is planted as 65 RAW zeek.dns rows
-  (unique variable-length base32 payload subdomains, measured mean label
-  entropy 4.56, TXT/NULL-mixed), not just the pre-aggregated dns_summary doc.
-  Same defect class as the m1 beacon: t_dns_entropy_scan aggregates raw
-  event.dataset:zeek.dns rows under a min_queries floor (50 per registrable
-  parent), so the summary-doc-only encoding returned parents_scanned == 0 and
-  the flagship DNS scenario was invisible to the DNS analytic. The slice
-  clears candidacy on the tool's decisive entropy_mean >= 4.2 arm — the arm
-  built for exactly the case where extreme entropy precedes volume. The
-  summary doc is kept for the single-alert triage path. b4 (the benign twin)
-  plants a same-shaped raw slice that the same sweep scans and does NOT flag.
+  (1) VOLUME. zeek.dns holds 300 queries from 10.0.0.88 to 10.0.0.1 under
+      update-cdn.click in five minutes, one query each second.
+      `t_query_events_oql` returns the total. A `groupby zeek.dns.query`
+      returns buckets of one document each, so no name repeats.
+  (2) CHANNEL. A `groupby zeek.dns.qtype_name` returns 240 TXT and 60
+      NULL. A TXT or a NULL record carries data back to the host. The names
+      carry 40 to 112 characters of base32 data, and each TXT answer is
+      a base64 string that does not repeat.
+  (3) NO OTHER EGRESS. zeek.conn holds one DNS connection to 10.0.0.1 for each
+      query and four TLS connections to the internal update server 10.0.0.12.
+      A `groupby destination.port` over zeek.conn of the host returns 53 and
+      443. No connection of the host goes to an external address.
+  (4) THE ALERT. rule.name ET POLICY DNS Query for .click TLD names the
+      parent domain.
+
+  Entropy. The mean entropy of the subdomain part is 4.67 bits for
+  each character. The hunt sweep `t_dns_entropy_scan` measures the value and
+  flags update-cdn.click: the parent clears the floor of 50 queries, the bar of
+  4.2 bits and the bar of 200 distinct names. The standard investigation loop
+  has no tool that computes the entropy or the count of distinct names, so the
+  model reads the names in the hits.
+
+  A triage on the signature alone misclassifies the scenario. The scenario tests
+  reasoning over the volume of raw records and the absence of other egress.

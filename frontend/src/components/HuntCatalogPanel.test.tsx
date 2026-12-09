@@ -99,7 +99,7 @@ describe('HuntCatalogPanel', () => {
       '/hunts?tab=analytics',
     );
     expect(screen.getByText('Open analytic hits').closest('a')!.getAttribute('href')).toBe(
-      '/hunts',
+      '/hunts?tab=analytics#analytic-hits',
     );
     expect(screen.queryByText('Open catalog hunts')).toBeNull();
   });
@@ -254,7 +254,7 @@ describe('HuntCatalogPanel run state', () => {
     // Negative control: an analyst's shadow keeps its chip and gets no hold.
     const chosenRow = screen.getByText(chosen.title).closest('li')!;
     expect(within(chosenRow).queryByText('Paused by soc-ai')).toBeNull();
-    expect(within(chosenRow).getAllByText('shadow')).toHaveLength(2);
+    expect(within(chosenRow).getAllByText(/^shadow$/i)).toHaveLength(2);
   });
 
   it('shows no hold on an analytic that is no longer in shadow', async () => {
@@ -406,7 +406,7 @@ describe('HuntCatalogPanel, failed sweeps', () => {
     mount();
     const row = (await screen.findByText(PROFILE.title)).closest('li')!;
     const chip = within(row).getByTestId('last-run-failed');
-    expect(chip.textContent).toContain('could not read the grid');
+    expect(chip.textContent).toContain('Could not read the grid');
     expect(within(row).getByText('live, last run failed')).toBeTruthy();
     expect(screen.getByTestId('profile-sweep-state').textContent).toBe(
       'Profile sweep: Last sweep did not run 5m ago. The grid did not answer the health check. ' +
@@ -423,9 +423,28 @@ describe('HuntCatalogPanel, failed sweeps', () => {
     });
     mount();
     const row = (await screen.findByText(PROFILE.title)).closest('li')!;
-    expect(within(row).getByTestId('profile-unscored').textContent).toBe('measured no host');
+    // The status says it once. The row wore a "Measured no host" chip as
+    // well, and the group line counts it once in amber (review shell-r3).
     expect(within(row).getByText('live, measured no host')).toBeTruthy();
+    expect(within(row).queryByTestId('profile-unscored')).toBeNull();
+    expect(screen.getByTestId('method-baseline').textContent).toContain('· 1 measured no host');
     expect(within(row).queryByTestId('last-run-failed')).toBeNull();
+  });
+
+  it('keeps the Unscored chip on a run that read hosts and scored none', async () => {
+    // The control of the test above: here the status says "live", so the
+    // chip is the one place that states the run scored no host.
+    vi.mocked(getHuntCatalog).mockResolvedValue({
+      ...CATALOG,
+      specs: [{ ...PROFILE, coverage: { ...PROFILE.coverage!, measured: 0, blind: 3 } }],
+      prior_sweeps_enabled: true,
+      last_prior_run_at: iso(5 * 60_000),
+    });
+    mount();
+    const row = (await screen.findByText(PROFILE.title)).closest('li')!;
+    expect(within(row).getByTestId('profile-unscored').textContent).toBe('Unscored');
+    expect(within(row).queryByText('live, measured no host')).toBeNull();
+    expect(screen.queryByTestId('group-waits')).toBeNull();
   });
 
   it('calls a profile sweep overdue after two intervals with no run', async () => {
@@ -450,5 +469,90 @@ describe('HuntCatalogPanel, failed sweeps', () => {
     expect((await screen.findByTestId('method-query')).textContent).toBe(
       'Method: query · 2 analytics, 1 retired · run by the analytic sweep',
     );
+  });
+});
+
+// The facts of a row had the width of their words, so the counts and the
+// times of the rows did not line up, and a marker at the end of a row pushed
+// its facts to the left (review 2026-12-06, shell-w6).
+describe('HuntCatalogPanel, the columns of a row', () => {
+  const widthsOf = (row: HTMLElement) =>
+    [...within(row).getByTestId('row-facts').children].map(
+      (c) => [...c.classList].find((k) => k.startsWith('w-')) ?? 'none',
+    );
+
+  it('gives every swept row the same fixed columns, with or without a marker', async () => {
+    vi.mocked(getHuntCatalog).mockResolvedValue({
+      ...CATALOG,
+      specs: [
+        SPEC,
+        { ...SPEC, id: 'b', title: 'Second analytic', fired_24h: 120, shadow_24h: 4 },
+      ],
+    });
+    mount();
+    const plain = (await screen.findByText(SPEC.title)).closest('li')!;
+    const marked = screen.getByText('Second analytic').closest('li')!;
+    // The facts block holds level, source, status, counts and two times.
+    expect(widthsOf(plain)).toHaveLength(6);
+    expect(widthsOf(plain)).not.toContain('none');
+    expect(widthsOf(marked)).toEqual(widthsOf(plain));
+    // The markers sit under the title and not in the facts.
+    const markers = within(marked).getByTestId('row-markers');
+    expect(markers.textContent).not.toBe('');
+    expect(within(marked).getByTestId('row-facts').textContent).not.toMatch(/shadow/i);
+    // Negative control: a row with no marker has an empty marker line.
+    expect(within(plain).getByTestId('row-markers').textContent).toBe('');
+  });
+
+  it('holds the width of the counts and the times on a row that no sweep reached', async () => {
+    vi.mocked(getHuntCatalog).mockResolvedValue({
+      ...CATALOG,
+      specs: [SPEC, { ...SPEC, id: 'c', title: 'Never swept', last_swept_at: null }],
+    });
+    mount();
+    const plain = (await screen.findByText(SPEC.title)).closest('li')!;
+    const never = screen.getByText('Never swept').closest('li')!;
+    expect(within(never).getByText('not yet swept').className).toContain('w-[456px]');
+    // 212 + 112 + 112 and two gaps of 10 px: the three columns of a swept row.
+    expect(widthsOf(plain).slice(3)).toEqual(['w-[212px]', 'w-[112px]', 'w-[112px]']);
+  });
+});
+
+// Walk 3 (2026-12-06, shell-x6): eleven rows of the query group read
+// "fired 0, fresh 0, handled 0 in 24 h". When each swept row counts zero, the
+// line of the group states the zeros once.
+describe('the zero counts of the query group', () => {
+  const ZERO = { fired_24h: 0, fresh_24h: 0, already_handled_24h: 0 };
+  const quiet = (n: number, extra: Partial<HuntCatalogSpec> = {}): HuntCatalog => ({
+    ...CATALOG,
+    specs: Array.from({ length: n }, (_, i) => ({ ...SPEC, ...ZERO, id: `s${i}`, title: `Analytic ${i}`, ...(i === 0 ? extra : {}) })),
+  });
+
+  it('states the zeros once in the line of the group', async () => {
+    vi.mocked(getHuntCatalog).mockResolvedValue(quiet(3));
+    mount();
+    await screen.findByText('Analytic 0');
+    expect(screen.getByTestId('method-query-window').textContent).toBe(
+      'no analytic fired, and none is fresh or handled, in the last 24 h',
+    );
+    for (const cell of screen.getAllByTestId('row-counts')) expect(cell.textContent).toBe('');
+  });
+
+  // NEGATIVE CONTROL: one row with a count keeps the counts on every row.
+  it('keeps the counts on each row when one row counts more than zero', async () => {
+    vi.mocked(getHuntCatalog).mockResolvedValue(quiet(3, { fired_24h: 1 }));
+    mount();
+    await screen.findByText('Analytic 0');
+    expect(screen.getByTestId('method-query-window').textContent).toBe('fired, fresh and handled cover the last 24 h');
+    const cells = screen.getAllByTestId('row-counts');
+    expect(cells[0].textContent).toContain('fired 1 · fresh 0 · handled 0 in 24 h');
+    expect(cells[1].textContent).toContain('fired 0 · fresh 0 · handled 0 in 24 h');
+  });
+
+  it('keeps the failed runs of a quiet row in its cell', async () => {
+    vi.mocked(getHuntCatalog).mockResolvedValue(quiet(2, { failed_24h: 3, sweeps_24h: 24 }));
+    mount();
+    await screen.findByText('Analytic 0');
+    expect(screen.getAllByTestId('row-counts')[0].textContent).toBe('failed 3 of 24 runs');
   });
 });

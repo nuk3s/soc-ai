@@ -48,6 +48,7 @@ import {
   listSavedViews,
 } from '../lib/api';
 import { queueOf } from '../test/alertQueue';
+import { ago } from '../lib/timeRange';
 import {
   ACK_CAP,
   Alerts,
@@ -508,6 +509,9 @@ describe('times state the date and the zone (R2-D17)', () => {
   it('dates each event row and names the zone', async () => {
     renderAlerts();
     await expandGroup();
+    // The heads of the event rows are caps labels, as the head row above
+    // (triage-x15).
+    expect(screen.getByTestId('event-head').className).toContain('label-caps');
     const cells = screen.getAllByTestId('event-time');
     expect(cells[0].textContent).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC$/);
     const title = cells[0].getAttribute('title') ?? '';
@@ -532,6 +536,22 @@ describe('times state the date and the zone (R2-D17)', () => {
     // Negative control: a row with no time on record names no time.
     const without = cells.find((c) => c !== withTime)!;
     expect(without.getAttribute('title')).toBeNull();
+  });
+
+  // triage-x11 (review 2026-12-06): the Alerts row printed the label of the
+  // server ("93d") and the Investigations row printed ago() ("3mo ago").
+  it('prints the age of the last seen time in the form of the Investigations list', async () => {
+    const latestTs = new Date(Date.now() - 93 * 86_400_000).toISOString();
+    vi.mocked(getAlerts).mockResolvedValue(
+      queueOf([mkGroup({ latestTs, latest: '93d' }), mkGroup({ id: 'es-2', name: 'ET Other Detection', latest: '5d', latestTs: undefined })]),
+    );
+    renderAlerts();
+    const cells = await screen.findAllByTestId('alert-last-seen');
+    const withTime = cells.find((c) => c.getAttribute('dateTime') === latestTs)!;
+    expect(withTime.textContent).toBe(ago(latestTs));
+    expect(withTime.textContent).not.toBe('93d');
+    // NEGATIVE CONTROL: a row with no time keeps the label of the server.
+    expect(cells.find((c) => c !== withTime)!.textContent).toBe('5d');
   });
 
   it('dates both ends of a collapsed run of identical events', async () => {

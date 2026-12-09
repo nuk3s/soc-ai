@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowUpRight, RotateCw, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, RotateCw } from 'lucide-react';
 import { Fragment, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -12,6 +12,7 @@ import {
   getThreats,
 } from '../lib/api';
 import { gridReadWords, lastActivityOf, moreWords, sinceThreatLine } from '../lib/campaignWords';
+import { needsYouTypeLink } from '../lib/needsYou';
 import { earlierPartWords } from '../lib/truePositiveParts';
 import { stageColor } from '../lib/campaignViz';
 import { plural } from '../lib/plural';
@@ -31,6 +32,7 @@ import { StageMeter } from './campaign/StageMeter';
 import { Panel, PanelHeader } from './Panel';
 import { LoadingInline, StaleNotice } from './States';
 import { UtcTime } from './UtcTime';
+import { StateChip, type StateTone } from './ui/Chip';
 
 // ---------------------------------------------------------------------------
 // Confirmed threats: is anything bad happening, on which host, how bad, and
@@ -178,8 +180,77 @@ export function waitingCount(list: Pick<ThreatList, 'waiting' | 'total'>): numbe
   return typeof list.waiting === 'number' ? list.waiting : list.total;
 }
 
-/** The panel with no campaign and no row: nothing waits on the analyst. */
+/** The panel with no campaign and no row: nothing waits on the analyst. It
+ *  shows only when no older true positive waits (SH1). */
 export const NOTHING_WAITS = 'No confirmed threat waits for a decision.';
+
+/** The list that holds the older true positives that wait: the
+ *  investigations of Needs you. */
+export const OLDER_HREF = needsYouTypeLink('investigation');
+export const OLDER_LINK_WORDS = 'Open Needs you.';
+
+/** "1 day", "3 hours", "less than a minute": the age of an event. */
+function ageWords(ms: number): string {
+  const minutes = Math.floor(Math.max(0, ms) / 60_000);
+  if (minutes < 1) return 'less than a minute';
+  if (minutes < 60) return plural(minutes, 'minute');
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return plural(hours, 'hour');
+  return plural(Math.floor(hours / 24), 'day');
+}
+
+/**
+ * "18 older true positives wait. The newest event is 1 day old." The true
+ * positives of Needs you whose event is before the window (SH1). The block
+ * said "No confirmed threat waits for a decision." while Needs you held 18
+ * of them (usability study 2026-11-22, A1). Null when none waits, and for an
+ * older server that sends no count.
+ */
+export function olderWaitingWords(
+  list: Pick<ThreatList, 'olderWaiting' | 'olderNewestEventAt'>,
+  now = Date.now(),
+): string | null {
+  const n = list.olderWaiting ?? 0;
+  if (n <= 0) return null;
+  const head = `${plural(n, 'older true positive')} ${n === 1 ? 'waits' : 'wait'}.`;
+  const at = list.olderNewestEventAt ? Date.parse(asUtc(list.olderNewestEventAt)) : Number.NaN;
+  return Number.isFinite(at) ? `${head} The newest event is ${ageWords(now - at)} old.` : head;
+}
+
+/**
+ * The line of a panel with no campaign and no row. With older true positives
+ * that wait, it states the window and then the older count. Else it is the
+ * line of before: NOTHING_WAITS from a server that sends `decided`.
+ */
+export function emptyWords(
+  list: Pick<ThreatList, 'authorized' | 'decided' | 'total' | 'olderWaiting' | 'olderNewestEventAt'>,
+  windowLabel: string,
+  now = Date.now(),
+): string {
+  const outside = `No confirmed threat outside authorized activity in the ${windowLabel}.`;
+  const older = olderWaitingWords(list, now);
+  if (!older) {
+    return list.decided ? NOTHING_WAITS : list.authorized.length > 0 ? outside : `No confirmed threat in the ${windowLabel}.`;
+  }
+  // A decided true positive of the window is a confirmed threat that waits
+  // on nothing, so the line does not say that the window holds none.
+  const head =
+    list.authorized.length > 0
+      ? outside
+      : list.total > 0
+        ? `No confirmed threat in the ${windowLabel} waits for a decision.`
+        : `No confirmed threat in the ${windowLabel}.`;
+  return `${head} ${older}`;
+}
+
+/** The link after the older count. It opens the investigations of Needs you. */
+function OlderLink() {
+  return (
+    <Link data-testid="threat-older-link" to={OLDER_HREF} className="text-accent hover:underline">
+      {OLDER_LINK_WORDS}
+    </Link>
+  );
+}
 
 /** The quiet line under the list: "Decided: 1 campaign with 12 true positive
  *  investigations in this window." */
@@ -195,30 +266,43 @@ export const DECIDED_CAMPAIGNS_HREF = '/campaigns?decision=decided';
  *  (dogfood 2026-11-17, N15). */
 export const DECIDED_LINK_WORDS = 'Open all decided campaigns.';
 
-// Only Succeeded and Attempted wear a color: the danger and the warning
-// tokens. Unknown and none read neutral, so red keeps one meaning.
-const IMPACT_CLASS: Record<ThreatImpact, string> = {
-  succeeded: 'border-danger/40 bg-danger/10 text-danger',
-  attempted: 'border-warn/40 bg-warn/10 text-warn',
-  unknown: 'border-border-strong bg-surface-3 text-dim',
-  none: 'border-border-strong bg-surface-3 text-dim',
+// Only Succeeded and Attempted are a state chip. Succeeded is the threat tone:
+// red is for a confirmed impact only. Attempted is the neutral tone, because
+// amber is for a wait on the analyst and an attempt waits on nobody. Unknown
+// and none are no state: one dim word with no chip, so red keeps one meaning
+// and a missing value reads quiet (design system, 2026-12-05, findings
+// system-3 and the amber rule).
+const IMPACT_TONE: Partial<Record<ThreatImpact, StateTone>> = {
+  succeeded: 'threat',
+  attempted: 'neutral',
 };
 
 export function ImpactChip({ impact }: { impact: ThreatImpact }) {
-  // An impact off the union reads as its own word in the neutral chip.
+  // An impact off the union reads as its own dim word.
   const meta = CHIP_IMPACT[impact] ?? { label: String(impact), title: '' };
+  const tone = IMPACT_TONE[impact];
+  if (!tone) {
+    return (
+      <span
+        data-testid="impact-chip"
+        data-impact={impact}
+        title={meta.title || undefined}
+        className="flex-none whitespace-nowrap text-meta text-dim"
+      >
+        {meta.label}
+      </span>
+    );
+  }
   return (
-    <span
-      data-testid="impact-chip"
+    <StateChip
+      tone={tone}
+      testId="impact-chip"
       data-impact={impact}
       title={meta.title || undefined}
-      className={
-        'inline-flex flex-none items-center whitespace-nowrap rounded-pill border px-[9px] py-[2.5px] ' +
-        `text-[11.5px] font-semibold ${IMPACT_CLASS[impact] ?? IMPACT_CLASS.unknown}`
-      }
+      className="whitespace-nowrap"
     >
       {meta.label}
-    </span>
+    </StateChip>
   );
 }
 
@@ -232,31 +316,31 @@ function ThreatRowLink({ row }: { row: ThreatRow }) {
       data-testid="threat-row"
       to={link.to}
       title={link.title}
-      className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-card border border-border bg-surface-2 px-3 py-2.5 hover:border-accent"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-panel border border-border bg-surface-2 px-3 py-2.5 hover:border-accent"
     >
       <span className="min-w-0 flex-[1_1_24rem]">
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <ImpactChip impact={row.impact} />
-          <span data-testid="threat-target" className="break-words text-[13px] font-semibold text-text">
+          <span data-testid="threat-target" className="break-words text-body font-semibold text-text">
             {target.main}
           </span>
           {target.address && (
-            <span className="font-mono text-[11.5px] text-dim">{target.address}</span>
+            <span className="font-mono text-meta text-dim">{target.address}</span>
           )}
         </span>
         {row.headline && (
-          <span data-testid="threat-headline" className="mt-1 block break-words text-[12.5px] leading-[1.5] text-text-2">
+          <span data-testid="threat-headline" className="mt-1 block break-words text-body leading-[1.5] text-text-2">
             {row.headline}
           </span>
         )}
-        <span data-testid="threat-meta" className="mt-1 block break-words text-[11.5px] text-faint">
+        <span data-testid="threat-meta" className="mt-1 block break-words text-meta text-faint">
           {sources && <>{row.direction === 'outbound' ? 'To' : 'From'} {sources} · </>}
           {runsWords(row)} · Newest event <span title={newest.title}>{newest.text}</span>
         </span>
       </span>
       <span
         data-testid="threat-primary"
-        className={`flex flex-none items-center gap-1 text-[12px] font-semibold ${link.waiting ? 'text-warn' : 'text-accent'}`}
+        className={`flex flex-none items-center gap-1 text-meta font-semibold ${link.waiting ? 'text-warn' : 'text-accent'}`}
       >
         {link.label}
         <ArrowUpRight size={13} />
@@ -277,7 +361,7 @@ function AuthorizedRunsLine({ row }: { row: ThreatRow }) {
   const records = row.authorizations ?? [];
   if (count <= 0 || records.length === 0) return null;
   return (
-    <p data-testid="threat-authorized-runs" title={THREAT_AUTHORIZED} className="mt-1 px-3 text-[11.5px] text-faint">
+    <p data-testid="threat-authorized-runs" title={THREAT_AUTHORIZED} className="mt-1 px-3 text-meta text-faint">
       {count} of {plural(row.runs, 'investigation')} {count === 1 ? 'is' : 'are'} authorized activity:{' '}
       {records.map((record, i) => (
         <Fragment key={record.id}>
@@ -305,7 +389,7 @@ export function ThreatCampaignRow({ c }: { c: ThreatCampaign }) {
     <div
       data-testid="threat-campaign"
       data-campaign={c.id}
-      className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-card border border-l-[3px] border-border bg-surface-2 px-3 py-2.5"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-panel border border-l-[3px] border-border bg-surface-2 px-3 py-2.5"
       style={{ borderLeftColor: stageColor(c.stage) }}
     >
       <span className="min-w-0 flex-[1_1_24rem]">
@@ -314,24 +398,24 @@ export function ThreatCampaignRow({ c }: { c: ThreatCampaign }) {
           <Link
             data-testid="threat-campaign-title"
             to={`/campaigns/${c.id}`}
-            className="min-w-0 break-words text-[13px] font-semibold text-text hover:text-accent hover:underline"
+            className="min-w-0 break-words text-body font-semibold text-text hover:text-accent hover:underline"
           >
             {c.title}
           </Link>
           <CampaignStateChip campaign={c} />
           <CampaignBeyondChip beyond={c.beyond} />
         </span>
-        <span data-testid="threat-campaign-parties" className="mt-1 block break-words text-[12.5px] text-text-2">
+        <span data-testid="threat-campaign-parties" className="mt-1 block break-words text-body text-text-2">
           From <PartyLinks parties={c.actors} /> to <PartyLinks parties={c.targets} />
           {more && ` ${more}`}
         </span>
-        <span data-testid="threat-campaign-meta" className="mt-1 block break-words text-[11.5px] text-faint">
+        <span data-testid="threat-campaign-meta" className="mt-1 block break-words text-meta text-faint">
           {campaignCountWords(c)} · <UtcTime iso={c.firstEvent} to={lastActivityOf(c)} seconds={false} />
         </span>
         {/* A campaign that opened again states it and the count of its new
             investigations (SD3). */}
         {c.sinceDecision && (
-          <span data-testid="threat-campaign-since" className="mt-1 block break-words text-[12px] font-semibold text-warn">
+          <span data-testid="threat-campaign-since" className="mt-1 block break-words text-meta font-semibold text-warn">
             {sinceThreatLine(c.sinceDecision)}
           </span>
         )}
@@ -341,7 +425,7 @@ export function ThreatCampaignRow({ c }: { c: ThreatCampaign }) {
           longer show, because the server counts none for an investigation
           that a campaign holds. */}
       {c.authorized > 0 && (
-        <span className="flex flex-none flex-col items-end gap-0.5 text-[12px]">
+        <span className="flex flex-none flex-col items-end gap-0.5 text-meta">
           <span data-testid="threat-campaign-authorized" title={THREAT_CAMPAIGN_AUTHORIZED} className="text-faint">
             {c.authorized.toLocaleString()} authorized
           </span>
@@ -356,14 +440,14 @@ function ThreatsReadFailed({ onRetry, what }: { onRetry: () => void; what: strin
   return (
     <div
       data-testid="confirmed-threats-error"
-      className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-[15px] py-3 text-[12.5px] text-warn"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-3 text-body text-warn"
     >
       <AlertTriangle size={14} className="flex-none" />
       <span>Could not read {what}. This is not an all-clear.</span>
       <button
         type="button"
         onClick={onRetry}
-        className="flex items-center gap-1.5 rounded-control border border-border-strong px-2.5 py-1 text-[11.5px] font-semibold text-text-2 hover:border-accent"
+        className="flex items-center gap-1.5 rounded-control border border-border-strong px-2.5 py-1 text-meta font-semibold text-text-2 hover:border-accent"
       >
         <RotateCw size={11} /> Retry
       </button>
@@ -391,11 +475,11 @@ export function ConfirmedThreats({
   const campaigns = list?.campaigns ?? [];
   const failed = !!read.error && !read.loading;
   const [showAll, setShowAll] = useState(false);
+  const older = list ? olderWaitingWords(list) : null;
   return (
     <section data-testid="confirmed-threats" aria-label="Confirmed threats" className={className}>
       <Panel>
         <PanelHeader
-          icon={<ShieldAlert size={15} />}
           title={
             <span data-testid="confirmed-threats-title" title={DEFINE_CONFIRMED_THREATS}>
               Confirmed threats · {windowLabel}
@@ -403,7 +487,7 @@ export function ConfirmedThreats({
           }
           right={
             list ? (
-              <span data-testid="confirmed-threats-total" className="text-[11.5px] text-faint">
+              <span data-testid="confirmed-threats-total" className="text-meta text-faint">
                 {typeof list.waiting === 'number' ? waitingSplitWords(list) : plural(list.total, 'true positive')}
               </span>
             ) : undefined
@@ -413,7 +497,7 @@ export function ConfirmedThreats({
           failed ? (
             <ThreatsReadFailed onRetry={read.refetch} what="the confirmed threats" />
           ) : (
-            <div className="px-[15px] py-3 text-[12.5px] text-dim">
+            <div className="px-4 py-3 text-body text-dim">
               <LoadingInline>Reading the confirmed threats</LoadingInline>
             </div>
           )
@@ -422,12 +506,12 @@ export function ConfirmedThreats({
             {/* The rows stay on screen when a later read fails, with the
                 time they are from. */}
             {failed ? (
-              <StaleNotice since={read.lastUpdated} onRefresh={read.refetch} reason="refresh-failed" retrying className="mx-[15px] mt-3" />
+              <StaleNotice since={read.lastUpdated} onRefresh={read.refetch} reason="refresh-failed" retrying className="mx-4 mt-3" />
             ) : read.failCount >= 2 ? (
-              <StaleNotice since={read.lastUpdated} onRefresh={read.refetch} className="mx-[15px] mt-3" />
+              <StaleNotice since={read.lastUpdated} onRefresh={read.refetch} className="mx-4 mt-3" />
             ) : null}
             {campaigns.length > 0 && (
-              <ul data-testid="threat-campaigns" className={`flex flex-col gap-1.5 px-[15px] pt-3 ${list.rows.length ? 'pb-1' : 'pb-3'}`}>
+              <ul data-testid="threat-campaigns" className={`flex flex-col gap-1.5 px-4 pt-3 ${list.rows.length ? 'pb-1' : 'pb-3'}`}>
                 {campaigns.map((c) => (
                   <li key={c.id}>
                     <ThreatCampaignRow c={c} />
@@ -438,23 +522,25 @@ export function ConfirmedThreats({
             {campaigns.length > 0 && list.rows.length > 0 && (
               <div
                 data-testid="threat-others-label"
-                className="px-[15px] pt-2 text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint"
+                className="px-4 pt-2 text-meta text-dim"
               >
                 {OTHERS_LABEL}
               </div>
             )}
             {list.rows.length === 0 ? (
               campaigns.length > 0 ? null : (
-              <div data-testid="confirmed-threats-empty" className="px-[15px] py-3 text-[12.5px] text-dim">
-                {list.decided
-                  ? NOTHING_WAITS
-                  : list.authorized.length > 0
-                    ? `No confirmed threat outside authorized activity in the ${windowLabel}.`
-                    : `No confirmed threat in the ${windowLabel}.`}
+              <div data-testid="confirmed-threats-empty" className="px-4 py-3 text-body text-dim">
+                {emptyWords(list, windowLabel)}
+                {older && (
+                  <>
+                    {' '}
+                    <OlderLink />
+                  </>
+                )}
               </div>
               )
             ) : (
-              <ul className={`flex flex-col gap-1.5 px-[15px] ${campaigns.length ? 'pb-3 pt-1.5' : 'py-3'}`}>
+              <ul className={`flex flex-col gap-1.5 px-4 ${campaigns.length ? 'pb-3 pt-1.5' : 'py-3'}`}>
                 {(showAll ? list.rows : list.rows.slice(0, THREAT_ROWS_SHOWN)).map((row) => (
                   <li key={row.target.machineKey ?? row.target.address}>
                     <ThreatRowLink row={row} />
@@ -468,7 +554,7 @@ export function ConfirmedThreats({
                       data-testid="confirmed-threats-more"
                       aria-expanded={showAll}
                       onClick={() => setShowAll((v) => !v)}
-                      className="text-[12px] font-semibold text-accent hover:underline"
+                      className="text-meta font-semibold text-accent hover:underline"
                     >
                       {showAll
                         ? 'Show fewer hosts'
@@ -479,14 +565,14 @@ export function ConfirmedThreats({
               </ul>
             )}
             {list.authorized.length > 0 && (
-              <ul className={`flex flex-col gap-1 px-[15px] pb-3 ${list.rows.length ? '' : '-mt-1'}`}>
+              <ul className={`flex flex-col gap-1 px-4 pb-3 ${list.rows.length ? '' : '-mt-1'}`}>
                 {list.authorized.map((g) => (
                   <li key={`${g.authorization.id}-${g.target.machineKey ?? g.target.address}`}>
                     <Link
                       data-testid="threat-authorized"
                       to={appPath(g.runsHref)}
                       title={THREAT_AUTHORIZED}
-                      className="text-[12px] text-faint hover:text-text-2 hover:underline"
+                      className="text-meta text-faint hover:text-text-2 hover:underline"
                     >
                       {authorizedLine(g)}
                     </Link>
@@ -494,17 +580,24 @@ export function ConfirmedThreats({
                 ))}
               </ul>
             )}
+            {/* The true positives of Needs you with an event before the
+                window (SH1). The empty line states them itself. */}
+            {older && (list.rows.length > 0 || campaigns.length > 0) && (
+              <p data-testid="threat-older" className="px-4 pb-1.5 text-meta text-text-2">
+                {older} <OlderLink />
+              </p>
+            )}
             {/* The decided campaigns left the red list. One quiet line counts
                 them and opens the campaigns list with their filter. */}
             {/* The true positives that the earlier decision of a reopened
                 campaign covered: they left the count that waits (W2). */}
             {(list.earlier?.investigations ?? 0) > 0 && list.earlier && (
-              <p data-testid="threat-earlier" className="px-[15px] pb-1.5 text-[12px] text-faint">
+              <p data-testid="threat-earlier" className="px-4 pb-1.5 text-meta text-faint">
                 {earlierPartWords(list.earlier)}
               </p>
             )}
             {(list.decided?.investigations ?? 0) > 0 && list.decided && (
-              <p className={`px-[15px] pb-3 text-[12px] text-faint ${list.rows.length || campaigns.length || list.authorized.length ? '' : '-mt-1'}`}>
+              <p className={`px-4 pb-3 text-meta text-faint ${list.rows.length || campaigns.length || list.authorized.length ? '' : '-mt-1'}`}>
                 <span data-testid="threat-decided">{decidedLine(list.decided)}</span>{' '}
                 <Link
                   data-testid="threat-decided-link"
@@ -558,7 +651,7 @@ export function HostThreatStrip({
   if (!list) {
     if (!readKey || !read.error || read.loading) return null;
     return (
-      <div className={`rounded-card border border-border bg-surface-1 ${className}`}>
+      <div className={`rounded-panel border border-border bg-surface-1 ${className}`}>
         <ThreatsReadFailed onRetry={read.refetch} what="the confirmed threats of this host" />
       </div>
     );
@@ -579,20 +672,20 @@ export function HostThreatStrip({
     <section
       data-testid="host-threats"
       aria-label="Confirmed threats on this host"
-      className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-card border border-border bg-surface-1 px-3.5 py-2.5 ${className}`}
+      className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-panel border border-border bg-surface-1 px-3.5 py-2.5 ${className}`}
     >
       <span className="min-w-0 flex-[1_1_24rem]">
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <ImpactChip impact={worst.impact} />
-          <span data-testid="host-threats-count" className="text-[13px] font-semibold text-text" title={DEFINE_CONFIRMED_THREATS}>
+          <span data-testid="host-threats-count" className="text-body font-semibold text-text" title={DEFINE_CONFIRMED_THREATS}>
             This host has {plural(runs, 'true positive investigation')}
             {list.campaigns?.length ? ' outside a campaign' : ''} in the {windowLabel}.
           </span>
         </span>
         {worst.headline && (
-          <span className="mt-1 block break-words text-[12.5px] leading-[1.5] text-text-2">{worst.headline}</span>
+          <span className="mt-1 block break-words text-body leading-[1.5] text-text-2">{worst.headline}</span>
         )}
-        <span className="mt-1 block text-[11.5px] text-faint">
+        <span className="mt-1 block text-meta text-faint">
           {split.length > 0 && <>{split.join(', ')} · </>}
           Newest event <span title={newest.title}>{newest.text}</span>
         </span>
@@ -601,7 +694,7 @@ export function HostThreatStrip({
         data-testid="host-threats-primary"
         to={link.to}
         title={link.title}
-        className={`flex flex-none items-center gap-1 text-[12px] font-semibold hover:underline ${link.waiting ? 'text-warn' : 'text-accent'}`}
+        className={`flex flex-none items-center gap-1 text-meta font-semibold hover:underline ${link.waiting ? 'text-warn' : 'text-accent'}`}
       >
         {link.label}
         <ArrowUpRight size={13} />

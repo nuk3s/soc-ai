@@ -93,74 +93,123 @@ const GRID_GAP = 'A grid gap is a time with missing data in the grid. ';
 // One tour per page. Each block below holds one tour. Keep the BEGIN and END
 // markers: they keep each tour in one place for review.
 
-// ── BEGIN tour: dashboard ──
-export const DASHBOARD_TOUR: Tour = {
-  id: 'dashboard',
+// ── BEGIN tour: needs-you ──
+// The home page of the console. The Dashboard tour held this place until the
+// design refresh of 2026-11-22 removed the Dashboard.
+export const NEEDS_YOU_TOUR: Tour = {
+  id: 'needs-you',
   version: 1,
-  name: 'Dashboard',
-  routes: ['/dashboard'],
+  name: 'Needs you',
+  routes: ['/needs-you'],
   steps: [
     {
-      anchor: 'dashboard-header',
-      title: 'Dashboard',
+      anchor: 'queue-header',
+      title: 'Needs you',
       body:
-        'The Dashboard shows the current activity of the grid and the verdicts of soc-ai. ' +
-        'The line under the title names the window of the counts.',
+        'This page lists each decision that waits on you, at any age. ' +
+        'The header states the count. ' +
+        'The bell in the top bar shows the same total.',
     },
     {
-      anchor: 'time-filter',
-      title: 'Page time filter',
+      anchor: 'queue-situation',
+      title: 'Situation strip',
       body:
-        'This filter sets the window of the counts, the chart and the recent investigations. ' +
-        'A tile with a different scope states that scope in its text.',
+        'This strip states the last 24 hours: the alert groups, the verdicts on those groups and the system state. ' +
+        'Each count opens the Alerts list with the same filter. ' +
+        'Open Status shows each system check.',
     },
     {
       anchor: 'grid-gap',
       title: 'Grid gaps',
       body:
-        'This strip names each grid gap in the page window. ' +
+        'This strip names each grid gap in the last 24 hours. ' +
         GRID_GAP +
-        'The counts of the window are incomplete.',
+        'The counts of the situation strip are incomplete.',
     },
     {
-      anchor: 'dashboard-needs-you',
-      title: 'Needs you',
+      anchor: 'queue-timeline',
+      title: 'Timeline',
       body:
-        'This tile counts the work that waits on you. ' +
-        'Each line states its scope and opens the list that holds the work. ' +
-        'The bell in the top bar shows the same total.',
+        'The timeline shows each item at the time of its newest event, in UTC. ' +
+        'The column Older holds the items with no event in the last 7 days. ' +
+        'Select a mark to go to the row of the item.',
     },
     {
-      anchor: 'dashboard-outcomes',
-      title: 'Investigation outcomes',
+      anchor: 'queue-list',
+      title: 'List of decisions',
       body:
-        'The chart counts the alert groups of the window by verdict and by severity. ' +
-        'A verdict tile or a severity bar opens the Alerts list with the same filter and window.',
-    },
-    {
-      anchor: 'dashboard-recent',
-      title: 'Recent investigations',
-      body:
-        'This list shows the newest investigations of the window. ' +
-        'The name of a row opens the investigation. ' +
-        'View all opens the Investigations list on the same window.',
-    },
-    {
-      anchor: 'dashboard-setup-health',
-      title: 'Setup health',
-      body:
-        'This card shows the result of the setup checks. ' +
-        'An admin sees the name of each check that fails or warns. ' +
-        'Re-check runs the checks now and ignores the 10 minute cache.',
+        'Threat decisions come first, then housekeeping. ' +
+        'A row states the verdict, the bottom line, the machines and the age. ' +
+        'Use the buttons of a row to decide, or open the item.',
     },
   ],
 };
-// ── END tour: dashboard ──
+// ── END tour: needs-you ──
+
+// ── BEGIN tour: campaign ──
+// The campaign page had no tour and no help (usability study 2026-11-22, C29).
+export const CAMPAIGN_TOUR: Tour = {
+  id: 'campaign',
+  version: 1,
+  name: 'Campaign',
+  routes: ['/campaigns/:id'],
+  steps: [
+    {
+      anchor: 'campaign-header',
+      title: 'Campaign',
+      body:
+        'A campaign is one attack between machines of the network. ' +
+        'The first line states the attack. ' +
+        'The row Decision in force states the decision of an analyst.',
+    },
+    {
+      anchor: 'campaign-waits',
+      title: 'Decisions that wait',
+      body:
+        'This row holds each item of the campaign that waits on you. ' +
+        'Open one case opens a case in Security Onion. ' +
+        'Close with a reason and Record authorized activity store a decision in soc-ai.',
+    },
+    {
+      anchor: 'campaign-timeline',
+      title: 'Timeline',
+      body:
+        'Each lane shows the alert events of one machine in UTC. ' +
+        'The axis fits the events. ' +
+        'A decision outside the axis sits at the edge of the lane Decisions, and its hover states its time.',
+    },
+    {
+      anchor: 'campaign-graph',
+      title: 'Attack graph',
+      body:
+        'The graph shows the machines of the campaign and the alerts between them. ' +
+        'The color of an arrow is the highest stage that soc-ai proved. ' +
+        'Select a machine or an arrow to show its alerts.',
+    },
+    {
+      anchor: 'campaign-order',
+      title: 'Activity and order of events',
+      body:
+        'This fold states if the events go on, and it counts the alerts between the parties. ' +
+        'Its line Order of events states each stage, each decision and the newest hunt in the order of the times. ' +
+        'A stage with a dashed outline has an inferred time.',
+    },
+    {
+      anchor: 'campaign-ladder',
+      title: 'Stage ladder',
+      body:
+        'The ladder shows the five stages of an attack, lowest first. ' +
+        'A reached stage states what happened, the time and the record that proves it. ' +
+        'View the evidence opens the investigation with that record.',
+    },
+  ],
+};
+// ── END tour: campaign ──
 
 // ── BEGIN tour: alerts ──
 export const ALERTS_TOUR: Tour = {
   id: 'alerts',
-  version: 1,
+  version: 2,
   name: 'Alerts',
   routes: ['/alerts'],
   steps: [
@@ -171,6 +220,13 @@ export const ALERTS_TOUR: Tour = {
         'This page lists the alerts of Security Onion in groups, one group for each detection. ' +
         'Bulk Investigate starts investigations of the alerts of the last 24 hours at the chosen severity or higher. ' +
         'The page time filter does not change this window.',
+    },
+    {
+      anchor: 'alerts-outcomes',
+      title: 'Volume and outcomes',
+      body:
+        'The chart counts the alert groups of the page window by time, by verdict and by severity. ' +
+        'A press on a verdict or a severity sets the filter of the list.',
     },
     {
       anchor: 'time-filter',
@@ -194,7 +250,7 @@ export const ALERTS_TOUR: Tour = {
       body:
         'Each row is one detection with its alerts in the page window. ' +
         'The soc-ai verdict column shows the worst verdict among the investigations in the window. ' +
-        'Click the row to show its events.',
+        'Click the row to show its events, or press Investigate to investigate its representative event.',
     },
     {
       anchor: 'alerts-select',
@@ -203,14 +259,6 @@ export const ALERTS_TOUR: Tour = {
         'Select the check box of a row to show the bar of group actions under the filters. ' +
         'Acknowledge writes to Security Onion with no confirm. ' +
         'Escalate to cases asks first and states how many cases it opens.',
-    },
-    {
-      anchor: 'alerts-row-actions',
-      title: 'Row actions',
-      body:
-        'Open report opens the investigation of the group in a drawer. ' +
-        'Investigate starts an investigation of the representative event of the group. ' +
-        'Press ? to see the keyboard shortcuts of the list.',
     },
     {
       anchor: 'alerts-same-flow',
@@ -290,9 +338,9 @@ export const INVESTIGATION_TOUR: Tour = {
   steps: [
     {
       anchor: 'investigation-header',
-      title: 'Investigation report',
+      title: 'Investigation',
       body:
-        'This page holds the report of one investigation. ' +
+        'This page shows one investigation. ' +
         'The header shows the name and the id of the investigation, its status and its duration.',
     },
     {
@@ -351,7 +399,7 @@ export const INVESTIGATION_TOUR: Tour = {
 // ── BEGIN tour: hunts ──
 export const HUNTS_TOUR: Tour = {
   id: 'hunts',
-  version: 1,
+  version: 2,
   name: 'Hunts',
   routes: ['/hunts'],
   steps: [
@@ -364,12 +412,20 @@ export const HUNTS_TOUR: Tour = {
         'The link How this flows opens a chart of the flow from the grid to your decision.',
     },
     {
+      anchor: 'time-filter',
+      title: 'Page time filter',
+      body:
+        'This filter sets the window of each tab and of the counts under the title. ' +
+        'The sentence beside the filter states what the window holds on the tab on screen. ' +
+        'The leads that need a decision or are in progress show at any age.',
+    },
+    {
       anchor: 'hunts-tabs',
       title: 'Page tabs',
       body:
-        'The Hunts tab holds the leads, the analytic hits and the hunts. ' +
-        'An analytic is one written detection, and the sweep reads the grid with it. ' +
-        'Open the Analytics tab to read what each analytic found and to change it.',
+        'Decide on a lead on the Leads tab, and start or read a hunt on the Hunts tab. ' +
+        'Open the Analytics tab to read what each analytic found and to approve, reject or change it. ' +
+        'The first visit to each tab starts the tour of that tab.',
     },
     {
       anchor: 'hunts-leads',
@@ -379,20 +435,32 @@ export const HUNTS_TOUR: Tour = {
         'Select leads with the check boxes, then press Dismiss, Hunt or Reopen for the selection. ' +
         'Each press opens a confirm that states the count and the leads it skips.',
     },
+  ],
+};
+// ── END tour: hunts ──
+
+// The Hunt Console renders one tab at a time. Each tab has its own tour, so
+// the tour that starts on a tab finds each of its steps on that tab.
+
+// ── BEGIN tour: hunts-tab-hunts ──
+export const HUNTS_TAB_HUNTS_TOUR: Tour = {
+  id: 'hunts-tab-hunts',
+  version: 1,
+  name: 'Hunts tab',
+  routes: ['/hunts'],
+  tab: 'hunts',
+  steps: [
     {
-      anchor: 'hunts-hits',
-      title: 'Analytic hits',
+      anchor: 'hunts-tabs',
+      title: 'Hunts tab',
       body:
-        'A hit is one match of one analytic on one entity. ' +
-        'The block lists the hits of the last 7 days, with the unread shadow hits first. ' +
-        'A shadow hit adds no weight to a lead and waits for the analyst to read it.',
+        'The Hunts tab lists the hunts of the page window. ' +
+        'A hunt answers one question about the network.',
     },
     {
       anchor: 'time-filter',
       title: 'Page time filter',
-      body:
-        'This filter sets the window of the hunt list and of the counts under the title. ' +
-        'The leads and the analytic hits state their own scope.',
+      body: 'This filter sets the window of the hunt list and of the grid gaps on this tab.',
     },
     {
       anchor: 'grid-gap',
@@ -412,22 +480,55 @@ export const HUNTS_TOUR: Tour = {
     },
   ],
 };
-// ── END tour: hunts ──
+// ── END tour: hunts-tab-hunts ──
+
+// ── BEGIN tour: hunts-tab-analytics ──
+export const HUNTS_TAB_ANALYTICS_TOUR: Tour = {
+  id: 'hunts-tab-analytics',
+  version: 1,
+  name: 'Analytics tab',
+  routes: ['/hunts'],
+  tab: 'analytics',
+  steps: [
+    {
+      anchor: 'hunts-tabs',
+      title: 'Analytics tab',
+      body:
+        'An analytic is one written detection. ' +
+        'The Analytics tab lists what each analytic found, with the buttons that approve, reject or change the analytic.',
+    },
+    {
+      anchor: 'time-filter',
+      title: 'Page time filter',
+      body: 'This filter sets the window of the hits on this tab.',
+    },
+    {
+      anchor: 'hunts-hits',
+      title: 'Analytic hits',
+      body:
+        'A hit is one match of one analytic on one entity. ' +
+        'This tab lists the hits of the page window under the analytic that wrote them. ' +
+        'A shadow hit adds no weight to a lead and waits for the analyst to read it.',
+    },
+  ],
+};
+// ── END tour: hunts-tab-analytics ──
 
 // ── BEGIN tour: hunt ──
 export const HUNT_TOUR: Tour = {
   id: 'hunt',
-  version: 1,
+  // Version 2: the brief replaced the hero card (design of 2026-11-24).
+  version: 2,
   name: 'Hunt',
   routes: ['/hunts/:id'],
   steps: [
     {
       anchor: 'hunt-hero',
-      title: 'Hunt outcome',
+      title: 'Hunt brief',
       body:
-        'The badge states the outcome of the hunt. ' +
+        'The brief states why soc-ai hunted, what the hunt found and what waits on you. ' +
         'The hunt writes no verdict and takes no action in Security Onion. ' +
-        'Press Show objective to read the full objective.',
+        'Press Show the objective to read the full objective.',
     },
     {
       anchor: 'hunt-rehunt',
@@ -441,8 +542,8 @@ export const HUNT_TOUR: Tour = {
       anchor: 'hunt-lead-decision',
       title: 'Lead decision',
       body:
-        'The lead that asked for this hunt waits on a decision. ' +
-        'Read each finding and the verdict of its investigation. ' +
+        'What waits on you starts with the decision on the lead that asked for this hunt. ' +
+        'Press Close the lead when an investigation of the lead has a verdict. ' +
         'Press Dismiss lead to close the lead with a reason.',
     },
     {
@@ -450,7 +551,7 @@ export const HUNT_TOUR: Tour = {
       title: 'Findings',
       body:
         'When the hunt ends, soc-ai investigates its threat findings up to a cap. ' +
-        'The card shows the verdict and links the investigation. ' +
+        'The card shows the verdict and links the investigation, and a finding on the map opens its card. ' +
         'Press Open an investigation on a finding that has no investigation.',
     },
     {
@@ -473,7 +574,7 @@ export const HUNT_TOUR: Tour = {
       anchor: 'hunt-timeline',
       title: 'Hunt timeline',
       body:
-        'The timeline lists each step of the hunt, with its time. ' +
+        'The Hunt timeline lists each step of the hunt with its time, and it is open while the hunt runs. ' +
         'Open a step to read what the model did. ' +
         'A catalog hunt runs one grid query and has no steps.',
     },
@@ -543,7 +644,7 @@ export const LEAD_TOUR: Tour = {
 // ── BEGIN tour: hosts ──
 export const HOSTS_TOUR: Tour = {
   id: 'hosts',
-  version: 1,
+  version: 2,
   name: 'Hosts',
   routes: ['/hosts'],
   steps: [
@@ -553,7 +654,7 @@ export const HOSTS_TOUR: Tour = {
       body:
         'This page lists the machines that the sweep found on your network. ' +
         'One row is one machine, with every address that soc-ai ties to that machine. ' +
-        'Click a row to open the page of the machine.',
+        'The list opens in the attention order: the machines with work that waits are first.',
     },
     {
       anchor: 'hosts-toolbar',
@@ -565,9 +666,9 @@ export const HOSTS_TOUR: Tour = {
     },
     {
       anchor: 'hosts-summary',
-      title: 'Network counts',
+      title: 'Census of the network',
       body:
-        'The cards and the role bar count every machine that the sweep found. ' +
+        'Open this fold to read the counts of every machine that the sweep found. ' +
         'Each count is a link to the machines that it counts. ' +
         'The search and the filters of the list do not change these counts.',
     },
@@ -584,8 +685,8 @@ export const HOSTS_TOUR: Tour = {
       title: 'Sort and filter',
       body:
         'Click a column header to sort the list. ' +
-        'The filter icons in the Role, Agent, Events and First seen headers narrow the list. ' +
-        'Pick all machines in the Events filter to show the machines with no events.',
+        'The Work header sorts by the attention order. ' +
+        'The filter icons in the Role, Agent, Events and First seen headers narrow the list.',
     },
     {
       anchor: 'hosts-select',
@@ -600,7 +701,7 @@ export const HOSTS_TOUR: Tour = {
       title: 'Machine row',
       body:
         'A row shows the name, the primary address, the agent and the role of one machine. ' +
-        'The word beside the role says declared, inferred, low confidence or stale. ' +
+        'The Work cell counts the true positives, the open leads and the departures, each with its window. ' +
         'None in the Agent column means that soc-ai sees the machine only in network traffic.',
     },
   ],
@@ -610,7 +711,7 @@ export const HOSTS_TOUR: Tour = {
 // ── BEGIN tour: host ──
 export const HOST_TOUR: Tour = {
   id: 'host',
-  version: 1,
+  version: 2,
   name: 'Host',
   routes: ['/hosts/:key'],
   steps: [
@@ -618,9 +719,9 @@ export const HOST_TOUR: Tour = {
       anchor: 'host-hero',
       title: 'Host header',
       body:
-        'The header names the machine, its role, its primary address and its agent. ' +
-        'The bold lines under the address list the open leads and the verdicts on this machine. ' +
-        'The identity sentence states the role, the OS and the domain from the facts.',
+        'The Identity row names the machine, its agent and its campaign. ' +
+        'The Behavior row states the departures from the baseline in the window of the page. ' +
+        'The Work row lists the open leads and the verdicts on this machine.',
     },
     {
       anchor: 'grid-gap',
@@ -632,10 +733,10 @@ export const HOST_TOUR: Tour = {
     },
     {
       anchor: 'host-briefing',
-      title: 'Criticality and warnings',
+      title: 'Agent and warnings',
       body:
-        'This strip shows the criticality and the policy note of the machine. ' +
-        'It also warns about a disagreement with the sweep and about a missing or late agent. ' +
+        'The header names the agent and the age of its last report, and its hover says when the agent is late. ' +
+        'A strip under the header shows the criticality, the policy note and a disagreement with the sweep. ' +
         "An admin settles a disagreement with Keep mine or Use the sweep's answer.",
     },
     {
@@ -651,8 +752,8 @@ export const HOST_TOUR: Tour = {
       title: 'Live activity',
       body:
         'These panels show the peers, the connection volume and the users of this machine. ' +
-        'soc-ai reads them live from the grid. ' +
-        'The 24h and 7d buttons at the top of the page set their window.',
+        'A dashed line on the volume chart marks the time of a departure from the baseline. ' +
+        'The 24h and 7d buttons at the top of the page set the window.',
     },
     {
       anchor: 'host-facts',
@@ -677,7 +778,7 @@ export const HOST_TOUR: Tour = {
 // ── BEGIN tour: entity ──
 export const ENTITY_TOUR: Tour = {
   id: 'entity',
-  version: 1,
+  version: 2,
   name: 'Entity',
   routes: ['/entity/:value'],
   steps: [
@@ -695,6 +796,14 @@ export const ENTITY_TOUR: Tour = {
       body:
         'This line gives the time of the first and the last soc-ai record of the value. ' +
         'It counts the investigations, the hunt findings and the leads that name it, and the observations of the last 30 days.',
+    },
+    {
+      anchor: 'entity-picture',
+      title: 'Records by time, and traffic',
+      body:
+        'The chart puts each investigation and each hunt finding at its time, in UTC. ' +
+        'Select a mark to open its record. ' +
+        'For an address, the graph shows the machines that exchanged traffic with it in the window.',
     },
     {
       anchor: 'entity-hunting',
@@ -772,7 +881,7 @@ export const SETTINGS_TOUR: Tour = {
 // ── BEGIN tour: status ──
 export const STATUS_TOUR: Tour = {
   id: 'status',
-  version: 1,
+  version: 2,
   name: 'Status',
   routes: ['/operate'],
   steps: [
@@ -780,8 +889,9 @@ export const STATUS_TOUR: Tour = {
       anchor: 'status-header',
       title: 'Status',
       body:
-        'This page shows the state of the work that soc-ai runs with no operator. ' +
-        'The cards at the end of the page open Settings, Backtest and Runbooks.',
+        'This page shows the state of the system and of the work that soc-ai runs with no operator. ' +
+        'The panels after Setup health show Auto-Investigate, the verdict quality and the enrichment posture. ' +
+        'The cards at the end of the page open the checks in Settings.',
     },
     {
       anchor: 'status-dependencies',
@@ -790,6 +900,14 @@ export const STATUS_TOUR: Tour = {
         'This panel shows Security Onion, Elasticsearch and the model gateway. ' +
         'Each row reads up, slow, down or unknown, with the reason. ' +
         'Connection settings opens the connection in Settings.',
+    },
+    {
+      anchor: 'status-setup-health',
+      title: 'Setup health',
+      body:
+        'This card shows the result of the setup checks. ' +
+        'An admin sees the name of each check that fails or warns. ' +
+        'Re-check runs the checks now and ignores the 10 minute cache.',
     },
     {
       anchor: 'status-jobs',
@@ -984,11 +1102,14 @@ export const NOTIFICATIONS_TOUR: Tour = {
 // ── END tour: notifications ──
 
 export const PAGE_TOURS: readonly Tour[] = [
-  DASHBOARD_TOUR,
+  NEEDS_YOU_TOUR,
+  CAMPAIGN_TOUR,
   ALERTS_TOUR,
   INVESTIGATIONS_TOUR,
   INVESTIGATION_TOUR,
   HUNTS_TOUR,
+  HUNTS_TAB_HUNTS_TOUR,
+  HUNTS_TAB_ANALYTICS_TOUR,
   HUNT_TOUR,
   LEAD_TOUR,
   HOSTS_TOUR,
@@ -1009,9 +1130,12 @@ export function tourById(id: string): Tour | undefined {
 }
 
 /** The page tour of a path, or undefined when the page has none. A tour with
- *  no steps yet counts as none. */
-export function pageTourFor(pathname: string): Tour | undefined {
-  return PAGE_TOURS.find(
+ *  no steps yet counts as none. On a page with tabs, `search` names the tab:
+ *  the tour of that tab comes first, then the tour with no tab. */
+export function pageTourFor(pathname: string, search = ''): Tour | undefined {
+  const onPage = PAGE_TOURS.filter(
     (t) => t.steps.length > 0 && t.routes.some((r) => matchPath({ path: r, end: true }, pathname)),
   );
+  const tab = new URLSearchParams(search).get('tab');
+  return onPage.find((t) => t.tab !== undefined && t.tab === tab) ?? onPage.find((t) => t.tab === undefined);
 }

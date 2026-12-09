@@ -125,7 +125,9 @@ async def test_a_quality_regression_reaches_the_bell(tmp_path: Any) -> None:
     assert entry.tone == "danger"
     assert "agreement_drop" in entry.title
     assert "0.40" in entry.title
-    assert entry.href == "/dashboard"
+    # The Verdict quality panel is on Status. The Dashboard is gone, and a
+    # stored /dashboard link opens the queue, which has no quality surface.
+    assert entry.href == "/operate"
 
 
 async def test_a_clean_trend_says_nothing(tmp_path: Any) -> None:
@@ -250,6 +252,9 @@ async def test_an_eval_that_crashed_is_not_reported_as_a_verdict_regression(
     assert "Nightly quality eval failing" in entry.title
     assert "5 of 5" in entry.title
     assert entry.tone == "warn"
+    # The pipeline-only row is a second branch of the builder. It opens the
+    # same panel, because the panel states the failed runs too.
+    assert entry.href == "/operate"
 
 
 async def test_a_mixed_alarm_leads_with_the_quality_half(tmp_path: Any) -> None:

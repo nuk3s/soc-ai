@@ -1,11 +1,13 @@
-import { AlertTriangle, ArrowUpRight, Link2, ListTree } from 'lucide-react';
+import { AlertTriangle, Link2, ListTree } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
-import { getInvestigationSiblings } from '../lib/api';
+import { getInvestigationSiblings, type InvestigationSiblings } from '../lib/api';
 import { plural } from '../lib/plural';
 import type { AlertSibling, Verdict } from '../lib/types';
 import { useAsync } from '../lib/useAsync';
 import { VerdictPill } from './Badges';
+import { NavArrow } from './ui/NavArrow';
+import { AboutFold } from './AboutFold';
 import { Panel } from './Panel';
 import { PARTIAL_NOTE, oppositeVerdictSentence, shareSentence, signalWords } from './SameFlowChip';
 
@@ -58,9 +60,7 @@ export function siblingRowHref(s: AlertSibling, windowFrom: string | null | unde
  */
 export function SameFlowPanel({
   invId,
-  verdict,
-  className,
-  onShow,
+  ...block
 }: {
   invId: string;
   verdict: Verdict | string | null | undefined;
@@ -69,49 +69,95 @@ export function SameFlowPanel({
    *  link to the Alerts list. */
   onShow?: (sibling: AlertSibling) => void;
 }) {
-  // Read once per report. A failure of any kind draws no block: the panel is
-  // an aid, and the report stands without it.
-  const { data } = useAsync(() => Promise.resolve().then(() => getInvestigationSiblings(invId)), [invId]);
+  return <SameFlowBlock read={useSameFlowRead(invId)} {...block} />;
+}
+
+/**
+ * The one read of the same-flow block of a report. A null id reads nothing.
+ *
+ * Read once per report. A failure of any kind gives no answer, and the block
+ * draws nothing: the block is an aid, and the report stands without it. The
+ * answer belongs to its investigation. The read keeps its last answer while
+ * the next one is on its way, and the drawer showed the block of A on B.
+ */
+export function useSameFlowRead(invId: string | null): InvestigationSiblings | null {
+  const { data } = useAsync(
+    () =>
+      invId
+        ? Promise.resolve()
+            .then(() => getInvestigationSiblings(invId))
+            .then((read) => ({ invId, read }))
+        : Promise.resolve(null),
+    [invId],
+  );
+  return data && data.invId === invId ? data.read : null;
+}
+
+/** True when the block states that a true positive shares the flow of a
+ *  false positive. The drawer then shows the block before the decision: the
+ *  group acknowledge of the false positive stood above that line (review of
+ *  the design refresh, N2). */
+export function flowHoldsTruePositive(
+  verdict: Verdict | string | null | undefined,
+  read: InvestigationSiblings | null,
+): boolean {
+  return verdict === 'false_positive' && oppositeVerdictSentence(verdict, read?.siblings ?? []) !== null;
+}
+
+/** The same-flow block, drawn from a read that the caller makes. */
+export function SameFlowBlock({
+  read: data,
+  verdict,
+  className,
+  onShow,
+}: {
+  read: InvestigationSiblings | null;
+  verdict: Verdict | string | null | undefined;
+  className?: string;
+  onShow?: (sibling: AlertSibling) => void;
+}) {
   const siblings = data?.siblings ?? [];
   const count = data?.siblingCount ?? siblings.length;
   if (!siblings.length || count <= 0) return null;
   const partial = !!data?.partial;
   const opposite = oppositeVerdictSentence(verdict, siblings);
   const more = count - siblings.length;
-  const showCls = 'inline-flex flex-none items-center gap-0.5 font-sans text-[11px] font-semibold text-accent hover:underline';
+  const showCls = 'inline-flex flex-none items-center gap-1 text-meta text-accent transition-colors duration-120 ease-out hover:underline';
   return (
     <Panel className={className}>
-      <div data-testid="same-flow-panel" data-tone={opposite ? 'warning' : 'neutral'} className="flex flex-col gap-2 px-[15px] py-[11px]">
-        <div className="flex items-center gap-[9px]">
-          <span className={`flex ${opposite ? 'text-warn' : 'text-accent'}`}>
+      <div data-testid="same-flow-panel" data-tone={opposite ? 'warning' : 'neutral'} className="flex flex-col gap-2 px-4 py-3">
+        <div className="flex items-center gap-2">
+          <span className={`flex ${opposite ? 'text-warn' : 'text-dim'}`}>
             {opposite ? <AlertTriangle size={15} /> : <Link2 size={15} />}
           </span>
-          <div className="text-[13px] font-semibold">Same flow</div>
-          <span className="font-mono text-[11px] text-faint">
+          <div className="text-body font-semibold">Same flow</div>
+          <span className="font-mono text-meta text-faint">
             {count}
             {partial ? '+' : ''}
           </span>
         </div>
-        <div className="text-[12px] text-dim">{shareSentence(count, partial, 'the flow of this alert')}</div>
-        {opposite && <div className="text-[12px] font-semibold text-warn">{opposite}</div>}
-        <ul className="flex flex-col gap-1.5">
+        <div className="text-meta text-dim">{shareSentence(count, partial, 'the flow of this alert')}</div>
+        {opposite && <div className="text-meta font-semibold text-warn">{opposite}</div>}
+        {/* Dividers between the detections, and no box around each: one
+            border depth (system-13). */}
+        <ul className="flex flex-col divide-y divide-border-2">
           {siblings.map((s) => (
             <li
               key={`${s.kind}:${s.name}`}
               data-testid="same-flow-sibling"
-              className="flex flex-col gap-0.5 rounded-[5px] border border-border-faint px-2 py-1.5"
+              className="flex flex-col gap-1 py-2"
             >
               <div className="flex min-w-0 items-center gap-2">
                 {s.verdict ? (
                   <VerdictPill verdict={s.verdict as Verdict} conf={s.conf} inherited={false} showConf={false} showInherited={false} />
                 ) : (
-                  <span className="flex-none font-mono text-[10.5px] text-danger">Failed</span>
+                  <span className="flex-none text-meta text-dim">Failed</span>
                 )}
-                <span className="min-w-0 break-words text-[12px] font-medium text-text">{s.name}</span>
+                <span className="min-w-0 break-words text-meta font-medium text-text">{s.name}</span>
               </div>
-              <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] text-faint">
-                <span>{signalWords(s.signals)}</span>
-                <span className="flex flex-none items-center gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-meta text-dim">
+                <span className="min-w-0">{signalWords(s.signals)}</span>
+                <span className="flex flex-none flex-wrap items-center gap-3">
                   {onShow ? (
                     <button type="button" aria-label={`Show ${s.name} in Alerts`} onClick={() => onShow(s)} className={showCls}>
                       Show in Alerts
@@ -128,10 +174,9 @@ export function SameFlowPanel({
                     </Link>
                   )}
                   {s.invId && (
-                    <Link to={`/investigation/${s.invId}`} aria-label={`Open the report of ${s.name}`} className={showCls}>
-                      Open report
-                      <ArrowUpRight size={11} />
-                    </Link>
+                    <NavArrow to={`/investigation/${s.invId}`} aria-label={`Open the investigation of ${s.name}`}>
+                      Open investigation
+                    </NavArrow>
                   )}
                 </span>
               </div>
@@ -139,16 +184,16 @@ export function SameFlowPanel({
           ))}
         </ul>
         {more > 0 && (
-          <div className="text-[11.5px] text-faint">
+          <div className="text-meta text-faint">
             {plural(more, 'more detection')} {more === 1 ? 'shares' : 'share'} this flow.
           </div>
         )}
-        <div className="text-[11px] text-faint">
+        {partial && <div className="text-meta text-faint">{PARTIAL_NOTE}</div>}
+        <AboutFold testId="same-flow-about">
           Another detection shares this flow when one of its alerts has the same community ID within 1 hour of
           this alert. It also shares it when one of its alerts runs between the same two hosts within 5 minutes of
           this alert. soc-ai changes no verdict because of it.
-          {partial && ` ${PARTIAL_NOTE}`}
-        </div>
+        </AboutFold>
       </div>
     </Panel>
   );

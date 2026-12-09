@@ -1,12 +1,12 @@
 # Test PCAPs: safe malicious captures for `so-import-pcap`
 
-This page is a catalog of safe, labeled-malicious packet captures that you can download. Use
-them to test the Security Onion detection pipeline end to end, across Suricata and Zeek. Each
+This page is a catalog of safe, labeled-malicious packet captures for download. Use these
+captures to test the Security Onion detection pipeline end to end, across Suricata and Zeek. Each
 file is an inert network capture. No live malware runs. These captures are standard test
 material for SOC analysts.
 
 Import a capture with `sudo so-import-pcap <file.pcap>` on the sensor. SO writes the alerts to
-the SO 3.0 `logs-*` data streams. They keep the original timestamps of the PCAP and carry an
+the SO 3.0 `logs-*` data streams. The alerts keep the original timestamps of the PCAP and carry an
 `import.id` tag. soc-ai queries those streams through `EVENTS_INDEX_PATTERN`. The
 `.ds-logs-suricata.alerts-so-...` backing indices are an example.
 
@@ -16,7 +16,7 @@ the SO 3.0 `logs-*` data streams. They keep the original timestamps of the PCAP 
 
 These captures are small and verified. Each one fires an alert.
 
-1. **SMB EICAR:** 4.4 KB, no password. This file is Suricata's own regression fixture. Use it as the file-extraction smoke test. It fires every time. It holds the EICAR test string and no real malware.
+1. **SMB EICAR:** 4.4 KB, no password. This file is Suricata's own regression fixture. Use this file as the file-extraction smoke test. The file fires every time. The file holds the EICAR test string and no real malware.
    ```bash
    wget -O smb-eicar.pcap "https://raw.githubusercontent.com/OISF/suricata-verify/master/tests/smb-eicar-file/input.pcap"
    sudo so-import-pcap smb-eicar.pcap
@@ -54,8 +54,8 @@ These captures are small and verified. Each one fires an alert.
 
 - **MTA password:** the password is `infected_<YYYYMMDD>`, and the date is the post date. For 2026-02-28 the password is `infected_20260228`. Older posts use the flat password `infected`. The MTA about page shows the password in `about.gif`.
 - The `*-files-*.zip` and `files-from-the-infection.zip` archives hold live malware binaries. **Download only the `*.pcap.zip`** from MTA.
-- **Stratosphere and MCFP** pcaps are plain libpcap files with no password. Their certificate chain is old. Use `curl -k` for them. The index is at `https://mcfp.felk.cvut.cz/publicDatasets/`.
-- **CTU-13:** use `botnet-capture-*.pcap`. These files carry full payloads, so the content rules fire. Do not use the `*.truncated.pcap` files, because they have no payloads.
-- **GitHub raw** holds the chrissanders, PCAP-ATTACK and suricata-verify samples. They are plaintext and need no password. URL-encode the spaces as `%20` and quote the local paths.
+- **Stratosphere and MCFP** pcaps are plain libpcap files with no password. The certificate chain of the download site is old. Use `curl -k` for those files. The index is at `https://mcfp.felk.cvut.cz/publicDatasets/`.
+- **CTU-13:** use `botnet-capture-*.pcap`. These files carry full payloads, so the content rules fire. Do not use the `*.truncated.pcap` files, because those files have no payloads.
+- **GitHub raw** holds the chrissanders, PCAP-ATTACK and suricata-verify samples. These samples are plaintext and need no password. URL-encode the spaces as `%20` and quote the local paths.
 - A current ruleset will probably not fire the named `ET MALWARE` hits on an old dataset. CTU-13 is from 2011 and IoT-23 is from 2018. On those datasets, the Zeek protocol behaviours are the more reliable signal. The MTA-2026 samples and the GitHub samples are the most likely to fire a named ET signature.
-- The imported alerts keep the original time of the PCAP. Thus their timestamps are in the past. A hunt by `alert_es_id` works on them. Widen the time range to see the alerts in the alerts pane. You can also move the PCAP time to about now with `editcap -t <offset>` before you import it.
+- The imported alerts keep the original time of the PCAP. Thus the timestamps of the alerts are in the past. A hunt by `alert_es_id` works on these alerts. Widen the time range to see the alerts in the alerts pane. As an alternative, move the PCAP time to about now with `editcap -t <offset>` before the import.

@@ -20,6 +20,8 @@ vi.mock('../lib/api', () => ({
   getAbout: vi.fn(() => Promise.resolve({ version: '1.6.0' })),
   getAlerts: vi.fn(),
   getHealth: vi.fn(),
+  getCampaigns: vi.fn(() => Promise.resolve({ rows: [], total: 0, stale: false })),
+  getLeads: vi.fn(() => Promise.resolve([])),
   getInvestigations: vi.fn(() => Promise.resolve([])),
   getConfig: vi.fn(() => Promise.reject(new Error('403'))),
   listMachines: vi.fn(() => Promise.resolve({ rows: [] })),

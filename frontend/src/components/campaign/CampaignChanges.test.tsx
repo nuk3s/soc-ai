@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { CampaignChange } from '../../lib/api';
 import { forbiddenWords } from '../../test/analystWords';
 import { CAMPAIGN_AUTHORIZED, CASE_CHANGES, CLOSED_CHANGES } from '../../test/campaign';
+import { EXCLUSION_LIFTED } from '../../lib/campaignWords';
 import { CampaignChanges } from './CampaignChanges';
 
 describe('CampaignChanges', () => {
@@ -121,5 +122,59 @@ describe('CampaignChanges', () => {
       'soc-ai asked Security Onion for one case.',
       'Security Onion refused the case.',
     ]);
+  });
+});
+
+describe('CampaignChanges: an exclusion that no longer holds', () => {
+  // Review 2026-12-05, objects-4: Changes read "anonymous excluded the
+  // investigation ... from the campaign", and the investigation still showed
+  // in the table with no word between them. The undo writes no change.
+  const at = (h: number) => `2026-11-23T${String(h).padStart(2, '0')}:00:00Z`;
+  const ex = (id: number, runId: string, h: number): CampaignChange => ({
+    id,
+    type: 'excluded',
+    at: at(h),
+    detail: { runId, by: 'anonymous' },
+  });
+  const inc = (id: number, runId: string, h: number): CampaignChange => ({
+    id,
+    type: 'included',
+    at: at(h),
+    detail: { runId, by: 'anonymous' },
+  });
+
+  it('states that the exclusion is no longer in force', () => {
+    render(
+      <CampaignChanges
+        changes={[ex(2, 'run-back', 10), ex(1, 'run-out', 9)]}
+        labels={{ 'run-back': 'Scan', 'run-out': 'Shell' }}
+        members={new Set(['run-back'])}
+        excluded={new Set(['run-out'])}
+      />,
+    );
+    const [back, out] = screen.getAllByTestId('campaign-change');
+    expect(within(back).getByTestId('campaign-change-lifted')).toHaveTextContent(EXCLUSION_LIFTED);
+    // NEGATIVE CONTROL: an exclusion in force states nothing more.
+    expect(within(out).queryByTestId('campaign-change-lifted')).toBeNull();
+    expect(forbiddenWords(back)).toEqual([]);
+  });
+
+  it('states nothing when a later inclusion explains it, or on an older exclusion', () => {
+    render(
+      <CampaignChanges
+        changes={[inc(3, 'run-a', 12), ex(2, 'run-a', 11), ex(1, 'run-b', 8)]}
+        members={new Set(['run-a', 'run-b'])}
+        excluded={new Set()}
+      />,
+    );
+    const rows = screen.getAllByTestId('campaign-change');
+    expect(within(rows[1]).queryByTestId('campaign-change-lifted')).toBeNull();
+    expect(within(rows[2]).getByTestId('campaign-change-lifted')).toBeInTheDocument();
+  });
+
+  it('states nothing with no list of members', () => {
+    // NEGATIVE CONTROL: a server of an earlier release sends no excluded list.
+    render(<CampaignChanges changes={[ex(1, 'run-a', 8)]} />);
+    expect(screen.queryByTestId('campaign-change-lifted')).toBeNull();
   });
 });

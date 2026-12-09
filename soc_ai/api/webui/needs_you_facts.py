@@ -18,7 +18,7 @@ type. Each takes the ids of the items it fills.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -62,17 +62,123 @@ class NeedsYouActionOut(BaseModel):
     writes: str
 
 
+class NeedsYouRowActionOut(BaseModel):
+    """One recommended action that the row can execute (lab round 2026-11-22, QU1).
+
+    The press goes to the execute route that exists:
+    ``POST /investigations/{investigationId}/actions/{index}/execute``. An ack
+    takes the body ``{"scope": "group"}``, the default, or
+    ``{"scope": "alert"}`` for the alert of the investigation alone. Dismiss
+    is ``POST /investigations/{investigationId}/actions/{index}/dismiss``.
+
+    ``investigationId`` and ``index`` are the keys of those routes. ``actionId``
+    is the id of the action card on the investigation page. ``type`` is
+    ``ack``, ``escalate`` or ``comment``. ``label`` is the words of the
+    button. ``writes`` is the sentence of what the press writes. ``target``
+    names what the action acts on, and ``targetType`` is ``alert``,
+    ``case``, ``finding`` or ``lead``.
+
+    ``alertCount`` is the count of the alerts that the press writes to in
+    Security Onion, when soc-ai knows it before a grid read: 1 for the
+    escalate of an alert. It is null for a comment, which writes to a case.
+    ``alertCountFromScope`` is True when the count depends on the grid: an
+    ack of the alerts of the rule, and the case of a finding with its cited
+    alerts. ``GET /investigations/{investigationId}/actions/{index}/scope``
+    then states the count and the sentence before the press, as the action
+    card does. ``alertCount`` is then null.
+
+    ``executable`` is False in the read-only demo, and ``reason`` then says why.
+    """
+
+    investigationId: str
+    index: int
+    actionId: str
+    type: str
+    label: str
+    writes: str
+    target: str | None = None
+    targetType: str | None = None
+    alertCount: int | None = None
+    alertCountFromScope: bool = False
+    executable: bool = True
+    reason: str | None = None
+
+
 # ── The actions ────────────────────────────────────────────────────────────
 
 # What each recommended action writes. The keys are the tags of the action
-# card (soc_ai.api.webui._timeline._ACTION_TAG).
+# card (soc_ai.api.webui._timeline._ACTION_TAG). The ack of a run with a rule
+# writes the group plan of the execute route: the unacknowledged alerts of the
+# rule in the range of routes_actions._GROUP_ACK_RANGE_LABEL. The row read
+# "Acknowledges the alert" over a press that wrote 34 alerts (usability study
+# 2026-11-22, B11).
 _ACTION_WRITES = {
-    "ack": "Acknowledges the alert in Security Onion.",
+    "ack": "Acknowledges the alerts of this rule from the last 7 days in Security Onion.",
     "escalate": "Opens a case in Security Onion.",
     "comment": "Adds a comment to the Security Onion case.",
 }
+# The ack of a run with no rule name writes the one alert of the run.
+_ALERT_ACK_WRITES = "Acknowledges the alert in Security Onion."
 # The escalate of a promoted finding opens a case from the stored finding.
 _FINDING_ESCALATE_WRITES = "Opens a case in Security Onion from the stored finding."
+
+
+def _writes_of(tag: str, target_type: str | None, *, rule_name: str | None = "rule") -> str | None:
+    """What one action writes, in one sentence, or None for a tag that writes nothing known."""
+    if tag == "escalate" and target_type == "finding":
+        return _FINDING_ESCALATE_WRITES
+    if tag == "ack" and not rule_name:
+        return _ALERT_ACK_WRITES
+    return _ACTION_WRITES.get(tag)
+
+
+def row_actions(run: Any, waiting: Sequence[Any]) -> list[NeedsYouRowActionOut]:
+    """The waiting actions of a run that its row can execute, in the order of the report.
+
+    ``waiting`` holds the :class:`~soc_ai.api.webui._timeline.WaitingActionOut`
+    of the run, under the one action rule
+    (:func:`soc_ai.api.webui.routes_meta.waiting_actions_by_run`). The words
+    and the counts follow the scope route of the action card
+    (:func:`soc_ai.api.webui.routes_actions.action_scope`): an ack of a run
+    with a rule writes the group plan, which the grid decides, and the case
+    of a finding attaches its cited alerts, which the grid decides. The
+    escalate of an alert writes one alert.
+
+    The escalate of a finding that waits on "Try again" is left out: the
+    investigation page offers that press behind its confirm.
+    """
+    rule_name = getattr(run, "rule_name", None)
+    out: list[NeedsYouRowActionOut] = []
+    for action in waiting:
+        if getattr(action, "retry", False):
+            continue
+        tag = str(getattr(action, "type", "") or "")
+        target_type = getattr(action, "targetType", None)
+        writes = _writes_of(tag, target_type, rule_name=rule_name)
+        label = str(getattr(action, "label", "") or "")
+        if writes is None or not label:
+            continue
+        from_scope = (tag == "ack" and bool(rule_name)) or (
+            tag == "escalate" and target_type == "finding"
+        )
+        out.append(
+            NeedsYouRowActionOut(
+                investigationId=str(run.id),
+                index=int(action.index),
+                actionId=str(action.id),
+                type=tag,
+                label=label,
+                writes=writes,
+                target=getattr(action, "target", None),
+                targetType=target_type,
+                alertCount=None if from_scope or tag == "comment" else 1,
+                alertCountFromScope=from_scope,
+                executable=bool(getattr(action, "executable", True)),
+                reason=getattr(action, "reason", None),
+            )
+        )
+    return out
+
 
 CAMPAIGN_ACTION = NeedsYouActionOut(
     label="Decide on the campaign",
@@ -81,13 +187,20 @@ CAMPAIGN_ACTION = NeedsYouActionOut(
         "in Security Onion."
     ),
 )
+# The label is the name of the page button: one name for one step (RU3e).
 VERDICT_ACTION = NeedsYouActionOut(
-    label="Set the verdict",
+    label="Override verdict",
     writes="soc-ai stores the verdict. Nothing goes to Security Onion.",
 )
+# A hunted lead offers Read hunt, Dismiss and Hunt again (LEAD_STATE_ACTIONS
+# in frontend/src/components/LeadsStrip.tsx). The step named Promote, and no
+# lead offers it since 2026-10-07 (walk of the range 2026-11-23, F4).
 LEAD_DECIDE_ACTION = NeedsYouActionOut(
     label="Decide on the lead",
-    writes="Dismiss closes the lead in soc-ai. Promote starts an investigation.",
+    writes=(
+        "Dismiss closes the lead in soc-ai. Hunt again starts one more hunt. "
+        "Nothing goes to Security Onion."
+    ),
 )
 LEAD_HUNT_ACTION = NeedsYouActionOut(
     label="Hunt the lead",
@@ -100,6 +213,62 @@ NO_ACTION_ACTION = NeedsYouActionOut(
     label="Acknowledge or escalate",
     writes="The analyst decides on the investigation page.",
 )
+# A true positive that waits with no step that the console can write: the
+# report recommends text actions only, or a promotion landed the run with no
+# action or with writes that it blocks for good (owner decision 2026-11-23,
+# range walk F1). The analyst does the work by hand and
+# marks the investigation (soc_ai/webui/needs_you_handled.py).
+HANDLED_ACTION = NeedsYouActionOut(
+    label="Mark as handled",
+    writes=(
+        "soc-ai stores your name and the time. The verdict stays true positive. "
+        "Nothing goes to Security Onion."
+    ),
+)
+
+
+def _dismiss_action(writes: int) -> NeedsYouActionOut:
+    """The Dismiss of the blocked writes of a run: one or each."""
+    if writes == 1:
+        return NeedsYouActionOut(
+            label="Dismiss the recommended action",
+            writes="Dismiss closes the action in soc-ai. Nothing goes to Security Onion.",
+        )
+    return NeedsYouActionOut(
+        label="Dismiss each recommended action",
+        writes="Dismiss closes each action in soc-ai. Nothing goes to Security Onion.",
+    )
+
+
+def no_action_action(run: Any) -> NeedsYouActionOut:
+    """The step of a true positive with no waiting action, as its page offers it.
+
+    The card "No automatic action" of the investigation page offers the
+    acknowledge and the escalate only for a run with no recommended action
+    and no write block. A promotion blocks each write (``writeBlockedReason``).
+    The row of a promoted lead read "Acknowledge or escalate" over a page
+    that offered neither (browser walk 2026-11-23, Q2).
+
+    The page keeps Dismiss on each blocked write. A run waits with no waiting
+    action only when each write is open and blocked, so a Dismiss of each one
+    decides the run (:func:`action_rules.analyst_decided`). A run with no
+    write that the console can ever execute names Mark as handled
+    (:func:`action_rules.no_write_step`): text actions only, a promotion with
+    no action, or writes that the promotion blocks for good (range walk
+    2026-11-23, F1). The row named Override verdict, and an override of a
+    correct verdict stored a false record (owner decision 2026-11-23).
+    """
+    from soc_ai.api.webui import action_rules  # noqa: PLC0415 - lazy
+    from soc_ai.tools.write_exec import WRITE_TOOLS  # noqa: PLC0415 - lazy
+
+    if action_rules.no_write_step(run):
+        return HANDLED_ACTION
+    report = run.report if isinstance(run.report, dict) else {}
+    recommended = [rec for rec in report.get("recommended_actions") or [] if isinstance(rec, dict)]
+    writes = sum(1 for rec in recommended if rec.get("tool_name") in WRITE_TOOLS)
+    return _dismiss_action(writes) if writes else NO_ACTION_ACTION
+
+
 ALERTS_ACTION = NeedsYouActionOut(
     label="Set a verdict on each group",
     writes=(
@@ -133,9 +302,7 @@ def waiting_action(waiting: Sequence[Any]) -> NeedsYouActionOut | None:
         return None
     first = min(waiting, key=_effect_rank)
     tag = str(getattr(first, "type", "") or "")
-    writes = _ACTION_WRITES.get(tag)
-    if tag == "escalate" and getattr(first, "targetType", None) == "finding":
-        writes = _FINDING_ESCALATE_WRITES
+    writes = _writes_of(tag, getattr(first, "targetType", None))
     label = str(getattr(first, "label", "") or "")
     if writes is None or not label:
         return None
@@ -153,6 +320,130 @@ CAMPAIGN_WHY = "The campaign has no decision."
 VERDICT_WHY = "The verdict needs more info."
 LEAD_HUNTED_WHY = "The hunt of the lead ended, and the lead has no decision."
 LEAD_NOT_HUNTED_WHY = "No hunt read the lead, and the lead has no decision."
+# A lead that soc-ai reopened holds no hunt since the reopen. Its row read "No
+# hunt read the lead" and "Waits for 50 days" over a lead that a hunt had
+# closed, while the Leads tab and the lead page read "Reopened" and "The
+# earlier lead hunt ran 50 days ago and found no threat" (walk of production
+# 2026-11-23, P1). The row now states the reopen and the earlier hunt in the
+# words of the Leads tab (frontend/src/lib/leadWords.ts, leadHuntResult and
+# huntOnRecordWords), and the wait counts from the reopen. The Reopen of an
+# analyst keeps hunt_id, and its row read the generic LEAD_HUNTED_WHY (walk of
+# the range 2026-11-23, F2): the row reads the reopen from the decisions.
+LEAD_REOPENED_WHY = (
+    "Reopened. No hunt read the lead since the reopen, and the lead has no decision."
+)
+_EARLIER_THREAT = "An earlier hunt found a threat."
+
+# The words of LEAD_OUTCOME_WORDS in leadWords.ts, by the outcome code of the
+# newest hunt of the lead row (routes_hunts._lead_outcome_code).
+_EARLIER_HUNT_WORDS = {
+    "threats": "found a threat",
+    "threat_found": "found a threat",
+    "threats_confirmed": "confirmed a threat",
+    "clean": "found no threat",
+    "no_threat": "found no threat",
+    "no_threat_confirmed": "confirmed no threat",
+    "not_confirmed": "did not confirm a threat",
+    "no_answer": "gave no answer",
+    "suspicious": "found the activity suspicious",
+    "gap": "found no threat, with a visibility gap",
+    "no_threat_gap": "found no threat, with a visibility gap",
+}
+_THREAT_CODES = frozenset({"threats", "threat_found", "threats_confirmed"})
+_STOPPED_HUNT = frozenset({"error", "cancelled", "interrupted"})
+
+
+def _ago_words(seconds: float) -> str:
+    """A past time in words, by the rule of ``agoWords`` in leadWords.ts."""
+    if seconds < 60:
+        return "less than a minute ago"
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return f"{_plural(minutes, 'minute', 'minutes')} ago"
+    hours = minutes // 60
+    if hours < 24:
+        return f"{_plural(hours, 'hour', 'hours')} ago"
+    return f"{_plural(hours // 24, 'day', 'days')} ago"
+
+
+def earlier_hunt_sentence(
+    status: str,
+    outcome: str,
+    started_at: str | None,
+    *,
+    now: datetime,
+    which: str = "earlier",
+) -> str:
+    """The earlier lead hunt of a reopened lead, in one sentence.
+
+    ``status``, ``outcome`` and ``started_at`` are the fields of the newest
+    hunt on the lead row (``LeadOut.newest_hunt``). The words follow
+    ``huntOnRecordWords(hunt, which)`` in leadWords.ts, so the row and the
+    Leads tab state one hunt in the same words. ``which`` is ``earlier`` or
+    ``newest``. ``newest`` names a hunt that ran after the reopen.
+    """
+    name = f"The {which} lead hunt"
+    started = _moment(started_at)
+    ago = _ago_words(now.timestamp() - started) if started is not None else None
+    if status == "investigating" or outcome == "investigating":
+        return f"{name} investigates its findings now."
+    if status in ("running", "queued"):
+        return f"{name} runs now."
+    if status in _STOPPED_HUNT or outcome == "failed":
+        return f"{name} of {ago} could not run." if ago else f"{name} could not run."
+    words = _EARLIER_HUNT_WORDS.get(outcome)
+    if words is None:
+        return f"{name} ran {ago}." if ago else f"{name} has no result on record."
+    return f"{name} ran {ago} and {words}." if ago else f"{name} {words}."
+
+
+def lead_reopened_why(
+    hunt: Any, threat_hunts: int, *, now: datetime, after_reopen: bool = False
+) -> str:
+    """Why a reopened lead with a hunt on record waits: the reopen and the earlier hunt.
+
+    ``hunt`` is the newest hunt of the lead (a ``LeadHuntOut``). ``threat_hunts``
+    counts the hunts of the lead that found a threat. An older threat joins the
+    sentence when the newest hunt found none, as on the Leads tab.
+
+    ``after_reopen`` is True when ``hunt`` started after the reopen. The row
+    then states that hunt and its answer under the sentence of a hunted lead,
+    and no reopen: a hunt read the lead since (walk of the range 2026-11-23, F2).
+    """
+    outcome = str(getattr(hunt, "outcome", "") or "")
+    earlier = earlier_hunt_sentence(
+        str(getattr(hunt, "status", "") or ""),
+        outcome,
+        getattr(hunt, "started_at", None),
+        now=now,
+        which="newest" if after_reopen else "earlier",
+    )
+    older = f" {_EARLIER_THREAT}" if threat_hunts > 0 and outcome not in _THREAT_CODES else ""
+    head = LEAD_HUNTED_WHY if after_reopen else LEAD_REOPENED_WHY
+    return f"{head} {earlier}{older}"
+
+
+def started_after(started: datetime | None, moment: str | None) -> bool:
+    """Whether a hunt that started at ``started`` started after ``moment``, an ISO time."""
+    begun, mark = _moment(iso(started)), _moment(moment)
+    return begun is not None and mark is not None and begun > mark
+
+
+def lead_reopen_at(lead: Any) -> str | None:
+    """The time of the reopen that opened the lead, or None.
+
+    None when the newest decision that opens or closes the lead is no reopen.
+    A reopen by soc-ai and a reopen by an analyst both count: the lead waited
+    on nothing while it was closed, so its wait starts at the reopen.
+    """
+    from soc_ai.api.webui.routes_hunts import _OPEN_CLOSE_ACTIONS  # noqa: PLC0415 - cycle
+    from soc_ai.store.leads import decisions_of  # noqa: PLC0415 - light import
+
+    for decision in reversed(decisions_of(lead)):
+        if decision.get("action") in _OPEN_CLOSE_ACTIONS:
+            at = decision.get("at") if decision.get("action") == "reopened" else None
+            return str(at) if at else None
+    return None
 
 
 NO_ACTION_WHY = "soc-ai recommends no action. This true positive waits for a decision."
@@ -393,6 +684,13 @@ def run_directed(inv: Any, machines: Sequence[NeedsYouMachineOut] | None) -> boo
     finding run with no pair names its hosts, and the row shows no arrow.
     """
     source, target = first_line_svc.run_ends(inv)
+    return _in_order(machines, source, target)
+
+
+def _in_order(
+    machines: Sequence[NeedsYouMachineOut] | None, source: str | None, target: str | None
+) -> bool:
+    """True when ``machines`` names the source first and the target second, and no more."""
     if not source or not target or source == target or not machines or len(machines) != 2:
         return False
     first, second = machines
@@ -401,6 +699,36 @@ def run_directed(inv: Any, machines: Sequence[NeedsYouMachineOut] | None) -> boo
         return value in (machine.name, machine.address)
 
     return names(first, source) and names(second, target)
+
+
+def row_machine_values(inv: Any, flow: tuple[str, str] | None) -> list[str]:
+    """The addresses and names of a Needs you row: its source, then its target.
+
+    A finding run with an anchor flow names the two ends of the flow, in the
+    direction of the flow (lab round 2026-11-22, QU4). ``flow`` is
+    :func:`soc_ai.api.webui.routes_investigations.finding_flow`, the rule of
+    the Investigations list. Every other run names its stored ends
+    (:func:`run_machine_values`). The stored ends stay as they are: the
+    campaign rules read them.
+    """
+    return list(flow) if flow is not None else run_machine_values(inv)
+
+
+def row_directed(
+    inv: Any, machines: Sequence[NeedsYouMachineOut] | None, flow: tuple[str, str] | None
+) -> bool:
+    """True when the row shows a direction.
+
+    A finding run shows the direction of its anchor flow, and no arrow when
+    it holds no flow direction: its stored ends make the host that the
+    finding names the victim, and the row read "external address, arrow,
+    internal machine" for an internal machine that opened outbound sessions
+    (usability study 2026-11-22, B5). Every other run keeps
+    :func:`run_directed`.
+    """
+    if getattr(inv, "finding_ordinal", None) is not None:
+        return flow is not None and _in_order(machines, *flow)
+    return run_directed(inv, machines)
 
 
 def lead_machine_values(entities: Any) -> list[str]:
@@ -481,8 +809,92 @@ def group_of(item_type: str, verdict: str | None) -> int:
     return GROUP_ALERTS
 
 
-def order_key(item: Any) -> tuple[int, int, int, float, str, str]:
-    """The sort key of one item: group, impact, severity, newest event, then type and id.
+# ── The two parts and the two age groups (lab round 2026-11-22, QU2) ─────────
+
+# The part of an item. A campaign, a true positive, a lead and a "needs more
+# info" investigation are threat decisions. A rule item and the item of the
+# alert groups are housekeeping. Every investigation item is a threat
+# decision: Needs you holds a true positive or a verdict that needs more info.
+PART_THREAT = "threat"
+PART_HOUSEKEEPING = "housekeeping"
+_HOUSEKEEPING_TYPES = frozenset({"rule", "alerts"})
+
+# The parts of GET /needs-you that each part of the queue sums. The two sets
+# split routes_analytics.DECISION_PARTS, so the two counts add up to
+# ``decisions``.
+THREAT_COUNT_PARTS: tuple[str, ...] = (
+    "campaigns",
+    "investigations_waiting",
+    "leads_needing_decision",
+)
+HOUSEKEEPING_COUNT_PARTS: tuple[str, ...] = ("untriaged_groups", "rules_waiting")
+
+# The age group of an item: ``week`` when its newest event is at most 7 days
+# old, else ``older``. An item with no event time is ``older``. The queue
+# held 139-day-old items above the true positives of the day (usability study
+# 2026-11-22, B15).
+AGE_WEEK = "week"
+AGE_OLDER = "older"
+AGE_ORDER: tuple[str, ...] = (AGE_WEEK, AGE_OLDER)
+WEEK = timedelta(days=7)
+
+
+def part_of(item_type: str) -> str:
+    """The part of an item of the given type: threat or housekeeping."""
+    return PART_HOUSEKEEPING if item_type in _HOUSEKEEPING_TYPES else PART_THREAT
+
+
+def age_group(event_at: str | None, now: datetime) -> str:
+    """``week`` when the event is at most 7 days before ``now``, else ``older``."""
+    moment = _moment(event_at)
+    if moment is None:
+        return AGE_OLDER
+    return AGE_WEEK if now.timestamp() - moment <= WEEK.total_seconds() else AGE_OLDER
+
+
+_WINDOW_UNITS = {"m": timedelta(minutes=1), "h": timedelta(hours=1), "d": timedelta(days=1)}
+
+
+def window_age_group(window: str) -> str:
+    """The age group of an item that counts a window, such as ``7d``, and names no event.
+
+    The item of the alert groups counts the groups of its window, so each of
+    its groups has an event inside the window. A window of at most 7 days is
+    ``week``. A window that does not parse is ``older``.
+    """
+    number, unit = window[:-1], window[-1:]
+    if not number.isdigit() or unit not in _WINDOW_UNITS:
+        return AGE_OLDER
+    return AGE_WEEK if int(number) * _WINDOW_UNITS[unit] <= WEEK else AGE_OLDER
+
+
+def part_counts(parts: Mapping[str, int | None]) -> tuple[int, int]:
+    """(threat, housekeeping): the decision parts of GET /needs-you in their two parts.
+
+    A part that the server could not read counts 0, the rule of
+    :func:`routes_analytics.split_needs_you`, so the two add up to
+    ``decisions``.
+    """
+    threat = sum(parts.get(key) or 0 for key in THREAT_COUNT_PARTS)
+    housekeeping = sum(parts.get(key) or 0 for key in HOUSEKEEPING_COUNT_PARTS)
+    return threat, housekeeping
+
+
+def order_key(item: Any) -> tuple[int, int, int, int, float, str, str]:
+    """The sort key of one item: the age group, then the order inside an age group.
+
+    ``week`` comes before ``older`` (QU2), so the cap of the list cuts the old
+    items first. The two parts are two blocks of groups, so inside each part
+    ``week`` comes before ``older`` too. Inside an age group the order is
+    :func:`_group_order_key`.
+    """
+    age = getattr(item, "ageGroup", None)
+    rank = AGE_ORDER.index(age) if age in AGE_ORDER else len(AGE_ORDER)
+    return (rank, *_group_order_key(item))
+
+
+def _group_order_key(item: Any) -> tuple[int, int, int, float, str, str]:
+    """The sort key inside an age group: group, impact, severity, newest event, type and id.
 
     Inside a group the impact decides first: succeeded, attempted, unknown,
     none. An item with no impact sorts as unknown, so a group with no impact

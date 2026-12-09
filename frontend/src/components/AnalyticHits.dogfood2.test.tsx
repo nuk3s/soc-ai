@@ -191,7 +191,7 @@ describe('W1: no unread hit folds the block to one line', () => {
   it('states the count and that none waits, and opens on Show hits', async () => {
     mount();
     const line = await screen.findByTestId('analytic-hits-quiet');
-    expect(line.textContent).toBe('12 hits in 7 days. None waits on you.Show hits');
+    expect(line.textContent).toBe('12 hits in the last 7 days. None waits on you.Show hits');
     expect(screen.queryByTestId('analytic-hit-41')).toBeNull();
     fireEvent.click(within(line).getByRole('button', { name: 'Show hits' }));
     expect(await screen.findByTestId('analytic-hit-41')).toBeTruthy();

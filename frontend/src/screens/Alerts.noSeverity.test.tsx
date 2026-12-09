@@ -77,7 +77,9 @@ describe('an alert with no severity label', () => {
     mount();
     await screen.findByText(UNLABELLED.name);
     // The labelled row supplies the only legitimate "Low" on this screen.
-    expect(screen.getAllByText('Low')).toHaveLength(1);
+    // The chart at the top of the page names each severity once.
+    const inList = screen.getAllByText('Low').filter((el) => !el.closest('[data-testid="alert-outcomes"]'));
+    expect(inList).toHaveLength(1);
   });
 
   it('says its severity is unknown', async () => {
@@ -115,7 +117,8 @@ describe('a labelled alert is unchanged', () => {
 
   it('still renders its own badge', async () => {
     mount();
-    expect(await screen.findByText('Low')).toBeTruthy();
+    const low = await screen.findAllByText('Low');
+    expect(low.some((el) => !el.closest('[data-testid="alert-outcomes"]'))).toBe(true);
   });
 
   it('still seeds and applies the four ladder filters', async () => {

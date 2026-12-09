@@ -13,6 +13,7 @@
 
 import type { MachineQuery } from './api';
 import type { MachineSortKey, SortDir } from './types';
+import type { ScrollPlace } from './pageScroll';
 
 export const HOSTS_PAGE_SIZE = 50;
 
@@ -25,9 +26,14 @@ export const MACHINE_SORT_KEYS: readonly MachineSortKey[] = [
   'first_seen',
   'last_seen',
   'findings',
+  'attention',
 ];
 
-export const DEFAULT_MACHINE_SORT: MachineSortKey = 'last_seen';
+/** The default order: the work on a machine first. True positives that
+ *  wait, then open leads, then departures in 7 days, then a campaign. The
+ *  list opened in the order of the last seen time, and it did not lead to the
+ *  machines that need attention (usability study 2026-11-22, C14). */
+export const DEFAULT_MACHINE_SORT: MachineSortKey = 'attention';
 
 /** The first direction a header click applies. Names and addresses read A to
  *  Z; counts and times read biggest and newest first. */
@@ -40,7 +46,21 @@ export const FIRST_DIR: Record<MachineSortKey, SortDir> = {
   first_seen: 'desc',
   last_seen: 'desc',
   findings: 'desc',
+  attention: 'desc',
 };
+
+/** The sort keys with one direction. The server keeps a machine with no work
+ *  last in both directions, so the attention order read ascending put the
+ *  open leads first, then the true positives, then no work. That was no
+ *  reverse of the attention order (walk O12). */
+const ONE_DIRECTION: ReadonlySet<MachineSortKey> = new Set(['attention']);
+
+/** The direction a header click applies: the first direction of a new key,
+ *  the other direction of the key in force. A key with one direction keeps it. */
+export function nextSortDir(state: Pick<HostsListState, 'sort' | 'dir'>, key: MachineSortKey): SortDir {
+  if (state.sort !== key || ONE_DIRECTION.has(key)) return FIRST_DIR[key];
+  return state.dir === 'asc' ? 'desc' : 'asc';
+}
 
 export interface HostsListState {
   q: string;
@@ -64,13 +84,23 @@ export interface HostsListState {
 
 const HEALTH_VALUES = ['attention', 'stale', 'broken'] as const;
 
+/** The sort key that a URL names. A key that the API would refuse reads as
+ *  the default. The findings key reads as the attention order: the Work cell
+ *  shows the counts of that order, and no header carries the findings key. An
+ *  older address with that key sorted on the true positives of 7 days, a
+ *  count that no cell showed (review V4). The server keeps the key. */
+function readSort(raw: string | null): MachineSortKey {
+  if (raw === 'findings') return 'attention';
+  return raw && MACHINE_SORT_KEYS.includes(raw as MachineSortKey) ? (raw as MachineSortKey) : DEFAULT_MACHINE_SORT;
+}
+
 /** The list state the URL names. A value the API would refuse reads as the
  *  default, so a hand-edited link cannot put the list into an error. */
 export function readListState(params: URLSearchParams): HostsListState {
-  const sortRaw = params.get('sort') as MachineSortKey | null;
-  const sort = sortRaw && MACHINE_SORT_KEYS.includes(sortRaw) ? sortRaw : DEFAULT_MACHINE_SORT;
+  const sort = readSort(params.get('sort'));
   const dirRaw = params.get('dir');
-  const dir: SortDir = dirRaw === 'asc' || dirRaw === 'desc' ? dirRaw : FIRST_DIR[sort];
+  const dir: SortDir =
+    !ONE_DIRECTION.has(sort) && (dirRaw === 'asc' || dirRaw === 'desc') ? dirRaw : FIRST_DIR[sort];
   const agent = params.get('agent');
   const declared = params.get('declared');
   const health = params.get('health');
@@ -128,9 +158,8 @@ export function patchListParams(
   // Defaults stay out of the URL.
   if (next.get('page') === '1') next.delete('page');
   if (next.get('activity') === 'active') next.delete('activity');
-  const sortRaw = next.get('sort') as MachineSortKey | null;
-  const sort = sortRaw && MACHINE_SORT_KEYS.includes(sortRaw) ? sortRaw : DEFAULT_MACHINE_SORT;
-  if (next.get('dir') === FIRST_DIR[sort]) next.delete('dir');
+  const sort = readSort(next.get('sort'));
+  if (next.get('dir') === FIRST_DIR[sort] || ONE_DIRECTION.has(sort)) next.delete('dir');
   if (sort === DEFAULT_MACHINE_SORT) next.delete('sort');
   return next;
 }
@@ -171,6 +200,21 @@ export function machineHref(key: string): string {
  *  so the breadcrumb knows the previous history entry is the list. */
 export interface HostsLocationState {
   fromList?: string;
+  /** The campaign page that opened the host page: its address with the open
+   *  folds, and its name. The crumb of the host page names it (review
+   *  2026-12-05, objects-5). */
+  fromCampaign?: { to: string; label: string };
+}
+
+/** The router state of a link from a campaign page to a host page, or
+ *  undefined when the page is no campaign page. */
+export function fromCampaignState(pathname: string, search: string): HostsLocationState | undefined {
+  const m = pathname.match(/\/campaigns\/(\d+)\/?$/);
+  if (m) return { fromCampaign: { to: `${pathname}${search}`, label: `Campaign ${m[1]}` } };
+  // A party link of a Campaigns row. The host page read "Hosts" and went to
+  // the Hosts list (walk 4, objects-y2).
+  if (/\/campaigns\/?$/.test(pathname)) return { fromCampaign: { to: `${pathname}${search}`, label: 'Campaigns' } };
+  return undefined;
 }
 
 const URL_KEY = 'soc-ai:hosts-list:url';
@@ -224,17 +268,14 @@ export function savedListScroll(search: string): number | null {
   }
 }
 
-/** The element that scrolls the list: the shell's content pane, or the
- *  document when the screen is mounted outside the shell. */
-export function scrollParent(el: HTMLElement | null): HTMLElement | null {
-  let node = el?.parentElement ?? null;
-  while (node) {
-    const style = typeof getComputedStyle === 'function' ? getComputedStyle(node) : null;
-    const overflowY = style?.overflowY ?? '';
-    if (overflowY === 'auto' || overflowY === 'scroll') return node;
-    node = node.parentElement;
-  }
-  return (document.scrollingElement as HTMLElement | null) ?? null;
+/** The place of the list for the scroll hook of every page
+ *  (lib/pageScroll.ts). The list keeps one place, for the URL it held. */
+export function hostsListPlace(search: string): ScrollPlace {
+  return {
+    id: `${SCROLL_KEY}${search}`,
+    read: () => savedListScroll(search),
+    write: (top) => rememberListScroll(search, top),
+  };
 }
 
 // ---- the age of a row -------------------------------------------------------

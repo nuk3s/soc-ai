@@ -10,7 +10,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { pickerValue } from '../components/TimeRangeFilter';
+import { pickerValue, utcFieldValue } from '../components/TimeRangeFilter';
 import type { InvestigationList, InvestigationRow } from '../lib/types';
 
 const row = (over: Partial<InvestigationRow>): InvestigationRow => ({
@@ -156,8 +156,9 @@ describe('the filters in the URL', () => {
     expect((screen.getByLabelText('Search investigations') as HTMLInputElement).value).toBe(
       '192.0.2.10',
     );
-    expect(screen.getByText(/Group by detection ✓/)).toBeTruthy();
-    expect(screen.getByText(/Show backtest replays ✓/)).toBeTruthy();
+    // The on state is aria-pressed, with no check mark in the label (shell-x3).
+    expect(screen.getByRole('button', { name: 'Group by detection' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Show backtest replays' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('investigations-count').textContent).toContain('in the last 7 days');
     // The screen does not rewrite an address that already holds its filters.
     expect(params().get('range')).toBe('7d');
@@ -181,17 +182,18 @@ describe('the filters in the URL', () => {
     mount('/investigations');
     await screen.findByTestId('inv-name-INV-X');
     fireEvent.click(screen.getByLabelText('Custom date range'));
-    const [fromBox, toBox] = Array.from(
-      document.querySelectorAll<HTMLInputElement>('input[type="datetime-local"]'),
-    );
-    const from = pickerValue(Date.now() - 5 * 86_400_000);
-    const to = pickerValue(Date.now() - 86_400_000);
+    // triage-14: the fields take UTC text with a 24-hour clock, and the
+    // window in the address is ISO in UTC.
+    const fromBox = screen.getByTestId('custom-range-from');
+    const toBox = screen.getByTestId('custom-range-to');
+    const from = utcFieldValue(Date.now() - 5 * 86_400_000);
+    const to = utcFieldValue(Date.now() - 86_400_000);
     fireEvent.change(fromBox, { target: { value: from } });
     fireEvent.change(toBox, { target: { value: to } });
     fireEvent.click(screen.getByText('Apply'));
     await waitFor(() => expect(params().get('range')).toBe('custom'));
-    expect(params().get('from')).toBe(from);
-    expect(params().get('to')).toBe(to);
+    expect(params().get('from')).toBe(`${from.replace(' ', 'T')}:00.000Z`);
+    expect(params().get('to')).toBe(`${to.replace(' ', 'T')}:00.000Z`);
   });
 
   it('keeps the all-time window over a reload', async () => {
@@ -266,7 +268,7 @@ describe('a link to the screen while it is open', () => {
     fireEvent.click(screen.getByText('open the nav entry'));
     await waitFor(() => expect(params().get('range')).toBe('7d'));
     expect(params().get('group')).toBe('detection');
-    expect(screen.getByText(/Group by detection ✓/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Group by detection' })).toHaveAttribute('aria-pressed', 'true');
     // The same filters, so no new read.
     expect(listInvestigations.mock.calls.length).toBe(calls);
   });

@@ -208,7 +208,7 @@ describe('Run the model battery keeps polling until the server reports the resul
   /** Mount, wait for the idle poll to land, and hand back the Run button. */
   async function mountIdle(): Promise<HTMLButtonElement> {
     renderConfig();
-    const run = (await screen.findByText('Run the model battery')) as HTMLButtonElement;
+    const run = (await screen.findByText('Run the model battery')).closest('button') as HTMLButtonElement;
     await waitFor(() => expect(vi.mocked(getModelBattery)).toHaveBeenCalledTimes(1));
     return run;
   }

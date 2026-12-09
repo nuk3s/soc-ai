@@ -67,10 +67,11 @@ describe('Graph: drawing a view', () => {
     const [both, out] = screen.getAllByTestId('graph-edge');
     expect(both.getAttribute('data-arrows')).toBe('both');
     expect(out.getAttribute('data-arrows')).toBe('end');
-    // The line, one head per end and the hover path. A threat edge also has
-    // its glow path.
+    // The line, one head per end and the hover path. A threat edge has no
+    // glow path: its colour states the threat (round 3, H11).
     expect(both.querySelectorAll('path').length).toBe(1 + 2 + 1);
-    expect(out.querySelectorAll('path').length).toBe(1 + 1 + 1 + 1);
+    expect(out.getAttribute('data-threat')).toBe('true');
+    expect(out.querySelectorAll('path').length).toBe(1 + 1 + 1);
   });
 
   it('shows the legend', () => {
@@ -80,6 +81,9 @@ describe('Graph: drawing a view', () => {
     expect(legend).toHaveTextContent('internal');
     expect(legend).toHaveTextContent('external');
     expect(legend).toHaveTextContent('an alert names this peer');
+    // The legend is words: sans, not mono (review 2026-12-06, round 4).
+    expect(legend.className).toContain('font-sans');
+    expect(legend.className).not.toContain('font-mono');
   });
 });
 
@@ -109,6 +113,12 @@ describe('Graph: the click and the hover', () => {
     expect(card).toHaveTextContent('198.51.100.7');
     expect(card).toHaveTextContent('An alert in this window names this peer.');
     expect(card).toHaveTextContent('Ports: 443.');
+    // The head line is an address, a datum, so it is mono. A sentence line
+    // is sans (review 2026-12-06, hunt-x15).
+    const head = card.firstElementChild as HTMLElement;
+    expect(head.textContent).toBe('198.51.100.7');
+    expect(head.className).toContain('font-mono');
+    expect(head.className).not.toContain('font-sans');
     fireEvent.mouseLeave(wrapper);
     expect(screen.queryByTestId('graph-tooltip')).toBeNull();
   });

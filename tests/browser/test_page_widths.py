@@ -80,13 +80,19 @@ def test_the_changed_pages_fit_1440_and_1100(page: Page, demo_mode_stack: dict, 
     for name, path in _pages(base).items():
         page.goto(f"{base}/app{path}", wait_until="networkidle")
         if name.startswith("host"):
-            window = "7d" if name.endswith("7d") else "24h"
+            # The host page states its window in one form, "Last 24h" or
+            # "Last 7d" (c4798bda, shell-w10). The title of the panel holds no
+            # window. The note of its head holds it.
+            window = "Last 7d" if name.endswith("7d") else "Last 24h"
             expect(page.get_by_test_id("kpi-alerts")).to_contain_text(
                 f"Alerts raised · {window}", timeout=_WAIT_MS
             )
             expect(page.get_by_test_id("kpi-services")).to_have_attribute("data-fact", "true")
-            expect(page.get_by_test_id("host-investigations-title")).to_contain_text(
-                f"Investigations on this host · {window}", timeout=_WAIT_MS
+            expect(page.get_by_test_id("host-investigations-title")).to_have_text(
+                "Investigations on this host", timeout=_WAIT_MS
+            )
+            expect(page.get_by_test_id("host-investigations-window")).to_have_text(
+                window, timeout=_WAIT_MS
             )
         if name == "hunt":
             narrative = page.get_by_text("Narrative", exact=True)
@@ -129,7 +135,14 @@ _TOPBAR_BOXES = """() => {
     .filter((el) => getComputedStyle(el).position !== 'absolute')
     .map(box);
   const shown = (id) => getComputedStyle(q(id)).display !== 'none';
-  return {crumb2: box(q('topbar-crumb2')), trail: box(q('topbar-breadcrumb')),
+  let lines = 0;
+  if (q('topbar-crumb2')) {
+    const range = document.createRange();
+    range.selectNodeContents(q('topbar-crumb2'));
+    lines = new Set([...range.getClientRects()].filter((r) => r.width > 0)
+      .map((r) => Math.round(r.top))).size;
+  }
+  return {crumb2: box(q('topbar-crumb2')), lines, trail: box(q('topbar-breadcrumb')),
           search: box(q('topbar-search')), bar: box(bar), items,
           words: shown('topbar-search-words'), key: shown('topbar-search-key')};
 }"""
@@ -144,20 +157,29 @@ def _overlap(a: dict, b: dict) -> bool:
     )
 
 
-def _topbar_pages(base: str) -> dict[str, tuple[str, str]]:
-    """A page with an id in the breadcrumb, a campaign page and a hunt page.
+# The short name of a hunt: 40 characters or fewer, and no bare "Hunt".
+_HUNT_SHORT_NAME = re.compile(r"^(?!Hunt$)\S.{0,39}$")
+
+
+def _topbar_pages(base: str) -> dict[str, tuple[str, str | re.Pattern[str]]]:
+    """An investigation page, a campaign page and a hunt page.
 
     Each value is the path and the text that the breadcrumb shows when the
-    page is ready: the id, or the number of the campaign.
+    page is ready: the name of the investigation or the hunt, or the number
+    of the campaign.
     """
     inv_id = _get(base, "/api/v1/investigations?limit=1")["rows"][0]["id"]
     campaign = _get(base, "/api/v1/campaigns")["rows"][0]
     leads = _get(base, "/api/v1/leads?status=all&limit=200")
     hunt_id = next(lead["hunt_id"] for lead in leads if lead.get("hunt_id"))
     return {
-        "investigation": (f"/investigation/{inv_id}", inv_id),
+        # The bar states the list and the short name of the object. An
+        # investigation states the list alone (walk 4, 2026-12-07, shell-y3).
+        # A hunt states its short name of 40 characters or fewer. The bar
+        # read "Hunt" on each hunt page (walk 5, hunt-objects-z1).
+        "investigation": (f"/investigation/{inv_id}", ""),
         "campaign": (f"/campaigns/{campaign['id']}", f"Campaign {campaign['id']}"),
-        "hunt": (f"/hunts/{hunt_id}", hunt_id),
+        "hunt": (f"/hunts/{hunt_id}", _HUNT_SHORT_NAME),
     }
 
 
@@ -172,10 +194,17 @@ def test_the_breadcrumb_is_whole_beside_the_search_field(
     page.set_viewport_size({"width": width, "height": 900})
     for name, (path, shown) in _topbar_pages(base).items():
         page.goto(f"{base}/app{path}", wait_until="networkidle")
-        expect(page.get_by_test_id("topbar-crumb2")).to_have_text(shown, timeout=_WAIT_MS)
+        if shown:
+            expect(page.get_by_test_id("topbar-crumb2")).to_have_text(shown, timeout=_WAIT_MS)
+        else:
+            expect(page.get_by_test_id("topbar-crumb")).to_have_text(
+                "Investigations", timeout=_WAIT_MS
+            )
+            expect(page.get_by_test_id("topbar-crumb2")).to_have_count(0)
         page.wait_for_timeout(200)
         boxes = page.evaluate(_TOPBAR_BOXES)
-        crumb2, trail, search = boxes["crumb2"], boxes["trail"], boxes["search"]
+        trail, search = boxes["trail"], boxes["search"]
+        crumb2 = boxes["crumb2"] or trail
         where = f"{name} at {width} px"
         shots = os.environ.get("WIDTH_SHOTS_DIR")
         if shots:
@@ -187,11 +216,15 @@ def test_the_breadcrumb_is_whole_beside_the_search_field(
         assert crumb2["scroll"] <= crumb2["client"], f"{where}: the breadcrumb cuts {crumb2}"
         assert trail["scroll"] <= trail["client"], f"{where}: the breadcrumb overflows {trail}"
         assert search["scroll"] <= search["client"], f"{where}: the search field cuts {search}"
-        # A name that wraps stays inside the height of the bar.
         bar = boxes["bar"]
         assert bar["top"] <= crumb2["top"] and crumb2["bottom"] <= bar["bottom"], where
-        # The field keeps its shortcut at both widths. The words may hide.
+        # The breadcrumb states a short name on one line (shell-y3), so the
+        # search field keeps its shortcut on each page, and its words from
+        # 1280 px up.
+        assert boxes["lines"] <= 1, f"{where}: the breadcrumb wraps {boxes}"
         assert boxes["key"], f"{where}: the search field hides its shortcut {boxes}"
+        if width >= 1280:
+            assert boxes["words"], f"{where}: the search field hides its words {boxes}"
         # Each item of the bar stays in its own box, in its order.
         items = boxes["items"]
         for left, right in pairwise(items):
@@ -210,3 +243,48 @@ def test_the_search_field_keeps_its_words_where_it_has_room(
     boxes = page.evaluate(_TOPBAR_BOXES)
     assert boxes["words"] and boxes["key"], boxes
     assert boxes["search"]["scroll"] <= boxes["search"]["client"], boxes["search"]
+
+
+# Review 2026-12-05, shell-r1: the open Ask soc-ai panel docked at 1440 px with
+# the sidebar open, which left a page column of 788 px, and Alerts and the
+# investigation header broke up. The panel docks only where the column keeps
+# about 1000 px: 1652 px with the sidebar open, 1440 px with it collapsed.
+# A docked panel starts at the top of the window. Below the dock width the
+# panel lies over the page, and the column keeps its width. The panel then
+# starts under the top bar of 52 px, so the bar stays in view (b90c286e). It
+# draws no dim, so the page stays bright (7059028f, shell-x2).
+_DOCK = """() => {
+  const box = (s) => { const r = document.querySelector(s).getBoundingClientRect();
+                       return {left: r.left, right: r.right, top: r.top}; };
+  return {column: box('[data-testid="shell-column"]'), panel: box('[data-ask-panel]'),
+          dims: document.querySelectorAll('[data-testid="ask-dim"]').length};
+}"""
+
+
+@pytest.mark.parametrize(
+    ("width", "collapsed", "docked"),
+    [(1440, False, False), (1680, False, True), (1440, True, True), (1100, True, False)],
+)
+def test_the_ask_panel_docks_only_beside_a_wide_column(
+    page: Page, demo_mode_stack: dict, width: int, collapsed: bool, docked: bool
+) -> None:
+    base = demo_mode_stack["base_url"]
+    page.add_init_script(f"localStorage.setItem('soc-ai:navCollapsed', '{1 if collapsed else 0}')")
+    page.set_viewport_size({"width": width, "height": 900})
+    inv_id = _get(base, "/api/v1/investigations?limit=1")["rows"][0]["id"]
+    page.goto(f"{base}/app/investigation/{inv_id}", wait_until="networkidle")
+    page.locator("[data-ask-soc-ai]").first.click(timeout=_WAIT_MS)
+    expect(page.locator("[data-ask-panel]")).to_be_visible(timeout=_WAIT_MS)
+    page.wait_for_timeout(400)
+    boxes = page.evaluate(_DOCK)
+    where = f"{width} px, sidebar {'collapsed' if collapsed else 'open'}"
+    column, panel = boxes["column"], boxes["panel"]
+    assert boxes["dims"] == 0, f"{where}: the panel dims the page {boxes}"
+    if docked:
+        assert abs(column["right"] - panel["left"]) <= 1, f"{where}: {boxes}"
+        assert column["right"] - column["left"] >= 930, f"{where}: the column is narrow {boxes}"
+        assert abs(panel["top"]) <= 1, f"{where}: a docked panel starts at the top {boxes}"
+    else:
+        assert abs(column["right"] - width) <= 1, f"{where}: the column gave way {boxes}"
+        assert abs(panel["top"] - 52) <= 1, f"{where}: the panel covers the top bar {boxes}"
+    _fits(page, f"ask-{'collapsed' if collapsed else 'open'}", width)

@@ -22,11 +22,12 @@ import { VerdictPill } from '../Badges';
 import { UNKNOWN } from '../Kpi';
 import { Panel, PanelHeader } from '../Panel';
 import { LEAD_STATUS_LABEL, leadStatusLabel } from '../LeadsStrip';
-import { ROW_BUTTON, RowConfirm } from './RowWrite';
+import { RowConfirm } from './RowWrite';
+import { Button } from '../ui/Button';
 import { PartyLink, runHref } from './shared';
 import { UtcTime } from '../UtcTime';
 
-const ROW = 'px-[15px] py-2.5 text-[12.5px]';
+const ROW = 'px-4 py-2.5 text-body';
 
 /** The candidates the engine does not include: the investigations on a pair
  *  of machines that need more info, the leads on a machine of the campaign
@@ -131,21 +132,20 @@ function RelatedRunRow({
           {r.label}
         </Link>
         {(r.sourceAddress || r.targetAddress) && (
-          <span className="font-mono text-[11.5px] text-dim">
+          <span className="font-mono text-meta text-dim">
             {`${r.sourceAddress ?? UNKNOWN} to ${r.targetAddress ?? UNKNOWN}`}
           </span>
         )}
-        {r.finishedAt && <UtcTime className="font-mono text-[11.5px] text-faint" iso={r.finishedAt} seconds={false} />}
+        {r.finishedAt && <UtcTime className="font-mono text-meta text-faint" iso={r.finishedAt} seconds={false} />}
         {writes && !confirming && (
-          <button
-            type="button"
+          <Button
             data-testid="related-include"
             onClick={() => setConfirming(true)}
             aria-label={`${INCLUDE_ACTION}: ${r.label}`}
-            className={`ml-auto ${ROW_BUTTON}`}
+            className="ml-auto"
           >
             {INCLUDE_ACTION}
-          </button>
+          </Button>
         )}
       </div>
       {writes && confirming && (

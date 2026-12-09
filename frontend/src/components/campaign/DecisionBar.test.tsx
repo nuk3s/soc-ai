@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DecisionBar } from './DecisionBar';
+import { AcknowledgeRest, DecisionBar } from './DecisionBar';
 
 vi.mock('../../lib/api', async () => {
   const actual = await vi.importActual<typeof import('../../lib/api')>('../../lib/api');
@@ -36,6 +36,8 @@ import {
   CAMPAIGN_CASE_READY,
   CAMPAIGN_CLOSED,
   CAMPAIGN_WAITS,
+  CASE_CHANGES,
+  CASE_ID,
   CASE_URL,
   CLOSE_AT,
   expiryIn,
@@ -87,12 +89,47 @@ function closedWith(asked: boolean, ack?: { alerts: number; failed: number }): C
   return { ...CAMPAIGN_CLOSED, changes };
 }
 
+// The button left the bar of the decision for the row "Waits on the analyst"
+// (review of the design refresh, R18). An acknowledge changes no decision: it
+// is a write that waits. AcknowledgeRest is its home, and these tests follow it.
+function mountRest(campaign: CampaignDetail, opts: { demo?: boolean } = {}) {
+  const onDecided = vi.fn();
+  const view = render(
+    <DemoProvider demo={opts.demo ?? false}>
+      <MemoryRouter>
+        <AcknowledgeRest campaign={campaign} onDecided={onDecided} />
+      </MemoryRouter>
+    </DemoProvider>,
+  );
+  return { ...view, onDecided };
+}
+
 describe('Acknowledge the remaining alerts', () => {
+  // Walk 2026-12-06, objects-w8: the button landed about 1 s after the close
+  // and pushed the hunt line down by 40 px.
+  it('keeps the height of the button while the close scope is in work', async () => {
+    let answer: (v: { alerts: number; rules: number; capped: boolean }) => void = () => {};
+    vi.mocked(getCampaignCloseScope).mockReturnValue(new Promise((r) => (answer = r)));
+    mountRest(closedWith(false));
+    const pending = await screen.findByTestId('campaign-acknowledge-pending');
+    expect(pending.className).toContain('h-8');
+    expect(pending.getAttribute('aria-hidden')).toBe('true');
+    answer({ alerts: 4, rules: 1, capped: false });
+    expect(await screen.findByTestId('campaign-acknowledge-rest')).toBeInTheDocument();
+    // NEGATIVE CONTROL: the place holder goes once the read lands.
+    expect(screen.queryByTestId('campaign-acknowledge-pending')).toBeNull();
+  });
+
+  it('holds no place for an open campaign', () => {
+    mountRest({ ...CAMPAIGN_CLOSED, decision: null, state: undefined, changes: [] });
+    expect(screen.queryByTestId('campaign-acknowledge-pending')).toBeNull();
+  });
+
   it('offers the rest with the count when the close asked for it and no acknowledgement followed', async () => {
     vi.mocked(getCampaignCloseScope).mockResolvedValue({ alerts: 1083, rules: 7, capped: false });
     const next = closedWith(true, { alerts: 1083, failed: 0 });
     vi.mocked(acknowledgeCampaign).mockResolvedValue(next);
-    const { onDecided } = mount(closedWith(true));
+    const { onDecided } = mountRest(closedWith(true));
     const button = await screen.findByTestId('campaign-acknowledge-rest');
     expect(button).toHaveTextContent('Acknowledge the remaining alerts');
     await waitFor(() => expect(within(button).getByTestId('campaign-acknowledge-count')).toHaveTextContent('1,083'));
@@ -103,11 +140,11 @@ describe('Acknowledge the remaining alerts', () => {
     expect(acknowledgeCampaign).toHaveBeenCalledWith(CAMPAIGN_CLOSED.id);
     // The press reads the scope again.
     await waitFor(() => expect(getCampaignCloseScope).toHaveBeenCalledTimes(2));
-    expect(banned(screen.getByTestId('campaign-decision'))).toEqual([]);
+    expect(banned(screen.getByTestId('campaign-acknowledge-rest-row'))).toEqual([]);
   });
 
   it('offers the rest when the acknowledgement failed for some alerts', async () => {
-    mount(closedWith(true, { alerts: 1081, failed: 2 }));
+    mountRest(closedWith(true, { alerts: 1081, failed: 2 }));
     const button = await screen.findByTestId('campaign-acknowledge-rest');
     // The grid counts none, so the button states no count.
     await waitFor(() => expect(getCampaignCloseScope).toHaveBeenCalled());
@@ -116,37 +153,46 @@ describe('Acknowledge the remaining alerts', () => {
 
   it('offers the rest when the close scope still counts alerts', async () => {
     vi.mocked(getCampaignCloseScope).mockResolvedValue({ alerts: 5, rules: 1, capped: false });
-    mount(closedWith(false));
+    mountRest(closedWith(false));
     const button = await screen.findByTestId('campaign-acknowledge-rest');
     expect(await within(button).findByTestId('campaign-acknowledge-count')).toHaveTextContent('5');
   });
 
   it('offers nothing when no alert remains', async () => {
     // Negative controls: a close that asked for none, and an acknowledgement with no failure.
-    const { unmount } = mount(closedWith(false));
+    const { unmount } = mountRest(closedWith(false));
     await waitFor(() => expect(getCampaignCloseScope).toHaveBeenCalledTimes(1));
     expect(screen.queryByTestId('campaign-acknowledge-rest')).toBeNull();
     unmount();
     vi.mocked(getCampaignCloseScope).mockResolvedValue({ alerts: null, rules: null, capped: false });
-    mount(closedWith(true, { alerts: 40, failed: 0 }));
+    mountRest(closedWith(true, { alerts: 40, failed: 0 }));
     await waitFor(() => expect(getCampaignCloseScope).toHaveBeenCalledTimes(2));
     expect(screen.queryByTestId('campaign-acknowledge-rest')).toBeNull();
   });
 
+  it('leaves the bar of the decision with no acknowledge button', async () => {
+    // The bar of a close holds the buttons that change the decision. It reads
+    // no close scope.
+    mount(closedWith(true));
+    expect(await screen.findByTestId('campaign-reopen')).toBeTruthy();
+    expect(screen.queryByTestId('campaign-acknowledge-rest')).toBeNull();
+    expect(getCampaignCloseScope).not.toHaveBeenCalled();
+  });
+
   it('reads no close scope for a campaign that waits', () => {
-    mount(CAMPAIGN_WAITS);
+    mountRest(CAMPAIGN_WAITS);
     expect(getCampaignCloseScope).not.toHaveBeenCalled();
     expect(screen.queryByTestId('campaign-acknowledge-rest')).toBeNull();
   });
 
   it('states the failure of the press and sends no request in the demo', async () => {
     vi.mocked(acknowledgeCampaign).mockRejectedValue(new Error('This campaign is not closed.'));
-    const { unmount } = mount(closedWith(true));
+    const { unmount } = mountRest(closedWith(true));
     fireEvent.click(await screen.findByTestId('campaign-acknowledge-rest'));
     expect(await screen.findByRole('alert')).toHaveTextContent('This campaign is not closed.');
     unmount();
     vi.mocked(acknowledgeCampaign).mockReset();
-    mount(closedWith(true), { demo: true });
+    mountRest(closedWith(true), { demo: true });
     fireEvent.click(await screen.findByTestId('campaign-acknowledge-rest'));
     expect(screen.getByRole('alert')).toHaveTextContent(DEMO_ACTION_NOTE);
     expect(acknowledgeCampaign).not.toHaveBeenCalled();
@@ -334,7 +380,7 @@ describe('DecisionBar', () => {
 });
 
 describe('The case of a campaign', () => {
-  it('offers Open one case first, the admin button, then the close, in one visual weight', () => {
+  it('offers Open one case first as the one primary, the admin button, then the close', () => {
     const { onCaseRequest, onCloseRequest } = mount(CAMPAIGN_CASE_READY, { admin: true });
     const bar = screen.getByTestId('campaign-decision');
     expect(bar).toHaveAttribute('data-state', 'waits');
@@ -344,8 +390,9 @@ describe('The case of a campaign', () => {
       'Record authorized activity',
       'Close with a reason',
     ]);
-    // None of the three is the default: one class for each.
-    expect(new Set(buttons.map((b) => b.className)).size).toBe(1);
+    // One primary among the decisions (design system, 2026-12-05,
+    // objects-17): the case. The other two are secondary.
+    expect(buttons.map((b) => b.getAttribute('data-variant'))).toEqual(['primary', 'secondary', 'secondary']);
     fireEvent.click(within(bar).getByRole('button', { name: 'Open one case' }));
     expect(onCaseRequest).toHaveBeenCalledTimes(1);
     expect(onCloseRequest).not.toHaveBeenCalled();
@@ -356,6 +403,37 @@ describe('The case of a campaign', () => {
     mount(CAMPAIGN_CASE_READY);
     const buttons = within(screen.getByTestId('campaign-decision')).getAllByRole('button');
     expect(buttons.map((b) => b.textContent)).toEqual(['Open one case', 'Close with a reason']);
+  });
+
+  // objects-f4: a reopen clears the case of the campaign, and the bar read
+  // "Open one case" while Security Onion held the case.
+  it('says "Record the case as the decision" and names the case that Security Onion holds after a reopen', () => {
+    const changes = CASE_CHANGES.map((ch) => (ch.type === 'case' ? { ...ch, detail: { ...ch.detail, url: CASE_URL } } : ch));
+    mount({ ...CAMPAIGN_CASE_READY, changes });
+    const bar = screen.getByTestId('campaign-decision');
+    expect(within(bar).getAllByRole('button').map((b) => b.textContent)).toEqual([
+      'Record the case as the decision',
+      'Close with a reason',
+    ]);
+    const known = within(bar).getByTestId('campaign-known-case');
+    // Walk 3, objects-x6: one sentence above the buttons, so the press reads
+    // as the next step and not as a case that is not recorded.
+    expect(known).toHaveTextContent(
+      `Security Onion holds the case ${CASE_ID}. soc-ai holds no decision for this campaign.`,
+    );
+    expect(
+      known.compareDocumentPosition(within(bar).getByTestId('campaign-decisions')) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    const link = within(known).getByRole('link');
+    expect(link).toHaveAttribute('href', CASE_URL);
+    expect(link).toHaveAttribute('target', '_blank');
+  });
+
+  it('says "Open one case" when no change holds a case', () => {
+    // NEGATIVE CONTROL: a case comment or a failed case is no case.
+    mount({ ...CAMPAIGN_CASE_READY, changes: CASE_CHANGES.filter((ch) => ch.type !== 'case') });
+    expect(screen.getByTestId('campaign-case')).toHaveTextContent('Open one case');
+    expect(screen.queryByTestId('campaign-known-case')).toBeNull();
   });
 
   it('offers no case for a server with no case field, nor on a closed or an authorized campaign', () => {
@@ -385,7 +463,8 @@ describe('The case of a campaign', () => {
     expect(within(bar).getByTestId('campaign-case-alerts')).toHaveTextContent('21 alerts attached');
     expect(within(bar).getByTestId('campaign-case-comments')).toHaveTextContent('2 comments by soc-ai');
     expect(within(bar).getByTestId('campaign-decision-note')).toHaveTextContent('Note: Ticket IR-7.');
-    expect(within(bar).getAllByRole('button').map((b) => b.textContent)).toEqual(['Open again']);
+    // "Open again" beside "Open the case" read as "open the case again" (walk 2026-11-22, w14).
+    expect(within(bar).getAllByRole('button').map((b) => b.textContent)).toEqual(['Reopen the decision']);
     expect(banned(bar)).toEqual([]);
   });
 
@@ -397,14 +476,15 @@ describe('The case of a campaign', () => {
     expect(within(bar).getByTestId('campaign-case-comments')).toHaveTextContent('1 comment by soc-ai');
   });
 
-  it('states what Open again writes on a case before the press, then sends it', async () => {
+  it('states what Reopen the decision writes on a case before the press, then sends it', async () => {
     vi.mocked(reopenCampaign).mockResolvedValue(CAMPAIGN_CASE_READY);
     const { onDecided } = mount(CAMPAIGN_CASE);
-    fireEvent.click(screen.getByRole('button', { name: 'Open again' }));
+    expect(screen.queryByRole('button', { name: 'Open again' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Reopen the decision' }));
     const confirm = screen.getByTestId('campaign-reopen-confirm');
-    expect(confirm).toHaveTextContent('Open again clears the decision. The case stays in Security Onion');
+    expect(confirm).toHaveTextContent('The press clears the decision. The case stays in Security Onion');
     expect(reopenCampaign).not.toHaveBeenCalled();
-    fireEvent.click(within(confirm).getByRole('button', { name: 'Open again' }));
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Reopen the decision' }));
     await waitFor(() => expect(onDecided).toHaveBeenCalledWith(CAMPAIGN_CASE_READY));
     expect(reopenCampaign).toHaveBeenCalledWith(CAMPAIGN_CASE.id, { note: '' });
   });

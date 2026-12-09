@@ -90,7 +90,10 @@ describe('OpenCaseDialog', () => {
     expect(screen.getByTestId('case-further').querySelector(`[data-machine="${BEYOND_KEY}"]`)).not.toBeNull();
     // The numbers, then the note.
     // The count comes from its own read, after the preview. Wait for it.
-    expect(await within(preview).findByTestId('case-alerts')).toHaveTextContent('21 alerts go on the case.');
+    // One sentence states the count and the rule (walk 2026-11-22, w14).
+    expect(await within(preview).findByTestId('case-alerts')).toHaveTextContent(
+      '21 alerts go on the case: the alerts of the true positive investigations that are not acknowledged and not on a case.',
+    );
     expect(within(preview).getByTestId('case-skipped')).toHaveTextContent(
       '3 alerts are acknowledged.1 alert is on a case.28 records are not Security Onion alerts.',
     );
@@ -130,6 +133,14 @@ describe('OpenCaseDialog', () => {
     vi.mocked(getCampaignCaseScope).mockResolvedValue({ ...SCOPE, alerts: null });
     mount();
     expect(await screen.findByTestId('case-alerts')).toHaveTextContent('soc-ai cannot count the alerts for the case.');
+    // NEGATIVE CONTROL: with no count, the rule states no count of the alerts.
+    expect(screen.getByTestId('case-rule').textContent).toBe(
+      'The case takes the alerts of the true positive investigations that are not acknowledged and not on a case.',
+    );
+    // The press can attach 25 of 40 alerts when the grid answers it. The
+    // rule lost the cap of the server, and no text before the press stated
+    // that limit (review 2026-11-22, C9).
+    expect(screen.getByTestId('case-cap-rule').textContent).toBe('The case takes at most 25 alerts, the newest first.');
     expect(screen.getByTestId('case-writes')).toHaveTextContent(
       'soc-ai writes one case, the alerts that soc-ai can read acknowledged and escalated, and one audit record.',
     );
@@ -143,6 +154,9 @@ describe('OpenCaseDialog', () => {
     expect(await screen.findByTestId('case-alerts')).toHaveTextContent('soc-ai cannot count the alerts for the case.');
     expect(screen.getByTestId('case-title')).toHaveTextContent('soc-ai campaign: actor-a against web-1');
     expect(screen.queryByTestId('case-skipped')).toBeNull();
+    // The press is possible with no count, so the cap stands before the press.
+    expect(screen.getByTestId('case-cap-rule')).toHaveTextContent('The case takes at most 25 alerts, the newest first.');
+    expect(submit()).toBeEnabled();
   });
 
   it('states a capped count and no alert in words', async () => {
@@ -155,6 +169,8 @@ describe('OpenCaseDialog', () => {
     expect(await screen.findByTestId('case-capped')).toHaveTextContent(
       'The campaign holds more alerts. The case takes the 25 newest.',
     );
+    // NEGATIVE CONTROL: a count at the cap states the cap one time.
+    expect(screen.queryByTestId('case-cap-rule')).toBeNull();
     unmount();
     vi.mocked(getCampaignCaseScope).mockResolvedValue({
       ...SCOPE,
@@ -162,9 +178,48 @@ describe('OpenCaseDialog', () => {
       skipped: { acknowledged: 0, escalated: 0, noAlert: 0 },
     });
     mount();
-    expect(await screen.findByTestId('case-alerts')).toHaveTextContent('No alert goes on the case.');
+    expect(await screen.findByTestId('case-alerts')).toHaveTextContent(
+      'No alert goes on the case: the grid holds no alert of a true positive investigation of this campaign.',
+    );
     expect(screen.queryByTestId('case-skipped')).toBeNull();
     expect(screen.getByTestId('case-writes')).toHaveTextContent('soc-ai writes one case with no alert and one audit record.');
+  });
+
+  it('states why no alert goes on the case, and no sentence that contradicts the count', async () => {
+    // The walk of 2026-11-22 (w14): 2 alert investigations, 1 alert
+    // acknowledged and 1 on a case. The preview read "No alert goes on the
+    // case." beside "soc-ai takes the alerts ... the newest first, and at
+    // most 25."
+    vi.mocked(getCampaignCaseScope).mockResolvedValue({
+      ...SCOPE,
+      alerts: 0,
+      skipped: { acknowledged: 1, escalated: 1, noAlert: 5 },
+    });
+    const { dialog } = mount();
+    expect(await screen.findByTestId('case-alerts')).toHaveTextContent(
+      'No alert goes on the case: the 2 alerts of the true positive investigations are acknowledged or on a case.',
+    );
+    expect(screen.getByTestId('case-skipped')).toHaveTextContent(
+      '1 alert is acknowledged.1 alert is on a case.5 records are not Security Onion alerts.',
+    );
+    expect(dialog.textContent).not.toMatch(/soc-ai takes the alerts|the newest first|at most 25/);
+    expect(screen.queryByTestId('case-rule')).toBeNull();
+    // NEGATIVE CONTROL: a count of 0 states no cap. The cap beside "No alert
+    // goes on the case." was the contradiction of the walk (w14).
+    expect(screen.queryByTestId('case-cap-rule')).toBeNull();
+    expect(banned(dialog)).toEqual([]);
+  });
+
+  it('states one acknowledged alert in the singular', async () => {
+    vi.mocked(getCampaignCaseScope).mockResolvedValue({
+      ...SCOPE,
+      alerts: 0,
+      skipped: { acknowledged: 1, escalated: 0, noAlert: 0 },
+    });
+    mount();
+    expect(await screen.findByTestId('case-alerts')).toHaveTextContent(
+      'No alert goes on the case: the 1 alert of the true positive investigations is acknowledged or on a case.',
+    );
   });
 
   it('names the case that the campaign holds and opens no second one', async () => {
@@ -173,12 +228,20 @@ describe('OpenCaseDialog', () => {
     const { onOpened } = mount();
     const existing = await screen.findByTestId('case-existing');
     expect(existing).toHaveTextContent(`Security Onion holds the case ${CASE_ID} of this campaign.`);
+    // The title names the write of the press (objects-f4).
+    expect(screen.getByRole('dialog', { name: 'Record the case as the decision' })).toBeInTheDocument();
     const link = within(existing).getByRole('link', { name: /Open the case/ });
     expect(link).toHaveAttribute('href', CASE_URL);
     expect(link).toHaveAttribute('target', '_blank');
     expect(screen.queryByTestId('case-alerts')).toBeNull();
     expect(screen.getByTestId('case-writes')).toHaveTextContent('The press opens no second case in Security Onion.');
-    fireEvent.click(submit('Record the case'));
+    // Plain dim text, with no amber box (objects-f6).
+    expect(screen.getByTestId('case-writes').className).toContain('text-dim');
+    expect(screen.getByTestId('case-writes').closest('[class*="bg-warn"]')).toBeNull();
+    // The intro does not say that the press writes a case (objects-16).
+    expect(screen.queryByText(/The press writes one case/)).toBeNull();
+    expect(screen.getByText('The box shows the case that Security Onion holds for this campaign.')).toBeInTheDocument();
+    fireEvent.click(submit('Record the case as the decision'));
     await waitFor(() => expect(onOpened).toHaveBeenCalledWith(CAMPAIGN_CASE));
   });
 

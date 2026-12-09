@@ -57,7 +57,7 @@ describe('the role menu note', () => {
       'Counts across all 5 machines. A guessed role also counts in "weak guess" or "old guess".',
     );
     expect(roleMenuNote(summary({ role_guesses: { server: 2 } }), 'active')).toBe(
-      'Counts in this list of 5 machines with events. A guessed role also counts in "weak guess" or "old guess".',
+      'Counts in this list of 5 machines with events or open work. A guessed role also counts in "weak guess" or "old guess".',
     );
   });
 

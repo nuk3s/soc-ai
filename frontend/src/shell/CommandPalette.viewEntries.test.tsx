@@ -1,4 +1,4 @@
-// "My queue" must land on the Alerts screen's Mine preset. That screen's view
+// "Alerts: Mine" (the entry "My queue" until walk 3, shell-x9) must land on the Alerts screen's Mine preset. That screen's view
 // chips are 'mine' | 'inreview' | 'critical' | 'decision' | 'all' and a ?view=
 // outside that set is dropped, so a palette entry that sends anything else
 // opens the whole list under a label that promised the analyst their own.
@@ -18,6 +18,8 @@ vi.mock('react-router-dom', async (importOriginal) => {
 vi.mock('../lib/api', () => ({
   getAbout: vi.fn(() => Promise.resolve({ version: '1.6.0' })),
   getAlerts: vi.fn(() => Promise.resolve({ groups: [], truncated: false, other_docs: 0 })),
+  getCampaigns: vi.fn(() => Promise.resolve({ rows: [], total: 0, stale: false })),
+  getLeads: vi.fn(() => Promise.resolve([])),
   getInvestigations: vi.fn(() => Promise.resolve([])),
   getConfig: vi.fn(() => Promise.resolve({ groups: [], tokens: [], users: [], dangerHost: '' })),
   listMachines: vi.fn(() => Promise.resolve({ rows: [], total: 0, limit: 8, offset: 0, sort: 'last_seen', dir: 'desc' })),
@@ -41,9 +43,9 @@ async function openPalette() {
 describe('CommandPalette view entries', () => {
   beforeEach(() => navigateMock.mockClear());
 
-  it('"My queue" opens the Alerts screen on its Mine preset', async () => {
+  it('"Alerts: Mine" opens the Alerts screen on its Mine preset', async () => {
     await openPalette();
-    fireEvent.click(screen.getByRole('option', { name: /My queue\s+View/ }));
+    fireEvent.click(screen.getByRole('option', { name: /Alerts: Mine\s+View/ }));
     expect(navigateMock).toHaveBeenCalledWith('/alerts?view=mine');
   });
 

@@ -71,20 +71,25 @@ beforeEach(() => {
 describe('the page of a lead of a campaign', () => {
   it('names the campaign in the header and in the state line', async () => {
     mount();
-    const sentence = await screen.findByTestId('lead-state-sentence');
+    const sentence = await screen.findByTestId('lead-wait-sentence');
     expect(sentence.textContent).toMatch(/Part of the campaign actor-a against web-1\. Decide on the campaign\.$/);
     expect(screen.getByTestId('lead-campaign-chip')).toHaveAttribute('href', '/campaigns/7');
   });
 
   it('reads no "hunt queued", no "waits on" and no "left to you"', async () => {
     mount();
-    await screen.findByTestId('lead-state-sentence');
+    await screen.findByTestId('lead-brief');
     expect(screen.getByTestId('lead-status').textContent).toBe('New');
     expect(screen.queryByTestId('lead-left-to-you')).toBeNull();
     // The header row, the state line and the notes of the actions. The legend of
     // the page below defines every state, and it is no word about this lead.
-    const header = document.querySelector('[data-tour="lead-header"]') as HTMLElement;
-    const parts = [header, screen.getByTestId('lead-state-sentence'), screen.getByTestId('lead-action-notes')];
+    // The parts of the brief that speak of this lead: the title, the meta
+    // line, why, the answer, the wait and the actions (review 2026-12-05,
+    // hunt-4). The label "What waits on you" names the section.
+    const parts = ['lead-title', 'lead-meta-line', 'lead-why', 'lead-found', 'lead-wait-sentence'].map((id) =>
+      screen.getByTestId(id),
+    );
+    parts.push(document.querySelector('[data-tour="lead-actions"]') as HTMLElement);
     for (const part of parts) expect(part.textContent).not.toMatch(/hunt queued|waits on|left to you/i);
     // The flow names the hunts of the campaign, and offers no hunt as the next step.
     const step = screen.getByTestId('flow-step-hunt');
@@ -113,15 +118,19 @@ describe('the page of a lead of a campaign', () => {
       dismissed_at: '2026-11-14T21:00:00Z',
     } as never);
     mount();
-    const sentence = await screen.findByTestId('lead-state-sentence');
-    expect(sentence.textContent).toMatch(/soc-ai closed the lead: an admin authorized the campaign\. It waits on nothing\.$/);
+    // The close is the receipt of the aside: who, what, and when in UTC
+    // (review 2026-12-06, hunt-x3).
+    await screen.findByTestId('lead-wait-sentence');
+    expect(screen.getByTestId('lead-close-receipt')).toHaveTextContent(
+      /^soc-ai closed the lead: an admin authorized the campaign\. It waits on nothing\./,
+    );
     expect(screen.getByTestId('lead-closed-reason')).toHaveTextContent('reason: An admin authorized the campaign');
   });
 
   it('NEGATIVE CONTROL: a lead of no campaign keeps its decision and its queued hunt', async () => {
     vi.mocked(getLead).mockResolvedValue({ ...LEAD, hunt_queued: true } as never);
     mount();
-    const sentence = await screen.findByTestId('lead-state-sentence');
+    const sentence = await screen.findByTestId('lead-wait-sentence');
     expect(sentence.textContent).toMatch(/The lead waits on auto-hunt\. Its hunt starts within a minute\.$/);
     expect(screen.queryByTestId('lead-campaign-chip')).toBeNull();
     expect(screen.getByTestId('flow-step-hunt')).toHaveTextContent('queued');
@@ -163,7 +172,7 @@ describe('LeadDetail of a lead that closed with a campaign that opened again', (
     expect(screen.getByTestId('lead-closed-reason')).toHaveTextContent(
       'reason: An analyst closed the campaign. The campaign opened again',
     );
-    expect(screen.getByTestId('lead-state-sentence')).toHaveTextContent('The lead stays closed.');
+    expect(screen.getByTestId('lead-brief')).toHaveTextContent('The lead stays closed.');
     expect(screen.getByTestId('lead-context')).not.toHaveTextContent('Its campaign is closed');
     expect(forbiddenWords(screen.getByTestId('lead-context'))).toEqual([]);
   });

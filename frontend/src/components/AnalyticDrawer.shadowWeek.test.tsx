@@ -67,7 +67,11 @@ describe('approve and the shadow week', () => {
     mount(analytic);
     approveWith('looks right');
     const line = screen.getByTestId('approve-shadow-record').textContent ?? '';
-    expect(line).toMatch(/^Shadow record: 0 sweeps, 0 hits\. The shadow week ends on \d{4}-\d{2}-\d{2} UTC\.$/);
+    // The hits are new hits, and the line states the start of their window (WI2).
+    expect(line).toMatch(
+      /^Shadow record: 0 sweeps, 0 new hits since \d{4}-\d{2}-\d{2} UTC\. The shadow week ends on \d{4}-\d{2}-\d{2} UTC\.$/,
+    );
+    expect(line).toContain(analytic.shadow_since!.slice(0, 10));
     expect(line).toContain(analytic.shadow_ends_at!.slice(0, 10));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
     expect(setAnalyticStatus).not.toHaveBeenCalled();
@@ -94,17 +98,20 @@ describe('approve and the shadow week', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
     await waitFor(() => expect(getAnalytic).toHaveBeenCalledWith(row.id));
     expect((await screen.findByTestId('approve-shadow-record')).textContent).toContain(
-      'Shadow record: 0 sweeps, 0 hits.',
+      'Shadow record: 0 sweeps, 0 new hits since ',
     );
   });
 
   it('states the hits and the sweeps in words', () => {
     expect(
       shadowRecordLine({ sweeps: 1, hits: 2, endsAt: '2026-10-12T08:00:00Z' }, Date.parse('2026-10-06T00:00:00Z')),
-    ).toBe('Shadow record: 1 sweep, 2 hits. The shadow week ends on 2026-10-12 UTC.');
+    ).toBe('Shadow record: 1 sweep, 2 new hits. The shadow week ends on 2026-10-12 UTC.');
     expect(shadowRecordLine({ sweeps: 3, hits: 0, endsAt: null })).toBe(
-      'Shadow record: 3 sweeps, 0 hits.',
+      'Shadow record: 3 sweeps, 0 new hits.',
     );
+    expect(
+      shadowRecordLine({ sweeps: 3, hits: 1, endsAt: null, since: '2026-10-05T08:00:00Z' }),
+    ).toBe('Shadow record: 3 sweeps, 1 new hit since 2026-10-05 UTC.');
   });
 
   it('names the end of the shadow week in the drawer', async () => {

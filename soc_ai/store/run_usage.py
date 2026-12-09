@@ -28,6 +28,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from soc_ai.hunting.outcome import public_outcome
 from soc_ai.run_meter import RunMeter
 from soc_ai.store.auth import utcnow
 from soc_ai.store.models import Hunt, HuntEvent, Investigation, InvestigationEvent
@@ -234,7 +235,19 @@ def investigation_outcome(inv: Investigation) -> str:
 def hunt_outcome(hunt: Hunt) -> str:
     if hunt.status != "complete":
         return hunt.status or "unknown"
-    return "threat" if (hunt.threat_findings_count or 0) > 0 else "no threat"
+    if (hunt.threat_findings_count or 0) > 0:
+        return "threat"
+    # The outcome of the hunt page: a hunt that gave no answer or that states
+    # a suspicion is no clean hunt.
+    report = hunt.report if isinstance(hunt.report, dict) else {}
+    narrative = hunt.narrative or str(report.get("narrative") or "")
+    findings = report.get("findings") or []
+    outcome = public_outcome(hunt.status, findings, narrative, None, report.get("assessment"))
+    if outcome == "no_answer":
+        return "no answer"
+    if outcome == "suspicious":
+        return "suspicious"
+    return "no threat"
 
 
 async def _events_by_run(

@@ -37,11 +37,17 @@ DECISION_AUTHORIZED = "authorized"
 DECISION_CASE = "case"
 DECISIONS = (DECISION_CLOSED, DECISION_AUTHORIZED, DECISION_CASE)
 
+# The reason of a close by an analyst who judges the activity a false
+# positive. The close changes no verdict of an investigation: the bottom line
+# states the close before the story that soc-ai reported (:func:`false_positive_at`).
+REASON_FALSE_POSITIVE = "false_positive"
+
 # The reasons of a close, and their words in the console.
 REASONS: Mapping[str, str] = {
     "handled_outside": "Handled outside soc-ai",
     "accepted_risk": "Accepted risk",
     "test_over": "Test that is over",
+    REASON_FALSE_POSITIVE: "False positive",
 }
 
 CHANGE_FORMED = "formed"
@@ -411,6 +417,18 @@ def decision_of(row: Campaign) -> DecisionView | None:
     )
 
 
+def false_positive_at(decision: DecisionView | None) -> datetime | None:
+    """The time of a close as a false positive that is in force, else None.
+
+    Each other close, each other decision and no decision give None.
+    """
+    if decision is None or decision.type != DECISION_CLOSED:
+        return None
+    if decision.reason != REASON_FALSE_POSITIVE:
+        return None
+    return decision.at
+
+
 __all__ = [
     "CAUSE_ACTIVITY",
     "CAUSE_ANALYST",
@@ -437,6 +455,7 @@ __all__ = [
     "DECISION_CLOSED",
     "MAX_CHANGES",
     "REASONS",
+    "REASON_FALSE_POSITIVE",
     "DecisionView",
     "basis_for",
     "basis_of",
@@ -444,6 +463,7 @@ __all__ = [
     "changes_of",
     "clear_decision",
     "decision_of",
+    "false_positive_at",
     "in_force",
     "last_reopened",
     "reopen",

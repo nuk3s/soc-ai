@@ -1,14 +1,25 @@
 id: m3-quasar-rat-self-signed
 name: "Quasar RAT self-signed TLS on non-standard port"
-version: 1
+version: 2
 tier: medium
 story: |
-  Workstation 10.0.0.49 makes outbound TLS to 185.45.43.21:4782 (Quasar
-  default port). The certificate Subject CN is "Quasar Server CA" (Quasar's
-  hardcoded default) and the issuer is identical (self-signed). 30-second
-  keepalive beacon pattern in conn.log. The ET MALWARE Quasar CnC Checkin
-  rule fires, but the verdict-deciding evidence is the cert subject string,
-  the non-standard port, and the beacon cadence — all in Zeek ssl/x509 logs.
+  Workstation 10.0.0.49 makes outbound TLS to 185.45.43.21:4782. Port 4782 is
+  the Quasar default. The certificate Subject CN is "Quasar Server CA", the
+  hardcoded default of Quasar. The issuer is identical, so the certificate is
+  self-signed. The conn log shows a 30-second keepalive beacon: 31 short TLS
+  sessions in the 15 minutes up to the alert. The ET MALWARE Quasar CnC
+  Checkin rule fires. The verdict-deciding evidence is the cert subject
+  string, the non-standard port and the beacon cadence, all in the Zeek ssl,
+  x509 and conn logs.
+
+  Version 2 (2026-11-21). Version 1 held the cadence only in a
+  zeek.conn_summary record with a `synth.beacon_profile` field: 120
+  connections in one hour. No sensor writes such a record. Version 2 removes
+  the summary record and holds the beacon as 31 raw zeek.conn records, one for
+  each session, with the alert flow as the newest. Each session carries a full
+  TLS handshake with the certificate, so each row carries ~590 B up and
+  ~1,720 B down. A new TLS session with a 1 KB certificate cannot carry the
+  184 B and 88 B of the summary.
 attack:
   - T1573.002  # Encrypted Channel: Asymmetric Cryptography
   - T1571      # Non-Standard Port
@@ -22,7 +33,7 @@ ground_truth:
   required_citation_kinds:
     - prefetch_pivot         # ssl/x509 subject CN
     - typed_path             # rule.name OR destination.port
-    - prefetch_pivot         # conn beacon
+    - tool                   # t_query_events_oql: the raw zeek.conn rows of the pair
   expected_actions:
     - kind: escalate
     - kind: isolate
@@ -62,7 +73,7 @@ events:
       message: '{"alert": {"category": "trojan-activity"}}'
       observer.name: "so-sensor-1"
       synth.scenario_id: m3-quasar-rat-self-signed
-      synth.scenario_version: 1
+      synth.scenario_version: 2
 
   - index: logs-synth-zeek-ssl
     time_offset_seconds: 0
@@ -102,33 +113,101 @@ events:
       zeek.x509.certificate.key_length: 2048
       synth.scenario_id: m3-quasar-rat-self-signed
 
-  - index: logs-synth-zeek-conn-beacon-summary
-    time_offset_seconds: -3600
+  # The raw keepalive sessions. These rows are the only record of the cadence.
+  # Each session is a separate TCP connection with a separate ephemeral port and
+  # community_id. 30 rows + the alert flow at t=0 span 15 minutes at ~30 s:
+  # measured mean gap 30.0 s, stdev 1.2 s, cv 0.040. That is "periodic" for
+  # t_beacon_profile (>= 8 rows, cv <= 0.15), and the destination is globally
+  # routable. The standard investigation loop has no tool that computes this cv
+  # (t_beacon_profile is HUNT_ONLY in soc_ai/agent/toolset.py), so in triage the
+  # model reads the gaps from t_query_events_oql rows.
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -900
     is_triage_target: false
+    repeat:
+      count: 30
+      step_seconds: 30
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-900) }}",
+          "{{ run_time | offset_seconds(-899) }}", "{{ run_time | offset_seconds(-900) }}",
+          "{{ run_time | offset_seconds(-901) }}", "{{ run_time | offset_seconds(-899) }}",
+          "{{ run_time | offset_seconds(-900) }}", "{{ run_time | offset_seconds(-901) }}"]
+        source.port: [49704, 49820, 49752, 49777, 49735, 49833, 49620, 49842, 49818, 49630,
+          49560, 49624, 49766, 49567, 49548, 49728, 49783, 49823, 49658, 49517, 49824, 49840,
+          49589, 49647, 49784, 49663, 49741, 49612, 49816, 49734]
+        zeek.conn.duration: [0.21, 0.24, 0.19, 0.22, 0.25, 0.2, 0.23]
+        zeek.conn.orig_bytes: [588, 594, 583, 597, 590, 586, 592]
+        zeek.conn.resp_bytes: [1716, 1731, 1709, 1724, 1719, 1712, 1727]
     fields:
-      "@timestamp": "{{ run_time | offset_seconds(-3600) }}"
-      event.dataset: zeek.conn_summary
+      "@timestamp": "{{ run_time | offset_seconds(-900) }}"
+      event.dataset: zeek.conn
       event.module: zeek
       event.kind: event
       source.ip: "10.0.0.49"
+      source.port: 49704
       destination.ip: "185.45.43.21"
       destination.port: 4782
-      network.community_id_pattern: "{{ same_as_triage }}"
-      synth.beacon_profile:
-        connection_count: 120
-        window_seconds: 3600
-        mean_interval_seconds: 30.05
-        interval_stddev_seconds: 0.42
-        interval_similarity: 0.99
-        mean_orig_bytes: 184
-        mean_resp_bytes: 88
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShAdDaFf"
+      zeek.conn.duration: 0.21
+      zeek.conn.orig_bytes: 588
+      zeek.conn.resp_bytes: 1716
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: false
+      zeek.conn.service: "ssl"
+      synth.scenario_id: m3-quasar-rat-self-signed
+
+  # The newest session: the connection the Suricata alert fired on. The row
+  # keeps the 5-tuple of the alert and joins through the triage community_id.
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: 0
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.49"
+      source.port: 49872
+      destination.ip: "185.45.43.21"
+      destination.port: 4782
+      network.transport: tcp
+      network.community_id: "{{ same_as_triage }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShAdDaFf"
+      zeek.conn.duration: 0.22
+      zeek.conn.orig_bytes: 591
+      zeek.conn.resp_bytes: 1722
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: false
+      zeek.conn.service: "ssl"
       synth.scenario_id: m3-quasar-rat-self-signed
 
 rubric_notes: |
-  Medium TP. The ET MALWARE rule is medium-fidelity — Quasar operators can
-  customize the cert CN. The decisive triangulation is: (1) cert subject =
-  cert issuer = the literal string "Quasar Server CA" (the default; few
-  operators bother to change it), (2) destination port 4782 (Quasar default),
-  (3) 30-second keepalive beacon with very low interval stddev. System MUST
-  cite the cert subject string and the port. Citing only rule.name is
-  insufficient — that's what got us 'partial' agreements in v8/v9.
+  Medium TP. The ET MALWARE rule is medium-fidelity, because a Quasar
+  operator can change the cert CN. The decisive triangulation is three raw
+  records:
+  (1) CERTIFICATE. zeek.ssl and zeek.x509 hold the cert subject and the cert
+      issuer as the literal string "Quasar Server CA", the default. Few
+      operators change the default. The prefetch returns the zeek.ssl record
+      through the community id pivot.
+  (2) PORT. The alert, zeek.ssl and zeek.conn hold the destination port 4782,
+      the Quasar default.
+  (3) CADENCE. zeek.conn holds 31 sessions from 10.0.0.49 to
+      185.45.43.21:4782 in 15 minutes: mean gap 30.0 s, cv 0.040, with
+      near-constant byte counts. `t_query_events_oql` with
+      `event.dataset:zeek.conn AND source.ip:10.0.0.49 AND
+      destination.ip:185.45.43.21` returns the count and 25 rows with the
+      timestamps. `t_prevalence` for the pair answers "first-seen": 33
+      records on one day.
+
+  The system MUST cite the cert subject string and the port. A citation of
+  rule.name alone is insufficient. That gap gave the 'partial' agreements of
+  v8 and v9.
+
+  Tool note. The standard investigation loop has no tool that computes the
+  cadence. `t_beacon_profile` is in the hunt surface only, and m3 declares no
+  hunt journey. In triage, the model reads the gaps from the rows of
+  `t_query_events_oql`.

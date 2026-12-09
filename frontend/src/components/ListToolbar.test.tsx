@@ -4,7 +4,7 @@
 // table down.
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { ListToolbar } from './ListToolbar';
+import { ListToolbar, SelectionStrip } from './ListToolbar';
 
 describe('ListToolbar', () => {
   it('renders the screen\'s own facet controls as children', () => {
@@ -238,6 +238,44 @@ describe('ListToolbar', () => {
     expect(strip).not.toContainElement(screen.getByText('Verdict'));
   });
 
+  // triage-x5 (review 2026-12-06): the first tick moved every row down
+  // 64 px. The strip lies over the column head row in a holder of no height.
+  it('draws the selection strip in a holder of no height, so no row moves', () => {
+    const { rerender } = render(<ListToolbar selection={{ count: 0, onClear: vi.fn() }} />);
+    // NEGATIVE CONTROL: no selection, no holder.
+    expect(screen.queryByTestId('list-toolbar-selection-holder')).toBeNull();
+    rerender(<ListToolbar selection={{ count: 1, onClear: vi.fn() }} selectionClassName="min-h-12" />);
+    const holder = screen.getByTestId('list-toolbar-selection-holder');
+    expect(holder.className).toContain('h-0');
+    const strip = screen.getByTestId('list-toolbar-selection');
+    expect(holder).toContainElement(strip);
+    expect(strip.className).toContain('absolute');
+    expect(strip.className).toContain('min-h-12');
+    expect(strip.className).not.toMatch(/#[0-9a-f]{6}/i);
+  });
+
+  // hunt-x12 (review 2026-12-06): the leads list drew its strip taller and
+  // with no shadow. The two forms share one frame and differ in position.
+  it('gives the strip in the flow the same frame as the strip over the rows', () => {
+    const { rerender } = render(<SelectionStrip selection={{ count: 1, onClear: vi.fn() }} overlay />);
+    const frame = (cls: string) =>
+      cls
+        .split(/\s+/)
+        .filter((c) => !['absolute', 'inset-x-0', 'top-0', 'mb-3.5'].includes(c))
+        .sort()
+        .join(' ');
+    const over = screen.getByTestId('list-toolbar-selection').className;
+    rerender(<SelectionStrip selection={{ count: 1, onClear: vi.fn() }} />);
+    const inFlow = screen.getByTestId('list-toolbar-selection').className;
+    expect(frame(inFlow)).toBe(frame(over));
+    expect(inFlow).toContain('bg-surface-3');
+    expect(inFlow).toContain('shadow-dropdown');
+    expect(inFlow).not.toMatch(/#[0-9a-f]{6}/i);
+    // NEGATIVE CONTROL: only the overlay form takes no place.
+    expect(over).toContain('absolute');
+    expect(inFlow).not.toContain('absolute');
+  });
+
   it('says how much of the selection this page cannot show', () => {
     // Silent persistence is the trap: the count says 9, the operator sees 3,
     // and a bulk action submits six ids nothing on screen renders.
@@ -285,6 +323,21 @@ describe('ListToolbar', () => {
       <ListToolbar trailing={<button>Rebuild now</button>} selection={{ count: 1, onClear: vi.fn() }} />,
     );
     expect(screen.getByText('Rebuild now')).toBeInTheDocument();
+  });
+
+  // Review 2026-12-05, triage-f9: the sort and the density sit on the row of
+  // the views, so the facet row keeps its filters on one line.
+  it('puts the views-row extras on the row of the views', () => {
+    render(
+      <ListToolbar presets={[{ id: 'all', label: 'All', active: true }]} onPreset={vi.fn()} viewsTrailing={<button>Sort</button>} />,
+    );
+    expect(screen.getByTestId('list-toolbar-views')).toContainElement(screen.getByText('Sort'));
+  });
+
+  it('NEGATIVE CONTROL: with no row of views the extras go to the facet row', () => {
+    render(<ListToolbar viewsTrailing={<button>Sort</button>} />);
+    expect(screen.queryByTestId('list-toolbar-views')).toBeNull();
+    expect(screen.getByText('Sort')).toBeInTheDocument();
   });
 
   it('renders a transient note beside the controls', () => {

@@ -12,6 +12,11 @@ import { Definition } from './Definition';
 // each page.
 // ---------------------------------------------------------------------------
 
+/** Where the keys of the lead list are. The shell shortcut sheet lists
+ *  them (LEAD_ROW_KEY_HELP), so the fold points to the sheet and does not
+ *  hold a second copy of the list. */
+export const LEAD_KEYS_SENTENCE = 'This list has row keys. Press ? to see them.';
+
 /** The summary of the disclosure. */
 export const HOW_LEADS_WORK = 'How leads work';
 
@@ -29,23 +34,31 @@ export function HowLeadsWork({
   className,
   legendTestId = 'leads-legend',
   noteTestId = 'leads-note',
+  rowKeys = false,
 }: {
   autoHunt: boolean;
+  /** List the row keys of the lead list (hunt-17). */
+  rowKeys?: boolean;
   className?: string;
   legendTestId?: string;
   noteTestId?: string;
 }) {
   return (
-    <details data-testid="how-leads-work" className={cn('text-[11.5px] leading-[1.6] text-dim', className)}>
+    <details data-testid="how-leads-work" className={cn('text-meta leading-[1.6] text-dim', className)}>
       <summary className="cursor-pointer select-none font-semibold text-text-2 hover:text-text">
         {HOW_LEADS_WORK}
       </summary>
-      <div className="mt-1 flex flex-col gap-1">
+      <div className="mt-1 flex max-w-[80ch] flex-col gap-1">
         <Definition of="lead" />
         <p data-testid={legendTestId}>{leadStatusLegend(autoHunt)}</p>
         <p data-testid={noteTestId} title={autoHunt ? LEADS_NOTE_AUTO_HUNT : LEADS_NOTE_MANUAL_TITLE}>
           {autoHunt ? LEADS_NOTE_AUTO_HUNT : LEADS_NOTE_MANUAL}
         </p>
+        {rowKeys && (
+          <p data-testid="leads-keys">
+            {LEAD_KEYS_SENTENCE}
+          </p>
+        )}
       </div>
     </details>
   );

@@ -88,6 +88,47 @@ function mount(lead: object = LEAD) {
   );
 }
 
+// hunt-w15: every sentence of the timeline was in a heavy weight and ran
+// about 1130 px wide. Each sentence is now in the body weight within 80ch.
+describe('LeadTimeline: the sentence of each row', () => {
+  it('reads in the body weight and holds to 80ch', () => {
+    mount();
+    const rows = Array.from(document.querySelectorAll('li[data-testid]'));
+    expect(rows.length).toBeGreaterThan(0);
+    for (const li of rows) {
+      const sentence = li.children[1] as HTMLElement;
+      expect(sentence.className).toContain('max-w-[80ch]');
+      expect(sentence.className).not.toContain('font-medium');
+      expect(sentence.className).not.toContain('font-semibold');
+    }
+  });
+});
+
+// hunt-w10: the row linked to an investigation that the API reports as gone.
+describe('LeadTimeline: an investigation that no longer exists', () => {
+  const withInv = {
+    ...LEAD,
+    decisions: [
+      { action: 'promoted', at: '2026-10-07T10:00:00Z', by: 'dan', reason: null, note: null, hunt_id: null, investigation_id: 'INV-1' },
+    ],
+  };
+
+  it('names the gone investigation with no link', () => {
+    mount({ ...withInv, investigation_exists: false });
+    const row = screen.getAllByTestId('lead-decision')[0];
+    expect(within(row).queryByRole('link', { name: 'View investigation' })).toBeNull();
+    expect(within(row).getByTestId('lead-decision-investigation-gone').textContent).toBe(
+      'The investigation no longer exists.',
+    );
+  });
+
+  it('NEGATIVE CONTROL: an investigation that exists keeps its link', () => {
+    mount({ ...withInv, investigation_exists: true });
+    const row = screen.getAllByTestId('lead-decision')[0];
+    expect(within(row).getByRole('link', { name: 'View investigation' })).toBeTruthy();
+  });
+});
+
 describe('LeadTimeline: one order, one clock (C3)', () => {
   it('puts every row newest first, whatever its type', () => {
     mount();
@@ -116,6 +157,34 @@ describe('LeadTimeline: one order, one clock (C3)', () => {
     );
   });
 
+  // hunt-f7: the note says "Times in UTC", and the decision rows showed the
+  // age alone. Each decision row now states its UTC time, then the age.
+  it('states the UTC time of each decision row', () => {
+    mount();
+    const rows = screen.getAllByTestId('lead-decision');
+    const times = rows.map((r) => r.querySelector('[data-time="relative"]')?.textContent ?? '');
+    expect(times[0]).toMatch(/^2026-10-06 08:00 UTC · .+ ago$/);
+    expect(times[1]).toMatch(/^2026-09-28 10:00 UTC · .+ ago$/);
+    // Every row of the timeline states a UTC time.
+    for (const row of document.querySelectorAll('li')) {
+      expect(row.textContent).toMatch(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}( to [^.]*)? UTC/);
+    }
+  });
+
+  // The hour of a baseline is local, and its sentence names the zone (owner
+  // decision 2026-11-24). The note stays true: each event time is UTC.
+  it('shows the zone of a baseline hour beside the UTC event window', () => {
+    const summary = 'The connection rate on Monday 00:00 EDT is 7 per hour.';
+    mount({ ...LEAD, observations: [{ ...LEAD.observations[0], summary }] });
+    expect(screen.getByTestId('observation-7').textContent).toContain(summary);
+    expect(screen.getByTestId('observation-window-7').textContent).toBe(
+      'Events 2026-10-05 04:00 to 05:00 UTC.',
+    );
+    expect(screen.getByTestId('lead-timeline-note').textContent).toBe(
+      'Newest first. Times in UTC.',
+    );
+  });
+
   // Negative control: a row with no event window and no event time says so.
   it('says when an observation has no document time', () => {
     mount({
@@ -130,10 +199,10 @@ describe('LeadTimeline: one order, one clock (C3)', () => {
   it('counts every kind of row in the header', () => {
     mount();
     expect(
-      screen.getByText('Timeline · 2 observations · 2 decisions · 1 investigated finding'),
+      screen.getByText('2 observations · 2 decisions · 1 investigated finding'),
     ).toBeTruthy();
     const finding = screen.getByTestId('lead-promoted-finding');
-    expect(within(finding).getByText(/Investigation 01M48EPSK80EBWHBMZ5XH0SVZM: false positive 0\.90\./)).toBeTruthy();
+    expect(within(finding).getByText(/Its verdict is false positive 0\.90\./)).toBeTruthy();
   });
 });
 
@@ -272,5 +341,77 @@ describe('decisionSentence: soc-ai closes a lead on the verdicts of its hunt', (
     expect(decisionSentence({ ...BASE, action: 'dismissed', by: 'system:self-heal' })).toBe(
       'Dismissed by soc-ai: Expected for this role.',
     );
+  });
+});
+
+// hunt-f14: an alert row read "alert alert", then "alert · evidence". The type
+// shows once.
+describe('LeadTimeline: the type of an observation shows once', () => {
+  const alertRow = {
+    ...OBS,
+    id: 9,
+    kind: 'alert',
+    kind_label: 'alert',
+    source: 'alert',
+    spec_id: 'alert',
+    analytic_exists: false,
+    summary: 'ET HUNTING curl User-Agent to Dotted Quad: true positive at 0.72',
+    born_at: '2026-09-02T01:00:00Z',
+    observed_at: '2026-09-02T00:54:00Z',
+    evidence: null,
+    document_ids: ['doc-1'],
+  };
+  it('states the type once and labels the evidence plainly', () => {
+    mount({ ...LEAD, decisions: [], promoted_findings: [], observations: [alertRow] });
+    const row = screen.getByTestId('observation-9');
+    expect(row.textContent?.match(/alert/gi)).toHaveLength(1);
+    expect(row.textContent).toContain('evidence');
+    expect(row.textContent).not.toContain('· evidence');
+  });
+  it('NEGATIVE CONTROL: an id that names an analytic keeps its link and its dot', () => {
+    mount({ ...LEAD, decisions: [], promoted_findings: [], observations: [{ ...alertRow, kind: 'catalog_match', kind_label: undefined, source: 'catalog', spec_id: 'dns-rare-domain', analytic_exists: true }] });
+    const row = screen.getByTestId('observation-9');
+    expect(within(row).getByRole('link', { name: 'dns-rare-domain' })).toBeTruthy();
+    expect(row.textContent).toContain('· evidence');
+  });
+});
+
+// Round 3, H7: two rows of the same minute read "59m ago" and "1h ago". Each
+// row read its own clock and its own second. H2: an observation row led with
+// its age and gave the UTC time only on a later line.
+describe('LeadTimeline: one clock for one render', () => {
+  it('gives two rows of one minute one age', () => {
+    // 59 minutes and 50 seconds before now, and 60 minutes and 10 seconds
+    // before now, in one minute of UTC.
+    const minute = Math.floor((Date.now() - 60 * 60_000) / 60_000) * 60_000;
+    const a = new Date(minute + 5_000).toISOString();
+    const b = new Date(minute + 55_000).toISOString();
+    mount({
+      ...LEAD,
+      decisions: [
+        { action: 'dismissed', at: a, by: 'ann', reason: 'lab_host', note: null, hunt_id: null, investigation_id: null },
+        { action: 'reopened', at: b, by: 'ann', reason: null, note: null, hunt_id: null, investigation_id: null },
+      ],
+    });
+    const times = screen.getAllByTestId('lead-decision').map((r) => r.querySelector('[data-time="relative"]')?.textContent);
+    expect(times[0]).toBe(times[1]);
+    // NEGATIVE CONTROL: a row of another minute reads another age.
+    const other = new Date(minute - 30 * 60_000).toISOString();
+    mount({
+      ...LEAD,
+      decisions: [
+        { action: 'dismissed', at: other, by: 'ann', reason: 'lab_host', note: null, hunt_id: null, investigation_id: null },
+        { action: 'reopened', at: b, by: 'ann', reason: null, note: null, hunt_id: null, investigation_id: null },
+      ],
+    });
+    const later = screen.getAllByTestId('lead-decision').slice(-2).map((r) => r.querySelector('[data-time="relative"]')?.textContent);
+    expect(later[0]).not.toBe(later[1]);
+  });
+
+  it('leads each observation row with its UTC time', () => {
+    mount();
+    for (const id of [7, 8]) {
+      expect(screen.getByTestId(`observation-time-${id}`).textContent).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC · .+ ago$/);
+    }
   });
 });

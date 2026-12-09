@@ -63,6 +63,38 @@ describe('EntityLink', () => {
     expect(screen.queryByTestId('entity-link')).toBeNull();
   });
 
+  // Seams Y5: the investigation page linked a dash to /entity/%E2%80%94
+  // from a row with no address. A dash names no entity.
+  it('renders a dash as dim text with no link', () => {
+    for (const dash of ['\u2014', '\u2013', '-']) {
+      const { container, unmount } = render(
+        <MemoryRouter>
+          <EntityLink value={dash} />
+        </MemoryRouter>,
+      );
+      expect(screen.queryByTestId('entity-link')).toBeNull();
+      expect(container.querySelector('a')).toBeNull();
+      const plain = screen.getByTestId('entity-no-value');
+      expect(plain.textContent).toBe(dash);
+      expect(plain.className).toContain('text-dim');
+      unmount();
+    }
+    // A blank value with a text from the caller shows the text, dim and
+    // with no link.
+    render(
+      <MemoryRouter>
+        <EntityLink value="">no address</EntityLink>
+      </MemoryRouter>,
+    );
+    expect(screen.queryByTestId('entity-link')).toBeNull();
+    expect(screen.getByTestId('entity-no-value').textContent).toBe('no address');
+  });
+
+  it('NEGATIVE CONTROL: a value with a dash in it stays a link', () => {
+    expect(hrefOf(<EntityLink value="web-01" />)).toBe('/entity/web-01');
+    expect(screen.queryByTestId('entity-no-value')).toBeNull();
+  });
+
   it('links an API reference the way the server resolved it', () => {
     const href = hrefOf(
       <EntityRefLink

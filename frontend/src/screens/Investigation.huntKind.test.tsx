@@ -8,7 +8,7 @@
 // hunt the store still holds, so the page has no finding to re-run and points
 // at the hunt. A finding run with its finding has Re-run (the promote route
 // with rerun true). Investigation.findingRerun.test.tsx pins that half.
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { Investigation as Inv, RecommendedAction } from '../lib/types';
@@ -150,7 +150,7 @@ describe('hunt-kind toolbar gates', () => {
         />
       </MemoryRouter>,
     );
-    expect(screen.queryByRole('button', { name: /Request more info/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Investigate again with these questions/i })).toBeNull();
     // The rest of the open-questions block still renders — only the re-run
     // affordance is gated.
     expect(screen.getByText(/Is this host normally this chatty at night\?/i)).toBeTruthy();
@@ -169,7 +169,7 @@ describe('hunt-kind toolbar gates', () => {
         />
       </MemoryRouter>,
     );
-    expect(screen.getByRole('button', { name: /Request more info/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Investigate again with these questions/i })).toBeTruthy();
   });
 });
 
@@ -310,7 +310,7 @@ describe('hunt-kind inconclusive/needs_more_info wayfinding', () => {
     // No re-run affordance anywhere on this shape — the copy and the buttons
     // must agree.
     expect(screen.queryByRole('button', { name: /Re-run investigation/i })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Request more info/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Investigate again with these questions/i })).toBeNull();
   });
 
   it('keeps the focused-re-investigation copy for a suricata-kind inconclusive run', () => {
@@ -348,7 +348,7 @@ describe('hunt-kind inconclusive/needs_more_info wayfinding', () => {
     expect(container.textContent).toContain(
       'Open an investigation on this finding again from its hunt to refine it. You can also ask a follow-up in Ask soc-ai. This screen cannot re-run the investigation of a finding.',
     );
-    expect(screen.queryByRole('button', { name: /Request more info/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Investigate again with these questions/i })).toBeNull();
   });
 });
 
@@ -361,7 +361,7 @@ const promotedAck: RecommendedAction = {
 };
 
 describe('hunt-kind recommended actions', () => {
-  it('disables the Approve/Execute button with the explanatory title, but leaves Dismiss clickable (no SO write)', () => {
+  it('offers no write button, states the reason, and leaves Dismiss clickable (no SO write)', () => {
     render(
       <MemoryRouter>
         <Investigation
@@ -370,9 +370,13 @@ describe('hunt-kind recommended actions', () => {
         />
       </MemoryRouter>,
     );
-    const approve = screen.getByRole('button', { name: /^Acknowledge$/i });
-    expect(approve).toBeDisabled();
-    expect(approve).toHaveAttribute('title', 'A promoted finding has no Security Onion alert to act on.');
+    // A blocked write is no button. The reason line states it (shell-f1).
+    // The blocked card folds under one toggle (triage-x7).
+    fireEvent.click(within(screen.getByTestId('locked-actions-fold')).getByRole('button'));
+    expect(screen.queryByRole('button', { name: /^Acknowledge$/i })).toBeNull();
+    expect(screen.getByTestId('action-blocked').textContent).toBe(
+      'A promoted finding has no Security Onion alert to act on.',
+    );
     const reject = screen.getByRole('button', { name: /Reject|Dismiss/i });
     expect(reject).not.toBeDisabled();
   });
@@ -416,8 +420,8 @@ describe('hunt-kind recommended actions', () => {
     expect(screen.getByTestId('action-card-0').textContent).toContain(
       'Open one Security Onion case for this finding.',
     );
-    // Negative control: the acknowledge beside it stays off.
-    expect(screen.getByRole('button', { name: /^Acknowledge$/i })).toBeDisabled();
+    // Negative control: the acknowledge beside it offers no write.
+    expect(screen.queryByRole('button', { name: /^Acknowledge$/i })).toBeNull();
   });
 
   // The server says what a finding run is (promotedKind). The console read
@@ -459,7 +463,7 @@ describe('hunt-kind recommended actions', () => {
     );
   });
 
-  it('does not fire onApprove when clicking a disabled action button', () => {
+  it('offers no write that a press can start on a blocked card', () => {
     render(
       <MemoryRouter>
         <Investigation
@@ -468,9 +472,8 @@ describe('hunt-kind recommended actions', () => {
         />
       </MemoryRouter>,
     );
-    const approve = screen.getByRole('button', { name: /^Acknowledge$/i });
-    fireEvent.click(approve);
-    // Still disabled, no "Writing to Security Onion…" transition.
+    expect(screen.queryByRole('button', { name: /^Acknowledge$/i })).toBeNull();
+    // No "Writing to Security Onion" transition.
     expect(screen.queryByText(/Writing to Security Onion/i)).toBeNull();
   });
 });

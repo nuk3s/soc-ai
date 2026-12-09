@@ -24,7 +24,7 @@ import {
 } from '../lib/api';
 import { CHIP_LIVE, DEFINE_ANALYTIC } from '../lib/tooltips';
 import { ShellProvider } from '../shell/ShellContext';
-import { AnalyticDrawer, breachLine } from './AnalyticDrawer';
+import { AnalyticDrawer, StatusDot, UNSEEN_RING, breachLine } from './AnalyticDrawer';
 
 const HOUR = 3_600_000;
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
@@ -90,6 +90,55 @@ beforeEach(() => {
   vi.mocked(startHuntConsole).mockReset().mockResolvedValue({ hunt_id: 'H1' });
 });
 
+// hunt-w13: a description of 20 lines came before the ledger with raw
+// backticks, the drawer had no visible close control, and the ledger put
+// words in the slot of a figure.
+describe('AnalyticDrawer first screen', () => {
+  const LONG =
+    'An OpenCanary decoy records an inbound interaction. Six documents hold `source.ip` and no start record. The analytic tests `source.ip`.';
+
+  it('states the first sentence, folds the rest, and sets a code span in mono', async () => {
+    vi.mocked(getAnalytic).mockResolvedValue({ ...DETAIL, description: LONG });
+    mount();
+    const desc = await screen.findByTestId('analytic-description');
+    expect(desc.textContent).toContain('An OpenCanary decoy records an inbound interaction.');
+    expect(desc.textContent).not.toContain('source.ip');
+    fireEvent.click(screen.getByTestId('analytic-description-toggle'));
+    expect(desc.textContent).not.toContain('`');
+    const code = desc.querySelectorAll('code');
+    expect(code).toHaveLength(2);
+    expect(code[0].textContent).toBe('source.ip');
+  });
+
+  it('NEGATIVE CONTROL: a description of one sentence has no toggle', async () => {
+    mount();
+    await screen.findByTestId('analytic-description');
+    expect(screen.queryByTestId('analytic-description-toggle')).toBeNull();
+  });
+
+  it('closes from a visible control', async () => {
+    const onClose = vi.fn();
+    render(
+      <MemoryRouter>
+        <ShellProvider>
+          <AnalyticDrawer analyticId={DETAIL.id} onClose={onClose} />
+        </ShellProvider>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('sets a word of the ledger as a dim word and a count as a figure', async () => {
+    vi.mocked(getAnalytic).mockResolvedValue({ ...DETAIL, ledger: { ...DETAIL.ledger, coverage: {} } });
+    mount();
+    const coverage = await screen.findByTestId('ledger-coverage');
+    const leads = screen.getByTestId('ledger-leads');
+    expect(coverage.querySelector('[data-kind]')).toHaveAttribute('data-kind', 'word');
+    expect(leads.querySelector('[data-kind]')).toHaveAttribute('data-kind', 'figure');
+  });
+});
+
 describe('AnalyticDrawer', () => {
   // A drafted analytic that still names the host or the domain of its one
   // case fires on that case only. The drawer names each clause that pins it.
@@ -109,10 +158,23 @@ describe('AnalyticDrawer', () => {
     expect(screen.queryByText('Specific to one case')).toBeNull();
   });
 
+  // Review 2026-12-06, hunt-w13: "0 new · 0 seen again" wrapped in one
+  // column of the ledger.
+  it('gives the hits with words two columns of the ledger', async () => {
+    vi.mocked(getAnalytic).mockResolvedValue({ ...DETAIL, ledger: { ...DETAIL.ledger, seen_again: 3 } });
+    mount();
+    const hits = await screen.findByTestId('ledger-hits');
+    await waitFor(() => expect(hits.textContent).toContain('seen again'));
+    expect(screen.getByTestId('ledger-hits').className).toContain('col-span-2');
+  });
+
   it('states the outcome ledger over the month', async () => {
     mount();
     await screen.findByText('Outcome ledger · last 30 days');
-    expect(within(screen.getByTestId('ledger-observations')).getByText('61')).toBeTruthy();
+    // An older server sends no seen-again count: the cell states the new hits.
+    expect(within(screen.getByTestId('ledger-hits')).getByText('61')).toBeTruthy();
+    // A bare figure holds one column (NEGATIVE CONTROL of hunt-w13).
+    expect(screen.getByTestId('ledger-hits').className).not.toContain('col-span-2');
     expect(within(screen.getByTestId('ledger-leads')).getByText('4')).toBeTruthy();
     expect(within(screen.getByTestId('ledger-hunted-promoted')).getByText('2 · 1')).toBeTruthy();
     expect(within(screen.getByTestId('ledger-dismissed')).getByText(/expected for role ×2/)).toBeTruthy();
@@ -177,10 +239,36 @@ describe('AnalyticDrawer', () => {
   it('writes the id into the objective of a hunt with this analytic', async () => {
     mount();
     fireEvent.click(await screen.findByRole('button', { name: 'Hunt with this' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Start the hunt' }));
     await waitFor(() => expect(startHuntConsole).toHaveBeenCalled());
     expect(vi.mocked(startHuntConsole).mock.calls[0][0]).toBe(
       `Run the analytic ${DETAIL.id} over the last 30 days with t_run_analytic and investigate every entity it returns.`,
     );
+  });
+
+  // Review 2026-12-06, hunt-x4: the first press started a hunt of some
+  // minutes, with no confirm and no sentence of what it starts.
+  it('asks first, states what the hunt does, and starts nothing on Cancel', async () => {
+    vi.mocked(startHuntConsole).mockClear();
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: 'Hunt with this' }));
+    const confirm = await screen.findByTestId('analytic-hunt-confirm');
+    expect(confirm).toHaveTextContent('The hunt starts at once. It reads the last 30 days.');
+    expect(startHuntConsole).not.toHaveBeenCalled();
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByTestId('analytic-hunt-confirm')).toBeNull());
+    expect(startHuntConsole).not.toHaveBeenCalled();
+  });
+
+  it('states a failed start in red as an alert', async () => {
+    vi.mocked(startHuntConsole).mockRejectedValueOnce(new Error('HTTP 500'));
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: 'Hunt with this' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Start the hunt' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('The hunt did not start. Try again.');
+    expect(alert.className).toContain('text-danger');
+    expect(alert.className).not.toContain('text-warn');
   });
 
   // `t_run_analytic` returns could_not_run for a profile or a model
@@ -418,7 +506,7 @@ describe('AnalyticDrawer wording', () => {
 
   // The drawer is where an analytic is judged, and it never said what an
   // analytic is. The sentence is the one the Analytics tab carries.
-  it('says what an analytic is, under the title', async () => {
+  it('says what an analytic is, at the end of the drawer', async () => {
     mount();
     const line = await screen.findByTestId('define-analytic');
     expect(line.textContent).toContain(DEFINE_ANALYTIC);
@@ -728,5 +816,26 @@ describe('AnalyticDrawer, the actor of a version', () => {
     // The amber chip names soc-ai on the self-heal row, once.
     expect(within(heal).queryByTestId('version-actor')).toBeNull();
     expect(within(heal).getByTestId('version-system').textContent).toBe('soc-ai');
+  });
+});
+
+// hunt-f12: a blind or unmeasured run is a state of the grid. The ring is
+// dim, and amber stays for a wait on the analyst.
+describe('StatusDot: the ring of a run that saw nothing', () => {
+  const ring = (running: 'blind' | 'unmeasured' | true) => {
+    const { container, unmount } = render(<StatusDot status="live" running={running} />);
+    const dot = container.querySelector('[data-testid="status-dot"] > span') as HTMLElement;
+    const style = dot.getAttribute('style') ?? '';
+    unmount();
+    return style;
+  };
+  it('draws a dim ring for a blind and an unmeasured run', () => {
+    expect(ring('blind')).toContain(UNSEEN_RING);
+    expect(ring('unmeasured')).toContain(UNSEEN_RING);
+    expect(ring('blind')).not.toMatch(/210, 153, 34|d29922/i);
+  });
+  it('NEGATIVE CONTROL: a live analytic whose run saw data keeps its filled green dot', () => {
+    expect(ring(true)).toMatch(/background/);
+    expect(ring(true)).not.toContain(UNSEEN_RING);
   });
 });

@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react';
-import { CalendarClock, CheckCircle2, ShieldOff, XCircle } from 'lucide-react';
+import { CalendarClock, CheckCircle2, EyeOff, Loader2, ShieldOff, XCircle } from 'lucide-react';
 import {
   endRuleDecision,
   emitNeedsYouChanged,
@@ -10,35 +10,45 @@ import {
 } from '../../lib/api';
 import { demoBlocked, useDemo } from '../../lib/demo';
 import {
+  END_LEAVE_OPEN_LABEL,
+  END_LEAVE_OPEN_WRITES,
   END_STANDING_LABEL,
   END_STANDING_WRITES,
   INCLUDE_TRUE_POSITIVE_PAIRS_HINT,
   INCLUDE_WEAK_HINT,
+  LEFT_OPEN_RESULT,
   NOTE_HINT,
   NOTE_LABEL,
-  STANDING_LABEL,
   acknowledgeLabel,
+  acknowledgeSelection,
   acknowledgeWrites,
+  doneReceiptWords,
   historyWords,
   includeTruePositivePairsLabel,
   includeWeakLabel,
+  leaveOpenLabel,
+  leaveOpenRefusedWords,
+  leaveOpenWrites,
+  leftOpenInForceWords,
   planFor,
+  planWrites,
   progressWords,
   resultWords,
   standingInForceWords,
+  standingLabel,
   standingRefusedWords,
   standingWrites,
 } from '../../lib/ruleDecision';
-import { Spinner } from '../States';
+import { NO_UNDO } from '../../lib/writeWords';
+import { Button } from '../ui/Button';
+import { RuleMute } from './RuleMute';
+import { RuleNextStep } from './RuleNextStep';
 
 /** How often the bar reads the rule again while soc-ai writes. */
 export const PROGRESS_POLL_MS = 1500;
 
-const PRIMARY =
-  'flex flex-none items-center gap-1.5 rounded-control border border-accent bg-[rgba(75,139,245,.14)] px-3 py-1.5 text-left text-[12.5px] font-semibold text-accent hover:bg-[rgba(75,139,245,.22)] disabled:cursor-not-allowed disabled:opacity-60';
-const SECONDARY =
-  'flex flex-none items-center gap-1.5 rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-left text-[12.5px] font-semibold text-text hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-60';
-const WRITES = 'mt-1 break-words text-[12px] leading-[1.5] text-dim';
+// The text under a button holds to 80 characters (finding queue-15).
+const WRITES = 'mt-1 max-w-[80ch] break-words text-meta text-dim';
 
 function errorText(err: unknown): string {
   return err instanceof Error && err.message ? err.message : 'soc-ai did not store the decision. Try again.';
@@ -48,7 +58,8 @@ function errorText(err: unknown): string {
  * The decision on a rule (round 3, RC3). The main button acknowledges the
  * false positives with checked evidence. A check box adds the ones with weak evidence,
  * off by default, and absent when the rule holds none. The second choice also
- * lets soc-ai acknowledge each later false positive of the rule for 30 days;
+ * lets soc-ai acknowledge each later false positive of the rule for the term
+ * that the server sends, 30 days by default;
  * the console hides it with the reason when the server refuses it. Each
  * button states what it writes before the press, and no button asks again:
  * the owner rule for an acknowledge.
@@ -57,21 +68,37 @@ function errorText(err: unknown): string {
  * record is done, and then states the result. A failed result states the
  * failure and keeps the buttons. A standing decision in force shows its end
  * date, its count and "End the standing decision".
+ *
+ * The third choice, "Leave open", writes nothing to Security Onion (RU1). It
+ * takes the rule out of Needs you for the term. A rule that an analyst left
+ * open shows the end date and the button that puts it back.
  */
 export function RuleDecisionBar({
   detail: d,
   onRefresh,
+  nothingOpenLine = true,
+  history = true,
+  onDecided,
 }: {
   detail: RuleDecisionDetail;
   /** Read the rule again. */
   onRefresh: () => void;
+  /** Show the decisions on record under the bar. The rule page sets false
+   *  and shows them in a brief section of their own (decide-x15). */
+  history?: boolean;
+  /** A decision press of this bar was stored. */
+  onDecided?: () => void;
+  /** State "No open false positive of this rule waits on you." The rule
+   *  page sets false: its header states the same sentence (finding
+   *  queue-14). */
+  nothingOpenLine?: boolean;
 }) {
   const demo = useDemo();
   const noteId = useId();
   const [includeWeak, setIncludeWeak] = useState(false);
   const [includeTp, setIncludeTp] = useState(false);
   const [note, setNote] = useState('');
-  const [busy, setBusy] = useState<RuleDecisionChoice | 'end' | null>(null);
+  const [busy, setBusy] = useState<RuleDecisionChoice | 'end' | 'end-leave-open' | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The record of the press in this tab. The history of the server holds the
   // newer state of the same record. With no press here, a decision that soc-ai
@@ -120,14 +147,17 @@ export function RuleDecisionBar({
     }
     setBusy(decision);
     setError(null);
+    // "Leave open" selects no investigation: it sends no group.
+    const selects = decision !== 'leave_open';
     postRuleDecision(d.ruleKey, {
       decision,
-      includeWeak: withWeak,
+      includeWeak: selects && withWeak,
       note: note.trim(),
-      ...(withTp ? { includeTruePositivePairs: true } : {}),
+      ...(selects && withTp ? { includeTruePositivePairs: true } : {}),
     })
       .then((answer) => {
         setPressed(answer);
+        onDecided?.();
         setNote('');
         onRefresh();
       })
@@ -135,15 +165,15 @@ export function RuleDecisionBar({
       .finally(() => setBusy(null));
   };
 
-  const end = () => {
+  const end = (which: 'standing' | 'leave_open' = 'standing') => {
     const blocked = demoBlocked(demo);
     if (blocked) {
       setError(blocked);
       return;
     }
-    setBusy('end');
+    setBusy(which === 'leave_open' ? 'end-leave-open' : 'end');
     setError(null);
-    endRuleDecision(d.ruleKey)
+    (which === 'leave_open' ? endRuleDecision(d.ruleKey, 'leave_open') : endRuleDecision(d.ruleKey))
       .then(() => onRefresh())
       .catch((err: unknown) => setError(errorText(err)))
       .finally(() => setBusy(null));
@@ -153,19 +183,21 @@ export function RuleDecisionBar({
     <section
       aria-label="The decision on the rule"
       data-testid="rule-decision-bar"
-      className="mt-3 rounded-card border border-warn/40 bg-warn/[.07] px-3 py-2.5"
+      // The one tinted frame of the page while a decision waits: an amber
+      // wash with no border (design system, 2026-12-05). With nothing open
+      // the bar holds the result, the mute and the history, with no frame.
+      className={d.confident.count + d.weak.count > 0 ? 'rounded-control bg-warn/[0.06] px-4 py-3' : ''}
     >
       {d.standing && (
-        <div data-testid="rule-standing" className="mb-2.5 rounded-[7px] border border-border-strong bg-surface-2 px-3 py-2">
-          <div className="flex items-start gap-2 text-[12.5px] leading-[1.5] text-text">
-            <CalendarClock size={14} aria-hidden className="mt-[3px] flex-none text-accent" />
+        <div data-testid="rule-standing" className="mb-2.5 border-b border-border-2 pb-2.5">
+          <div className="flex items-start gap-2 text-body leading-[1.5] text-text">
+            <CalendarClock size={14} aria-hidden className="mt-1 flex-none text-dim" />
             <span className="min-w-0 break-words">{standingInForceWords(d.standing)}</span>
           </div>
-          <div className="mt-2 pl-[22px]">
-            <button type="button" className={SECONDARY} disabled={locked} onClick={end}>
-              {busy === 'end' && <Spinner size={13} />}
+          <div className="mt-2 pl-6">
+            <Button size="md" disabled={locked} loading={busy === 'end'} onClick={() => end()}>
               {END_STANDING_LABEL}
-            </button>
+            </Button>
             <div data-testid="rule-end-writes" className={WRITES}>
               {END_STANDING_WRITES}
             </div>
@@ -173,118 +205,203 @@ export function RuleDecisionBar({
         </div>
       )}
 
-      {record && (
-        <div data-testid="rule-decision-result" data-state={record.state} className="mb-2.5 text-[13px] leading-[1.5]">
+      {d.leftOpen && (
+        <div data-testid="rule-left-open" className="mb-2.5 border-b border-border-2 pb-2.5">
+          <div className="flex items-start gap-2 text-body leading-[1.5] text-text">
+            <EyeOff size={14} aria-hidden className="mt-1 flex-none text-dim" />
+            <span className="min-w-0 break-words">{leftOpenInForceWords(d.leftOpen)}</span>
+          </div>
+          <div className="mt-2 pl-6">
+            <Button
+              size="md"
+              data-testid="rule-end-leave-open"
+              disabled={locked}
+              loading={busy === 'end-leave-open'}
+              onClick={() => end('leave_open')}
+            >
+              {END_LEAVE_OPEN_LABEL}
+            </Button>
+            <div data-testid="rule-end-leave-open-writes" className={WRITES}>
+              {END_LEAVE_OPEN_WRITES}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {record && record.decision === 'leave_open' ? (
+        // The press of "Leave open" acknowledged nothing: no count of alerts.
+        !d.leftOpen && !record.endedAt && (
+          <div data-testid="rule-decision-result" data-state={record.state} className="mb-2.5 text-body leading-[1.5]">
+            <span className="flex items-start gap-2 font-medium text-text">
+              <CheckCircle2 size={14} aria-hidden className="mt-1 flex-none text-success" />
+              <span className="min-w-0 break-words">{LEFT_OPEN_RESULT}</span>
+            </span>
+            <RuleNextStep ruleKey={d.ruleKey} />
+          </div>
+        )
+      ) : record && (
+        <div data-testid="rule-decision-result" data-state={record.state} className="mb-2.5 text-body leading-[1.5]">
           {record.state === 'acknowledging' ? (
             <span className="flex items-center gap-2 text-text">
-              <Spinner size={13} /> {progressWords(record.alerts)}
+              <Loader2 size={13} aria-hidden className="flex-none animate-spin text-accent" /> {progressWords(record.alerts)}
             </span>
           ) : record.state === 'failed' ? (
             <span role="alert" className="flex items-start gap-2 font-semibold text-danger">
-              <XCircle size={14} aria-hidden className="mt-[3px] flex-none" />
+              <XCircle size={14} aria-hidden className="mt-1 flex-none" />
               <span className="min-w-0 break-words">{resultWords(record)}</span>
             </span>
           ) : (
-            <span className="flex items-start gap-2 font-semibold text-success">
-              <CheckCircle2 size={14} aria-hidden className="mt-[3px] flex-none" />
-              <span className="min-w-0 break-words">{resultWords(record)}</span>
-            </span>
+            <>
+              <span className="flex items-start gap-2 font-medium text-text">
+                <CheckCircle2 size={14} aria-hidden className="mt-1 flex-none text-success" />
+                <span className="min-w-0 break-words">{doneReceiptWords(record)}</span>
+              </span>
+              {/* The decision is done: the next decision, and the way back
+                  (finding queue-14). */}
+              <RuleNextStep ruleKey={d.ruleKey} />
+            </>
           )}
         </div>
       )}
 
       {d.confident.count + d.weak.count === 0 ? (
-        <p data-testid="rule-nothing-open" className="break-words text-[12.5px] text-text-2">
-          No open false positive of this rule waits on you.
-        </p>
+        nothingOpenLine && (
+          <p data-testid="rule-nothing-open" className="break-words text-body text-text-2">
+            No open false positive of this rule waits on you.
+          </p>
+        )
       ) : (
         <>
           <div>
-            <button
-              type="button"
+            {/* The one primary of the page (finding queue-15). */}
+            <Button
+              variant="primary"
+              size="md"
               data-testid="rule-acknowledge"
-              className={PRIMARY}
               disabled={locked || n === 0}
+              loading={busy === 'acknowledge'}
               onClick={() => decide('acknowledge')}
             >
-              {busy === 'acknowledge' && <Spinner size={13} />}
               {acknowledgeLabel(
                 confident + (withTp ? tpConfident : 0),
                 weak + (withTp && withWeak ? tpWeak : 0),
                 withWeak,
+                plan,
               )}
-            </button>
+            </Button>
+            {/* The label states the count of the alerts (RU3a). The line
+                of the write names the false positives that the press takes:
+                one line for the two counts (finding queue-15). */}
             {weakOnly && (
-              <div data-testid="rule-weak-first" className="mt-1 break-words text-[12px] font-semibold text-warn">
+              <div data-testid="rule-weak-first" className="mt-1 break-words text-meta font-semibold text-warn">
                 {INCLUDE_WEAK_HINT}
               </div>
             )}
             <div data-testid="rule-acknowledge-writes" className={WRITES}>
-              {acknowledgeWrites(n, plan, { known: d.planKnown, scanMax: d.scanMax })}
+              {acknowledgeWrites(n, plan, {
+                known: d.planKnown,
+                scanMax: d.scanMax,
+                days: d.openAlertsDays,
+                selection:
+                  planWrites(plan) > 0 && n > 0
+                    ? acknowledgeSelection(
+                        confident + (withTp ? tpConfident : 0),
+                        weak + (withTp && withWeak ? tpWeak : 0),
+                        withWeak,
+                      )
+                    : undefined,
+              })}
+            </div>
+            <div data-testid="rule-acknowledge-undo" className={WRITES}>
+              {NO_UNDO}
             </div>
           </div>
 
           {weak > 0 && !weakOnly && (
-            <label className="mt-2 flex cursor-pointer items-start gap-2 text-[12.5px] text-text">
+            <label className="mt-2 flex cursor-pointer items-start gap-2 text-body text-text">
               <input
                 type="checkbox"
                 data-testid="rule-include-weak"
-                className="mt-[3px]"
+                className="mt-1"
                 checked={includeWeak}
                 disabled={locked}
                 onChange={(e) => setIncludeWeak(e.target.checked)}
               />
               <span className="min-w-0 break-words">
                 {includeWeakLabel(weak)}
-                <span className="block text-[12px] text-dim">{INCLUDE_WEAK_HINT}</span>
+                <span className="block text-meta text-dim">{INCLUDE_WEAK_HINT}</span>
               </span>
             </label>
           )}
 
           {tpN > 0 && (
-            <label className="mt-2 flex cursor-pointer items-start gap-2 text-[12.5px] text-text">
+            <label className="mt-2 flex cursor-pointer items-start gap-2 text-body text-text">
               <input
                 type="checkbox"
                 data-testid="rule-include-true-positive-pairs"
-                className="mt-[3px]"
+                className="mt-1"
                 checked={includeTp}
                 disabled={locked}
                 onChange={(e) => setIncludeTp(e.target.checked)}
               />
               <span className="min-w-0 break-words">
                 {includeTruePositivePairsLabel(tpN)}
-                <span className="block text-[12px] text-danger">{INCLUDE_TRUE_POSITIVE_PAIRS_HINT}</span>
+                <span className="block text-meta text-danger">{INCLUDE_TRUE_POSITIVE_PAIRS_HINT}</span>
               </span>
             </label>
           )}
 
           {offerStanding ? (
             <div className="mt-2.5">
-              <button
-                type="button"
+              <Button
+                size="md"
                 data-testid="rule-standing-choice"
-                className={SECONDARY}
                 disabled={locked || n === 0}
+                loading={busy === 'standing'}
                 onClick={() => decide('standing')}
               >
-                {busy === 'standing' && <Spinner size={13} />}
-                {STANDING_LABEL}
-              </button>
+                {standingLabel(d.standingDays)}
+              </Button>
               <div data-testid="rule-standing-writes" className={WRITES}>
-                {standingWrites(n)}
+                {standingWrites(n, d.standingDays)}
               </div>
             </div>
           ) : (
             !d.standing && (
-              <p data-testid="rule-standing-refused" className="mt-2.5 flex items-start gap-2 break-words text-[12px] text-dim">
-                <ShieldOff size={13} aria-hidden className="mt-[2px] flex-none" />
+              <p data-testid="rule-standing-refused" className="mt-2.5 flex items-start gap-2 break-words text-meta text-dim">
+                <ShieldOff size={13} aria-hidden className="mt-0.5 flex-none" />
                 <span className="min-w-0">{standingRefusedWords(d.canStandingWhy)}</span>
               </p>
             )
           )}
 
+          {d.canLeaveOpen ? (
+            <div className="mt-2.5">
+              <Button
+                size="md"
+                data-testid="rule-leave-open"
+                disabled={locked}
+                loading={busy === 'leave_open'}
+                onClick={() => decide('leave_open')}
+              >
+                {leaveOpenLabel(d.standingDays)}
+              </Button>
+              <div data-testid="rule-leave-open-writes" className={WRITES}>
+                {leaveOpenWrites(d.standingDays)}
+              </div>
+            </div>
+          ) : (
+            !d.leftOpen &&
+            d.canLeaveOpenWhy && (
+              <p data-testid="rule-leave-open-refused" className="mt-2.5 flex items-start gap-2 break-words text-meta text-dim">
+                <ShieldOff size={13} aria-hidden className="mt-0.5 flex-none" />
+                <span className="min-w-0">{leaveOpenRefusedWords(d.canLeaveOpenWhy)}</span>
+              </p>
+            )
+          )}
+
           <div className="mt-2.5">
-            <label htmlFor={noteId} className="mb-1 block text-[12px] font-semibold text-dim">
+            <label htmlFor={noteId} className="mb-1 block text-meta font-semibold text-dim">
               {NOTE_LABEL}
             </label>
             <textarea
@@ -295,32 +412,49 @@ export function RuleDecisionBar({
               rows={2}
               disabled={locked}
               onChange={(e) => setNote(e.target.value)}
-              className="w-full max-w-[640px] rounded-control border border-border-input bg-bg px-3 py-2 text-[13px] text-text outline-none focus:border-accent"
+              className="w-full max-w-[640px] rounded-control border border-border-input bg-bg px-3 py-2 text-body text-text outline-none focus:border-accent"
             />
-            <div className="mt-0.5 text-[11.5px] text-faint">{NOTE_HINT}</div>
+            <div className="mt-0.5 text-meta text-faint">{NOTE_HINT}</div>
           </div>
         </>
       )}
 
       {error && (
-        <div role="alert" data-testid="rule-decision-error" className="mt-2 break-words text-[12.5px] text-danger">
+        <div role="alert" data-testid="rule-decision-error" className="mt-2 break-words text-body text-danger">
           {error}
         </div>
       )}
 
-      {d.history.length > 0 && (
-        <div className="mt-2.5 border-t border-border pt-2">
-          <div className="text-[11px] font-semibold uppercase tracking-[.06em] text-dim">Decisions on this rule</div>
-          <ul data-testid="rule-history" className="mt-1 flex flex-col gap-0.5">
-            {d.history.map((h) => (
-              <li key={String(h.id)} className="break-words text-[12px] leading-[1.5] text-text-2">
-                {historyWords(h)}
-                {h.note && <span className="text-dim"> Note: {h.note}</span>}
-              </li>
-            ))}
-          </ul>
+      {/* Mute and the rule decision are one place (RU2). */}
+      <RuleMute detail={d} onRefresh={onRefresh} />
+
+      {history && d.history.length > 0 && (
+        <div className="mt-3 border-t border-border-2 pt-2.5">
+          <h3 className="label-caps">Decisions on this rule</h3>
+          <RuleHistory history={d.history} className="mt-1" />
         </div>
       )}
     </section>
+  );
+}
+
+/** The decisions on record of a rule, newest first as the server sends
+ *  them. */
+export function RuleHistory({
+  history,
+  className,
+}: {
+  history: RuleDecisionDetail['history'];
+  className?: string;
+}) {
+  return (
+    <ul data-testid="rule-history" className={`flex flex-col gap-0.5 ${className ?? ''}`}>
+      {history.map((h) => (
+        <li key={String(h.id)} className="break-words text-meta leading-[1.5] text-text-2">
+          {historyWords(h)}
+          {h.note && <span className="text-dim"> Note: {h.note}</span>}
+        </li>
+      ))}
+    </ul>
   );
 }

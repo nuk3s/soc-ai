@@ -165,14 +165,15 @@ describe('a cited document and a cited tool', () => {
 
   it('a tool with a step in the timeline is a control', () => {
     mount(inv());
-    const tool = chip('prevalence check');
+    // The chip reads the noun of the one label map (seam X6).
+    const tool = chip('Prevalence check');
     expect(tool.tagName).toBe('BUTTON');
     expect(tool.getAttribute('title')).toContain('t_prevalence');
   });
 
   it('control: a tool with no step stays a plain chip', () => {
     mount(inv());
-    const tool = chip('origin chain');
+    const tool = chip('Origin chain');
     expect(tool.tagName).toBe('SPAN');
     expect(tool.getAttribute('title')).toContain('no step');
   });

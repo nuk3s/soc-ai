@@ -45,12 +45,12 @@ export function RuleRowFacts({ item }: { item: NeedsYouItem }) {
             )}
           </svg>
         )}
-        <span data-testid="needs-you-rule-count" className="break-words text-[12.5px] text-text">
+        <span data-testid="needs-you-rule-count" className="break-words text-body text-text">
           {words}
         </span>
       </span>
       {span && (
-        <span data-testid="needs-you-rule-span" className="break-words text-[12px] text-dim">
+        <span data-testid="needs-you-rule-span" className="break-words text-meta text-dim">
           {span}
         </span>
       )}

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { getNeedsYouCount, onNeedsYouChanged, type NeedsYouCount } from './api';
 
@@ -26,41 +26,99 @@ export interface NeedsYouState {
   /** When the last good answer landed, in epoch ms. Dismiss all marks the
    *  shadow hits read up to the moment the count it shows was read. */
   loadedAt?: number | null;
+  /** Move one part of the count at once, before the next read lands: -1 for
+   *  an item that the analyst decided on a page, +1 for its undo. Absent on
+   *  a test double. */
+  mark?: (part: MarkPart, delta: 1 | -1) => void;
+}
+
+/** The parts of the count that one item of the Needs you list moves. The
+ *  alert groups are no such part: their item counts the groups. */
+export type MarkPart = 'campaigns' | 'investigations_waiting' | 'leads_needing_decision' | 'rules_waiting';
+
+/** One move of the count that no read holds yet. `epoch` is the number of
+ *  the changes of the count that the console knew at the move. */
+interface CountMark {
+  part: MarkPart;
+  delta: 1 | -1;
+  epoch: number;
+}
+
+const THREAT_PARTS: ReadonlySet<MarkPart> = new Set(['campaigns', 'investigations_waiting', 'leads_needing_decision']);
+
+/** The count with the moves that no read holds yet. Each move changes its
+ *  part, the sum and the threat or the housekeeping part of the sum. A part
+ *  that the server could not read stays unknown, and no number goes below 0. */
+export function withMarks(data: NeedsYouCount, marks: ReadonlyArray<Pick<CountMark, 'part' | 'delta'>>): NeedsYouCount {
+  if (marks.length === 0) return data;
+  const out: NeedsYouCount = { ...data };
+  const add = (n: number | null | undefined, d: number) => (typeof n === 'number' ? Math.max(0, n + d) : n);
+  for (const { part, delta } of marks) {
+    if (typeof out[part] !== 'number') continue;
+    out[part] = add(out[part], delta) as number;
+    out.decisions = add(out.decisions, delta) as number | undefined;
+    if (THREAT_PARTS.has(part)) out.threat_decisions = add(out.threat_decisions, delta) as number | undefined;
+    else out.housekeeping_decisions = add(out.housekeeping_decisions, delta) as number | undefined;
+  }
+  return out;
 }
 
 const Ctx = createContext<NeedsYouState | null>(null);
 
 function useNeedsYouPoll(enabled: boolean): NeedsYouState {
-  const [data, setData] = useState<NeedsYouCount | null>(null);
+  const [read, setRead] = useState<{ data: NeedsYouCount; epoch: number } | null>(null);
   const [loadedAt, setLoadedAt] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
   const [nonce, setNonce] = useState(0);
   const refetch = useCallback(() => setNonce((n) => n + 1), []);
+  // The decide loop of Needs you moved the row at the press, and the
+  // sidebar, the bell, the header and the type filters kept the old count
+  // for the 1 to 3 s of the read (findings queue-20 and rq-4). A page now
+  // marks each decided item, and every surface states the count with the
+  // mark. Each write in the console announces a change (onNeedsYouChanged)
+  // after the server stored it, and the read that the change starts holds
+  // the write. A mark ends when a read that started at its change, or
+  // later, lands. A read that started before the write does not end it.
+  const epoch = useRef(0);
+  const [marks, setMarks] = useState<readonly CountMark[]>([]);
+  const mark = useCallback((part: MarkPart, delta: 1 | -1) => {
+    // The epoch of the call. React can run the updater after a later change
+    // of the count: a mark of a Dismiss then took the epoch of its Undo, and
+    // the two marks cancelled each other on the header and the type filters.
+    const at = epoch.current;
+    setMarks((cur) => [...cur, { part, delta, epoch: at }]);
+  }, []);
 
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
-    const read = () =>
-      getNeedsYouCount()
+    const readNow = () => {
+      const at = epoch.current;
+      return getNeedsYouCount()
         .then((answer) => {
           if (!alive) return;
-          setData(answer);
+          setRead((cur) => (cur && cur.epoch > at ? cur : { data: answer, epoch: at }));
+          setMarks((cur) => (cur.some((m) => m.epoch <= at) ? cur.filter((m) => m.epoch > at) : cur));
           setLoadedAt(Date.now());
           setFailed(false);
         })
         .catch(() => {
           if (alive) setFailed(true);
         });
-    void read();
+    };
+    void readNow();
     // A parked tab does not poll. It reads once when it is visible again.
     const timer = window.setInterval(() => {
-      if (!document.hidden) void read();
+      if (!document.hidden) void readNow();
     }, NEEDS_YOU_POLL_MS);
     const onVisible = () => {
-      if (!document.hidden) void read();
+      if (!document.hidden) void readNow();
     };
     document.addEventListener('visibilitychange', onVisible);
-    const stop = onNeedsYouChanged(() => void read());
+    const stop = onNeedsYouChanged(() => {
+      epoch.current += 1;
+      void readNow();
+    });
     return () => {
       alive = false;
       window.clearInterval(timer);
@@ -69,7 +127,14 @@ function useNeedsYouPoll(enabled: boolean): NeedsYouState {
     };
   }, [enabled, nonce]);
 
-  return { data, failed, refetch, loadedAt };
+  // A mark that the landed read already holds moves nothing: the read
+  // started at the change of the mark, or later. An undo can mark after the
+  // read of its change landed, and the count then showed one too many.
+  const data = useMemo(
+    () => (read ? withMarks(read.data, marks.filter((m) => m.epoch > read.epoch)) : null),
+    [read, marks],
+  );
+  return { data, failed, refetch, loadedAt, mark };
 }
 
 /** One read of the count for every surface below it. `enabled` holds the read
@@ -133,10 +198,19 @@ export function decisionCount(data: NeedsYouCount): number {
 }
 
 /** True when a part of the number could not be read: the count is then a
- *  floor. A failed read of a detail of the number is no floor. */
+ *  floor. A failed read of a detail of the number is no floor. The alert
+ *  part is also a floor when the alert read stopped at the group limit of
+ *  the grid. The bell line stated "200+ alert groups", and the badges stated
+ *  the sum with no "+" (review 2026-11-23, Y3). */
 export function decisionFloor(data: NeedsYouCount): boolean {
   const keys = decisionKeys(data) as ReadonlyArray<string>;
-  return data.unknown.some((key) => keys.includes(key));
+  return data.unknown.some((key) => keys.includes(key)) || alertGroupFloor(data);
+}
+
+/** True when the count of the alert groups is a floor: the grid stopped at
+ *  its group limit. False when the alert read failed: that count is unknown. */
+export function alertGroupFloor(data: NeedsYouCount | null): boolean {
+  return data?.alert_floor === true && typeof data.untriaged_groups === 'number';
 }
 
 /** The Campaigns badge: the active campaigns with no decision. Null when the
@@ -161,6 +235,21 @@ export function investigationsWaiting(data: NeedsYouCount | null): number | null
   if (data.investigations_waiting !== undefined) return data.investigations_waiting;
   return needsYouPart(data, 'needs_more_info', 'pending_actions');
 }
+
+/** The caption of the number on the Dashboard tile: "The sum of the 3
+ *  decision lines below. Each line states its scope." The tile read "113 ·
+ *  The sum of the decision lines below." over four lines, and the fourth, the
+ *  review of shadow hits, is not in the sum (usability study 2026-11-22, A2).
+ *  The number of the lines tells which lines add up. */
+export function decisionSumWords(lines: number): string {
+  return lines === 1
+    ? 'The count of the decision line below. The line states its scope.'
+    : `The sum of the ${lines.toLocaleString()} decision lines below. Each line states its scope.`;
+}
+
+/** The caption over the review line in the tile and in the bell panel. The
+ *  review line is set apart under it. */
+export const REVIEW_APART = 'The review of shadow hits is apart. It is not in the sum.';
 
 /** "236 shadow hits to review": the words of the review count. */
 export function reviewText(n: number): string {
@@ -192,9 +281,9 @@ export function needsYouTypeLink(type: NeedsYouFilter): string {
   return `${NEEDS_YOU_PAGE}?type=${type}`;
 }
 
-/** Where each part of the count is read and decided. The sidebar badges link
- *  here, so the number on a badge is the list it opens. The lines of the tile
- *  and of the bell open the Needs you page (needsYouTypeLink). */
+/** The page of each part that lists it with its own filter. A badge and a
+ *  line of a decision part open the Needs you page (needsYouPartLink). The
+ *  review of shadow hits opens `shadowHits`. */
 export function needsYouLinks(data: NeedsYouCount | null) {
   const alertWindow = data?.alert_window ?? '7d';
   const verdictWindow = data?.verdict_window ?? '30d';
@@ -203,7 +292,7 @@ export function needsYouLinks(data: NeedsYouCount | null) {
     // part counts.
     campaigns: '/campaigns?decision=waits',
     leads: '/hunts?leads=needs_decision#leads',
-    shadowHits: '/hunts?hits=unread#analytic-hits',
+    shadowHits: '/hunts?tab=analytics&hits=unread#analytic-hits',
     untriaged: `/alerts?range=${alertWindow}&verdict=untriaged`,
     needsMoreInfo: `/investigations?range=${verdictWindow}&verdict=needs_more_info`,
     // The runs with a pending action, by the rule of the count. The line
@@ -215,14 +304,28 @@ export function needsYouLinks(data: NeedsYouCount | null) {
   };
 }
 
-/** The filter of the Needs you page that holds each decision part. */
+/** The filter of the Needs you page that holds each decision part. The two
+ *  details of the investigations open the investigations. */
 const PART_FILTER: Partial<Record<PartKey, NeedsYouFilter>> = {
   campaigns: 'campaign',
   investigations_waiting: 'investigation',
   leads_needing_decision: 'lead',
   untriaged_groups: 'alerts',
   rules_waiting: 'rule',
+  needs_more_info: 'investigation',
+  pending_actions: 'investigation',
 };
+
+/** The list that the count of one part opens (QU3). Each decision badge and
+ *  each decision line opens the Needs you page with the type filter of the
+ *  part, so one count opens one list. A sidebar badge opened the list of its
+ *  page, and the same number on the Dashboard opened Needs you (usability
+ *  study 2026-11-22, A3). The unread shadow hits are review work and no
+ *  decision: their count keeps the Hunts page. */
+export function needsYouPartLink(key: PartKey, data: NeedsYouCount | null): string {
+  const filter = PART_FILTER[key];
+  return filter ? needsYouTypeLink(filter) : needsYouLinks(data).shadowHits;
+}
 
 /** One part of the count as the bell panel and the Notifications screen say it. */
 export interface NeedsYouLine {
@@ -291,7 +394,7 @@ export function needsYouReviewLine(data: NeedsYouCount | null): NeedsYouLine | n
     text: count === null ? '' : reviewText(count),
     scope: 'all unread',
     unknown: 'Could not count the shadow hits.',
-    to: needsYouLinks(data).shadowHits,
+    to: needsYouPartLink('unread_shadow_hits', data),
   };
 }
 
@@ -369,10 +472,9 @@ function allNeedsYouLines(data: NeedsYouCount | null): NeedsYouLine[] {
     .map((line) => {
       // A decision part opens the one list. The shadow hits are review work
       // and no item of it: their line keeps the Hunts page.
-      const filter = PART_FILTER[line.key];
       return {
         ...line,
-        to: filter ? needsYouTypeLink(filter) : line.to,
+        to: needsYouPartLink(line.key, data),
         text: line.count === null ? '' : lineText(line.key, line.count, data.alert_floor),
       };
     });

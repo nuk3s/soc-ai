@@ -17,8 +17,14 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi.testclient import TestClient
 from soc_ai.config import Settings
+from soc_ai.hunting import earlier, outcome
 from soc_ai.hunting.hunt_words import hunt_title, window_phrase
-from soc_ai.hunting.outcome import outcome_headline, public_outcome
+from soc_ai.hunting.outcome import (
+    bottom_line_undecided,
+    outcome_headline,
+    public_outcome,
+    states_no_answer,
+)
 from soc_ai.main import create_app
 from soc_ai.store import host_dossier as dossier_store
 from soc_ai.store import hunts as hunt_svc
@@ -120,6 +126,137 @@ def test_a_gap_beside_a_failed_query_has_no_answer() -> None:
     headline = outcome_headline("no_answer", "complete", [gap])
     assert headline is not None and "No telemetry for dns" in headline
     assert public_outcome("running", []) == "running"
+
+
+# ── The assessment "can't determine" (owner decision 2026-11-23) ─────────
+#
+# Range hunt O4 opened "I cannot determine whether ..." over 2 gaps and 2
+# observations, and the page, the list, the bell and the lead row read "No
+# threat found". The hunt prompt asks for the assessment in the first sentence
+# (soc_ai.agent.hunt), so only the start of the first sentence counts.
+
+_O4_NARRATIVE = (
+    "I cannot determine whether any internal host reached or exposed a new external service "
+    "this week, because the network capture plane carries no external traffic in the week. "
+    "This hunt found no threat activity."
+)
+_OBSERVATION: dict[str, Any] = {"title": "DNS volume of web-1 is normal", "category": "observation"}
+_O4_GAP: dict[str, Any] = {
+    "title": "No process or endpoint network telemetry on mainsrv",
+    "category": "visibility_gap",
+}
+
+
+def test_a_bottom_line_that_cannot_determine_has_no_answer() -> None:
+    assert public_outcome("complete", [_OBSERVATION, _O4_GAP], _O4_NARRATIVE) == "no_answer"
+    assert public_outcome("complete", [_OBSERVATION], _O4_NARRATIVE) == "no_answer"
+    assert public_outcome("complete", [], _O4_NARRATIVE) == "no_answer"
+    # The headline names the gap. The strip of the page prints the first
+    # sentence, so the headline does not repeat it.
+    assert outcome_headline("no_answer", "complete", [_OBSERVATION, _O4_GAP], _O4_NARRATIVE) == (
+        "The hunt could not see all of the data it needs. Gap: No process or endpoint network "
+        "telemetry on mainsrv."
+    )
+    assert outcome_headline("no_answer", "complete", [_OBSERVATION], _O4_NARRATIVE) is None
+
+
+# The first sentence states the assessment "can't determine". Each one gives
+# no answer beside an observation finding.
+_UNDECIDED = [
+    _O4_NARRATIVE,
+    "I cannot determine whether 10.20.30.5 is malicious.",
+    "Can't determine: the grid holds no DNS data.",
+    "**I can’t determine** whether hosts beacon.",
+    "## Bottom line\nThe hunt could not determine whether lateral movement occurred.",
+    "It cannot be determined whether the host was compromised.",
+    "Inconclusive: no flow data after 25 Oct.",
+    "Assessment: can't determine.",
+    "Bottom line: I could not determine if the account logged on interactively.",
+    "We were unable to determine whether the transfer left the network.",
+    "I can't tell whether 10.40.50.7 beaconed, because the grid holds no flow data.",
+    "Unable to determine, with the data at hand, whether web-1 is compromised.",
+    # A first sentence in bold markdown.
+    "**I cannot determine whether web-1 is compromised.** The grid holds no process data.",
+    # The assessment alone.
+    "Can't determine.",
+    # The word of the prompt with a dash or a bracket after it (review of
+    # 2026-11-23). Each shape closed a lead as clean.
+    "Can't determine \u2014 the grid holds no flow data.",
+    "**Can't determine** \u2014 the grid holds no flow data.",
+    "Can't determine - the grid holds no flow data.",
+    "Can't determine (no flow data in the window).",
+    "Bottom line: can't determine \u2013 no flow data.",
+    "Bottom line \u2014 I cannot determine whether web-1 beaconed.",
+    "1. Can't determine whether web-1 beaconed.",
+    "It is not possible to determine whether the transfer left the network.",
+    # The words of the prompt of 2026-11-25, as the replay of 72 reports wrote them.
+    "The assessment is cannot determine: the grid captured almost no traffic in the last 24 h.",
+    "The hunt cannot determine which internal hosts talked to 192.0.2.30 in the last 30 days.",
+    "I cannot determine what started the process on web-1.",
+]
+
+# The first sentence states an answer, or the verb has no "whether", no "if"
+# and no stop after it. Each one keeps "No threat found".
+_DECIDED = [
+    # A later sentence that cannot determine one part does not change the answer.
+    "No malicious indication. I cannot determine whether SMB was used, because the grid ships "
+    "no SMB telemetry.",
+    "I found no sign of beaconing, but I cannot determine whether DNS tunneling occurred.",
+    "I could not determine any malicious activity on the network.",
+    _COVERAGE_NARRATIVE,
+    "The hunt ruled out beaconing.",
+    "No threat. The hunt could not rule out a slow scan.",
+    "I cannot conclude that the host is compromised.",
+    "I determined that no host reached a new external service.",
+    "Cannot determine the exact start time, but every connection is benign.",
+    "I can determine whether a host beaconed: none did.",
+    # A heading is no sentence. The sentence under it decides.
+    "## Inconclusive areas\nNo malicious indication on web-1.",
+    "Inconclusively few events reached the grid, and none is malicious.",
+    # The word names the alerts. It is no assessment of the hunt.
+    "Inconclusive alerts from the earlier sweep were reviewed: no malicious indication.",
+    "It is possible to determine the source: 192.0.2.7, a benign scanner.",
+    "1. No malicious indication on web-1.",
+    "I cannot determine the exact start time, but every connection is benign.",
+]
+
+
+@pytest.mark.parametrize("narrative", _UNDECIDED)
+def test_the_shapes_of_the_cannot_determine_assessment(narrative: str) -> None:
+    assert bottom_line_undecided(narrative)
+    assert public_outcome("complete", [_OBSERVATION], narrative) == "no_answer"
+
+
+@pytest.mark.parametrize("narrative", _DECIDED)
+def test_only_the_start_of_the_first_sentence_counts(narrative: str) -> None:
+    assert not bottom_line_undecided(narrative)
+    assert public_outcome("complete", [_OBSERVATION], narrative) == "no_threat"
+
+
+def test_the_window_line_does_not_hide_the_bottom_line() -> None:
+    """The window gate puts its own line before the text of the model
+    (soc_ai.api.hunt_runner). The first sentence of the model decides."""
+    assert f"**{earlier.ALL_CLEAR_LABEL}.**" == outcome._WINDOW_LINE_MARK
+    fact = earlier.Confirmed(phrase="a true positive on 10.20.30.5", hosts=("10.20.30.5",))
+    line = earlier.all_clear_line([fact])
+    undecided = f"{line}\n\nI cannot determine whether web-1 is compromised. The grid is blind."
+    assert public_outcome("complete", [_OBSERVATION], undecided) == "no_answer"
+    # Negative controls: an answer after the line keeps its outcome, and the
+    # line alone states no assessment of the model.
+    decided = f"{line}\n\nNo malicious indication. The grid holds every flow of the window."
+    assert public_outcome("complete", [_OBSERVATION], decided) == "no_threat"
+    assert public_outcome("complete", [_OBSERVATION], line) == "no_threat"
+
+
+def test_a_threat_finding_outranks_a_bottom_line_that_cannot_determine() -> None:
+    threat = {"title": "beacon to 203.0.113.9", "category": "threat"}
+    assert public_outcome("complete", [threat, _OBSERVATION], _O4_NARRATIVE) == "threat_found"
+    assert public_outcome("complete", [threat], "Can't determine.") == "threat_found"
+    # A failed query and a gap keep their own outcomes.
+    assert public_outcome("complete", [_RUN_FAILURE], _O4_NARRATIVE) == "could_not_run"
+    assert states_no_answer([_OBSERVATION], _O4_NARRATIVE)
+    assert not states_no_answer([_OBSERVATION], _COVERAGE_NARRATIVE)
+    assert states_no_answer([], _COVERAGE_NARRATIVE)
 
 
 # ── The plain title ───────────────────────────────────────────────────────
@@ -252,6 +389,52 @@ def test_a_free_text_hunt_with_no_answer_is_not_clean(client: TestClient) -> Non
         "Hunt finished: no threat found. sweep for beacons"
     )
     assert notices[f"hunt-done:{clean}"]["tone"] == "accent"
+
+
+def test_a_hunt_that_cannot_determine_reads_no_answer_on_every_surface(
+    client: TestClient,
+) -> None:
+    """O4: the page, the list, the totals and the bell read one outcome."""
+    hunt_id = _seed(
+        client,
+        objective="New external services this week",
+        report={"findings": [_OBSERVATION, _O4_GAP]},
+        narrative=_O4_NARRATIVE,
+    )
+    # Negative control: the same findings under an answer stay clean.
+    clean = _seed(
+        client,
+        objective="Beacons this week",
+        report={"findings": [_OBSERVATION, _O4_GAP]},
+        narrative="No malicious indication. I cannot determine whether SMB was used.",
+    )
+    rows = {r["id"]: r for r in client.get("/api/v1/hunts").json()}
+    assert (rows[hunt_id]["outcome"], rows[hunt_id]["outcome_label"]) == ("no_answer", "No answer")
+    assert rows[hunt_id]["findingCount"] == 2
+    assert rows[clean]["outcome"] == "no_threat"
+    detail = client.get(f"/api/v1/hunts/{hunt_id}").json()
+    assert detail["outcome"] == "no_answer"
+    assert detail["outcome_headline"] == (
+        "The hunt could not see all of the data it needs. Gap: No process or endpoint network "
+        "telemetry on mainsrv."
+    )
+    # The list cell of a hunt with no answer states its findings, as its page
+    # does (review 2026-12-05, hunt-f6). The header counts what the cells
+    # state: 2 findings of each hunt.
+    assert client.get("/api/v1/hunts/totals").json()["findings"] == 4
+    # Negative control: a hunt that could not run states no count, and the
+    # header counts none of its failed queries.
+    _seed(
+        client, objective="Replication rights", report={"findings": [_RUN_FAILURE]}, narrative="x"
+    )
+    assert client.get("/api/v1/hunts/totals").json()["findings"] == 4
+    notices = {n["id"]: n for n in client.get("/api/v1/notifications").json()}
+    notice = notices[f"hunt-done:{hunt_id}"]
+    assert notice["title"] == "Hunt finished: no answer. New external services this week"
+    assert notice["tone"] == "warn"
+    assert notices[f"hunt-done:{clean}"]["title"] == (
+        "Hunt finished: no threat found. Beacons this week"
+    )
 
 
 def test_an_errored_agent_hunt_reaches_the_bell(client: TestClient) -> None:

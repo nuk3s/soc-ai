@@ -43,6 +43,7 @@ import { getHunts } from '../lib/api';
 import type { HuntRow } from '../lib/types';
 import { ShellProvider } from '../shell/ShellContext';
 import { TITLE_180, bareCuts, showsWhole } from '../test/wholeTitle';
+import { stripHuntVerb } from '../lib/huntBrief';
 import { Hunts } from './Hunts';
 
 const ROW = {
@@ -79,7 +80,7 @@ function schedule(id: number, objective: string) {
 
 function renderHunts() {
   return render(
-    <MemoryRouter initialEntries={['/hunts']}>
+    <MemoryRouter initialEntries={['/hunts?tab=hunts']}>
       <DemoProvider demo={false}>
         <ShellProvider>
           <Routes>
@@ -102,22 +103,26 @@ describe('Hunts list keeps the whole hunt title', () => {
     renderHunts();
     const link = await screen.findByTestId('hunt-row-objective');
     expect(TITLE_180).toHaveLength(180);
-    expect(link.textContent).toBe(TITLE_180);
+    // The list strips the leading verb, as the hunt page does, and keeps every
+    // other word (review 2026-12-05, hunt-12).
+    const shown = stripHuntVerb(TITLE_180);
+    expect(shown).not.toBe(TITLE_180);
+    expect(link.textContent).toBe(shown);
     expect(link.getAttribute('title')).toBe(TITLE_180);
     // The objective wraps whole. A one-line `truncate` hid the hunt, and a
     // two-line clamp hid the rest of it (owner, 2026-10-07).
     expect(link.className).toContain('break-words');
     expect(link.className).not.toMatch(/\btruncate\b|line-clamp/);
     expect(link.parentElement?.className ?? '').not.toMatch(/\btruncate\b/);
-    expect(showsWhole(document.body, TITLE_180)).toBe(true);
-    expect(bareCuts(document.body, TITLE_180)).toEqual([]);
+    expect(showsWhole(document.body, shown)).toBe(true);
+    expect(bareCuts(document.body, shown)).toEqual([]);
   });
 
   it('renders a short objective unchanged', async () => {
     vi.mocked(getHunts).mockResolvedValue([{ ...ROW, id: 'H-SHORT', objective: SHORT }]);
     renderHunts();
     const link = await screen.findByTestId('hunt-row-objective');
-    expect(link.textContent).toBe(SHORT);
+    expect(link.textContent).toBe('Lateral movement');
     expect(link.getAttribute('title')).toBe(SHORT);
   });
 
@@ -150,7 +155,7 @@ describe('Hunts list keeps the whole hunt title', () => {
     const boxes = screen.getAllByRole('checkbox');
     fireEvent.click(boxes[boxes.length - 1]);
     const strip = await screen.findByTestId('list-toolbar-selection');
-    fireEvent.click(within(strip).getByText(/Hunt again \(1 selected\)/));
+    fireEvent.click(within(strip).getByText(/^Hunt again \(1\)$/));
     fireEvent.click(await screen.findByText('Show detail'));
     const line = await screen.findByTestId('rehunt-objective-H-NEW');
     expect(line.textContent).toBe(TITLE_180);

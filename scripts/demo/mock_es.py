@@ -1801,6 +1801,34 @@ def _conn_host(aggs: dict, query: Any) -> str | None:
     return found
 
 
+def _talkers_of(hosts: dict, address: str) -> dict | None:
+    """The traffic of an address that the model lists as a peer only.
+
+    The page of an external address asks which machines talked with it. The
+    model holds that traffic on the side of each machine. This turns it round:
+    each machine that lists the address is a peer of the address, with the
+    direction reversed. The pattern is the pattern of the first machine.
+    ``None`` when no machine lists the address.
+    """
+    if not address:
+        return None
+    peers: list[dict] = []
+    pattern: str | None = None
+    for ip, host in hosts.items():
+        if not isinstance(host, dict):
+            continue
+        for raw in host.get("peers") or []:
+            if not isinstance(raw, dict) or str(raw.get("ip")) != address:
+                continue
+            pattern = pattern or str(host.get("pattern") or "always")
+            peers.append(
+                {**raw, "ip": ip, "direction": "out" if raw.get("direction") == "in" else "in"}
+            )
+    if not peers:
+        return None
+    return {"pattern": pattern or "always", "peers": peers}
+
+
 def _terms_body(agg: Any) -> dict:
     terms = agg.get("terms") if isinstance(agg, dict) else None
     return terms if isinstance(terms, dict) else {}
@@ -1850,7 +1878,8 @@ def _conn_answer(
     ``None`` for any other host, and for a volume step under one hour: the
     model counts by the hour, so the generic engine answers those.
     """
-    host = hosts.get(_conn_host(aggs, query) or "")
+    subject = _conn_host(aggs, query) or ""
+    host = hosts.get(subject) or _talkers_of(hosts, subject)
     histogram = (aggs.get("volume") or {}).get("date_histogram")
     step = _interval(histogram) if isinstance(histogram, dict) else None
     if not isinstance(host, dict) or step is None or step[0] == "m":

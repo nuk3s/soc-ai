@@ -73,9 +73,12 @@ describe('the investigation not-found page', () => {
       </ShellProvider>,
     );
     await screen.findByTestId('investigation-report');
-    expect(screen.getByTestId('investigation-page-title').textContent).toBe('Investigation');
+    // The brief of the report holds the title once (system-5). The header
+    // line states a title only while no investigation shows.
+    expect(screen.queryByTestId('investigation-page-title')).toBeNull();
     // The origin the run was opened from wins over the list of investigations.
-    expect(screen.getByRole('link', { name: 'Back to Hunt' }).getAttribute('href')).toBe('/hunts/01HUNT');
+    // The back link of the page header reads the page name only (4fbf8484).
+    expect(screen.getByRole('link', { name: 'Hunt' }).getAttribute('href')).toBe('/hunts/01HUNT');
     expect(screen.getByTestId('crumb').textContent).toBe('');
   });
 });

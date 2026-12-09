@@ -30,13 +30,13 @@ function SummaryChips({ summary }: { summary: Record<string, number> }) {
       {Object.entries(summary).map(([cat, n]) => (
         <span
           key={cat}
-          className="rounded-chip border border-border-2 bg-surface-2 px-2 py-[2px] font-mono text-[11px] text-text-2"
+          className="rounded-chip border border-border-2 bg-surface-2 px-2 py-0.5 font-mono text-micro text-text-2"
         >
           {cat} × {n}
         </span>
       ))}
       {Object.keys(summary).length === 0 && (
-        <span className="text-[12px] text-faint">No value needs redaction.</span>
+        <span className="text-meta text-faint">No value needs redaction.</span>
       )}
     </div>
   );
@@ -48,9 +48,9 @@ function escapeRegExp(s: string): string {
 }
 
 /** Amber mark: an internal value the sanitizer replaces (original pane). */
-const MARK_VALUE = 'rounded-[3px] bg-[rgba(245,166,35,.18)] px-[2px] text-[#f5a623]';
+const MARK_VALUE = 'rounded-chip bg-warn/[0.18] px-0.5 text-warn';
 /** Green mark: the opaque label that replaced it (sanitized pane). */
-const MARK_LABEL = 'rounded-[3px] bg-[rgba(63,185,80,.18)] px-[2px] text-success';
+const MARK_LABEL = 'rounded-chip bg-success/[0.18] px-0.5 text-success';
 
 /**
  * Render `text` with every redacted span wrapped in a styled <mark> — pure
@@ -125,7 +125,7 @@ function BeforeAfter({
   return (
     <>
       {replacements.length > 0 && (
-        <div className="mb-2 text-[11px] text-faint">
+        <div className="mb-2 text-micro text-faint">
           <mark className={MARK_VALUE}>internal value</mark>
           {' → '}
           <mark className={MARK_LABEL}>opaque label</mark>
@@ -136,18 +136,18 @@ function BeforeAfter({
       )}
       <div className="grid gap-3 md:grid-cols-2">
         <div>
-          <div className="mb-1 text-[11px] font-semibold uppercase tracking-[.05em] text-faint">
+          <div className="mb-1 text-meta font-semibold text-dim">
             On your grid
           </div>
-          <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-control border border-border-faint bg-bg p-2.5 font-mono text-[11.5px] leading-[1.5] text-text-2">
+          <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-control border border-border-faint bg-bg p-2.5 font-mono text-meta leading-[1.5] text-text-2">
             <HighlightedText text={original} replacements={replacements} side="original" />
           </pre>
         </div>
         <div>
-          <div className="mb-1 text-[11px] font-semibold uppercase tracking-[.05em] text-success">
+          <div className="mb-1 text-meta font-semibold text-dim">
             {right}
           </div>
-          <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-control border border-[rgba(63,185,80,.25)] bg-[rgba(63,185,80,.04)] p-2.5 font-mono text-[11.5px] leading-[1.5] text-text-2">
+          <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-control border border-success/[0.25] bg-success/[0.04] p-2.5 font-mono text-meta leading-[1.5] text-text-2">
             <HighlightedText text={sanitized} replacements={replacements} side="sanitized" />
           </pre>
         </div>
@@ -164,7 +164,7 @@ function OracleSample() {
       {error && <ErrorState error={error} />}
       {data && (
         <>
-          <div className="mb-3 flex items-start gap-2 text-[12.5px] leading-[1.55] text-dim">
+          <div className="mb-3 flex items-start gap-2 text-body leading-[1.55] text-dim">
             <span className="mt-0.5 flex-none text-success"><ShieldCheck size={15} /></span>
             <span>{data.note}</span>
           </div>
@@ -203,7 +203,7 @@ function AnalystPath() {
           <select
             value={invId}
             onChange={(e) => setInvId(e.target.value)}
-            className="w-full max-w-[560px] rounded-control border border-border-input bg-bg px-3 py-2 text-[13px] text-text outline-none focus:border-accent"
+            className="w-full max-w-[560px] rounded-control border border-border-input bg-bg px-3 py-2 text-body text-text outline-none focus:border-accent"
             aria-label="Investigation to preview"
           >
             <option value="">
@@ -230,7 +230,7 @@ function AnalystPath() {
       {/* Non-fatal outcomes (events_missing / context_unparseable): the run
           can't be previewed — a friendly note carrying the backend's reason. */}
       {preview.data && preview.data.kind !== 'ok' && (
-        <div className="flex items-start gap-2 rounded-control border border-border-faint bg-surface-2 px-3 py-2 text-[12.5px] leading-[1.55] text-dim">
+        <div className="flex items-start gap-2 rounded-control border border-border-faint bg-surface-2 px-3 py-2 text-body leading-[1.55] text-dim">
           <span className="mt-0.5 flex-none"><Eye size={15} /></span>
           <span>{preview.data.detail}</span>
         </div>
@@ -239,7 +239,7 @@ function AnalystPath() {
       {data && (
         <>
           {!data.redaction_enabled && (
-            <div className="mb-3 flex items-start gap-2 rounded-control border border-[rgba(245,166,35,.3)] bg-[rgba(245,166,35,.06)] px-3 py-2 text-[12.5px] leading-[1.55] text-[#f5a623]">
+            <div className="mb-3 flex items-start gap-2 rounded-control border border-warn/[0.3] bg-warn/[0.06] px-3 py-2 text-body leading-[1.55] text-warn">
               <span className="mt-0.5 flex-none"><ShieldAlert size={15} /></span>
               <span>
                 Redaction for the analyst model is off. This preview shows the redaction that
@@ -248,7 +248,7 @@ function AnalystPath() {
               </span>
             </div>
           )}
-          <div className="mb-3 flex items-start gap-2 text-[12.5px] leading-[1.55] text-dim">
+          <div className="mb-3 flex items-start gap-2 text-body leading-[1.55] text-dim">
             <span className="mt-0.5 flex-none text-success"><ShieldCheck size={15} /></span>
             <span>{data.note}</span>
           </div>
@@ -275,7 +275,7 @@ export function RedactionPreviewPanel({
   const [mode, setMode] = useState<Mode>('oracle');
 
   return (
-    <div id="redaction-preview" className="mb-[22px] scroll-mt-6">
+    <div id="redaction-preview" className="mb-6 scroll-mt-6">
       <SectionTitle
         right={
           <span className="flex items-center gap-2 text-faint">
@@ -289,7 +289,7 @@ export function RedactionPreviewPanel({
         Pre-egress redaction preview
       </SectionTitle>
       {!collapsed && (
-      <div className="overflow-hidden rounded-card border border-border bg-surface-1 p-[15px]">
+      <div className="overflow-hidden rounded-panel border border-border bg-surface-1 p-4">
         <div className="mb-3 flex gap-1.5" role="tablist" aria-label="Redaction preview mode">
           {(
             [
@@ -302,7 +302,7 @@ export function RedactionPreviewPanel({
               role="tab"
               aria-selected={mode === m}
               onClick={() => setMode(m)}
-              className={`rounded-control border px-3 py-1.5 text-[12px] font-semibold transition-colors ${
+              className={`rounded-control border px-3 py-1.5 text-meta font-semibold transition-colors ${
                 mode === m
                   ? 'border-accent bg-surface-2 text-text'
                   : 'border-border-2 text-dim hover:text-text'

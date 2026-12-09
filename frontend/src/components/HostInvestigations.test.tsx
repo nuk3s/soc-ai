@@ -156,7 +156,7 @@ describe('HostInvestigations: the true positives split', () => {
     campaigns: [{ id: 2, title: 'actor-a against web-1', state: 'closed', investigations: 4 }],
   };
 
-  it('states the count that waits in the danger color and the decided count with a link', async () => {
+  it('states the count that waits in the wait color and the decided count with a link', async () => {
     vi.mocked(listInvestigations).mockResolvedValue({ ...LIST, truePositiveParts: PARTS });
     mount();
     const line = await screen.findByTestId('host-tp-split');
@@ -164,7 +164,10 @@ describe('HostInvestigations: the true positives split', () => {
       '7 investigations name this host. 6 reached a true-positive verdict. 1 waits. ' +
         '4 are in a decided campaign: actor-a against web-1. 1 is superseded.',
     );
-    expect(line.querySelector('[data-part="waiting"]')!.className).toContain('text-danger');
+    // A count of decisions that wait is amber: red is for a threat only
+    // (review 2026-12-06, triage-x3).
+    expect(line.querySelector('[data-part="waiting"]')!.className).toContain('text-warn');
+    expect(line.querySelector('[data-part="waiting"]')!.className).not.toContain('text-danger');
     const decided = line.querySelector('[data-part="decided"]')!;
     expect(decided.className).not.toMatch(/danger|warn/);
     expect(screen.getByTestId('host-tp-decided-campaign')).toHaveAttribute('href', '/campaigns/2');
@@ -172,7 +175,7 @@ describe('HostInvestigations: the true positives split', () => {
     expect(screen.getByTestId('host-investigations-count').className).not.toContain('text-danger');
   });
 
-  it('wears no danger color when nothing waits', async () => {
+  it('wears no wait color when nothing waits', async () => {
     // NEGATIVE CONTROL: the decided true positives are no alarm.
     vi.mocked(listInvestigations).mockResolvedValue({
       ...LIST,
@@ -182,6 +185,7 @@ describe('HostInvestigations: the true positives split', () => {
     const line = await screen.findByTestId('host-tp-split');
     expect(line.textContent).toContain('0 wait.');
     expect(line.querySelector('.text-danger')).toBeNull();
+    expect(line.querySelector('.text-warn')).toBeNull();
   });
 
   it('keeps the red line of an older server that sends no parts', async () => {
@@ -220,5 +224,112 @@ describe('HostInvestigations: the time of the event', () => {
     mount();
     const [when] = await screen.findAllByTestId('host-investigation-when');
     expect(when.textContent).toBe(absTime(LIST.rows[0].ts ?? ''));
+  });
+});
+
+// Walk of production 2026-11-23, P3. A failed investigation, status error with
+// no verdict, read "Untriaged" in this block. The Investigations list reads
+// "Failed" for it. The row now reads the word of the list.
+describe('HostInvestigations: a failed investigation', () => {
+  const failed = (over: Partial<InvestigationRow>): InvestigationRow => ({
+    ...row('01F', 'untriaged', 'Beacon to an external address'),
+    conf: null,
+    status: 'error',
+    ...over,
+  });
+
+  const pills = async () => {
+    mount();
+    const rows = await screen.findAllByTestId('host-investigation-row');
+    return rows.map((r) => r.textContent ?? '');
+  };
+
+  it('reads Failed with the sentence of the list in the hover, and keeps the order', async () => {
+    vi.mocked(listInvestigations).mockResolvedValue({
+      ...LIST,
+      truePositives: 0,
+      rows: [row('01C', 'false_positive', 'SMB scan'), failed({})],
+    });
+    const texts = await pills();
+    // The worst verdict first: the row with no verdict stays above the false positive.
+    expect(texts[0]).toMatch(/Beacon to an external address.*Failed$/);
+    expect(texts[0]).not.toMatch(/Untriaged/);
+    expect(screen.getByTitle('Failed. No investigation reached a verdict.')).toHaveTextContent(/^Failed$/);
+    expect(texts[1]).toMatch(/False positive/);
+  });
+
+  it('reads Failed for each stop and for a pipeline fallback', async () => {
+    vi.mocked(listInvestigations).mockResolvedValue({
+      ...LIST,
+      truePositives: 0,
+      rows: [
+        failed({ id: '01G', status: 'interrupted' }),
+        failed({ id: '01H', status: 'complete', verdict: 'needs_more_info', fallback: true }),
+      ],
+    });
+    const texts = await pills();
+    expect(texts).toHaveLength(2);
+    for (const t of texts) expect(t).toMatch(/Failed$/);
+  });
+
+  // NEGATIVE CONTROLS: a run in progress is no failure, and a complete row
+  // keeps its verdict.
+  it('reads Running for a run in progress and the verdict for a complete row', async () => {
+    vi.mocked(listInvestigations).mockResolvedValue({
+      ...LIST,
+      truePositives: 0,
+      rows: [
+        failed({ id: '01R', status: 'running' }),
+        row('01N', 'needs_more_info', 'Odd login'),
+        row('01U', 'untriaged', 'Port scan'),
+      ],
+    });
+    const texts = await pills();
+    expect(texts.find((t) => t.startsWith('Beacon'))).toMatch(/Running$/);
+    expect(texts.find((t) => t.startsWith('Odd login'))).toMatch(/Needs more info/);
+    expect(texts.find((t) => t.startsWith('Port scan'))).toMatch(/Untriaged/);
+    for (const t of texts) expect(t).not.toMatch(/Failed/);
+  });
+});
+
+// shell-w10: the host panels stated their window in three forms: "Last 24h",
+// "· 24h" and "· 24h · 0". The block states its window as the note "Last
+// 24h" of the other panels, and its count as the badge of the head.
+describe('HostInvestigations: the window in the form of the other host panels (shell-w10)', () => {
+  function MountedIn({ range }: { range?: '24h' | '7d' }) {
+    const read = useHostInvestigations('agent:ea2d', range);
+    return <HostInvestigations entityKey="agent:ea2d" label="dc01" read={read} />;
+  }
+  const mountIn = (range?: '24h' | '7d') =>
+    render(
+      <MemoryRouter>
+        <MountedIn range={range} />
+      </MemoryRouter>,
+    );
+
+  it('states "Last 24h" as the note of the head, with no window in the title', async () => {
+    mountIn('24h');
+    await waitFor(() => expect(screen.getByTestId('host-investigations-window')).toHaveTextContent(/^Last 24h$/));
+    expect(screen.getByTestId('host-investigations-title').textContent).toBe('Investigations on this host');
+    expect(screen.getByTestId('host-investigations-title').textContent).not.toContain('·');
+  });
+
+  it('states "Last 7d" for the 7d window', async () => {
+    mountIn('7d');
+    await waitFor(() => expect(screen.getByTestId('host-investigations-window')).toHaveTextContent(/^Last 7d$/));
+  });
+
+  it('states no window before the read answers', () => {
+    // NEGATIVE CONTROL: the block of a 24h page does not say "All time"
+    // while it reads.
+    vi.mocked(listInvestigations).mockReset().mockReturnValue(new Promise(() => {}));
+    mountIn('24h');
+    expect(screen.queryByTestId('host-investigations-window')).toBeNull();
+  });
+
+  it('states "All time" when the block has no window', async () => {
+    // NEGATIVE CONTROL: a block with no page window names no "Last" window.
+    mountIn();
+    await waitFor(() => expect(screen.getByTestId('host-investigations-window')).toHaveTextContent(/^All time$/));
   });
 });

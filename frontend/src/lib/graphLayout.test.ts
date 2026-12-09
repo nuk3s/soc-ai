@@ -5,9 +5,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   anyOverlap,
+  LINE_METRICS,
+  PROSE_METRICS,
   layoutGraph,
+  lineMetrics,
+  lineWidth,
+  segmentHitsRect,
   nodeBox,
   removeOverlaps,
+  LABEL_SIDE_LIMIT,
   wrapLabel,
   type GraphEdgeView,
   type GraphNodeView,
@@ -59,6 +65,27 @@ describe('wrapLabel', () => {
   it('breaks a long token with no separator at the limit', () => {
     const token = 'a'.repeat(60);
     expect(wrapLabel(token, 26)).toEqual(['a'.repeat(26), 'a'.repeat(26), 'a'.repeat(8)]);
+  });
+});
+
+// The floor of the type scale is 11 px (text-micro). The facts under a node
+// name were 10 px (review 2026-12-05, shell-f9). The width of a line is
+// estimated from the advance, so the advance must follow the font: 0.6 em of
+// IBM Plex Mono.
+function metricsHold(m: Record<string, { font: number; advance: number; height: number }>): boolean {
+  return Object.values(m).every(
+    (t) => t.font >= 11 && Math.abs(t.advance - t.font * 0.6) < 0.01 && t.height >= t.font + 4,
+  );
+}
+
+describe('LINE_METRICS', () => {
+  it('holds every label tone at 11 px or more, with the advance of its font', () => {
+    expect(metricsHold(LINE_METRICS)).toBe(true);
+  });
+
+  it('rejects a tone below the floor or an advance of another font (negative control)', () => {
+    expect(metricsHold({ secondary: { font: 10, advance: 6, height: 13 } })).toBe(false);
+    expect(metricsHold({ secondary: { font: 11, advance: 6, height: 15 } })).toBe(false);
   });
 });
 
@@ -221,5 +248,102 @@ describe('layoutGraph: the force layout', () => {
       layout: { mode: 'force' },
     });
     expect(Object.keys(layout.edges)).toEqual([]);
+  });
+});
+
+// Round 3, H11: a sentence on the hunt map reads in sans, and its width comes
+// from a canvas in the browser. A test has no canvas, and the layout takes a
+// fixed advance that is wider than any line of the sans face.
+describe('a sentence line', () => {
+  it('reads in sans at 12 px, with the fixed advance when there is no canvas', () => {
+    const line = { text: 'Curl probes to dotted-quad', prose: true };
+    expect(lineMetrics(line)).toBe(PROSE_METRICS);
+    expect(lineWidth(line)).toBe(Math.ceil(line.text.length * PROSE_METRICS.advance * 1.06) + 8);
+    // NEGATIVE CONTROL: a datum keeps the mono metrics of its tone.
+    expect(lineMetrics({ text: '10.99.0.40', tone: 'secondary' })).toBe(LINE_METRICS.secondary);
+  });
+});
+
+describe('segmentHitsRect', () => {
+  const r = { left: 0, top: 0, right: 10, bottom: 10 };
+  it('sees a segment through the rectangle, and misses one beside it', () => {
+    expect(segmentHitsRect(-5, 5, 15, 5, r)).toBe(true);
+    expect(segmentHitsRect(5, -5, 5, 2, r)).toBe(true);
+    expect(segmentHitsRect(-5, -5, -1, 20, r)).toBe(false);
+    expect(segmentHitsRect(12, 0, 20, 10, r)).toBe(false);
+  });
+});
+
+// Round 3, H11: a label sat on the edge of its own node. Each label takes
+// the side of its shape where fewer edges cross it.
+describe('layoutGraph: the side of a label', () => {
+  const labelHit = (view: GraphView, labelSides = true) => {
+    const L = layoutGraph(view, { labelSides });
+    let n = 0;
+    for (const e of view.edges) {
+      const s = L.nodes[e.source];
+      const t = L.nodes[e.target];
+      for (const v of view.nodes) {
+        const p = L.nodes[v.id];
+        const box = v.size + 12;
+        const top = p.labelAbove ? p.y : p.y + box;
+        const bottom = p.labelAbove ? p.y + p.h - box : p.y + p.h;
+        if (segmentHitsRect(s.cx, s.cy, t.cx, t.cy, { left: p.x + 1, top: top + 1, right: p.x + p.w - 1, bottom: bottom - 1 })) n += 1;
+      }
+    }
+    return n;
+  };
+
+  it('keeps every edge of a small graph off every label', () => {
+    const long = [{ text: 'A finding title that wraps' }, { text: 'onto a second line' }];
+    const view: GraphView = {
+      nodes: [node('hub', { size: 36 }), node('a', { lines: long }), node('b', { lines: long }), node('c', { lines: long })],
+      edges: [edge('a', 'hub'), edge('b', 'hub'), edge('c', 'hub')],
+      legend: [],
+      layout: { mode: 'force' },
+    };
+    expect(labelHit(view)).toBe(0);
+    expect(anyOverlap(centres(view).boxes)).toBe(false);
+  });
+
+  // Review hunt-r8: the label sweeps cost about half the layout at 300
+  // nodes. A map with more labelled boxes than the limit keeps the first
+  // side of each label.
+  it('keeps the first side of each label on a map past the limit', () => {
+    const many = (n: number): GraphView => {
+      const long = [{ text: 'A finding title that wraps' }, { text: 'onto a second line' }];
+      const nodes = [node('hub', { size: 36 }), ...Array.from({ length: n }, (_, i) => node(`n${i}`, { lines: long }))];
+      return { nodes, edges: nodes.slice(1).map((x) => edge(x.id, 'hub')), legend: [], layout: { mode: 'force' } };
+    };
+    const sides = (v: GraphView, labelSides: boolean) =>
+      Object.values(layoutGraph(v, { labelSides }).nodes).map((p) => p.labelAbove);
+    const big = many(LABEL_SIDE_LIMIT + 1);
+    expect(sides(big, true)).toEqual(sides(big, false));
+  });
+
+  it('puts fewer edges over labels on the map of a hunt than the first side does', () => {
+    // The shape of the Lead 16 hunt: six findings on three hosts.
+    const t = (title: string, hosts: string[], category = 'threat') => ({ title, category, hosts });
+    const findings = [
+      t('192.0.2.40 scans 192.0.2.30 multi-port', ['192.0.2.40', '192.0.2.30', '192.0.2.20']),
+      t('HTTP service executes id command as root', ['192.0.2.30']),
+      t('Curl probes to dotted-quad victim host', ['192.0.2.40', '192.0.2.30']),
+      t('Scanning host acts without inbound driver', ['192.0.2.40']),
+      t('Raw injected command not recoverable', ['192.0.2.30'], 'visibility_gap'),
+      t('No live host baseline for 192.0.2.30', ['192.0.2.30'], 'visibility_gap'),
+    ];
+    const nodes: GraphNodeView[] = [
+      ...findings.map((f, i) =>
+        node(`f${i}`, { shape: 'square', size: 30, lines: [...wrapLabel(f.title, 28).map((text) => ({ text, prose: true })), { text: 'medium · threat', tone: 'threat' as const }] }),
+      ),
+      ...['192.0.2.30', '192.0.2.40', '192.0.2.20'].map((h) => node(h, { size: 30, lines: [{ text: h }, { text: '3 findings', tone: 'secondary' as const }] })),
+    ];
+    const edges = findings.flatMap((f, i) => f.hosts.map((h) => edge(`f${i}`, h)));
+    const view: GraphView = { nodes, edges, legend: [], layout: { mode: 'force' } };
+    const chosen = labelHit(view);
+    // NEGATIVE CONTROL: the first side of each label.
+    const first = labelHit(view, false);
+    expect(chosen).toBeLessThan(first);
+    expect(anyOverlap(centres(view).boxes)).toBe(false);
   });
 });

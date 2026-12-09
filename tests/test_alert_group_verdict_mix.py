@@ -362,3 +362,46 @@ def test_a_backtest_replay_does_not_decide_the_window_verdict(client: TestClient
     assert group["windowVerdict"] == "false_positive"
     assert group["verdictCounts"] == {"false_positive": 1}
     assert group["worstVerdict"] is None
+
+
+def test_each_event_carries_the_flags_that_security_onion_stored(client: TestClient) -> None:
+    """triage-w11 (review 2026-12-06). The row counted "4 acknowledged" from the
+    aggregation, and each event still offered Acknowledge. Each event now carries
+    the two flags of its ``_source``. NEGATIVE CONTROL: an event with no flag
+    reads false for both."""
+    now = datetime.now(UTC).isoformat()
+    events = [
+        AlertEvent(
+            es_id="es-acked",
+            timestamp=now,
+            src="192.0.2.29",
+            dst="192.0.2.1",
+            severity="medium",
+            host="—",
+            acknowledged=True,
+        ),
+        AlertEvent(
+            es_id="es-case",
+            timestamp=now,
+            src="192.0.2.29",
+            dst="192.0.2.1",
+            severity="medium",
+            host="—",
+            escalated=True,
+        ),
+        AlertEvent(
+            es_id="es-open",
+            timestamp=now,
+            src="192.0.2.26",
+            dst="192.0.2.9",
+            severity="medium",
+            host="—",
+        ),
+    ]
+    with patch("soc_ai.webui.alerts_query.fetch_group_events", AsyncMock(return_value=events)):
+        res = client.get("/api/v1/alerts/events", params={"rule_name": _RULE, "range": "30d"})
+    assert res.status_code == 200, res.text
+    by_id = {e["id"]: e for e in res.json()}
+    assert (by_id["es-acked"]["acknowledged"], by_id["es-acked"]["escalated"]) == (True, False)
+    assert (by_id["es-case"]["acknowledged"], by_id["es-case"]["escalated"]) == (False, True)
+    assert (by_id["es-open"]["acknowledged"], by_id["es-open"]["escalated"]) == (False, False)

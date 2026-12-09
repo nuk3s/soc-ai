@@ -3,7 +3,7 @@
 // timeline. It now folds as "A follow-up check could not run" with the error
 // behind the toggle. The negative control: a tool call that worked keeps its
 // title.
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { Investigation as Inv } from '../lib/types';
@@ -53,6 +53,8 @@ describe('a failed tool call', () => {
     expect(screen.queryByText(RAW)).toBeNull();
     fireEvent.click(screen.getByText('Show the error'));
     expect(screen.getByText(/unknown or forbidden field/)).toBeTruthy();
+    // The error of a check is data, so it stays in mono (triage-x15).
+    expect(screen.getByTestId('timeline-detail').getAttribute('data-form')).toBe('data');
     // Negative control: the call that worked keeps its title.
     expect(screen.getByText('Event search: 4 events')).toBeTruthy();
   });
@@ -86,5 +88,94 @@ describe('the timeline group labels', () => {
     // Negative control: no build term is on screen.
     expect(screen.queryByText('Prefetch & pivots')).toBeNull();
     expect(screen.queryByText('Validators')).toBeNull();
+  });
+});
+
+// triage-x15 (review 2026-12-06): an open step printed the prose of the
+// model in mono. Mono is for data only.
+describe('the open detail of a timeline step', () => {
+  it('reads prose in sans, and a JSON detail in mono', () => {
+    const prose = 'The payload is a benign probe. The rule is noisy.';
+    render(
+      <MemoryRouter>
+        <Investigation
+          inv={{
+            ...inv,
+            timeline: [
+              { id: 'p1', group: 'Verdict', title: 'Verdict reached', time: '00:03', detail: prose },
+              { id: 'j1', group: 'Tool calls', title: 'Event search: 2 events', time: '00:04', detail: '{"hits": 2}' },
+            ],
+          } as unknown as Inv}
+          layout="page"
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByText('Verdict reached'));
+    const detail = screen.getByTestId('timeline-detail');
+    expect(detail.getAttribute('data-form')).toBe('prose');
+    expect(detail.className).not.toContain('font-mono');
+    fireEvent.click(screen.getByText('Verdict reached'));
+    // NEGATIVE CONTROL: a JSON detail is data.
+    fireEvent.click(screen.getByText('Event search: 2 events'));
+    expect(screen.getByTestId('timeline-detail').getAttribute('data-form')).toBe('data');
+  });
+});
+
+// shell-product-z1 (review 2026-12-06): a step row drew a down chevron at
+// its right end while closed. The fold mark of the console is a right
+// chevron before the words that turns down when the fold is open.
+describe('the fold mark of a timeline step', () => {
+  it('leads the row as a right chevron and turns on open', async () => {
+    render(
+      <MemoryRouter>
+        <Investigation
+          inv={{
+            ...inv,
+            timeline: [
+              { id: 'p1', group: 'Verdict', title: 'Verdict reached', time: '00:03', detail: 'Benign.' },
+            ],
+          } as unknown as Inv}
+          layout="page"
+        />
+      </MemoryRouter>,
+    );
+    const row = screen.getByText('Verdict reached').closest('button')!;
+    const mark = row.querySelector('[data-testid="timeline-fold-mark"]')!;
+    // The mark is the first child of the row, before the words.
+    expect(row.firstElementChild).toBe(mark);
+    expect(mark.querySelector('svg')!.getAttribute('class')).toContain('lucide-chevron-right');
+    expect(mark.querySelector('svg')!.getAttribute('class')).not.toContain('rotate-90');
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+    // NEGATIVE CONTROL: no down chevron sits at the right end of the row.
+    expect(row.lastElementChild?.querySelector('svg')).toBeNull();
+    fireEvent.click(row);
+    await waitFor(() => expect(row.getAttribute('aria-expanded')).toBe('true'));
+    expect(mark.querySelector('svg')!.getAttribute('class')).toContain('rotate-90');
+  });
+
+  it('leads the closed row of follow-up queries', () => {
+    render(
+      <MemoryRouter>
+        <Investigation
+          inv={{
+            ...inv,
+            timeline: [
+              { id: 'q1', group: 'Tool calls', title: 'Event search: 1 events', time: '00:01', detail: 'a' },
+              { id: 'q2', group: 'Tool calls', title: 'Event search: 2 events', time: '00:02', detail: 'b' },
+              { id: 'q3', group: 'Tool calls', title: 'Event search: 3 events', time: '00:03', detail: 'c' },
+              { id: 'q4', group: 'Tool calls', title: 'Event search: 4 events', time: '00:04', detail: 'd' },
+            ],
+          } as unknown as Inv}
+          layout="page"
+        />
+      </MemoryRouter>,
+    );
+    const rows = screen.queryAllByTestId('timeline-queries');
+    // A scan of no row proves nothing.
+    expect(rows).toHaveLength(1);
+    for (const row of rows) {
+      expect(row.firstElementChild?.getAttribute('data-testid')).toBe('timeline-fold-mark');
+      expect(row.lastElementChild?.querySelector('svg')).toBeNull();
+    }
   });
 });

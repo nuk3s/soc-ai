@@ -115,7 +115,7 @@ describe('DoctorList', () => {
 
 describe('doctorCounts', () => {
   it('counts each status in a fixed order', () => {
-    expect(doctorCounts(DETAIL.rows)).toBe('1 WARN · 1 INFO · 2 PASS');
+    expect(doctorCounts(DETAIL.rows)).toBe('1 warning · 1 info · 2 passing');
   });
 });
 

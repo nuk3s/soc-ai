@@ -20,6 +20,8 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import re
+import time
+import weakref
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -29,7 +31,7 @@ from elastic_transport import TransportError
 from elasticsearch import ApiError
 from fastapi import Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.api.deps import get_elastic, get_settings_dep
@@ -70,10 +72,19 @@ _SORTS: tuple[str, ...] = (
     "first_seen",
     "last_seen",
     "findings",
+    "attention",
 )
 # The window of the confirmed threat count in the Findings column. The column
 # header states it.
 _FINDINGS_DAYS = 7
+# The window of the departure count of the attention order. The row states it.
+_DEPARTURE_DAYS = 7
+# The addresses the list reads from the grid to sort on the newest event. Five
+# searches of the page size of GET /hosts/last-events. A larger network sorts
+# on the time of the last sweep, and the answer says so.
+_LIVE_SORT_MAX = 1000
+# The longest wait for that read. The list answers from the store after it.
+_LIVE_SORT_TIMEOUT_S = 5
 # Addresses one GET /hosts/last-events call reads. Four pages of 50 rows.
 _LAST_EVENTS_MAX = 200
 _DIRS: tuple[str, ...] = ("asc", "desc")
@@ -88,6 +99,7 @@ _DEFAULT_DIR: dict[str, str] = {
     "first_seen": "desc",
     "last_seen": "desc",
     "findings": "desc",
+    "attention": "desc",
 }
 _ROLE_BUCKETS: tuple[str, ...] = ("unknown", "low_confidence", "stale")
 # A role filter on a guess the resolver withheld: ``guess:<slug>`` lists the
@@ -160,6 +172,37 @@ class MachineFindingsOut(BaseModel):
     days: int = _FINDINGS_DAYS
 
 
+class MachineCountOut(BaseModel):
+    """One count of a list row, with its window.
+
+    ``days`` is the window in days. Null means at any age. The Findings column
+    mixed a count of 7 days with a count at any age under one header (study
+    2026-11-22, C15), so each count now states its own window.
+    """
+
+    count: int = 0
+    days: int | None = None
+
+
+class MachineCampaignOut(BaseModel):
+    """The active campaign where the machine is a party, the newest one first.
+
+    ``decision`` is the decision of the analyst in force: ``closed``,
+    ``authorized``, ``case``, or null while the campaign waits.
+    """
+
+    id: int
+    title: str
+    href: str
+    decision: str | None = None
+    # The party role of the machine in the campaign: ``actor``, ``target``, or
+    # ``both`` when the party table holds both rows. The campaign page reads
+    # the same rows (review 2026-12-05, objects-10). ``named`` is a machine
+    # that is no party, but a true positive investigation that names it waits
+    # on the decision of the campaign (walk 3, objects-x3).
+    role: str | None = None
+
+
 class MachineLastEventsOut(BaseModel):
     """The newest grid event of each address, read live in one search."""
 
@@ -194,6 +237,28 @@ class MachineRowOut(BaseModel):
     # The error the last sweep stored on the primary address, when the build
     # failed. The list states it as a sentence on a machine with no clean build.
     build_error: str | None = None
+    # The counts of the attention order, each with its window (lab round
+    # 2026-11-22, WI3). ``true_positives`` is ``findings.confirmed`` in 7 days.
+    # ``open_leads`` is ``findings.open_leads`` at any age. ``waiting`` counts
+    # the true positives that wait for a decision, at any age: the rule of
+    # Needs you. ``departures`` counts the live profile hits new or seen again
+    # in 7 days.
+    true_positives: MachineCountOut = Field(
+        default_factory=lambda: MachineCountOut(days=_FINDINGS_DAYS)
+    )
+    open_leads: MachineCountOut = Field(default_factory=MachineCountOut)
+    waiting: MachineCountOut = Field(default_factory=MachineCountOut)
+    # The open leads that wait on a decision, at any age, by the clause of
+    # Needs you (``store.leads.needs_decision_clause``). They are a part of
+    # ``open_leads``, because both counts read one entity match.
+    leads_waiting: MachineCountOut = Field(default_factory=MachineCountOut)
+    departures: MachineCountOut = Field(
+        default_factory=lambda: MachineCountOut(days=_DEPARTURE_DAYS)
+    )
+    campaign: MachineCampaignOut | None = None
+    # Where ``last_seen`` comes from: the newest grid event that the list
+    # read, or the newest event that the last sweep saw.
+    last_seen_from: Literal["grid", "sweep"] = "sweep"
 
 
 class MachineListOut(BaseModel):
@@ -203,6 +268,11 @@ class MachineListOut(BaseModel):
     offset: int
     sort: str
     dir: str
+    # The value the last seen sort read. ``grid``: the newest grid event of
+    # each machine, the value the cell shows. ``sweep``: the time of the last
+    # sweep, because the grid did not answer or the network is larger than
+    # the read. Null under any other sort.
+    last_seen_source: Literal["grid", "sweep"] | None = None
 
 
 class MachineSummaryOut(BaseModel):
@@ -235,6 +305,10 @@ class MachineSummaryOut(BaseModel):
     build_failed: int = 0
     last_sweep_at: str | None = None
     stale_hours: float | None = None
+    # The days of events each sweep counts (``dossier_lookback_days``). The
+    # Events column of the list counts this window, and its header states it
+    # (review 2026-12-05, objects-12).
+    lookback_days: int | None = None
 
 
 class MachineResolveOut(BaseModel):
@@ -330,6 +404,11 @@ class _View:
     search_rank: int | None = field(default=None)
     confirmed: int = 0
     open_leads: int = 0
+    waiting: int = 0
+    leads_waiting: int = 0
+    departures: int = 0
+    campaign: MachineCampaignOut | None = None
+    last_seen_from: Literal["grid", "sweep"] = "sweep"
 
     @property
     def primary_ip(self) -> str:
@@ -338,6 +417,11 @@ class _View:
     @property
     def needs_attention(self) -> bool:
         return self.broken or self.build_stale
+
+    @property
+    def holds_work(self) -> bool:
+        """A true positive that waits, an open lead or an active campaign."""
+        return self.waiting > 0 or self.open_leads > 0 or self.campaign is not None
 
 
 @dataclass
@@ -600,6 +684,31 @@ def _machine_index(views: list[_View]) -> tuple[dict[str, _View], dict[str, _Vie
     return by_ip, by_name
 
 
+def _lead_machines(
+    entities: Any, by_ip: dict[str, _View], by_name: dict[str, _View]
+) -> list[_View]:
+    """The machines that the entities of one lead name.
+
+    An address entity matches a machine address. A host entity matches an
+    address or a name that one machine holds. The open leads and the leads
+    that wait read the same match, so the second count is a part of the first.
+    """
+    found: list[_View] = []
+    for entry in entities or []:
+        if isinstance(entry, list | tuple) and len(entry) >= 2:
+            kind, value = str(entry[0] or ""), str(entry[1] or "")
+        elif isinstance(entry, dict):
+            kind, value = str(entry.get("kind") or ""), str(entry.get("key") or "")
+        else:
+            continue
+        view = by_ip.get(value)
+        if view is None and kind == "host":
+            view = by_name.get(value.casefold())
+        if view is not None and all(view is not seen for seen in found):
+            found.append(view)
+    return found
+
+
 async def _attach_findings(db: AsyncSession, views: list[_View], now: datetime) -> None:
     """Count the confirmed threats and the open leads of every machine.
 
@@ -650,21 +759,341 @@ async def _attach_findings(db: AsyncSession, views: list[_View], now: datetime) 
     ).all()
     open_leads: dict[int, set[int]] = {}
     for lead_id, entities in leads:
-        for entry in entities or []:
-            if isinstance(entry, list | tuple) and len(entry) >= 2:
-                kind, value = str(entry[0] or ""), str(entry[1] or "")
-            elif isinstance(entry, dict):
-                kind, value = str(entry.get("kind") or ""), str(entry.get("key") or "")
-            else:
-                continue
-            view = by_ip.get(value)
-            if view is None and kind == "host":
-                view = by_name.get(value.casefold())
-            if view is not None:
-                open_leads.setdefault(id(view), set()).add(int(lead_id))
+        for view in _lead_machines(entities, by_ip, by_name):
+            open_leads.setdefault(id(view), set()).add(int(lead_id))
     for view in views:
         view.confirmed = len(confirmed.get(id(view), ()))
         view.open_leads = len(open_leads.get(id(view), ()))
+
+
+async def _attach_attention(
+    request: Request, db: AsyncSession, views: list[_View], now: datetime
+) -> None:
+    """Count the parts of the attention order on every machine.
+
+    Four reads for the whole list: the true positives that wait, by the rule
+    of Needs you at any age; the leads that wait on a decision, by the clause
+    of Needs you; the live profile hits of 7 days, by the rule of every hit
+    surface; and the parties of the active campaigns.
+    """
+    from soc_ai.api.webui import routes_meta  # noqa: PLC0415 - cycle
+    from soc_ai.hunting.ledger import new_in_window, seen_again_in_window  # noqa: PLC0415
+    from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
+    from soc_ai.store.models import (  # noqa: PLC0415 - lazy
+        Campaign,
+        CampaignParty,
+        EntityObservation,
+        Hunt,
+        Investigation,
+        Lead,
+    )
+
+    by_ip, by_name = _machine_index(views)
+    if not by_ip:
+        return
+
+    def machine_of(value: str | None) -> _View | None:
+        if not value:
+            return None
+        return by_ip.get(value) or by_name.get(value.casefold())
+
+    waits = await routes_meta.request_needs_you_runs(request, db, since=None)
+    waiting: dict[int, set[str]] = {}
+    for start in range(0, len(waits), 500):
+        chunk = sorted(waits)[start : start + 500]
+        rows = await db.execute(
+            select(
+                Investigation.id,
+                Investigation.src_ip,
+                Investigation.dest_ip,
+                Investigation.host_name,
+            ).where(Investigation.id.in_(chunk))
+        )
+        for run_id, src, dst, host_name in rows.all():
+            hit = {id(by_ip[ip]) for ip in (src, dst) if ip and ip in by_ip}
+            if host_name and host_name.casefold() in by_name:
+                hit.add(id(by_name[host_name.casefold()]))
+            for key in hit:
+                waiting.setdefault(key, set()).add(str(run_id))
+
+    since = _naive(now) - timedelta(days=_DEPARTURE_DAYS)
+    departed = await db.execute(
+        select(EntityObservation.entity_key, func.count(EntityObservation.id))
+        .where(
+            EntityObservation.source == "profile",
+            EntityObservation.shadow.is_(False),
+            EntityObservation.entity_kind == "host",
+            or_(new_in_window(since), seen_again_in_window(since)),
+        )
+        .group_by(EntityObservation.entity_key)
+    )
+    departures: dict[int, int] = {}
+    for key, n in departed.all():
+        view = machine_of(str(key))
+        if view is not None:
+            departures[id(view)] = departures.get(id(view), 0) + int(n or 0)
+
+    parties = await db.execute(
+        select(
+            CampaignParty.machine_key,
+            Campaign.id,
+            Campaign.title,
+            Campaign.decision,
+            Campaign.last_event,
+            CampaignParty.role,
+        )
+        .join(Campaign, Campaign.id == CampaignParty.campaign_id)
+        .where(Campaign.status == campaign_svc.STATUS_ACTIVE)
+    )
+    party_rows = parties.all()
+    # The party roles of each machine in each campaign: one machine can be a
+    # party twice, once as the actor and once as a target.
+    party_roles: dict[tuple[str, int], set[str]] = {}
+    for machine_key, cid, _title, _decision, _last, role in party_rows:
+        party_roles.setdefault((str(machine_key), int(cid)), set()).add(str(role))
+    # One campaign for each machine. A campaign that waits on a decision
+    # comes before a decided one, and the newest event breaks a tie. The
+    # newest campaign alone hid an older campaign that waits, so the row
+    # named no wait while the host page did (review 2026-12-06, objects-r2).
+    newest: dict[str, tuple[tuple[bool, datetime], MachineCampaignOut]] = {}
+    for machine_key, cid, title, decision, last_event, _role in party_rows:
+        at = (decision is None, last_event or datetime.min)
+        held = newest.get(str(machine_key))
+        if held is None or at > held[0]:
+            held_roles = party_roles[(str(machine_key), int(cid))]
+            newest[str(machine_key)] = (
+                at,
+                MachineCampaignOut(
+                    id=int(cid),
+                    title=str(title),
+                    href=f"/campaigns/{int(cid)}",
+                    decision=decision,
+                    role="both" if len(held_roles) > 1 else next(iter(held_roles)),
+                ),
+            )
+    # The leads that wait on a decision, by the clause of Needs you and with
+    # the live auto-hunt setting that Needs you reads. The list counted every
+    # open lead as one neutral line, so a lead that Needs you and the host
+    # page named as waiting read as no wait on the list (walk 2026-12-06,
+    # objects-w1).
+    auto_hunt = bool(getattr(request.app.state.settings, "lead_auto_hunt", False))
+    waiting_leads = (
+        await db.execute(
+            select(Lead.id, Lead.entities_json)
+            .outerjoin(Hunt, Hunt.id == Lead.hunt_id)
+            .where(leads_store.needs_decision_clause(auto_hunt=auto_hunt))
+        )
+    ).all()
+    leads_waiting: dict[int, set[int]] = {}
+    for lead_id, entities in waiting_leads:
+        for view in _lead_machines(entities, by_ip, by_name):
+            leads_waiting.setdefault(id(view), set()).add(int(lead_id))
+
+    named = await _named_by_waiting_campaign(
+        request,
+        db,
+        [view for view in views if view.row.machine_key not in newest],
+        by_ip,
+        by_name,
+    )
+    for view in views:
+        view.waiting = len(waiting.get(id(view), ()))
+        view.leads_waiting = len(leads_waiting.get(id(view), ()))
+        view.departures = departures.get(id(view), 0)
+        found = newest.get(view.row.machine_key)
+        view.campaign = found[1] if found else named.get(id(view))
+
+
+async def _named_by_waiting_campaign(
+    request: Request,
+    db: AsyncSession,
+    views: list[_View],
+    by_ip: dict[str, _View],
+    by_name: dict[str, _View],
+) -> dict[int, MachineCampaignOut]:
+    """The campaign that waits on a true positive that names a machine with no party row.
+
+    The host page counts the true positives of a machine that a campaign with
+    no decision holds, by the membership of the investigation. The engine can
+    hold such an investigation in a campaign where the machine is no party.
+    The Hosts row read the party rows only, so the row named no campaign while
+    the host page said that the campaign waits (walk 3, objects-x3). The rule
+    is the rule of the host page: :func:`soc_ai.campaigns.threat_parts.split`
+    gives the part ``waits`` and :func:`soc_ai.campaigns.service.held` holds
+    it. A machine named by more than one such campaign gets the one with the
+    newest event. The party rule of the engine does not change.
+    """
+    from soc_ai.campaigns import threat_parts  # noqa: PLC0415 - lazy
+    from soc_ai.store.models import (  # noqa: PLC0415 - lazy
+        Campaign,
+        CampaignMember,
+        Investigation,
+    )
+
+    wanted = {id(view) for view in views}
+    if not wanted:
+        return {}
+    members = (
+        await db.execute(
+            select(CampaignMember.run_id)
+            .join(Campaign, Campaign.id == CampaignMember.campaign_id)
+            .where(
+                Campaign.status == campaign_svc.STATUS_ACTIVE,
+                Campaign.decision.is_(None),
+                CampaignMember.verdict_differs.is_(False),
+            )
+        )
+    ).all()
+    member_ids = sorted({str(run_id) for (run_id,) in members})
+    if not member_ids:
+        return {}
+    # Keep only the runs that name a wanted machine before the split. The
+    # split loads full investigation rows, so its cost grew with the members
+    # of the campaigns and not with the machines on screen (pre-deploy review
+    # 2026-12-06, named-read-cost). The part of a run does not depend on the
+    # other runs of the set, so the result does not change.
+    hits: dict[str, set[int]] = {}
+    for chunk_start in range(0, len(member_ids), 500):
+        rows = await db.execute(
+            select(
+                Investigation.id,
+                Investigation.src_ip,
+                Investigation.dest_ip,
+                Investigation.host_name,
+            ).where(Investigation.id.in_(member_ids[chunk_start : chunk_start + 500]))
+        )
+        for run_id, src, dst, host_name in rows.all():
+            hit = {id(by_ip[ip]) for ip in (src, dst) if ip and ip in by_ip}
+            if host_name and host_name.casefold() in by_name:
+                hit.add(id(by_name[host_name.casefold()]))
+            hit &= wanted
+            if hit:
+                hits[str(run_id)] = hit
+    if not hits:
+        return {}
+    parts = await threat_parts.split(db, sorted(hits), state=request.app.state)
+    held_waits = {
+        run_id: link
+        for run_id in parts.ids(threat_parts.PART_WAITS)
+        if (link := parts.links.get(run_id)) is not None and campaign_svc.held(link)
+    }
+    if not held_waits:
+        return {}
+    campaign_rows = await db.execute(
+        select(Campaign.id, Campaign.last_event).where(
+            Campaign.id.in_({link.id for link in held_waits.values()})
+        )
+    )
+    last_events: dict[int, datetime | None] = {int(cid): last for cid, last in campaign_rows.all()}
+    out: dict[int, tuple[datetime, MachineCampaignOut]] = {}
+    for run_id in sorted(held_waits):
+        link = held_waits[run_id]
+        at = last_events.get(link.id) or datetime.min
+        for key in hits.get(run_id, ()):
+            held = out.get(key)
+            if held is None or at > held[0]:
+                out[key] = (
+                    at,
+                    MachineCampaignOut(
+                        id=link.id,
+                        title=link.title,
+                        href=f"/campaigns/{link.id}",
+                        decision=None,
+                        role="named",
+                    ),
+                )
+    return {key: found for key, (_at, found) in out.items()}
+
+
+# The newest grid event of each address, kept for a short time. The read asks
+# the grid one filter for each address. On a production grid the read took 3 s
+# for 128 machines, and each load, sort and filter of the list waited on it
+# (measured 2026-11-22). One entry for one address, so a filter or a second
+# page reads only the addresses that the app does not hold. A failed read
+# keeps nothing.
+_LIVE_SORT_TTL_S = 60.0
+_LIVE_SORT_KEPT_MAX = 20_000
+_live_sort_kept: weakref.WeakKeyDictionary[Any, dict[str, tuple[float, str | None]]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+async def _newest_events_kept(
+    elastic: ElasticClient, settings: Settings, addresses: list[str]
+) -> dict[str, str]:
+    """The newest grid event of each address, from the kept answers and one read for the rest."""
+    try:
+        kept: dict[str, tuple[float, str | None]] | None = _live_sort_kept.setdefault(elastic, {})
+    except TypeError:
+        # A client that takes no weak reference. The read then keeps nothing.
+        kept = None
+    now = time.monotonic()
+    found: dict[str, str] = {}
+    need: list[str] = []
+    for ip in addresses:
+        hit = kept.get(ip) if kept is not None else None
+        if hit is not None and now - hit[0] <= _LIVE_SORT_TTL_S:
+            if hit[1] is not None:
+                found[ip] = hit[1]
+        else:
+            need.append(ip)
+    if not need:
+        return found
+    chunks = [need[i : i + _LAST_EVENTS_MAX] for i in range(0, len(need), _LAST_EVENTS_MAX)]
+    answers = await asyncio.gather(
+        *(activity_query.fetch_newest_events(elastic, settings, c) for c in chunks)
+    )
+    read: dict[str, str] = {}
+    for answer in answers:
+        read.update(answer)
+    if kept is not None:
+        if len(kept) + len(need) > _LIVE_SORT_KEPT_MAX:
+            kept.clear()
+        at = time.monotonic()
+        for ip in need:
+            # An address with no record in the window is kept too, as None.
+            kept[ip] = (at, read.get(ip))
+    found.update(read)
+    return found
+
+
+async def _read_live_last_seen(
+    views: list[_View], settings: Settings, elastic: ElasticClient
+) -> Literal["grid", "sweep"]:
+    """Set the last seen of each machine to its newest grid event, when newer.
+
+    The read the cell made for its page, made once for the list, so the sort
+    and the cell read one value. The grid down, a slow grid or a network over
+    the read size leaves the time of the last sweep, and the answer says so.
+    """
+    addresses = list(dict.fromkeys(a.ip for v in views for a in v.members))
+    if not addresses:
+        return "grid"
+    if len(addresses) > _LIVE_SORT_MAX:
+        return "sweep"
+    try:
+        async with asyncio.timeout(min(settings.webui_grid_timeout_s, _LIVE_SORT_TIMEOUT_S)):
+            answer = await _newest_events_kept(elastic, settings, addresses)
+    except Exception:
+        # A read path. The list answers from the store, and the answer says
+        # which value it sorted on.
+        return "sweep"
+    newest: dict[str, datetime] = {}
+    for ip, stamp in answer.items():
+        try:
+            at = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        newest[ip] = _naive(at)
+    for view in views:
+        seen = [newest[a.ip] for a in view.members if a.ip in newest]
+        if not seen:
+            continue
+        live = max(seen)
+        if view.last_seen is None or live >= view.last_seen:
+            view.last_seen = live
+            view.last_seen_from = "grid"
+    return "grid"
 
 
 # ---------------------------------------------------------------------------
@@ -813,8 +1242,12 @@ def _keep(view: _View, filters: _Filters) -> bool:
     if not _yes(filters.conflict, view.conflict):
         return False
     # The search box ignores the activity filter: a machine an analyst names
-    # must be found whether or not it talked this window.
-    return not (filters.activity == "active" and not filters.q and view.events <= 0)
+    # must be found whether or not it talked this window. A machine with work
+    # is not quiet: the default list hid a machine with an open lead, a
+    # campaign and a true positive that waits (walk 2026-11-23, O2). The work
+    # counts are on the view only after _attach_findings and _attach_attention.
+    quiet = view.events <= 0 and not view.holds_work
+    return not (filters.activity == "active" and not filters.q and quiet)
 
 
 def _sort_value(view: _View, sort: str) -> Any:
@@ -833,6 +1266,11 @@ def _sort_value(view: _View, sort: str) -> Any:
         return view.first_seen
     if sort == "findings":
         return (view.confirmed, view.open_leads)
+    if sort == "attention":
+        # True positives that wait, then open leads, then departures, then a
+        # campaign. A machine with none of them sorts last.
+        key = (view.waiting, view.open_leads, view.departures, int(view.campaign is not None))
+        return key if any(key) else None
     return view.last_seen
 
 
@@ -919,6 +1357,13 @@ def _row_out(view: _View) -> MachineRowOut:
         ),
         build_error=view.build_error if view.broken else None,
         findings=MachineFindingsOut(confirmed=view.confirmed, open_leads=view.open_leads),
+        true_positives=MachineCountOut(count=view.confirmed, days=_FINDINGS_DAYS),
+        open_leads=MachineCountOut(count=view.open_leads),
+        waiting=MachineCountOut(count=view.waiting),
+        leads_waiting=MachineCountOut(count=view.leads_waiting),
+        departures=MachineCountOut(count=view.departures, days=_DEPARTURE_DAYS),
+        campaign=view.campaign,
+        last_seen_from=view.last_seen_from,
     )
 
 
@@ -944,6 +1389,7 @@ async def list_machines(
     limit: int = Query(_DEFAULT_LIMIT, ge=1, le=_MAX_LIMIT),
     offset: int = Query(0, ge=0),
     settings: Settings = Depends(get_settings_dep),
+    elastic: ElasticClient = Depends(get_elastic),
 ) -> MachineListOut:
     """One row per machine, searched, filtered, sorted and paged.
 
@@ -953,6 +1399,16 @@ async def list_machines(
     first and by the requested column inside a tier. Every column sorts in both
     directions and nulls sort last. An unknown filter value is a 422 that
     names the legal values.
+
+    The default ``activity=active`` hides a quiet machine. A quiet machine has
+    no events, no true positive that waits, no open lead and no active campaign.
+
+    ``attention`` orders the true positives that wait, then the open leads,
+    then the departures of 7 days, then the campaigns. The ``last_seen`` sort
+    reads the newest grid event of each machine, the value the cell shows. The
+    cell printed the newer of a grid read and the stored value while the
+    server sorted on the stored value, so "16h ago" stood above "now" (study
+    2026-11-22, C14).
     """
     sort_key = _check("sort", sort, _SORTS) or "last_seen"
     direction = _check("dir", dir, _DIRS) or _DEFAULT_DIR[sort_key]
@@ -970,6 +1426,7 @@ async def list_machines(
     async with request.app.state.db_sessionmaker() as db:
         views = await _estate(db, knobs)
         await _attach_findings(db, views, knobs.now)
+        await _attach_attention(request, db, views, knobs.now)
     filters.role = _check_role(role, views)
     kept: list[_View] = []
     for view in views:
@@ -980,6 +1437,9 @@ async def list_machines(
             if view.search_rank is None:
                 continue
         kept.append(view)
+    source: Literal["grid", "sweep"] | None = None
+    if sort_key == "last_seen":
+        source = await _read_live_last_seen(kept, settings, elastic)
     ordered = _sorted(kept, sort_key, direction, by_rank=filters.q is not None)
     page = ordered[offset : offset + limit]
     return MachineListOut(
@@ -989,6 +1449,7 @@ async def list_machines(
         offset=offset,
         sort=sort_key,
         dir=direction,
+        last_seen_source=source,
     )
 
 
@@ -1015,7 +1476,13 @@ async def machine_summary(
     scope = _check("activity", activity, _ACTIVITY) or "all"
     knobs = _knobs(settings)
     async with request.app.state.db_sessionmaker() as db:
-        views = [v for v in await _estate(db, knobs) if _keep(v, _Filters(activity=scope))]
+        views = await _estate(db, knobs)
+        if scope == "active":
+            # The quiet filter keeps a machine with work, so the menus read
+            # the same work counts as the list.
+            await _attach_findings(db, views, knobs.now)
+            await _attach_attention(request, db, views, knobs.now)
+        views = [v for v in views if _keep(v, _Filters(activity=scope))]
         last_run = await last_finished_sweep(db)
     last_sweep = last_run.finished_at if last_run is not None else None
     roles: dict[str, int] = {}
@@ -1054,6 +1521,7 @@ async def machine_summary(
         build_failed=sum(1 for view in views if view.broken and view.build_error is not None),
         last_sweep_at=_ts(last_sweep),
         stale_hours=stale_hours,
+        lookback_days=max(1, int(getattr(settings, "dossier_lookback_days", 14))),
     )
 
 

@@ -2,11 +2,11 @@
 // Each alert took two clicks: close the drawer, then Open report on the next
 // row. The drawer now has "Next" and the j and down arrow keys. The list
 // stays as it is. The negative control: at the end of the list Next is off.
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../lib/toast';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AlertGroup } from '../lib/types';
+import type { AlertGroup, Investigation as Inv } from '../lib/types';
 
 vi.mock('../lib/api', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../lib/api')>();
@@ -23,6 +23,7 @@ vi.mock('../lib/api', async (importOriginal) => {
     getNotifications: vi.fn(),
     getHealth: vi.fn(),
     listSavedViews: vi.fn(),
+    cancelHunt: vi.fn(),
   };
 });
 vi.mock('../lib/notifications', async (importOriginal) => ({
@@ -34,6 +35,7 @@ vi.mock('../lib/notifications', async (importOriginal) => ({
 }));
 
 import {
+  cancelHunt,
   getAlertGroupEvents,
   getAlerts,
   getAutoTriageStatus,
@@ -99,23 +101,61 @@ describe('the next-alert control', () => {
     expect(nextReportAfter(GROUPS, 'other', null)).toBeNull();
   });
 
-  it('opens the next report from the Next button and from the j key', async () => {
+  // triage-5: Next and Previous walk every row. The list sorts the
+  // untriaged Rule 2 first, so it is the row before Rule 1. A row with no
+  // investigation shows as a group in the drawer, and nothing starts until
+  // Investigate.
+  it('walks onto a row with no investigation, and back onto the report', async () => {
+    mount('inv-1');
+    await screen.findByText('Rule 3');
+    const prev = await screen.findByTestId('drawer-prev');
+    expect(prev.getAttribute('title')).toContain('Open the previous alert: Rule 2.');
+    expect(screen.getByTestId('drawer-position').textContent).toBe('2 of 3');
+    fireEvent.click(prev);
+    const peek = await screen.findByTestId('group-peek');
+    expect(within(peek).getByTestId('group-peek-title').textContent).toBe('Rule 2');
+    expect(within(peek).getByText('soc-ai has not investigated this alert group.')).toBeTruthy();
+    expect(screen.getByTestId('drawer-position').textContent).toBe('1 of 3');
+    expect(screen.getByTestId('drawer-prev')).toBeDisabled();
+    // Negative control: the walk starts nothing.
+    expect(getRepresentative).not.toHaveBeenCalled();
+    vi.mocked(getInvestigation).mockClear();
+    fireEvent.click(screen.getByTestId('drawer-next'));
+    await waitFor(() => expect(getInvestigation).toHaveBeenCalledWith('inv-1'));
+    // The list stays: every row is still on screen.
+    expect(screen.getAllByText('Rule 3').length).toBeGreaterThan(0);
+  });
+
+  it('starts the investigation of the group from its Investigate', async () => {
+    vi.mocked(getRepresentative).mockReturnValue(new Promise(() => {}));
+    mount('inv-1');
+    await screen.findByText('Rule 3');
+    fireEvent.click(await screen.findByTestId('drawer-prev'));
+    fireEvent.click(await screen.findByTestId('group-peek-investigate'));
+    await waitFor(() => expect(getRepresentative).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(getRepresentative).mock.calls[0][0].name).toBe('Rule 2');
+  });
+
+  it('opens the next report from the Next button', async () => {
     mount('inv-1');
     await screen.findByText('Rule 3');
     const next = await screen.findByTestId('drawer-next');
     expect(next.getAttribute('title')).toContain('Open the next alert: Rule 3.');
     fireEvent.click(next);
     await waitFor(() => expect(getInvestigation).toHaveBeenCalledWith('inv-3'));
-    // The list stays: every row is still on screen.
-    expect(screen.getByText('Rule 1')).toBeTruthy();
-    expect(screen.getByText('Rule 2')).toBeTruthy();
   });
 
   it('control: at the end of the list Next is off and j does nothing', async () => {
     mount('inv-3');
-    await screen.findByText('Rule 3');
+    // The row, and the head of the drawer while its read runs (triage-x12).
+    await screen.findAllByText('Rule 3');
     const next = await screen.findByTestId('drawer-next');
     expect(next).toBeDisabled();
+    // One term for one thing: the row control reads "Open investigation", so
+    // the hover text names an investigation too (review of the design
+    // refresh, R36).
+    expect(next).toHaveAttribute('title', 'This is the last alert group of the list.');
+    expect(next.getAttribute('title')).not.toMatch(/report/i);
     vi.mocked(getInvestigation).mockClear();
     await act(async () => {
       fireEvent.keyDown(window, { key: 'j' });
@@ -123,15 +163,85 @@ describe('the next-alert control', () => {
     expect(getInvestigation).not.toHaveBeenCalled();
   });
 
-  it('opens the next report on the down arrow', async () => {
+  it('walks with the arrow keys onto the group and back', async () => {
     mount('inv-1');
     await screen.findByText('Rule 3');
     await screen.findByTestId('drawer-next');
     // The drawer's key listener attaches in an effect of the report render.
     flushEffects();
     await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowUp' });
+    });
+    expect(await screen.findByTestId('group-peek')).toBeTruthy();
+    flushEffects();
+    vi.mocked(getInvestigation).mockClear();
+    await act(async () => {
       fireEvent.keyDown(window, { key: 'ArrowDown' });
     });
+    await waitFor(() => expect(getInvestigation).toHaveBeenCalledWith('inv-1'));
+  });
+});
+
+// Review of the design refresh, X5. The busy state of the drawer Cancel named
+// no investigation. After Next, the Cancel of B read "Cancelling" and took no
+// press until the cancel of A answered.
+describe('the drawer Cancel after Next', () => {
+  const running = (id: string): Inv =>
+    ({
+      id,
+      groupId: `ev-${id}`,
+      name: id === 'inv-1' ? 'Rule 1' : 'Rule 3',
+      kind: 'suricata',
+      host: '192.0.2.1',
+      ip: '198.51.100.7',
+      verdict: 'untriaged',
+      conf: 0,
+      rationale: '',
+      summary: [],
+      status: 'investigating',
+      elapsedLabel: '10s',
+      actions: [],
+      timeline: [],
+      nodes: [],
+      edges: [],
+      seedChat: [],
+    }) as Inv;
+  type Waiting = { resolve: (v: unknown) => void; reject: (e: unknown) => void };
+  let cancels: Waiting[] = [];
+  // The Cancel moved from the strip of the drawer to the running block of
+  // the brief (triage-1), and names what it stops.
+  const cancel = () => screen.getByRole('button', { name: /^(Cancel the investigation|Cancelling)$/ });
+
+  beforeEach(() => {
+    cancels = [];
+    vi.mocked(getInvestigation).mockImplementation((id: string) => Promise.resolve(running(id)));
+    vi.mocked(cancelHunt).mockImplementation(
+      () => new Promise((resolve, reject) => { cancels.push({ resolve, reject }); }) as never,
+    );
+  });
+
+  it('frees the Cancel of B while the cancel of A is on its way', async () => {
+    mount('inv-1');
+    await waitFor(() => expect(cancel()).toBeEnabled());
+    fireEvent.click(cancel());
+    expect(cancelHunt).toHaveBeenCalledWith('inv-1');
+    expect(cancel()).toHaveTextContent('Cancelling');
+    await act(async () => { fireEvent.click(screen.getByTestId('drawer-next')); });
     await waitFor(() => expect(getInvestigation).toHaveBeenCalledWith('inv-3'));
+    await waitFor(() => expect(cancel()).toHaveTextContent(/^Cancel the investigation$/));
+    expect(cancel()).toBeEnabled();
+    fireEvent.click(cancel());
+    expect(vi.mocked(cancelHunt).mock.calls.map((c) => c[0])).toEqual(['inv-1', 'inv-3']);
+  });
+
+  it('NEGATIVE CONTROL: the Cancel of the shown investigation waits on its answer', async () => {
+    mount('inv-1');
+    await waitFor(() => expect(cancel()).toBeEnabled());
+    fireEvent.click(cancel());
+    expect(cancel()).toHaveTextContent('Cancelling');
+    expect(cancel()).toBeDisabled();
+    await act(async () => cancels[0].resolve({ ok: true }));
+    await waitFor(() => expect(cancel()).toHaveTextContent(/^Cancel the investigation$/));
+    expect(cancel()).toBeEnabled();
   });
 });

@@ -2,7 +2,7 @@ import { ChevronRight, Copy, Key, ShieldAlert, Users } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { ReactNode } from 'react';
-import { ApplyBadge, RoleChip, SourceBadge, StatusTag } from '../components/Badges';
+import { ApplyBadge, RoleChip, SourceBadge } from '../components/Badges';
 import { NumberField, Select, Toggle } from '../components/Controls';
 import { ManagedList } from '../components/ManagedList';
 import { SectionTitle } from '../components/Panel';
@@ -22,6 +22,10 @@ import { DetectionTuningPanel } from './DetectionTuningPanel';
 import { AboutPanel } from './AboutPanel';
 import { MaintenancePanel } from './MaintenancePanel';
 import { RunbooksPanel } from './RunbooksPanel';
+import { Button } from '../components/ui/Button';
+import { StateChip } from '../components/ui/Chip';
+import { PageHeader } from '../components/ui/PageHeader';
+import { pageFrame } from '../components/ui/PageFrame';
 import { addInternalIdentifier, clearSetting, createUser, dismissIdentifier, getAgentTools, getApiKeys, getConfig, getDataSources, getDiscoveryScan, getGatewayModels, getInternalIdentifiers, getMe, getModelBattery, getModelFitness, listDangerSettings, listUsers, mintToken, reembedRunbooks, removeIdentifier, resetUserPassword, revokeToken, saveDangerSetting, setIdentifierActive, setSetting, setUserRole, startModelBattery, startDiscoveryScan, testConnection, toggleUserDisabled, verifyAuditChain } from '../lib/api';
 import { AUDIT_VERIFY_DAYS, ApiError, isRequestTimeout } from '../lib/api';
 import type { BatteryRecommendation, ModelBatteryStatus } from '../lib/api';
@@ -42,8 +46,10 @@ import {
   keyToDay1,
   keyToSectionId,
   keyToSectionTitle,
+  parentTitle,
 } from '../lib/configLayout';
 import { utcTimesInText } from '../lib/timeRange';
+import { pageScrollKey, usePageScroll } from '../lib/pageScroll';
 
 /** Nearest scrollable ancestor (the AppShell's overflow-y-auto content pane). */
 function scrollContainerOf(el: HTMLElement): HTMLElement | null {
@@ -91,7 +97,7 @@ function CollapsibleConfigSection({
   // (a Scan-now / Mint-token button) sits OUTSIDE the toggle button so we never
   // nest a <button> inside a <button> (invalid HTML).
   return (
-    <div id={id} className={className ?? 'mb-[22px] scroll-mt-16'}>
+    <div id={id} className={className ?? 'mb-6 scroll-mt-16'}>
       <SectionTitle
         right={
           <>
@@ -126,9 +132,9 @@ function CollapsibleConfigSection({
 // grade yet (or after a probe error) it shows only the button, never an error —
 // the check is advisory and NEVER blocks Apply.
 const _FITNESS_STYLE: Record<string, { bg: string; fg: string; label: string }> = {
-  pass: { bg: '#12b76a22', fg: '#12b76a', label: 'fit' },
-  degraded: { bg: '#f79f0022', fg: '#f79009', label: 'degraded' },
-  fail: { bg: '#f0443822', fg: '#f04438', label: 'unfit' },
+  pass: { bg: 'rgb(var(--success) / 0.13)', fg: 'rgb(var(--success))', label: 'fit' },
+  degraded: { bg: 'rgb(var(--sev-high) / 0.13)', fg: 'rgb(var(--sev-high))', label: 'degraded' },
+  fail: { bg: 'rgb(var(--danger) / 0.13)', fg: 'rgb(var(--danger))', label: 'unfit' },
 };
 
 /** Host out of a served_backend api_base ("https://gw.lan:4000/v1" → "gw.lan:4000").
@@ -253,14 +259,18 @@ function ModelFitnessChip({
   onCheck: () => void;
 }) {
   const view = fitness ? _fitnessView(fitness) : null;
+  // The fitness line reads from the left under the model select: chip,
+  // sentence, button. A right-aligned stack broke apart at 1100 px, with the
+  // sentence in a narrow block between the chip and the button (review
+  // 2026-12-06, shell-w4).
   return (
-    <div className="flex flex-col items-end gap-0.5">
-    <div className="flex items-center gap-2">
-      {loading && !view && <span className="text-[11px] text-faint"><LoadingInline size={10}>Checking fitness</LoadingInline></span>}
+    <div data-testid="fitness-line" className="flex flex-col items-start gap-0.5">
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      {loading && !view && <span className="text-micro text-faint"><LoadingInline size={10}>Checking fitness</LoadingInline></span>}
       {!loading && staged && (
         <span
           data-testid="fitness-staged"
-          className="text-[11px] text-faint"
+          className="text-micro text-faint"
           title="The fitness check grades the investigation model that is running. Apply the model change first. Then check fitness."
         >
           Apply the change to check fitness
@@ -269,7 +279,7 @@ function ModelFitnessChip({
       {view && (
         <span
           data-testid="fitness-chip"
-          className={`rounded px-1.5 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide${
+          className={`rounded-chip px-1.5 py-0.5 text-micro font-semibold${
             view.colors ? '' : ' bg-surface-3 text-dim'
           }`}
           style={view.colors}
@@ -279,14 +289,14 @@ function ModelFitnessChip({
         </span>
       )}
       {loading && view && (
-        <span data-testid="fitness-checking" className="text-[11px] text-faint">
+        <span data-testid="fitness-checking" className="text-micro text-faint">
           checking
         </span>
       )}
       {!loading && view && view.detail && (
         <span
           data-testid="fitness-detail"
-          className="max-w-[190px] break-words text-[11px] text-dim"
+          className="max-w-[60ch] break-words text-meta text-dim"
           title={view.title}
         >
           {view.detail}
@@ -295,28 +305,23 @@ function ModelFitnessChip({
       {!loading && view && view.stale && (
         <span
           data-testid="fitness-stale"
-          className="text-[11px] text-faint"
+          className="text-micro text-faint"
           title="This is the last measured verdict. No probe ran this time."
         >
           {view.stale}
         </span>
       )}
       {!loading && view && view.age && (
-        <span className="text-[11px] text-faint" title="This fitness result comes from the daily cache. Select Check fitness to measure the model again.">
+        <span className="text-micro text-faint" title="This fitness result comes from the daily cache. Select Check fitness to measure the model again.">
           {view.age}
         </span>
       )}
-      <button
-        type="button"
-        className="rounded border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-medium hover:bg-surface-3 transition-colors disabled:opacity-50"
-        onClick={onCheck}
-        disabled={loading || staged}
-      >
+      <Button onClick={onCheck} disabled={loading || staged}>
         Check fitness
-      </button>
+      </Button>
     </div>
       {!loading && error && (
-        <span data-testid="fitness-error" role="status" className="max-w-[420px] text-[11px] text-danger">
+        <span data-testid="fitness-error" role="status" className="max-w-[420px] text-micro text-danger">
           The fitness check did not finish. {error}
         </span>
       )}
@@ -342,6 +347,10 @@ const SETTING_KEYWORDS: Record<string, string> = {
   analyst_model: 'model battery fitness check investigation analyst',
 };
 
+/** A setting whose control is a block of several lines. Its control takes
+ *  the whole width of the row under the help. */
+const WIDE_CONTROL_KEYS = new Set(['analyst_model']);
+
 /** A setting value in a sentence: on/off for a switch, "empty" for "". */
 function showValue(v: boolean | number | string | null | undefined): string {
   if (typeof v === 'boolean') return v ? 'on' : 'off';
@@ -349,11 +358,13 @@ function showValue(v: boolean | number | string | null | undefined): string {
   return String(v);
 }
 
-/** The Diagnostics header chips, FAIL first. */
-const DOCTOR_CHIPS: { grade: 'FAIL' | 'WARN' | 'INFO'; color: string; border: string; wash: string }[] = [
-  { grade: 'FAIL', color: '#f04438', border: 'rgba(240,68,56,.45)', wash: 'rgba(240,68,56,.14)' },
-  { grade: 'WARN', color: '#f5a623', border: 'rgba(245,166,35,.45)', wash: 'rgba(245,166,35,.16)' },
-  { grade: 'INFO', color: '#8b949e', border: 'rgba(139,148,158,.45)', wash: 'rgba(139,148,158,.14)' },
+/** The Diagnostics header chips, FAIL first. Each has the wash of its
+ *  StateChip tone and no border. A pressed chip adds a ring. Whole literal
+ *  strings, because Tailwind reads this file to build its CSS. */
+const DOCTOR_CHIPS: { grade: 'FAIL' | 'WARN' | 'INFO'; tone: string }[] = [
+  { grade: 'FAIL', tone: 'bg-danger/[0.08] text-danger' },
+  { grade: 'WARN', tone: 'bg-warn/[0.12] text-warn' },
+  { grade: 'INFO', tone: 'bg-dim/[0.12] text-text-2' },
 ];
 
 /** How long an "Applied N changes." notice stays on the sticky bar. */
@@ -425,21 +436,21 @@ function ModelBatteryPanel({
   const configs = battery?.total ?? 4;
   const calls = configs * BATTERY_CALLS_PER_CONFIG;
   return (
-    <div className="flex flex-col items-end gap-1">
+    <div className="flex flex-col items-start gap-1">
       {confirm && (
         <div
           role="group"
           aria-label="Confirm the model battery"
           data-testid="battery-confirm"
           onKeyDown={(e) => { if (e.key === 'Escape') setConfirm(null); }}
-          className="flex max-w-[420px] flex-wrap items-center justify-end gap-2 rounded border border-border bg-surface-2 px-2 py-1.5"
+          className="flex max-w-[420px] flex-wrap items-center gap-2 rounded-chip border border-border bg-surface-2 px-2 py-1.5"
         >
-          <span className="text-[11px] leading-[1.45] text-text-2">
+          <span className="text-micro leading-[1.45] text-text-2">
             The model battery makes {calls} calls to the model: {configs} configurations, {BATTERY_CALLS_PER_CONFIG}{' '}
             calls each. It takes minutes on a slow backend. A battery has no cancel.
           </span>
-          <button
-            type="button"
+          <Button
+            variant="primary"
             autoFocus
             onClick={() => {
               const which = confirm;
@@ -447,32 +458,22 @@ function ModelBatteryPanel({
               if (which === 'all') onRunAll();
               else onRun();
             }}
-            className="rounded border border-accent px-2 py-0.5 text-[11px] font-semibold text-accent hover:bg-accent/10"
           >
             Start the battery
-          </button>
-          <button
-            type="button"
-            onClick={() => setConfirm(null)}
-            className="rounded border border-border px-2 py-0.5 text-[11px] font-medium text-dim hover:text-text"
-          >
+          </Button>
+          <Button variant="quiet" onClick={() => setConfirm(null)}>
             Cancel
-          </button>
+          </Button>
         </div>
       )}
-      <div className="flex items-center gap-2">
-        {running && (
-          <span className="text-[11px] text-faint">
-            Model battery: {battery?.current_config ?? 'starting'} · {(battery?.completed ?? 0) + 1} of{' '}
-            {battery?.total ?? 4}
-          </span>
-        )}
-        {!running && result?.configs && battery?.stored_at && (
-          <span className="text-[11px] text-faint">{_batteryAge(battery.stored_at)}</span>
-        )}
-        <button
-          type="button"
-          className="rounded border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-medium hover:bg-surface-3 transition-colors disabled:opacity-50"
+      {/* The quiet buttons lead the row, and the row moves left by their
+          padding, so their words line up with the help above them. The
+          state of a battery follows the buttons. */}
+      <div data-testid="battery-actions" className="-ml-3 flex flex-wrap items-center gap-2">
+        {/* The two battery starts are quiet, so Check fitness reads as the
+            first control of the model (review 2026-12-05, Settings). */}
+        <Button
+          variant="quiet"
           onClick={() => setConfirm('battery')}
           disabled={running || demo || staged || confirm !== null}
           title={
@@ -484,10 +485,9 @@ function ModelBatteryPanel({
           }
         >
           Run the model battery
-        </button>
-        <button
-          type="button"
-          className="rounded border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-medium hover:bg-surface-3 transition-colors disabled:opacity-50"
+        </Button>
+        <Button
+          variant="quiet"
           onClick={() => setConfirm('all')}
           disabled={running || demo || staged || confirm !== null}
           title={
@@ -499,10 +499,19 @@ function ModelBatteryPanel({
           }
         >
           Check fitness and run the battery
-        </button>
+        </Button>
+        {running && (
+          <span className="text-micro text-faint">
+            Model battery: {battery?.current_config ?? 'starting'} · {(battery?.completed ?? 0) + 1} of{' '}
+            {battery?.total ?? 4}
+          </span>
+        )}
+        {!running && result?.configs && battery?.stored_at && (
+          <span className="text-micro text-faint">{_batteryAge(battery.stored_at)}</span>
+        )}
       </div>
       {!running && result?.configs && (
-        <table className="text-[11px] text-dim">
+        <table className="text-micro text-dim">
           <tbody>
             {result.configs.map((c) => {
               const label = c.tool_choice_required ? `${c.output_mode}+required` : c.output_mode;
@@ -532,8 +541,8 @@ function ModelBatteryPanel({
       {!running && result?.recommendation && recApplied === 'live' && (
         <span
           data-testid="battery-match"
-          className={`text-[11px] ${oldResult ? '' : 'text-success'}`}
-          style={oldResult ? { color: '#f5a623' } : undefined}
+          className={`text-micro ${oldResult ? '' : 'text-success'}`}
+          style={oldResult ? { color: 'rgb(var(--warn))' } : undefined}
           title={result.recommendation.reason}
         >
           {oldResult ? '' : '✓ '}The current settings match the {result.recommendation.config} recommendation
@@ -542,32 +551,30 @@ function ModelBatteryPanel({
         </span>
       )}
       {!running && result?.recommendation && recApplied === 'staged' && (
-        <span data-testid="battery-match" className="text-[11px] text-faint" title={result.recommendation.reason}>
+        <span data-testid="battery-match" className="text-micro text-faint" title={result.recommendation.reason}>
           The {result.recommendation.config} recommendation is staged. It is not saved yet. Select Apply changes below to save it.
         </span>
       )}
       {!running && result?.recommendation && recApplied === 'none' && (
-        <div className="flex items-center gap-2 rounded border border-border bg-surface-2 px-2 py-1">
-          <span className="max-w-[260px] text-[11px] text-text" title={result.recommendation.reason}>
+        <div className="flex items-center gap-2 rounded-chip border border-border bg-surface-2 px-2 py-1">
+          <span className="max-w-[260px] text-micro text-text" title={result.recommendation.reason}>
             {result.recommendation.reason}
           </span>
-          <button
-            type="button"
-            className="rounded border border-accent px-2 py-0.5 text-[11px] font-semibold text-accent hover:bg-accent/10 transition-colors"
+          <Button
             onClick={() => onApply(result.recommendation!)}
             title="Apply stages these values into the pending config edits. Select Apply changes below to save them."
           >
             Apply
-          </button>
+          </Button>
         </div>
       )}
       {!running && battery?.error && (
-        <span className="max-w-[280px] break-words text-[11px] text-danger" title={battery.error}>
+        <span className="max-w-[280px] break-words text-micro text-danger" title={battery.error}>
           The model battery failed: {battery.error}
         </span>
       )}
       {!running && startError && (
-        <span className="max-w-[280px] break-words text-[11px] text-danger" title={startError}>
+        <span className="max-w-[280px] break-words text-micro text-danger" title={startError}>
           The model battery could not start: {startError}
         </span>
       )}
@@ -1048,6 +1055,17 @@ export function Config() {
       : validId(storedSection)
         ? storedSection
         : (flatSections[0]?.id ?? '');
+  // The place of the page on Back, by address (seams Y6). A click in the
+  // nav writes the section into the hash, so the hash names the section
+  // that the page shows and is part of the place. The key reads the
+  // address only: the layout that resolves a section loads later, and the
+  // place of the open must be the place of the Back. A sub-anchor such as
+  // #rag-reembed stays an anchor.
+  const pageScrollRef = usePageScroll(
+    !!data && !!effectiveId,
+    pageScrollKey(location.pathname, `${location.search}${location.hash}`),
+    { hashIsPlace: !hashId || validId(hashId) },
+  );
   // A section change also ends an "Applied N changes." notice (RC13). The
   // notice is about the edits just saved, not about the section now on screen.
   useEffect(() => {
@@ -1584,7 +1602,7 @@ export function Config() {
             onChange={(v) => stage(s.key, String(v), serverStr)}
           />
           {isAutoAckThreshold && !thresholdEnabled && (
-            <div className="text-[11px] text-faint mt-1">This value applies if auto-acknowledge is on</div>
+            <div className="text-micro text-faint mt-1">This value applies if auto-acknowledge is on</div>
           )}
         </div>
       );
@@ -1616,7 +1634,7 @@ export function Config() {
         ? gatewayModels
         : [current, ...gatewayModels];
       control = (
-        <div className="flex flex-col items-end gap-1.5">
+        <div className="flex flex-col items-start gap-2">
           <Select
             value={current}
             options={options}
@@ -1678,7 +1696,7 @@ export function Config() {
               defaultValue={current}
               placeholder="custom model id"
               onChange={(e) => stage(s.key, e.target.value, serverStr)}
-              className="w-[200px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-[12.5px] text-text outline-none focus:border-accent"
+              className="w-[200px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent"
             />
           )}
         </div>
@@ -1688,12 +1706,12 @@ export function Config() {
       // the same fitness chip: it grades the applied id, so a typed id gets its
       // check once it is applied.
       control = (
-        <div className="flex flex-col items-end gap-1.5">
+        <div className="flex flex-col items-start gap-2">
           <input
             key={`${s.key}-${formNonce}`}
             defaultValue={stagedStr(s.key, serverStr)}
             onChange={(e) => stage(s.key, e.target.value, serverStr)}
-            className="w-[200px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-[12.5px] text-text outline-none focus:border-accent"
+            className="w-[200px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent"
           />
           <ModelFitnessChip
             fitness={fitness}
@@ -1722,14 +1740,17 @@ export function Config() {
           defaultValue={stagedStr(s.key, serverStr)}
           aria-label={s.label || s.key}
           onChange={(e) => stage(s.key, e.target.value, serverStr)}
-          className="w-[200px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-[12.5px] text-text outline-none focus:border-accent"
+          className="w-[200px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent"
         />
       );
     }
+    const wide = WIDE_CONTROL_KEYS.has(s.key);
     return (
-      <div className="flex flex-col items-end gap-1">
+      <div className={`flex flex-col gap-1 ${wide ? 'items-start' : 'items-end'}`}>
         {control}
-        {err && <span className="max-w-[220px] text-right text-[11px] text-danger">{err}</span>}
+        {err && (
+          <span className={`max-w-[220px] text-micro text-danger${wide ? '' : ' text-right'}`}>{err}</span>
+        )}
       </div>
     );
   };
@@ -1866,12 +1887,12 @@ export function Config() {
   // the chain" rather than "newest" for exactly that reason.
   const auditChainColor = (result: AuditChainVerifyResult): string =>
     !result.ok
-      ? '#f04438'
+      ? 'rgb(var(--danger))'
       : result.capped
-        ? '#f5a623'
+        ? 'rgb(var(--warn))'
         : result.epochs > 1
-          ? '#f5a623'
-          : '#12b76a';
+          ? 'rgb(var(--warn))'
+          : 'rgb(var(--success))';
 
   const auditChainPrefix = (result: AuditChainVerifyResult): string =>
     !result.ok ? '✗' : result.capped ? '⚠' : result.epochs > 1 ? '⚠' : '✓';
@@ -1963,32 +1984,31 @@ export function Config() {
               <time>" would be the same false all-clear in one line. */}
           {scanDegraded && (
             <span data-testid="identifier-scan-degraded-tag">
-              <StatusTag color="#d29922" label="Scan degraded" />
+              <StateChip tone="waits">Scan degraded</StateChip>
             </span>
           )}
           {idents?.last_scan?.last_scan && !scanInFlight && (
-            <span className="text-[11px] text-faint">
+            <span className="text-micro text-faint">
               last scan: <UtcTime iso={idents.last_scan.last_scan} />
             </span>
           )}
-          <button
+          <Button
             onClick={runScanNow}
             disabled={scanInFlight}
-            className="inline-flex items-center gap-1.5 rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-text hover:border-accent disabled:opacity-60 disabled:cursor-not-allowed"
           >
             {scanInFlight && <Spinner size={11} />}
             {scanInFlight ? 'Scanning' : 'Scan now'}
-          </button>
+          </Button>
         </div>
       }
     >
-      <div className="mb-2.5 text-[12px] text-dim">
+      <div className="mb-2.5 text-meta text-dim">
         soc-ai learns these redaction identifiers from your data. You confirm them here. soc-ai
         strips an internal domain suffix and a bare hostname from a payload before any cloud second
         opinion. On means soc-ai uses the identifier to redact and classify. Off means soc-ai
         ignores the identifier. Reserved defaults stay on.
       </div>
-      <div className="mb-2.5 text-[12px] text-dim">
+      <div className="mb-2.5 text-meta text-dim">
         <strong>Dismiss</strong> a suggestion you do not want. soc-ai removes a dismissed suggestion
         from the list permanently. An identifier that is off stays in the list and stays unused. Add a
         dismissed identifier again by hand to restore it.
@@ -1997,10 +2017,10 @@ export function Config() {
       {scanDegraded && (
         <div
           data-testid="identifier-scan-degraded"
-          className="mb-2.5 rounded-card border border-warn/30 bg-warn/[0.06] px-3.5 py-2.5"
+          className="mb-2.5 rounded-panel border border-warn/30 bg-warn/[0.06] px-3.5 py-2.5"
         >
-          <StatusTag color="#d29922" label="Scan degraded" />
-          <div className="mt-1 text-[12px] leading-[1.5] text-text-2">
+          <StateChip tone="waits">Scan degraded</StateChip>
+          <div className="mt-1 text-meta leading-[1.5] text-text-2">
             The last scan hit {plural(scanErrors.length, 'error')} and could not read all of your
             data. The lists below are incomplete. A suffix, hostname or subnet that is missing here
             may be one the scan never saw. A second scan runs the same queries. Start with the
@@ -2010,7 +2030,7 @@ export function Config() {
               as well as grid ones ("no internal CIDRs configured; cannot scope
               internal source"), and a bare count sends the operator off to wait
               on Security Onion for something Security Onion will never fix. */}
-          <ul className="mt-1.5 space-y-0.5 text-[11.5px] text-dim">
+          <ul className="mt-1.5 space-y-0.5 text-meta text-dim">
             {scanErrors.slice(0, SHOWN_ERRORS).map((e, i) => (
               <li key={i} className="break-all font-mono" title={e}>
                 {e}
@@ -2025,7 +2045,7 @@ export function Config() {
         </div>
       )}
 
-      {identError && <div className="mb-2 text-[12px] text-danger">{identError}</div>}
+      {identError && <div className="mb-2 text-meta text-danger">{identError}</div>}
 
       {idents == null && !identError ? (
         <LoadingState label="Loading internal identifiers" />
@@ -2051,7 +2071,7 @@ export function Config() {
           return (
             <div key={kind}>
               {meta[kind].hint && (
-                <div className="mb-1.5 mt-1 text-[11.5px] text-faint">{meta[kind].hint}</div>
+                <div className="mb-1.5 mt-1 text-meta text-faint">{meta[kind].hint}</div>
               )}
               <ManagedList
                 title={meta[kind].title}
@@ -2082,12 +2102,12 @@ export function Config() {
   // 400s) — until then it renders disabled with the hint.
   const ragEmbedModelApplied = String(findSetting('rag_embed_model')?.value ?? '').trim() !== '';
   const ragReembedSection = (
-    <div id="rag-reembed" className="mb-[22px] -mt-2.5">
-      <div className="rounded-card border border-border bg-surface-1 px-[15px] py-[13px]">
+    <div id="rag-reembed" className="mb-6 -mt-2.5">
+      <div className="rounded-panel border border-border bg-surface-1 px-4 py-3">
         <div className="flex items-center gap-3.5">
           <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-semibold text-text">Re-embed runbooks</div>
-            <div className="mt-1 text-[12px] text-dim">
+            <div className="text-body font-semibold text-text">Re-embed runbooks</div>
+            <div className="mt-1 text-meta text-dim">
               This action embeds every runbook with a missing vector or a stale vector. A vector is
               missing if the gateway was down during a save. A vector is stale if the embeddings
               model changed. A runbook embeds automatically on save. Use this action to embed the
@@ -2095,28 +2115,26 @@ export function Config() {
             </div>
           </div>
           <div className="flex-none">
-            <button
-              type="button"
+            <Button
               onClick={runReembed}
               disabled={reembedding || !ragEmbedModelApplied}
-              className="inline-flex items-center gap-1.5 rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-text hover:border-accent disabled:opacity-60 disabled:cursor-not-allowed"
             >
               {reembedding && <Spinner size={11} />}
               {reembedding ? 'Re-embedding' : 'Re-embed runbooks'}
-            </button>
+            </Button>
           </div>
         </div>
         {reembedResult && (
           <div
-            className="mt-2 text-[12px]"
-            style={{ color: reembedResult.ok ? '#12b76a' : '#f79009' }}
+            className="mt-2 text-meta"
+            style={{ color: reembedResult.ok ? 'rgb(var(--success))' : 'rgb(var(--sev-high))' }}
           >
             {reembedResult.embedded} embedded · {reembedResult.skipped} already current ·{' '}
             {reembedResult.failed} failed · {reembedResult.total} total
             {reembedResult.failed > 0 && ' · Check the embeddings model and Diagnostics.'}
           </div>
         )}
-        {reembedError && <div className="mt-2 text-[12px] text-danger">{reembedError}</div>}
+        {reembedError && <div className="mt-2 text-meta text-danger">{reembedError}</div>}
       </div>
     </div>
   );
@@ -2127,24 +2145,21 @@ export function Config() {
     if (s.source === 'db' && s.base_source) {
       const what = s.base_source === 'env' ? 'The .env value' : 'The default';
       return (
-        <div data-testid={`origin-${s.key}`} className="mt-1 flex flex-wrap items-center gap-2 text-[11.5px] text-faint">
+        <div data-testid={`origin-${s.key}`} className="mt-1 flex flex-wrap items-center gap-2 text-meta text-faint">
           <span>
             Saved in the console. {what} is {showValue(s.base_value)}.
           </span>
-          <button
-            type="button"
-            onClick={() => returnToBase(s)}
-            disabled={clearing === s.key}
-            className="rounded-[6px] border border-border-strong bg-surface-3 px-2 py-[2px] text-[11px] font-semibold text-text hover:border-accent disabled:opacity-50"
-          >
+          {/* Quiet: a return to the base value is a reset, and the row has
+              the stronger controls of the value (review 2026-12-05). */}
+          <Button variant="quiet" onClick={() => returnToBase(s)} loading={clearing === s.key}>
             {s.base_source === 'env' ? 'Use the .env value' : 'Use the default'}
-          </button>
+          </Button>
         </div>
       );
     }
     if (s.source === 'env' && s.default !== undefined && s.default !== null) {
       return (
-        <div data-testid={`origin-${s.key}`} className="mt-1 text-[11.5px] text-faint">
+        <div data-testid={`origin-${s.key}`} className="mt-1 text-meta text-faint">
           Set in the environment. The default is {showValue(s.default)}.
         </div>
       );
@@ -2163,7 +2178,7 @@ export function Config() {
       data-setting-key={s.key}
       data-tour={tour}
       data-highlighted={highlightKey === s.key ? 'true' : undefined}
-      className="border-b border-border-faint px-[15px] py-[13px] transition-shadow"
+      className="border-b border-border-faint px-4 py-3 transition-shadow"
       style={
         highlightKey === s.key
           ? { boxShadow: 'inset 0 0 0 2px rgb(var(--accent) / 0.7)' }
@@ -2173,47 +2188,58 @@ export function Config() {
       {/* items-start (not center): tall controls like the analyst-model
           cell (select + fitness + battery) otherwise float the title to
           the middle of the cell (dogfood 2026-08-05). */}
-      <div className="flex items-start gap-3.5">
-        <div className="min-w-0 flex-1">
+      {/* The control wraps under the help when the two do not fit side by
+          side. At 1100 px the help of the model row was a column of about
+          200 px beside the model control (review 2026-12-05, Settings). */}
+      <div className="flex flex-wrap items-start gap-x-3.5 gap-y-2.5">
+        <div className="min-w-0 flex-1 basis-[360px]">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[13px] font-semibold text-text">{s.label || s.key}</span>
-            <span className="font-mono text-[11px] text-faint">{s.key}</span>
-            <SourceBadge source={s.source} />
-            <ApplyBadge apply={s.apply} />
+            <span className="text-body font-semibold text-text">{s.label || s.key}</span>
+            <span className="font-mono text-micro text-faint">{s.key}</span>
+            {/* The two tokens wrap as one group, so neither sits alone on
+                a line (review 2026-12-05, R7). */}
+            <span className="flex flex-none items-center gap-2">
+              <SourceBadge source={s.source} />
+              <ApplyBadge apply={s.apply} />
+            </span>
             {s.pending_restart && (
-              <span
-                data-testid={`pending-restart-${s.key}`}
-                className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                style={{ background: 'rgba(245,166,35,.14)', color: '#f5a623' }}
+              <StateChip
+                tone="waits"
+                testId={`pending-restart-${s.key}`}
                 title="The saved value applies at the next restart of soc-ai."
               >
-                waits for restart
-              </span>
+                Waits for restart
+              </StateChip>
             )}
-            {staged[s.key] !== undefined && (
-              <span className="rounded px-1.5 py-0.5 text-[10px] font-semibold" style={{ background: 'rgba(245,166,35,.14)', color: '#f5a623' }}>
-                unsaved
-              </span>
-            )}
+            {staged[s.key] !== undefined && <StateChip tone="waits">Unsaved</StateChip>}
           </div>
-          <div className="mt-1 text-[12px] text-dim">
+          <div className="mt-1 text-meta text-dim">
             <HelpText text={s.help} sections={sectionIds} />
           </div>
           {renderOrigin(s)}
         </div>
-        <div className="flex-none">{renderControl(s)}</div>
+        {/* The model row holds a select, a fitness line and the battery.
+            That control takes the whole width under the help, so its
+            sentences read at full length (review 2026-12-06, shell-w4). */}
+        <div
+          data-testid={`control-${s.key}`}
+          className={WIDE_CONTROL_KEYS.has(s.key) ? 'w-full' : 'ml-auto max-w-full flex-none'}
+        >
+          {renderControl(s)}
+        </div>
       </div>
       {/* #7 Auto-ack coupling note — auto-ack only acks FPs that get
           INVESTIGATED, so it is inert without auto-triage running and a
           medium/low floor. Warn when we can see the inert case; else hint. */}
       {s.key === 'auto_ack_fp_enabled' && autoAckOn && (
+        // A line of the row, not a bordered box in the panel (one border
+        // depth, review 2026-12-05). Amber only when the setting is inert.
         <div
-          className="mt-2.5 flex items-start gap-2 rounded-control border px-3 py-2 text-[11.5px] leading-relaxed"
-          style={autoAckInert
-            ? { borderColor: 'rgba(245,166,35,.3)', background: 'rgba(245,166,35,.06)', color: '#f5a623' }
-            : { borderColor: '#161c25', background: 'rgba(148,163,184,.05)', color: '#94a3b8' }}
+          data-testid="auto-ack-note"
+          data-tone={autoAckInert ? 'waits' : 'neutral'}
+          className={`mt-2.5 flex max-w-[80ch] items-start gap-2 text-meta leading-relaxed ${autoAckInert ? 'text-warn' : 'text-dim'}`}
         >
-          <span className="flex-none pt-px">{autoAckInert ? '⚠' : 'ℹ'}</span>
+          <span aria-hidden className="flex-none pt-px">{autoAckInert ? '⚠' : 'ℹ'}</span>
           <span>
             Auto-acknowledge acts only on a false positive that soc-ai investigates.
             {autoAckInert && scheduleOn === false && ' Continuous Auto-Investigate is off. soc-ai investigates nothing automatically.'}
@@ -2253,32 +2279,35 @@ export function Config() {
     const row = (s: Setting) => renderSettingRow(s, s === firstRow ? 'settings-row' : undefined);
     return (
     <>
-      <div id={id} data-tour="settings-section" className="mb-[22px] scroll-mt-16">
+      <div id={id} data-tour="settings-section" className="mb-6 scroll-mt-16">
+        {/* One fold head: the chevron before the words, the count as dim
+            text at the right (review 2026-12-06, shell-product-z1). */}
         <button
           type="button"
           onClick={() => toggleSection(g.title)}
+          aria-expanded={!collapsed[g.title]}
+          data-testid="settings-section-toggle"
           className="group w-full text-left"
         >
           <SectionTitle
-            right={
-              <span className="flex items-center gap-2 text-faint">
-                <span className="font-mono text-[11px]">{g.items.length}</span>
-                <ChevronRight
-                  size={15}
-                  className="transition-transform group-hover:text-text-2"
-                  style={{ transform: collapsed[g.title] ? 'none' : 'rotate(90deg)' }}
-                />
-              </span>
-            }
+            right={<span className="font-mono text-micro text-dim">{g.items.length}</span>}
           >
-            {g.title}
+            <span className="inline-flex items-center gap-1.5">
+              <ChevronRight
+                size={15}
+                aria-hidden
+                className="flex-none text-faint transition-transform group-hover:text-text-2"
+                style={{ transform: collapsed[g.title] ? 'none' : 'rotate(90deg)' }}
+              />
+              {g.title}
+            </span>
           </SectionTitle>
         </button>
         {/* L3: the Quality section opens with the last evaluation result. It
             held four settings and no result (review 2026-11-12). */}
         {id === 'quality' && !collapsed[g.title] && <QualityLastRun />}
         {!collapsed[g.title] && (
-        <div className="overflow-hidden rounded-card border border-border bg-surface-1">
+        <div className="overflow-hidden rounded-panel border border-border bg-surface-1">
           {day1Items.map(row)}
           {advItems.length > 0 && (
             <>
@@ -2286,7 +2315,7 @@ export function Config() {
                 type="button"
                 onClick={() => toggleAdvanced(advKey, advCollapsed)}
                 aria-expanded={!advCollapsed}
-                className="group flex w-full items-center gap-1.5 border-b border-border-faint bg-surface-2/50 px-[15px] py-[9px] text-left text-[11px] font-semibold uppercase tracking-wide text-faint hover:text-text-2"
+                className="group flex w-full items-center gap-1.5 border-b border-border-2 px-4 py-2 text-left text-meta font-medium text-dim hover:text-text"
               >
                 <ChevronRight
                   size={12}
@@ -2332,55 +2361,49 @@ export function Config() {
         {me?.password_is_generated && (
           <div
             data-testid="generated-password-banner"
-            className="mb-2.5 flex items-center gap-2.5 rounded-card border px-3.5 py-3"
-            style={{ borderColor: 'rgba(245,166,35,.3)', background: 'rgba(245,166,35,.06)' }}
+            className="mb-2.5 flex items-center gap-2.5 rounded-panel border px-3.5 py-3"
+            style={{ borderColor: 'rgb(var(--warn) / .3)', background: 'rgb(var(--warn) / .06)' }}
           >
             <span className="text-warn"><Key size={15} /></span>
-            <div className="flex-1 text-[12px] text-text-2">
+            <div className="flex-1 text-meta text-text-2">
               <div className="font-semibold text-warn">You still use the generated admin password.</div>
               <div className="mt-0.5">
                 The password is in a plaintext file on the server. A reader of that file can sign in as
                 admin. Change the password now.
               </div>
             </div>
-            <button
-              type="button"
+            <Button variant="primary"
               onClick={() => setPwModalOpen(true)}
-              className="flex-none rounded-[7px] border border-warn px-[11px] py-[5px] text-[11.5px] font-semibold text-warn hover:bg-[rgba(245,166,35,.1)]"
             >
               Change password
-            </button>
+            </Button>
           </div>
         )}
         {resetPw && (
-          <div className="mb-2.5 flex items-center gap-2.5 rounded-card border px-3.5 py-3" style={{ borderColor: 'rgba(245,166,35,.3)', background: 'rgba(245,166,35,.06)' }}>
+          <div className="mb-2.5 flex items-center gap-2.5 rounded-panel border px-3.5 py-3" style={{ borderColor: 'rgb(var(--warn) / .3)', background: 'rgb(var(--warn) / .06)' }}>
             <span className="text-warn"><Key size={15} /></span>
             <div className="flex-1">
-              <div className="text-[12px] font-semibold text-warn">
+              <div className="text-meta font-semibold text-warn">
                 New password for <span className="font-mono">{users.find((u) => u.id === resetPw.id)?.username ?? `user #${resetPw.id}`}</span>. Copy it now. soc-ai does not show it again.
               </div>
-              <div className="mt-0.5 font-mono text-[12px] text-text">{resetPw.password}</div>
-              <div className="mt-0.5 text-[11px] text-faint">This banner closes in 30 seconds.</div>
+              <div className="mt-0.5 font-mono text-meta text-text">{resetPw.password}</div>
+              <div className="mt-0.5 text-micro text-faint">This banner closes in 30 seconds.</div>
             </div>
-            <button
-              type="button"
+            <Button
               onClick={() => copyText(resetPw.password, 'password')}
-              className="inline-flex flex-none items-center gap-1 rounded-[7px] border border-border-strong bg-surface-3 px-[9px] py-[4px] text-[11.5px] font-semibold text-text hover:border-accent"
             >
               <Copy size={12} /> Copy
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button variant="quiet"
               onClick={() => setResetPw(null)}
               aria-label="Close"
-              className="text-[11.5px] text-faint hover:text-text"
             >
               ✕
-            </button>
+            </Button>
           </div>
         )}
 
-        <div className="overflow-hidden rounded-card border border-border bg-surface-1">
+        <div className="overflow-hidden rounded-panel border border-border bg-surface-1">
           {users.map((u) => {
             const enabledAdminCount = users.filter((x) => x.role === 'admin' && !x.disabled).length;
             const isLastEnabledAdmin = u.role === 'admin' && !u.disabled && enabledAdminCount === 1;
@@ -2389,20 +2412,20 @@ export function Config() {
             // showed, and locked out the only admin (H1-D1).
             const isMe = !!me?.signed_in && me.username === u.username;
             return (
-              <div key={u.id} className="border-b border-border-faint px-[15px] py-3">
+              <div key={u.id} className="border-b border-border-faint px-4 py-3">
               <div className="flex items-center gap-3">
                 <div className="flex-1 min-w-0">
-                  <div className="text-[13px] font-semibold">
+                  <div className="text-body font-semibold">
                     {u.username}
-                    {isMe && <span className="ml-1.5 text-[11px] font-normal text-faint">(you)</span>}
+                    {isMe && <span className="ml-1.5 text-micro font-normal text-faint">(you)</span>}
                   </div>
-                  <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-faint">
+                  <div className="mt-0.5 flex items-center gap-2 text-meta text-faint">
                     <RoleChip role={u.role} />
                     <span
-                      className="rounded px-1.5 py-0.5 text-[10.5px] font-semibold"
+                      className="rounded-chip px-1.5 py-0.5 text-micro font-semibold"
                       style={u.disabled
-                        ? { background: 'rgba(240,68,56,.1)', color: '#f04438' }
-                        : { background: 'rgba(34,197,94,.1)', color: '#22c55e' }}
+                        ? { background: 'rgb(var(--danger) / .1)', color: 'rgb(var(--danger))' }
+                        : { background: 'rgb(var(--success) / .1)', color: 'rgb(var(--success))' }}
                     >
                       {u.disabled ? 'disabled' : 'enabled'}
                     </span>
@@ -2411,7 +2434,7 @@ export function Config() {
                     )}
                   </div>
                   {u.status && (
-                    <div className="mt-0.5 break-words text-[11px] italic text-faint">{u.status}</div>
+                    <div className="mt-0.5 break-words text-micro italic text-faint">{u.status}</div>
                   )}
                 </div>
                 <div className="flex items-center gap-2 flex-none">
@@ -2426,12 +2449,12 @@ export function Config() {
                         .then(() => setNonce((n) => n + 1))
                         .catch((e: unknown) => setUserError(e instanceof Error ? e.message : 'soc-ai could not set the role.'));
                     }}
-                    className="rounded-control border border-border-input bg-bg px-2 py-1 text-[11.5px] text-text outline-none focus:border-accent"
+                    className="rounded-control border border-border-input bg-bg px-2 py-1 text-meta text-text outline-none focus:border-accent"
                   >
                     <option value="analyst">analyst</option>
                     <option value="admin">admin</option>
                   </select>
-                  <button
+                  <Button
                     onClick={() => {
                       if (isLastEnabledAdmin) return;
                       const blocked = demoBlocked(demo);
@@ -2443,27 +2466,22 @@ export function Config() {
                     }}
                     disabled={isLastEnabledAdmin}
                     title={isLastEnabledAdmin ? 'soc-ai keeps one enabled admin. Add another admin first.' : undefined}
-                    className="rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-text hover:border-accent disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     {u.disabled ? 'Enable' : 'Disable'}
-                  </button>
+                  </Button>
                   {isMe ? (
-                    <button
-                      type="button"
+                    <Button
                       onClick={() => setPwModalOpen(true)}
-                      className="rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-text hover:border-accent"
                     >
                       Change password
-                    </button>
+                    </Button>
                   ) : (
-                    <button
+                    <Button variant="danger"
                       onClick={() => { setUserError(''); setConfirmResetId(u.id); }}
                       disabled={resetPw?.id === u.id || confirmResetId === u.id}
-                      className="rounded-[7px] border px-[11px] py-[5px] text-[11.5px] font-semibold text-danger hover:bg-[rgba(240,68,56,.12)] disabled:opacity-40 disabled:cursor-not-allowed"
-                      style={{ borderColor: 'rgba(240,68,56,.3)' }}
                     >
                       Reset password
-                    </button>
+                    </Button>
                   )}
                 </div>
               </div>
@@ -2474,28 +2492,24 @@ export function Config() {
                   data-testid="reset-confirm"
                   onKeyDown={(e) => { if (e.key === 'Escape') setConfirmResetId(null); }}
                   className="mt-2.5 flex flex-wrap items-center gap-2 rounded-control border px-3 py-2"
-                  style={{ borderColor: 'rgba(240,68,56,.3)', background: 'rgba(240,68,56,.05)' }}
+                  style={{ borderColor: 'rgb(var(--danger) / .3)', background: 'rgb(var(--danger) / .05)' }}
                 >
-                  <span className="min-w-0 flex-1 text-[12px] leading-[1.45] text-text-2">
+                  <span className="min-w-0 flex-1 text-meta leading-[1.45] text-text-2">
                     Reset the password of <span className="font-mono">{u.username}</span>? soc-ai ends every
                     session of this user and revokes the API tokens that this user created. soc-ai shows the
                     new password once.
                   </span>
-                  <button
-                    type="button"
+                  <Button variant="danger"
                     autoFocus
                     onClick={() => doReset(u)}
-                    className="rounded-[7px] border border-danger px-[11px] py-[5px] text-[11.5px] font-semibold text-danger hover:bg-[rgba(240,68,56,.12)]"
                   >
                     Reset the password
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button variant="quiet"
                     onClick={() => setConfirmResetId(null)}
-                    className="rounded-[7px] border border-border-strong px-[11px] py-[5px] text-[11.5px] font-semibold text-dim hover:border-accent hover:text-text"
                   >
                     Cancel
-                  </button>
+                  </Button>
                 </div>
               )}
               </div>
@@ -2510,7 +2524,7 @@ export function Config() {
             aria-label="New username"
             value={newUser.username}
             onChange={(e) => setNewUser((u) => ({ ...u, username: e.target.value }))}
-            className="w-[160px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-[12.5px] text-text outline-none focus:border-accent"
+            className="w-[160px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent"
           />
           <input
             type="password"
@@ -2518,18 +2532,18 @@ export function Config() {
             aria-label="New password"
             value={newUser.password}
             onChange={(e) => setNewUser((u) => ({ ...u, password: e.target.value }))}
-            className="w-[160px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-[12.5px] text-text outline-none focus:border-accent"
+            className="w-[160px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent"
           />
           <select
             value={newUser.role}
             aria-label="Role of the new user"
             onChange={(e) => setNewUser((u) => ({ ...u, role: e.target.value }))}
-            className="rounded-control border border-border-input bg-bg px-2 py-1.5 text-[12.5px] text-text outline-none focus:border-accent"
+            className="rounded-control border border-border-input bg-bg px-2 py-1.5 text-body text-text outline-none focus:border-accent"
           >
             <option value="analyst">analyst</option>
             <option value="admin">admin</option>
           </select>
-          <button
+          <Button
             onClick={() => {
               const blocked = demoBlocked(demo);
               if (blocked) { setUserError(blocked); return; } // demo: no doomed write
@@ -2543,13 +2557,12 @@ export function Config() {
                   setUserError(e instanceof Error ? e.message : 'soc-ai could not create the user.');
                 });
             }}
-            className="rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-text hover:border-accent"
           >
             Create user
-          </button>
+          </Button>
         </div>
         {userError && (
-          <div className="mt-1.5 text-[12px] text-danger">{userError}</div>
+          <div className="mt-1.5 text-meta text-danger">{userError}</div>
         )}
         {/* Mounted only while open: the dialog reads the shell context,
             and the Settings page renders in tests without the shell. */}
@@ -2605,14 +2618,14 @@ export function Config() {
         collapsed={!!collapsed['API tokens']}
         onToggle={() => toggleSection('API tokens')}
       >
-        <div className="mb-2.5 text-[12px] text-dim">
+        <div className="mb-2.5 text-meta text-dim">
           An integration sends a token in the Authorization header. Give each integration its own token,
           so that you can revoke one without the others.
         </div>
         {tokenBlocked ? (
           <div
             data-testid="token-blocked"
-            className="mb-2.5 rounded-card border border-border bg-surface-2 px-3.5 py-2.5 text-[12.5px] text-text-2"
+            className="mb-2.5 rounded-panel border border-border bg-surface-2 px-3.5 py-2.5 text-body text-text-2"
           >
             Sign in as an admin to create a token. Authentication is off, so this console has no
             signed-in user to own the token.{' '}
@@ -2631,85 +2644,76 @@ export function Config() {
                 aria-label="Token name"
                 maxLength={64}
                 aria-invalid={tokenNameError ? true : undefined}
-                className="w-[260px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-[12.5px] text-text outline-none focus:border-accent"
+                className="w-[260px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent"
               />
               {tokenNameError && (
-                <span role="alert" className="text-[11px] text-danger">{tokenNameError}</span>
+                <span role="alert" className="text-micro text-danger">{tokenNameError}</span>
               )}
             </div>
-            <button
-              type="button"
+            <Button
               onClick={createToken}
-              className="rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[6px] text-[11.5px] font-semibold text-text hover:border-accent"
             >
               Create token
-            </button>
+            </Button>
           </div>
         )}
         {tokenMsg && (
           <div
             role="alert"
-            className="mb-2.5 flex items-center gap-2.5 rounded-card border px-3.5 py-2.5 text-[12.5px] text-text-2"
-            style={{ borderColor: 'rgba(240,68,56,.30)', background: 'rgba(240,68,56,.06)' }}
+            className="mb-2.5 flex items-center gap-2.5 rounded-panel border px-3.5 py-2.5 text-body text-text-2"
+            style={{ borderColor: 'rgb(var(--danger) / .30)', background: 'rgb(var(--danger) / .06)' }}
           >
             <span className="flex-1">{tokenMsg}</span>
-            <button onClick={() => setTokenMsg('')} className="text-[11.5px] text-faint hover:text-text" aria-label="Dismiss">
+            <Button variant="quiet" onClick={() => setTokenMsg('')} aria-label="Dismiss">
               ✕
-            </button>
+            </Button>
           </div>
         )}
         {minted && (
-          <div className="mb-2.5 flex items-center gap-2.5 rounded-card border px-3.5 py-3" style={{ borderColor: 'rgba(245,166,35,.3)', background: 'rgba(245,166,35,.06)' }}>
+          <div className="mb-2.5 flex items-center gap-2.5 rounded-panel border px-3.5 py-3" style={{ borderColor: 'rgb(var(--warn) / .3)', background: 'rgb(var(--warn) / .06)' }}>
             <span className="text-warn"><Key size={15} /></span>
             <div className="min-w-0 flex-1">
-              <div className="text-[12px] font-semibold text-warn">
+              <div className="text-meta font-semibold text-warn">
                 Copy the token {mintedName} now. soc-ai does not show it again.
               </div>
-              <div className="mt-0.5 break-all font-mono text-[12px] text-text">{minted}</div>
+              <div className="mt-0.5 break-all font-mono text-meta text-text">{minted}</div>
             </div>
-            <button
-              type="button"
+            <Button
               onClick={() => copyText(minted, 'token')}
-              className="inline-flex flex-none items-center gap-1 rounded-[7px] border border-border-strong bg-surface-3 px-[9px] py-[4px] text-[11.5px] font-semibold text-text hover:border-accent"
             >
               <Copy size={12} /> Copy
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button variant="quiet"
               onClick={() => setMinted('')}
               aria-label="Close"
-              className="text-[11.5px] text-faint hover:text-text"
             >
               ✕
-            </button>
+            </Button>
           </div>
         )}
 
-        <div className="overflow-hidden rounded-card border border-border bg-surface-1">
+        <div className="overflow-hidden rounded-panel border border-border bg-surface-1">
           {data.tokens.length === 0 && (
-            <div data-testid="tokens-empty" className="px-[15px] py-4 text-[12.5px] text-faint">
+            <div data-testid="tokens-empty" className="px-4 py-4 text-body text-faint">
               No API token exists. Create a token for each integration.
             </div>
           )}
           {data.tokens.map((tk) => (
-            <div key={tk.id} className="border-b border-border-faint px-[15px] py-3">
+            <div key={tk.id} className="border-b border-border-faint px-4 py-3">
               <div className="flex items-center gap-3">
                 <span className="text-faint"><Key size={15} /></span>
                 <div className="flex-1">
-                  <div className="text-[13px] font-semibold">{tk.name}</div>
-                  <div className="mt-0.5 text-[11.5px] text-faint">
+                  <div className="text-body font-semibold">{tk.name}</div>
+                  <div className="mt-0.5 text-meta text-faint">
                     created {tk.created} · last used {tk.used}
                   </div>
                 </div>
-                <button
-                  type="button"
+                <Button variant="danger"
                   onClick={() => setConfirmRevokeId(tk.id)}
                   disabled={confirmRevokeId === tk.id}
-                  className="rounded-[7px] border px-[11px] py-[5px] text-[11.5px] font-semibold text-danger hover:bg-[rgba(240,68,56,.12)] disabled:opacity-40"
-                  style={{ borderColor: 'rgba(240,68,56,.3)' }}
                 >
                   Revoke
-                </button>
+                </Button>
               </div>
               {confirmRevokeId === tk.id && (
                 <div
@@ -2718,27 +2722,23 @@ export function Config() {
                   data-testid="revoke-confirm"
                   onKeyDown={(e) => { if (e.key === 'Escape') setConfirmRevokeId(null); }}
                   className="mt-2.5 flex flex-wrap items-center gap-2 rounded-control border px-3 py-2"
-                  style={{ borderColor: 'rgba(240,68,56,.3)', background: 'rgba(240,68,56,.05)' }}
+                  style={{ borderColor: 'rgb(var(--danger) / .3)', background: 'rgb(var(--danger) / .05)' }}
                 >
-                  <span className="min-w-0 flex-1 text-[12px] leading-[1.45] text-text-2">
+                  <span className="min-w-0 flex-1 text-meta leading-[1.45] text-text-2">
                     Revoke the token <span className="font-mono">{tk.name}</span>? Every client that sends it
                     stops at once. You cannot undo this.
                   </span>
-                  <button
-                    type="button"
+                  <Button variant="danger"
                     autoFocus
                     onClick={() => doRevoke(tk.id, tk.name)}
-                    className="rounded-[7px] border border-danger px-[11px] py-[5px] text-[11.5px] font-semibold text-danger hover:bg-[rgba(240,68,56,.12)]"
                   >
                     Revoke the token
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button variant="quiet"
                     onClick={() => setConfirmRevokeId(null)}
-                    className="rounded-[7px] border border-border-strong px-[11px] py-[5px] text-[11.5px] font-semibold text-dim hover:border-accent hover:text-text"
                   >
                     Cancel
-                  </button>
+                  </Button>
                 </div>
               )}
             </div>
@@ -2769,14 +2769,13 @@ export function Config() {
                     aria-pressed={on}
                     onClick={() => setDoctorFilter((f) => (f === c.grade ? null : c.grade))}
                     title={on ? 'Show every doctor row.' : `Show the ${c.grade} rows only.`}
-                    className="rounded-chip border px-2 py-px text-[11px] font-semibold"
-                    style={{
-                      color: c.color,
-                      borderColor: on ? c.color : c.border,
-                      background: on ? c.wash : 'transparent',
-                    }}
+                    className={`inline-flex min-h-5 items-center gap-1 rounded-chip px-1.5 text-meta font-medium ${c.tone} ${
+                      on ? 'ring-1 ring-inset ring-current' : ''
+                    }`}
                   >
-                    {doctorCounts[c.grade]} {c.grade}
+                    <span className="font-mono tabular-nums">{doctorCounts[c.grade]}</span>{' '}
+                    {/* The grade word stays the text. It shows in sentence case. */}
+                    <span className="inline-block lowercase first-letter:uppercase">{c.grade}</span>
                   </button>
                 );
               })}
@@ -2784,22 +2783,21 @@ export function Config() {
           ) : undefined
         }
       >
-        <div className="text-[12px] text-dim mb-2">These checks are read-only. They are safe to run at any time.</div>
-        <div className="overflow-hidden rounded-card border border-border bg-surface-1">
+        <div className="text-meta text-dim mb-2">These checks are read-only. They are safe to run at any time.</div>
+        <div className="overflow-hidden rounded-panel border border-border bg-surface-1">
           <div className="flex gap-3 px-4 py-3">
             {(['es', 'llm'] as const).map(target => {
               const res = connTestResults[target];
               return (
                 <div key={target} className="flex items-center gap-2">
-                  <button
-                    className="rounded px-2.5 py-1 text-[11.5px] font-medium border border-border bg-surface-2 hover:bg-surface-3 transition-colors"
+                  <Button
                     onClick={() => handleConnTest(target)}
                     disabled={res?.loading}
                   >
                     {res?.loading ? 'Testing' : `Test ${target.toUpperCase()}`}
-                  </button>
+                  </Button>
                   {res && !res.loading && (
-                    <span className="text-[11px]" style={{ color: res.ok ? '#12b76a' : '#f04438' }}>
+                    <span className="text-micro" style={{ color: res.ok ? 'rgb(var(--success))' : 'rgb(var(--danger))' }}>
                       {res.ok ? '✓' : '✗'} {res.detail}
                     </span>
                   )}
@@ -2821,23 +2819,22 @@ export function Config() {
               four; a false all-clear outranks any 500, and a false alarm is
               nearly as costly). */}
           <div className="flex flex-wrap items-center gap-2 border-t border-border-faint px-4 py-3">
-            <button
-              className="rounded px-2.5 py-1 text-[11.5px] font-medium border border-border bg-surface-2 hover:bg-surface-3 transition-colors"
+            <Button
               onClick={handleVerifyChain}
               disabled={auditVerify.loading}
             >
               {auditVerify.loading ? 'Verifying' : 'Verify audit chain'}
-            </button>
+            </Button>
             {auditVerify.result && !auditVerify.loading && (
               <span
-                className="text-[11px]"
+                className="text-micro"
                 style={{ color: auditChainColor(auditVerify.result) }}
               >
                 {auditChainPrefix(auditVerify.result)} {auditChainDetail(auditVerify.result)}
               </span>
             )}
             {auditVerify.error && !auditVerify.loading && (
-              <span className="text-[11px]" style={{ color: '#f5a623' }}>
+              <span className="text-micro" style={{ color: 'rgb(var(--warn))' }}>
                 ⚠ Could not verify: {auditVerify.error}
               </span>
             )}
@@ -2869,90 +2866,74 @@ export function Config() {
   // "Danger Zone" is now "Connections". The rows showed only "env" and an
   // empty Edit field, so a fix needed the old value from memory; an optional
   // secret read red "Unset" (dogfood 2026-10-19, H1-D15, H1-I2).
+  // The section is a panel like the others. It wore the red of a threat
+  // and a red header, and nothing in it is a threat (review 2026-12-06,
+  // shell S2). The note of the header states the restart.
   const dangerZoneSection = (
-      <div
-        id="danger-zone"
-        className="overflow-hidden rounded-card border scroll-mt-16"
-        style={{
-          borderColor: 'rgba(240,68,56,.35)',
-          background: 'linear-gradient(180deg,rgba(240,68,56,.05),rgba(11,14,19,0) 60%),#0b0e13',
-        }}
-      >
+      <div id="danger-zone" className="overflow-hidden rounded-panel border border-border-2 bg-surface-1 scroll-mt-16">
         {/* Header — its own chevron folds the settings rows (custom colored
             header, not a SectionTitle, so the toggle lives inline here). */}
         <button
           type="button"
           onClick={() => toggleSection('Connections')}
           aria-expanded={!collapsed['Connections']}
-          className="group flex w-full items-center gap-[9px] border-b border-[rgba(240,68,56,.2)] px-4 py-[13px] text-left"
-          style={{ background: 'rgba(240,68,56,.06)' }}
+          className="group flex w-full items-center gap-2 border-b border-border-2 px-4 py-3 text-left"
         >
-          <ShieldAlert size={15} className="text-[#f04438]" />
-          <span className="text-[13px] font-semibold text-[#f04438]">Connections</span>
-          <span className="ml-auto text-[11px] text-text-muted">
+          <ShieldAlert size={15} className="text-dim" />
+          <span className="text-body font-semibold text-text">Connections</span>
+          <span className="ml-auto text-meta text-dim">
             A change to the grid or the model gateway needs a restart
           </span>
           <ChevronRight
             size={15}
-            className="text-[#f04438] transition-transform"
+            className="text-faint transition-transform"
             style={{ transform: collapsed['Connections'] ? 'none' : 'rotate(90deg)' }}
           />
         </button>
 
         {/* Settings rows */}
         {collapsed['Connections'] ? null : dangerLoading ? (
-          <div className="px-4 py-6 text-[12px] text-text-muted"><LoadingInline>Loading</LoadingInline></div>
+          <div className="px-4 py-6 text-meta text-text-muted"><LoadingInline>Loading</LoadingInline></div>
         ) : dangerError ? (
-          <div className="px-4 py-4 text-[12px] text-faint">{dangerError}</div>
+          <div className="px-4 py-4 text-meta text-faint">{dangerError}</div>
         ) : (
           <div>
             {dangerSettings.map(s => {
               const isEditing = dangerEditKey === s.key;
               const confirmOk = dangerConfirm === s.key;
               const saveMsg = dangerSaveMsg?.key === s.key ? dangerSaveMsg : null;
-              const unsetTone = s.required
-                ? { background: 'rgba(240,68,56,.12)', color: '#f04438' }
-                : { background: 'rgba(139,148,158,.12)', color: '#8b949e' };
               const testTarget = CONN_TEST_TARGET[s.key];
               const testResult = editTest?.key === s.key ? editTest : null;
               return (
                 <div key={s.key} data-setting-key={s.key} className="border-b border-border-faint px-4 py-3 last:border-0">
                   <div className="flex items-center gap-3">
                     <div className="min-w-0 flex-1">
-                      <div className="text-[12.5px] font-medium text-text-primary">{s.label}</div>
-                      <div className="text-[10.5px] text-text-muted font-mono">{s.key}</div>
+                      <div className="text-body font-medium text-text-primary">{s.label}</div>
+                      <div className="text-micro text-text-muted font-mono">{s.key}</div>
                       {s.type !== 'secret' && (
-                        <div data-testid={`conn-value-${s.key}`} className="mt-0.5 break-all font-mono text-[11.5px] text-text-2">
+                        <div data-testid={`conn-value-${s.key}`} className="mt-0.5 break-all font-mono text-meta text-text-2">
                           {s.value ? s.value : <span className="text-faint">empty</span>}
                         </div>
                       )}
                     </div>
                     {s.pending_restart && (
-                      <span
-                        className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                        style={{ background: 'rgba(245,166,35,.14)', color: '#f5a623' }}
-                        title="The saved value applies at the next restart of soc-ai."
-                      >
-                        waits for restart
-                      </span>
+                      <StateChip tone="waits" title="The saved value applies at the next restart of soc-ai.">
+                        Waits for restart
+                      </StateChip>
                     )}
+                    {/* A required secret that is not set waits on the
+                        operator. An optional one is no fault. */}
                     {s.type === 'secret' && (
-                      <span
-                        className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                        style={s.isSet ? { background: 'rgba(18,183,106,.15)', color: '#12b76a' } : unsetTone}
+                      <StateChip
+                        tone={s.isSet ? 'ok' : s.required ? 'waits' : 'neutral'}
                         title={!s.isSet && !s.required ? 'This secret is optional.' : undefined}
                       >
                         {s.isSet ? 'Set' : 'Not set'}
-                      </span>
+                      </StateChip>
                     )}
-                    {s.source !== 'unset' && (
-                      <span className="rounded px-1.5 py-0.5 text-[10px] font-semibold bg-surface-2 text-text-muted border border-border">
-                        {s.source === 'env' ? 'env' : 'db'}
-                      </span>
-                    )}
+                    {s.source !== 'unset' && <SourceBadge source={s.source === 'env' ? 'env' : 'db'} />}
                     {!isEditing && (
-                      <button
-                        className="rounded px-2 py-0.5 text-[11px] border border-border bg-surface-2 hover:bg-surface-3 transition-colors"
+                      <Button
                         onClick={() => {
                           setDangerEditKey(s.key);
                           // The edit starts from the current value. A secret
@@ -2964,56 +2945,54 @@ export function Config() {
                         }}
                       >
                         Edit
-                      </button>
+                      </Button>
                     )}
                   </div>
 
                   {isEditing && (
                     <div className="mt-2.5 space-y-2">
                       <div>
-                        <label htmlFor={`conn-edit-${s.key}`} className="block text-[11px] text-text-muted mb-1">
+                        <label htmlFor={`conn-edit-${s.key}`} className="block text-micro text-text-muted mb-1">
                           {s.type === 'secret' ? 'New value. soc-ai never shows it again.' : 'Value'}
                         </label>
                         <div className="flex gap-2">
                           <input
                             id={`conn-edit-${s.key}`}
                             type={s.type === 'secret' ? 'password' : 'text'}
-                            className="w-full rounded border border-border bg-surface-2 px-2.5 py-1.5 text-[12px] font-mono text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-1 focus:ring-[rgba(240,68,56,.5)]"
+                            className="w-full rounded-chip border border-border bg-surface-2 px-2.5 py-1.5 text-meta font-mono text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-1 focus:ring-danger/[0.5]"
                             placeholder={s.type === 'secret' ? 'Enter a new value' : s.label}
                             value={dangerEditValue}
                             onChange={e => { setDangerEditValue(e.target.value); setEditTest(null); }}
                             autoComplete="new-password"
                           />
                           {testTarget && (
-                            <button
-                              type="button"
+                            <Button
                               onClick={() => testEdited(s.key)}
                               disabled={!dangerEditValue || !!testResult?.loading}
                               title="Test this value before you save it. The test saves nothing."
-                              className="flex-none rounded px-2.5 py-1 text-[11.5px] font-medium border border-border bg-surface-2 hover:bg-surface-3 disabled:opacity-50"
                             >
                               {testResult?.loading ? 'Testing' : 'Test'}
-                            </button>
+                            </Button>
                           )}
                         </div>
                         {testResult && !testResult.loading && (
                           <div
                             data-testid="conn-edit-test"
-                            className="mt-1 text-[11.5px]"
-                            style={{ color: testResult.ok ? '#12b76a' : '#f04438' }}
+                            className="mt-1 text-meta"
+                            style={{ color: testResult.ok ? 'rgb(var(--success))' : 'rgb(var(--danger))' }}
                           >
                             {testResult.ok ? '✓' : '✗'} {testResult.detail}
                           </div>
                         )}
                       </div>
                       <div>
-                        <label htmlFor={`conn-confirm-${s.key}`} className="block text-[11px] text-text-muted mb-1">
-                          Type <span className="font-mono text-[#f04438]">{s.key}</span> to confirm
+                        <label htmlFor={`conn-confirm-${s.key}`} className="block text-micro text-text-muted mb-1">
+                          Type <span className="font-mono text-danger">{s.key}</span> to confirm
                         </label>
                         <input
                           id={`conn-confirm-${s.key}`}
                           type="text"
-                          className="w-full rounded border border-border bg-surface-2 px-2.5 py-1.5 text-[12px] font-mono text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-1 focus:ring-[rgba(240,68,56,.5)]"
+                          className="w-full rounded-chip border border-border bg-surface-2 px-2.5 py-1.5 text-meta font-mono text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-1 focus:ring-danger/[0.5]"
                           placeholder={s.key}
                           value={dangerConfirm}
                           onChange={e => setDangerConfirm(e.target.value)}
@@ -3021,31 +3000,24 @@ export function Config() {
                         />
                       </div>
                       {!s.hot && (
-                        <div className="flex items-center gap-1.5 text-[11px] text-[#f79009]">
+                        <div className="flex items-center gap-1.5 text-micro text-sev-high">
                           <span>⚠</span>
                           <span>Restart soc-ai to apply this change.</span>
                         </div>
                       )}
                       {saveMsg && (
-                        <div className="text-[11.5px]" style={{ color: saveMsg.ok ? '#12b76a' : '#f04438' }}>
+                        <div className="text-meta" style={{ color: saveMsg.ok ? 'rgb(var(--success))' : 'rgb(var(--danger))' }}>
                           {saveMsg.msg}
                         </div>
                       )}
                       <div className="flex gap-2">
-                        <button
-                          className="rounded px-3 py-1 text-[11.5px] font-medium transition-colors"
-                          style={{
-                            background: confirmOk && dangerEditValue ? 'rgba(240,68,56,.85)' : 'rgba(240,68,56,.2)',
-                            color: confirmOk && dangerEditValue ? '#fff' : 'rgba(240,68,56,.5)',
-                            cursor: confirmOk && dangerEditValue ? 'pointer' : 'not-allowed',
-                          }}
+                        <Button variant="danger"
                           onClick={() => handleDangerSave(s.key)}
                           disabled={!confirmOk || !dangerEditValue || dangerSaving}
                         >
                           {dangerSaving ? 'Saving' : 'Save'}
-                        </button>
-                        <button
-                          className="rounded px-3 py-1 text-[11.5px] border border-border bg-surface-2 hover:bg-surface-3 transition-colors"
+                        </Button>
+                        <Button
                           onClick={() => {
                             setDangerEditKey(null);
                             setDangerEditValue('');
@@ -3055,12 +3027,12 @@ export function Config() {
                           }}
                         >
                           Cancel
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   )}
                   {!isEditing && saveMsg && (
-                    <div className="mt-1.5 text-[11.5px]" style={{ color: saveMsg.ok ? '#12b76a' : '#f04438' }}>
+                    <div className="mt-1.5 text-meta" style={{ color: saveMsg.ok ? 'rgb(var(--success))' : 'rgb(var(--danger))' }}>
                       {saveMsg.msg}
                     </div>
                   )}
@@ -3153,7 +3125,7 @@ export function Config() {
       onKeyDown={(e) => { if (e.key === 'Escape') setQuery(''); }}
       placeholder="Search settings"
       aria-label="Search settings"
-      className={`rounded-control border border-border-input bg-bg px-3 py-1.5 text-[12.5px] text-text outline-none placeholder:text-faint focus:border-accent ${className}`}
+      className={`h-8 rounded-control border border-border-input bg-bg px-3 text-body text-text outline-none placeholder:text-faint focus:border-accent ${className}`}
     />
   );
 
@@ -3164,10 +3136,10 @@ export function Config() {
       if (!c) continue;
       return (
         <Fragment key={c.id}>
-          <div className="mb-[14px] flex items-center gap-2.5">
-            <div className="text-[11.5px] font-bold uppercase tracking-[.09em] text-accent">
-              {p.label}
-            </div>
+          <div className="mb-4 flex items-center gap-2.5">
+            {/* Sentence case and a neutral colour: accent is for a thing to
+                press (review 2026-12-05, B5). */}
+            <div className="text-meta font-semibold text-dim">{parentTitle(p.label)}</div>
             <div className="h-px flex-1 bg-border" />
           </div>
           {c.kind === 'group' ? renderGroup(c.id, c.group) : (panelNodes[c.id] ?? null)}
@@ -3180,9 +3152,9 @@ export function Config() {
   // Search results replace the pane while a query is live; a hit jumps to the
   // owning section and flashes the exact row.
   const resultsPane = (
-    <div className="overflow-hidden rounded-card border border-border bg-surface-1">
+    <div className="overflow-hidden rounded-panel border border-border bg-surface-1">
       {searchHits.length === 0 ? (
-        <div className="px-4 py-6 text-[12.5px] text-faint">
+        <div className="px-4 py-6 text-body text-faint">
           No setting matches “{query.trim()}”. Check the spelling, or search for the setting key.
         </div>
       ) : (
@@ -3210,15 +3182,15 @@ export function Config() {
                 }
               }
             }}
-            className="flex w-full items-center gap-3 border-b border-border-faint px-[15px] py-[11px] text-left last:border-0 hover:bg-surface-2"
+            className="flex w-full items-center gap-3 border-b border-border-faint px-4 py-3 text-left last:border-0 hover:bg-surface-2"
           >
             <div className="min-w-0 flex-1">
-              <span className="text-[13px] font-semibold text-text">{h.label}</span>
+              <span className="text-body font-semibold text-text">{h.label}</span>
               {h.kind === 'setting' && (
-                <span className="ml-2 font-mono text-[11px] text-faint">{h.settingKey}</span>
+                <span className="ml-2 font-mono text-micro text-faint">{h.settingKey}</span>
               )}
             </div>
-            <span className="flex-none text-[11.5px] text-faint">
+            <span className="flex-none text-meta text-faint">
               {h.parent} / {h.sectionLabel}
             </span>
           </button>
@@ -3228,7 +3200,10 @@ export function Config() {
   );
 
   return (
-    <div className="mx-auto flex max-w-workstation gap-6 px-[22px] pb-[60px] pt-5">
+    // The frame of an object page: the left edge of every page, and the
+    // workstation width at the left. The page was centered, so its edge
+    // moved at a wide window (review 2026-12-06, shell S2).
+    <div ref={pageScrollRef} className={pageFrame('object', 'flex gap-6')}>
       <aside className="hidden w-[190px] flex-none lg:block">
         {searchInput('mb-3 w-full', 'settings-search')}
         <ConfigNav groups={layout} activeId={effectiveId} onNavigate={navigateToSection} />
@@ -3236,13 +3211,18 @@ export function Config() {
       <div className="min-w-0 max-w-permalink flex-1">
       <ConfigNavSelect groups={layout} activeId={effectiveId} onNavigate={navigateToSection} />
       {/* The nav entry and the page share one name. The nav said "Config"
-          over a page the guide called "Settings" (dogfood 2026-10-06). */}
-      <div data-tour="settings-header" className="text-[20px] font-semibold tracking-[-.015em]">Settings</div>
-      <div className="mb-[14px] mt-0.5 text-[13px] text-dim">
-        Each value has an origin badge. DEFAULT is the code default. ENV is a value from the
-        environment or .env. DB is a value that you saved here. A DB value wins over the other two.
-      </div>
-      {searchInput('mb-[14px] w-full lg:hidden')}
+          over a page the guide called "Settings" (dogfood 2026-10-06). The
+          explainer of the origin badges is one sentence now, because no
+          paragraph comes before the first content (review 2026-12-05,
+          design rule 3). Each badge names its origin in its title. */}
+      <PageHeader
+        title="Settings"
+        tour="settings-header"
+        testId="settings-header"
+        className="mb-4"
+        sentence="A value that you save here wins over the .env value and the code default. The badge of each value names its origin."
+      />
+      {searchInput('mb-4 w-full lg:hidden')}
 
       {searching ? resultsPane : selectedPane}
 
@@ -3251,8 +3231,8 @@ export function Config() {
           or a fresh apply result to report, removing the "did that save?"
           ambiguity of the old per-field auto-save. */}
       {(isDirty || applyResult) && (
-        <div className="sticky bottom-4 z-20 mt-4 flex items-center gap-3 rounded-card border border-border-strong bg-surface-2/95 px-4 py-3 shadow-lg backdrop-blur">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-[12.5px]">
+        <div className="sticky bottom-4 z-20 mt-4 flex items-center gap-3 rounded-panel border border-border-strong bg-surface-2/95 px-4 py-3 shadow-lg backdrop-blur">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-body">
             {isDirty ? (
               <>
                 {/* Every staged edit is NAMED: a chip per dirty setting. Click →
@@ -3295,7 +3275,7 @@ export function Config() {
                       data-testid={`chip-${key}`}
                       title={`${String(s?.value ?? '')} → ${staged[key]}`}
                       onClick={jumpToChip}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-chip border border-border-strong bg-surface-3 px-2 py-0.5 text-[11.5px] font-medium text-text hover:border-accent"
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-chip border border-border-strong bg-surface-3 px-2 py-0.5 text-meta font-medium text-text hover:border-accent"
                     >
                       <button type="button" aria-label={`Open ${label}`} className="outline-none focus-visible:underline">
                         {label}
@@ -3316,26 +3296,17 @@ export function Config() {
                 })}
               </>
             ) : applyResult ? (
-              <span style={{ color: applyResult.ok ? '#12b76a' : '#f04438' }}>
+              <span className={applyResult.ok ? 'text-success' : 'text-danger'}>
                 {applyResult.ok ? '✓ ' : '✗ '}{applyResult.msg}
               </span>
             ) : null}
           </div>
-          <button
-            onClick={discardStaged}
-            disabled={!isDirty || applying}
-            className="rounded-[7px] border border-border-strong bg-surface-3 px-[13px] py-[6px] text-[12px] font-semibold text-text hover:border-accent disabled:opacity-40 disabled:cursor-not-allowed"
-          >
+          <Button size="md" onClick={discardStaged} disabled={!isDirty || applying}>
             Discard
-          </button>
-          <button
-            onClick={applyStaged}
-            disabled={!isDirty || applying}
-            className="inline-flex items-center gap-1.5 rounded-[7px] border border-accent bg-accent/15 px-[13px] py-[6px] text-[12px] font-semibold text-accent hover:bg-accent/25 disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            {applying && <Spinner size={12} />}
-            {applying ? 'Applying' : `Apply changes${isDirty ? ` (${dirtyKeys.length})` : ''}`}
-          </button>
+          </Button>
+          <Button variant="primary" size="md" onClick={applyStaged} loading={applying} disabled={!isDirty}>
+            {`Apply changes${isDirty ? ` (${dirtyKeys.length})` : ''}`}
+          </Button>
         </div>
       )}
       </div>

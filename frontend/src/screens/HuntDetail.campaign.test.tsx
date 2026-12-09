@@ -93,9 +93,14 @@ function mount() {
   );
 }
 
+const FINDING_CARD = '[id^="hunt-finding-"]';
+
+/** The card of a finding. The map of the hunt names each finding in a node
+ *  inside a panel too, and the map draws its nodes in a later render. The
+ *  card has the id of a finding card, so the map never answers. */
 function card(title: string): HTMLElement {
-  const heading = screen.getAllByText(title).find((el) => el.closest('.rounded-card'));
-  const el = heading?.closest('.rounded-card') as HTMLElement | null;
+  const heading = screen.getAllByText(title).find((el) => el.closest(FINDING_CARD));
+  const el = heading?.closest(FINDING_CARD) as HTMLElement | null;
   if (!el) throw new Error(`no card for ${title}`);
   return el;
 }
@@ -148,9 +153,16 @@ describe('the header of a hunt of a campaign', () => {
     );
     mount();
     const line = await screen.findByTestId('hunt-campaign');
-    expect(line).toHaveTextContent('soc-ai started this hunt on a change of the campaign actor-a against web-1.');
-    expect(within(line).getByRole('link', { name: 'actor-a against web-1' })).toHaveAttribute('href', '/campaigns/7');
+    // "Why soc-ai hunted" names the campaign once, as the link, and then the
+    // change that started the hunt.
+    expect(line).toHaveTextContent('soc-ai started this hunt on a change of the campaign.');
+    const why = screen.getByTestId('hunt-why');
+    expect(within(why).getByRole('link', { name: 'Campaign 7: actor-a against web-1.' })).toHaveAttribute(
+      'href',
+      '/campaigns/7',
+    );
     expect(screen.getByTestId('hunt-campaign-chip')).toHaveAttribute('href', '/campaigns/7');
+    expect(screen.getByTestId('hunt-meta').textContent).toMatch(/^Campaign hunt · /);
     expect(starterWords('campaign-hunt')).toBe('soc-ai');
     // The flow starts at the campaign. The stored kind of the hunt is no starter.
     expect(screen.getByTestId('flow-step-campaign')).toHaveAttribute('data-state', 'done');

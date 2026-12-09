@@ -56,9 +56,11 @@ describe('host context panels', () => {
       </MemoryRouter>,
     );
     // Each panel header names its host and which end of the alert it is.
+    // The host sits at the right of the head, outside the fold button: a
+    // link inside a button is no valid control (review 2026-12-06, round 4).
     const headers = screen
-      .getAllByRole('button', { name: /^Host context/ })
-      .map((b) => b.textContent?.replace(/\s+/g, ' ').trim());
+      .getAllByRole('heading', { name: 'Host context' })
+      .map((h) => h.closest('[data-section-head]')?.textContent?.replace(/\s+/g, ' ').trim());
     expect(headers).toEqual(['Host contextsource192.0.2.20', 'Host contextdestination192.0.2.40']);
     // The destination's alert sits under the destination's own list only.
     expect(screen.getAllByText('ET SCAN probe')).toHaveLength(1);

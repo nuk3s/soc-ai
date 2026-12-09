@@ -30,6 +30,12 @@ The story, oldest first (times are hours before the seed instant):
   vulnerability scanner, Bonjour discovery. One run fails in the pipeline.
 * The last hour. A Quasar RAT check-in and a .click lookup wait for a
   verdict. A lead on ws-eng-03 has a hunt in progress.
+
+Around that story, ``story_states.py`` adds the states that the usability
+study of 2026-11-22 found hard to read: one activity with three verdicts, old
+items in Needs you, three lead hunt outcomes, an authorized campaign beyond
+its authorization, a campaign closed as a false positive, an inferred stage,
+an approval that soc-ai undid, failed investigations and hunt lines.
 """
 
 from __future__ import annotations
@@ -507,6 +513,9 @@ CLOUD_SYNC = "198.51.100.44"
 BACKUP_PROVIDER = "198.51.100.150"
 # The destination of the alerts the newest backtest replayed.
 BACKTEST_PEER = "198.51.100.77"
+# The outside host of the remote tools in the lead hunts of the study states
+# (scripts/demo/story_states.py).
+REMOTE_TOOL_HOST = "198.51.100.61"
 
 # MAC addresses come from the RFC 7042 documentation block.
 DOC_MAC = "00:00:5e:00:53:{:02x}"
@@ -528,6 +537,7 @@ def story_addresses() -> set[str]:
     out = {m.ip for m in MACHINES}
     out.update(IP_LABELS.values())
     out.update({FIRMWARE_CDN, PYPI_MIRROR, CLOUD_SYNC, BACKUP_PROVIDER, BACKTEST_PEER})
+    out.add(REMOTE_TOOL_HOST)
     out.update(mac for m in MACHINES if (mac := mac_of(m)))
     return out
 

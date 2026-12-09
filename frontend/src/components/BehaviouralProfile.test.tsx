@@ -29,7 +29,27 @@ describe('BehaviouralProfile', () => {
     expect(screen.getByText('served ports')).toBeTruthy();
     expect(screen.getByText('connection rate')).toBeTruthy();
     expect(screen.getAllByTestId('profile-coverage-measured')).toHaveLength(2);
-    expect(screen.getAllByText(/· 12d/)).toHaveLength(2);
+    // The history days sit beside the chip in dim text (shell-f10).
+    expect(screen.getAllByText('12d of history')).toHaveLength(2);
+  });
+
+  // Review 2026-12-06, shell-f10: the coverage chip was a fourth chip type
+  // with hex colors and amber on states that wait on nobody.
+  it('draws measured, learning and blind as StateChips in three tones with no amber', () => {
+    mount([
+      dim({}),
+      dim({ dimension: 'peers_out', coverage: 'learning', support_days: 3 }),
+      dim({ dimension: 'process_names', coverage: 'blind', support_days: 0, summary: '', top: [] }),
+    ]);
+    const tone = (id: string) => screen.getByTestId(id).getAttribute('data-tone');
+    expect(tone('profile-coverage-measured')).toBe('ok');
+    expect(tone('profile-coverage-learning')).toBe('info');
+    expect(tone('profile-coverage-blind')).toBe('neutral');
+    // NEGATIVE CONTROL: no chip wears the wait tone or an inline color.
+    for (const chip of screen.getAllByTestId(/^profile-coverage-/)) {
+      expect(chip.getAttribute('data-tone')).not.toBe('waits');
+      expect(chip.getAttribute('style')).toBeNull();
+    }
   });
 
   it('renders blind as blind, never as an empty measurement', () => {

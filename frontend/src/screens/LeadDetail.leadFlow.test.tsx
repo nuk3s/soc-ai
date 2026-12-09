@@ -186,7 +186,7 @@ describe('a queued hunt on the lead page', () => {
     vi.mocked(getLead).mockResolvedValue({ ...LEAD, hunt_queued: true } as never);
     mount();
     // The state line is always on screen. The weights sit behind Scoring.
-    await screen.findByTestId('lead-state-sentence');
+    await screen.findByTestId('lead-brief');
     expect(screen.queryByTestId('lead-left-to-you')).toBeNull();
   });
 });
@@ -210,7 +210,7 @@ describe('the lead page offers one verb', () => {
     for (const lead of [LEAD, { ...LEAD, hunt_queued: true }, HUNTED]) {
       vi.mocked(getLead).mockResolvedValue(lead as never);
       const { unmount } = mount();
-      await screen.findByTestId('lead-state-sentence');
+      await screen.findByTestId('lead-brief');
       expect(screen.queryByRole('button', { name: /Open an investigation|Promote/ })).toBeNull();
       unmount();
     }
@@ -226,7 +226,7 @@ describe('the lead page offers one verb', () => {
       dismissed_at: '2026-09-21T12:00:00Z',
     } as never);
     mount();
-    await screen.findByRole('button', { name: LEAD_ACTION.reopen });
+    await screen.findByRole('button', { name: 'Reopen the lead' });
     expect(screen.queryByTestId('lead-action-effect-hunt')).toBeNull();
   });
 
@@ -243,7 +243,7 @@ describe('the lead page offers one verb', () => {
       } as never)
       .mockRejectedValueOnce(new ApiError('500 Internal Server Error', 500));
     mount();
-    fireEvent.click(await screen.findByRole('button', { name: LEAD_ACTION.reopen }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Reopen the lead' }));
     await waitFor(() => expect(reopenLead).toHaveBeenCalledWith(12));
     await waitFor(() => expect(vi.mocked(getLead).mock.calls.length).toBeGreaterThan(1));
     await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/Refresh failed/));
@@ -418,7 +418,7 @@ describe('related leads', () => {
   it('shows no panel at all when the API sends none', async () => {
     mount();
     // The state line is always on screen. The weights sit behind Scoring.
-    await screen.findByTestId('lead-state-sentence');
+    await screen.findByTestId('lead-brief');
     expect(screen.queryByTestId('lead-related')).toBeNull();
   });
 });

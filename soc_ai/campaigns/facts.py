@@ -51,6 +51,7 @@ from soc_ai.so_client.models import SoAlert
 from soc_ai.store import authorized_activity as authorized_svc
 from soc_ai.store import first_line
 from soc_ai.store import investigations as inv_svc
+from soc_ai.store import relay as relay_svc
 from soc_ai.store.auth import utcnow
 from soc_ai.store.models import CampaignRunFacts, Hunt, Investigation, InvestigationEvent
 from soc_ai.triage_models import stored_impact, stored_stage
@@ -62,8 +63,9 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 # The version of the facts. A new version reads every run again. Version 2
-# adds the label of each document.
-FACTS_VERSION = 3
+# adds the label of each document. Version 4 applies the relay rule
+# (soc_ai.store.relay): a lookup through an internal DNS server has no target.
+FACTS_VERSION = 4
 # The joins that make an address the end of a party.
 PARTY_JOINS = frozenset({"agent", "dhcp", "network"})
 # The most documents that the facts of one run hold.
@@ -238,6 +240,9 @@ class _Start:
     # True for a run that judges one finding: only the cited documents of the
     # subject are its documents.
     scoped: bool = False
+    # The addresses that the finding of the run names, for a run that judges
+    # one finding. None for every other run. The relay rule reads them.
+    hosts: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -257,6 +262,8 @@ class _Read:
     http_keys: frozenset[str]
     # The addresses that the finding of the run names, for a finding run.
     named_addresses: tuple[str, ...] = ()
+    # The relay of the activity of the run (soc_ai.store.relay), or None.
+    relay_address: str | None = None
 
 
 def _read(start: _Start) -> _Read:
@@ -299,7 +306,18 @@ def _read(start: _Start) -> _Read:
     # document, so a document it cannot read must not pass.
     unresolved = sum(1 for w in start.cited if w not in found or found[w].key not in documents)
 
-    source, target = first_line.run_ends(inv)
+    if kind in (KIND_FINDING, KIND_LEAD):
+        attack_class = CLASS_FINDING
+    else:
+        attack_class = _rule_class(alert) if isinstance(alert, Mapping) else ""
+    # The relay rule on the stored data: a run that an older release stored
+    # can name the relay of a lookup as its target, or as its source.
+    source, target, relay = first_line.corrected_ends(
+        *first_line.run_ends(inv),
+        alert if isinstance(alert, Mapping) else None,
+        attack_class=attack_class,
+        hosts=start.hosts,
+    )
     source_address, target_address = _address(source), _address(target)
     # The artifacts of a run come from the documents between its own two
     # ends. A finding can cite a document of other hosts as context, for
@@ -317,10 +335,6 @@ def _read(start: _Start) -> _Read:
         key = authorized_svc.rule_name_key(inv.rule_name)
         if key:
             rules.add(key)
-    if kind in (KIND_FINDING, KIND_LEAD):
-        attack_class = CLASS_FINDING
-    else:
-        attack_class = _rule_class(alert) if isinstance(alert, Mapping) else ""
     return _Read(
         inv=inv,
         kind=kind,
@@ -333,6 +347,7 @@ def _read(start: _Start) -> _Read:
         rules=frozenset(rules),
         cves=cve_ids(*rules),
         http_keys=frozenset(http),
+        relay_address=_address(relay),
     )
 
 
@@ -385,12 +400,17 @@ async def _tool_events(db: AsyncSession, run_ids: list[str]) -> dict[str, list[A
 
 
 async def _read_chunk(
-    db: AsyncSession, chunk: Sequence[Investigation], own: Mapping[str, tuple[str, ...]]
+    db: AsyncSession,
+    chunk: Sequence[Investigation],
+    own: Mapping[str, tuple[str, ...]],
+    named: Mapping[str, tuple[str, ...]] | None = None,
 ) -> list[_Read]:
     """The facts of the runs of one chunk that need no other read.
 
-    ``own`` holds the documents of its finding for each run that judges one.
+    ``own`` holds the documents of its finding for each run that judges one,
+    and ``named`` the addresses that the finding names.
     """
+    hosts_of = named or {}
     contexts = await _contexts(db, [inv.id for inv in chunk])
     started: list[_Start] = []
     for inv in chunk:
@@ -401,7 +421,16 @@ async def _read_chunk(
             cited = _cited_ids(inv, own.get(inv.id))
             index = _document_index(list(cited))
             index.add_context(context)
-            started.append(_Start(inv, context, cited, index, scoped=inv.id in own))
+            started.append(
+                _Start(
+                    inv,
+                    context,
+                    cited,
+                    index,
+                    scoped=inv.id in own,
+                    hosts=hosts_of.get(inv.id) if inv.id in own else None,
+                )
+            )
         except Exception:
             _LOGGER.warning(_SKIP_LINE, inv.id, exc_info=True)
     wanting = [s.inv.id for s in started if any(w not in s.index.found for w in s.cited)]
@@ -448,10 +477,19 @@ def _facts(
         ref = machine(address)
         return ref.key if ref is not None else None
 
+    def doc_target(doc: DocFacts) -> str | None:
+        # A document to a relay names no target of the activity: the relay
+        # of a lookup is never a party (soc_ai.store.relay). The relay rule
+        # reads the class of the run. A document to the target of the run
+        # keeps its machine, so an attack on the DNS service keeps its target.
+        if doc.target_address != read.target_address and relay_svc.is_relay(
+            doc.target_port, doc.target_address, read.attack_class
+        ):
+            return None
+        return key_of(doc.target_address)
+
     documents = tuple(
-        dataclasses.replace(
-            doc, source=key_of(doc.source_address), target=key_of(doc.target_address)
-        )
+        dataclasses.replace(doc, source=key_of(doc.source_address), target=doc_target(doc))
         for doc in read.documents
     )
     # The sessions of a run are the flows between its own two ends. A finding
@@ -480,6 +518,7 @@ def _facts(
         target=target.key if target is not None else None,
         source_address=read.source_address,
         target_address=read.target_address,
+        relay_address=read.relay_address,
         source_name=source.name if source is not None else None,
         target_name=target.name if target is not None else None,
         source_join=source.kind if source is not None else None,
@@ -580,7 +619,7 @@ async def extract(db: AsyncSession, runs: Sequence[Investigation]) -> dict[str, 
 
     reads: list[_Read] = []
     for start in range(0, len(unique), CHUNK):
-        reads.extend(await _read_chunk(db, unique[start : start + CHUNK], own))
+        reads.extend(await _read_chunk(db, unique[start : start + CHUNK], own, named))
     if not reads:
         return {}
     reads = [

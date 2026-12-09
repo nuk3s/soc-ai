@@ -5,9 +5,10 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import type { CampaignBeyondRun } from '../../lib/api';
+import { beyondBlockSentence } from '../../lib/campaignWords';
 import { forbiddenWords } from '../../test/analystWords';
 import { ACTOR, BEYOND_RUN, CAMPAIGN_AUTHORIZED, CAMPAIGN_WAITS, PARTIES, TARGET } from '../../test/campaign';
-import { BeyondBanner, CampaignBeyond } from './CampaignBeyond';
+import { BeyondBanner, BeyondSummary, CampaignBeyond } from './CampaignBeyond';
 import { CampaignView } from './CampaignView';
 
 const EXPIRED: CampaignBeyondRun = {
@@ -57,6 +58,44 @@ describe('the investigations beyond the authorization', () => {
     );
   });
 
+  it('names the machine behind the reason, with a link to its page', () => {
+    const named: CampaignBeyondRun = {
+      ...BEYOND_RUN,
+      runId: 'run-named',
+      sourceKey: ACTOR.machineKey,
+      targetKey: TARGET.machineKey,
+      why: 'machine',
+      machine: { place: 'report', found: 'mainsrv', key: 'agent:m9', name: 'mainsrv', address: '10.20.30.5', carriers: 1 },
+    };
+    view(<CampaignBeyond beyond={[named]} parties={PARTIES} />);
+    const row = screen.getByTestId('beyond-run-named');
+    expect(within(row).getByTestId('beyond-why')).toHaveTextContent(
+      'The report names mainsrv. mainsrv is 10.20.30.5. The authorization does not list this machine.',
+    );
+    expect(within(row).getByTestId('beyond-machine')).toHaveAttribute('href', '/hosts/agent%3Am9');
+    expect(within(row).getByTestId('beyond-machine')).toHaveTextContent('Open the machine');
+    expect(forbiddenWords(row)).toEqual([]);
+  });
+
+  it('keeps the label of the reason and shows no machine link with no machine', () => {
+    // NEGATIVE CONTROL: an earlier server, a reason with no machine and a
+    // word that no machine carries each get no link to a machine.
+    const unknown: CampaignBeyondRun = {
+      ...BEYOND_RUN,
+      runId: 'run-unknown',
+      why: 'machine',
+      machine: { place: 'report', found: '203.0.113.77', key: null, name: null, address: '203.0.113.77', carriers: 0 },
+    };
+    view(<CampaignBeyond beyond={[BEYOND_RUN, EXPIRED, unknown]} parties={PARTIES} />);
+    expect(screen.queryByTestId('beyond-machine')).toBeNull();
+    expect(within(screen.getByTestId('beyond-run-beyond')).getByTestId('beyond-why')).toHaveTextContent(
+      'The target is not a listed machine.',
+    );
+    expect(within(screen.getByTestId('beyond-run-unknown')).getByTestId('beyond-why')).toHaveTextContent(
+      'The report names 203.0.113.77. No machine of the Hosts data has this address. The authorization does not list this address.',
+    );
+  });
+
   it('puts the banner under the decision bar and the open fold first on the campaign page', () => {
     view(<CampaignView campaign={CAMPAIGN_AUTHORIZED} />);
     const header = screen.getByTestId('campaign-header');
@@ -72,6 +111,52 @@ describe('the investigations beyond the authorization', () => {
     expect(screen.getByTestId('fold-beyond')).toHaveAttribute('data-open', 'false');
     fireEvent.click(screen.getByRole('button', { name: 'Show the investigations' }));
     expect(screen.getByTestId('fold-beyond')).toHaveAttribute('data-open', 'true');
+  });
+
+  // C11 (dogfood 2026-11-22): the header stated that an investigation beyond
+  // the authorization waits, and the action was only on its page.
+  it('states the action that waits on each row, as its Needs you row does', () => {
+    const waits: CampaignBeyondRun = {
+      ...BEYOND_RUN,
+      waits: true,
+      actions: 1,
+      action: { label: 'Escalate to case', writes: 'Opens a case in Security Onion.' },
+    };
+    const handled: CampaignBeyondRun = { ...EXPIRED, waits: false, actions: 0, action: null };
+    view(<CampaignBeyond beyond={[waits, handled]} parties={PARTIES} />);
+    const action = within(screen.getByTestId('beyond-run-beyond')).getByTestId('beyond-action');
+    expect(action).toHaveTextContent('Waits on you: Escalate to case. Opens a case in Security Onion.');
+    expect(within(action).getByRole('link', { name: 'Escalate to case' })).toHaveAttribute(
+      'href',
+      '/investigation/run-beyond',
+    );
+    // NEGATIVE CONTROL: a row that the analyst handled offers no action.
+    const done = within(screen.getByTestId('beyond-run-late')).getByTestId('beyond-action');
+    expect(done).toHaveTextContent('Nothing waits on you for this investigation.');
+    expect(within(done).queryByRole('link')).toBeNull();
+    expect(forbiddenWords(screen.getByTestId('campaign-beyond'))).toEqual([]);
+  });
+
+  it('states the count of the block and how many wait', () => {
+    const waits = { ...BEYOND_RUN, waits: true };
+    view(<BeyondSummary beyond={[waits, { ...EXPIRED, waits: false }]} />);
+    expect(screen.getByTestId('campaign-beyond-summary')).toHaveTextContent(
+      '2 investigations are beyond the authorization. 1 of them waits on you.',
+    );
+    expect(beyondBlockSentence([waits])).toBe('1 investigation is beyond the authorization. It waits on you.');
+    expect(beyondBlockSentence([{ ...EXPIRED, waits: false }])).toBe(
+      '1 investigation is beyond the authorization. It waits on nothing.',
+    );
+    // NEGATIVE CONTROL: an earlier server states no wait, and the line states the count alone.
+    expect(beyondBlockSentence([BEYOND_RUN, EXPIRED])).toBe('2 investigations are beyond the authorization.');
+  });
+
+  it('shows the count line in the open fold that the button scrolls to', () => {
+    view(<CampaignView campaign={CAMPAIGN_AUTHORIZED} />);
+    const fold = screen.getByTestId('fold-beyond');
+    expect(within(fold).getByTestId('campaign-beyond-summary')).toHaveTextContent(
+      '1 investigation is beyond the authorization.',
+    );
   });
 
   it('shows no fold and no banner on a campaign with no authorization', () => {

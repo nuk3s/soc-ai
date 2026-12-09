@@ -10,7 +10,7 @@
 // rows would I get if I clicked this", so it has to be measured against the
 // facets already in force. Otherwise the All chip and the footer, sitting on
 // the same screen, print different numbers for the same list.
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../lib/toast';
@@ -29,7 +29,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 }));
 
 import { queueOf } from '../test/alertQueue';
-import { Alerts } from './Alerts';
+import { ALERTS_FOOTER, Alerts } from './Alerts';
 import { getAlerts, getAlertsEmptyReason } from '../lib/api';
 
 /** The group the range's one critical detection stood for. */
@@ -69,8 +69,8 @@ const mount = (url: string) =>
   );
 
 const headerLine = () => screen.getByText(/untriaged ·/).textContent ?? '';
-const footerLine = () =>
-  screen.getByText(/grouped · select a row to expand its events/).textContent ?? '';
+// The line under the rows states no count (review 2026-12-06, triage-w7).
+const footerLine = () => screen.queryByTestId('alerts-footer')?.textContent ?? null;
 
 /** A chip's text is its label with its badge appended: "All59", or "All". */
 const chipTexts = (): string[] =>
@@ -90,7 +90,9 @@ describe('Alerts counts what is on the screen', () => {
     await screen.findByText(CRITICAL.name);
 
     expect(screen.queryByText(REST[0].name)).toBeNull();
-    expect(footerLine()).toMatch(/^1 detection ·/);
+    expect(headerLine()).toContain('1 detection ·');
+    // The footer does not state the count a third time.
+    expect(footerLine()).toBe(ALERTS_FOOTER);
   });
 
   it('says the same thing on the header line', async () => {
@@ -99,7 +101,10 @@ describe('Alerts counts what is on the screen', () => {
 
     // Four events on the one row that survived the facet, not the 120 the
     // window held across all fifty-nine.
-    expect(headerLine()).toBe('1 untriaged · 1 detection · 4 events in window · acknowledged alerts hidden');
+    expect(headerLine()).toBe('1 untriaged · 1 detection · 4 events in window');
+    // The lit toggle states the hidden acknowledged alerts, so the line does
+    // not (review 2026-12-06, shell-y6).
+    expect(screen.queryByTestId('alerts-acked-scope')).toBeNull();
   });
 
   it('states that the events include acknowledged alerts when they show (AA6)', async () => {
@@ -127,7 +132,8 @@ describe('Alerts counts what is on the screen', () => {
     await waitFor(() => expect(chipTexts().some((t) => /All\d/.test(t))).toBe(true));
 
     expect(screen.queryByText(CRITICAL.name)).toBeNull();
-    expect(footerLine()).toMatch(/^0 detections ·/);
+    // No row: no line that asks for a select of a row.
+    expect(footerLine()).toBeNull();
     expect(chipTexts()).toContain('All0');
   });
 
@@ -138,8 +144,9 @@ describe('Alerts counts what is on the screen', () => {
     mount('/alerts');
     await screen.findByText(CRITICAL.name);
 
-    expect(footerLine()).toMatch(/^59 detections ·/);
-    expect(headerLine()).toBe('59 untriaged · 59 detections · 120 events in window · acknowledged alerts hidden');
+    expect(footerLine()).toBe(ALERTS_FOOTER);
+    expect(footerLine()).not.toMatch(/\d/);
+    expect(headerLine()).toBe('59 untriaged · 59 detections · 120 events in window');
     expect(chipTexts()).toContain('All59');
     expect(chipTexts()).toContain('Critical1');
   });
@@ -168,6 +175,10 @@ describe('Alerts says when the queue is bigger than the rows', () => {
     expect(headerLine()).toContain('more than the queue can show');
     const line = screen.getByText(/untriaged ·/);
     expect(line.getAttribute('title') ?? '').toMatch(/These numbers are minimums/i);
+    // triage-13: the chart under the header no longer repeats the counts of
+    // the header sentence, so the floor is stated once. Its bars keep the
+    // "+" (AlertOutcomes.test.tsx).
+    expect(screen.queryByTestId('alert-outcomes-count')).toBeNull();
   });
 
   it('leaves an uncapped queue alone', async () => {
@@ -177,7 +188,7 @@ describe('Alerts says when the queue is bigger than the rows', () => {
     mount('/alerts');
     await screen.findByText(CRITICAL.name);
 
-    expect(headerLine()).toBe('59 untriaged · 59 detections · 120 events in window · acknowledged alerts hidden');
+    expect(headerLine()).toBe('59 untriaged · 59 detections · 120 events in window');
     expect(screen.getByText(/untriaged ·/).getAttribute('title')).toBeNull();
   });
 
@@ -193,5 +204,32 @@ describe('Alerts says when the queue is bigger than the rows', () => {
 
     expect(headerLine()).not.toContain('+');
     expect(screen.queryByText(/more than the queue can show/)).toBeNull();
+    expect(screen.queryByTestId('alert-outcomes-count')).toBeNull();
+  });
+});
+
+// triage-w4 (review 2026-12-06). The panel of the chart went away while the
+// page read another window, and again for a window with no group. The
+// toolbar under it moved by about 190 px under the pointer.
+describe('the chart panel of Alerts holds its place', () => {
+  it('stays, dimmed, while the page reads another window', async () => {
+    mount('/alerts');
+    await screen.findByText(CRITICAL.name);
+    vi.mocked(getAlerts).mockImplementation(() => new Promise(() => {}));
+    fireEvent.click(screen.getByRole('button', { name: '7d' }));
+    await waitFor(() => expect(screen.getByTestId('alert-outcomes')).toHaveAttribute('aria-busy', 'true'));
+  });
+
+  it('folds to its head line for a window with no group', async () => {
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([]));
+    mount('/alerts');
+    await waitFor(() => expect(screen.getByTestId('alert-outcomes')).toHaveAttribute('data-empty', 'true'));
+    expect(screen.queryByTestId('alert-volume')).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: a window with groups is not dimmed', async () => {
+    mount('/alerts');
+    await screen.findByText(CRITICAL.name);
+    expect(screen.getByTestId('alert-outcomes')).not.toHaveAttribute('aria-busy');
   });
 });

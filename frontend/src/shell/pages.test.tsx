@@ -20,11 +20,13 @@ describe('crumbFor', () => {
     ['/config', 'Settings', undefined],
     ['/entity/198.51.100.7', 'Hosts', '198.51.100.7'],
     ['/hunts/01HUNT', 'Hunts', '01HUNT'],
-    ['/investigation/01INV', 'Investigation', '01INV'],
+    // The list, as on every object page (review 2026-12-05, shell-f4).
+    ['/investigation/01INV', 'Investigations', '01INV'],
     ['/campaigns', 'Campaigns', undefined],
     ['/campaigns/7', 'Campaigns', '7'],
     ['/needs-you', 'Needs you', undefined],
-    ['/dashboard', 'Dashboard', undefined],
+    // The rule page names its type (walk 4, shell-y11).
+    ['/needs-you/rule/ET%20SCAN', 'Needs you', 'Rule'],
   ])('names %s', (path, crumb, crumb2) => {
     expect(crumbFor(path)).toEqual(crumb2 ? { crumb, crumb2 } : { crumb });
   });
@@ -52,9 +54,18 @@ describe('crumbFor', () => {
     expect(entityNavSection('/investigations', '')).toBeUndefined();
   });
 
-  // NEGATIVE CONTROL. An unknown path has no breadcrumb.
-  it('names nothing for a path that is no page', () => {
-    expect(crumbFor('/no-such-page')).toEqual({ crumb: '' });
+  // An unknown path says so in the top bar (review 2026-12-06, round 4).
+  // NEGATIVE CONTROL: the root, which leads to Needs you, names nothing.
+  it('names a path that is no page "No page", and the root nothing', () => {
+    expect(crumbFor('/no-such-page')).toEqual({ crumb: 'No page' });
+    expect(crumbFor('/')).toEqual({ crumb: '' });
+    expect(crumbFor('/dashboard')).toEqual({ crumb: '' });
+  });
+
+  // A back link and the login page do not offer to return to no page.
+  it('gives a back link no label for a path that is no page', () => {
+    expect(pageLabel('/no-such-page')).toBe('');
+    expect(pageLabel('/alerts')).toBe('Alerts');
   });
 });
 
@@ -62,6 +73,8 @@ describe('pageLabel', () => {
   it('names the page a back link returns to', () => {
     expect(pageLabel('/investigations?range=7d')).toBe('Investigations');
     expect(pageLabel('/alerts')).toBe('Alerts');
+    // One investigation: the crumb names the list, the back link the page.
+    expect(pageLabel('/investigation/01INV')).toBe('Investigation');
     expect(pageLabel('/hunts/01HUNT')).toBe('Hunt');
     expect(pageLabel('/leads/18')).toBe('Lead 18');
     expect(pageLabel('/hosts/10.0.0.4')).toBe('Host');
@@ -86,7 +99,7 @@ function Probe() {
 describe('previousPage', () => {
   it('holds the page the analyst left, with its search', () => {
     render(
-      <MemoryRouter initialEntries={['/dashboard']}>
+      <MemoryRouter initialEntries={['/needs-you']}>
         <ShellProvider>
           <PreviousPageTracker />
           <Probe />
@@ -96,10 +109,10 @@ describe('previousPage', () => {
     // The first page of a visit has no page before it.
     expect(screen.getByTestId('previous').textContent).toBe('none');
     act(() => screen.getByText('to list').click());
-    expect(screen.getByTestId('previous').textContent).toBe('Dashboard|/dashboard');
+    expect(screen.getByTestId('previous').textContent).toBe('Needs you|/needs-you');
     // A change of search on one page is not a change of page.
     act(() => screen.getByText('widen').click());
-    expect(screen.getByTestId('previous').textContent).toBe('Dashboard|/dashboard');
+    expect(screen.getByTestId('previous').textContent).toBe('Needs you|/needs-you');
     act(() => screen.getByText('to run').click());
     expect(screen.getByTestId('previous').textContent).toBe('Investigations|/investigations?range=30d');
   });

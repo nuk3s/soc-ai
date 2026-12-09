@@ -56,17 +56,19 @@ def test_the_chart_carries_no_dash_and_no_ellipsis() -> None:
 
 def test_the_chart_uses_the_console_definitions() -> None:
     # Dogfood 2026-10-19, V1-S2: the chart kept the older definitions and
-    # named the "Overview tile". The console says "Dashboard", "An analytic is
-    # one written detection" and "A hit is one match of one analytic".
+    # named the "Overview tile". The console says "An analytic is one written
+    # detection" and "A hit is one match of one analytic". The design refresh
+    # of 2026-11-22 removed the Dashboard: the chart names the sidebar.
     chart = _chart()
     for words in (
         "One written detection.",
         "One match of one analytic",
         "One search of the grid",
-        "the Dashboard",
+        "The top bar, the sidebar and the Needs you page state the same number.",
         "each threat finding that names an entity",
     ):
         assert words in chart, words
+    assert "Dashboard" not in chart
 
 
 def test_the_chart_states_the_leads_and_hunts_of_a_campaign() -> None:

@@ -47,6 +47,7 @@ _THREAT_ELSEWHERE = {
     "hosts": [OTHER],
 }
 _FAILED = {"title": "zeek.conn: could not run", "category": "visibility_gap"}
+_GAP = {"title": "No process telemetry on web-1", "category": "visibility_gap"}
 
 
 @pytest.fixture
@@ -127,9 +128,13 @@ async def seed_hunt(
     status: str = "complete",
     done: dict[str, Any] | None = None,
     hours_ago: float = 1.0,
+    assessment: str | None = None,
     **fields: Any,
 ) -> str:
     now = utcnow()
+    report: dict[str, Any] = {"findings": findings, "narrative": "The hunt read the network."}
+    if assessment is not None:
+        report["assessment"] = assessment
     db.add(
         Hunt(
             id=hunt_id,
@@ -137,7 +142,7 @@ async def seed_hunt(
             kind=fields.pop("kind", "scheduled"),
             starter=fields.pop("starter", "schedule"),
             status=status,
-            report={"findings": findings, "narrative": "The hunt read the network."},
+            report=report,
             findings_count=len(findings),
             created_at=now - timedelta(hours=hours_ago),
             finished_at=now - timedelta(hours=hours_ago) + timedelta(minutes=13),
@@ -207,13 +212,13 @@ def test_the_outcome_comes_from_the_findings_and_their_links() -> None:
 # ── the writes ──────────────────────────────────────────────────────────────
 
 
-async def test_the_head_is_0076_and_holds_the_answer_table(
+async def test_the_head_is_0077_and_holds_the_answer_table(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:
     async with maker() as db:
         head = (await db.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
         await db.execute(select(HuntAnswer.id).limit(1))
-    assert head == "0076"
+    assert head == "0077"
 
 
 async def test_a_clean_scheduled_hunt_answers_the_campaign_and_the_lead_it_read(
@@ -297,6 +302,14 @@ async def test_a_finding_held_as_a_repeat_continues_the_campaign(
         ("degraded", {"done": {"partial": False, "degraded": True}}),
         ("partial", {"done": {"partial": True, "degraded": False}}),
         ("failed queries", {"findings": [_FAILED]}),
+        # The hunt page reads "No answer" for a hunt of gaps only, with or
+        # without the field (owner rule 2026-11-24: one fact on every surface).
+        ("gaps only", {"findings": [_GAP]}),
+        (
+            "gaps only, assessed",
+            {"findings": [_GAP, _GAP], "assessment": "no_malicious_indication"},
+        ),
+        ("gaps and a failed query", {"findings": [_GAP, _FAILED]}),
     ],
 )
 async def test_a_hunt_that_read_too_little_writes_no_answer(
@@ -316,6 +329,50 @@ async def test_a_hunt_that_read_too_little_writes_no_answer(
             **fields,
         )
         assert await hunt_answers.record(db, "01HUNTNONE", now=utcnow()) == 0, label
+
+
+_CANNOT_DETERMINE = (
+    "I cannot determine whether any internal host reached or exposed a new external service "
+    "this week, because the network capture plane carries no external traffic in the week."
+)
+
+
+async def test_a_hunt_that_cannot_determine_writes_no_answer(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """The hunt page reads "No answer", so the campaign page states no answer
+    of it (owner decision 2026-11-23). It read "It found no activity that
+    the campaign does not hold." """
+    async with maker() as db:
+        campaign_id = await seed_campaign(db)
+        lead_id = await seed_lead(db)
+        subjects = {"campaign_ids": [campaign_id], "leads": [str(lead_id)]}
+        await seed_hunt(
+            db, "01HUNTUNDECIDED", findings=[_OBSERVATION], narrative=_CANNOT_DETERMINE, **subjects
+        )
+        assert await hunt_answers.record(db, "01HUNTUNDECIDED", now=utcnow()) == 0
+        # Negative controls: a threat outranks the sentence, and an answer
+        # with a later caveat still answers.
+        await seed_hunt(
+            db,
+            "01HUNTTHREATUNDECIDED",
+            findings=[_THREAT_ON_TARGET],
+            narrative=_CANNOT_DETERMINE,
+            **subjects,
+        )
+        await seed_hunt(
+            db,
+            "01HUNTANSWERED",
+            findings=[_OBSERVATION],
+            narrative="No malicious indication. I cannot determine whether SMB was used.",
+            **subjects,
+        )
+        assert await hunt_answers.record(db, "01HUNTTHREATUNDECIDED", now=utcnow()) == 2
+        assert await hunt_answers.record(db, "01HUNTANSWERED", now=utcnow()) == 2
+        found = await answers(db)
+    assert found[("01HUNTTHREATUNDECIDED", "campaign", campaign_id)] == ("new_activity", 0)
+    assert found[("01HUNTANSWERED", "campaign", campaign_id)] == ("no_new_event", None)
+    assert not any(key[0] == "01HUNTUNDECIDED" for key in found)
 
 
 async def test_a_lead_hunt_answers_no_own_lead_and_no_lead_closed_before_it(
@@ -424,3 +481,87 @@ async def test_a_scheduled_hunt_closes_no_lead_and_writes_its_answer(
         assert await leads_store.settle_finished_hunts(db) == 0
         found = await answers(db)
     assert found == {(hunt_id, "lead", lead_id): ("no_new_event", None)}
+
+
+@pytest.mark.parametrize(
+    ("label", "findings", "assessment", "narrative", "written"),
+    [
+        ("suspicious", [_OBSERVATION], "suspicious", "Suspicious. web-1 sends 3 GB.", 0),
+        ("suspicious, no finding", [], "suspicious", "Suspicious. web-1 sends 3 GB.", 0),
+        ("malicious, no threat", [_OBSERVATION], "malicious", "Malicious. web-1 sends 3 GB.", 0),
+        ("cannot determine", [_OBSERVATION], "cannot_determine", "No malicious indication.", 0),
+        # Owner decision 2026-11-24: the text rule holds beside the field.
+        ("nmi, undecided text", [_OBSERVATION], "no_malicious_indication", _CANNOT_DETERMINE, 0),
+        # The negative controls: an answer, and a threat finding beside the field.
+        ("nmi", [_OBSERVATION], "no_malicious_indication", "No malicious indication.", 2),
+        ("threat, suspicious", [_THREAT_ON_TARGET], "suspicious", "Suspicious. A shell.", 2),
+        ("threat, nmi", [_THREAT_ON_TARGET], "no_malicious_indication", "No malicious.", 2),
+    ],
+)
+async def test_a_hunt_that_states_no_clean_answer_writes_no_answer(
+    maker: async_sessionmaker[AsyncSession],
+    label: str,
+    findings: list[dict[str, Any]],
+    assessment: str,
+    narrative: str,
+    written: int,
+) -> None:
+    """The hunt page reads "Suspicious" or "No answer", so no subject reads "no new event"."""
+    async with maker() as db:
+        campaign_id = await seed_campaign(db)
+        lead_id = await seed_lead(db)
+        await seed_hunt(
+            db,
+            "01HUNTASSESSED",
+            findings=findings,
+            campaign_ids=[campaign_id],
+            leads=[str(lead_id)],
+            assessment=assessment,
+            narrative=narrative,
+        )
+        assert await hunt_answers.record(db, "01HUNTASSESSED", now=utcnow()) == written, label
+        found = await answers(db)
+    if written:
+        expected = ("new_activity", 0) if label.startswith("threat") else ("no_new_event", None)
+        assert found[("01HUNTASSESSED", "campaign", campaign_id)] == expected, label
+
+
+async def test_a_held_threat_finding_continues_the_campaign_for_every_assessment(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """A finding that a campaign holds is a threat finding: the hunt answers."""
+    async with maker() as db:
+        campaign_id = await seed_campaign(db)
+        for n, value in enumerate(("suspicious", "cannot_determine", "malicious")):
+            hunt_id = f"01HUNTHELD{n}"
+            await seed_hunt(
+                db,
+                hunt_id,
+                findings=[_THREAT_ON_TARGET],
+                campaign_ids=[campaign_id],
+                assessment=value,
+                finding_investigations={
+                    "0": hunt_svc.plan_entry(hunt_svc.LINK_CAMPAIGN, campaign_id=campaign_id)
+                },
+            )
+            assert await hunt_answers.record(db, hunt_id, now=utcnow()) == 1, value
+        found = await answers(db)
+    assert {key[0]: out for key, out in found.items()} == {
+        "01HUNTHELD0": ("continues", 0),
+        "01HUNTHELD1": ("continues", 0),
+        "01HUNTHELD2": ("continues", 0),
+    }
+
+
+async def test_a_gap_beside_an_observation_still_answers(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """NEGATIVE CONTROL: a gap beside an observation is a caveat of an answer."""
+    async with maker() as db:
+        campaign_id = await seed_campaign(db)
+        await seed_hunt(
+            db, "01HUNTGAPNOTE", findings=[_OBSERVATION, _GAP], campaign_ids=[campaign_id]
+        )
+        assert await hunt_answers.record(db, "01HUNTGAPNOTE", now=utcnow()) == 1
+        found = await answers(db)
+    assert found == {("01HUNTGAPNOTE", "campaign", campaign_id): ("no_new_event", None)}

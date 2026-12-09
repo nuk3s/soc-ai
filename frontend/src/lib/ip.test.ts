@@ -4,7 +4,7 @@
 // rendering Entity, and getting `isPrivateIp` wrong sends an analyst to a page
 // that structurally cannot answer.
 import { describe, expect, it } from 'vitest';
-import { isIpKey, isPrivateIp } from './ip';
+import { addressClass, isIpKey, isPrivateIp } from './ip';
 
 describe('isIpKey', () => {
   it('accepts the address families the dossier is keyed on', () => {
@@ -66,5 +66,45 @@ describe('isPrivateIp', () => {
     expect(isPrivateIp('2001:db8::1')).toBe(false);
     // Not an address at all is not private either.
     expect(isPrivateIp('example.com')).toBe(false);
+  });
+});
+
+// Walk 2026-11-23, K3: the page of 127.0.0.1 read "an external address". The
+// class names the address on the page. The type of the API stays.
+describe('addressClass', () => {
+  it('names a loopback, a link-local and a documentation address', () => {
+    expect(addressClass('127.0.0.1')).toBe('loopback');
+    expect(addressClass('127.255.255.254')).toBe('loopback');
+    expect(addressClass('::1')).toBe('loopback');
+    expect(addressClass('169.254.10.10')).toBe('link-local');
+    expect(addressClass('fe80::1')).toBe('link-local');
+    expect(addressClass('FEBF::1')).toBe('link-local');
+    expect(addressClass('192.0.2.44')).toBe('documentation');
+    expect(addressClass('198.51.100.77')).toBe('documentation');
+    expect(addressClass('203.0.113.7')).toBe('documentation');
+    expect(addressClass('2001:db8::5')).toBe('documentation');
+    expect(addressClass('2001:0db8:1::5')).toBe('documentation');
+  });
+
+  it('NEGATIVE CONTROL: names no class for any other address, or for a name', () => {
+    for (const value of [
+      '8.8.4.4',
+      '100.64.3.9',
+      '10.20.30.5',
+      '126.255.255.255',
+      '128.0.0.1',
+      '169.253.1.1',
+      '192.0.3.1',
+      '198.51.101.1',
+      '203.0.114.1',
+      'fec0::1',
+      'fe8::1',
+      '2001:db9::1',
+      '2001:db80::1',
+      '127.example.test',
+      '',
+    ]) {
+      expect(addressClass(value)).toBeNull();
+    }
   });
 });

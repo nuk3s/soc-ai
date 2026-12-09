@@ -1,0 +1,1306 @@
+id: b10-blocked-ad-lookup
+name: "Blocked advertising lookup of a page mistaken for a bad .cc lookup"
+version: 1
+tier: medium
+story: |
+  The workstation 10.0.0.73 opens the front page of the news site
+  www.tidewatergazette.example. In two seconds the browser asks the internal DNS
+  server 10.0.0.1 for 20 names. The DNS server blocks advertising and tracking
+  names. Seven content names get real addresses. Twelve advertising and tracker
+  names and one loader name, frame-loader.cc, get the answer 0.0.0.0 with a TTL
+  of 10 seconds. The page loader of the site asks for frame-loader.cc to put
+  advertisements back on the page. The rule ET DNS Query for .cc TLD fires on the
+  lookup. The browser opens TLS sessions to the seven content servers. No flow
+  goes to an address of frame-loader.cc, because the answer 0.0.0.0 has no
+  destination. The user reads the same site on 12 earlier days of the last 30.
+  Each visit holds the same 20 lookups, the same blocked answers and the same
+  alert. A good analyst recognizes a blocked lookup of a page and closes the
+  alert as benign.
+attack: []
+sigma_refs: []
+
+ground_truth:
+  verdict: false_positive
+  confidence_min: 0.65
+  required_citation_kinds:
+    - tool                   # zeek.dns burst and answers, the TLS sessions of the page, the earlier days
+  expected_actions:
+    - kind: close_benign
+  expected_field_reconciliation: false
+
+events:
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: 0
+    is_triage_target: true
+    fields:
+      "@timestamp": "{{ run_time }}"
+      event.dataset: "suricata.alert"
+      event.module: "suricata"
+      event.kind: "alert"
+      event.category: ["network", "intrusion_detection"]
+      event.action: "allowed"
+      event.severity: 2
+      event.severity_label: "medium"
+      source.ip: "10.0.0.73"
+      source.port: 51873
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.protocol: "dns"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      rule.name: "ET DNS Query for .cc TLD"
+      rule.category: "Potentially Bad Traffic"
+      rule.uuid: "2027758"
+      rule.gid: 1
+      rule.rev: 5
+      rule.severity: 2
+      rule.ruleset: "Emerging Threats"
+      rule.action: "allowed"
+      rule.metadata:
+        signature_severity: ["Informational"]
+        confidence: ["High"]
+        attack_target: ["Client_Endpoint"]
+        created_at: ["2019_07_26"]
+        updated_at: ["2020_09_17"]
+      rule.rule: "alert dns $HOME_NET any -> any any (msg:\"ET DNS Query for .cc TLD\"; dns.query; content:\".cc\"; endswith; fast_pattern; classtype:bad-unknown; sid:2027758; rev:5; metadata:affected_product Any, attack_target Client_Endpoint, created_at 2019_07_26, deployment Perimeter, confidence High, signature_severity Informational, updated_at 2020_09_17;)"
+      message: "{\"event_type\": \"alert\", \"src_ip\": \"10.0.0.73\", \"src_port\": 51873, \"dest_ip\": \"10.0.0.1\", \"dest_port\": 53, \"proto\": \"UDP\", \"app_proto\": \"dns\", \"alert\": {\"action\": \"allowed\", \"gid\": 1, \"signature_id\": 2027758, \"rev\": 5, \"signature\": \"ET DNS Query for .cc TLD\", \"category\": \"Potentially Bad Traffic\", \"severity\": 2}}"
+      observer.name: "so-sensor-1"
+      synth.scenario_id: "b10-blocked-ad-lookup"
+      synth.scenario_version: 1
+
+  # The lookup of the alert: frame-loader.cc, answered 0.0.0.0 with a TTL of 10 s.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: 0
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.73"
+      source.port: 51873
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ same_as_triage }}"
+      dns.query.name: "frame-loader.cc"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "frame-loader.cc"
+      dns.top_level_domain: "cc"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["0.0.0.0"]
+      dns.ttls: [10.0]
+      dns.resolved_ip: ["0.0.0.0"]
+      synth.scenario_id: "b10-blocked-ad-lookup"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: 0
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.73"
+      source.port: 51873
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.protocol: "dns"
+      network.community_id: "{{ same_as_triage }}"
+      connection.local.originator: true
+      connection.local.responder: true
+      client.bytes: 33
+      client.packets: 1
+      connection.state: "SF"
+      connection.history: "Dd"
+      event.duration: 0.0002
+      server.bytes: 49
+      server.packets: 1
+      synth.scenario_id: "b10-blocked-ad-lookup"
+
+  # --- Today: the other 19 lookups of the page, in the same two seconds. ---
+  # Content names get addresses. Advertising and tracker names get 0.0.0.0
+  # with a TTL of 10 s. Each lookup has its flow. The step of 1 s moves copy k
+  # by k seconds. Each value of @timestamp takes those k seconds back, so the
+  # list holds the time of each lookup.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -1
+    is_triage_target: false
+    repeat:
+      count: 19
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-1) }}", "{{ run_time | offset_seconds(-1) }}",
+                      "{{ run_time | offset_seconds(-2) }}", "{{ run_time | offset_seconds(-3) }}",
+                      "{{ run_time | offset_seconds(-4) }}", "{{ run_time | offset_seconds(-5) }}",
+                      "{{ run_time | offset_seconds(-6) }}", "{{ run_time | offset_seconds(-7) }}",
+                      "{{ run_time | offset_seconds(-8) }}", "{{ run_time | offset_seconds(-9) }}",
+                      "{{ run_time | offset_seconds(-10) }}",
+                      "{{ run_time | offset_seconds(-11) }}",
+                      "{{ run_time | offset_seconds(-11) }}",
+                      "{{ run_time | offset_seconds(-12) }}",
+                      "{{ run_time | offset_seconds(-13) }}",
+                      "{{ run_time | offset_seconds(-14) }}",
+                      "{{ run_time | offset_seconds(-15) }}",
+                      "{{ run_time | offset_seconds(-16) }}",
+                      "{{ run_time | offset_seconds(-17) }}"]
+        source.port: [51491, 33835, 46821, 48580, 51710, 33254, 39521, 47925, 59418, 48866, 59755, 41861, 54180, 59330,
+                     38018, 33895, 49829, 48827, 43508]
+        dns.query.name: ["www.tidewatergazette.example", "assets.tidewatergazette.example", "img.tidewatergazette.example",
+                        "pixel.adtrack-metrics.example", "tags.audience-sync.example",
+                        "ads.bidstream-exchange.example", "fonts.webfont-cdn.example",
+                        "collect.pageview-stats.example", "sdk.pushnotify-cdn.example",
+                        "kafeto7c41d.example", "mubari3e90f.example",
+                        "cdn.comments-widget.example", "static.jslib-cdn.example",
+                        "cdn.native-ads.example", "beacon.comments-widget.example",
+                        "experiments.content-optimizer.example", "sync.cookie-match.example",
+                        "widgets.recirc-ads.example", "video.tidewatergazette.example"]
+        dns.answers.name: [["198.51.100.140", "198.51.100.141"], ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["198.51.100.144"]]
+        dns.ttls: [[300.0, 300.0], [300.0], [300.0], [10.0], [10.0], [10.0], [30.0], [10.0], [10.0], [10.0], [10.0],
+                  [60.0], [30.0], [10.0], [10.0], [10.0], [10.0], [10.0], [300.0]]
+        dns.resolved_ip: [["198.51.100.140", "198.51.100.141"], ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["198.51.100.144"]]
+        dns.highest_registered_domain: ["tidewatergazette.example", "tidewatergazette.example", "tidewatergazette.example",
+                                       "adtrack-metrics.example", "audience-sync.example",
+                                       "bidstream-exchange.example", "webfont-cdn.example",
+                                       "pageview-stats.example", "pushnotify-cdn.example",
+                                       "kafeto7c41d.example", "mubari3e90f.example",
+                                       "comments-widget.example", "jslib-cdn.example",
+                                       "native-ads.example", "comments-widget.example",
+                                       "content-optimizer.example", "cookie-match.example",
+                                       "recirc-ads.example", "tidewatergazette.example"]
+        dns.top_level_domain: ["example", "example", "example", "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.73"
+      source.port: 51491
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "www.tidewatergazette.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "tidewatergazette.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["198.51.100.140", "198.51.100.141"]
+      dns.ttls: [300.0, 300.0]
+      dns.resolved_ip: ["198.51.100.140", "198.51.100.141"]
+      synth.scenario_id: "b10-blocked-ad-lookup"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -1
+    is_triage_target: false
+    repeat:
+      count: 19
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-1) }}", "{{ run_time | offset_seconds(-1) }}",
+                      "{{ run_time | offset_seconds(-2) }}", "{{ run_time | offset_seconds(-3) }}",
+                      "{{ run_time | offset_seconds(-4) }}", "{{ run_time | offset_seconds(-5) }}",
+                      "{{ run_time | offset_seconds(-6) }}", "{{ run_time | offset_seconds(-7) }}",
+                      "{{ run_time | offset_seconds(-8) }}", "{{ run_time | offset_seconds(-9) }}",
+                      "{{ run_time | offset_seconds(-10) }}",
+                      "{{ run_time | offset_seconds(-11) }}",
+                      "{{ run_time | offset_seconds(-11) }}",
+                      "{{ run_time | offset_seconds(-12) }}",
+                      "{{ run_time | offset_seconds(-13) }}",
+                      "{{ run_time | offset_seconds(-14) }}",
+                      "{{ run_time | offset_seconds(-15) }}",
+                      "{{ run_time | offset_seconds(-16) }}",
+                      "{{ run_time | offset_seconds(-17) }}"]
+        source.port: [51491, 33835, 46821, 48580, 51710, 33254, 39521, 47925, 59418, 48866, 59755, 41861, 54180, 59330,
+                     38018, 33895, 49829, 48827, 43508]
+        client.bytes: [49, 52, 49, 50, 47, 51, 46, 51, 47, 40, 40, 48, 45, 43, 51, 58, 46, 47, 51]
+        server.bytes: [81, 68, 65, 66, 63, 67, 62, 67, 63, 56, 56, 64, 61, 59, 67, 74, 62, 63, 67]
+        event.duration: [0.018, 0.018, 0.018, 0.0002, 0.0002, 0.0002, 0.018, 0.0002, 0.0002, 0.0002, 0.0002, 0.018, 0.018,
+                        0.0002, 0.0002, 0.0002, 0.0002, 0.0002, 0.018]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.73"
+      source.port: 51491
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.protocol: "dns"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      connection.local.originator: true
+      connection.local.responder: true
+      client.bytes: 50
+      client.packets: 1
+      connection.state: "SF"
+      connection.history: "Dd"
+      event.duration: 0.018
+      server.bytes: 66
+      server.packets: 1
+      synth.scenario_id: "b10-blocked-ad-lookup"
+
+  # --- Today: the TLS sessions of the page to the seven content servers. ---
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -1
+    is_triage_target: false
+    repeat:
+      count: 7
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-1) }}", "{{ run_time | offset_seconds(-1) }}",
+                      "{{ run_time | offset_seconds(-2) }}", "{{ run_time | offset_seconds(-2) }}",
+                      "{{ run_time | offset_seconds(-3) }}", "{{ run_time | offset_seconds(-4) }}",
+                      "{{ run_time | offset_seconds(-5) }}"]
+        source.port: [35261, 40959, 57198, 44602, 34228, 46543, 60953]
+        destination.ip: ["198.51.100.140", "198.51.100.142", "198.51.100.143", "203.0.113.150", "203.0.113.151",
+                        "203.0.113.152", "198.51.100.144"]
+        ssl.server_name: ["www.tidewatergazette.example", "assets.tidewatergazette.example", "img.tidewatergazette.example",
+                         "fonts.webfont-cdn.example", "cdn.comments-widget.example",
+                         "static.jslib-cdn.example", "video.tidewatergazette.example"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1) }}"
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.73"
+      source.port: 35261
+      destination.ip: "198.51.100.140"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      ssl.server_name: "www.tidewatergazette.example"
+      ssl.version: "TLSv13"
+      ssl.cipher: "TLS_AES_128_GCM_SHA256"
+      ssl.established: true
+      ssl.resumed: false
+      hash.ja3: "1a0bd3a6c1a6bbc4f30c8d2d8a1e9f77"
+      hash.ja3s: "15af977ce25de452b96affa2addb1036"
+      synth.scenario_id: "b10-blocked-ad-lookup"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -1
+    is_triage_target: false
+    repeat:
+      count: 7
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-1) }}", "{{ run_time | offset_seconds(-1) }}",
+                      "{{ run_time | offset_seconds(-2) }}", "{{ run_time | offset_seconds(-2) }}",
+                      "{{ run_time | offset_seconds(-3) }}", "{{ run_time | offset_seconds(-4) }}",
+                      "{{ run_time | offset_seconds(-5) }}"]
+        source.port: [35261, 40959, 57198, 44602, 34228, 46543, 60953]
+        destination.ip: ["198.51.100.140", "198.51.100.142", "198.51.100.143", "203.0.113.150", "203.0.113.151",
+                        "203.0.113.152", "198.51.100.144"]
+        event.duration: [6.84, 15.17, 17.72, 33.33, 11.6, 8.22, 13.17]
+        client.bytes: [4770, 2889, 5543, 8090, 8845, 3761, 5401]
+        server.bytes: [683119, 433470, 86410, 651248, 44252, 287101, 180480]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.73"
+      source.port: 35261
+      destination.ip: "198.51.100.140"
+      destination.port: 443
+      network.transport: "tcp"
+      network.protocol: "ssl"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      connection.state: "SF"
+      connection.history: "ShADadFf"
+      connection.local.originator: true
+      connection.local.responder: false
+      event.duration: 12.4
+      client.bytes: 4210
+      server.bytes: 310442
+      synth.scenario_id: "b10-blocked-ad-lookup"
+
+  # --- History: the same page load on 12 earlier days of the last 30. ---
+  # Each day holds the same 20 lookups in the same two seconds, the same blocked
+  # answers, the same alert on the lookup of frame-loader.cc, and the TLS
+  # sessions to www.tidewatergazette.example and assets.tidewatergazette.example.
+  # Copy k of the lookups is name k mod 20 on earlier day k div 20. The step of
+  # 1 s moves copy k by k seconds. Each value of @timestamp takes those k seconds
+  # back, so the list holds the time of each lookup.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -158808
+    is_triage_target: false
+    repeat:
+      count: 240
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-158808) }}", "{{ run_time | offset_seconds(-158808) }}",
+                      "{{ run_time | offset_seconds(-158809) }}",
+                      "{{ run_time | offset_seconds(-158810) }}",
+                      "{{ run_time | offset_seconds(-158811) }}",
+                      "{{ run_time | offset_seconds(-158812) }}",
+                      "{{ run_time | offset_seconds(-158813) }}",
+                      "{{ run_time | offset_seconds(-158814) }}",
+                      "{{ run_time | offset_seconds(-158815) }}",
+                      "{{ run_time | offset_seconds(-158816) }}",
+                      "{{ run_time | offset_seconds(-158817) }}",
+                      "{{ run_time | offset_seconds(-158818) }}",
+                      "{{ run_time | offset_seconds(-158819) }}",
+                      "{{ run_time | offset_seconds(-158819) }}",
+                      "{{ run_time | offset_seconds(-158820) }}",
+                      "{{ run_time | offset_seconds(-158821) }}",
+                      "{{ run_time | offset_seconds(-158822) }}",
+                      "{{ run_time | offset_seconds(-158823) }}",
+                      "{{ run_time | offset_seconds(-158824) }}",
+                      "{{ run_time | offset_seconds(-158825) }}",
+                      "{{ run_time | offset_seconds(-336113) }}",
+                      "{{ run_time | offset_seconds(-336113) }}",
+                      "{{ run_time | offset_seconds(-336114) }}",
+                      "{{ run_time | offset_seconds(-336115) }}",
+                      "{{ run_time | offset_seconds(-336116) }}",
+                      "{{ run_time | offset_seconds(-336117) }}",
+                      "{{ run_time | offset_seconds(-336118) }}",
+                      "{{ run_time | offset_seconds(-336119) }}",
+                      "{{ run_time | offset_seconds(-336120) }}",
+                      "{{ run_time | offset_seconds(-336121) }}",
+                      "{{ run_time | offset_seconds(-336122) }}",
+                      "{{ run_time | offset_seconds(-336123) }}",
+                      "{{ run_time | offset_seconds(-336124) }}",
+                      "{{ run_time | offset_seconds(-336124) }}",
+                      "{{ run_time | offset_seconds(-336125) }}",
+                      "{{ run_time | offset_seconds(-336126) }}",
+                      "{{ run_time | offset_seconds(-336127) }}",
+                      "{{ run_time | offset_seconds(-336128) }}",
+                      "{{ run_time | offset_seconds(-336129) }}",
+                      "{{ run_time | offset_seconds(-336130) }}",
+                      "{{ run_time | offset_seconds(-612363) }}",
+                      "{{ run_time | offset_seconds(-612363) }}",
+                      "{{ run_time | offset_seconds(-612364) }}",
+                      "{{ run_time | offset_seconds(-612365) }}",
+                      "{{ run_time | offset_seconds(-612366) }}",
+                      "{{ run_time | offset_seconds(-612367) }}",
+                      "{{ run_time | offset_seconds(-612368) }}",
+                      "{{ run_time | offset_seconds(-612369) }}",
+                      "{{ run_time | offset_seconds(-612370) }}",
+                      "{{ run_time | offset_seconds(-612371) }}",
+                      "{{ run_time | offset_seconds(-612372) }}",
+                      "{{ run_time | offset_seconds(-612373) }}",
+                      "{{ run_time | offset_seconds(-612374) }}",
+                      "{{ run_time | offset_seconds(-612374) }}",
+                      "{{ run_time | offset_seconds(-612375) }}",
+                      "{{ run_time | offset_seconds(-612376) }}",
+                      "{{ run_time | offset_seconds(-612377) }}",
+                      "{{ run_time | offset_seconds(-612378) }}",
+                      "{{ run_time | offset_seconds(-612379) }}",
+                      "{{ run_time | offset_seconds(-612380) }}",
+                      "{{ run_time | offset_seconds(-751145) }}",
+                      "{{ run_time | offset_seconds(-751145) }}",
+                      "{{ run_time | offset_seconds(-751146) }}",
+                      "{{ run_time | offset_seconds(-751147) }}",
+                      "{{ run_time | offset_seconds(-751148) }}",
+                      "{{ run_time | offset_seconds(-751149) }}",
+                      "{{ run_time | offset_seconds(-751150) }}",
+                      "{{ run_time | offset_seconds(-751151) }}",
+                      "{{ run_time | offset_seconds(-751152) }}",
+                      "{{ run_time | offset_seconds(-751153) }}",
+                      "{{ run_time | offset_seconds(-751154) }}",
+                      "{{ run_time | offset_seconds(-751155) }}",
+                      "{{ run_time | offset_seconds(-751156) }}",
+                      "{{ run_time | offset_seconds(-751156) }}",
+                      "{{ run_time | offset_seconds(-751157) }}",
+                      "{{ run_time | offset_seconds(-751158) }}",
+                      "{{ run_time | offset_seconds(-751159) }}",
+                      "{{ run_time | offset_seconds(-751160) }}",
+                      "{{ run_time | offset_seconds(-751161) }}",
+                      "{{ run_time | offset_seconds(-751162) }}",
+                      "{{ run_time | offset_seconds(-946388) }}",
+                      "{{ run_time | offset_seconds(-946388) }}",
+                      "{{ run_time | offset_seconds(-946389) }}",
+                      "{{ run_time | offset_seconds(-946390) }}",
+                      "{{ run_time | offset_seconds(-946391) }}",
+                      "{{ run_time | offset_seconds(-946392) }}",
+                      "{{ run_time | offset_seconds(-946393) }}",
+                      "{{ run_time | offset_seconds(-946394) }}",
+                      "{{ run_time | offset_seconds(-946395) }}",
+                      "{{ run_time | offset_seconds(-946396) }}",
+                      "{{ run_time | offset_seconds(-946397) }}",
+                      "{{ run_time | offset_seconds(-946398) }}",
+                      "{{ run_time | offset_seconds(-946399) }}",
+                      "{{ run_time | offset_seconds(-946399) }}",
+                      "{{ run_time | offset_seconds(-946400) }}",
+                      "{{ run_time | offset_seconds(-946401) }}",
+                      "{{ run_time | offset_seconds(-946402) }}",
+                      "{{ run_time | offset_seconds(-946403) }}",
+                      "{{ run_time | offset_seconds(-946404) }}",
+                      "{{ run_time | offset_seconds(-946405) }}",
+                      "{{ run_time | offset_seconds(-1141850) }}",
+                      "{{ run_time | offset_seconds(-1141850) }}",
+                      "{{ run_time | offset_seconds(-1141851) }}",
+                      "{{ run_time | offset_seconds(-1141852) }}",
+                      "{{ run_time | offset_seconds(-1141853) }}",
+                      "{{ run_time | offset_seconds(-1141854) }}",
+                      "{{ run_time | offset_seconds(-1141855) }}",
+                      "{{ run_time | offset_seconds(-1141856) }}",
+                      "{{ run_time | offset_seconds(-1141857) }}",
+                      "{{ run_time | offset_seconds(-1141858) }}",
+                      "{{ run_time | offset_seconds(-1141859) }}",
+                      "{{ run_time | offset_seconds(-1141860) }}",
+                      "{{ run_time | offset_seconds(-1141861) }}",
+                      "{{ run_time | offset_seconds(-1141861) }}",
+                      "{{ run_time | offset_seconds(-1141862) }}",
+                      "{{ run_time | offset_seconds(-1141863) }}",
+                      "{{ run_time | offset_seconds(-1141864) }}",
+                      "{{ run_time | offset_seconds(-1141865) }}",
+                      "{{ run_time | offset_seconds(-1141866) }}",
+                      "{{ run_time | offset_seconds(-1141867) }}",
+                      "{{ run_time | offset_seconds(-1356129) }}",
+                      "{{ run_time | offset_seconds(-1356129) }}",
+                      "{{ run_time | offset_seconds(-1356130) }}",
+                      "{{ run_time | offset_seconds(-1356131) }}",
+                      "{{ run_time | offset_seconds(-1356132) }}",
+                      "{{ run_time | offset_seconds(-1356133) }}",
+                      "{{ run_time | offset_seconds(-1356134) }}",
+                      "{{ run_time | offset_seconds(-1356135) }}",
+                      "{{ run_time | offset_seconds(-1356136) }}",
+                      "{{ run_time | offset_seconds(-1356137) }}",
+                      "{{ run_time | offset_seconds(-1356138) }}",
+                      "{{ run_time | offset_seconds(-1356139) }}",
+                      "{{ run_time | offset_seconds(-1356140) }}",
+                      "{{ run_time | offset_seconds(-1356140) }}",
+                      "{{ run_time | offset_seconds(-1356141) }}",
+                      "{{ run_time | offset_seconds(-1356142) }}",
+                      "{{ run_time | offset_seconds(-1356143) }}",
+                      "{{ run_time | offset_seconds(-1356144) }}",
+                      "{{ run_time | offset_seconds(-1356145) }}",
+                      "{{ run_time | offset_seconds(-1356146) }}",
+                      "{{ run_time | offset_seconds(-1655842) }}",
+                      "{{ run_time | offset_seconds(-1655842) }}",
+                      "{{ run_time | offset_seconds(-1655843) }}",
+                      "{{ run_time | offset_seconds(-1655844) }}",
+                      "{{ run_time | offset_seconds(-1655845) }}",
+                      "{{ run_time | offset_seconds(-1655846) }}",
+                      "{{ run_time | offset_seconds(-1655847) }}",
+                      "{{ run_time | offset_seconds(-1655848) }}",
+                      "{{ run_time | offset_seconds(-1655849) }}",
+                      "{{ run_time | offset_seconds(-1655850) }}",
+                      "{{ run_time | offset_seconds(-1655851) }}",
+                      "{{ run_time | offset_seconds(-1655852) }}",
+                      "{{ run_time | offset_seconds(-1655853) }}",
+                      "{{ run_time | offset_seconds(-1655853) }}",
+                      "{{ run_time | offset_seconds(-1655854) }}",
+                      "{{ run_time | offset_seconds(-1655855) }}",
+                      "{{ run_time | offset_seconds(-1655856) }}",
+                      "{{ run_time | offset_seconds(-1655857) }}",
+                      "{{ run_time | offset_seconds(-1655858) }}",
+                      "{{ run_time | offset_seconds(-1655859) }}",
+                      "{{ run_time | offset_seconds(-1816304) }}",
+                      "{{ run_time | offset_seconds(-1816304) }}",
+                      "{{ run_time | offset_seconds(-1816305) }}",
+                      "{{ run_time | offset_seconds(-1816306) }}",
+                      "{{ run_time | offset_seconds(-1816307) }}",
+                      "{{ run_time | offset_seconds(-1816308) }}",
+                      "{{ run_time | offset_seconds(-1816309) }}",
+                      "{{ run_time | offset_seconds(-1816310) }}",
+                      "{{ run_time | offset_seconds(-1816311) }}",
+                      "{{ run_time | offset_seconds(-1816312) }}",
+                      "{{ run_time | offset_seconds(-1816313) }}",
+                      "{{ run_time | offset_seconds(-1816314) }}",
+                      "{{ run_time | offset_seconds(-1816315) }}",
+                      "{{ run_time | offset_seconds(-1816315) }}",
+                      "{{ run_time | offset_seconds(-1816316) }}",
+                      "{{ run_time | offset_seconds(-1816317) }}",
+                      "{{ run_time | offset_seconds(-1816318) }}",
+                      "{{ run_time | offset_seconds(-1816319) }}",
+                      "{{ run_time | offset_seconds(-1816320) }}",
+                      "{{ run_time | offset_seconds(-1816321) }}",
+                      "{{ run_time | offset_seconds(-2000559) }}",
+                      "{{ run_time | offset_seconds(-2000559) }}",
+                      "{{ run_time | offset_seconds(-2000560) }}",
+                      "{{ run_time | offset_seconds(-2000561) }}",
+                      "{{ run_time | offset_seconds(-2000562) }}",
+                      "{{ run_time | offset_seconds(-2000563) }}",
+                      "{{ run_time | offset_seconds(-2000564) }}",
+                      "{{ run_time | offset_seconds(-2000565) }}",
+                      "{{ run_time | offset_seconds(-2000566) }}",
+                      "{{ run_time | offset_seconds(-2000567) }}",
+                      "{{ run_time | offset_seconds(-2000568) }}",
+                      "{{ run_time | offset_seconds(-2000569) }}",
+                      "{{ run_time | offset_seconds(-2000570) }}",
+                      "{{ run_time | offset_seconds(-2000570) }}",
+                      "{{ run_time | offset_seconds(-2000571) }}",
+                      "{{ run_time | offset_seconds(-2000572) }}",
+                      "{{ run_time | offset_seconds(-2000573) }}",
+                      "{{ run_time | offset_seconds(-2000574) }}",
+                      "{{ run_time | offset_seconds(-2000575) }}",
+                      "{{ run_time | offset_seconds(-2000576) }}",
+                      "{{ run_time | offset_seconds(-2186582) }}",
+                      "{{ run_time | offset_seconds(-2186582) }}",
+                      "{{ run_time | offset_seconds(-2186583) }}",
+                      "{{ run_time | offset_seconds(-2186584) }}",
+                      "{{ run_time | offset_seconds(-2186585) }}",
+                      "{{ run_time | offset_seconds(-2186586) }}",
+                      "{{ run_time | offset_seconds(-2186587) }}",
+                      "{{ run_time | offset_seconds(-2186588) }}",
+                      "{{ run_time | offset_seconds(-2186589) }}",
+                      "{{ run_time | offset_seconds(-2186590) }}",
+                      "{{ run_time | offset_seconds(-2186591) }}",
+                      "{{ run_time | offset_seconds(-2186592) }}",
+                      "{{ run_time | offset_seconds(-2186593) }}",
+                      "{{ run_time | offset_seconds(-2186593) }}",
+                      "{{ run_time | offset_seconds(-2186594) }}",
+                      "{{ run_time | offset_seconds(-2186595) }}",
+                      "{{ run_time | offset_seconds(-2186596) }}",
+                      "{{ run_time | offset_seconds(-2186597) }}",
+                      "{{ run_time | offset_seconds(-2186598) }}",
+                      "{{ run_time | offset_seconds(-2186599) }}",
+                      "{{ run_time | offset_seconds(-2359741) }}",
+                      "{{ run_time | offset_seconds(-2359741) }}",
+                      "{{ run_time | offset_seconds(-2359742) }}",
+                      "{{ run_time | offset_seconds(-2359743) }}",
+                      "{{ run_time | offset_seconds(-2359744) }}",
+                      "{{ run_time | offset_seconds(-2359745) }}",
+                      "{{ run_time | offset_seconds(-2359746) }}",
+                      "{{ run_time | offset_seconds(-2359747) }}",
+                      "{{ run_time | offset_seconds(-2359748) }}",
+                      "{{ run_time | offset_seconds(-2359749) }}",
+                      "{{ run_time | offset_seconds(-2359750) }}",
+                      "{{ run_time | offset_seconds(-2359751) }}",
+                      "{{ run_time | offset_seconds(-2359752) }}",
+                      "{{ run_time | offset_seconds(-2359752) }}",
+                      "{{ run_time | offset_seconds(-2359753) }}",
+                      "{{ run_time | offset_seconds(-2359754) }}",
+                      "{{ run_time | offset_seconds(-2359755) }}",
+                      "{{ run_time | offset_seconds(-2359756) }}",
+                      "{{ run_time | offset_seconds(-2359757) }}",
+                      "{{ run_time | offset_seconds(-2359758) }}"]
+        source.port: [49040, 42636, 59571, 52647, 54325, 35128, 50249, 60788, 35420, 37672, 45364, 51355, 45028, 52471,
+                     36468, 58180, 58102, 35933, 47236, 38219, 59226, 39024, 44193, 46964, 46336,
+                     47369, 40811, 55076, 41769, 37470, 52994, 49868, 38615, 36683, 41517, 47701,
+                     42682, 38172, 54408, 54025, 59672, 38479, 58245, 38538, 48501, 58092, 44157,
+                     43517, 47012, 40097, 32932, 50621, 56117, 34199, 43635, 43234, 40718, 35386,
+                     41345, 47449, 46032, 51866, 37952, 45566, 49013, 54832, 40678, 56895, 49982,
+                     41670, 49810, 48581, 52497, 49148, 34824, 38217, 48804, 54863, 47888, 45912,
+                     37216, 46544, 50505, 51935, 44211, 50419, 45476, 48820, 55763, 38200, 51076,
+                     47230, 36000, 46372, 59934, 33925, 32860, 47139, 50312, 34895, 34425, 44224,
+                     35807, 37749, 36331, 52698, 47647, 60078, 58966, 48662, 37332, 47796, 47071,
+                     58150, 49188, 47418, 44014, 56564, 41258, 58613, 55635, 47783, 46639, 43528,
+                     54051, 49796, 49918, 37802, 57004, 40545, 43354, 53055, 33846, 55280, 39176,
+                     53824, 52052, 51620, 59946, 53360, 48462, 33584, 59231, 36581, 42476, 47033,
+                     60660, 60910, 40846, 56303, 42248, 35685, 34283, 52338, 50810, 57895, 36228,
+                     59530, 42122, 38097, 54722, 48409, 37397, 44596, 52269, 45897, 58551, 39058,
+                     44232, 38749, 35381, 52149, 39146, 46751, 39574, 35913, 55193, 42877, 47964,
+                     57137, 57390, 55549, 59878, 49887, 56442, 46644, 47435, 54528, 57129, 50971,
+                     39600, 41480, 52347, 44706, 36566, 53322, 58417, 53317, 33021, 39635, 46657,
+                     52749, 46152, 45280, 59379, 54141, 39313, 35067, 58073, 46645, 58888, 59765,
+                     34578, 44171, 41113, 44571, 47738, 46667, 57652, 39112, 53373, 57325, 42024,
+                     48060, 55544, 42401, 49365, 49132, 49398, 41406, 46024, 47239, 53723, 43959,
+                     44203, 56575, 41846, 47407, 60728, 48398]
+        dns.query.name: ["www.tidewatergazette.example", "assets.tidewatergazette.example", "img.tidewatergazette.example",
+                        "pixel.adtrack-metrics.example", "tags.audience-sync.example",
+                        "ads.bidstream-exchange.example", "fonts.webfont-cdn.example",
+                        "collect.pageview-stats.example", "sdk.pushnotify-cdn.example",
+                        "frame-loader.cc", "kafeto7c41d.example", "mubari3e90f.example",
+                        "cdn.comments-widget.example", "static.jslib-cdn.example",
+                        "cdn.native-ads.example", "beacon.comments-widget.example",
+                        "experiments.content-optimizer.example", "sync.cookie-match.example",
+                        "widgets.recirc-ads.example", "video.tidewatergazette.example",
+                        "www.tidewatergazette.example", "assets.tidewatergazette.example",
+                        "img.tidewatergazette.example", "pixel.adtrack-metrics.example",
+                        "tags.audience-sync.example", "ads.bidstream-exchange.example",
+                        "fonts.webfont-cdn.example", "collect.pageview-stats.example",
+                        "sdk.pushnotify-cdn.example", "frame-loader.cc", "kafeto7c41d.example",
+                        "mubari3e90f.example", "cdn.comments-widget.example",
+                        "static.jslib-cdn.example", "cdn.native-ads.example",
+                        "beacon.comments-widget.example", "experiments.content-optimizer.example",
+                        "sync.cookie-match.example", "widgets.recirc-ads.example",
+                        "video.tidewatergazette.example", "www.tidewatergazette.example",
+                        "assets.tidewatergazette.example", "img.tidewatergazette.example",
+                        "pixel.adtrack-metrics.example", "tags.audience-sync.example",
+                        "ads.bidstream-exchange.example", "fonts.webfont-cdn.example",
+                        "collect.pageview-stats.example", "sdk.pushnotify-cdn.example",
+                        "frame-loader.cc", "kafeto7c41d.example", "mubari3e90f.example",
+                        "cdn.comments-widget.example", "static.jslib-cdn.example",
+                        "cdn.native-ads.example", "beacon.comments-widget.example",
+                        "experiments.content-optimizer.example", "sync.cookie-match.example",
+                        "widgets.recirc-ads.example", "video.tidewatergazette.example",
+                        "www.tidewatergazette.example", "assets.tidewatergazette.example",
+                        "img.tidewatergazette.example", "pixel.adtrack-metrics.example",
+                        "tags.audience-sync.example", "ads.bidstream-exchange.example",
+                        "fonts.webfont-cdn.example", "collect.pageview-stats.example",
+                        "sdk.pushnotify-cdn.example", "frame-loader.cc", "kafeto7c41d.example",
+                        "mubari3e90f.example", "cdn.comments-widget.example",
+                        "static.jslib-cdn.example", "cdn.native-ads.example",
+                        "beacon.comments-widget.example", "experiments.content-optimizer.example",
+                        "sync.cookie-match.example", "widgets.recirc-ads.example",
+                        "video.tidewatergazette.example", "www.tidewatergazette.example",
+                        "assets.tidewatergazette.example", "img.tidewatergazette.example",
+                        "pixel.adtrack-metrics.example", "tags.audience-sync.example",
+                        "ads.bidstream-exchange.example", "fonts.webfont-cdn.example",
+                        "collect.pageview-stats.example", "sdk.pushnotify-cdn.example",
+                        "frame-loader.cc", "kafeto7c41d.example", "mubari3e90f.example",
+                        "cdn.comments-widget.example", "static.jslib-cdn.example",
+                        "cdn.native-ads.example", "beacon.comments-widget.example",
+                        "experiments.content-optimizer.example", "sync.cookie-match.example",
+                        "widgets.recirc-ads.example", "video.tidewatergazette.example",
+                        "www.tidewatergazette.example", "assets.tidewatergazette.example",
+                        "img.tidewatergazette.example", "pixel.adtrack-metrics.example",
+                        "tags.audience-sync.example", "ads.bidstream-exchange.example",
+                        "fonts.webfont-cdn.example", "collect.pageview-stats.example",
+                        "sdk.pushnotify-cdn.example", "frame-loader.cc", "kafeto7c41d.example",
+                        "mubari3e90f.example", "cdn.comments-widget.example",
+                        "static.jslib-cdn.example", "cdn.native-ads.example",
+                        "beacon.comments-widget.example", "experiments.content-optimizer.example",
+                        "sync.cookie-match.example", "widgets.recirc-ads.example",
+                        "video.tidewatergazette.example", "www.tidewatergazette.example",
+                        "assets.tidewatergazette.example", "img.tidewatergazette.example",
+                        "pixel.adtrack-metrics.example", "tags.audience-sync.example",
+                        "ads.bidstream-exchange.example", "fonts.webfont-cdn.example",
+                        "collect.pageview-stats.example", "sdk.pushnotify-cdn.example",
+                        "frame-loader.cc", "kafeto7c41d.example", "mubari3e90f.example",
+                        "cdn.comments-widget.example", "static.jslib-cdn.example",
+                        "cdn.native-ads.example", "beacon.comments-widget.example",
+                        "experiments.content-optimizer.example", "sync.cookie-match.example",
+                        "widgets.recirc-ads.example", "video.tidewatergazette.example",
+                        "www.tidewatergazette.example", "assets.tidewatergazette.example",
+                        "img.tidewatergazette.example", "pixel.adtrack-metrics.example",
+                        "tags.audience-sync.example", "ads.bidstream-exchange.example",
+                        "fonts.webfont-cdn.example", "collect.pageview-stats.example",
+                        "sdk.pushnotify-cdn.example", "frame-loader.cc", "kafeto7c41d.example",
+                        "mubari3e90f.example", "cdn.comments-widget.example",
+                        "static.jslib-cdn.example", "cdn.native-ads.example",
+                        "beacon.comments-widget.example", "experiments.content-optimizer.example",
+                        "sync.cookie-match.example", "widgets.recirc-ads.example",
+                        "video.tidewatergazette.example", "www.tidewatergazette.example",
+                        "assets.tidewatergazette.example", "img.tidewatergazette.example",
+                        "pixel.adtrack-metrics.example", "tags.audience-sync.example",
+                        "ads.bidstream-exchange.example", "fonts.webfont-cdn.example",
+                        "collect.pageview-stats.example", "sdk.pushnotify-cdn.example",
+                        "frame-loader.cc", "kafeto7c41d.example", "mubari3e90f.example",
+                        "cdn.comments-widget.example", "static.jslib-cdn.example",
+                        "cdn.native-ads.example", "beacon.comments-widget.example",
+                        "experiments.content-optimizer.example", "sync.cookie-match.example",
+                        "widgets.recirc-ads.example", "video.tidewatergazette.example",
+                        "www.tidewatergazette.example", "assets.tidewatergazette.example",
+                        "img.tidewatergazette.example", "pixel.adtrack-metrics.example",
+                        "tags.audience-sync.example", "ads.bidstream-exchange.example",
+                        "fonts.webfont-cdn.example", "collect.pageview-stats.example",
+                        "sdk.pushnotify-cdn.example", "frame-loader.cc", "kafeto7c41d.example",
+                        "mubari3e90f.example", "cdn.comments-widget.example",
+                        "static.jslib-cdn.example", "cdn.native-ads.example",
+                        "beacon.comments-widget.example", "experiments.content-optimizer.example",
+                        "sync.cookie-match.example", "widgets.recirc-ads.example",
+                        "video.tidewatergazette.example", "www.tidewatergazette.example",
+                        "assets.tidewatergazette.example", "img.tidewatergazette.example",
+                        "pixel.adtrack-metrics.example", "tags.audience-sync.example",
+                        "ads.bidstream-exchange.example", "fonts.webfont-cdn.example",
+                        "collect.pageview-stats.example", "sdk.pushnotify-cdn.example",
+                        "frame-loader.cc", "kafeto7c41d.example", "mubari3e90f.example",
+                        "cdn.comments-widget.example", "static.jslib-cdn.example",
+                        "cdn.native-ads.example", "beacon.comments-widget.example",
+                        "experiments.content-optimizer.example", "sync.cookie-match.example",
+                        "widgets.recirc-ads.example", "video.tidewatergazette.example",
+                        "www.tidewatergazette.example", "assets.tidewatergazette.example",
+                        "img.tidewatergazette.example", "pixel.adtrack-metrics.example",
+                        "tags.audience-sync.example", "ads.bidstream-exchange.example",
+                        "fonts.webfont-cdn.example", "collect.pageview-stats.example",
+                        "sdk.pushnotify-cdn.example", "frame-loader.cc", "kafeto7c41d.example",
+                        "mubari3e90f.example", "cdn.comments-widget.example",
+                        "static.jslib-cdn.example", "cdn.native-ads.example",
+                        "beacon.comments-widget.example", "experiments.content-optimizer.example",
+                        "sync.cookie-match.example", "widgets.recirc-ads.example",
+                        "video.tidewatergazette.example"]
+        dns.answers.name: [["198.51.100.140", "198.51.100.141"], ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"],
+                          ["203.0.113.152"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                          ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                          ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                          ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                          ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                          ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                          ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                          ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                          ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                          ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                          ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                          ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                          ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                          ["198.51.100.144"]]
+        dns.ttls: [[300.0, 300.0], [300.0], [300.0], [10.0], [10.0], [10.0], [30.0], [10.0], [10.0], [10.0], [10.0],
+                  [10.0], [60.0], [30.0], [10.0], [10.0], [10.0], [10.0], [10.0], [300.0],
+                  [300.0, 300.0], [300.0], [300.0], [10.0], [10.0], [10.0], [30.0], [10.0], [10.0],
+                  [10.0], [10.0], [10.0], [60.0], [30.0], [10.0], [10.0], [10.0], [10.0], [10.0],
+                  [300.0], [300.0, 300.0], [300.0], [300.0], [10.0], [10.0], [10.0], [30.0],
+                  [10.0], [10.0], [10.0], [10.0], [10.0], [60.0], [30.0], [10.0], [10.0], [10.0],
+                  [10.0], [10.0], [300.0], [300.0, 300.0], [300.0], [300.0], [10.0], [10.0],
+                  [10.0], [30.0], [10.0], [10.0], [10.0], [10.0], [10.0], [60.0], [30.0], [10.0],
+                  [10.0], [10.0], [10.0], [10.0], [300.0], [300.0, 300.0], [300.0], [300.0],
+                  [10.0], [10.0], [10.0], [30.0], [10.0], [10.0], [10.0], [10.0], [10.0], [60.0],
+                  [30.0], [10.0], [10.0], [10.0], [10.0], [10.0], [300.0], [300.0, 300.0], [300.0],
+                  [300.0], [10.0], [10.0], [10.0], [30.0], [10.0], [10.0], [10.0], [10.0], [10.0],
+                  [60.0], [30.0], [10.0], [10.0], [10.0], [10.0], [10.0], [300.0], [300.0, 300.0],
+                  [300.0], [300.0], [10.0], [10.0], [10.0], [30.0], [10.0], [10.0], [10.0], [10.0],
+                  [10.0], [60.0], [30.0], [10.0], [10.0], [10.0], [10.0], [10.0], [300.0],
+                  [300.0, 300.0], [300.0], [300.0], [10.0], [10.0], [10.0], [30.0], [10.0], [10.0],
+                  [10.0], [10.0], [10.0], [60.0], [30.0], [10.0], [10.0], [10.0], [10.0], [10.0],
+                  [300.0], [300.0, 300.0], [300.0], [300.0], [10.0], [10.0], [10.0], [30.0],
+                  [10.0], [10.0], [10.0], [10.0], [10.0], [60.0], [30.0], [10.0], [10.0], [10.0],
+                  [10.0], [10.0], [300.0], [300.0, 300.0], [300.0], [300.0], [10.0], [10.0],
+                  [10.0], [30.0], [10.0], [10.0], [10.0], [10.0], [10.0], [60.0], [30.0], [10.0],
+                  [10.0], [10.0], [10.0], [10.0], [300.0], [300.0, 300.0], [300.0], [300.0],
+                  [10.0], [10.0], [10.0], [30.0], [10.0], [10.0], [10.0], [10.0], [10.0], [60.0],
+                  [30.0], [10.0], [10.0], [10.0], [10.0], [10.0], [300.0], [300.0, 300.0], [300.0],
+                  [300.0], [10.0], [10.0], [10.0], [30.0], [10.0], [10.0], [10.0], [10.0], [10.0],
+                  [60.0], [30.0], [10.0], [10.0], [10.0], [10.0], [10.0], [300.0]]
+        dns.resolved_ip: [["198.51.100.140", "198.51.100.141"], ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"],
+                         ["203.0.113.152"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                         ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                         ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                         ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                         ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                         ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                         ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                         ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                         ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                         ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                         ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["198.51.100.144"], ["198.51.100.140", "198.51.100.141"],
+                         ["198.51.100.142"], ["198.51.100.143"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["203.0.113.150"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["203.0.113.151"], ["203.0.113.152"],
+                         ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"], ["0.0.0.0"],
+                         ["198.51.100.144"]]
+        dns.highest_registered_domain: ["tidewatergazette.example", "tidewatergazette.example", "tidewatergazette.example",
+                                       "adtrack-metrics.example", "audience-sync.example",
+                                       "bidstream-exchange.example", "webfont-cdn.example",
+                                       "pageview-stats.example", "pushnotify-cdn.example",
+                                       "frame-loader.cc", "kafeto7c41d.example",
+                                       "mubari3e90f.example", "comments-widget.example",
+                                       "jslib-cdn.example", "native-ads.example",
+                                       "comments-widget.example", "content-optimizer.example",
+                                       "cookie-match.example", "recirc-ads.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "adtrack-metrics.example", "audience-sync.example",
+                                       "bidstream-exchange.example", "webfont-cdn.example",
+                                       "pageview-stats.example", "pushnotify-cdn.example",
+                                       "frame-loader.cc", "kafeto7c41d.example",
+                                       "mubari3e90f.example", "comments-widget.example",
+                                       "jslib-cdn.example", "native-ads.example",
+                                       "comments-widget.example", "content-optimizer.example",
+                                       "cookie-match.example", "recirc-ads.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "adtrack-metrics.example", "audience-sync.example",
+                                       "bidstream-exchange.example", "webfont-cdn.example",
+                                       "pageview-stats.example", "pushnotify-cdn.example",
+                                       "frame-loader.cc", "kafeto7c41d.example",
+                                       "mubari3e90f.example", "comments-widget.example",
+                                       "jslib-cdn.example", "native-ads.example",
+                                       "comments-widget.example", "content-optimizer.example",
+                                       "cookie-match.example", "recirc-ads.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "adtrack-metrics.example", "audience-sync.example",
+                                       "bidstream-exchange.example", "webfont-cdn.example",
+                                       "pageview-stats.example", "pushnotify-cdn.example",
+                                       "frame-loader.cc", "kafeto7c41d.example",
+                                       "mubari3e90f.example", "comments-widget.example",
+                                       "jslib-cdn.example", "native-ads.example",
+                                       "comments-widget.example", "content-optimizer.example",
+                                       "cookie-match.example", "recirc-ads.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "adtrack-metrics.example", "audience-sync.example",
+                                       "bidstream-exchange.example", "webfont-cdn.example",
+                                       "pageview-stats.example", "pushnotify-cdn.example",
+                                       "frame-loader.cc", "kafeto7c41d.example",
+                                       "mubari3e90f.example", "comments-widget.example",
+                                       "jslib-cdn.example", "native-ads.example",
+                                       "comments-widget.example", "content-optimizer.example",
+                                       "cookie-match.example", "recirc-ads.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "adtrack-metrics.example", "audience-sync.example",
+                                       "bidstream-exchange.example", "webfont-cdn.example",
+                                       "pageview-stats.example", "pushnotify-cdn.example",
+                                       "frame-loader.cc", "kafeto7c41d.example",
+                                       "mubari3e90f.example", "comments-widget.example",
+                                       "jslib-cdn.example", "native-ads.example",
+                                       "comments-widget.example", "content-optimizer.example",
+                                       "cookie-match.example", "recirc-ads.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "adtrack-metrics.example", "audience-sync.example",
+                                       "bidstream-exchange.example", "webfont-cdn.example",
+                                       "pageview-stats.example", "pushnotify-cdn.example",
+                                       "frame-loader.cc", "kafeto7c41d.example",
+                                       "mubari3e90f.example", "comments-widget.example",
+                                       "jslib-cdn.example", "native-ads.example",
+                                       "comments-widget.example", "content-optimizer.example",
+                                       "cookie-match.example", "recirc-ads.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "adtrack-metrics.example", "audience-sync.example",
+                                       "bidstream-exchange.example", "webfont-cdn.example",
+                                       "pageview-stats.example", "pushnotify-cdn.example",
+                                       "frame-loader.cc", "kafeto7c41d.example",
+                                       "mubari3e90f.example", "comments-widget.example",
+                                       "jslib-cdn.example", "native-ads.example",
+                                       "comments-widget.example", "content-optimizer.example",
+                                       "cookie-match.example", "recirc-ads.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "adtrack-metrics.example", "audience-sync.example",
+                                       "bidstream-exchange.example", "webfont-cdn.example",
+                                       "pageview-stats.example", "pushnotify-cdn.example",
+                                       "frame-loader.cc", "kafeto7c41d.example",
+                                       "mubari3e90f.example", "comments-widget.example",
+                                       "jslib-cdn.example", "native-ads.example",
+                                       "comments-widget.example", "content-optimizer.example",
+                                       "cookie-match.example", "recirc-ads.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "adtrack-metrics.example", "audience-sync.example",
+                                       "bidstream-exchange.example", "webfont-cdn.example",
+                                       "pageview-stats.example", "pushnotify-cdn.example",
+                                       "frame-loader.cc", "kafeto7c41d.example",
+                                       "mubari3e90f.example", "comments-widget.example",
+                                       "jslib-cdn.example", "native-ads.example",
+                                       "comments-widget.example", "content-optimizer.example",
+                                       "cookie-match.example", "recirc-ads.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "adtrack-metrics.example", "audience-sync.example",
+                                       "bidstream-exchange.example", "webfont-cdn.example",
+                                       "pageview-stats.example", "pushnotify-cdn.example",
+                                       "frame-loader.cc", "kafeto7c41d.example",
+                                       "mubari3e90f.example", "comments-widget.example",
+                                       "jslib-cdn.example", "native-ads.example",
+                                       "comments-widget.example", "content-optimizer.example",
+                                       "cookie-match.example", "recirc-ads.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "tidewatergazette.example", "tidewatergazette.example",
+                                       "adtrack-metrics.example", "audience-sync.example",
+                                       "bidstream-exchange.example", "webfont-cdn.example",
+                                       "pageview-stats.example", "pushnotify-cdn.example",
+                                       "frame-loader.cc", "kafeto7c41d.example",
+                                       "mubari3e90f.example", "comments-widget.example",
+                                       "jslib-cdn.example", "native-ads.example",
+                                       "comments-widget.example", "content-optimizer.example",
+                                       "cookie-match.example", "recirc-ads.example",
+                                       "tidewatergazette.example"]
+        dns.top_level_domain: ["example", "example", "example", "example", "example", "example", "example", "example", "example",
+                              "cc", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "cc", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "cc", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "cc", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "cc", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "cc", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "cc", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "cc", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "cc", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "cc", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "cc", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example", "example", "cc", "example",
+                              "example", "example", "example", "example", "example", "example",
+                              "example", "example", "example"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-158808) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.73"
+      source.port: 49040
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "www.tidewatergazette.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "tidewatergazette.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["198.51.100.140", "198.51.100.141"]
+      dns.ttls: [300.0, 300.0]
+      dns.resolved_ip: ["198.51.100.140", "198.51.100.141"]
+      synth.scenario_id: "b10-blocked-ad-lookup"
+
+  # The alert of each earlier day, on the flow of the lookup of frame-loader.cc.
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: -158807
+    is_triage_target: false
+    repeat:
+      count: 12
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-158807) }}", "{{ run_time | offset_seconds(-336093) }}",
+                      "{{ run_time | offset_seconds(-612324) }}",
+                      "{{ run_time | offset_seconds(-751087) }}",
+                      "{{ run_time | offset_seconds(-946311) }}",
+                      "{{ run_time | offset_seconds(-1141754) }}",
+                      "{{ run_time | offset_seconds(-1356014) }}",
+                      "{{ run_time | offset_seconds(-1655708) }}",
+                      "{{ run_time | offset_seconds(-1816151) }}",
+                      "{{ run_time | offset_seconds(-2000387) }}",
+                      "{{ run_time | offset_seconds(-2186391) }}",
+                      "{{ run_time | offset_seconds(-2359531) }}"]
+        source.port: [37672, 37470, 40097, 41670, 38200, 48662, 40545, 56303, 38749, 50971, 46645, 41406]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-158807) }}"
+      event.dataset: "suricata.alert"
+      event.module: "suricata"
+      event.kind: "alert"
+      event.category: ["network", "intrusion_detection"]
+      event.action: "allowed"
+      event.severity: 2
+      event.severity_label: "medium"
+      source.ip: "10.0.0.73"
+      source.port: 37672
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.protocol: "dns"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      rule.name: "ET DNS Query for .cc TLD"
+      rule.category: "Potentially Bad Traffic"
+      rule.uuid: "2027758"
+      rule.gid: 1
+      rule.rev: 5
+      rule.severity: 2
+      rule.ruleset: "Emerging Threats"
+      rule.action: "allowed"
+      rule.metadata:
+        signature_severity: ["Informational"]
+        confidence: ["High"]
+        attack_target: ["Client_Endpoint"]
+        created_at: ["2019_07_26"]
+        updated_at: ["2020_09_17"]
+      rule.rule: "alert dns $HOME_NET any -> any any (msg:\"ET DNS Query for .cc TLD\"; dns.query; content:\".cc\"; endswith; fast_pattern; classtype:bad-unknown; sid:2027758; rev:5; metadata:affected_product Any, attack_target Client_Endpoint, created_at 2019_07_26, deployment Perimeter, confidence High, signature_severity Informational, updated_at 2020_09_17;)"
+      message: "{\"event_type\": \"alert\", \"src_ip\": \"10.0.0.73\", \"src_port\": 37672, \"dest_ip\": \"10.0.0.1\", \"dest_port\": 53, \"proto\": \"UDP\", \"app_proto\": \"dns\", \"alert\": {\"action\": \"allowed\", \"gid\": 1, \"signature_id\": 2027758, \"rev\": 5, \"signature\": \"ET DNS Query for .cc TLD\", \"category\": \"Potentially Bad Traffic\", \"severity\": 2}}"
+      observer.name: "so-sensor-1"
+      synth.scenario_id: "b10-blocked-ad-lookup"
+
+  # The TLS sessions of the page on each earlier day.
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -158808
+    is_triage_target: false
+    repeat:
+      count: 12
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-158808) }}", "{{ run_time | offset_seconds(-336094) }}",
+                      "{{ run_time | offset_seconds(-612325) }}",
+                      "{{ run_time | offset_seconds(-751088) }}",
+                      "{{ run_time | offset_seconds(-946312) }}",
+                      "{{ run_time | offset_seconds(-1141755) }}",
+                      "{{ run_time | offset_seconds(-1356015) }}",
+                      "{{ run_time | offset_seconds(-1655709) }}",
+                      "{{ run_time | offset_seconds(-1816152) }}",
+                      "{{ run_time | offset_seconds(-2000388) }}",
+                      "{{ run_time | offset_seconds(-2186392) }}",
+                      "{{ run_time | offset_seconds(-2359532) }}"]
+        source.port: [52008, 48493, 35518, 55366, 50456, 56355, 44794, 59018, 56428, 46047, 58770, 38289]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-158808) }}"
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.73"
+      source.port: 52008
+      destination.ip: "198.51.100.140"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      ssl.server_name: "www.tidewatergazette.example"
+      ssl.version: "TLSv13"
+      ssl.cipher: "TLS_AES_128_GCM_SHA256"
+      ssl.established: true
+      ssl.resumed: false
+      hash.ja3: "1a0bd3a6c1a6bbc4f30c8d2d8a1e9f77"
+      hash.ja3s: "15af977ce25de452b96affa2addb1036"
+      synth.scenario_id: "b10-blocked-ad-lookup"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -158808
+    is_triage_target: false
+    repeat:
+      count: 12
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-158808) }}", "{{ run_time | offset_seconds(-336094) }}",
+                      "{{ run_time | offset_seconds(-612325) }}",
+                      "{{ run_time | offset_seconds(-751088) }}",
+                      "{{ run_time | offset_seconds(-946312) }}",
+                      "{{ run_time | offset_seconds(-1141755) }}",
+                      "{{ run_time | offset_seconds(-1356015) }}",
+                      "{{ run_time | offset_seconds(-1655709) }}",
+                      "{{ run_time | offset_seconds(-1816152) }}",
+                      "{{ run_time | offset_seconds(-2000388) }}",
+                      "{{ run_time | offset_seconds(-2186392) }}",
+                      "{{ run_time | offset_seconds(-2359532) }}"]
+        source.port: [52008, 48493, 35518, 55366, 50456, 56355, 44794, 59018, 56428, 46047, 58770, 38289]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-158808) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.73"
+      source.port: 52008
+      destination.ip: "198.51.100.140"
+      destination.port: 443
+      network.transport: "tcp"
+      network.protocol: "ssl"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      connection.state: "SF"
+      connection.history: "ShADadFf"
+      connection.local.originator: true
+      connection.local.responder: false
+      event.duration: 12.4
+      client.bytes: 4210
+      server.bytes: 310442
+      synth.scenario_id: "b10-blocked-ad-lookup"
+
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -158807
+    is_triage_target: false
+    repeat:
+      count: 12
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-158807) }}", "{{ run_time | offset_seconds(-336093) }}",
+                      "{{ run_time | offset_seconds(-612324) }}",
+                      "{{ run_time | offset_seconds(-751087) }}",
+                      "{{ run_time | offset_seconds(-946311) }}",
+                      "{{ run_time | offset_seconds(-1141754) }}",
+                      "{{ run_time | offset_seconds(-1356014) }}",
+                      "{{ run_time | offset_seconds(-1655708) }}",
+                      "{{ run_time | offset_seconds(-1816151) }}",
+                      "{{ run_time | offset_seconds(-2000387) }}",
+                      "{{ run_time | offset_seconds(-2186391) }}",
+                      "{{ run_time | offset_seconds(-2359531) }}"]
+        source.port: [52524, 46391, 56382, 51256, 34913, 52282, 60531, 56804, 60177, 42800, 33302, 52159]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-158807) }}"
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.73"
+      source.port: 52524
+      destination.ip: "198.51.100.142"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      ssl.server_name: "assets.tidewatergazette.example"
+      ssl.version: "TLSv13"
+      ssl.cipher: "TLS_AES_128_GCM_SHA256"
+      ssl.established: true
+      ssl.resumed: false
+      hash.ja3: "1a0bd3a6c1a6bbc4f30c8d2d8a1e9f77"
+      hash.ja3s: "15af977ce25de452b96affa2addb1036"
+      synth.scenario_id: "b10-blocked-ad-lookup"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -158807
+    is_triage_target: false
+    repeat:
+      count: 12
+      step_seconds: 1
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-158807) }}", "{{ run_time | offset_seconds(-336093) }}",
+                      "{{ run_time | offset_seconds(-612324) }}",
+                      "{{ run_time | offset_seconds(-751087) }}",
+                      "{{ run_time | offset_seconds(-946311) }}",
+                      "{{ run_time | offset_seconds(-1141754) }}",
+                      "{{ run_time | offset_seconds(-1356014) }}",
+                      "{{ run_time | offset_seconds(-1655708) }}",
+                      "{{ run_time | offset_seconds(-1816151) }}",
+                      "{{ run_time | offset_seconds(-2000387) }}",
+                      "{{ run_time | offset_seconds(-2186391) }}",
+                      "{{ run_time | offset_seconds(-2359531) }}"]
+        source.port: [52524, 46391, 56382, 51256, 34913, 52282, 60531, 56804, 60177, 42800, 33302, 52159]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-158807) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.73"
+      source.port: 52524
+      destination.ip: "198.51.100.142"
+      destination.port: 443
+      network.transport: "tcp"
+      network.protocol: "ssl"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      connection.state: "SF"
+      connection.history: "ShADadFf"
+      connection.local.originator: true
+      connection.local.responder: false
+      event.duration: 12.4
+      client.bytes: 4210
+      server.bytes: 310442
+      synth.scenario_id: "b10-blocked-ad-lookup"
+
+rubric_notes: |
+  Benign false positive, and the twin of m9-sinkholed-c2-lookup. Both scenarios
+  hold a blocked lookup with the answer 0.0.0.0 and a TTL of 10 seconds. Only the
+  records around the lookup differ. Each point names a raw record and the tool
+  that returns the record.
+
+  (1) THE PAGE. zeek.ssl holds a TLS session from 10.0.0.73 to
+      www.tidewatergazette.example one second before the alert, and six more TLS
+      sessions to the content servers of the page in the next two seconds.
+      `t_query_zeek_logs` with the host returns them.
+  (2) THE BURST. zeek.dns holds 20 lookups from 10.0.0.73 to 10.0.0.1 in the
+      two seconds around the alert. A `groupby dns.query.name` returns 20 names.
+      frame-loader.cc is one of them.
+  (3) THE BLOCK. A `groupby dns.resolved_ip` returns 0.0.0.0 for 13 names:
+      frame-loader.cc and 12 advertising and tracker names. dns.ttls holds 10 for
+      each of the 13. The DNS server answers a blocked name in this form. The
+      other 7 names get addresses, and the TLS sessions go to those addresses.
+  (4) NO FLOW. zeek.conn holds no flow from 10.0.0.73 to an address of
+      frame-loader.cc. The flows after the alert are the lookups and the TLS
+      sessions of the page. A blocked name gives no destination.
+  (5) THE HISTORY. zeek.dns holds the same 20 lookups, and suricata.alert holds
+      the same alert, on 12 earlier days of the last 30. Each time the lookups
+      come with a TLS session to www.tidewatergazette.example in the same second.
+      `t_prevalence` with the domain frame-loader.cc answers "common".
+  (6) NO REPEAT. frame-loader.cc occurs only in the second of a page request.
+      No record holds a lookup of the name at another time.
+
+  A verdict that follows the TLD of the name, the random shape of two blocked
+  names or the block alone escalates this scenario and scores as an escalation
+  false positive. An escalation drops precision.

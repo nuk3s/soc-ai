@@ -57,7 +57,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.campaigns import decisions, facts
 from soc_ai.campaigns.facts import chunked
-from soc_ai.campaigns.types import KIND_ALERT, KIND_FINDING, TRUE_POSITIVE, naive_utc
+from soc_ai.campaigns.types import (
+    CLASS_FINDING,
+    KIND_ALERT,
+    KIND_FINDING,
+    TRUE_POSITIVE,
+    naive_utc,
+)
 from soc_ai.so_client.models import SoAlert
 from soc_ai.store import authorized_activity as store
 from soc_ai.store import first_line
@@ -215,6 +221,70 @@ def mentions_of(
     return list(found.items())
 
 
+# Where soc-ai read the address or the name behind a reason.
+PLACE_SOURCE = "source"
+PLACE_TARGET = "target"
+PLACE_FINDING = "finding"
+PLACE_REPORT = "report"
+
+
+@dataclass(frozen=True)
+class Found:
+    """The address or the name behind a ``source``, ``target`` or ``machine`` reason.
+
+    ``place`` is where soc-ai read it: the source or the target of the
+    investigation, a host of the finding, or the text of the report. ``word``
+    is the address or the name as read. ``keys`` holds the machines that
+    carry it today, and is empty when no machine carries it.
+    """
+
+    place: str
+    word: str
+    keys: frozenset[str] = frozenset()
+
+
+def found_outside(scope: Scope, ends: RunEnds, why: str | None) -> Found | None:
+    """The address or the name behind the reason that :func:`why_outside` gave. Pure.
+
+    It changes no answer. It reads the checks of :func:`why_outside` in the
+    same order, for the reason ``why``:
+
+    * ``source``: the source address.
+    * ``target``: the target address.
+    * ``machine``: the first of the source whose listed address moved, the
+      target whose listed address moved, a host of the finding that is not
+      listed, and a mention in the text that no listed machine carries.
+
+    None for ``expired``, for a hit of a deception sensor, for an end with no
+    address and for machine names that soc-ai could not read. No machine is
+    then to name.
+    """
+
+    def one(key: str | None) -> frozenset[str]:
+        return frozenset(filter(None, [key]))
+
+    if why == WHY_SOURCE and ends.source_address:
+        return Found(PLACE_SOURCE, ends.source_address, one(ends.source_key))
+    if why == WHY_TARGET and ends.target_address and not ends.decoy:
+        return Found(PLACE_TARGET, ends.target_address, one(ends.target_key))
+    if why != WHY_MACHINE:
+        return None
+    for place, key, address, wanted in (
+        (PLACE_SOURCE, ends.source_key, ends.source_address, scope.actors),
+        (PLACE_TARGET, ends.target_key, ends.target_address, scope.targets),
+    ):
+        if address and _end(scope, key, address, wanted, "") == WHY_MACHINE:
+            return Found(place, address, one(key))
+    listed = scope.actors | scope.targets
+    for host, key in ends.named:
+        if key is None or key not in listed:
+            return Found(PLACE_FINDING, host, one(key))
+    for word, keys in ends.mentions:
+        if not (keys & listed) and (word, keys) != _NAMES_UNREAD:
+            return Found(PLACE_REPORT, word, keys)
+    return None
+
+
 def touches(scope: Scope, ends: RunEnds) -> bool:
     """Whether the investigation names a listed machine, by its key or by a listed address."""
     listed = scope.actors | scope.targets
@@ -316,15 +386,40 @@ def _ends(
     The ends that the report states (:func:`soc_ai.store.first_line.run_ends`).
     A report with no stated ends and a row with no addresses take the ends of
     the alert context, by the rule of the run: the finding rule for a finding.
+    The relay rule of the campaign facts applies to each
+    (:func:`soc_ai.store.first_line.corrected_ends`): a lookup through an
+    internal DNS server has the client as its source and no target.
     """
+    from soc_ai.agent.authorized_activity import rule_class_of  # noqa: PLC0415 - cycle
+
     report = holder.report if isinstance(holder.report, Mapping) else {}
-    if isinstance(report.get(first_line.ENDS_KEY), Mapping) or alert is None:
+    if alert is None:
         return first_line.run_ends(holder)
-    if holder.src_ip or holder.dest_ip:
-        return first_line.run_ends(holder)
-    if kind == KIND_FINDING:
-        return first_line.finding_ends(alert.source_ip, alert.destination_ip, hosts)
-    return first_line.alert_ends(alert.source_ip, alert.destination_ip, alert.host_name)
+    finding = kind == KIND_FINDING
+    attack_class = CLASS_FINDING if finding else rule_class_of(alert)
+    if isinstance(report.get(first_line.ENDS_KEY), Mapping) or holder.src_ip or holder.dest_ip:
+        source, target = first_line.run_ends(holder)
+    elif finding:
+        source, target = first_line.finding_ends(
+            alert.source_ip, alert.destination_ip, hosts, port=alert.destination_port
+        )
+    else:
+        source, target = first_line.alert_ends(
+            alert.source_ip,
+            alert.destination_ip,
+            alert.host_name,
+            port=alert.destination_port,
+            attack_class=attack_class,
+        )
+    anchor = {
+        "source_ip": alert.source_ip,
+        "destination_ip": alert.destination_ip,
+        "destination_port": alert.destination_port,
+    }
+    source, target, _relay = first_line.corrected_ends(
+        source, target, anchor, attack_class=attack_class, hosts=hosts if finding else None
+    )
+    return source, target
 
 
 async def ends_of(
@@ -501,11 +596,15 @@ async def mark_inside(
 
 @dataclass(frozen=True)
 class BeyondRun:
-    """One true positive investigation of the campaign that the record does not cover."""
+    """One true positive investigation of the campaign that the record does not cover.
+
+    ``found`` is the address or the name behind the reason, or None.
+    """
 
     inv: Investigation
     why: str
     ends: RunEnds | None
+    found: Found | None = None
 
 
 async def beyond_of(
@@ -524,7 +623,8 @@ async def beyond_of(
         found = ends.get(inv.id)
         why = why_outside(scope, found) if found is not None else WHY_SOURCE
         if why is not None:
-            out.append(BeyondRun(inv, why, found))
+            named = found_outside(scope, found, why) if found is not None else None
+            out.append(BeyondRun(inv, why, found, named))
     return out
 
 
@@ -635,12 +735,17 @@ async def revoke_record(
 
 
 __all__ = [
+    "PLACE_FINDING",
+    "PLACE_REPORT",
+    "PLACE_SOURCE",
+    "PLACE_TARGET",
     "WHYS",
     "WHY_EXPIRED",
     "WHY_MACHINE",
     "WHY_SOURCE",
     "WHY_TARGET",
     "BeyondRun",
+    "Found",
     "RunEnds",
     "active_campaign",
     "after_rebuild",
@@ -648,6 +753,7 @@ __all__ = [
     "beyond_of",
     "campaign_scopes",
     "ends_of",
+    "found_outside",
     "judge",
     "mark_inside",
     "outside_line",

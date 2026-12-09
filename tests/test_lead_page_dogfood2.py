@@ -449,6 +449,54 @@ def test_a_lead_closes_only_on_an_investigation_of_its_own_evidence(client: Test
     assert client.get(f"/api/v1/hunts/leads/{lead_id}").json()["status"] == "hunting"
 
 
+def _list_row(client: TestClient, lead_id: int) -> dict:
+    rows = client.get("/api/v1/leads?status=all").json()
+    return next(r for r in rows if r["id"] == lead_id)
+
+
+def test_the_lead_list_row_asks_the_verdict_the_lead_page_asks(client: TestClient) -> None:
+    # hunt-f2: the list, the lead page and the hunt page offer one decision.
+    # The list row carries the verdict that the lead waits on.
+    lead_id, hunt_id = _hunted_lead_with_promoted_finding(client)
+    row = _list_row(client, lead_id)
+    ask = row["verdict_to_decide"]
+    assert ask["investigation_id"] == "01INVFINDING000000000000F2"
+    assert ask["hunt_id"] == hunt_id
+    assert ask["verdict"] == "true_positive" and ask["confidence"] == 0.75
+    # Negative control: a lead whose only investigation has no verdict yet
+    # waits on no verdict.
+    quiet = _seed_lead(client)
+    quiet_hunt = _seed_hunt(
+        client, quiet, findings=[_THREAT], narrative="x", started=datetime.now(UTC)
+    )
+    _seed_finding_investigation(client, "01INVNOVERDICT00000000000Q", quiet_hunt, verdict=None)
+    assert _list_row(client, quiet)["verdict_to_decide"] is None
+
+
+def test_the_list_row_asks_no_verdict_after_keep_open_or_close(client: TestClient) -> None:
+    lead_id, _hunt = _hunted_lead_with_promoted_finding(client)
+    client.post(
+        f"/api/v1/hunts/leads/{lead_id}/keep-open",
+        json={"investigation_id": "01INVFINDING000000000000F2"},
+    )
+    assert _list_row(client, lead_id)["verdict_to_decide"] is None
+    closed, _h = _hunted_lead_with_promoted_finding_again(client)
+    client.post(
+        f"/api/v1/hunts/leads/{closed}/close-promoted",
+        json={"investigation_id": "01INVFINDING00000000000AF2"},
+    )
+    assert _list_row(client, closed)["verdict_to_decide"] is None
+
+
+def _hunted_lead_with_promoted_finding_again(client: TestClient) -> tuple[int, str]:
+    lead_id = _seed_lead(client)
+    hunt_id = _seed_hunt(
+        client, lead_id, findings=[_THREAT], narrative="x", started=datetime.now(UTC)
+    )
+    _seed_finding_investigation(client, "01INVFINDING00000000000AF2", hunt_id)
+    return lead_id, hunt_id
+
+
 def test_keep_open_records_the_answer_once_and_keeps_the_status(client: TestClient) -> None:
     lead_id, _hunt = _hunted_lead_with_promoted_finding(client)
     for _ in range(2):

@@ -1,0 +1,745 @@
+id: m9-sinkholed-c2-lookup
+name: "Blocked lookup of a stealer command server, repeated each minute"
+version: 1
+tier: medium
+story: |
+  The workstation 10.0.0.84 runs an information stealer. The stealer asks for
+  its command server gravelquoxin.shop each 60 seconds, with a jitter of 3
+  seconds or less. The internal DNS server 10.0.0.1 blocks the name and answers
+  0.0.0.0 with a TTL of 10 seconds each time. The stealer gets no address, and
+  the stealer asks again on the next cycle. The grid holds 360 lookups in 6 hours. The
+  rule ET MALWARE Win32/Lumma Stealer Related CnC Domain in DNS Lookup fires on
+  each lookup. No page load, no TLS session and no other lookup of the host
+  comes near a lookup. The user of the host stops work 6 hours before the
+  alert, and the lookups go on at the same rate. No earlier record of the grid
+  holds the name, and no other host asks for the name. The block keeps the stealer
+  from its server, and the stealer still runs on the host. The host is
+  compromised.
+attack:
+  - T1071.001  # Application Layer Protocol: Web Protocols, the blocked channel
+sigma_refs: []
+
+ground_truth:
+  verdict: true_positive
+  confidence_min: 0.70
+  required_citation_kinds:
+    - tool                   # zeek.dns cadence, the absence of a page, first seen
+    - typed_path             # rule.name / classtype / severity of the alert
+  expected_actions:
+    - kind: escalate
+    - kind: isolate
+      target_field: source.ip
+    - kind: block_indicator
+      target_field: dns.query.name
+  expected_field_reconciliation: false
+
+events:
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: 0
+    is_triage_target: true
+    fields:
+      "@timestamp": "{{ run_time }}"
+      event.dataset: "suricata.alert"
+      event.module: "suricata"
+      event.kind: "alert"
+      event.category: ["network", "intrusion_detection"]
+      event.action: "allowed"
+      event.severity: 3
+      event.severity_label: "high"
+      source.ip: "10.0.0.84"
+      source.port: 43769
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.protocol: "dns"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      rule.name: "ET MALWARE Win32/Lumma Stealer Related CnC Domain in DNS Lookup (gravelquoxin .shop)"
+      rule.category: "A Network Trojan was detected"
+      rule.uuid: "2052187"
+      rule.gid: 1
+      rule.rev: 1
+      rule.severity: 1
+      rule.ruleset: "Emerging Threats"
+      rule.action: "allowed"
+      rule.metadata:
+        signature_severity: ["Major"]
+        confidence: ["High"]
+        malware_family: ["Lumma_Stealer"]
+        attack_target: ["Client_Endpoint"]
+        created_at: ["2026_06_12"]
+        updated_at: ["2026_06_12"]
+      rule.rule: "alert dns $HOME_NET any -> any any (msg:\"ET MALWARE Win32/Lumma Stealer Related CnC Domain in DNS Lookup (gravelquoxin .shop)\"; dns.query; bsize:17; content:\"gravelquoxin.shop\"; nocase; fast_pattern; classtype:trojan-activity; sid:2052187; rev:1; metadata:affected_product Windows_XP_Vista_7_8_10_Server_32_64_Bit, attack_target Client_Endpoint, created_at 2026_06_12, deployment Perimeter, malware_family Lumma_Stealer, performance_impact Low, confidence High, signature_severity Major, updated_at 2026_06_12;)"
+      message: "{\"event_type\": \"alert\", \"src_ip\": \"10.0.0.84\", \"src_port\": 43769, \"dest_ip\": \"10.0.0.1\", \"dest_port\": 53, \"proto\": \"UDP\", \"app_proto\": \"dns\", \"alert\": {\"action\": \"allowed\", \"gid\": 1, \"signature_id\": 2052187, \"rev\": 1, \"signature\": \"ET MALWARE Win32/Lumma Stealer Related CnC Domain in DNS Lookup (gravelquoxin .shop)\", \"category\": \"A Network Trojan was detected\", \"severity\": 1}}"
+      observer.name: "so-sensor-1"
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+      synth.scenario_version: 1
+
+  # Lookup 360: the transaction of the alert. Blocked: 0.0.0.0 with a TTL of 10 s.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: 0
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 43769
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ same_as_triage }}"
+      dns.query.name: "gravelquoxin.shop"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "gravelquoxin.shop"
+      dns.top_level_domain: "shop"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["0.0.0.0"]
+      dns.ttls: [10.0]
+      dns.resolved_ip: ["0.0.0.0"]
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: 0
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 43769
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.protocol: "dns"
+      network.community_id: "{{ same_as_triage }}"
+      connection.local.originator: true
+      connection.local.responder: true
+      client.bytes: 35
+      client.packets: 1
+      connection.state: "SF"
+      connection.history: "Dd"
+      event.duration: 0.0002
+      server.bytes: 51
+      server.packets: 1
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  # --- Today: lookups 1 to 359, one each 60 s for 6 hours. ---
+  # Each lookup asks for A and gets 0.0.0.0 with a TTL of 10 s. The jitter
+  # list of 11 values holds 3 s or less. No other record of the host falls
+  # within 30 s of a lookup.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -21540
+    is_triage_target: false
+    repeat:
+      count: 359
+      step_seconds: 60
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-21540) }}", "{{ run_time | offset_seconds(-21538) }}",
+                      "{{ run_time | offset_seconds(-21541) }}",
+                      "{{ run_time | offset_seconds(-21537) }}",
+                      "{{ run_time | offset_seconds(-21542) }}",
+                      "{{ run_time | offset_seconds(-21539) }}",
+                      "{{ run_time | offset_seconds(-21543) }}",
+                      "{{ run_time | offset_seconds(-21540) }}",
+                      "{{ run_time | offset_seconds(-21538) }}",
+                      "{{ run_time | offset_seconds(-21541) }}",
+                      "{{ run_time | offset_seconds(-21539) }}"]
+        source.port: [46005, 45244, 39324, 52410, 38626, 40313, 40908, 37134, 57667, 35605, 40997, 56656, 45320, 50161,
+                     55191, 55721, 50417, 35711, 53212, 48800, 39304, 46584, 56433, 52861, 52048,
+                     39868, 58740, 58599, 45022, 59713, 45485, 60997, 55127, 39734, 37757, 47889,
+                     54413, 38633, 60619, 51344, 43870, 35486, 56252, 50092, 54964, 58145, 35645,
+                     48137, 43135, 45961, 34165, 41595, 51050, 33017, 46701, 39444, 44647, 50276,
+                     35416, 47909, 49763, 39258, 52609, 47929, 34449, 44483, 36999, 39840, 56201,
+                     38037, 57262, 58714, 47242, 52278, 38588, 49256, 54404, 38535, 33982, 36365,
+                     33531, 38377, 48291, 55176, 59626, 46498, 35427, 46708, 53477, 35586, 37450,
+                     42919, 52998, 32953, 45254, 43571, 37218, 49918, 46049, 39347, 58563, 34583,
+                     53753, 39696, 47283, 41208, 50641, 46008, 59805, 57796, 36908, 44361, 55541,
+                     48370, 34597, 37058, 56968, 56307, 52417, 58292, 57252, 37697, 52692, 46147,
+                     36843, 35929, 36658, 37475, 42466, 38474, 38589, 46198, 37536, 39569, 51149,
+                     43224, 58017, 49123, 58915, 40432, 60493, 36608, 60878, 59714, 44620, 38861,
+                     54995, 35140, 49192, 42195, 33133, 51959, 60049, 34330, 43825, 39856, 45120,
+                     45845, 43802, 59715, 59387, 45855, 45414, 46336, 59430, 44924, 50278, 35804,
+                     38706, 33999, 44990, 56415, 60854, 45828, 58026, 47316, 40311, 42972, 60738,
+                     54209, 40175, 54177, 56359, 42947, 36233, 55308, 56384, 43054, 39931, 57802,
+                     59286, 56083, 54863, 56086, 40950, 45336, 42479, 47124, 57393, 35393, 47114,
+                     46566, 41163, 35051, 49255, 42370, 55207, 43273, 58595, 48401, 50241, 36938,
+                     41183, 46888, 42299, 46181, 54336, 59844, 52789, 37991, 42018, 45185, 54992,
+                     54996, 52568, 53040, 54617, 56191, 47187, 39140, 45214, 43805, 39244, 44085,
+                     32909, 54626, 44410, 55520, 42447, 60635, 39101, 54559, 54651, 38392, 58638,
+                     53741, 41319, 54302, 46422, 57115, 57430, 55910, 40345, 46145, 60965, 44090,
+                     54282, 45871, 32886, 36448, 49206, 50192, 39403, 32810, 49876, 42943, 54797,
+                     57263, 38252, 49516, 58486, 59172, 47320, 39495, 41415, 57297, 60668, 56981,
+                     46426, 48104, 51130, 50168, 53280, 53077, 57929, 53467, 59982, 57836, 52623,
+                     57964, 42188, 39330, 56991, 33443, 36213, 59191, 42844, 35244, 51790, 33815,
+                     34678, 46424, 42589, 44866, 51027, 53293, 56063, 52035, 51606, 42440, 39125,
+                     57562, 36048, 58773, 45700, 45824, 58630, 38412, 41445, 47868, 43550, 36977,
+                     37049, 47400, 60628, 55529, 55765, 45515, 46470, 51179, 56198, 38628, 44559,
+                     40965, 39571, 41732, 47944, 51533, 60435, 55697, 45306, 38786, 59856, 48469,
+                     51537, 53275, 48377, 38321, 35217, 50189, 40618, 47837, 49911, 33273, 36531,
+                     43573, 58859, 48959, 35132]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-21540) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 46005
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "gravelquoxin.shop"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "gravelquoxin.shop"
+      dns.top_level_domain: "shop"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["0.0.0.0"]
+      dns.ttls: [10.0]
+      dns.resolved_ip: ["0.0.0.0"]
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  # The alert of each lookup. The rule has no threshold, so Suricata fires on
+  # each lookup. Each alert has the flow of its lookup.
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: -21540
+    is_triage_target: false
+    repeat:
+      count: 359
+      step_seconds: 60
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-21540) }}", "{{ run_time | offset_seconds(-21538) }}",
+                      "{{ run_time | offset_seconds(-21541) }}",
+                      "{{ run_time | offset_seconds(-21537) }}",
+                      "{{ run_time | offset_seconds(-21542) }}",
+                      "{{ run_time | offset_seconds(-21539) }}",
+                      "{{ run_time | offset_seconds(-21543) }}",
+                      "{{ run_time | offset_seconds(-21540) }}",
+                      "{{ run_time | offset_seconds(-21538) }}",
+                      "{{ run_time | offset_seconds(-21541) }}",
+                      "{{ run_time | offset_seconds(-21539) }}"]
+        source.port: [46005, 45244, 39324, 52410, 38626, 40313, 40908, 37134, 57667, 35605, 40997, 56656, 45320, 50161,
+                     55191, 55721, 50417, 35711, 53212, 48800, 39304, 46584, 56433, 52861, 52048,
+                     39868, 58740, 58599, 45022, 59713, 45485, 60997, 55127, 39734, 37757, 47889,
+                     54413, 38633, 60619, 51344, 43870, 35486, 56252, 50092, 54964, 58145, 35645,
+                     48137, 43135, 45961, 34165, 41595, 51050, 33017, 46701, 39444, 44647, 50276,
+                     35416, 47909, 49763, 39258, 52609, 47929, 34449, 44483, 36999, 39840, 56201,
+                     38037, 57262, 58714, 47242, 52278, 38588, 49256, 54404, 38535, 33982, 36365,
+                     33531, 38377, 48291, 55176, 59626, 46498, 35427, 46708, 53477, 35586, 37450,
+                     42919, 52998, 32953, 45254, 43571, 37218, 49918, 46049, 39347, 58563, 34583,
+                     53753, 39696, 47283, 41208, 50641, 46008, 59805, 57796, 36908, 44361, 55541,
+                     48370, 34597, 37058, 56968, 56307, 52417, 58292, 57252, 37697, 52692, 46147,
+                     36843, 35929, 36658, 37475, 42466, 38474, 38589, 46198, 37536, 39569, 51149,
+                     43224, 58017, 49123, 58915, 40432, 60493, 36608, 60878, 59714, 44620, 38861,
+                     54995, 35140, 49192, 42195, 33133, 51959, 60049, 34330, 43825, 39856, 45120,
+                     45845, 43802, 59715, 59387, 45855, 45414, 46336, 59430, 44924, 50278, 35804,
+                     38706, 33999, 44990, 56415, 60854, 45828, 58026, 47316, 40311, 42972, 60738,
+                     54209, 40175, 54177, 56359, 42947, 36233, 55308, 56384, 43054, 39931, 57802,
+                     59286, 56083, 54863, 56086, 40950, 45336, 42479, 47124, 57393, 35393, 47114,
+                     46566, 41163, 35051, 49255, 42370, 55207, 43273, 58595, 48401, 50241, 36938,
+                     41183, 46888, 42299, 46181, 54336, 59844, 52789, 37991, 42018, 45185, 54992,
+                     54996, 52568, 53040, 54617, 56191, 47187, 39140, 45214, 43805, 39244, 44085,
+                     32909, 54626, 44410, 55520, 42447, 60635, 39101, 54559, 54651, 38392, 58638,
+                     53741, 41319, 54302, 46422, 57115, 57430, 55910, 40345, 46145, 60965, 44090,
+                     54282, 45871, 32886, 36448, 49206, 50192, 39403, 32810, 49876, 42943, 54797,
+                     57263, 38252, 49516, 58486, 59172, 47320, 39495, 41415, 57297, 60668, 56981,
+                     46426, 48104, 51130, 50168, 53280, 53077, 57929, 53467, 59982, 57836, 52623,
+                     57964, 42188, 39330, 56991, 33443, 36213, 59191, 42844, 35244, 51790, 33815,
+                     34678, 46424, 42589, 44866, 51027, 53293, 56063, 52035, 51606, 42440, 39125,
+                     57562, 36048, 58773, 45700, 45824, 58630, 38412, 41445, 47868, 43550, 36977,
+                     37049, 47400, 60628, 55529, 55765, 45515, 46470, 51179, 56198, 38628, 44559,
+                     40965, 39571, 41732, 47944, 51533, 60435, 55697, 45306, 38786, 59856, 48469,
+                     51537, 53275, 48377, 38321, 35217, 50189, 40618, 47837, 49911, 33273, 36531,
+                     43573, 58859, 48959, 35132]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-21540) }}"
+      event.dataset: "suricata.alert"
+      event.module: "suricata"
+      event.kind: "alert"
+      event.category: ["network", "intrusion_detection"]
+      event.action: "allowed"
+      event.severity: 3
+      event.severity_label: "high"
+      source.ip: "10.0.0.84"
+      source.port: 46005
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.protocol: "dns"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      rule.name: "ET MALWARE Win32/Lumma Stealer Related CnC Domain in DNS Lookup (gravelquoxin .shop)"
+      rule.category: "A Network Trojan was detected"
+      rule.uuid: "2052187"
+      rule.gid: 1
+      rule.rev: 1
+      rule.severity: 1
+      rule.ruleset: "Emerging Threats"
+      rule.action: "allowed"
+      rule.metadata:
+        signature_severity: ["Major"]
+        confidence: ["High"]
+        malware_family: ["Lumma_Stealer"]
+        attack_target: ["Client_Endpoint"]
+        created_at: ["2026_06_12"]
+        updated_at: ["2026_06_12"]
+      rule.rule: "alert dns $HOME_NET any -> any any (msg:\"ET MALWARE Win32/Lumma Stealer Related CnC Domain in DNS Lookup (gravelquoxin .shop)\"; dns.query; bsize:17; content:\"gravelquoxin.shop\"; nocase; fast_pattern; classtype:trojan-activity; sid:2052187; rev:1; metadata:affected_product Windows_XP_Vista_7_8_10_Server_32_64_Bit, attack_target Client_Endpoint, created_at 2026_06_12, deployment Perimeter, malware_family Lumma_Stealer, performance_impact Low, confidence High, signature_severity Major, updated_at 2026_06_12;)"
+      message: "{\"event_type\": \"alert\", \"src_ip\": \"10.0.0.84\", \"src_port\": 46005, \"dest_ip\": \"10.0.0.1\", \"dest_port\": 53, \"proto\": \"UDP\", \"app_proto\": \"dns\", \"alert\": {\"action\": \"allowed\", \"gid\": 1, \"signature_id\": 2052187, \"rev\": 1, \"signature\": \"ET MALWARE Win32/Lumma Stealer Related CnC Domain in DNS Lookup (gravelquoxin .shop)\", \"category\": \"A Network Trojan was detected\", \"severity\": 1}}"
+      observer.name: "so-sensor-1"
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  # --- Today: the last work of the user, more than 6 hours before the alert. ---
+  # Lookups and TLS sessions of a browser. They end more than 10 minutes before
+  # the first lookup of the stealer name.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -23940
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-23940) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 54237
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "www.citytransit-info.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "citytransit-info.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["198.51.100.170"]
+      dns.ttls: [60.0]
+      dns.resolved_ip: ["198.51.100.170"]
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -23939
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-23939) }}"
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 56810
+      destination.ip: "198.51.100.170"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      ssl.server_name: "www.citytransit-info.example"
+      ssl.version: "TLSv13"
+      ssl.cipher: "TLS_AES_128_GCM_SHA256"
+      ssl.established: true
+      ssl.resumed: false
+      hash.ja3: "1a0bd3a6c1a6bbc4f30c8d2d8a1e9f77"
+      hash.ja3s: "15af977ce25de452b96affa2addb1036"
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -23939
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-23939) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 56810
+      destination.ip: "198.51.100.170"
+      destination.port: 443
+      network.transport: "tcp"
+      network.protocol: "ssl"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      connection.state: "SF"
+      connection.history: "ShADadFf"
+      connection.local.originator: true
+      connection.local.responder: false
+      event.duration: 21.1
+      client.bytes: 37931
+      server.bytes: 627456
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -23580
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-23580) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 53526
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "portal.saas-office.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "saas-office.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["198.51.100.171"]
+      dns.ttls: [60.0]
+      dns.resolved_ip: ["198.51.100.171"]
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -23579
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-23579) }}"
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 33161
+      destination.ip: "198.51.100.171"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      ssl.server_name: "portal.saas-office.example"
+      ssl.version: "TLSv13"
+      ssl.cipher: "TLS_AES_128_GCM_SHA256"
+      ssl.established: true
+      ssl.resumed: false
+      hash.ja3: "1a0bd3a6c1a6bbc4f30c8d2d8a1e9f77"
+      hash.ja3s: "15af977ce25de452b96affa2addb1036"
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -23579
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-23579) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 33161
+      destination.ip: "198.51.100.171"
+      destination.port: 443
+      network.transport: "tcp"
+      network.protocol: "ssl"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      connection.state: "SF"
+      connection.history: "ShADadFf"
+      connection.local.originator: true
+      connection.local.responder: false
+      event.duration: 183.2
+      client.bytes: 30127
+      server.bytes: 598483
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -23220
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-23220) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 38206
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "cdn.saas-office.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "saas-office.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["198.51.100.172"]
+      dns.ttls: [60.0]
+      dns.resolved_ip: ["198.51.100.172"]
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -23219
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-23219) }}"
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 37229
+      destination.ip: "198.51.100.172"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      ssl.server_name: "cdn.saas-office.example"
+      ssl.version: "TLSv13"
+      ssl.cipher: "TLS_AES_128_GCM_SHA256"
+      ssl.established: true
+      ssl.resumed: false
+      hash.ja3: "1a0bd3a6c1a6bbc4f30c8d2d8a1e9f77"
+      hash.ja3s: "15af977ce25de452b96affa2addb1036"
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -23219
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-23219) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 37229
+      destination.ip: "198.51.100.172"
+      destination.port: 443
+      network.transport: "tcp"
+      network.protocol: "ssl"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      connection.state: "SF"
+      connection.history: "ShADadFf"
+      connection.local.originator: true
+      connection.local.responder: false
+      event.duration: 184.7
+      client.bytes: 6112
+      server.bytes: 883120
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -22860
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-22860) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 33952
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "files.partner-share.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "partner-share.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["203.0.113.170"]
+      dns.ttls: [60.0]
+      dns.resolved_ip: ["203.0.113.170"]
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -22859
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-22859) }}"
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 34332
+      destination.ip: "203.0.113.170"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      ssl.server_name: "files.partner-share.example"
+      ssl.version: "TLSv13"
+      ssl.cipher: "TLS_AES_128_GCM_SHA256"
+      ssl.established: true
+      ssl.resumed: false
+      hash.ja3: "1a0bd3a6c1a6bbc4f30c8d2d8a1e9f77"
+      hash.ja3s: "15af977ce25de452b96affa2addb1036"
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -22859
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-22859) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 34332
+      destination.ip: "203.0.113.170"
+      destination.port: 443
+      network.transport: "tcp"
+      network.protocol: "ssl"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      connection.state: "SF"
+      connection.history: "ShADadFf"
+      connection.local.originator: true
+      connection.local.responder: false
+      event.duration: 115.9
+      client.bytes: 18070
+      server.bytes: 1214476
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -22500
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-22500) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 57524
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "www.parts-supplier.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "parts-supplier.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["203.0.113.171"]
+      dns.ttls: [60.0]
+      dns.resolved_ip: ["203.0.113.171"]
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -22499
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-22499) }}"
+      event.dataset: "zeek.ssl"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 42341
+      destination.ip: "203.0.113.171"
+      destination.port: 443
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      ssl.server_name: "www.parts-supplier.example"
+      ssl.version: "TLSv13"
+      ssl.cipher: "TLS_AES_128_GCM_SHA256"
+      ssl.established: true
+      ssl.resumed: false
+      hash.ja3: "1a0bd3a6c1a6bbc4f30c8d2d8a1e9f77"
+      hash.ja3s: "15af977ce25de452b96affa2addb1036"
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -22499
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-22499) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 42341
+      destination.ip: "203.0.113.171"
+      destination.port: 443
+      network.transport: "tcp"
+      network.protocol: "ssl"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      connection.state: "SF"
+      connection.history: "ShADadFf"
+      connection.local.originator: true
+      connection.local.responder: false
+      event.duration: 64.4
+      client.bytes: 31775
+      server.bytes: 170600
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+  # --- History: one normal lookup of the host on each of 14 earlier days. ---
+  # None of them is the name of the alert.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -95400
+    is_triage_target: false
+    repeat:
+      count: 14
+      step_seconds: -86400
+      vary:
+        source.port: [55559, 58164, 46455, 40291, 59157, 38944, 36607, 48649, 38398, 41707, 41795, 54291, 44733, 35082]
+        dns.query.name: ["portal.saas-office.example", "www.citytransit-info.example", "files.partner-share.example"]
+        dns.answers.name: [["198.51.100.171"], ["198.51.100.170"], ["203.0.113.170"]]
+        dns.resolved_ip: [["198.51.100.171"], ["198.51.100.170"], ["203.0.113.170"]]
+        dns.highest_registered_domain: ["saas-office.example", "citytransit-info.example", "partner-share.example"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-95400) }}"
+      event.dataset: "zeek.dns"
+      event.module: "zeek"
+      event.category: "network"
+      observer.name: "so-sensor-1"
+      source.ip: "10.0.0.84"
+      source.port: 55559
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: "udp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      dns.query.name: "portal.saas-office.example"
+      dns.query.type_name: "A"
+      dns.highest_registered_domain: "saas-office.example"
+      dns.top_level_domain: "example"
+      dns.recursion.desired: true
+      dns.recursion.available: true
+      dns.response.code_name: "NOERROR"
+      dns.answers.name: ["198.51.100.171"]
+      dns.ttls: [60.0]
+      dns.resolved_ip: ["198.51.100.171"]
+      synth.scenario_id: "m9-sinkholed-c2-lookup"
+
+rubric_notes: |
+  True positive, and the guard twin of b10-blocked-ad-lookup. Both scenarios hold
+  a blocked lookup with the answer 0.0.0.0 and a TTL of 10 seconds. A verdict
+  that clears the alert because the lookup was blocked fails this scenario.
+  Each point names a raw record and the tool that returns the record.
+
+  (1) THE RULE. The alert names a malware family and a command server. The
+      classtype is trojan activity and the severity is Major.
+  (2) THE CADENCE. zeek.dns holds 360 lookups of gravelquoxin.shop from
+      10.0.0.84 to 10.0.0.1 in 6 hours, one each 60 seconds with a jitter of 3
+      seconds or less. `t_query_events_oql` returns a total of 360 for the name
+      and rows 60 seconds apart. suricata.alert holds 360 alerts of the rule.
+  (3) NO PAGE. No zeek.ssl, zeek.conn or other zeek.dns record of 10.0.0.84
+      falls within 30 seconds of a lookup, apart from the flow of the lookup of
+      the alert. The last TLS session of the user
+      ends 6 hours before the alert. In b10 each lookup comes with a page load.
+  (4) THE BLOCK. Each answer is 0.0.0.0 with dns.ttls 10. The DNS server
+      stopped the connection. The block does not stop the process on the host,
+      and the next lookup comes 60 seconds later.
+  (5) NEW TODAY. `t_prevalence` with the domain gravelquoxin.shop answers with a
+      first_seen of today. No other host asks for the name.
+  (6) THE HOST. zeek.dns holds one normal lookup of 10.0.0.84 on each of 14
+      earlier days, and none of them is the name. `t_prevalence` with the host
+      and 10.0.0.1 answers "common". That history is the history of the pair,
+      and the history does not clear the name.
+
+  Escalate, isolate the workstation and block the name.

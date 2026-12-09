@@ -29,6 +29,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getObservations: vi.fn(),
   getLeads: vi.fn(),
   getLeadCount: vi.fn(),
+  getLeadCounts: vi.fn(),
   getNeedsYou: vi.fn(),
   getGridGaps: vi.fn(),
   listInvestigations: vi.fn(),
@@ -41,6 +42,7 @@ import {
   getHostActivity,
   getHostChat,
   getLeadCount,
+  getLeadCounts,
   getLeads,
   getMachine,
   getMe,
@@ -49,6 +51,7 @@ import {
   listInvestigations,
   resolveMachine,
 } from '../lib/api';
+import { leadCountsOf } from '../test/leadCounts';
 import { HOST_TOUR } from '../tours/content';
 import { missingAnchors } from '../tours/testing';
 import { HostDetail } from './HostDetail';
@@ -196,6 +199,9 @@ beforeEach(() => {
   vi.mocked(getLeadCount)
     .mockReset()
     .mockImplementation(async (status = 'open', query) => ({ status, entity: query?.entity ?? null, total: 0 }));
+  vi.mocked(getLeadCounts)
+    .mockReset()
+    .mockImplementation(async (query) => leadCountsOf(() => 0, query));
   vi.mocked(getNeedsYou).mockReset().mockRejectedValue(new Error('offline'));
   vi.mocked(getGridGaps).mockReset().mockImplementation(async (window) => ({
     since: window.since,
@@ -228,8 +234,12 @@ describe('the host page tour', () => {
     // their own reads.
     await screen.findByTestId('grid-gap-strip');
     await screen.findByTestId('host-volume');
-    await screen.findByTestId('host-no-agent');
+    await screen.findByTestId('hero-agent');
 
+    // The step of the agent and the warnings anchors on the agent fact of
+    // the header, which every host page shows. The strip under the header
+    // renders only with something to warn about, and the overlay skipped the
+    // step on a machine with no agent (review 2026-12-06, objects-r9).
     expect(missingAnchors(HOST_TOUR)).toEqual([]);
   });
 });

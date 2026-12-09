@@ -11,30 +11,51 @@ them from here:
 * ``threat_found``: at least one finding claims a threat.
 * ``no_threat``: the hunt tested its objective and found no threat.
 * ``no_answer``: the hunt ran and could not test its objective. Every finding
-  is a visibility gap, a part of the run failed, or the hunt holds no
+  is a visibility gap, a part of the run failed, the first sentence of the
+  narrative states the assessment "can't determine", or the hunt holds no
   observation finding and the narrative says that the answer can be neither
   confirmed nor ruled out.
+* ``suspicious``: the hunt holds no threat finding and states a suspicion. The
+  field ``assessment`` of the report reads ``suspicious``, or ``malicious``
+  with no threat finding to show it (design 2026-11-24).
 * ``could_not_run``: the hunt stopped (error, cancel or restart), or every
   finding is the record that a query failed.
 * ``running``: the hunt has not ended.
 
 A hunt investigates its subject findings as part of the hunt (2026-10-07,
-:mod:`soc_ai.webui.hunt_findings`). Three outcomes come from that phase:
+:mod:`soc_ai.webui.hunt_findings`). Four outcomes come from that phase:
 
 * ``investigating``: the hunt landed its report and the investigations of its
   findings run. The label counts them: "Investigating 2 of 3 findings".
 * ``threats_confirmed``: at least one investigation of a finding reached the
-  verdict true positive. The label counts them: "2 confirmed · 1 not judged ·
-  of 3 threat findings".
-* ``no_threat_confirmed``: the investigations reached verdicts and none is a
-  true positive.
+  verdict true positive. The label counts them: "2 confirmed · 1 needs more
+  info · of 3 threat findings".
+* ``no_threat_confirmed``: the investigations reached verdicts, none is a
+  true positive, and each threat finding is a false positive.
+* ``not_confirmed``: the investigations reached verdicts and none is a true
+  positive, but at least one threat finding has no false positive verdict: a
+  needs more info or inconclusive verdict, a failed run, or no run. The label
+  counts them: "Did not confirm a threat · 1 finding needs more info". The
+  study of 2026-11-22 found such a hunt under "confirmed no threat" on the
+  lead list, and an analyst reads that as a clean host.
 
 A hunt whose investigations reached no verdict keeps the outcome its report
 gives. So does a hunt with no subject finding, and a hunt from before the phase.
 
 The lead store keeps its own four codes in :func:`soc_ai.hunting.findings.hunt_outcome`
 because a lead settles on them. This module maps them to the public outcomes and
-adds the narrative test, which the store does not need.
+adds the narrative test, :func:`states_no_answer`. The lead store and the hunt
+answers read that one test too, so a hunt that gave no answer closes no lead
+and records no answer for a campaign (owner decision 2026-11-23).
+
+The report field ``assessment`` states the answer of the model as one of four
+values (:mod:`soc_ai.hunting.assessment`). The outcome reads it on read, after
+every gate. A report with no valid field keeps the rules above, the text rule
+included. A report with the field keeps the text rule too: with no threat
+finding, a hunt gives no clean answer when the reading is ``suspicious`` or
+``cannot_determine``, or when the text rule says so (owner decision
+2026-11-24, :func:`answer_withheld`). A wrong match keeps a lead open and
+closes none.
 """
 
 from __future__ import annotations
@@ -44,31 +65,44 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from soc_ai.hunting.assessment import (
+    FAILED_QUERY,
+    ONLY_GAPS,
+    normalize_assessment,
+    read_assessment,
+)
 from soc_ai.hunting.findings import (
     finding_category,
     hunt_outcome,
     plain_error,
     restate_failure,
 )
+from soc_ai.hunting.hunt_words import first_sentence
 
 __all__ = [
     "DEGRADED_KEY",
     "DEGRADED_LABEL",
     "NO_REASONING_REASON",
+    "OPEN_THREAT_OUTCOMES",
     "OUTCOMES",
     "OUTCOME_LABEL",
     "UNKNOWN_FAILURE",
     "FindingVerdicts",
+    "answer_withheld",
+    "bottom_line_undecided",
     "could_not_run_reason",
     "degraded_note",
     "degraded_reason",
     "failure_cause",
     "grid_reason",
     "is_run_failure",
+    "needs_more_info_words",
+    "not_confirmed_label",
     "outcome_headline",
     "outcome_label",
     "public_outcome",
     "restate_hunt_failure",
+    "states_no_answer",
     "stored_failure_detail",
     "threat_count_sentence",
 ]
@@ -113,7 +147,8 @@ class FindingVerdicts:
         """The threat findings with no true positive and no false positive:
         a failed or cancelled run, a run that ended in needs more info or
         inconclusive, a finding with no run, and a finding that restates an
-        earlier finding that no longer answers for it."""
+        earlier finding that no longer answers for it. The analyst text
+        calls them the findings that need more info."""
         return max(0, self.threat_total - self.threats - self.false_positives)
 
 
@@ -121,50 +156,84 @@ OUTCOMES: tuple[str, ...] = (
     "threat_found",
     "no_threat",
     "no_answer",
+    "suspicious",
     "could_not_run",
     "running",
     "investigating",
     "threats_confirmed",
     "no_threat_confirmed",
+    "not_confirmed",
 )
 
 # One label per outcome. The list, the hunt page, the lead pill and the bell
-# print these words and no others. The three outcomes of the investigation
-# phase carry counts: :func:`outcome_label` writes them, and these are the
-# words for a surface that holds no count.
+# print these words and no others. The outcomes of the investigation phase
+# carry counts: :func:`outcome_label` writes them, and these are the words for
+# a surface that holds no count.
 OUTCOME_LABEL: dict[str, str] = {
     "threat_found": "Threat found",
     "no_threat": "No threat found",
     "no_answer": "No answer",
+    "suspicious": "Suspicious",
     "could_not_run": "Could not run",
     "running": "Running",
     "investigating": "Investigating findings",
     "threats_confirmed": "Threats confirmed",
     "no_threat_confirmed": "No threat confirmed",
+    "not_confirmed": "Did not confirm a threat",
 }
+
+# The outcomes that say the hunt left a threat finding open: a threat the
+# report claims, a confirmed threat, or a threat finding that needs more info.
+# A reader that sorts a hunt into "threat" and "no threat" reads this set.
+OPEN_THREAT_OUTCOMES: frozenset[str] = frozenset(
+    {"threat_found", "threats_confirmed", "not_confirmed"}
+)
 
 
 def _findings(n: int) -> str:
     return f"{n} finding" if n == 1 else f"{n} findings"
 
 
+def needs_more_info_words(n: int) -> str:
+    """The count of the threat findings with no true or false positive verdict."""
+    return f"{n} needs more info" if n == 1 else f"{n} need more info"
+
+
 def threat_count_sentence(verdicts: FindingVerdicts) -> str:
     """The one threat count format of the console.
 
-    "3 confirmed · 1 not judged · of 4 threat findings". A false positive
-    count joins the sentence when there is one, so the parts add up to the
-    threat findings: "2 confirmed · 1 false positive · 1 not judged · of 4
-    threat findings". The hunt list, the hunt page, the lead pages and the
-    bell print these words. A row read "7 · 4 threat" beside "3 of 7
-    findings are threats" before this (review 2026-11-12).
+    "3 confirmed · 1 needs more info · of 4 threat findings". A false
+    positive count joins the sentence when there is one, so the parts add up
+    to the threat findings: "2 confirmed · 1 false positive · 1 needs more
+    info · of 4 threat findings". The hunt list, the hunt page, the lead
+    pages and the bell print these words. A row read "7 · 4 threat" beside "3
+    of 7 findings are threats" before this (review 2026-11-12). The part that
+    read "not judged" reads "needs more info" since the study of 2026-11-22.
     """
     total = verdicts.threat_total
     parts = [f"{verdicts.threats} confirmed"]
     if verdicts.false_positives:
         noun = "false positive" if verdicts.false_positives == 1 else "false positives"
         parts.append(f"{verdicts.false_positives} {noun}")
-    parts.append(f"{verdicts.not_judged} not judged")
+    parts.append(needs_more_info_words(verdicts.not_judged))
     parts.append(f"of {total} threat finding" if total == 1 else f"of {total} threat findings")
+    return " · ".join(parts)
+
+
+def not_confirmed_label(verdicts: FindingVerdicts) -> str:
+    """The label of a hunt that did not confirm a threat, with its counts.
+
+    "Did not confirm a threat · 1 finding needs more info". A false positive
+    count joins when there is one: "Did not confirm a threat · 1 false
+    positive · 1 finding needs more info". No true positive is in the
+    counts, so the parts add up to the threat findings.
+    """
+    parts = [OUTCOME_LABEL["not_confirmed"]]
+    if verdicts.false_positives:
+        noun = "false positive" if verdicts.false_positives == 1 else "false positives"
+        parts.append(f"{verdicts.false_positives} {noun}")
+    n = verdicts.not_judged
+    parts.append(f"{_findings(n)} {'needs' if n == 1 else 'need'} more info")
     return " · ".join(parts)
 
 
@@ -173,9 +242,11 @@ def outcome_label(outcome: str, verdicts: FindingVerdicts | None = None) -> str:
 
     ``investigating`` reads "Investigating 2 of 3 findings": the subject
     findings. ``threats_confirmed`` reads the count sentence of
-    :func:`threat_count_sentence`. ``no_threat_confirmed`` reads it too when a
-    threat finding is not judged: "No threat confirmed" over a failed run is
-    not a clean answer. Without a summary each reads its plain label.
+    :func:`threat_count_sentence`. ``not_confirmed`` reads
+    :func:`not_confirmed_label`. A ``no_threat_confirmed`` over a threat
+    finding that needs more info reads that label too: "No threat confirmed"
+    over a failed run is not a clean answer. Without a summary each reads its
+    plain label.
     """
     if verdicts is not None and verdicts.total > 0:
         total = verdicts.total
@@ -183,8 +254,8 @@ def outcome_label(outcome: str, verdicts: FindingVerdicts | None = None) -> str:
             return f"Investigating {verdicts.investigated} of {_findings(total)}"
         if outcome == "threats_confirmed":
             return threat_count_sentence(verdicts)
-        if outcome == "no_threat_confirmed" and verdicts.not_judged:
-            return threat_count_sentence(verdicts)
+        if outcome in ("not_confirmed", "no_threat_confirmed") and verdicts.not_judged:
+            return not_confirmed_label(verdicts)
     return OUTCOME_LABEL.get(outcome, "")
 
 
@@ -205,6 +276,98 @@ _NO_ANSWER_RE = re.compile(
     r"|\bthe\s+(?:result|answer)\s+is\s+unknown\b",
     re.IGNORECASE,
 )
+
+# The label of the line that the window gate puts before the text of the model
+# (soc_ai.hunting.earlier.all_clear_line). earlier imports this module, so the
+# label is written here, and a test pins the two equal.
+_WINDOW_LINE_MARK = "**Confirmed activity in the window.**"
+
+# The assessment "can't determine" at the start of the first sentence. The
+# hunt prompt asks for one of four assessments there (soc_ai.agent.hunt):
+# no malicious indication, suspicious, malicious and can't determine. The verb
+# needs "whether", "if" or a stop after it: "I could not determine any
+# malicious activity" states an answer. A dash and an opening bracket are
+# stops too: "Can't determine", then a dash, then the reason, is the word of
+# the prompt with a common separator (review of 2026-11-23). A miss closes a
+# lead as clean, and a wrong match keeps a lead open, so the rule leans to
+# the match. The prompt of 2026-11-25 names the assessment "cannot determine",
+# and the replay of 72 reports read "The assessment is cannot determine:" and
+# "The hunt cannot determine which hosts" in first sentences.
+_STOP = r"[:.,;(\u2014\u2013-]"
+_UNDECIDED_RE = re.compile(
+    r"^(?:(?:bottom line|assessment)\s*[:\u2014\u2013-]\s*)?"
+    r"(?:(?:(?:i|we|it|soc-ai|this hunt|the hunt)\s+)?"
+    r"(?:can ?not|can['\u2019]t|could not|couldn['\u2019]t|(?:am|is|was|were)\s+unable to"
+    r"|unable to|(?:is|was)\s+not\s+possible\s+to)\s+"
+    r"(?:determine|tell|establish|conclude|be\s+determined)"
+    rf"(?:\s+(?:whether|if|which|what|who|how|when|where|why)\b|\s*(?:{_STOP}|$))"
+    rf"|inconclusive\s*(?:{_STOP}|$)"
+    r"|(?:the\s+)?(?:assessment|result|answer)\s+is\s+"
+    r"(?:inconclusive|can['\u2019]t\s+determine|can\s?not\s+determine)\b)",
+    re.IGNORECASE,
+)
+# A list number before the first sentence: "1. Can't determine whether".
+_LIST_NUMBER_RE = re.compile(r"^\s*\d+[.)]\s+")
+
+
+def bottom_line_undecided(narrative: str | None) -> bool:
+    """True when the first sentence of the model states "can't determine".
+
+    Only the start of the first sentence counts, because the prompt puts the
+    assessment there. A later sentence that cannot determine one part is a
+    caveat of an answer. The window line of the gate is no sentence of the
+    model, so the test reads the text after it.
+    """
+    text = narrative or ""
+    if text.startswith(_WINDOW_LINE_MARK):
+        text = text.partition("\n\n")[2]
+    head = first_sentence(_LIST_NUMBER_RE.sub("", text, count=1)).lstrip("\"'“ ")
+    return bool(_UNDECIDED_RE.match(head))
+
+
+def states_no_answer(findings: Any, narrative: str | None) -> bool:
+    """Whether the text of the model says that the hunt has no answer.
+
+    A threat finding outranks the test, so each caller decides the threat
+    first. Two shapes give no answer. The first sentence states the assessment "can't
+    determine" (:func:`bottom_line_undecided`). Or the hunt holds no finding
+    other than a visibility gap, and the narrative says that the answer can
+    be neither confirmed nor ruled out.
+
+    The second shape needs the missing conclusion. A hunt with an
+    observation finding looked, explained what it saw and found no threat.
+    Its "cannot be confirmed or ruled out" sentence names a coverage limit,
+    the same caveat a gap finding beside an observation is in hunt_outcome.
+    Prod hunt 01M7G85Z... read "No answer" over 8 observations and "found no
+    malicious activity" (dogfood N2).
+    """
+    if bottom_line_undecided(narrative):
+        return True
+    concluded = any(finding_category(f) != "visibility_gap" for f in _rows(findings))
+    return not concluded and bool(_NO_ANSWER_RE.search(narrative or ""))
+
+
+def answer_withheld(findings: Any, narrative: str | None, assessment: Any = None) -> bool:
+    """Whether a hunt with no threat finding gives no clean answer.
+
+    A threat finding outranks the test, a finding that a campaign holds
+    included, so this is False beside one. Otherwise the hunt gives no clean
+    answer when the reading of the field ``assessment`` is ``suspicious`` or
+    ``cannot_determine``, or when the text of the model says that the hunt
+    has no answer (:func:`states_no_answer`). The text rule holds with the
+    field too: a report whose field reads no malicious indication and whose
+    first sentence cannot determine closes no lead (owner decision
+    2026-11-24). A wrong match keeps a lead open and closes none. With no
+    valid field the test is :func:`states_no_answer`, the rule of 2026-11-23.
+    """
+    rows = _rows(findings)
+    if any(finding_category(f) == "threat" for f in rows):
+        return False
+    reading, _reason = read_assessment(assessment, rows)
+    if reading in ("suspicious", "cannot_determine"):
+        return True
+    return states_no_answer(rows, narrative)
+
 
 # The sentence boundary used to quote the narrative's own statement of the gap.
 _SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
@@ -254,13 +417,23 @@ def public_outcome(
     findings: Any,
     narrative: str | None = None,
     verdicts: FindingVerdicts | None = None,
+    assessment: Any = None,
 ) -> str:
     """The outcome of one hunt, one of :data:`OUTCOMES`.
 
     ``verdicts`` is the summary of the investigations of the hunt's subject
     findings. When one of them reached a verdict, the verdicts decide the
     outcome of a complete hunt, because an investigated finding is the better
-    answer than the hunt's own claim.
+    answer than the hunt's own claim. A true positive gives
+    ``threats_confirmed``. With no true positive, a threat finding that needs
+    more info gives ``not_confirmed``. Only a hunt whose every threat finding
+    is a false positive gives ``no_threat_confirmed``.
+
+    ``assessment`` is the stored value of the report field. A new threat
+    finding and a hunt whose every finding is a failed query keep their
+    outcome for every value. Else a valid value decides through its reading
+    (:func:`_assessed_outcome`). With no valid value the rules of 2026-11-23
+    apply.
     """
     if status == "investigating":
         return "investigating"
@@ -269,7 +442,9 @@ def public_outcome(
     if status in _STOPPED or status != "complete":
         return "could_not_run"
     if verdicts is not None and verdicts.decided:
-        return "threats_confirmed" if verdicts.threats else "no_threat_confirmed"
+        if verdicts.threats:
+            return "threats_confirmed"
+        return "not_confirmed" if verdicts.not_judged else "no_threat_confirmed"
     rows = _rows(findings)
     threats, internal = hunt_outcome(status, list(rows))
     # A threat finding that a campaign holds is no new threat of this hunt.
@@ -277,16 +452,42 @@ def public_outcome(
         return "threat_found"
     if rows and all(is_run_failure(f) for f in rows):
         return "could_not_run"
+    reading, _reason = read_assessment(assessment, rows)
+    if reading is not None:
+        stated = normalize_assessment(assessment)
+        return _assessed_outcome(reading, stated, threats, rows, narrative)
     if internal in ("gap", "failed"):
         return "no_answer"
-    # The narrative test decides only for a hunt that holds no conclusion of
-    # its own. A hunt with an observation finding looked, explained what it
-    # saw and found no threat. Its "cannot be confirmed or ruled out" sentence
-    # names a coverage limit, the same caveat a gap finding beside an
-    # observation is in hunt_outcome. Prod hunt 01M7G85Z... read "No answer"
-    # over 8 observations and "found no malicious activity" (dogfood N2).
-    concluded = any(finding_category(f) != "visibility_gap" for f in rows)
-    if not concluded and _NO_ANSWER_RE.search(narrative or ""):
+    # The narrative test comes after the threat, the failed query and the
+    # gap, so a threat finding outranks it (owner decision 2026-11-23).
+    if states_no_answer(rows, narrative):
+        return "no_answer"
+    return "no_threat"
+
+
+def _assessed_outcome(
+    reading: str,
+    stated: str | None,
+    threats: int,
+    rows: list[Mapping[str, Any]],
+    narrative: str | None,
+) -> str:
+    """The outcome of a complete hunt with a valid field and no new threat finding.
+
+    ``threats`` above 0 means that a campaign holds each threat finding. The
+    hunt then states no new threat, so the code is ``no_threat``, or
+    ``no_answer`` when it cannot determine. Otherwise the reading decides: no
+    malicious indication gives ``no_threat``, suspicious gives ``suspicious``
+    and cannot determine gives ``no_answer``. The text rule of 2026-11-23
+    holds beside the field: a first sentence that cannot determine gives
+    ``no_answer`` over the field no malicious indication.
+    """
+    undecided = states_no_answer(rows, narrative)
+    if threats:
+        return "no_answer" if stated == "cannot_determine" or undecided else "no_threat"
+    if reading == "suspicious":
+        return "suspicious"
+    if reading == "cannot_determine" or undecided:
         return "no_answer"
     return "no_threat"
 
@@ -584,8 +785,85 @@ def _gap_titles(findings: Any) -> list[str]:
     ]
 
 
+# The assessment that the chip of each outcome claims. The sentence of the
+# assessment shows only when the hunt states another one.
+_CHIP_CLAIM: dict[str, str] = {
+    "threat_found": "malicious",
+    "threats_confirmed": "malicious",
+    "no_threat": "no_malicious_indication",
+    "no_threat_confirmed": "no_malicious_indication",
+    "not_confirmed": "suspicious",
+    "suspicious": "suspicious",
+    "no_answer": "cannot_determine",
+}
+# What the hunt states, one sentence for each value of the field.
+_STATES: dict[str, str] = {
+    "no_malicious_indication": "The hunt states no malicious indication.",
+    "suspicious": "The hunt states that the activity is suspicious.",
+    "malicious": "The hunt states that the activity is malicious.",
+    "cannot_determine": "The hunt states that it cannot determine an answer.",
+}
+_VERDICT_CODES = frozenset({"threats_confirmed", "no_threat_confirmed", "not_confirmed"})
+_BY_VERDICTS = "The verdicts of the investigations decide the outcome."
+_BY_FINDINGS = "The findings of the hunt decide the outcome."
+_BY_HOLD = "A campaign holds each threat finding."
+_BY_FIRST_SENTENCE = "The first sentence of the narrative decides the outcome."
+_BY_NARRATIVE = "The narrative of the hunt decides the outcome."
+
+
+def _decided_by(outcome: str, findings: Any, narrative: str | None, reason: str | None) -> str:
+    """The fact that decides the outcome, when the hunt states another assessment."""
+    if outcome in _VERDICT_CODES:
+        return _BY_VERDICTS
+    if outcome == "threat_found":
+        # One wording for any count. A campaign can hold some of the threat
+        # findings, and then one new finding decides (review 2026-11-25).
+        return "A threat finding of the hunt decides the outcome."
+    if outcome == "no_threat":
+        # A hunt that states a threat reads no_threat only when a campaign
+        # holds each threat finding.
+        return _BY_HOLD
+    if outcome == "suspicious" or reason in (ONLY_GAPS, FAILED_QUERY):
+        return _BY_FINDINGS
+    return _BY_FIRST_SENTENCE if bottom_line_undecided(narrative) else _BY_NARRATIVE
+
+
+def _assessment_sentence(
+    outcome: str,
+    findings: Any,
+    narrative: str | None,
+    assessment: Any,
+    gap: str | None,
+) -> str | None:
+    """The second fact under the chip: the assessment of the hunt, or None.
+
+    The verdicts, the threat findings, a campaign hold or the text rule can
+    decide a chip that claims another assessment than the one the hunt
+    states (design 2026-11-24, section 3). The sentence names the stated
+    assessment and the fact that decides. It states no count: the support
+    line of the page states the counts. When the chip claims the stated
+    assessment there is no sentence, with one exception: a hunt that cannot
+    determine, whose first sentence states an answer and whose page holds no
+    gap sentence, states its assessment.
+    """
+    stated = normalize_assessment(assessment)
+    claim = _CHIP_CLAIM.get(outcome)
+    if stated is None or claim is None:
+        return None
+    if stated == claim:
+        if outcome == "no_answer" and not gap and not bottom_line_undecided(narrative):
+            return _STATES[stated]
+        return None
+    _reading, reason = read_assessment(stated, findings)
+    return f"{_STATES[stated]} {_decided_by(outcome, findings, narrative, reason)}"
+
+
 def outcome_headline(
-    outcome: str, status: str, findings: Any, narrative: str | None = None
+    outcome: str,
+    status: str,
+    findings: Any,
+    narrative: str | None = None,
+    assessment: Any = None,
 ) -> str | None:
     """The sentence under the outcome label, or None when the label says it all.
 
@@ -593,11 +871,22 @@ def outcome_headline(
     the gap: the narrative's own sentence when it states one, else the
     telemetry the gap findings name. A gap blamed on the age of the data adds
     how far back the grid answers.
+
+    ``assessment`` is the stored value of the report field. When the chip
+    claims another assessment than the hunt states, the sentence of the
+    assessment follows (:func:`_assessment_sentence`). With no valid field
+    the headline is the headline of 2026-11-23. The code of the outcome
+    carries what the verdicts and a campaign hold decided.
     """
     if outcome == "could_not_run":
         return could_not_run_reason(status, findings, narrative)
-    if outcome != "no_answer":
-        return None
+    gap = _no_answer_headline(findings, narrative) if outcome == "no_answer" else None
+    second = _assessment_sentence(outcome, findings, narrative, assessment, gap)
+    return " ".join(part for part in (gap, second) if part) or None
+
+
+def _no_answer_headline(findings: Any, narrative: str | None) -> str | None:
+    """The gap that a hunt with no answer names, or None."""
     sentence = _gap_sentence(narrative)
     if sentence:
         sentence = sentence if sentence.endswith((".", "!", "?")) else f"{sentence}."

@@ -3,20 +3,28 @@ import { RefreshCw, X } from 'lucide-react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { AskPanel } from '../components/AskPanel';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import { ShellFlowDrawer } from '../components/HowThisFlows';
 import { RouteFallback } from '../components/States';
-import { ChatProvider } from '../lib/chatScope';
+import { ChatProvider, useChat } from '../lib/chatScope';
 import { DEMO_BANNER_H, DemoBanner, DemoProvider, useDemoStatus } from '../lib/demo';
 import { NeedsYouProvider } from '../lib/needsYou';
+import { SystemStateProvider } from '../lib/systemState';
 import { ToastProvider } from '../lib/toast';
+import { isMachineKey } from '../lib/hostDossier';
+import { useTabTitle } from '../lib/useTabTitle';
 import { useUpdateCheck } from '../lib/useUpdateCheck';
 import { TourProvider } from '../tours/TourProvider';
 import { CommandPalette } from './CommandPalette';
 import { GeneratedPasswordBanner } from './GeneratedPasswordBanner';
+import { crumbFor } from './pages';
+import { useGoKeys } from './pageKeys';
 import { PreviousPageTracker } from './PreviousPageTracker';
 import { ShortcutSheet } from './ShortcutSheet';
 import { SessionProvider, useSession } from './Session';
+import { useOptionalShell } from './ShellContext';
 import { Sidebar } from './Sidebar';
 import { Topbar } from './Topbar';
+import { Button } from '../components/ui/Button';
 
 /** The routed screen, held back until /me answers. A screen's own reads are
  *  protected endpoints too, so an unauthenticated visit must not mount it. */
@@ -26,11 +34,16 @@ function GatedOutlet() {
   return <Outlet />;
 }
 
-/** One read of the needs-you count for the sidebar, the bell and the
- *  Dashboard, held until /me answers like every other protected read. */
+/** One read of the needs-you count for the sidebar, the bell and the home
+ *  page, held until /me answers like every other protected read. One read of
+ *  the system state for the Operator entry and the situation strip. */
 function SessionNeedsYou({ children }: { children: ReactNode }) {
   const ready = useSession().status === 'ready';
-  return <NeedsYouProvider enabled={ready}>{children}</NeedsYouProvider>;
+  return (
+    <NeedsYouProvider enabled={ready}>
+      <SystemStateProvider enabled={ready}>{children}</SystemStateProvider>
+    </NeedsYouProvider>
+  );
 }
 
 /** The one chat panel's state. Its /about read waits for /me like every
@@ -38,6 +51,92 @@ function SessionNeedsYou({ children }: { children: ReactNode }) {
 function SessionChat({ children }: { children: ReactNode }) {
   const ready = useSession().status === 'ready';
   return <ChatProvider aboutReady={ready}>{children}</ChatProvider>;
+}
+
+/** The tab title of a path: the name of its page, the name of the breadcrumb
+ *  and of the sidebar. A host page and an entity page name the record. */
+export function shellTabTitle(pathname: string, search: string): string {
+  const { crumb, crumb2 } = crumbFor(pathname, search);
+  const [, first] = pathname.split('/');
+  // One investigation, until the page names it with the rule.
+  if (first === 'investigation') return 'Investigation';
+  if ((first !== 'hosts' && first !== 'entity') || !crumb2) return crumb;
+  // A machine key is no name: "agent:6fcd1e93". The host page names the
+  // machine once it has read it.
+  return isMachineKey(crumb2) ? crumb : crumb2;
+}
+
+/**
+ * The tab title of every page. Most tabs read the one title of index.html,
+ * and an analyst with an Alerts tab and a Hosts tab could not tell them apart
+ * (usability study 2026-11-22, A10). The shell names the page. A page that
+ * calls useTabTitle names its record, and that title wins: this element is
+ * before the page in the tree, so its effect runs first.
+ */
+/** The page keys: "g" then a letter (shell/pageKeys.ts). */
+function ShellGoKeys() {
+  useGoKeys();
+  return null;
+}
+
+function ShellTabTitle() {
+  const { pathname, search } = useLocation();
+  useTabTitle(shellTabTitle(pathname, search));
+  return null;
+}
+
+/**
+ * The column of the top bar and the page. While the Ask soc-ai panel is open
+ * and the column keeps about 1000 px beside it, the column ends at the left
+ * edge of the panel, so the top bar and the page reflow beside it (review
+ * 2026-12-05, system-17 and shell-r1). That is a viewport of 1652 px with the
+ * sidebar open and 1440 px with the sidebar collapsed. Below that the column
+ * would fall under the narrowest width that a page supports, so the panel
+ * lies over the page with a dim (AskPanel, ASK_DOCK_MIN_PX and
+ * ASK_DOCK_MIN_COLLAPSED_PX). The margin moves with the slide of the panel.
+ */
+export function ShellColumn({ children }: { children: ReactNode }) {
+  const docked = useChat()?.open ?? false;
+  const navCollapsed = useOptionalShell()?.collapsed ?? false;
+  return (
+    <div
+      data-testid="shell-column"
+      data-ask-docked={docked ? '' : undefined}
+      data-nav-collapsed={navCollapsed ? '' : undefined}
+      // The margin is the pair of rules .shell-column[data-ask-docked] of
+      // index.css: the width of the panel, at 1652 px and more, or at 1440 px
+      // and more with the sidebar collapsed.
+      className="shell-column flex min-w-0 flex-1 flex-col transition-[margin] duration-240 ease-out"
+    >
+      {children}
+    </div>
+  );
+}
+
+/** The id of the scrolling content of the shell, the target of the skip link. */
+export const MAIN_CONTENT_ID = 'main-content';
+
+/**
+ * The first stop of the Tab key: a link that moves the focus to the page.
+ * It shows only while it has the focus. Without it, 22 Tab presses came
+ * before the first control of a page (review 2026-12-06, shell-w9). The link
+ * moves the focus and leaves the address as it is, because the Settings page
+ * reads the hash of the address.
+ */
+function SkipToPage() {
+  return (
+    <a
+      href={`#${MAIN_CONTENT_ID}`}
+      data-testid="skip-to-page"
+      onClick={(e) => {
+        e.preventDefault();
+        document.getElementById(MAIN_CONTENT_ID)?.focus();
+      }}
+      className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[70] focus:rounded-control focus:border focus:border-border-strong focus:bg-surface-card focus:px-3 focus:py-1.5 focus:text-body focus:font-medium focus:text-text focus:shadow-drawer"
+    >
+      Skip to the page
+    </a>
+  );
 }
 
 /** The global authenticated shell: sidebar + topbar + scrolling content. */
@@ -61,15 +160,22 @@ export function AppShell() {
         className="flex h-screen overflow-hidden"
         style={demo ? { height: `calc(100vh - ${DEMO_BANNER_H}px)` } : undefined}
       >
+        <ShellTabTitle />
+        <ShellGoKeys />
+        <SkipToPage />
         <Sidebar />
-        <div className="flex min-w-0 flex-1 flex-col">
+        <ShellColumn>
           <Topbar />
           {/* The generated admin password is still in use (H1-D5). Shown on
               every page until the password changes. */}
           <GeneratedPasswordBanner />
           {/* Bottom padding keeps the last row of a screen clear of the
               update notice, which floats at the bottom right. */}
-          <div className="relative flex-1 overflow-y-auto pb-20">
+          <main
+            id={MAIN_CONTENT_ID}
+            tabIndex={-1}
+            className="relative flex-1 overflow-y-auto pb-20 focus:outline-none"
+          >
             {/* Boundary inside the shell so lazily-loaded screens don't unmount
                 the sidebar/topbar while their chunk loads; the ErrorBoundary
                 keeps a crashing screen (render error, dead chunk after a deploy)
@@ -81,12 +187,14 @@ export function AppShell() {
                 <GatedOutlet />
               </ErrorBoundary>
             </Suspense>
-          </div>
-        </div>
+          </main>
+        </ShellColumn>
         {/* The one chat. Every page opens it from the top bar. */}
         <AskPanel />
         <CommandPalette />
         <ShortcutSheet />
+        {/* How this flows, over the page that holds the link. */}
+        <ShellFlowDrawer />
         <PreviousPageTracker />
         {/* Deploy-under-open-tab notice (useUpdateCheck): persistent but
             non-blocking, styled after the Dashboard connection banner. It
@@ -95,31 +203,28 @@ export function AppShell() {
         {update.stale && (
           <div
             role="status"
-            className="fixed bottom-4 right-4 z-[44] flex max-w-[360px] items-start gap-2.5 rounded-card border px-3.5 py-2.5 text-[13px] shadow-drawer"
-            style={{ borderColor: 'rgba(75,139,245,.4)', background: '#0e1117' }}
+            className="fixed bottom-4 right-4 z-[44] flex max-w-[360px] items-start gap-2.5 rounded-panel border border-border-strong bg-surface-card px-4 py-3 text-body shadow-drawer"
           >
             <span className="mt-px flex flex-shrink-0 text-accent">
               <RefreshCw size={15} />
             </span>
             <div className="min-w-0 flex-1">
               <div className="font-semibold text-text-2">soc-ai was updated</div>
-              <div className="mt-0.5 text-[12px] leading-[1.5] text-dim">
+              <div className="mt-0.5 text-meta leading-[1.5] text-dim">
                 Reload for the latest version.
               </div>
-              <button
-                onClick={() => window.location.reload()}
-                className="mt-2 rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-[12px] font-semibold text-text hover:border-accent"
-              >
+              <Button variant="primary" size="sm" onClick={() => window.location.reload()} className="mt-2">
                 Reload
-              </button>
+              </Button>
             </div>
-            <button
+            <Button
+              variant="quiet"
+              size="sm"
               onClick={update.dismiss}
-              className="mt-px flex text-dim hover:text-text"
               aria-label="Dismiss"
-            >
-              <X size={14} />
-            </button>
+              icon={<X size={14} />}
+              className="-mr-1.5 -mt-1 px-1.5"
+            />
           </div>
         )}
       </div>

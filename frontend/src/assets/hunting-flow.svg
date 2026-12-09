@@ -3,136 +3,136 @@
 <rect width="1600" height="1074" fill="#0d1117"/>
 <text x="32" y="40" font-size="22" font-weight="700" fill="#e6edf3">How this flows: from the grid to your decision</text>
 <path d="M 32,62 L 48,62" stroke="#58a6ff" stroke-width="3"/>
-<text x="54" y="66" font-size="13" fill="#8b949e">Blue: the sweep path.</text>
+<text x="54" y="66" font-size="13.5" fill="#8b949e">Blue: the sweep path.</text>
 <path d="M 236,62 L 252,62" stroke="#a371f7" stroke-width="3"/>
-<text x="258" y="66" font-size="13" fill="#8b949e">Purple: the alert path and the investigation.</text>
+<text x="258" y="66" font-size="13.5" fill="#8b949e">Purple: the alert path and the investigation.</text>
 <rect x="596" y="56" width="16" height="12" rx="3" fill="#2a2119" stroke="#ed9235" stroke-width="2"/>
-<text x="618" y="66" font-size="13" fill="#8b949e">Orange: the campaign.</text>
+<text x="618" y="66" font-size="13.5" fill="#8b949e">Orange: the campaign.</text>
 <path d="M 806,62 L 822,62" stroke="#d29922" stroke-width="3"/>
-<text x="828" y="66" font-size="13" fill="#8b949e">Amber: what waits on you.</text>
+<text x="828" y="66" font-size="13.5" fill="#8b949e">Amber: what waits on you.</text>
 <path d="M 1044,62 L 1060,62" stroke="#3fb950" stroke-width="3"/>
-<text x="1066" y="66" font-size="13" fill="#8b949e">Green: a loop back to the observations.</text>
+<text x="1066" y="66" font-size="13.5" fill="#8b949e">Green: a loop back to the observations.</text>
 <path d="M 40,124 L 54,124" stroke="#58a6ff" stroke-width="3"/>
-<text x="60" y="128" font-size="11" font-weight="700" fill="#8b949e" letter-spacing="1">THE SWEEP PATH · EVERY HOUR</text>
+<text x="60" y="128" font-size="13.5" font-weight="700" fill="#8b949e" letter-spacing="1">THE SWEEP PATH · EVERY HOUR</text>
 <rect x="40" y="136" width="272" height="216" rx="10" fill="#161b22" stroke="#58a6ff" stroke-width="1.5"/>
 <text x="56" y="164" font-size="18" font-weight="700" fill="#e6edf3">Analytic</text>
-<text x="296" y="163" font-size="11" font-weight="700" fill="#8b949e" text-anchor="end" letter-spacing="1">DETECTS</text>
-<text x="56" y="186" font-size="13" font-weight="600" fill="#e6edf3">One written detection.</text>
-<text x="56" y="208" font-size="12.5" fill="#e6edf3">The sweep reads the grid with it</text>
-<text x="56" y="225" font-size="12.5" fill="#e6edf3">every hour.</text>
-<text x="56" y="247" font-size="12.5" fill="#e6edf3">live: its hits can form a lead.</text>
-<text x="56" y="264" font-size="12.5" fill="#e6edf3">shadow: you review its hits.</text>
-<text x="56" y="336" font-size="12.5" fill="#8b949e">Screen: Hunts › Analytics.</text>
+<text x="296" y="163" font-size="13.5" font-weight="700" fill="#8b949e" text-anchor="end" letter-spacing="1">DETECTS</text>
+<text x="56" y="186" font-size="13.5" font-weight="600" fill="#e6edf3">One written detection.</text>
+<text x="56" y="208" font-size="13.5" fill="#e6edf3">The sweep reads the grid with it</text>
+<text x="56" y="225" font-size="13.5" fill="#e6edf3">every hour.</text>
+<text x="56" y="247" font-size="13.5" fill="#e6edf3">live: its hits can form a lead.</text>
+<text x="56" y="264" font-size="13.5" fill="#e6edf3">shadow: you review its hits.</text>
+<text x="56" y="336" font-size="13.5" fill="#8b949e">Screen: Hunts › Analytics.</text>
 <rect x="392" y="136" width="272" height="216" rx="10" fill="#161b22" stroke="#58a6ff" stroke-width="1.5"/>
 <text x="408" y="164" font-size="18" font-weight="700" fill="#e6edf3">Hit</text>
-<text x="648" y="163" font-size="11" font-weight="700" fill="#8b949e" text-anchor="end" letter-spacing="1">FOUND</text>
-<text x="408" y="186" font-size="13" font-weight="600" fill="#e6edf3">One match of one analytic</text>
-<text x="408" y="203" font-size="13" font-weight="600" fill="#e6edf3">on one entity.</text>
-<text x="408" y="225" font-size="12.5" fill="#e6edf3">An observation with the records</text>
-<text x="408" y="242" font-size="12.5" fill="#e6edf3">behind it.</text>
-<text x="408" y="264" font-size="12.5" fill="#e6edf3">A live hit adds weight to a lead.</text>
-<text x="408" y="336" font-size="12.5" fill="#8b949e">Screen: Hunts › Analytic hits.</text>
+<text x="648" y="163" font-size="13.5" font-weight="700" fill="#8b949e" text-anchor="end" letter-spacing="1">FOUND</text>
+<text x="408" y="186" font-size="13.5" font-weight="600" fill="#e6edf3">One match of one analytic</text>
+<text x="408" y="203" font-size="13.5" font-weight="600" fill="#e6edf3">on one entity.</text>
+<text x="408" y="225" font-size="13.5" fill="#e6edf3">An observation with the records</text>
+<text x="408" y="242" font-size="13.5" fill="#e6edf3">behind it.</text>
+<text x="408" y="264" font-size="13.5" fill="#e6edf3">A live hit adds weight to a lead.</text>
+<text x="408" y="336" font-size="13.5" fill="#8b949e">Screen: Hunts › Analytic hits.</text>
 <rect x="744" y="136" width="272" height="216" rx="10" fill="#161b22" stroke="#58a6ff" stroke-width="1.5"/>
 <text x="760" y="164" font-size="18" font-weight="700" fill="#e6edf3">Lead</text>
-<text x="1000" y="163" font-size="11" font-weight="700" fill="#8b949e" text-anchor="end" letter-spacing="1">QUESTION</text>
-<text x="760" y="186" font-size="13" font-weight="600" fill="#e6edf3">Observations on one entity</text>
-<text x="760" y="203" font-size="13" font-weight="600" fill="#e6edf3">that are worth one look.</text>
-<text x="760" y="224" font-size="12.5" fill="#e6edf3">soc-ai hunts each new lead.</text>
-<text x="760" y="239" font-size="12.5" fill="#e6edf3">A clean lead hunt closes it.</text>
-<text x="760" y="254" font-size="12.5" fill="#e6edf3">Another hunt writes its answer.</text>
-<text x="760" y="269" font-size="12.5" fill="#e6edf3">A verdict on each threat closes it.</text>
-<text x="760" y="284" font-size="12.5" fill="#e6edf3">A lead of a campaign waits on</text>
-<text x="760" y="299" font-size="12.5" fill="#e6edf3">the campaign.</text>
-<text x="760" y="314" font-size="12.5" fill="#e6edf3">Any other lead waits on you.</text>
-<text x="760" y="336" font-size="12.5" fill="#8b949e">Screen: Hunts › Leads.</text>
+<text x="1000" y="163" font-size="13.5" font-weight="700" fill="#8b949e" text-anchor="end" letter-spacing="1">QUESTION</text>
+<text x="760" y="186" font-size="13.5" font-weight="600" fill="#e6edf3">Observations on one entity</text>
+<text x="760" y="203" font-size="13.5" font-weight="600" fill="#e6edf3">that are worth one look.</text>
+<text x="760" y="224" font-size="13.5" fill="#e6edf3">soc-ai hunts each new lead.</text>
+<text x="760" y="239" font-size="13.5" fill="#e6edf3">A clean lead hunt closes it.</text>
+<text x="760" y="254" font-size="13.5" fill="#e6edf3">Another hunt writes its answer.</text>
+<text x="760" y="269" font-size="13.5" fill="#e6edf3">A verdict on each threat closes it.</text>
+<text x="760" y="284" font-size="13.5" fill="#e6edf3">A lead of a campaign waits on</text>
+<text x="760" y="299" font-size="13.5" fill="#e6edf3">the campaign.</text>
+<text x="760" y="314" font-size="13.5" fill="#e6edf3">Any other lead waits on you.</text>
+<text x="760" y="336" font-size="13.5" fill="#8b949e">Screen: Hunts › Leads.</text>
 <rect x="1136" y="136" width="272" height="216" rx="10" fill="#161b22" stroke="#58a6ff" stroke-width="1.5"/>
 <text x="1152" y="164" font-size="18" font-weight="700" fill="#e6edf3">Hunt</text>
-<text x="1392" y="163" font-size="11" font-weight="700" fill="#8b949e" text-anchor="end" letter-spacing="1">SEARCH</text>
-<text x="1152" y="186" font-size="13" font-weight="600" fill="#e6edf3">One search of the grid</text>
-<text x="1152" y="203" font-size="13" font-weight="600" fill="#e6edf3">for one objective.</text>
-<text x="1152" y="225" font-size="12.5" fill="#e6edf3">A lead, a campaign, a schedule</text>
-<text x="1152" y="242" font-size="12.5" fill="#e6edf3">or you start it.</text>
-<text x="1152" y="264" font-size="12.5" fill="#e6edf3">It reads the open campaigns.</text>
-<text x="1152" y="281" font-size="12.5" fill="#e6edf3">It returns findings.</text>
-<text x="1152" y="298" font-size="12.5" fill="#e6edf3">It takes no action.</text>
-<text x="1152" y="336" font-size="12.5" fill="#8b949e">Screen: Hunts.</text>
+<text x="1392" y="163" font-size="13.5" font-weight="700" fill="#8b949e" text-anchor="end" letter-spacing="1">SEARCH</text>
+<text x="1152" y="186" font-size="13.5" font-weight="600" fill="#e6edf3">One search of the grid</text>
+<text x="1152" y="203" font-size="13.5" font-weight="600" fill="#e6edf3">for one objective.</text>
+<text x="1152" y="225" font-size="13.5" fill="#e6edf3">A lead, a campaign, a schedule</text>
+<text x="1152" y="242" font-size="13.5" fill="#e6edf3">or you start it.</text>
+<text x="1152" y="264" font-size="13.5" fill="#e6edf3">It reads the open campaigns.</text>
+<text x="1152" y="281" font-size="13.5" fill="#e6edf3">It returns findings.</text>
+<text x="1152" y="298" font-size="13.5" fill="#e6edf3">It takes no action.</text>
+<text x="1152" y="336" font-size="13.5" fill="#8b949e">Screen: Hunts.</text>
 <path d="M 312,236 L 392,236" fill="none" stroke="#58a6ff" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
-<text x="352" y="226" font-size="12" fill="#adbac7" text-anchor="middle">finds</text>
+<text x="352" y="226" font-size="13.5" fill="#adbac7" text-anchor="middle">finds</text>
 <path d="M 664,236 L 744,236" fill="none" stroke="#58a6ff" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
-<text x="704" y="226" font-size="12" fill="#adbac7" text-anchor="middle">forms</text>
+<text x="704" y="226" font-size="13.5" fill="#adbac7" text-anchor="middle">forms</text>
 <path d="M 1016,236 L 1136,236" fill="none" stroke="#58a6ff" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
-<text x="1076" y="226" font-size="12" fill="#adbac7" text-anchor="middle">soc-ai hunts it</text>
+<text x="1076" y="226" font-size="13.5" fill="#adbac7" text-anchor="middle">soc-ai hunts it</text>
 <path d="M 40,480 L 54,480" stroke="#a371f7" stroke-width="3"/>
-<text x="60" y="484" font-size="11" font-weight="700" fill="#8b949e" letter-spacing="1">THE ALERT PATH · EVERY ALERT</text>
+<text x="60" y="484" font-size="13.5" font-weight="700" fill="#8b949e" letter-spacing="1">THE ALERT PATH · EVERY ALERT</text>
 <rect x="40" y="492" width="236" height="220" rx="10" fill="#161b22" stroke="#a371f7" stroke-width="1.5"/>
 <text x="56" y="520" font-size="18" font-weight="700" fill="#e6edf3">Alert</text>
-<text x="260" y="519" font-size="11" font-weight="700" fill="#8b949e" text-anchor="end" letter-spacing="1">INPUT</text>
-<text x="56" y="542" font-size="13" font-weight="600" fill="#e6edf3">A detection the grid raised.</text>
-<text x="56" y="564" font-size="12.5" fill="#8b949e">Suricata · Sigma · notice.</text>
-<text x="56" y="586" font-size="12.5" fill="#e6edf3">One investigation serves the</text>
-<text x="56" y="603" font-size="12.5" fill="#e6edf3">alerts of one rule between</text>
-<text x="56" y="620" font-size="12.5" fill="#e6edf3">two addresses.</text>
-<text x="56" y="642" font-size="12.5" fill="#e6edf3">The other alerts take its</text>
-<text x="56" y="659" font-size="12.5" fill="#e6edf3">verdict for 7 days.</text>
-<text x="56" y="696" font-size="12.5" fill="#8b949e">Screen: Alerts.</text>
+<text x="260" y="519" font-size="13.5" font-weight="700" fill="#8b949e" text-anchor="end" letter-spacing="1">INPUT</text>
+<text x="56" y="542" font-size="13.5" font-weight="600" fill="#e6edf3">A detection the grid raised.</text>
+<text x="56" y="564" font-size="13.5" fill="#8b949e">Suricata · Sigma · notice.</text>
+<text x="56" y="586" font-size="13.5" fill="#e6edf3">One investigation serves the</text>
+<text x="56" y="603" font-size="13.5" fill="#e6edf3">alerts of one rule between</text>
+<text x="56" y="620" font-size="13.5" fill="#e6edf3">two addresses.</text>
+<text x="56" y="642" font-size="13.5" fill="#e6edf3">The other alerts take its</text>
+<text x="56" y="659" font-size="13.5" fill="#e6edf3">verdict for 7 days.</text>
+<text x="56" y="696" font-size="13.5" fill="#8b949e">Screen: Alerts.</text>
 <rect x="406" y="492" width="250" height="220" rx="10" fill="#161b22" stroke="#a371f7" stroke-width="1.5"/>
 <text x="422" y="520" font-size="18" font-weight="700" fill="#e6edf3">Investigation</text>
-<text x="640" y="519" font-size="11" font-weight="700" fill="#8b949e" text-anchor="end" letter-spacing="1">JUDGE</text>
-<text x="422" y="542" font-size="13" font-weight="600" fill="#e6edf3">soc-ai reads one alert or one</text>
-<text x="422" y="559" font-size="13" font-weight="600" fill="#e6edf3">hunt finding and ends in</text>
-<text x="422" y="576" font-size="13" font-weight="600" fill="#e6edf3">a verdict.</text>
-<text x="422" y="598" font-size="12.5" fill="#e6edf3">It cites its evidence and writes</text>
-<text x="422" y="615" font-size="12.5" fill="#e6edf3">an audit record.</text>
-<text x="422" y="637" font-size="12.5" fill="#e6edf3">Dated by the time of its event.</text>
-<text x="422" y="696" font-size="12.5" fill="#8b949e">Screen: Investigations.</text>
+<text x="640" y="519" font-size="13.5" font-weight="700" fill="#8b949e" text-anchor="end" letter-spacing="1">JUDGE</text>
+<text x="422" y="542" font-size="13.5" font-weight="600" fill="#e6edf3">soc-ai reads one alert or one</text>
+<text x="422" y="559" font-size="13.5" font-weight="600" fill="#e6edf3">hunt finding and ends in</text>
+<text x="422" y="576" font-size="13.5" font-weight="600" fill="#e6edf3">a verdict.</text>
+<text x="422" y="598" font-size="13.5" fill="#e6edf3">It cites its evidence and writes</text>
+<text x="422" y="615" font-size="13.5" fill="#e6edf3">an audit record.</text>
+<text x="422" y="637" font-size="13.5" fill="#e6edf3">Dated by the time of its event.</text>
+<text x="422" y="696" font-size="13.5" fill="#8b949e">Screen: Investigations.</text>
 <rect x="720" y="492" width="230" height="220" rx="10" fill="#161b22" stroke="#a371f7" stroke-width="1.5"/>
 <text x="736" y="520" font-size="18" font-weight="700" fill="#e6edf3">Verdict</text>
-<text x="736" y="542" font-size="13" font-weight="600" fill="#e6edf3">True positive, false positive</text>
-<text x="736" y="559" font-size="13" font-weight="600" fill="#e6edf3">or needs more info.</text>
-<text x="736" y="581" font-size="12.5" fill="#e6edf3">soc-ai can acknowledge</text>
-<text x="736" y="598" font-size="12.5" fill="#e6edf3">a confident false positive.</text>
-<text x="736" y="620" font-size="12.5" fill="#e6edf3">You can override a verdict.</text>
+<text x="736" y="542" font-size="13.5" font-weight="600" fill="#e6edf3">True positive, false positive</text>
+<text x="736" y="559" font-size="13.5" font-weight="600" fill="#e6edf3">or needs more info.</text>
+<text x="736" y="581" font-size="13.5" fill="#e6edf3">soc-ai can acknowledge</text>
+<text x="736" y="598" font-size="13.5" fill="#e6edf3">a confident false positive.</text>
+<text x="736" y="620" font-size="13.5" fill="#e6edf3">You can override a verdict.</text>
 <rect x="1070" y="492" width="280" height="220" rx="10" fill="#2a2119" stroke="#ed9235" stroke-width="2.5"/>
 <text x="1086" y="520" font-size="18" font-weight="700" fill="#e6edf3">Campaign</text>
-<text x="1334" y="519" font-size="11" font-weight="700" fill="#8b949e" text-anchor="end" letter-spacing="1">ONE ACTIVITY</text>
-<text x="1086" y="542" font-size="13" font-weight="600" fill="#e6edf3">The investigations that proven</text>
-<text x="1086" y="559" font-size="13" font-weight="600" fill="#e6edf3">links join to one confirmed</text>
-<text x="1086" y="576" font-size="13" font-weight="600" fill="#e6edf3">attack.</text>
-<text x="1086" y="598" font-size="12.5" fill="#e6edf3">Machines, stages and a timeline</text>
-<text x="1086" y="615" font-size="12.5" fill="#e6edf3">in one picture.</text>
-<text x="1086" y="637" font-size="12.5" fill="#e6edf3">soc-ai builds it after each verdict.</text>
-<text x="1086" y="654" font-size="12.5" fill="#e6edf3">An alert or a hunt finding can</text>
-<text x="1086" y="671" font-size="12.5" fill="#e6edf3">start it.</text>
-<text x="1086" y="696" font-size="12.5" fill="#8b949e">Screen: Campaigns.</text>
+<text x="1334" y="519" font-size="13.5" font-weight="700" fill="#8b949e" text-anchor="end" letter-spacing="1">ONE ACTIVITY</text>
+<text x="1086" y="542" font-size="13.5" font-weight="600" fill="#e6edf3">The investigations that proven</text>
+<text x="1086" y="559" font-size="13.5" font-weight="600" fill="#e6edf3">links join to one confirmed</text>
+<text x="1086" y="576" font-size="13.5" font-weight="600" fill="#e6edf3">attack.</text>
+<text x="1086" y="598" font-size="13.5" fill="#e6edf3">Machines, stages and a timeline</text>
+<text x="1086" y="615" font-size="13.5" fill="#e6edf3">in one picture.</text>
+<text x="1086" y="637" font-size="13.5" fill="#e6edf3">soc-ai builds it after each verdict.</text>
+<text x="1086" y="654" font-size="13.5" fill="#e6edf3">An alert or a hunt finding can</text>
+<text x="1086" y="671" font-size="13.5" fill="#e6edf3">start it.</text>
+<text x="1086" y="696" font-size="13.5" fill="#8b949e">Screen: Campaigns.</text>
 <path d="M 276,602 L 406,602" fill="none" stroke="#a371f7" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-purple)"/>
-<text x="341" y="558" font-size="12" fill="#adbac7" text-anchor="middle">soc-ai investigates</text>
-<text x="341" y="574" font-size="12" fill="#adbac7" text-anchor="middle">one alert of</text>
-<text x="341" y="590" font-size="12" fill="#adbac7" text-anchor="middle">each group</text>
+<text x="341" y="558" font-size="13.5" fill="#adbac7" text-anchor="middle">soc-ai investigates</text>
+<text x="341" y="574" font-size="13.5" fill="#adbac7" text-anchor="middle">one alert of</text>
+<text x="341" y="590" font-size="13.5" fill="#adbac7" text-anchor="middle">each group</text>
 <path d="M 656,602 L 720,602" fill="none" stroke="#a371f7" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-purple)"/>
-<text x="688" y="592" font-size="12" fill="#adbac7" text-anchor="middle">ends in</text>
+<text x="688" y="592" font-size="13.5" fill="#adbac7" text-anchor="middle">ends in</text>
 <path d="M 950,602 L 1070,602" fill="none" stroke="#ed9235" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-orange)"/>
-<text x="1010" y="574" font-size="12" fill="#adbac7" text-anchor="middle">a confirmed attack</text>
-<text x="1010" y="590" font-size="12" fill="#adbac7" text-anchor="middle">starts or joins</text>
+<text x="1010" y="574" font-size="13.5" fill="#adbac7" text-anchor="middle">a confirmed attack</text>
+<text x="1010" y="590" font-size="13.5" fill="#adbac7" text-anchor="middle">starts or joins</text>
 <path d="M 1160,352 L 1160,428 L 626,428 L 626,492" fill="none" stroke="#58a6ff" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
-<text x="903" y="402" font-size="12" fill="#adbac7" text-anchor="middle">soc-ai investigates each threat finding that names an entity,</text>
-<text x="903" y="418" font-size="12" fill="#adbac7" text-anchor="middle">unless a campaign holds it</text>
+<text x="903" y="402" font-size="13.5" fill="#adbac7" text-anchor="middle">soc-ai investigates each threat finding that names an entity,</text>
+<text x="903" y="418" font-size="13.5" fill="#adbac7" text-anchor="middle">unless a campaign holds it</text>
 <path d="M 770,352 L 770,372 L 18,372 L 18,922 L 40,922" fill="none" stroke="#d29922" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-amber)"/>
-<text x="60" y="392" font-size="12" fill="#adbac7" text-anchor="start">a lead that needs a decision</text>
+<text x="60" y="392" font-size="13.5" fill="#adbac7" text-anchor="start">a lead that needs a decision</text>
 <path d="M 890,492 L 890,450 L 1452,450 L 1452,100 L 880,100 L 880,136" fill="none" stroke="#3fb950" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-green)"/>
-<text x="1166" y="118" font-size="12" fill="#adbac7" text-anchor="middle">a true positive or needs more info verdict of an alert writes an observation</text>
+<text x="1166" y="118" font-size="13.5" fill="#adbac7" text-anchor="middle">a true positive or needs more info verdict of an alert writes an observation</text>
 <path d="M 920,492 L 920,470 L 1418,470 L 1418,812" fill="none" stroke="#a371f7" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-purple)"/>
-<text x="1430" y="572" font-size="12" fill="#adbac7" text-anchor="start">soc-ai acknowledges a</text>
-<text x="1430" y="588" font-size="12" fill="#adbac7" text-anchor="start">confident false positive</text>
-<text x="1430" y="610" font-size="12" fill="#adbac7" text-anchor="start">if the operator turns on</text>
-<text x="1430" y="626" font-size="12" fill="#adbac7" text-anchor="start">auto-acknowledge</text>
+<text x="1430" y="572" font-size="13.5" fill="#adbac7" text-anchor="start">soc-ai acknowledges a</text>
+<text x="1430" y="588" font-size="13.5" fill="#adbac7" text-anchor="start">confident false positive</text>
+<text x="1430" y="610" font-size="13.5" fill="#adbac7" text-anchor="start">if the operator turns on</text>
+<text x="1430" y="626" font-size="13.5" fill="#adbac7" text-anchor="start">auto-acknowledge</text>
 <path d="M 1320,492 L 1320,360" fill="none" stroke="#0d1117" stroke-width="8"/>
 <path d="M 1320,492 L 1320,352" fill="none" stroke="#ed9235" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-orange)"/>
-<text x="1330" y="374" font-size="12" fill="#adbac7" text-anchor="start">a change starts</text>
-<text x="1330" y="390" font-size="12" fill="#adbac7" text-anchor="start">one hunt, at most</text>
-<text x="1330" y="406" font-size="12" fill="#adbac7" text-anchor="start">one in 24 hours</text>
+<text x="1330" y="374" font-size="13.5" fill="#adbac7" text-anchor="start">a change starts</text>
+<text x="1330" y="390" font-size="13.5" fill="#adbac7" text-anchor="start">one hunt, at most</text>
+<text x="1330" y="406" font-size="13.5" fill="#adbac7" text-anchor="start">one in 24 hours</text>
 <rect x="40" y="812" width="750" height="200" rx="10" fill="#161b22" stroke="#d29922" stroke-width="1.5"/>
 <text x="56" y="840" font-size="16" font-weight="700" fill="#e6edf3">Needs you: one number, one list</text>
-<text x="56" y="996" font-size="12.5" fill="#8b949e">Screen: Needs you.</text>
+<text x="56" y="996" font-size="13.5" fill="#8b949e">Screen: Needs you.</text>
 <circle cx="62" cy="865.5" r="4" fill="#d29922"/>
 <text x="74" y="870" font-size="13.5" font-weight="600" fill="#e6edf3">Campaigns with no decision</text>
 <circle cx="362" cy="865.5" r="4" fill="#d29922"/>
@@ -143,39 +143,39 @@
 <text x="374" y="894" font-size="13.5" font-weight="600" fill="#e6edf3">Rules with open false positives</text>
 <circle cx="62" cy="913.5" r="4" fill="#d29922"/>
 <text x="74" y="918" font-size="13.5" font-weight="600" fill="#e6edf3">Alert groups with no verdict</text>
-<text x="56" y="948" font-size="12.5" fill="#e6edf3">The most important first. An item stays until it has a decision.</text>
-<text x="56" y="970" font-size="12.5" fill="#e6edf3">The top bar, the Dashboard and the Needs you page state the same number.</text>
+<text x="56" y="948" font-size="13.5" fill="#e6edf3">The most important first. An item stays until it has a decision.</text>
+<text x="56" y="970" font-size="13.5" fill="#e6edf3">The top bar, the sidebar and the Needs you page state the same number.</text>
 <rect x="890" y="812" width="300" height="200" rx="10" fill="#161b22" stroke="#d29922" stroke-width="1.5"/>
 <text x="906" y="840" font-size="16" font-weight="700" fill="#e6edf3">Your decision on a campaign</text>
-<text x="906" y="862" font-size="13" font-weight="600" fill="#e6edf3">One decision for the whole activity.</text>
-<text x="906" y="884" font-size="12.5" fill="#e6edf3">Open one case: one Security Onion</text>
-<text x="906" y="901" font-size="12.5" fill="#e6edf3">case for the whole activity.</text>
-<text x="906" y="923" font-size="12.5" fill="#e6edf3">Authorize: activity between the</text>
-<text x="906" y="940" font-size="12.5" fill="#e6edf3">listed machines raises no</text>
-<text x="906" y="957" font-size="12.5" fill="#e6edf3">notification until the expiry.</text>
-<text x="906" y="979" font-size="12.5" fill="#e6edf3">Close with a reason: new activity</text>
-<text x="906" y="996" font-size="12.5" fill="#e6edf3">opens the campaign again.</text>
+<text x="906" y="862" font-size="13.5" font-weight="600" fill="#e6edf3">One decision for the whole activity.</text>
+<text x="906" y="884" font-size="13.5" fill="#e6edf3">Open one case: one Security Onion</text>
+<text x="906" y="901" font-size="13.5" fill="#e6edf3">case for the whole activity.</text>
+<text x="906" y="923" font-size="13.5" fill="#e6edf3">Authorize: activity between the</text>
+<text x="906" y="940" font-size="13.5" fill="#e6edf3">listed machines raises no</text>
+<text x="906" y="957" font-size="13.5" fill="#e6edf3">notification until the expiry.</text>
+<text x="906" y="979" font-size="13.5" fill="#e6edf3">Close with a reason: new activity</text>
+<text x="906" y="996" font-size="13.5" fill="#e6edf3">opens the campaign again.</text>
 <rect x="1280" y="812" width="300" height="200" rx="10" fill="#161b22" stroke="#a371f7" stroke-width="1.5"/>
 <text x="1296" y="840" font-size="16" font-weight="700" fill="#e6edf3">Action in Security Onion</text>
-<text x="1296" y="862" font-size="13" font-weight="600" fill="#e6edf3">Acknowledge, escalate to a case,</text>
-<text x="1296" y="879" font-size="13" font-weight="600" fill="#e6edf3">or add a comment.</text>
-<text x="1296" y="901" font-size="12.5" fill="#e6edf3">A case of a campaign holds at most</text>
-<text x="1296" y="918" font-size="12.5" fill="#e6edf3">25 alerts. A higher stage or a new</text>
-<text x="1296" y="935" font-size="12.5" fill="#e6edf3">machine adds one comment.</text>
-<text x="1296" y="957" font-size="12.5" fill="#e6edf3">A close can acknowledge the alerts</text>
-<text x="1296" y="974" font-size="12.5" fill="#e6edf3">of the campaign. soc-ai keeps</text>
-<text x="1296" y="991" font-size="12.5" fill="#e6edf3">a receipt.</text>
+<text x="1296" y="862" font-size="13.5" font-weight="600" fill="#e6edf3">Acknowledge, escalate to a case,</text>
+<text x="1296" y="879" font-size="13.5" font-weight="600" fill="#e6edf3">or add a comment.</text>
+<text x="1296" y="901" font-size="13.5" fill="#e6edf3">A case of a campaign holds at most</text>
+<text x="1296" y="918" font-size="13.5" fill="#e6edf3">25 alerts. A higher stage or a new</text>
+<text x="1296" y="935" font-size="13.5" fill="#e6edf3">machine adds one comment.</text>
+<text x="1296" y="957" font-size="13.5" fill="#e6edf3">A close can acknowledge the alerts</text>
+<text x="1296" y="974" font-size="13.5" fill="#e6edf3">of the campaign. soc-ai keeps</text>
+<text x="1296" y="991" font-size="13.5" fill="#e6edf3">a receipt.</text>
 <path d="M 740,712 L 740,812" fill="none" stroke="#d29922" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-amber)"/>
-<text x="730" y="748" font-size="12" fill="#adbac7" text-anchor="end">a verdict outside a campaign</text>
-<text x="730" y="764" font-size="12" fill="#adbac7" text-anchor="end">that waits</text>
+<text x="730" y="748" font-size="13.5" fill="#adbac7" text-anchor="end">a verdict outside a campaign</text>
+<text x="730" y="764" font-size="13.5" fill="#adbac7" text-anchor="end">that waits</text>
 <path d="M 1100,712 L 1100,764 L 770,764 L 770,812" fill="none" stroke="#d29922" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-amber)"/>
-<text x="945" y="754" font-size="12" fill="#adbac7" text-anchor="middle">one item for each campaign with no decision</text>
+<text x="945" y="754" font-size="13.5" fill="#adbac7" text-anchor="middle">one item for each campaign with no decision</text>
 <path d="M 790,896 L 890,896" fill="none" stroke="#d29922" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-amber)"/>
-<text x="840" y="868" font-size="12" fill="#adbac7" text-anchor="middle">you decide</text>
-<text x="840" y="884" font-size="12" fill="#adbac7" text-anchor="middle">once</text>
+<text x="840" y="868" font-size="13.5" fill="#adbac7" text-anchor="middle">you decide</text>
+<text x="840" y="884" font-size="13.5" fill="#adbac7" text-anchor="middle">once</text>
 <path d="M 1190,896 L 1280,896" fill="none" stroke="#d29922" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-amber)"/>
-<text x="1235" y="868" font-size="12" fill="#adbac7" text-anchor="middle">soc-ai</text>
-<text x="1235" y="884" font-size="12" fill="#adbac7" text-anchor="middle">writes</text>
+<text x="1235" y="868" font-size="13.5" fill="#adbac7" text-anchor="middle">soc-ai</text>
+<text x="1235" y="884" font-size="13.5" fill="#adbac7" text-anchor="middle">writes</text>
 <path d="M 690,1012 L 690,1038 L 1360,1038 L 1360,1012" fill="none" stroke="#d29922" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-amber)"/>
-<text x="1025" y="1058" font-size="12" fill="#adbac7" text-anchor="middle">you approve an action that an investigation in no campaign recommends</text>
+<text x="1025" y="1058" font-size="13.5" fill="#adbac7" text-anchor="middle">you approve an action that an investigation in no campaign recommends</text>
 </svg>

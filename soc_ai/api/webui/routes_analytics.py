@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, cast
 import yaml
 from fastapi import Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import and_, case, func, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.api.deps import get_elastic, get_settings_dep
@@ -41,13 +41,26 @@ from soc_ai.hunting.leads import (
     no_lead_reasons,
     read_hit,
 )
-from soc_ai.hunting.ledger import HIT_SOURCES, Ledger, analytic_ledger
-from soc_ai.hunting.self_heal import hold_words
-from soc_ai.hunting.spec import CATALOG_DIR, PRIOR_SWEEP_EVALUATORS, HuntSpec
+from soc_ai.hunting.ledger import (
+    HIT_COUNT_UNIT,
+    HIT_SOURCES,
+    Ledger,
+    analytic_ledger,
+    new_in_window,
+    seen_again_in_window,
+)
+from soc_ai.hunting.self_heal import event_window, hold_words
+from soc_ai.hunting.spec import (
+    CATALOG_DIR,
+    MAX_FIRE_BUDGET_PER_DAY,
+    PRIOR_SWEEP_EVALUATORS,
+    HuntSpec,
+)
 from soc_ai.hunting.weight import live_weight
 from soc_ai.hunting.wording import reword_legacy_summary
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.store import analytics as analytics_store
+from soc_ai.store import grid_gaps as gap_store
 from soc_ai.store import host_machines
 from soc_ai.store.models import EntityObservation, HuntSpecSweep, PriorSpecRun
 
@@ -97,8 +110,53 @@ def _not_found(analytic_id: str) -> HTTPException:
     )
 
 
+class DailyLimitOut(BaseModel):
+    """The daily hit limit of one analytic, and its counts by the rule of the hold.
+
+    ``limit`` is the limit in force. ``file_limit`` is the limit of the YAML
+    file. ``set_by`` and ``set_at`` name the analyst who raised the limit at an
+    approval, while that limit is in force. ``count_24h`` counts the
+    observations the analytic wrote or refreshed in the last 24 hours, by the
+    rule of :func:`soc_ai.hunting.self_heal.count_hits`, shadow rows included.
+    ``largest_day_7d`` is the largest of the seven counts of 24 hours over the
+    last 7 days. The Approve control states both before the press (lab round
+    2026-11-22, AN1).
+    """
+
+    limit: int
+    file_limit: int
+    set_by: str | None = None
+    set_at: str | None = None
+    count_24h: int = 0
+    largest_day_7d: int = 0
+
+
+class HitCountsOut(BaseModel):
+    """The three hit counts of one analytic, by the one rule of every surface.
+
+    ``new`` counts the hits first seen in the window. ``seen_again`` counts the
+    hits first seen before the window whose newest sighting is in it.
+    ``since`` and ``until`` are that window, and ``until`` is null when the
+    window ends now. ``unread_any_age`` counts the shadow hits that nobody
+    read, at any age. ``unit`` names what each number counts. The rule is in
+    :mod:`soc_ai.hunting.ledger` (lab round 2026-11-22, WI2).
+    """
+
+    unit: str = HIT_COUNT_UNIT
+    since: str
+    until: str | None = None
+    new: int = 0
+    seen_again: int = 0
+    unread_any_age: int = 0
+
+
 class AnalyticRowOut(BaseModel):
-    """One analytic as the list and the drawer header show it."""
+    """One analytic as the list and the drawer header show it.
+
+    ``observations_7d`` and the other ``_7d`` fields hold the window of the
+    ledger the route read: 7 days on the list, 30 days on the detail.
+    ``hit_counts`` states that window and the unit with the numbers.
+    """
 
     id: str
     title: str
@@ -121,6 +179,16 @@ class AnalyticRowOut(BaseModel):
     # demotion still holds it there. None for every other analytic. The row
     # and the drawer read it, so a hold never reads as an analyst's shadow.
     held_by_system: str | None = None
+    # The daily hit limit and its counts. None when the file of the analytic
+    # declares no limit: the hold then never moves it for its count.
+    daily_limit: DailyLimitOut | None = None
+    # The newest move from live to shadow by soc-ai, on any status: when and
+    # why. None when soc-ai never moved the analytic.
+    system_move_at: str | None = None
+    system_move_why: str | None = None
+    # The three hit counts, with their window and their unit. None from a
+    # caller that builds a row with no ledger.
+    hit_counts: HitCountsOut | None = None
 
 
 class AnalyticsListOut(BaseModel):
@@ -141,6 +209,9 @@ class AnalyticVersionOut(BaseModel):
     system: bool = False
     # The numbers a system demotion was taken on. None on every other row.
     evidence: dict[str, Any] | None = None
+    # The daily hit limit an approval set. None on every other row. The hand
+    # that set it is ``who``.
+    daily_limit: int | None = None
 
 
 class GridGapHoldOut(BaseModel):
@@ -221,6 +292,9 @@ class AnalyticCreateIn(BaseModel):
 class AnalyticStatusIn(BaseModel):
     to: str
     why: str | None = None
+    # A new daily hit limit, with an approval to live only. A limit under the
+    # limit of the file is refused.
+    daily_limit: int | None = Field(default=None, ge=1, le=MAX_FIRE_BUDGET_PER_DAY)
 
 
 class DryRunOut(BaseModel):
@@ -329,6 +403,11 @@ class AnalyticHitOut(BaseModel):
     read: bool | None
     lead_id: int | None
     lead_status: str | None
+    # The end state of the lead that holds the hit, in the words of the lead
+    # list: "Closed. The lead hunt found no threat." Null for an open lead.
+    # The card printed the raw status, "was dismissed" and "was promoted",
+    # beside a list that said something else (study 2026-11-22, D6).
+    lead_label: str | None = None
     document_count: int
     # Whether ``analytic_id`` is an analytic the catalog lists. A hit whose
     # analytic was renamed or removed stays on the surface, so the card has to
@@ -388,11 +467,25 @@ class AnalyticHitWindowOut(BaseModel):
     - ``older_unread``: unread shadow hits that no analytic saw in those days.
 
     Their sum is ``counts.all``. Neither follows the filter or the page.
+
+    ``since`` and ``until`` state the window the counts read. ``until`` is
+    null when the window ends now. A caller that sends ``since`` sets the
+    window of the page, and ``days`` is then the span in whole days, at
+    least 1 (lab round 2026-11-22, WI1).
     """
 
     days: int = 7
     in_window: int = 0
     older_unread: int = 0
+    since: str | None = None
+    until: str | None = None
+    # The three numbers of the block, by the rule of every surface
+    # (lab round 2026-11-22, WI2). ``in_window`` is ``new`` plus
+    # ``seen_again``. ``unread_any_age`` is ``counts.unread``.
+    unit: str = HIT_COUNT_UNIT
+    new: int = 0
+    seen_again: int = 0
+    unread_any_age: int = 0
 
 
 class AnalyticHitGroupOut(BaseModel):
@@ -419,6 +512,14 @@ class AnalyticHitGroupOut(BaseModel):
     machines: int = 0
     accounts: int = 0
     newest_at: str | None = None
+    # The hits of the group under the filter that are new in the window of
+    # the list, and the ones seen again in it. ``unread`` is at any age.
+    new: int = 0
+    seen_again: int = 0
+    # The reason soc-ai moved the analytic from live to shadow, while that
+    # hold lasts. None on any other analytic. The header of the group states
+    # it beside the shadow badge.
+    held_by_system: str | None = None
 
 
 class AnalyticHitsOut(BaseModel):
@@ -439,6 +540,8 @@ def _row(
     ledger: Ledger,
     pinned: list[str] | None = None,
     held_by_system: str | None = None,
+    daily_limit: DailyLimitOut | None = None,
+    system_move: Any | None = None,
 ) -> AnalyticRowOut:
     tier, status = cat.status_of(spec_id)
     return AnalyticRowOut(
@@ -460,7 +563,87 @@ def _row(
         # A hold is a fact about the shadow status. Read on any other status
         # it would be a stale sentence.
         held_by_system=held_by_system if status == "shadow" else None,
+        daily_limit=daily_limit,
+        system_move_at=_iso(system_move.at) if system_move is not None else None,
+        system_move_why=hold_words(system_move.why) if system_move is not None else None,
+        hit_counts=HitCountsOut(
+            since=_iso(ledger.since) or "",
+            new=ledger.observations,
+            seen_again=ledger.seen_again,
+            unread_any_age=ledger.unread_shadow_hits,
+        ),
     )
+
+
+# The days the largest daily count of the Approve control reads.
+_LIMIT_DAYS = 7
+
+
+async def _daily_limits(
+    db: AsyncSession, specs: Mapping[str, HuntSpec], *, now: datetime, settle: timedelta
+) -> dict[str, DailyLimitOut]:
+    """The daily hit limit of each analytic whose file declares one, with its counts.
+
+    The counts read the rule of :func:`soc_ai.hunting.self_heal.count_hits`:
+    an observation the analytic wrote or refreshed in a window of 24 hours,
+    less a hit whose event window lies inside a grid gap. A shadow row counts
+    too. The hold counts live rows only, and after an approval each refreshed
+    row is live, so the count states what the hold reads after the press.
+
+    A refresh moves ``born_at`` to the newest sighting. An older window then
+    holds only the rows the analytic did not refresh after it, and the
+    largest daily count is a lower bound for those days. Two queries and the
+    read of the limits, for any number of analytics.
+    """
+    budgeted = {
+        spec_id: spec.fire_budget_per_day
+        for spec_id, spec in specs.items()
+        if spec.fire_budget_per_day is not None
+    }
+    if not budgeted:
+        return {}
+    end = now.astimezone(UTC).replace(tzinfo=None) if now.tzinfo else now
+    start = end - timedelta(days=_LIMIT_DAYS)
+    # The hits of a window describe events up to a day or so older than the
+    # write, so the gaps are read three days further back, as the hold does.
+    gap_rows = await gap_store.overlapping(db, since=start - timedelta(days=3), until=end)
+    gaps = gap_store.windows_of(gap_rows, settle=settle, now=end)
+    rows = (
+        await db.execute(
+            select(
+                EntityObservation.spec_id,
+                EntityObservation.born_at,
+                EntityObservation.observed_at,
+                EntityObservation.evidence_json,
+            ).where(
+                EntityObservation.spec_id.in_(list(budgeted)),
+                EntityObservation.born_at >= start,
+                EntityObservation.born_at <= end,
+            )
+        )
+    ).all()
+    days: dict[str, list[int]] = {spec_id: [0] * _LIMIT_DAYS for spec_id in budgeted}
+    for spec_id, born, observed_at, evidence in rows:
+        if gaps:
+            span = event_window(observed_at, evidence)
+            if span is not None and any(w.holds_span(*span) for w in gaps):
+                continue
+        day = min(_LIMIT_DAYS - 1, max(0, int((end - born).total_seconds() // 86400)))
+        days[str(spec_id)][day] += 1
+    raised = await analytics_store.analyst_limits(db, list(budgeted))
+    out: dict[str, DailyLimitOut] = {}
+    for spec_id, file_limit in budgeted.items():
+        mine = raised.get(spec_id)
+        own = mine is not None and mine.value > file_limit
+        out[spec_id] = DailyLimitOut(
+            limit=analytics_store.daily_limit_in_force(file_limit, mine),
+            file_limit=file_limit,
+            set_by=mine.by if own and mine is not None else None,
+            set_at=_iso(mine.at) if own and mine is not None else None,
+            count_24h=days[spec_id][0],
+            largest_day_7d=max(days[spec_id]),
+        )
+    return out
 
 
 def _spec_text(analytic_id: str, state: Any) -> str:
@@ -520,6 +703,10 @@ async def list_analytics(request: Request) -> AnalyticsListOut:
         )
         pinned = await analytics_store.pinned_analytics(db)
         holds = await analytics_store.system_holds(db)
+        limits = await _daily_limits(
+            db, cat.listed, now=now, settle=gap_store.settle_of(request.app.state.settings)
+        )
+        moves = await analytics_store.latest_system_demotion(db, list(cat.listed))
     rows = [
         _row(
             spec_id,
@@ -528,6 +715,8 @@ async def list_analytics(request: Request) -> AnalyticsListOut:
             ledgers[spec_id],
             pinned.get(spec_id),
             hold_words(holds[spec_id].why) if spec_id in holds else None,
+            limits.get(spec_id),
+            moves.get(spec_id),
         )
         for spec_id, spec in cat.listed.items()
     ]
@@ -557,9 +746,10 @@ async def get_analytic(request: Request, analytic_id: str) -> AnalyticDetailOut:
                 select(EntityObservation)
                 .where(
                     EntityObservation.spec_id == analytic_id,
-                    # The ledger's window, so the per-entity counts add up to
-                    # the ledger's observation count.
-                    EntityObservation.first_seen_at >= since.replace(tzinfo=None),
+                    # The ledger's window and rule, so the per-entity counts
+                    # add up to the ledger's count of new hits.
+                    EntityObservation.source.in_(_HIT_SOURCES),
+                    new_in_window(since.replace(tzinfo=None)),
                 )
                 .order_by(EntityObservation.born_at.desc())
                 .limit(_MAX_RECENT_OBSERVATIONS)
@@ -575,6 +765,12 @@ async def get_analytic(request: Request, analytic_id: str) -> AnalyticDetailOut:
             else None
         )
         gap_hold = await _gap_hold(request, db, analytic_id, versions=versions, now=now)
+        limits = await _daily_limits(
+            db,
+            {analytic_id: spec},
+            now=now,
+            settle=gap_store.settle_of(request.app.state.settings),
+        )
     state = states.get(analytic_id)
     by_entity: dict[str, dict[str, Any]] = {}
     for observation in recent_rows:
@@ -614,6 +810,8 @@ async def get_analytic(request: Request, analytic_id: str) -> AnalyticDetailOut:
             # The first version row is the draft's. A later row never carries pins.
             analytics_store.pins_of(versions[0]) if versions else None,
             held,
+            limits.get(analytic_id),
+            next((v for v in reversed(versions) if analytics_store.is_system_demotion(v)), None),
         ).model_dump(),
         description=spec.description,
         spec_text=spec_text,
@@ -626,13 +824,13 @@ async def get_analytic(request: Request, analytic_id: str) -> AnalyticDetailOut:
                 who=version.who,
                 at=_iso(version.at) or "",
                 why=_version_why(version.why),
-                # Receipts are a list. The first row of a drafted analytic
-                # carries its generalization pins as a mapping, and those are
-                # no receipts.
-                has_receipts=isinstance(version.receipts_json, list)
-                and bool(version.receipts_json),
+                # Receipts are a list, alone or beside a daily limit. The
+                # first row of a drafted analytic carries its generalization
+                # pins as a mapping, and those are no receipts.
+                has_receipts=bool(analytics_store.receipts_of(version)),
                 system=analytics_store.is_system_actor(version.who),
                 evidence=analytics_store.evidence_of(version),
+                daily_limit=analytics_store.daily_limit_of(version),
             )
             for version in versions
         ],
@@ -701,13 +899,15 @@ async def _shadow_record(
             .select_from(HuntSpecSweep)
             .where(HuntSpecSweep.spec_id == analytic_id, HuntSpecSweep.created_at >= naive)
         )
+    # The new hits since the shadow began, by the rule of every surface.
     hits = await db.scalar(
         select(func.count())
         .select_from(EntityObservation)
         .where(
             EntityObservation.spec_id == analytic_id,
+            EntityObservation.source.in_(_HIT_SOURCES),
             EntityObservation.shadow.is_(True),
-            EntityObservation.first_seen_at >= naive,
+            new_in_window(naive),
         )
     )
     return int(sweeps or 0), int(hits or 0)
@@ -814,6 +1014,12 @@ async def set_analytic_status(
             "reason_required",
             "A retirement needs a reason. Type why you retire this analytic.",
         )
+    if body.daily_limit is not None and body.to != "live":
+        raise api_error(
+            422,
+            "daily_limit_needs_approval",
+            "A daily limit is set with an approval to live. Select Approve to set it.",
+        )
     if not reason_is_readable(body.why):
         unreadable = api_error(
             422,
@@ -834,6 +1040,10 @@ async def set_analytic_status(
         # matters on a move that happens.
         if unreadable is not None and body.to in analytics_store.allowed_transitions(tier, status):
             raise unreadable
+        if body.daily_limit is not None and body.to in analytics_store.allowed_transitions(
+            tier, status
+        ):
+            _check_daily_limit(body.daily_limit, cat.listed[analytic_id])
         try:
             if tier == "shipped" and status == "live":
                 if body.to != "retired":
@@ -853,7 +1063,13 @@ async def set_analytic_status(
                     # must not claim receipts it does not hold.
                     receipts = await _receipts_for_approval(db, analytic_id) or None
                 await analytics_store.transition(
-                    db, analytic_id, to_status=body.to, by=by, why=body.why, receipts=receipts
+                    db,
+                    analytic_id,
+                    to_status=body.to,
+                    by=by,
+                    why=body.why,
+                    receipts=receipts,
+                    daily_limit=body.daily_limit,
                 )
         except analytics_store.SystemActorRefused as exc:
             # A person whose user name reads as a system hand. The list of
@@ -886,6 +1102,30 @@ async def set_analytic_status(
             db, analytic_id, since=now - timedelta(days=_LEDGER_DAYS_LIST), now=now
         )
     return _row(analytic_id, cat.listed[analytic_id], cat, ledger)
+
+
+def _check_daily_limit(limit: int, spec: HuntSpec) -> None:
+    """Refuse a daily limit that the file does not allow. The analyst raises it, never lowers it.
+
+    The hold of the daily hit limit is a rule soc-ai applies with no analyst.
+    A limit under the limit of the file would make the rule stricter than its
+    author set it, and an analytic with no limit in its file has no hold to
+    raise.
+    """
+    file_limit = spec.fire_budget_per_day
+    if file_limit is None:
+        raise api_error(
+            422,
+            "daily_limit_not_declared",
+            "The file of this analytic declares no daily limit. soc-ai does not move "
+            "this analytic to shadow for its count.",
+        )
+    if limit < file_limit:
+        raise api_error(
+            422,
+            "daily_limit_below_file",
+            f"The daily limit of the file is {file_limit}. Type {file_limit} or more.",
+        )
 
 
 async def _first_shadow_run(
@@ -1086,7 +1326,9 @@ async def list_shadow_hits(request: Request, limit: int = 50) -> ShadowHitsOut:
                 born_at=_iso(observation.born_at),
                 first_seen_at=_iso(observation.first_seen_at),
                 occurrences=int(observation.occurrences or 1),
-                summary=reword_legacy_summary(observation.summary),
+                summary=reword_legacy_summary(
+                    observation.summary, observed_at=observation.observed_at
+                ),
                 state=state,
                 missing=missing,
                 receipts=receipts,
@@ -1326,6 +1568,38 @@ def _hit_bounds(
     return days, hit_filter, limit, offset
 
 
+def _hit_window(
+    days: int, since: datetime | None, until: datetime | None
+) -> tuple[datetime, datetime | None, int]:
+    """The window of the hit list: its start, its end, and its span in days.
+
+    The end is None when the window ends now. With no ``since`` the window is
+    the last ``days`` days. With a ``since``, the window is the window of the
+    page that sent it. A window longer than the ceiling of ``days`` keeps its
+    end and starts that ceiling before it, and the answer states that start.
+    """
+    now = datetime.now(UTC).replace(tzinfo=None)
+    end = _naive(until)
+    if since is None:
+        return now - timedelta(days=days), end, days
+    start = since.astimezone(UTC).replace(tzinfo=None) if since.tzinfo is not None else since
+    if end is not None and end < start:
+        raise api_error(
+            422, "bad_window", "The window ends before it starts. Check since and until."
+        )
+    reference = end if end is not None else now
+    start = max(start, reference - timedelta(days=_MAX_HIT_DAYS))
+    span = max(0.0, (reference - start).total_seconds())
+    return start, end, max(1, round(span / 86400))
+
+
+def _naive(value: datetime | None) -> datetime | None:
+    """A query time as the store keeps it: naive UTC."""
+    if value is None or value.tzinfo is None:
+        return value
+    return value.astimezone(UTC).replace(tzinfo=None)
+
+
 def _hit_row(
     observation: EntityObservation,
     cat: Catalog,
@@ -1333,6 +1607,7 @@ def _hit_row(
     no_lead_reason: str | None = None,
     held_by_system: str | None = None,
     machine: HitMachine | None = None,
+    lead_label: str | None = None,
 ) -> AnalyticHitOut:
     """One hit as the card renders it."""
     receipts = _receipts_of(observation)
@@ -1360,13 +1635,14 @@ def _hit_row(
         born_at=_iso(observation.born_at),
         first_seen_at=_iso(observation.first_seen_at),
         occurrences=int(observation.occurrences or 1),
-        summary=reword_legacy_summary(observation.summary),
+        summary=reword_legacy_summary(observation.summary, observed_at=observation.observed_at),
         state=state,
         missing=missing,
         receipts=receipts,
         read=(observation.read_at is not None) if shadow else None,
         lead_id=observation.lead_id,
         lead_status=lead_status,
+        lead_label=lead_label,
         document_count=_document_count(observation),
         analytic_exists=spec is not None,
         document_ids=_hit_document_ids(observation),
@@ -1392,6 +1668,12 @@ async def list_analytic_hits(
     hit_filter: str = Query(default="all", alias="filter"),
     limit: int = Query(default=50),
     offset: int = Query(default=0, description="How many hits of the order to skip."),
+    since: datetime | None = Query(
+        default=None, description="The start of the window, an ISO time. It replaces days."
+    ),
+    until: datetime | None = Query(
+        default=None, description="The end of the window, an ISO time. Leave it out for now."
+    ),
 ) -> AnalyticHitsOut:
     """Every analytic hit from the last ``days`` days, live and shadow, and
     every unread shadow hit at any age.
@@ -1412,11 +1694,22 @@ async def list_analytic_hits(
     last ``days`` days, and the older unread shadow hits. The label of the
     block prints both, because one number under "last 7 days" held hits that
     were weeks old.
+
+    ``since`` and ``until`` set the window of the page in place of ``days``.
+    The Hunts page sends its time filter, so the block follows the filter of
+    the page (lab round 2026-11-22, WI1). A window holds a hit when the newest
+    sighting of the hit is in it.
     """
     from soc_ai.store.models import Lead  # noqa: PLC0415 - lazy, as the leads routes do
 
     days, hit_filter, limit, offset = _hit_bounds(days, hit_filter, limit, offset)
-    since = (datetime.now(UTC) - timedelta(days=days)).replace(tzinfo=None)
+    start, end, days = _hit_window(days, since, until)
+    # A hit is in the window when it is new in it or seen again in it: the
+    # rule of every surface (soc_ai.hunting.ledger). With a window that ends
+    # now, that is a newest sighting in the window.
+    is_new = new_in_window(start, end)
+    is_seen_again = seen_again_in_window(start, end)
+    seen_in_window = or_(is_new, is_seen_again)
     async with request.app.state.db_sessionmaker() as db:
         cat = await effective_catalog(db)
         # The window bounds the live hits and the read shadow hits. An unread
@@ -1426,7 +1719,7 @@ async def list_analytic_hits(
         in_window = (
             EntityObservation.source.in_(_HIT_SOURCES),
             or_(
-                EntityObservation.born_at >= since,
+                seen_in_window,
                 and_(
                     EntityObservation.shadow.is_(True),
                     EntityObservation.read_at.is_(None),
@@ -1491,24 +1784,41 @@ async def list_analytic_hits(
             EntityObservation.source.in_(_HIT_SOURCES),
             or_(and_(*is_live), and_(*is_shadow)),
         )
+        new = await _count_hits(db, *a_hit, is_new)
+        seen_again = await _count_hits(db, *a_hit, is_seen_again)
         window = AnalyticHitWindowOut(
             days=days,
-            in_window=await _count_hits(db, *a_hit, EntityObservation.born_at >= since),
-            older_unread=await _count_hits(
-                db, *a_hit, unread_shadow, EntityObservation.born_at < since
-            ),
+            in_window=new + seen_again,
+            older_unread=await _count_hits(db, *a_hit, unread_shadow, ~seen_in_window),
+            since=_iso(start),
+            until=_iso(end),
+            new=new,
+            seen_again=seen_again,
+            unread_any_age=counts.unread,
         )
-        groups = await _hit_groups(db, cat, (*in_window, *where), unread_shadow)
+        groups = await _hit_groups(
+            db, cat, (*in_window, *where), unread_shadow, is_new=is_new, is_seen_again=is_seen_again
+        )
         lead_ids = {int(r.lead_id) for r in rows if r.lead_id}
         lead_status: dict[int, str] = {}
+        lead_label: dict[int, str | None] = {}
         if lead_ids:
-            lead_status = {
-                int(lead.id): str(lead.status)
-                for lead in (await db.scalars(select(Lead).where(Lead.id.in_(lead_ids)))).all()
-            }
+            from soc_ai.api.webui.routes_hunts import (  # noqa: PLC0415 - lazy
+                lead_end_labels,
+            )
+
+            held = (await db.scalars(select(Lead).where(Lead.id.in_(lead_ids)))).all()
+            lead_status = {int(lead.id): str(lead.status) for lead in held}
+            # The end state of each lead in the words of the lead list.
+            lead_label = await lead_end_labels(db, held)
         # The analytics a system demotion holds in shadow, for the card of a
         # hit recorded while the analytic was live.
         holds = await analytics_store.system_holds(db)
+        # The header of a group states the hold beside the shadow badge. Only
+        # the drawer on the Analytics tab stated it (lab round 2026-11-22, AN1).
+        for group in groups:
+            if group.analytic_status == "shadow" and group.analytic_id in holds:
+                group.held_by_system = hold_words(holds[group.analytic_id].why)
         # Why each hit with no lead formed none. One weighing per entity, for
         # the page on screen only.
         reasons = await no_lead_reasons(
@@ -1530,6 +1840,7 @@ async def list_analytic_hits(
                 reasons.get((r.entity_kind, r.entity_key)),
                 holds[r.spec_id].why if r.spec_id in holds else None,
                 machines.get(r.entity_key) if r.entity_kind == "host" else None,
+                lead_label.get(int(r.lead_id or 0)),
             )
             for r in rows
         ],
@@ -1544,7 +1855,13 @@ async def _count_hits(db: AsyncSession, *where: Any) -> int:
 
 
 async def _hit_groups(
-    db: AsyncSession, cat: Catalog, where: tuple[Any, ...], unread_shadow: Any
+    db: AsyncSession,
+    cat: Catalog,
+    where: tuple[Any, ...],
+    unread_shadow: Any,
+    *,
+    is_new: Any = None,
+    is_seen_again: Any = None,
 ) -> list[AnalyticHitGroupOut]:
     """One group for each analytic that holds a hit under ``where``.
 
@@ -1564,6 +1881,10 @@ async def _hit_groups(
                 func.sum(case((unread_shadow, 1), else_=0)),
                 func.max(EntityObservation.born_at),
                 func.max(case((EntityObservation.shadow.is_(True), 1), else_=0)),
+                func.sum(case((is_new, 1), else_=0)) if is_new is not None else literal(0),
+                func.sum(case((is_seen_again, 1), else_=0))
+                if is_seen_again is not None
+                else literal(0),
             )
             .where(*where)
             .group_by(
@@ -1590,14 +1911,18 @@ async def _hit_groups(
 
     hits: dict[str, int] = {}
     unread: dict[str, int] = {}
+    new: dict[str, int] = {}
+    again: dict[str, int] = {}
     newest: dict[str, datetime] = {}
     shadow_flag: dict[str, bool] = {}
     machines: dict[str, set[str]] = {}
     accounts: dict[str, set[str]] = {}
-    for spec_id, kind, key, n, n_unread, born, any_shadow in rows:
+    for spec_id, kind, key, n, n_unread, born, any_shadow, n_new, n_again in rows:
         spec = str(spec_id)
         hits[spec] = hits.get(spec, 0) + int(n or 0)
         unread[spec] = unread.get(spec, 0) + int(n_unread or 0)
+        new[spec] = new.get(spec, 0) + int(n_new or 0)
+        again[spec] = again.get(spec, 0) + int(n_again or 0)
         if born is not None and (spec not in newest or born > newest[spec]):
             newest[spec] = born
         shadow_flag[spec] = shadow_flag.get(spec, False) or bool(any_shadow)
@@ -1628,6 +1953,8 @@ async def _hit_groups(
                 machines=len(machines.get(spec, ())),
                 accounts=len(accounts.get(spec, ())),
                 newest_at=_iso(newest.get(spec)),
+                new=new[spec],
+                seen_again=again[spec],
             )
         )
     out.sort(key=lambda g: g.analytic_id)
@@ -1859,7 +2186,9 @@ async def list_observations(
                 spec_id=observation.spec_id,
                 source=observation_source(observation.source),
                 shadow=bool(observation.shadow),
-                summary=reword_legacy_summary(observation.summary),
+                summary=reword_legacy_summary(
+                    observation.summary, observed_at=observation.observed_at
+                ),
                 weight_now=round(
                     live_weight(
                         float(observation.birth_weight or 0.0),

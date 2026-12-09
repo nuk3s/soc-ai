@@ -62,7 +62,10 @@ describe('the group row names who is involved', () => {
     );
     mount();
     const line = await who('Execution via Interactive Secondary Logon');
-    expect(line.textContent).toBe('on ws-01 · host log');
+    // A narrow row folds the count and the tags at the end of this line
+    // (review round 3, T7). The words of the line are the sensor alone.
+    const folded = within(line).queryByTestId('alert-folded')?.textContent ?? '';
+    expect(line.textContent?.slice(0, line.textContent.length - folded.length)).toBe('on ws-01 · host log');
   });
 
   // NEGATIVE CONTROL. One source has no "+0".

@@ -188,7 +188,7 @@ describe('the fold row on the Notifications screen', () => {
   it('files the fold under Investigations and names it in the header', () => {
     expect(notificationKind({ id: 'inv-fp:FP-1' })).toBe('investigation');
     expect(describeNotifications([{ id: 'inv-fp:FP-1' }, { id: 'inv-done:TP' }], false)).toBe(
-      '2 notifications: 1 false positive summary and 1 completed investigation. Finished investigations and hunts cover the last 24 h.',
+      '2 notifications: 1 false positive summary and 1 completed investigation. Finished investigations and hunts cover the last 24 hours.',
     );
   });
 });

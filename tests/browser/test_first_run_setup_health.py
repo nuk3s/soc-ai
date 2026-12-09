@@ -23,7 +23,7 @@ Auth: ``demo_stack`` never overrides ``API_AUTH_REQUIRED`` (defaults True —
 test logs in as the seeded admin user first (mirrors ``test_smoke.py``). That
 also means the admin (per-row) branch of the card is the one exercised here —
 the analyst (counts-only) branch is covered by
-``frontend/src/screens/Dashboard.setupHealth.test.tsx``.
+``frontend/src/components/status/OperatorPanels.setupHealth.test.tsx``.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ pytestmark = pytest.mark.browser
 _WAIT_MS = 15000
 
 
-def test_dashboard_setup_health_card_degrades_honestly(page: Page, demo_stack: dict) -> None:
+def test_status_setup_health_card_degrades_honestly(page: Page, demo_stack: dict) -> None:
     base: str = demo_stack["base_url"]
     manifest: dict = demo_stack["manifest"]
 
@@ -51,26 +51,24 @@ def test_dashboard_setup_health_card_degrades_honestly(page: Page, demo_stack: d
     page.fill("#username", manifest["admin_user"])
     page.fill("#password", manifest["admin_password"])
     page.click('button:has-text("Sign in")')
-    page.wait_for_url(re.compile(r"/app/(dashboard|alerts)"), timeout=20000)
+    page.wait_for_url(re.compile(r"/app/(needs-you|alerts)"), timeout=20000)
 
-    # ---- land on the Dashboard explicitly (login may redirect to /app/alerts) --
-    page.goto(f"{base}/app/dashboard", wait_until="networkidle")
+    # ---- open Status. The Setup health panel moved there from the Dashboard
+    # in the design refresh of 2026-11-22.
+    page.goto(f"{base}/app/operate", wait_until="networkidle")
 
-    # The setup-health card is PERSISTENT (renders in every state, unlike every
-    # other right-rail panel) and first in the rail — it must be present.
+    # The Setup health panel is persistent: it shows in every state.
     setup_health = page.locator("div.rounded-panel").filter(has_text="Setup health")
     expect(setup_health.first).to_be_visible(timeout=_WAIT_MS)
 
     # Against a fake SO host + loopback-only ES/LLM mocks, the preflight is
     # degraded, never green — and it must be NAMED as such, not hidden behind
     # a crash. Both the admin and analyst copy in SetupHealthCard carry the
-    # word "failing" (frontend/src/screens/Dashboard.tsx); the assertion is
+    # word "failing" (frontend/src/components/status/OperatorPanels.tsx); the assertion is
     # scoped to the card so an unrelated "failing" elsewhere on the page can't
     # produce a false pass.
     expect(setup_health.get_by_text("failing", exact=False).first).to_be_visible(timeout=_WAIT_MS)
 
-    # ---- and the screen itself did not crash to an error boundary: another,
-    # unrelated Dashboard panel rendered alongside the degraded card ----------
-    expect(page.get_by_text("Recent investigations", exact=False).first).to_be_visible(
-        timeout=_WAIT_MS
-    )
+    # ---- and the page did not stop at an error boundary: another panel of
+    # Status shows beside the degraded card ------------------------------------
+    expect(page.get_by_text("Scheduled jobs", exact=False).first).to_be_visible(timeout=_WAIT_MS)

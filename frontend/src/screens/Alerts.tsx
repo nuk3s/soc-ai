@@ -1,9 +1,16 @@
-import { AlertTriangle, ArrowUpRight, Check, ChevronRight, Filter, ShieldAlert, Sparkles, X, Zap } from 'lucide-react';
+import { pageScrollKey, usePageScroll } from '../lib/pageScroll';
+import { plainReason } from '../lib/alertReason';
+import { AlertTriangle, ArrowUpRight, Check, ChevronLeft, ChevronRight, Filter, ShieldAlert, Sparkles, X, Zap } from 'lucide-react';
 import { KeyHelpOverlay } from '../components/KeyHelpOverlay';
 import { chipProps, confidenceText, verdictLabel, verdictMeta } from '../lib/labels';
 import { type Dispatch, type RefObject, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { KindBadge, PipelineErrorChip, SeverityTag, VerdictPill } from '../components/Badges';
+import { PipelineErrorChip, SeverityTag, VerdictPill } from '../components/Badges';
+import { StateChip as UiStateChip, stateTone } from '../components/ui/Chip';
+import { Button } from '../components/ui/Button';
+import { NavArrow } from '../components/ui/NavArrow';
+import { Brief, BriefSection, LONG_TITLE_CHARS } from '../components/ui/Brief';
+import { PageHeader } from '../components/ui/PageHeader';
 import { FlowBadge } from '../components/FlowBadge';
 import { GridGapStrip } from '../components/GridGapStrip';
 import { RowTags, TagsHeader } from '../components/RowTags';
@@ -11,19 +18,21 @@ import { SameFlowChip } from '../components/SameFlowChip';
 import { Checkbox } from '../components/Controls';
 import { ListToolbar } from '../components/ListToolbar';
 import { useListSelection } from '../lib/useListSelection';
-import { useSavedViews } from '../lib/useSavedViews';
+import { AUTH_OFF, useSavedViews } from '../lib/useSavedViews';
 import { Drawer } from '../components/Drawer';
 import { MultiSelect } from '../components/MultiSelect';
 import { TimeRangeFilter, type CustomRange } from '../components/TimeRangeFilter';
-import { ErrorState, Freshness, LoadingInline, LoadingState, Spinner } from '../components/States';
+import { EmptyState, ErrorState, Freshness, LoadingInline, LoadingState, PendingCount, SkeletonBar, SkeletonRows, Spinner, StaleNotice } from '../components/States';
 import { groupOutcome, hideOptimisticallyAcked, outcomeOf } from '../lib/alertFilters';
-import { ago, utcStamp, utcTimesInText } from '../lib/timeRange';
+import { ago, pageWindow, rangeBounds, utcStamp, utcTimesInText } from '../lib/timeRange';
+import { AlertOutcomes } from '../components/AlertOutcomes';
 import { RelTime } from '../components/RelTime';
 import { UtcTime } from '../components/UtcTime';
 import { MIN_BUCKET, bucketEvents } from '../lib/alertEventBuckets';
 import {
   type AckGroupResult,
   type AlertQuery,
+  type AlertQueue,
   type AutoTriageStatus,
   ApiError,
   ackEvents,
@@ -44,6 +53,8 @@ import {
   stopAutoTriage,
 } from '../lib/api';
 import { DEMO_ACTION_NOTE, demoBlocked, useDemo } from '../lib/demo';
+import { mutedHiddenWords, tuneRule } from '../lib/ruleDecision';
+import { NO_UNDO } from '../lib/writeWords';
 import {
   ackMessage,
   ackTail,
@@ -57,6 +68,8 @@ import { plural } from '../lib/plural';
 import { COUNTING } from '../lib/text';
 import { type ToastTone, useToast } from '../lib/toast';
 import { useAsync } from '../lib/useAsync';
+import { cn } from '../lib/cn';
+import { useAwaitableReload } from '../lib/useAwaitableReload';
 import { isEditableTarget, nextFocusIndex, resolveTriageKey } from '../lib/triageKeys';
 import { type SortDir, useSort } from '../lib/useSort';
 import { WIDE_TABLE_QUERY, useMediaQuery } from '../lib/useMediaQuery';
@@ -83,7 +96,16 @@ type SortKey = 'count' | 'detection' | 'sev' | 'verdict' | 'conf' | 'latest';
  *  handled counts, never the synthetic mark of the shared column, so the
  *  column is narrower. The widest type chip is 65 px. A second chip wraps
  *  under it in the cell. */
-const ALERT_TAGS_COLUMN = '100px';
+// Each tags column holds 12 px of left padding: the right-aligned "Last
+// seen" head nearly touched the "Tags" head with a gap of 8 px (review
+// 2026-12-06, triage-w10). The content keeps 100 px and 144 px.
+const ALERT_TAGS_COLUMN = '112px';
+/** The tags column when a group of the list holds a campaign. The campaign
+ *  chip "Campaign 1 · Waits" is about 140 px on one line. In 100 px its state
+ *  broke onto a second line (review round 3, T5). The wider column takes 44
+ *  px from the detection cell, so it is for a list with a campaign only. */
+const ALERT_TAGS_COLUMN_CAMPAIGN = '156px';
+const TAGS_EXTRA = Number.parseInt(ALERT_TAGS_COLUMN_CAMPAIGN, 10) - Number.parseInt(ALERT_TAGS_COLUMN, 10);
 
 // checkbox  DETECTION (name + flow, subtle count)  sev  verdict  conf  owner  last-seen  actions
 // The GROUP row is intentionally LEAN — the per-alert detail (each event's own
@@ -106,15 +128,28 @@ const ALERT_TAGS_COLUMN = '100px';
 // in Chromium: Severity 76, Last seen 72 with its sort caret, Tags 100 for the
 // type chip (the handled counts wrap under it) and 150 for "Tune rule" with
 // "Open report". The detection column is 452 px at 1440 px.
-const GRID = `28px minmax(160px,1fr) 76px 128px 44px 40px 72px ${ALERT_TAGS_COLUMN} 150px`;
+const gridOf = (tags: string) => `28px minmax(160px,1fr) 76px 128px 44px 40px 72px ${tags} 150px`;
+const GRID = gridOf(ALERT_TAGS_COLUMN);
 /** The sum of the column floors, the gaps and the row padding. */
-const GRID_MIN_WIDTH = 890;
+const GRID_MIN_WIDTH = 902;
 // Under 1280 px the row folds the Owner and the Tags columns into the
 // detection cell. At 1100 px the row was 998 px wide in an 866 px card, the
 // actions sat off the right edge and a rule name wrapped to six lines (prod
-// review 2026-11-12, ui-core 12). The narrow row needs 756 px.
-const GRID_NARROW = '28px minmax(160px,1fr) 88px 128px 44px 72px 160px';
-const GRID_NARROW_MIN_WIDTH = 756;
+// review 2026-11-12, ui-core 12). The narrow row also stacks the severity
+// over the verdict in one column. Each fixed column kept its gutter, and the
+// detection cell was about 230 px, so one row filled the first screen (review
+// 2026-12-05, triage-f9). The narrow row also folds the confidence beside
+// the verdict chip, and its actions column is 144 px, the width of "Open
+// investigation". The detection cell was about 315 px at 1100 px, a reason
+// wrapped to three lines, and one full row showed under the chart at 1100 by
+// 800 px (review round 3, T7). The narrow row needs 600 px.
+const GRID_NARROW = '28px minmax(160px,1fr) 136px 72px 144px';
+const GRID_NARROW_MIN_WIDTH = 600;
+// With authentication off nobody owns a group, so the Owner column goes
+// (triage-13). The "+" on every row assigned to an anonymous session.
+const gridNoOwnerOf = (tags: string) => `28px minmax(160px,1fr) 76px 128px 44px 72px ${tags} 150px`;
+const GRID_NO_OWNER = gridNoOwnerOf(ALERT_TAGS_COLUMN);
+const GRID_NO_OWNER_MIN_WIDTH = GRID_MIN_WIDTH - 40 - 8;
 
 // Per-alert (expanded) event row: checkbox | alert time (abs+rel) | sev |
 // src→dst:port | host (+ its address) | verdict provenance (+ when) |
@@ -126,7 +161,9 @@ const GRID_NARROW_MIN_WIDTH = 756;
 // column would be empty on the common case.
 // The time column fits "Oct 19, 14:23:05 EDT" (R2-D17). The last column fits
 // the row's own Acknowledge beside Investigate (R2-I1).
-const EVENT_GRID = '16px 150px 76px minmax(150px,1fr) 116px 196px 206px';
+// The time column holds "2026-09-04 18:29:34 UTC" on one line: 172 px at
+// text-meta mono. At 150 px "UTC" wrapped to a second line (triage-19).
+const EVENT_GRID = '16px 172px 76px minmax(150px,1fr) 116px 196px 206px';
 
 // Page size for an expanded group's events ("Load more" pulls one page at a time).
 const EVENTS_PAGE_SIZE = 50;
@@ -158,9 +195,28 @@ const TRIAGE_SKIP_REASONS: Record<string, string> = {
 /** The window the header Bulk Investigate sweeps, whatever window the list
  *  shows. The button, the progress line and the summary state it in words,
  *  because the page time filter does not apply to the sweep. */
+/** The line under the rows. It states no count: the line under the title
+ *  states it. */
+export const ALERTS_FOOTER = 'Grouped. Select a row to expand its events.';
+
 const SWEEP_RANGE = '24h';
 const SWEEP_WORDS = 'last 24 hours';
 const SWEEP_HEAD = 'Last 24 hours';
+
+const FLOOR_WORDS: Record<string, string> = {
+  critical: 'critical',
+  high: 'high and critical',
+  medium: 'medium, high and critical',
+  low: 'low, medium, high and critical',
+};
+
+/** The scope of the header sweep, in the confirm that starts it. */
+export function bulkScopeSentence(floor: string): string {
+  return (
+    `soc-ai investigates the untriaged ${FLOOR_WORDS[floor] ?? floor} alert groups of the ${SWEEP_WORDS}, in UTC. ` +
+    'The filters of the list do not apply.'
+  );
+}
 
 function triageSkipDetail(s: AutoTriageStatus): string {
   const reasons = s.skipped_reasons;
@@ -394,21 +450,23 @@ type GroupRef = Pick<AlertGroup, 'name' | 'kind'> &
  * its own document, which the expanded group shows. */
 function HandledChip({
   count,
-  icon,
-  colour,
+  short,
   known,
   cases,
 }: {
   count: number | null | undefined;
-  icon: React.ReactNode;
-  colour: { borderColor: string; background: string; color: string };
+  /** The count in words on the row: "3 acknowledged" (triage-12). A green
+   *  check and an orange arrow with a bare number said nothing until the
+   *  pointer rested on them. */
+  short: (n: number) => string;
   known: (n: number) => string;
   /** The cases the counted alerts are on. The chip links to the first case
    *  with a page in the Security Onion console (R2-I2). */
   cases?: CaseLink[];
 }) {
-  const cls =
-    'inline-flex flex-shrink-0 items-center gap-[3px] rounded-chip border px-[5px] py-[2px] font-mono text-[10px] font-semibold';
+  // Plain dim words: a count of handled alerts is no condition, so it has no
+  // colour and no box.
+  const cls = 'inline-flex flex-shrink-0 items-center whitespace-nowrap text-meta text-dim';
   // An unknown count draws no chip of its own. Two "?" chips on every
   // endpoint row explained nothing (dogfood 2026-10-06, first hour C7). The
   // row shows one "uncounted" chip in their place, with the reason.
@@ -428,18 +486,16 @@ function HandledChip({
         aria-label={label}
         title={label}
         onClick={(e) => e.stopPropagation()}
-        className={`${cls} hover:brightness-125 hover:underline`}
-        style={colour}
+        className={`${cls} gap-0.5 text-accent hover:underline`}
       >
-        {icon}
-        {count}
+        {short(count)}
+        <ArrowUpRight size={11} aria-hidden />
       </a>
     );
   }
   return (
-    <span title={known(count)} className={cls} style={colour}>
-      {icon}
-      {count}
+    <span title={known(count)} className={cls}>
+      {short(count)}
     </span>
   );
 }
@@ -466,29 +522,26 @@ const STATE_LABEL: Record<TriageState, string> = {
   in_review: 'In review',
   done: 'Done',
 };
-const STATE_CLS: Record<TriageState, string> = {
-  owned: 'border-accent/40 bg-accent/10 text-accent',
-  in_review: 'border-amber-400/40 bg-amber-400/10 text-amber-300',
-  done: 'border-emerald-400/40 bg-emerald-400/10 text-emerald-300',
+// The tone of each triage state on the StateChip (design system, 2026-12-05,
+// finding system-3). In review waits on the analyst. Done is done. Owned is a
+// state with no condition, so it is neutral.
+const STATE_TONE: Record<TriageState, 'waits' | 'ok' | 'neutral'> = {
+  owned: 'neutral',
+  in_review: 'waits',
+  done: 'ok',
 };
 
-/** A compact triage-state chip. `null` → the faint "Unassigned" pill.
- * flex-none + nowrap: these short labels must never be truncated or broken
- * mid-word — in a tight cell the whole chip wraps below instead. */
+/** A compact triage-state chip. `null` is the one dim word "Unassigned": a
+ * missing value is no chip. flex-none + nowrap: these short labels must never
+ * be truncated or broken mid-word. In a tight cell the whole chip wraps below. */
 function StateChip({ state }: { state?: TriageState | null }) {
   if (!state) {
-    return (
-      <span className="inline-flex flex-none items-center whitespace-nowrap rounded-pill border border-border-strong px-1.5 py-px text-[9.5px] font-semibold uppercase tracking-wide text-faint">
-        Unassigned
-      </span>
-    );
+    return <span className="flex-none whitespace-nowrap text-meta text-faint">Unassigned</span>;
   }
   return (
-    <span
-      className={`inline-flex flex-none items-center whitespace-nowrap rounded-pill border px-1.5 py-px text-[9.5px] font-semibold uppercase tracking-wide ${STATE_CLS[state]}`}
-    >
+    <UiStateChip tone={STATE_TONE[state]} data-triage-state={state} className="whitespace-nowrap">
       {STATE_LABEL[state]}
-    </span>
+    </UiStateChip>
   );
 }
 
@@ -534,44 +587,70 @@ function ProvenanceBadge({ ev, onOpen }: { ev: AlertEvent; onOpen: (id: string) 
     : inheritedWhen(ev.inheritedReason) ?? null;
   const kind = ev.investigated ? 'investigated' : ev.inheritedReason ? 'inherited' : null;
   if (!kind) return <span className="text-faint">—</span>;
-  const green = kind === 'investigated';
-  // The verdict leads the chip, in its own colour: "True positive 0.62, 4d
-  // ago". The chip said "inherited 4d ago" with no verdict, so a true
-  // positive inside a group read like every other event (dogfood 2026-10-06).
+  const direct = kind === 'investigated';
+  // The verdict leads, as the one StateChip of a verdict, and the confidence
+  // and the age follow as plain faint text: "True positive · 0.62 · 4d ago".
+  // The chip said "inherited 4d ago" with no verdict, so a true positive
+  // inside a group read like every other event (dogfood 2026-10-06). It was a
+  // square mono chip of its own look, so one verdict had five looks (design
+  // system, 2026-12-05, finding triage-10).
   const verdict = ev.verdict ? verdictMeta(ev.verdict) : null;
-  const label = verdict
-    ? `${verdict.label}${ev.conf != null ? ` ${confidenceText(ev.conf)}` : ''}${when ? `, ${when}` : ''}`
+  const tail = verdict
+    ? [ev.conf != null ? confidenceText(ev.conf) : null, when].filter(Boolean).join(' · ')
     : when
       ? `${kind} ${when}`
       : kind;
-  const tone = verdict
-    ? { borderColor: verdict.border, background: verdict.bg, color: verdict.color }
-    : green
-      ? { borderColor: 'rgba(34,197,94,.35)', background: 'rgba(34,197,94,.08)', color: '#4ade80' }
-      : { borderColor: 'rgba(148,163,184,.25)', background: 'rgba(148,163,184,.07)', color: '#94a3b8' };
-  const how = green ? 'The investigation covers this exact event. Open the report.' : null;
+  const how = direct ? 'The investigation covers this exact event. Open the investigation.' : null;
   const title = verdict
-    ? `${ev.inheritedReason ?? how ?? ''} ${green ? 'Investigated directly.' : 'Inherited.'}`.trim()
+    ? `${ev.inheritedReason ?? how ?? ''} ${direct ? 'Investigated directly.' : 'Inherited.'}`.trim()
     : ev.inheritedReason ?? how ?? '';
-  const cls =
-    'inline-flex min-w-0 max-w-full items-center gap-0.5 flex-wrap rounded-chip border px-[6px] py-[2px] font-mono text-[9.5px] font-semibold';
+  // The accessible words keep the one sentence: "True positive 0.62, 4d ago".
+  const words = verdict
+    ? `${verdict.label}${ev.conf != null ? ` ${confidenceText(ev.conf)}` : ''}${when ? `, ${when}` : ''}`
+    : tail;
+  // The button takes its name from `words`, so its visible tail is hidden
+  // from assistive technology. A plain span has no name: a screen reader
+  // reads its text, so the tail stays readable there (review 2026-12-05, F5).
+  const body = (named: boolean) => (
+    <>
+      {verdict && (
+        <UiStateChip tone={stateTone(verdict.tone)} className="whitespace-nowrap">
+          {verdict.label}
+        </UiStateChip>
+      )}
+      {tail && (
+        <span aria-hidden={named && verdict ? true : undefined} className="break-words text-meta text-faint">
+          {verdict ? (
+            <>
+              <span aria-hidden>· </span>
+              {tail}
+            </>
+          ) : (
+            tail
+          )}
+        </span>
+      )}
+    </>
+  );
+  const cls = 'inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5';
   if (ev.invId) {
+    // The chip opens the investigation in the drawer of this page, so it has
+    // no external-link arrow (triage-6). The tail underlines on hover.
     return (
       <button
         type="button"
         onClick={(e) => { e.stopPropagation(); onOpen(ev.invId!); }}
         title={title}
-        className={`${cls} hover:brightness-125`}
-        style={tone}
+        aria-label={words}
+        className={`${cls} group text-left [&>span:last-child]:group-hover:underline`}
       >
-        <span className="break-words">{label}</span>
-        <ArrowUpRight size={9} strokeWidth={2.5} className="flex-shrink-0" />
+        {body(true)}
       </button>
     );
   }
   return (
-    <span title={title} className={`${cls} cursor-help`} style={tone}>
-      <span className="break-words">{label}</span>
+    <span title={title} className={`${cls} cursor-help`}>
+      {body(false)}
     </span>
   );
 }
@@ -611,6 +690,9 @@ interface RowPill {
   inherited: boolean;
   /** "3d ago", the age of an inherited verdict. */
   when: string | null;
+  /** The ISO time behind `when`, for the UTC time in its hover. Null when
+   *  an older server states the age in words only. */
+  at: string | null;
   title: string | undefined;
 }
 
@@ -623,6 +705,7 @@ function rowPill(g: AlertGroup): RowPill {
       invId: g.invId ?? null,
       inherited: g.inherited,
       when: inheritedWhen(g.inheritedReason),
+      at: null,
       title: g.inherited
         ? g.inheritedReason ?? 'This verdict comes from an earlier investigation of this detection.'
         : undefined,
@@ -636,6 +719,7 @@ function rowPill(g: AlertGroup): RowPill {
       invId: o.invId,
       inherited: true,
       when,
+      at: o.at ?? null,
       title:
         'No investigation of this detection ran in this window. The verdict comes from the newest ' +
         `earlier investigation${when ? `, ${when}` : ''}. Open the investigation.`,
@@ -647,6 +731,7 @@ function rowPill(g: AlertGroup): RowPill {
     invId: o.invId,
     inherited: false,
     when: null,
+    at: null,
     title: 'The worst verdict among the investigations in this window. Open the investigation.',
   };
 }
@@ -667,14 +752,23 @@ export function rowReason(g: AlertGroup): string | null {
   if (!o.verdict || o.verdict === 'untriaged' || !o.invId) return null;
   const text =
     o.invId === g.windowInvId ? g.windowHeadline : o.invId === g.invId ? g.headline : null;
-  return text?.trim() || null;
+  // In plain words: no field path, no tool id (triage-15).
+  return plainReason(text) || null;
 }
 
 /** The hosts of a row: the source and the target of the run behind the pill
  *  (dogfood 2026-11-17, AA4). The row named the flow of the newest alert of
  *  the group beside the true positive pill of an older run. A row with no run
  *  ends, and an older server, keep the flow of the newest alert. */
-export function rowFlow(g: AlertGroup): { src: string | null; dst: string | null } {
+export function rowFlow(
+  g: AlertGroup,
+  opts: { filtered?: boolean } = {},
+): { src: string | null; dst: string | null } {
+  // A query filter narrows the events of the group, and the server picks the
+  // run behind the pill by rule name only. The run can be on another host,
+  // so the row shows the ends of the newest event of the filtered group (lab
+  // round 2026-11-22, WI5).
+  if (opts.filtered && (g.src || g.dst)) return { src: g.src ?? null, dst: g.dst ?? null };
   const invId = rowPill(g).invId;
   const ends =
     invId && invId === g.windowInvId
@@ -753,7 +847,7 @@ function VerdictMix({
       {line && (
         <span
           data-testid="verdict-mix-line"
-          className="min-w-0 break-words font-mono text-[10.5px] text-faint"
+          className="min-w-0 break-words font-mono text-micro text-faint"
           title="The verdict of each alert of this group with an investigation in this window."
         >
           {line}
@@ -791,7 +885,7 @@ function LastRetryHint({ attempt }: { attempt: NonNullable<AlertGroup['lastAttem
   return (
     <span
       title={`The newest investigation of this detection ${outcome} ${attempt.ago} ago. The standing verdict comes from an earlier investigation.`}
-      className="flex min-w-0 items-center flex-wrap font-mono text-[10.5px] font-semibold text-danger"
+      className="flex min-w-0 items-center flex-wrap text-meta text-dim"
     >
       <span className="break-words">· last retry {label} {attempt.ago} ago</span>
     </span>
@@ -897,7 +991,7 @@ function EventRow({ ev, g, selEvents, setSelEvents, navigate, openDrawer, huntEv
   const which = stamp ? `at ${stamp}` : (ev.id ?? '');
   return (
     <div
-      className="grid items-center gap-2.5 py-[7px] pl-[36px] pr-3.5 font-mono text-[11.5px] hover:bg-surface-2"
+      className="grid items-center gap-2.5 py-2 pl-[36px] pr-3.5 text-meta hover:bg-surface-2"
       style={{ gridTemplateColumns: EVENT_GRID }}
     >
       {/* per-event checkbox. It had no accessible name (R2-D18). */}
@@ -914,8 +1008,8 @@ function EventRow({ ev, g, selEvents, setSelEvents, navigate, openDrawer, huntEv
       </div>
       {/* this alert's OWN timestamp: date, clock time, zone + relative age */}
       <div className="flex min-w-0 flex-col leading-tight">
-        <UtcTime testId="event-time" className="break-words text-text-2" iso={ev.ts} />
-        {ev.ago && <RelTime className="text-[10px] text-faint" iso={ev.ts} text={`${ev.ago} ago`} />}
+        <UtcTime testId="event-time" className="whitespace-nowrap font-mono text-text-2" iso={ev.ts} />
+        {ev.ago && <RelTime className="text-micro text-faint" iso={ev.ts} text={`${ev.ago} ago`} />}
       </div>
       {/* severity */}
       <div><SeverityTag sev={(ev.sev ?? 'unknown') as Severity} /></div>
@@ -930,7 +1024,7 @@ function EventRow({ ev, g, selEvents, setSelEvents, navigate, openDrawer, huntEv
           src={ev.src}
           dst={ev.dst}
           port={ev.port}
-          className="text-[11.5px]"
+          className="text-meta"
           onPivotSrc={srcPivot ? () => navigate(`/entity/${encodeURIComponent(srcPivot)}`) : undefined}
           onPivotDst={dstPivot ? () => navigate(`/entity/${encodeURIComponent(dstPivot)}`) : undefined}
         />
@@ -947,18 +1041,18 @@ function EventRow({ ev, g, selEvents, setSelEvents, navigate, openDrawer, huntEv
       <div className="flex min-w-0 flex-col leading-tight">
         {hostPivot ? (
           <span
-            className="cursor-pointer break-words text-dim hover:text-text hover:underline"
+            className="cursor-pointer break-words font-mono text-dim hover:text-text hover:underline"
             title={`Pivot to ${hostPivot}`}
             onClick={() => navigate(`/entity/${encodeURIComponent(hostPivot)}`)}
           >
             {ev.host}
           </span>
         ) : (
-          <span className="break-words text-dim">{ev.host}</span>
+          <span className="break-words font-mono text-faint">{ev.host}</span>
         )}
         {hostIpPivot && (
           <span
-            className="cursor-pointer break-words text-[10px] text-faint hover:text-dim hover:underline"
+            className="cursor-pointer break-words font-mono text-micro text-faint hover:text-dim hover:underline"
             title={`Pivot to ${hostIpPivot}`}
             onClick={() => navigate(`/entity/${encodeURIComponent(hostIpPivot)}`)}
           >
@@ -974,13 +1068,14 @@ function EventRow({ ev, g, selEvents, setSelEvents, navigate, openDrawer, huntEv
           steps through the selection and the bulk bar (R2-I1). */}
       <div className="flex items-center justify-end gap-1.5">
         {ev.id && (
-          <button
-            type="button"
+          <Button
+            variant="quiet"
             onClick={(e) => {
               e.stopPropagation();
               onAck(ev);
             }}
             disabled={!!ackState}
+            icon={ackState === 'done' ? <Check size={12} className="text-success" /> : undefined}
             aria-label={`${ackState === 'done' ? 'Acknowledged' : 'Acknowledge'} the event ${which}`.trim()}
             title={
               ackState === 'done'
@@ -988,29 +1083,49 @@ function EventRow({ ev, g, selEvents, setSelEvents, navigate, openDrawer, huntEv
                 : 'Acknowledge this event in Security Onion.'
             }
             aria-busy={ackState === 'pending' || undefined}
-            className={`inline-flex items-center whitespace-nowrap rounded-badge border px-[7px] py-[3px] font-sans text-[11px] font-semibold ${
-              ackState === 'done'
-                ? 'border-success-btn-border text-success'
-                : 'border-border-strong text-dim enabled:hover:border-success-btn-border enabled:hover:text-success disabled:opacity-60'
-            }`}
           >
             {ackState === 'done' ? 'Acknowledged' : 'Acknowledge'}
-          </button>
+          </Button>
         )}
-        <button
-          onClick={() => huntEvent(g, ev)}
-          className="inline-flex items-center gap-1.5 rounded-badge border px-[9px] py-[3px] font-sans text-[11px] font-semibold text-accent"
-          style={{ borderColor: 'rgba(75,139,245,.3)', background: 'rgba(75,139,245,.07)' }}
-        >
-          <Sparkles size={12} />
-          {ev.invId ? 'Open' : 'Investigate'}
-        </button>
+        {/* Open goes to the investigation in the drawer, Investigate starts
+            one. Neither is a primary: the row of the group holds it. */}
+        {/* Open has the form of Open investigation on the row of the group:
+            a quiet button with a chevron. It was a bordered button, a third
+            form of one action (review 2026-12-06, triage-x9). */}
+        {ev.invId ? (
+          <Button variant="quiet" onClick={() => huntEvent(g, ev)}>
+            Open
+            <ChevronRight size={12} aria-hidden />
+          </Button>
+        ) : (
+          <Button onClick={() => huntEvent(g, ev)} icon={<Sparkles size={12} />}>
+            Investigate
+          </Button>
+        )}
       </div>
     </div>
   );
 }
 
 const WIDEST_RANGE = '30d';
+
+/** The widest window that one alerts read answers on the range grid. */
+const WIDE_WINDOW_MS = 30 * 86_400_000;
+
+/**
+ * The sentence of a failed read of a wide window (triage-14). A custom window
+ * from Aug 15 to Dec 6 ended in a 503 and a card with no reason. A grid that
+ * did not answer a window wider than 30 days names the way out. A failure on
+ * a shorter window states nothing more: its cause is not the width.
+ */
+export function wideWindowReason(error: unknown, range: string, custom: CustomRange | null): string | null {
+  const status = error instanceof ApiError ? error.status : null;
+  const noAnswer = isRequestTimeout(error) || status === 503 || status === 504;
+  if (!noAnswer) return null;
+  const { from, to } = rangeBounds(range, custom);
+  if (!(to - from > WIDE_WINDOW_MS)) return null;
+  return 'The grid did not answer for this window. The window is wider than 30 days. Choose a shorter window.';
+}
 
 /** The windows the screen may widen to on landing, narrowest first. */
 const LANDING_WINDOWS = ['7d', '30d'] as const;
@@ -1050,7 +1165,6 @@ function emptySentence(f: {
   verdicts: string[];
   q: string | null;
   hideAcked: boolean;
-  widest: boolean;
 }): string {
   switch (f.view) {
     case 'mine':
@@ -1067,11 +1181,13 @@ function emptySentence(f: {
   if (f.q) return 'No detection matches the query filter in this window.';
   if (f.verdicts.length) return 'No detection matches the verdict filter in this window.';
   if (f.sevs.length) return 'No detection matches the severity filter in this window.';
-  const tail = f.widest ? '' : ' Widen the time range.';
+  // No "Widen the time range." tail: the probe of the wider windows offers a
+  // button when one holds a detection, and the tail stood with no control
+  // when none did (review 2026-12-06, triage-x14).
   if (f.hideAcked) {
-    return `No open detection in this window. The list hides acknowledged and escalated groups.${tail}`;
+    return 'No open detection in this window. The list hides acknowledged and escalated groups.';
   }
-  return `No detection fired in this window.${tail}`;
+  return 'No detection fired in this window.';
 }
 
 /** A group write the console stopped waiting for, with the group's state at
@@ -1115,6 +1231,46 @@ function writeLanded(
     case 'release':
       return !!g && !g.owner;
   }
+}
+
+/** An acknowledge of a group that this session sent: on its way, or answered
+ *  and not yet read back from the grid (walk 2026-11-23, Q3). */
+export interface GroupAckMark {
+  state: 'pending' | 'done';
+  /** The filter of the press. */
+  queryKey: string;
+  /** The acknowledged count of the row at the press. */
+  acked: number | null;
+}
+
+/** True while the row of an acknowledged group keeps its mark: the list reads
+ *  under the filter of the press, still lists the group, and shows no new
+ *  acknowledged alert. */
+export function ackMarkHolds(mark: GroupAckMark, g: AlertGroup | undefined, queryKey: string): boolean {
+  if (mark.queryKey !== queryKey || !g) return false;
+  return !(g.ackedCount != null && g.ackedCount > (mark.acked ?? 0));
+}
+
+/** The mark of a row whose group this session acknowledged. */
+function GroupAckChip({ state }: { state: GroupAckMark['state'] }) {
+  const pending = state === 'pending';
+  return (
+    <span
+      data-testid="group-ack-mark"
+      role="status"
+      title={
+        pending
+          ? 'Security Onion has not answered the acknowledgement yet.'
+          : 'Security Onion acknowledged the alerts of this group. The list shows the change at its next read.'
+      }
+      className="inline-flex items-center gap-1 whitespace-nowrap text-meta text-success"
+    >
+      <span aria-hidden="true" className="flex">
+        {pending ? <Spinner size={10} /> : <Check size={11} />}
+      </span>
+      {pending ? 'Acknowledging' : 'Acknowledged'}
+    </span>
+  );
 }
 
 /** The tone of an ack answer. A press that wrote nothing is not a success,
@@ -1208,6 +1364,9 @@ export function Alerts() {
   const [filterSevs, setFilterSevs] = useState<string[]>(seed.sevs); // [] = all
   const [filterVerdicts, setFilterVerdicts] = useState<string[]>(seed.verdicts); // [] = all
   const [hideAcked, setHideAcked] = useState(seed.hideAcked);
+  // The feed hides the groups of a muted rule. The header states their count,
+  // and its button shows them, each with the chip Muted (w9).
+  const [showMuted, setShowMuted] = useState(false);
   // The deep-linked OQL filter. Seeded once like the rest; cleared from its
   // own chip in the filter bar (which also drops ?q= from the URL, so a reload
   // does not resurrect a filter the analyst just dismissed).
@@ -1216,9 +1375,15 @@ export function Alerts() {
   // row actions use it to decide whose assignment they are toggling. Empty until
   // getMe resolves (falls back to "any owner" for the filter until then).
   const [me, setMe] = useState('');
+  // A deployment with authentication off: no session owns a group, so the
+  // owner controls, the Mine view and Save view do not show (triage-13).
+  const [authOff, setAuthOff] = useState(false);
   useEffect(() => {
     getMe()
-      .then((m) => setMe(m.username))
+      .then((m) => {
+        setMe(m.username);
+        setAuthOff(m.signed_in === false);
+      })
       .catch(() => {
         /* keep empty — the "Mine" filter degrades to "any owner" */
       });
@@ -1247,8 +1412,8 @@ export function Alerts() {
   const { data: queue, loading, error, lastUpdated, failCount, refetch } = useAsync(
     // links: the same-flow siblings and the case ids of each row (R2-I9,
     // R2-I2). Only this screen asks for them.
-    () => getAlerts({ ...alertQuery, links: true }),
-    [filterTime, customRange?.from, customRange?.to, hideAcked, filterQ, reloadKey],
+    () => getAlerts({ ...alertQuery, links: true, includeMuted: showMuted || undefined }),
+    [filterTime, customRange?.from, customRange?.to, hideAcked, filterQ, reloadKey, showMuted],
     {
       refetchInterval: 10000, // keep the grid + verdict/status badges live without a reload
       // Pause the 10s ES aggregation while an investigation drawer is open, so
@@ -1338,8 +1503,19 @@ export function Alerts() {
   const [density, setDensity] = useState<Density>('comfortable');
   // Under 1280 px the row folds Owner and Tags into the detection cell.
   const wideTable = useMediaQuery(WIDE_TABLE_QUERY);
-  const grid = wideTable ? GRID : GRID_NARROW;
-  const gridMinWidth = wideTable ? GRID_MIN_WIDTH : GRID_NARROW_MIN_WIDTH;
+  // A list with a campaign chip gives the tags column the width of the chip
+  // on one line (review round 3, T5).
+  const campaignTags = wideTable && !!groups?.some((g) => !!g.campaign);
+  const grid = !wideTable
+    ? GRID_NARROW
+    : campaignTags
+      ? (authOff ? gridNoOwnerOf : gridOf)(ALERT_TAGS_COLUMN_CAMPAIGN)
+      : authOff
+        ? GRID_NO_OWNER
+        : GRID;
+  const gridMinWidth =
+    (wideTable ? (authOff ? GRID_NO_OWNER_MIN_WIDTH : GRID_MIN_WIDTH) : GRID_NARROW_MIN_WIDTH) +
+    (campaignTags ? TAGS_EXTRA : 0);
 
   // ---- keyboard-first triage (E2.5) --------------------------------------
   // Index of the keyboard-focused group row within the visible list; -1 = none.
@@ -1432,6 +1608,10 @@ export function Alerts() {
   const mountedRef = useRef(true);
   // Severity floor for the global sweep button ("High and up" by default).
   const [triageFloor, setTriageFloor] = useState<string>('high');
+  // The confirm of the header Bulk Investigate is open (triage-13).
+  const [bulkAsk, setBulkAsk] = useState(false);
+  // A row with no investigation that the drawer walk shows (triage-5).
+  const [peekKey, setPeekKey] = useState<string | null>(null);
 
   const showTriageMsg = (m: string) => toast({ message: m, tone: 'info' });
 
@@ -1470,7 +1650,7 @@ export function Alerts() {
     // sweep; the transport's own words follow it.
     return (
       'Bulk Investigate gave no answer. The sweep may have started. Check the ' +
-      `Auto-Investigate tile on the Dashboard before you start another sweep. ${endSentence(
+      `Auto-Investigate panel on Status before you start another sweep. ${endSentence(
         detail || 'The request did not complete',
       )}`
     );
@@ -1649,6 +1829,7 @@ export function Alerts() {
       drawerRowKeyRef.current = fromRow ?? focusedKey ?? (byInv ? groupKey(byInv) : null);
     }
     setStarting(null);
+    setPeekKey(null);
     searchParams.set('drawer', id);
     setSearchParams(searchParams);
   };
@@ -1666,6 +1847,7 @@ export function Alerts() {
   }, []);
   const closeDrawer = () => {
     setStarting(null);
+    setPeekKey(null);
     searchParams.delete('drawer');
     setSearchParams(searchParams);
     setReloadKey((k) => k + 1); // refresh verdict badges after a look
@@ -1674,20 +1856,47 @@ export function Alerts() {
   // Open the existing report behind a group, or start a new investigation.
   // For a new hunt the drawer opens IMMEDIATELY in a "starting" state (no list
   // flash), then swaps to the real investigation once it's created.
+  // A start that failed leaves a line on its row until the next attempt
+  // (triage-2). The drawer closed, the row still read "Untriaged", and the
+  // one notice was an info toast that closed by itself after 6 s. A 409 is
+  // no failure: an investigation of the alert is in progress, and an info
+  // toast says so.
+  const [startFailed, setStartFailed] = useState<Record<string, { lead: string; detail: string; retry: () => void }>>(
+    {},
+  );
+  const clearStartFailed = (g: AlertGroup) =>
+    setStartFailed((m) => {
+      const gk = groupKey(g);
+      if (!(gk in m)) return m;
+      const next = { ...m };
+      delete next[gk];
+      return next;
+    });
+  const reportStartFailure = (g: AlertGroup, err: unknown, retry: () => void) => {
+    const detail = err instanceof Error ? err.message.trim() : '';
+    if (err instanceof ApiError && err.status === 409) {
+      showTriageMsg(detail || 'An investigation of this alert is in progress.');
+      return;
+    }
+    const lead =
+      err instanceof ApiError
+        ? `soc-ai could not start the investigation. The server refused the request with HTTP ${err.status}.`
+        : 'soc-ai got no answer from the server. The investigation may have started. Check the Investigations list before you try again.';
+    setStartFailed((m) => ({ ...m, [groupKey(g)]: { lead, detail, retry } }));
+  };
   const hunt = (g: AlertGroup) => {
     const report = reportRunId(g);
     if (report) {
       openDrawer(report);
       return;
     }
+    clearStartFailed(g);
     setStarting(g);
     startHunt(g.id)
       .then((invId) => openDrawer(invId))
       .catch((err: unknown) => {
         setStarting(null);
-        // e.g. 409 hunt_in_progress — tell the operator a hunt is already
-        // running for this alert instead of silently doing nothing.
-        showTriageMsg(err instanceof Error ? err.message : 'Could not start the investigation');
+        reportStartFailure(g, err, () => hunt(g));
       });
   };
 
@@ -1704,12 +1913,13 @@ export function Alerts() {
       hunt(g);
       return;
     }
+    clearStartFailed(g);
     setStarting(g);
     startHunt(ev.id)
       .then((invId) => openDrawer(invId))
       .catch((err: unknown) => {
         setStarting(null);
-        showTriageMsg(err instanceof Error ? err.message : 'Could not start the investigation');
+        reportStartFailure(g, err, () => huntEvent(g, ev));
       });
   };
 
@@ -1719,6 +1929,7 @@ export function Alerts() {
   // which event was chosen and why.
   const huntGroup = (g: AlertGroup) => {
     const gk = groupKey(g);
+    clearStartFailed(g);
     setHuntGroupPending((s) => ({ ...s, [gk]: true }));
     getRepresentative(g, alertQuery)
       .then((rep) => {
@@ -1734,7 +1945,7 @@ export function Alerts() {
         setHuntReason(null);
         // e.g. 409 hunt_in_progress — same report as hunt()/huntEvent(), so the
         // drawer does not just flash and close with nothing to say why.
-        showTriageMsg(err instanceof Error ? err.message : 'Could not start the investigation');
+        reportStartFailure(g, err, () => huntGroup(g));
       })
       .finally(() => setHuntGroupPending((s) => ({ ...s, [gk]: false })));
   };
@@ -1777,6 +1988,34 @@ export function Alerts() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groups]);
+
+  // This session's acknowledges of groups, by group key (walk 2026-11-23,
+  // Q3). The grid took a minute to answer and to hide the group, and for that
+  // minute the row stayed checked under the same press. The row now reads
+  // "Acknowledging" while the write is on its way and "Acknowledged" after
+  // the answer, until a list read shows the change.
+  const [groupAck, setGroupAck] = useState<Record<string, GroupAckMark>>({});
+  const markAck = (entries: Array<[AlertGroup, GroupAckMark['state'] | null]>) =>
+    setGroupAck((m) => {
+      const next = { ...m };
+      for (const [g, state] of entries) {
+        const gk = groupKey(g);
+        if (state) {
+          next[gk] = { state, queryKey: m[gk]?.queryKey ?? queryKey, acked: m[gk]?.acked ?? g.ackedCount ?? null };
+        } else {
+          delete next[gk];
+        }
+      }
+      return next;
+    });
+  useEffect(() => {
+    if (!groups) return;
+    const byKey = new Map(groups.map((g) => [groupKey(g), g]));
+    setGroupAck((m) => {
+      const kept = Object.entries(m).filter(([gk, mark]) => ackMarkHolds(mark, byKey.get(gk), queryKey));
+      return kept.length === Object.keys(m).length ? m : Object.fromEntries(kept);
+    });
+  }, [groups, queryKey]);
 
   // This session's acknowledges of single events, keyed by event id. An
   // expanded group does not read its events again after a write, so the row
@@ -1867,14 +2106,21 @@ export function Alerts() {
     setAckingCount(1);
     setAckingAlertTotal(pressPlan([g], [g], ACK_CAP)?.press ?? g.count ?? 0);
     setAcking(true);
+    markAck([[g, 'pending']]);
     ackGroup(g, alertQuery)
       .then((r) => {
+        markAck([[g, ackWroteNothing(r) ? null : 'done']]);
         showAckMsg(ackMessage(r, g.name, { unhidable: g.ackedCount === null }), ackTone(r));
         setReloadKey((k) => k + 1);
       })
       .catch((err: unknown) => {
+        // A write the console stopped waiting for keeps its mark until the
+        // poll shows it landed. A refusal leaves no mark.
         if (isRequestTimeout(err)) noteTimedOut(g, 'ack', err);
-        else showAckMsg(`Could not acknowledge ${g.name}`, 'danger');
+        else {
+          markAck([[g, null]]);
+          showAckMsg(`Could not acknowledge ${g.name}`, 'danger');
+        }
       })
       .finally(() => setAcking(false));
   };
@@ -1930,18 +2176,49 @@ export function Alerts() {
     targets: GroupRef[];
     query: AlertQuery;
     onConfirm?: () => void;
+    writeWindow?: WriteWindow;
   } | null>(null);
-  const askEscalate = (targets: GroupRef[], query: AlertQuery = alertQuery, onConfirm?: () => void) => {
+  const askEscalate = (
+    targets: GroupRef[],
+    query: AlertQuery = alertQuery,
+    onConfirm?: () => void,
+    writeWindow?: WriteWindow,
+  ) => {
     const fresh = targets.filter((g) => !escalating[groupKey(g)]);
     if (!fresh.length) return;
-    setEscalateAsk({ targets: fresh, query, onConfirm });
+    setEscalateAsk({ targets: fresh, query, onConfirm, writeWindow });
   };
-  // The plan of the press on confirm. A write under another window than the
-  // list (the drawer's) cannot be planned from these rows, so it has none.
+  // A write under another window than the list (the drawer's) cannot be
+  // planned from these rows. One read of the window of the write gives its
+  // count (walk 2026-11-23, Q4). The read changes nothing of the write.
+  const [writeWindowRead, setWriteWindowRead] = useState<{
+    ask: NonNullable<typeof escalateAsk>;
+    plan: PressPlan | null;
+  } | null>(null);
+  useEffect(() => {
+    const ask = escalateAsk;
+    if (!ask?.writeWindow || ask.targets.length !== 1 || JSON.stringify(ask.query) === queryKey) return;
+    let alive = true;
+    getAlerts({ range: DEFAULT_WRITE_RANGE, includeMuted: true })
+      .then((queue) => {
+        if (alive) setWriteWindowRead({ ask, plan: writeWindowPlan(ask.targets[0], queue) });
+      })
+      .catch(() => {
+        if (alive) setWriteWindowRead({ ask, plan: null });
+      });
+    return () => {
+      alive = false;
+    };
+    // queryKey is read once: the ask holds the query of its press.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [escalateAsk]);
+  // The plan of the press on confirm.
   const escalateAskPlan =
     escalateAsk && JSON.stringify(escalateAsk.query) === queryKey
       ? pressPlan(escalateAsk.targets, groups ?? [], ESCALATE_CAP)
-      : null;
+      : writeWindowRead && writeWindowRead.ask === escalateAsk
+        ? writeWindowRead.plan
+        : null;
   const escalateOneGroup = (g: AlertGroup) => askEscalate([g]);
   const escalatingNames = Object.values(escalating);
 
@@ -2108,6 +2385,20 @@ export function Alerts() {
         .sort((a, b) => cmpGroups(a, b, sort.key, sort.dir)),
     [faceted, view, me, sort],
   );
+  // The muted rules that the list hides, counted through the same facets and
+  // the same tab as the rows. The server counts the muted rules of the whole
+  // window. A count from there named a rule that this view shows with no mute
+  // either, and "Show the muted rules" then showed no row.
+  const mutedHidden = useMemo(
+    () =>
+      new Set(
+        facet(queue?.mutedGroups ?? [])
+          .filter((g) => matchView(g, view, me))
+          .map((g) => g.name),
+      ).size,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [queue, filterSevs, filterVerdicts, optimisticAcked, hideAcked, view, me],
+  );
 
   // A sibling the analyst asked to see from the same-flow list (R2-I9). The
   // row expands and takes the keyboard focus. The server read the whole
@@ -2177,33 +2468,57 @@ export function Alerts() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingShow, visible, lastUpdated]);
 
-  // The next alert with a report, after the one the drawer shows (dogfood
-  // 2026-10-06, first hour W1). Each alert took two clicks: close the
-  // drawer, then Open report on the next row. The list stays as it is.
-  const nextReport = drawerId ? nextReportAfter(visible, drawerId, drawerRowKeyRef.current) : null;
-  const openNextReport = () => {
-    if (!nextReport?.invId) return;
-    const key = groupKey(nextReport);
+  // The walk of the drawer over every row of the list (triage-5). Each alert
+  // took two clicks: close the drawer, then open the next row (dogfood
+  // 2026-10-06, first hour W1). Next and Previous walked the rows with an
+  // investigation only. They now walk every row: a row with no investigation
+  // shows as a group in the drawer, with Investigate. The list stays as it is.
+  const peekGroup = peekKey ? visible.find((g) => groupKey(g) === peekKey) ?? null : null;
+  const walkIndex = peekGroup
+    ? visible.indexOf(peekGroup)
+    : drawerId
+      ? drawerRowIndex(visible, drawerId, drawerRowKeyRef.current)
+      : -1;
+  const walk = rowWalk(visible, walkIndex);
+  const openRow = (g: AlertGroup | null) => {
+    if (!g) return;
+    const key = groupKey(g);
     drawerRowKeyRef.current = key;
     setFocusedKey(key);
-    openDrawer(nextReport.invId);
+    const invId = g.invId ? reportRunId(g) ?? g.invId : null;
+    if (invId) {
+      setPeekKey(null);
+      openDrawer(invId);
+    } else {
+      // The group shows in the drawer. Nothing starts until Investigate.
+      setStarting(null);
+      setPeekKey(key);
+      if (searchParams.has('drawer')) {
+        searchParams.delete('drawer');
+        setSearchParams(searchParams);
+      }
+    }
   };
-  // j and ArrowDown open the next report while the drawer is open. The row
-  // keys stay off behind the drawer; these two are the drawer's own.
+  // j and ArrowDown open the next row while the drawer is open, k and
+  // ArrowUp the previous one. The row keys stay off behind the drawer; these
+  // are the drawer's own.
   useEffect(() => {
-    if (!drawerId) return;
+    if (!drawerId && !peekGroup) return;
     const onKey = (e: KeyboardEvent) => {
       if (escalateAsk || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key !== 'j' && e.key !== 'ArrowDown') return;
+      const forward = e.key === 'j' || e.key === 'ArrowDown';
+      const back = e.key === 'k' || e.key === 'ArrowUp';
+      if (!forward && !back) return;
       if (isEditableTarget(e.target as HTMLElement | null)) return;
-      if (!nextReport) return;
+      const target = forward ? walk.next : walk.prev;
+      if (!target) return;
       e.preventDefault();
-      openNextReport();
+      openRow(target);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [drawerId, nextReport, escalateAsk]);
+  }, [drawerId, peekGroup, walk.next, walk.prev, escalateAsk]);
 
   // Which empty this is. An alerts filter that matches nothing looks exactly
   // like a quiet network, and on a measured grid it hid 22 unreviewed endpoint
@@ -2304,6 +2619,20 @@ export function Alerts() {
   // (No clamp effect needed: focusedIndex is derived from focusedKey each render,
   // so a vanished or re-sorted focused row is reconciled automatically.)
 
+  // A list that opens with a drawer in its address takes the row of the
+  // drawer as its keyboard position: Back from the investigation page, or a
+  // shared link. The position stays after the drawer closes, so j goes to
+  // the next row. After a Back, j marked row 1 (review 2026-12-06,
+  // triage-y1). The ref is read here, outside a state updater.
+  useEffect(() => {
+    if (!drawerId || focusedKey) return;
+    const i = drawerRowIndex(visible, drawerId, drawerRowKeyRef.current);
+    if (i < 0) return;
+    const key = groupKey(visible[i]);
+    drawerRowKeyRef.current = key;
+    setFocusedKey(key);
+  }, [drawerId, visible, focusedKey]);
+
   // Scroll the keyboard-focused row into view as focus moves.
   useEffect(() => {
     if (focusedIndex < 0) return;
@@ -2362,9 +2691,15 @@ export function Alerts() {
       if (!g) return;
       switch (action.kind) {
         case 'open':
+          // o and Enter open the row: the report of an investigation, or the
+          // group in the drawer with its Investigate button. Nothing starts.
+          // Enter started an investigation behind a key that the help calls
+          // Open (review 2026-12-06, triage-x1).
+          openRow(g);
+          return;
         case 'investigate': {
-          // Same action as the row's primary button: open an existing report or
-          // investigate the representative event.
+          // i: open an existing report, or investigate the representative
+          // event. This key is the only one that starts an investigation.
           const report = reportRunId(g);
           if (report) openDrawer(report);
           else huntGroup(g);
@@ -2432,6 +2767,10 @@ export function Alerts() {
   // What one press of the bulk Acknowledge writes (R2-D8).
   const ackPlan = pressPlan(selectedGroups, selectedGroups, ACK_CAP);
   const ackOff = ackButtonOffReason(ackPlan);
+  // Every selected group has an acknowledge on its way: the press waits for
+  // the answer (walk 2026-11-23, Q3).
+  const ackInFlight =
+    selectedGroups.length > 0 && selectedGroups.every((g) => groupAck[groupKey(g)]?.state === 'pending');
 
   const toggleSelectAll = () => sel.toggleAll();
 
@@ -2543,66 +2882,171 @@ export function Alerts() {
     setCustomRange((saved.custom as CustomRange | null) ?? null);
   });
 
+  // The place of the page on Back (lib/pageScroll.ts).
+  const pageScrollRef = usePageScroll(
+    !!queue,
+    pageScrollKey(location.pathname, location.search, ['drawer']),
+  );
   return (
-    <div className="px-[22px] pb-[60px] pt-5">
-      {/* header */}
-      <div data-tour="alerts-header" className="mb-4 flex items-end gap-3.5">
-        <div>
-          <div className="flex items-baseline gap-3">
-            <div className="text-title">Alerts</div>
-            <Freshness at={lastUpdated} />
+    <div ref={pageScrollRef} className="px-6 pb-12 pt-5">
+      {/* header: the one title, one sentence with the counts of the window,
+          and the one write of the page at the right (design system). */}
+      <PageHeader
+        tour="alerts-header"
+        testId="alerts-header"
+        className="mb-4"
+        title="Alerts"
+        note={<Freshness at={lastUpdated} />}
+        actions={
+          // The scope of the sweep sits in a confirm that opens from the
+          // button (triage-13). The select beside the button read as a list
+          // filter, and the press started the sweep with no word of scope.
+          // The window stays the fixed 24 h (walk of 2026-11-23, Q4).
+          <div className="relative">
+            <Button
+              size="md"
+              onClick={() => setBulkAsk((v) => !v)}
+              disabled={triaging}
+              aria-expanded={bulkAsk}
+              icon={<Zap size={14} />}
+            >
+              Bulk Investigate
+              {/* The sweep reads its own window. The list filter above does
+                  not apply to it, so the button says which window it reads. */}
+              <span className="font-normal text-dim">· {SWEEP_WORDS}</span>
+            </Button>
+            {bulkAsk && !triaging && (
+              <span aria-hidden className="fixed inset-0 z-[39]" onClick={() => setBulkAsk(false)} />
+            )}
+            {bulkAsk && !triaging && (
+              <div
+                role="dialog"
+                aria-label="Bulk Investigate"
+                data-testid="bulk-ask"
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    setBulkAsk(false);
+                  }
+                }}
+                className="absolute right-0 top-[calc(100%+6px)] z-40 flex w-[340px] max-w-[calc(100vw-48px)] animate-fadeUp flex-col gap-3 rounded-panel border border-border-2 bg-surface-1 p-4 text-body shadow-palette"
+              >
+                <p data-testid="bulk-ask-scope" className="text-text-2">
+                  {bulkScopeSentence(triageFloor)}
+                </p>
+                <label className="flex flex-col gap-1 text-meta text-dim">
+                  Lowest severity
+                  <select
+                    value={triageFloor}
+                    onChange={(e) => setTriageFloor(e.target.value)}
+                    className="h-8 rounded-control border border-border-strong bg-surface-3 px-2.5 text-body text-text-2 focus:outline-none focus:ring-1 focus:ring-accent"
+                    title="The severity floor for Bulk Investigate. Select the lowest severity to investigate."
+                  >
+                    <option value="critical">Critical only</option>
+                    <option value="high">High and up</option>
+                    <option value="medium">Medium and up</option>
+                    <option value="low">Low and up</option>
+                  </select>
+                </label>
+                <div className="flex justify-end gap-2">
+                  <Button variant="quiet" onClick={() => setBulkAsk(false)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="primary"
+                    autoFocus
+                    onClick={() => {
+                      setBulkAsk(false);
+                      startTriage(undefined, triageFloor);
+                    }}
+                  >
+                    Start the sweep
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
-          <div className="mt-0.5 text-[13px] text-dim" title={truncated ? FLOOR_TITLE : undefined}>
+        }
+        sentence={
+          // No count while the first read is in flight: a dim bar of fixed
+          // width holds the place of the line (review 2026-12-06,
+          // triage-w5). A change of the window keeps the words "counting",
+          // because the line then names the window that loads.
+          !groups && loading && !error ? (
+            <PendingCount />
+          ) : !counted && !switchingWindow && error ? (
+            // A failed read states one sentence with no number and no dash.
+            // The line printed three long dashes, and each other list page
+            // states this sentence (review 2026-12-06, shell-y5).
+            <span data-testid="alerts-count-failed">soc-ai could not read the count.</span>
+          ) : switchingWindow ? (
+            // A change of the window states the window that loads, on one
+            // short line. The "counting" words and the loading line together
+            // wrapped to a second line at 1440 px, and the panel and the
+            // toolbar moved down by 20 px under the pointer (review
+            // 2026-12-06, triage-w4).
+            <span data-testid="alerts-switching" role="status" className="inline-flex h-5 items-center gap-1.5 align-top">
+              <Spinner size={11} />
+              {`Counting the ${filterTime === 'custom' ? 'custom' : filterTime} window`}
+              {!hideAcked && (
+                <span data-testid="alerts-acked-scope" className="text-dim">
+                  · acknowledged alerts included
+                </span>
+              )}
+            </span>
+          ) : (
+          <span title={truncated ? FLOOR_TITLE : undefined}>
             {num(untriaged)} untriaged · {floorOf(shown, 'detection')} ·{' '}
             {floorOf(totalEvents, 'event')} in window
             {/* What the counts hold: the Dashboard tile counts acknowledged
                 alerts, and this list hides them by default. One window read
                 9,598 on the tile and 1,877 here (dogfood 2026-11-17, AA6). */}
-            <span data-testid="alerts-acked-scope">
-              {hideAcked ? ' · acknowledged alerts hidden' : ' · acknowledged alerts included'}
-            </span>
+            {/* The lit toggle of the toolbar states that the list hides the
+                acknowledged alerts, so the line states the other state only.
+                The header, the toggle and the empty list stated it three
+                times (review 2026-12-06, shell-y6). */}
+            {!hideAcked && <span data-testid="alerts-acked-scope"> · acknowledged alerts included</span>}
+            {/* A muted rule leaves the list. The line states the count and
+                shows the rules on request (range walk 2026-11-22, w9). */}
+            {(showMuted || mutedHidden > 0) && (
+              <span data-testid="alerts-muted-scope">
+                {showMuted ? ' · muted rules included ' : ` · ${mutedHiddenWords(mutedHidden)} `}
+                <button
+                  type="button"
+                  onClick={() => setShowMuted((v) => !v)}
+                  className="text-accent hover:underline"
+                >
+                  {showMuted ? 'Hide the muted rules' : 'Show the muted rules'}
+                </button>
+              </span>
+            )}
             {/* The "+" alone is a mark somebody has to already know how to
-                read. This says what it means, once, on the line it modifies —
-                the numbers stay scannable and the sentence is there for the
-                analyst who wonders why the queue will not add up. */}
-            {truncated && counted && (
-              <span className="ml-1.5" style={{ color: '#f5a623' }}>
-                · more than the queue can show
-              </span>
-            )}
-            {switchingWindow && (
-              <span className="ml-1.5 inline-flex items-center gap-1.5 text-accent" role="status">
-                <Spinner size={11} /> Loading the {filterTime === 'custom' ? 'custom' : filterTime} window
-              </span>
-            )}
-          </div>
-        </div>
-        <div className="flex-1" />
-        <div className="flex items-center gap-0">
-          <select
-            value={triageFloor}
-            onChange={(e) => setTriageFloor(e.target.value)}
-            disabled={triaging}
-            className="rounded-l-control border border-r-0 border-border-strong bg-surface-3 px-2.5 py-2 text-[12.5px] text-dim focus:outline-none focus:ring-1 focus:ring-accent disabled:opacity-50"
-            title="The severity floor for Bulk Investigate. Select the lowest severity to investigate."
-          >
-            <option value="critical">Critical only</option>
-            <option value="high">High and up</option>
-            <option value="medium">Medium and up</option>
-            <option value="low">Low and up</option>
-          </select>
-          <button
-            onClick={() => startTriage(undefined, triageFloor)}
-            disabled={triaging}
-            className="flex items-center gap-1.5 rounded-r-control border border-border-strong bg-surface-3 px-[13px] py-2 text-[13px] font-semibold text-text hover:border-accent hover:bg-[#141b25] disabled:opacity-50"
-          >
-            <span className="flex" style={{ color: '#facc15' }}><Zap size={14} /></span> Bulk Investigate
-            {/* The sweep reads its own window. The list filter above does
-                not apply to it, so the button says which window it reads. */}
-            <span className="font-normal text-dim">· {SWEEP_WORDS}</span>
-          </button>
-        </div>
-      </div>
+                read. This says what it means, once, on the line it modifies. */}
+            {truncated && counted && <span className="ml-1.5 text-dim">· more than the queue can show</span>}
+          </span>
+          )
+        }
+      />
+
+      {/* The picture leads the page (owner rule): the volume of the window on
+          a time axis and the groups by verdict and by severity. The chart was
+          a panel of the Dashboard until the design refresh of 2026-11-22. It
+          counts the groups that this page read, so the time filter scopes
+          it. A press sets the filter of the list. */}
+      {/* The panel stays while the page reads another window, dimmed, so
+          the list under it does not move (triage-w4). */}
+      {groups && (
+        <AlertOutcomes
+          pending={switchingWindow}
+          groups={groups}
+          {...rangeBounds(filterTime, customRange)}
+          windowLabel={pageWindow(filterTime, customRange).label}
+          truncated={truncated}
+          showCount={false}
+          onVerdict={(v) => setFilterVerdicts([v])}
+          onSeverity={(sv) => setFilterSevs([sv])}
+        />
+      )}
 
       {/* The last Bulk Investigate that never started, kept beside the control
           that started it until the next attempt. Mutually exclusive with the
@@ -2611,18 +3055,11 @@ export function Alerts() {
       {triageError && (
         <div
           role="alert"
-          className="mb-3.5 flex items-start gap-2.5 rounded-card border px-3.5 py-2.5 text-[13px]"
-          style={{ borderColor: 'rgba(240,68,56,.35)', background: 'rgba(240,68,56,.08)' }}
+          className="mb-3.5 flex items-start gap-2.5 rounded-panel border border-danger/35 bg-danger/[0.08] px-4 py-2.5 text-body"
         >
           <span className="mt-px flex flex-shrink-0 text-danger"><Zap size={15} /></span>
           <div className="min-w-0 flex-1 break-words leading-[1.5] text-text-2">{triageError}</div>
-          <button
-            onClick={() => setTriageError(null)}
-            aria-label="Dismiss"
-            className="mt-px flex flex-shrink-0 text-dim hover:text-text"
-          >
-            <X size={14} />
-          </button>
+          <Button variant="quiet" onClick={() => setTriageError(null)} aria-label="Dismiss" icon={<X size={14} />} />
         </div>
       )}
 
@@ -2632,21 +3069,21 @@ export function Alerts() {
           by construction). */}
       {(triaging || acking || escalatingNames.length > 0) && (
         <div
-          className="relative mb-3.5 flex flex-col gap-2 overflow-hidden rounded-card border px-3.5 py-[11px]"
+          className="relative mb-3.5 flex flex-col gap-2 overflow-hidden rounded-panel border px-3.5 py-3"
           style={{ borderColor: 'rgba(75,139,245,.35)', background: 'linear-gradient(90deg,rgba(75,139,245,.10),rgba(75,139,245,.02))' }}
         >
           {triaging && (
-            <div className="absolute left-0 top-0 h-0.5 w-[40%] animate-scanline" style={{ background: 'linear-gradient(90deg,transparent,#4b8bf5,transparent)' }} />
+            <div className="absolute left-0 top-0 h-0.5 w-[40%] animate-scanline" style={{ background: 'linear-gradient(90deg,transparent,rgb(var(--accent)),transparent)' }} />
           )}
           {triaging && (
-            <div className="flex items-center gap-[13px]">
+            <div className="flex items-center gap-3">
               <Spinner size={15} />
-              <div data-testid="bulk-investigate-progress" className="text-[13px] font-semibold">
+              <div data-testid="bulk-investigate-progress" className="text-body font-semibold">
                 Bulk Investigate runs
                 {triageStatus?.severities?.length ? ` on ${triageStatus.severities.join(', ')}` : ''}
                 {triageSweep && <span className="font-normal text-dim"> · {SWEEP_WORDS}</span>}
               </div>
-              <div className="font-mono text-[12px] text-dim">
+              <div className="font-mono text-meta text-dim">
                 {(() => {
                   const s = triageStatus;
                   const done = s ? s.hunted + s.skipped + s.failed : 0;
@@ -2665,15 +3102,15 @@ export function Alerts() {
                   void stopAutoTriage().catch(() => {});
                 }}
                 title="Stop after the current investigation finishes"
-                className="flex items-center gap-1 rounded-[6px] border border-border-strong px-2 py-1 text-[11.5px] font-semibold text-dim hover:border-danger hover:text-danger"
+                className="flex items-center gap-1 rounded-control border border-border-strong px-2 py-1 text-meta font-semibold text-dim hover:border-danger hover:text-danger"
               >
                 <X size={12} /> Stop
               </button>
-              <div className="font-mono text-[12px] font-semibold text-accent">{pct}%</div>
+              <div className="font-mono text-meta font-semibold text-accent">{pct}%</div>
             </div>
           )}
           {acking && (
-            <div className="flex items-center gap-2.5 text-[13px]">
+            <div className="flex items-center gap-2.5 text-body">
               <Spinner size={14} />
               <span className="font-semibold text-text-2">
                 Security Onion acknowledges up to {plural(ackingAlertTotal, 'alert')} in {plural(ackingCount, 'group')}.
@@ -2681,7 +3118,7 @@ export function Alerts() {
             </div>
           )}
           {escalatingNames.length > 0 && (
-            <div className="flex items-center gap-2.5 text-[13px]" role="status">
+            <div className="flex items-center gap-2.5 text-body" role="status">
               <Spinner size={14} />
               <span className="min-w-0 break-words font-semibold text-text-2">
                 Security Onion opens cases for {escalatingNames.length === 1 ? escalatingNames[0] : plural(escalatingNames.length, 'group')}.
@@ -2702,7 +3139,12 @@ export function Alerts() {
           sticks for the height of the page and the toolbar keeps its layout. */}
       <div data-testid="alerts-toolbar" className={STICKY_SELECTION}>
       <ListToolbar
-        presets={TABS.map((t) => ({ id: t.id, label: t.label, count: t.count, active: view === t.id }))}
+        presets={TABS.filter((t) => !(authOff && t.id === 'mine')).map((t) => ({
+          id: t.id,
+          label: t.label,
+          count: t.count,
+          active: view === t.id,
+        }))}
         onPreset={(id) => {
           setView(id as ViewId);
           views.clearActive();
@@ -2713,18 +3155,45 @@ export function Alerts() {
         onDeleteView={views.onDeleteView}
         onSaveView={views.onSaveView}
         viewError={views.error}
-        saveViewUnavailable={views.unavailable}
-        trailing={
-          <>
-            {/* density toggle */}
-            <div className="flex overflow-hidden rounded-[7px] border border-border-2">
+        // With authentication off the control and its sentence do not show.
+        // Nobody on such a deployment can save a view (triage-13).
+        saveViewUnavailable={views.unavailable === AUTH_OFF ? null : views.unavailable}
+        viewsTrailing={
+          // The density toggle and the sort wrap as one group, on the row of
+          // the views. With a custom window the sort alone dropped to a line
+          // of its own, and then the group did (review 2026-12-05, triage-f9).
+          <div data-testid="alerts-view-controls" className="flex flex-none items-center gap-3">
+            {/* A filter that is on shows the accent selection state, the look
+                of the shared Toggle. Green said "healthy" (B2). The toggle
+                sits on the row of the views, 28 px tall as the chips there.
+                On the facet row it wrapped to a line of its own at 1100 px
+                with a custom window, and the first row of the list moved
+                down by 42 px (review round 3, T7). */}
+            <Button
+              size="md"
+              data-on={hideAcked || undefined}
+              // One toggle form in the lists: a secondary Button with
+              // aria-pressed, the accent border when on. A checkbox icon was
+              // a second form (review 2026-12-06, triage-x15).
+              aria-pressed={hideAcked}
+              onClick={() => {
+                setHideAcked((v) => !v);
+                views.clearActive();
+              }}
+              title="Hide acknowledged and escalated groups"
+            >
+              Hide acknowledged
+            </Button>
+            {/* density toggle. The density, the sort and its direction are
+                32 px tall at weight 500, the height of the filter controls.
+                They were 27, 29 and 26 px (review 2026-12-06, shell-y4). */}
+            <div data-testid="alerts-density" className="flex h-8 overflow-hidden rounded-control border border-border-2">
               <button
                 onClick={() => setDensity('comfortable')}
                 title="Comfortable"
                 aria-label="Comfortable density"
                 aria-pressed={density !== 'compact'}
-                className="flex items-center px-2 py-1.5"
-                style={{ color: density !== 'compact' ? '#e6e9ef' : '#7d8896', background: density !== 'compact' ? '#141b25' : 'transparent' }}
+                className={cn('flex items-center px-2', density !== 'compact' ? 'bg-surface-3 text-text' : 'text-faint')}
               >
                 <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
               </button>
@@ -2733,22 +3202,21 @@ export function Alerts() {
                 title="Compact"
                 aria-label="Compact density"
                 aria-pressed={density === 'compact'}
-                className="flex items-center border-l border-border-2 px-2 py-1.5"
-                style={{ color: density === 'compact' ? '#e6e9ef' : '#7d8896', background: density === 'compact' ? '#141b25' : 'transparent' }}
+                className={cn('flex items-center border-l border-border-2 px-2', density === 'compact' ? 'bg-surface-3 text-text' : 'text-faint')}
               >
                 <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><path d="M4 5h16M4 9h16M4 13h16M4 17h16M4 21h16" /></svg>
               </button>
             </div>
             {/* A real control. The line read "Sort sev ↓", the internal key
                 with no way to change it (prod review 2026-11-12, ui-core 11). */}
-            <div className="flex items-center gap-1.5 text-[12.5px] text-dim">
+            <div className="flex items-center gap-1.5 text-body text-dim">
               <label htmlFor="alerts-sort" className="flex-none">Sort</label>
               <select
                 id="alerts-sort"
                 data-testid="alerts-sort"
                 value={sort.key}
                 onChange={(e) => setSort({ key: e.target.value as SortKey, dir: 'desc' })}
-                className="rounded-control border border-border-2 bg-surface-1 px-1.5 py-1 text-[12.5px] font-semibold text-text"
+                className="h-8 rounded-control border border-border-2 bg-surface-1 px-1.5 text-body font-medium text-text"
               >
                 {(Object.keys(SORT_LABELS) as SortKey[]).map((k) => (
                   <option key={k} value={k}>
@@ -2762,13 +3230,16 @@ export function Alerts() {
                 onClick={() => setSort({ key: sort.key, dir: sort.dir === 'asc' ? 'desc' : 'asc' })}
                 aria-label={sort.dir === 'asc' ? 'Sort ascending. Select to sort descending.' : 'Sort descending. Select to sort ascending.'}
                 title={sort.dir === 'asc' ? 'Ascending' : 'Descending'}
-                className="flex h-[26px] w-[26px] items-center justify-center rounded-control border border-border-2 font-mono text-text hover:border-accent"
+                className="flex h-8 w-8 items-center justify-center rounded-control border border-border-2 font-mono text-text hover:border-accent"
               >
                 {sort.dir === 'asc' ? '↑' : '↓'}
               </button>
             </div>
-          </>
+          </div>
         }
+        // The narrow head row has two lines. The selection strip lies over
+        // it, so it is as tall (triage-x5).
+        selectionClassName={wideTable ? undefined : 'min-h-12'}
         selection={
           hasSelection
             ? {
@@ -2785,7 +3256,7 @@ export function Alerts() {
                       <>
                         <span className="font-mono text-accent">{selCount}</span> group{selCount !== 1 ? 's' : ''}
                         <span
-                          className="ml-1 text-[11.5px] font-normal text-faint"
+                          className="ml-1 text-meta font-normal text-faint"
                           title="The selected detections fired this many times in the current window. Acknowledge a group to cover every alert in it."
                         >
                           ({alertsInWindow.toLocaleString()} alert{alertsInWindow !== 1 ? 's' : ''} in window)
@@ -2803,7 +3274,7 @@ export function Alerts() {
                 ),
                 actions: (
                   <>
-                  <button
+                  <Button
                     onClick={() => {
                       // Map the selected STABLE group keys back to each group's CURRENT
                       // representative event id (fresh from the latest poll) — that id is
@@ -2818,16 +3289,21 @@ export function Alerts() {
                       sel.clear();
                       setSelEvents({});
                     }}
-                    className="flex items-center gap-1.5 rounded-[7px] border px-[11px] py-1.5 text-[12.5px] font-semibold text-[#cfe0ff]"
-                    style={{ background: 'rgba(75,139,245,.14)', borderColor: 'rgba(75,139,245,.4)' }}
+                    size="md"
+                    icon={<Zap size={13} />}
                   >
-                    <span className="flex" style={{ color: '#facc15' }}><Zap size={13} /></span> Bulk Investigate
-                  </button>
+                    Bulk Investigate
+                  </Button>
                   {/* The group actions render only with a group selected. With
                       events alone they returned early and did nothing, under a
                       bar that still offered them (RL1). */}
-                  {selectedGroups.length > 0 && (
-                  <button
+                  {/* With authentication off no session owns a group, and
+                      the owner controls do not show (triage-13). An assign
+                      here made a group that only the row Release can free
+                      (review 2026-12-06, parity-r2). */}
+                  {selectedGroups.length > 0 && !authOff && (
+                  <Button
+                    size="md"
                     onClick={() => {
                       if (!selectedGroups.length) return;
                       const blocked = demoBlocked(demo);
@@ -2860,13 +3336,13 @@ export function Alerts() {
                           setReloadKey((k) => k + 1);
                         });
                     }}
-                    className="rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-1.5 text-[12.5px] font-semibold text-text hover:border-accent"
                   >
                     Assign to me
-                  </button>
+                  </Button>
                   )}
                   {selectedGroups.length > 0 && (
-                  <button
+                  <Button
+                    size="md"
                     onClick={() => {
                       if (!selectedGroups.length) return;
                       const blocked = demoBlocked(demo);
@@ -2876,6 +3352,7 @@ export function Alerts() {
                       setAckingCount(n);
                       setAckingAlertTotal(ackPlan?.press ?? alertsInWindow);
                       setAcking(true);
+                      markAck(targets.map((g) => [g, 'pending']));
                       // allSettled: one group failing must not wipe the whole batch. Keep
                       // failed groups selected so the analyst can retry them.
                       Promise.allSettled(targets.map((g) => ackGroup(g, alertQuery)))
@@ -2895,6 +3372,18 @@ export function Alerts() {
                               failedIds.push(groupKey(targets[i]));
                             }
                           });
+                          // A group that wrote reads "Acknowledged". A group that
+                          // wrote nothing or failed leaves no mark. A timed-out
+                          // group keeps "Acknowledging" until the poll shows it.
+                          markAck(
+                            outcomes.flatMap((o, i): Array<[AlertGroup, GroupAckMark['state'] | null]> =>
+                              o.status === 'fulfilled'
+                                ? [[targets[i], ackWroteNothing(o.value) ? null : 'done']]
+                                : isRequestTimeout(o.reason)
+                                  ? []
+                                  : [[targets[i], null]],
+                            ),
+                          );
                           const failedGroups = failedIds.length;
                           // Clear only the groups that succeeded; retain failed ones for retry.
                           sel.select(failedIds);
@@ -2911,15 +3400,19 @@ export function Alerts() {
                         })
                         .finally(() => setAcking(false));
                     }}
-                    disabled={ackOff != null}
-                    title={ackOff ?? ackButtonTitle(ackPlan)}
-                    className="rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-1.5 text-[12.5px] font-semibold text-text enabled:hover:border-success-btn-border enabled:hover:text-success disabled:opacity-50"
+                    disabled={ackOff != null || ackInFlight}
+                    title={ackInFlight ? 'Security Onion has not answered the acknowledgement yet.' : ackOff ?? ackButtonTitle(ackPlan)}
+                    icon={ackInFlight ? <Spinner size={12} /> : undefined}
                   >
-                    {ackButtonLabel(selectedGroups.length, ackPlan)}
-                  </button>
+                    {ackInFlight
+                      ? `Acknowledging ${plural(selectedGroups.length, 'group')}`
+                      : ackButtonLabel(selectedGroups.length, ackPlan)}
+                  </Button>
                   )}
                   {selectedGroups.length > 0 && (
-                    <button
+                    <Button
+                      size="md"
+                      variant="danger"
                       onClick={() => {
                         const targets = selectedGroups;
                         askEscalate(targets, alertQuery, () => {
@@ -2929,14 +3422,13 @@ export function Alerts() {
                       }}
                       disabled={selectedGroups.every((g) => !!escalating[groupKey(g)])}
                       title="Open a Security Onion case for each alert in the selected groups"
-                      className="rounded-[7px] border px-[11px] py-1.5 text-[12.5px] font-semibold disabled:opacity-50"
-                      style={{ borderColor: 'rgba(240,68,56,.4)', background: 'rgba(240,68,56,.10)', color: '#fca5a5' }}
                     >
                       Escalate to cases
-                    </button>
+                    </Button>
                   )}
                   {looseEventIds.length > 0 && (
-                    <button
+                    <Button
+                      size="md"
                       disabled={ackingEvents}
                       onClick={async () => {
                         setAckingEvents(true);
@@ -2951,14 +3443,13 @@ export function Alerts() {
                           ? `One press acknowledges at most ${ACK_CAP} events. Press again for the other ${plural(looseEventIds.length - ACK_CAP, 'event')}.`
                           : undefined
                       }
-                      className="rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-1.5 text-[12.5px] font-semibold text-text hover:border-success-btn-border hover:text-success disabled:opacity-50"
                     >
                       {ackingEvents
                         ? 'Acknowledging'
                         : looseEventIds.length > ACK_CAP
                           ? `Acknowledge ${ACK_CAP} of ${plural(looseEventIds.length, 'event')}`
                           : `Acknowledge ${plural(looseEventIds.length, 'event')}`}
-                    </button>
+                    </Button>
                   )}
                   </>
                 ),
@@ -2967,6 +3458,7 @@ export function Alerts() {
         }
       >
         <TimeRangeFilter
+          utc
           value={filterTime}
           custom={customRange}
           onChange={(v, r) => {
@@ -3010,22 +3502,6 @@ export function Alerts() {
             views.clearActive();
           }}
         />
-        <button
-          onClick={() => {
-            setHideAcked((v) => !v);
-            views.clearActive();
-          }}
-          title="Hide acknowledged and escalated groups"
-          className="flex items-center gap-1.5 rounded-control border px-[11px] py-[7px] text-[12.5px] font-semibold transition-colors"
-          style={
-            hideAcked
-              ? { borderColor: 'rgba(34,197,94,.5)', background: 'rgba(34,197,94,.10)', color: '#4ade80' }
-              : { borderColor: '#1c232e', background: '#0b0e13', color: '#8b94a3' } // border-2 / surface-1 / dim
-          }
-        >
-          <Check size={12} />
-          Hide acknowledged
-        </button>
         {/* The deep-linked OQL filter, VISIBLE and dismissable. A list narrowed
             by an invisible filter reads as the whole network having only these
             detections — the chip is what keeps the narrowing honest. */}
@@ -3033,10 +3509,10 @@ export function Alerts() {
           <span
             data-testid="alerts-q-chip"
             title="The list shows only the detections that match this filter. Clear the filter to see every detection."
-            className="flex max-w-[420px] items-center gap-1.5 rounded-control border border-accent/40 bg-accent/10 px-[10px] py-[7px] text-[12px] text-accent"
+            className="flex max-w-[420px] items-center gap-1.5 rounded-control border border-accent/40 bg-accent/10 px-2.5 py-2 text-meta text-accent"
           >
             <Filter size={12} className="flex-none" />
-            <span className="min-w-0 break-all font-mono text-[11.5px]">{filterQ}</span>
+            <span className="min-w-0 break-all font-mono text-meta">{filterQ}</span>
             <button
               onClick={() => {
                 setFilterQ(null);
@@ -3060,23 +3536,30 @@ export function Alerts() {
       {/* Group-hunt (pivot) representative reason — a subtle 12px annotation
           attached beneath the context row, not a standalone strip (DESIGN Q4). */}
       {huntReason && (
-        <div className="-mt-2 mb-3.5 flex items-center gap-1.5 text-[12px] text-dim">
-          <span className="flex flex-shrink-0" style={{ color: '#a78bfa' }}><Sparkles size={12} /></span>
+        <div className="-mt-2 mb-3.5 flex items-center gap-1.5 text-meta text-dim">
+          <span className="flex flex-shrink-0 text-faint"><Sparkles size={12} /></span>
           <span className="min-w-0 break-words">{huntReason}</span>
-          <button
-            onClick={() => setHuntReason(null)}
-            className="flex-shrink-0 text-faint hover:text-text"
-          >
+          <Button variant="quiet" onClick={() => setHuntReason(null)}>
             Clear
-          </button>
+          </Button>
         </div>
       )}
 
       {/* table */}
-      <div className="overflow-x-auto overflow-y-hidden rounded-card border border-border bg-surface-1">
+      {/* While the page reads another window, the rows of the earlier
+          window dim as the chart does. They stood at full strength under
+          the title of the new window (review 2026-12-06, triage-x14). */}
+      <div
+        data-testid="alerts-table"
+        aria-busy={switchingWindow || undefined}
+        className={cn(
+          'overflow-x-auto overflow-y-hidden rounded-panel border border-border bg-surface-1 transition-opacity duration-150',
+          switchingWindow && 'opacity-50',
+        )}
+      >
         {/* header */}
         <div
-          className="grid items-center gap-2 border-b border-border bg-surface-2 px-3.5 py-[9px] text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint"
+          className="grid items-center gap-2 border-b border-border bg-surface-2 px-3.5 py-2 text-micro font-semibold uppercase tracking-caps text-faint"
           style={{ gridTemplateColumns: grid, minWidth: gridMinWidth }}
         >
           <div className="flex items-center">
@@ -3085,53 +3568,74 @@ export function Alerts() {
           <div className={hdrCls('detection')} onClick={() => toggleSort('detection')}>
             Detection{caret('detection')}
           </div>
-          <div className={hdrCls('sev')} onClick={() => toggleSort('sev')}>
-            Severity{caret('sev')}
-          </div>
-          <div className={hdrCls('verdict')} onClick={() => toggleSort('verdict')}>
-            soc-ai verdict{caret('verdict')}
-          </div>
-          <div className={`text-right ${hdrCls('conf')}`} onClick={() => toggleSort('conf')}>
-            Conf{caret('conf')}
-          </div>
-          {wideTable && <div>Owner</div>}
+          {wideTable ? (
+            <>
+              <div className={hdrCls('sev')} onClick={() => toggleSort('sev')}>
+                Severity{caret('sev')}
+              </div>
+              <div className={hdrCls('verdict')} onClick={() => toggleSort('verdict')}>
+                soc-ai verdict{caret('verdict')}
+              </div>
+            </>
+          ) : (
+            // The narrow row stacks the severity over the verdict. The head
+            // keeps the two sorts.
+            <div data-testid="alerts-head-sev-verdict" className="flex flex-col">
+              <span className={hdrCls('sev')} onClick={() => toggleSort('sev')}>
+                Severity{caret('sev')}
+              </span>
+              <span className={hdrCls('verdict')} onClick={() => toggleSort('verdict')}>
+                soc-ai verdict{caret('verdict')}
+              </span>
+            </div>
+          )}
+          {wideTable && (
+            <div className={`text-right ${hdrCls('conf')}`} onClick={() => toggleSort('conf')}>
+              Conf{caret('conf')}
+            </div>
+          )}
+          {wideTable && !authOff && <div>Owner</div>}
           <div className={`text-right ${hdrCls('latest')}`} onClick={() => toggleSort('latest')}>
             Last seen{caret('latest')}
           </div>
-          {wideTable && <TagsHeader />}
+          {wideTable && <TagsHeader className="pl-3" />}
           <div />
         </div>
 
-        {loading && !groups && <LoadingState label="Loading detections" />}
+        {loading && !groups && <SkeletonRows label="Loading detections" />}
         {/* A filter the server refused is the analyst's to fix, not an outage.
             The generic card hid the reason under Details and offered a Retry
             that sent the same 400 again (P7, RL8). */}
         {badFilter && error && (
           <div
             role="alert"
-            className="m-3 flex flex-col items-center gap-2 rounded-card border border-[rgba(245,166,35,.35)] bg-[rgba(245,166,35,.06)] px-4 py-6 text-center"
+            className="m-3 flex flex-col items-center gap-2 rounded-panel bg-warn/[0.06] px-4 py-6 text-center"
           >
-            <div className="text-[13.5px] font-semibold text-text">
+            <div className="text-body font-semibold text-text">
               {error instanceof ApiError && error.reason === 'query_rejected'
                 ? 'The grid rejected the filter'
                 : 'The filter is not valid'}
             </div>
-            <div className="max-w-[560px] break-words text-[12.5px] leading-[1.6] text-text-2">{error.message}</div>
-            <div className="text-[12px] text-faint">Correct the filter or clear its chip. The list does not refresh until then.</div>
+            <div className="max-w-[560px] break-words text-body leading-[1.6] text-text-2">{error.message}</div>
+            <div className="text-meta text-faint">Correct the filter or clear its chip. The list does not refresh until then.</div>
           </div>
         )}
         {/* The card's own remedy is "retry shortly" — so give it something to
             click. Without onRetry, acting on that advice meant reloading the
             whole page, while the Dashboard's card for the same outage has had a
             Retry button all along. */}
-        {error && !badFilter && <div className="p-3"><ErrorState error={error} onRetry={refetch} /></div>}
+        {error && !badFilter && (
+          <div className="p-3">
+            <ErrorState error={error} onRetry={refetch} label="the alerts" reason={wideWindowReason(error, filterTime, customRange)} />
+          </div>
+        )}
         {/* Rows from the last good read stay on screen while the grid does not
             answer. "updated 1m ago" alone did not say that the rows are old
             (RL12), so name the time of the read. */}
         {groups && lastUpdated != null && !badFilter && (failCount > 0 || (error && !loading)) && (
           <div
             role="status"
-            className="mx-3 mt-2 rounded-card border border-[rgba(245,166,35,.35)] bg-[rgba(245,166,35,.06)] px-3 py-1.5 text-[12px] text-text-2"
+            className="mx-3 mt-2 flex items-center gap-2 px-1 py-1.5 text-meta text-text-2"
           >
             Showing the last good read from {readTime(lastUpdated)}. The grid did not answer.
           </div>
@@ -3140,47 +3644,49 @@ export function Alerts() {
           <div
             role="status"
             data-testid="alerts-widened"
-            className="mx-3 mt-2 rounded-card border border-border-faint bg-surface-2 px-3 py-1.5 text-[12px] text-text-2"
+            className="mx-3 mt-2 px-1 py-1.5 text-meta text-text-2"
           >
             The last {windowWords(widenedFrom)} held no open detection. The list shows the last{' '}
             {windowWords(filterTime)}.
           </div>
         )}
         <GridGapStrip range={filterTime} custom={customRange} className="mx-3 mt-2" />
+        {/* The one empty state of every list (review 2026-12-05, shell-f11). */}
         {isEmpty && (
-          <div
-            className="px-4 py-10 text-center text-[13px] text-faint"
-            data-empty-reason={emptyReason?.reason ?? 'unchecked'}
-          >
-            <div>
-              {emptySentence({
-                view,
-                sevs: filterSevs,
-                verdicts: filterVerdicts,
-                q: filterQ,
-                hideAcked,
-                widest: filterTime === WIDEST_RANGE,
-              })}
-            </div>
-            {/* Only when the backend has something to add. `not_empty` means the
-                feed did match events in this window, so the screen is empty
-                because of the filters above it, which the sentence already says. */}
-            {emptyReason && emptyReason.reason !== 'not_empty' && emptyReason.hint ? (
-              <div className="mx-auto mt-2 max-w-xl">{emptyReason.hint}</div>
-            ) : null}
-            {/* The way out, as a control. "Widen the time range" pointed at a
-                filter bar and offered nothing to press (dogfood 2026-10-06). */}
-            {offer?.range && (
-              <button
-                type="button"
-                data-testid="alerts-widen"
-                onClick={() => chooseWindow(offer.range!)}
-                className="mt-3 rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-[12px] font-semibold text-text-2 hover:border-accent hover:text-text"
-              >
-                Show the last {windowWords(offer.range)}
-                {offer.count != null ? ` · ${plural(offer.count, 'detection')}` : ''}
-              </button>
-            )}
+          <div data-empty-reason={emptyReason?.reason ?? 'unchecked'}>
+            <EmptyState
+              action={
+                // The way out, as a control. "Widen the time range" pointed at
+                // a filter bar and offered nothing to press (dogfood 2026-10-06).
+                offer?.range ? (
+                  // The one way forward, as a framed control (triage-y8).
+                  <Button data-testid="alerts-widen" variant="secondary" onClick={() => chooseWindow(offer.range!)}>
+                    Show the last {windowWords(offer.range)}
+                    {offer.count != null ? ` · ${plural(offer.count, 'detection')}` : ''}
+                  </Button>
+                ) : undefined
+              }
+            >
+              <div>
+                {emptySentence({
+                  view,
+                  sevs: filterSevs,
+                  verdicts: filterVerdicts,
+                  q: filterQ,
+                  hideAcked,
+                })}
+              </div>
+              {/* Only when the backend has something to add. `not_empty` means
+                  the feed did match events in this window, so the screen is
+                  empty because of the filters above it, which the sentence
+                  already says. */}
+              {/* A quiet grid adds no fact: the sentence above states the
+                  empty window, and the hint stated it a fourth time
+                  (review 2026-12-06, shell-y6). */}
+              {emptyReason && emptyReason.reason !== 'not_empty' && emptyReason.reason !== 'quiet' && emptyReason.hint ? (
+                <div className="mt-1">{emptyReason.hint}</div>
+              ) : null}
+            </EmptyState>
           </div>
         )}
 
@@ -3193,12 +3699,12 @@ export function Alerts() {
           const kbFocused = rowIdx === focusedIndex;
           const threat = isThreatRow(g);
           const reason = rowReason(g);
-          const flow = rowFlow(g);
+          const flow = rowFlow(g, { filtered: !!filterQ });
           const later = laterRun(g);
           const countChip =
             g.count > 1 ? (
               <span
-                className="ml-0.5 whitespace-nowrap font-mono text-[10.5px] font-normal text-faint"
+                className="ml-0.5 whitespace-nowrap font-mono text-micro font-normal text-faint"
                 title={`This detection fired ${g.count.toLocaleString()} times in the window. Expand the row to see each event.`}
               >
                 ×{g.count.toLocaleString()}
@@ -3222,7 +3728,7 @@ export function Alerts() {
                   }}
                   title={`Assigned to ${owner}. Select to release it.`}
                   aria-label={`Release ${g.name}`}
-                  className="flex h-[25px] w-[25px] items-center justify-center rounded-full border border-border-strong bg-[#1a2330] text-[9.5px] font-bold text-[#b9c2cf] hover:border-danger hover:text-danger"
+                  className="flex h-[25px] w-[25px] items-center justify-center rounded-full border border-border-strong bg-surface-3 text-micro font-semibold text-text-2 hover:border-accent hover:text-text"
                 >
                   {toInitials(owner)}
                 </button>
@@ -3234,7 +3740,7 @@ export function Alerts() {
                   }}
                   title="Assign to me"
                   aria-label={`Assign ${g.name} to me`}
-                  className="flex h-[25px] w-[25px] items-center justify-center rounded-full border-[1.5px] border-dashed border-border-strong text-[14px] leading-none text-faint hover:border-accent hover:text-accent"
+                  className="flex h-[25px] w-[25px] items-center justify-center rounded-full border-[1.5px] border-dashed border-border-strong text-body leading-none text-faint hover:border-accent hover:text-accent"
                 >
                   +
                 </button>
@@ -3255,14 +3761,12 @@ export function Alerts() {
                 <>
                   <HandledChip
                     count={g.ackedCount}
-                    icon={<Check size={9} strokeWidth={2.5} />}
-                    colour={{ borderColor: 'rgba(34,197,94,.35)', background: 'rgba(34,197,94,.08)', color: '#4ade80' }}
+                    short={(n) => `${n} acknowledged`}
                     known={(n) => `${n} acknowledged`}
                   />
                   <HandledChip
                     count={g.escalatedCount}
-                    icon={<ArrowUpRight size={9} strokeWidth={2.5} />}
-                    colour={{ borderColor: 'rgba(251,146,60,.35)', background: 'rgba(251,146,60,.08)', color: '#fb923c' }}
+                    short={(n) => `${n} on a case`}
                     // "1 escalated." read as a sentence with no noun (V3).
                     known={(n) => `${alertsAre(n)} on a case`}
                     cases={g.cases}
@@ -3271,8 +3775,7 @@ export function Alerts() {
                     <span
                       data-testid="counts-unknown"
                       title={COUNTS_UNKNOWN}
-                      className="inline-flex flex-shrink-0 cursor-help items-center rounded-chip border px-[5px] py-[2px] text-[10px] font-semibold"
-                      style={{ borderColor: 'rgba(148,163,184,.32)', background: 'rgba(148,163,184,.08)', color: '#94a3b8' }}
+                      className="inline-flex flex-shrink-0 cursor-help items-center text-meta text-faint"
                     >
                       uncounted
                     </span>
@@ -3280,6 +3783,17 @@ export function Alerts() {
                 </>
               }
             />
+          );
+          const hasWho = !!(flow.src || flow.dst || g.host || (g.siblingCount ?? 0) > 0);
+          // A narrow row folds the count, the owner and the tags into the
+          // detection cell, at the end of the line of the flow. On a line of
+          // their own they made each row 24 px taller, and at 1100 by 800 px
+          // one full row showed under the chart (review round 3, T7).
+          const folded = wideTable ? null : (
+            <span data-testid="alert-folded" className="contents">
+              {!authOff && ownerCell}
+              {tagsCell}
+            </span>
           );
           return (
             <div
@@ -3300,11 +3814,10 @@ export function Alerts() {
                 }`}
                 style={{ gridTemplateColumns: grid, minWidth: gridMinWidth, padding: rowPad }}
               >
-                {/* A true positive row: a bar at the left edge. The shield mark
-                    beside the name carries the same fact in a shape. */}
-                {threat && !kbFocused && (
-                  <span className="pointer-events-none absolute inset-y-0 left-0 w-[3px] bg-danger" aria-hidden="true" />
-                )}
+                {/* A true positive row has one red mark: the verdict chip. The
+                    red bar at the left edge and the red shield made three
+                    (triage-11). The shield stays as the mark in a shape, in a
+                    neutral colour. */}
                 {/* keyboard-focus accent bar (E2.5) */}
                 {kbFocused && (
                   <span className="pointer-events-none absolute inset-y-0 left-0 w-[3px] bg-accent" aria-hidden="true" />
@@ -3342,8 +3855,8 @@ export function Alerts() {
                     the tags column, so every name starts at the same x. The
                     whole name shows and wraps. A middle cut hid the words
                     that tell two rules apart (owner, 2026-10-07). */}
-                <div data-testid="alert-title-cell" className="flex min-w-0 items-start gap-[9px]">
-                  <span className="mt-[3px] flex flex-none text-faint transition-transform" style={{ transform: isExp ? 'rotate(90deg)' : 'rotate(0deg)' }}>
+                <div data-testid="alert-title-cell" className="flex min-w-0 items-start gap-2">
+                  <span className="mt-1 flex flex-none text-faint transition-transform" style={{ transform: isExp ? 'rotate(90deg)' : 'rotate(0deg)' }}>
                     <ChevronRight size={13} />
                   </span>
                   <div className="flex min-w-0 flex-1 flex-col gap-px">
@@ -3353,7 +3866,7 @@ export function Alerts() {
                         count to the folded line. */}
                     <div
                       data-testid="alert-name-box"
-                      className={`min-w-0 whitespace-normal break-words text-[13.5px] leading-[1.4] ${
+                      className={`min-w-0 whitespace-normal break-words text-body leading-[1.4] ${
                         threat ? 'font-semibold' : 'font-medium'
                       }`}
                     >
@@ -3364,14 +3877,29 @@ export function Alerts() {
                           data-testid="threat-mark"
                           role="img"
                           aria-label="True positive"
-                          className="mr-1 inline-block align-[-2px] text-danger"
+                          className="mr-1 inline-block align-[-2px] text-text-2"
                         />
                       )}
                       <span data-testid="alert-name">{g.name}</span>
+                      {g.muted && (
+                        <>
+                          {' '}
+                          <span
+                            data-testid="alert-muted"
+                            title="An operator muted this rule. soc-ai hides its alerts and writes nothing to Security Onion."
+                            className="inline-flex items-center rounded-chip bg-surface-3 px-1.5 align-[1px] text-meta font-normal text-text-2"
+                          >
+                            Muted
+                          </span>
+                        </>
+                      )}
                       {/* A space before the count: the line may break there.
                           With no space the count held on to the last word,
                           and a name that fit its line wrapped one word. */}
-                      {wideTable && countChip && <> {countChip}</>}
+                      {/* The count stays beside the name at both widths. The
+                          narrow row put it after the Same flow chip, away from
+                          the name it counts (review 2026-12-06, triage-x8). */}
+                      {countChip && <> {countChip}</>}
                     </div>
                     {/* The reason: the headline of the run behind the verdict.
                         The whole sentence shows and wraps. A two-line clip
@@ -3379,18 +3907,50 @@ export function Alerts() {
                     {reason && (
                       <div
                         data-testid="alert-reason"
-                        className={`min-w-0 break-words text-[12px] leading-[1.45] ${
+                        className={`min-w-0 break-words text-meta leading-[1.45] ${
                           threat ? 'text-text-2' : 'text-faint'
                         }`}
                       >
                         {reason}
                       </div>
                     )}
+                    {/* A start that failed, until the next attempt (triage-2). */}
+                    {startFailed[gk] && (
+                      <div
+                        role="alert"
+                        data-testid={`start-failed-${g.id}`}
+                        className="flex min-w-0 items-start gap-1.5 text-meta text-text-2"
+                      >
+                        {/* A failed write is red (review N7). Amber is for a
+                            wait. The icon sits on the first line of the text. */}
+                        <AlertTriangle
+                          size={12}
+                          data-testid="start-failed-icon"
+                          className="mt-0.5 flex-none text-danger"
+                          aria-hidden
+                        />
+                        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                          <span className="min-w-0 break-words">{startFailed[gk].lead}</span>
+                          {startFailed[gk].detail && (
+                            <span className="min-w-0 break-words text-dim">{startFailed[gk].detail}</span>
+                          )}
+                          <Button
+                            variant="quiet"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              startFailed[gk].retry();
+                            }}
+                          >
+                            Try again
+                          </Button>
+                        </span>
+                      </div>
+                    )}
                     {/* A later investigation that disagrees with the pill. */}
                     {later && (
                       <div
                         data-testid="alert-later"
-                        className="min-w-0 break-words text-[11.5px] leading-[1.45] text-dim"
+                        className="min-w-0 break-words text-meta leading-[1.45] text-dim"
                       >
                         {later.text}{' '}
                         <button
@@ -3399,7 +3959,7 @@ export function Alerts() {
                             e.stopPropagation();
                             openDrawer(later.invId);
                           }}
-                          className="font-semibold text-accent hover:underline"
+                          className="font-medium text-accent hover:underline"
                         >
                           Open it
                         </button>
@@ -3409,10 +3969,16 @@ export function Alerts() {
                         other sources the group holds, and the machine. The row
                         showed none of it until it was expanded (dogfood
                         2026-10-06, W3). A host log has no flow, and says so. */}
-                    {(flow.src || flow.dst || g.host || (g.siblingCount ?? 0) > 0) && (
-                      <div data-testid="group-who" className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[10.5px] text-faint">
-                        {flow.src || flow.dst ? (
-                          <FlowBadge src={flow.src ?? undefined} dst={flow.dst ?? undefined} className="text-[10.5px]" />
+                    {hasWho && (
+                      <div data-testid="group-who" className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-meta text-faint">
+                        {/* A flow with no source shows its destination alone.
+                            A dash for the source read as debug output (triage-12). */}
+                        {flow.src ? (
+                          <FlowBadge src={flow.src} dst={flow.dst ?? undefined} />
+                        ) : flow.dst ? (
+                          <span data-testid="flow-dst-only" className="min-w-0 break-all font-mono text-text-2">
+                            {flow.dst}
+                          </span>
                         ) : null}
                         {(g.srcCount ?? 0) > 1 && (
                           <span
@@ -3422,9 +3988,19 @@ export function Alerts() {
                             +{(g.srcCount ?? 1) - 1}
                           </span>
                         )}
-                        {g.host && (
+                        {/* The sensor, when it is not the destination already
+                            named. */}
+                        {g.host && (!flow.src && flow.dst ? flow.dst !== g.host : true) && (
                           <span className="min-w-0 break-all">
-                            {flow.src || flow.dst ? `· on ${g.host}` : `on ${g.host} · host log`}
+                            {flow.src || flow.dst ? (
+                              <>
+                                · on <span className="font-mono">{g.host}</span>
+                              </>
+                            ) : (
+                              <>
+                                on <span className="font-mono">{g.host}</span> · host log
+                              </>
+                            )}
                           </span>
                         )}
                         {/* The other detections on this flow (R2-I9, R2-D9). */}
@@ -3438,23 +4014,26 @@ export function Alerts() {
                             onOpen={openDrawer}
                           />
                         )}
+                        {folded}
                       </div>
                     )}
-                    {/* A narrow row: the count, the owner and the tags. */}
-                    {!wideTable && (
-                      <div data-testid="alert-folded" className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
-                        {countChip}
-                        {ownerCell}
-                        {tagsCell}
-                      </div>
+                    {/* A row with no flow and no host holds the folded
+                        chips on a line of their own. */}
+                    {folded && !hasWho && (
+                      <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">{folded}</div>
                     )}
                   </div>
                 </div>
-                <div><SeverityTag sev={g.sev} /></div>
+                {wideTable && <div><SeverityTag sev={g.sev} /></div>}
                 {/* flex-wrap (not overflow-hidden): the E2.3 StateChip drops to
                     a second line in this fixed-width cell rather than clipping
                     at the column edge ("OWN…", "IN REV…"). */}
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  {!wideTable && (
+                    <div data-testid={`alert-sev-${g.id}`} className="w-full">
+                      <SeverityTag sev={g.sev} />
+                    </div>
+                  )}
                   {g.triaging ? (
                     // Clickable so the analyst can open the LIVE investigation
                     // straight from the grid (invId now points at the running run).
@@ -3466,10 +4045,13 @@ export function Alerts() {
                         if (g.invId) openDrawer(g.invId);
                       }}
                       title={g.invId ? 'Open the in-progress investigation' : undefined}
-                      className="inline-flex items-center gap-1.5 rounded-chip border border-[rgba(251,191,36,.35)] bg-[rgba(251,191,36,.10)] px-2 py-[3px] text-[11px] font-semibold text-[#fbbf24] enabled:hover:bg-[rgba(251,191,36,.18)] disabled:cursor-default"
+                      className="inline-flex rounded-chip enabled:hover:opacity-90 disabled:cursor-default"
                     >
-                      <Spinner size={10} color="#fbbf24" />
-                      Investigating
+                      {/* A job in progress is info, with the dot that pulses.
+                          Amber is for a step that waits on the analyst. */}
+                      <UiStateChip tone="info" pulse className="whitespace-nowrap">
+                        Investigating
+                      </UiStateChip>
                     </button>
                   ) : g.fallback ? (
                     // Pipeline fallback (E1.2): the standing verdict came from a
@@ -3484,7 +4066,7 @@ export function Alerts() {
                         if (g.invId) openDrawer(g.invId);
                       }}
                       title="The investigation of the standing verdict failed. Open the investigation and run it again."
-                      className="flex min-w-0 items-center rounded-pill text-left enabled:hover:opacity-90 disabled:cursor-default"
+                      className="flex min-w-0 items-center rounded-chip text-left enabled:hover:opacity-90 disabled:cursor-default"
                     >
                       <PipelineErrorChip />
                     </button>
@@ -3504,14 +4086,25 @@ export function Alerts() {
                       // The text stacks under the chip. Beside the chip it
                       // printed over the confidence (ui-core 11).
                       data-testid="inherited-pill"
-                      className="group/inh flex min-w-0 max-w-full flex-col items-start gap-0.5 rounded-pill text-left enabled:hover:opacity-90 disabled:cursor-default"
+                      className="group/inh flex min-w-0 max-w-full flex-col items-start gap-0.5 rounded-chip text-left enabled:hover:opacity-90 disabled:cursor-default"
                     >
                       <VerdictPill verdict={pill.verdict} conf={pill.conf} inherited showConf={false} showInherited={false} />
-                      <span className="flex min-w-0 max-w-full items-center gap-0.5 flex-wrap font-mono text-[10.5px] text-faint group-enabled/inh:group-hover/inh:text-accent">
+                      <span className="flex min-w-0 max-w-full items-center gap-0.5 flex-wrap text-meta text-faint group-enabled/inh:group-hover/inh:text-accent">
                         <span className="min-w-0 break-words">
-                          · inherited{pill.when ? ` ${pill.when}` : ''}
+                          · inherited
+                          {/* The age holds the UTC time in its hover, as
+                              every relative age does (review round 3, T4). */}
+                          {pill.when && (
+                            <>
+                              {' '}
+                              {pill.at ? (
+                                <RelTime testId={`inherited-age-${g.id}`} iso={pill.at} text={pill.when} />
+                              ) : (
+                                pill.when
+                              )}
+                            </>
+                          )}
                         </span>
-                        {pill.invId && <ArrowUpRight size={10} className="flex-shrink-0" />}
                       </span>
                     </button>
                   ) : pill.invId && pill.invId !== g.invId ? (
@@ -3524,7 +4117,7 @@ export function Alerts() {
                         if (pill.invId) openDrawer(pill.invId);
                       }}
                       title={pill.title}
-                      className="flex min-w-0 items-center rounded-pill text-left hover:opacity-90"
+                      className="flex min-w-0 items-center rounded-chip text-left hover:opacity-90"
                     >
                       <VerdictPill verdict={pill.verdict} conf={pill.conf} inherited={false} showConf={false} showInherited={false} />
                     </button>
@@ -3535,6 +4128,21 @@ export function Alerts() {
                       the window verdict as a chip when the pill shows something
                       else. The row said "False positive" over a group that held
                       a true positive (dogfood 2026-10-06, S5). */}
+                  {/* A narrow row has no Conf column. The confidence sits
+                      beside the verdict chip, and wraps under it when the
+                      chip is wide (review round 3, T7). */}
+                  {!wideTable && !g.triaging && (() => {
+                    const conf = rowConf(g);
+                    return conf == null ? null : (
+                      <span
+                        data-testid={`alert-conf-${g.id}`}
+                        title="The confidence of the verdict"
+                        className="font-mono text-meta tabular-nums text-dim"
+                      >
+                        {conf.toFixed(2)}
+                      </span>
+                    );
+                  })()}
                   {!g.triaging && <VerdictMix g={g} shown={g.fallback ? null : pill.verdict} onOpen={openDrawer} />}
                   {!g.triaging &&
                     (() => {
@@ -3548,7 +4156,7 @@ export function Alerts() {
                             openDrawer(hint.invId);
                           }}
                           title={hint.title}
-                          className="font-mono text-[10.5px] font-semibold text-warn hover:underline"
+                          className="text-meta text-dim hover:text-accent hover:underline"
                         >
                           {hint.text}
                         </button>
@@ -3562,18 +4170,25 @@ export function Alerts() {
                       shown once a rule has an owner — an unassigned rule renders no
                       chip here (the dashed "+" in the Owner cell is the affordance). */}
                   {g.owner && <StateChip state={g.state} />}
+                  {groupAck[gk] && <GroupAckChip state={groupAck[gk].state} />}
                 </div>
-                <div className="text-right font-mono text-[12px] text-dim">
-                  {(() => {
-                    const conf = rowConf(g);
-                    return conf != null ? conf.toFixed(2) : '—';
-                  })()}
+                {wideTable && (
+                  <div className="text-right font-mono text-meta text-dim">
+                    {(() => {
+                      const conf = rowConf(g);
+                      return conf != null ? conf.toFixed(2) : '—';
+                    })()}
+                  </div>
+                )}
+                {wideTable && !authOff && ownerCell}
+                <div className="text-right font-mono text-body font-medium text-text-2">
+                  {/* One age form in both lists: ago() of the newest alert, as
+                      the Investigations row prints. The label of the server
+                      read "93d" beside "3mo ago" there. The hover keeps the
+                      UTC time (review 2026-12-06, triage-x11). */}
+                  <RelTime testId="alert-last-seen" iso={g.latestTs} text={g.latestTs ? undefined : g.latest || '—'} />
                 </div>
-                {wideTable && ownerCell}
-                <div className="text-right font-mono text-[12.5px] font-medium text-text-2">
-                  <RelTime testId="alert-last-seen" iso={g.latestTs} text={g.latest || '—'} />
-                </div>
-                {wideTable && tagsCell}
+                {wideTable && <div className="min-w-0 pl-3">{tagsCell}</div>}
                 {/* flex-wrap keeps the action pills INSIDE this cell: when an
                     owned row shows all three (Review/Done/Open report) the
                     overflow wraps to a second line below, never left into the
@@ -3581,108 +4196,131 @@ export function Alerts() {
                     can't break mid-word. */}
                 <div
                   data-tour={rowIdx === 0 ? 'alerts-row-actions' : undefined}
-                  className="flex flex-wrap items-center justify-end gap-1.5"
+                  className="flex flex-col items-end gap-1"
                 >
-                  {/* Wave 2 Task 7: Detection tuning now lives in the Operate
-                      hub, but noise NOMINATIONS still start here — an analyst
-                      staring at a noisy group needs a way there without
-                      hunting through the nav. Quiet (text only, no border/
-                      background) so it doesn't compete with the row's real
-                      triage actions below; once per GROUP row, not per event
-                      (lives here, not inside the expanded event map). */}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      navigate('/config#detection-tuning');
-                    }}
-                    title="Open Detection tuning"
-                    className="inline-flex items-center whitespace-nowrap text-[11px] font-semibold text-dim hover:text-accent"
-                  >
-                    Tune rule
-                  </button>
-                  {/* E2.3 triage-state actions: only on an OWNED row. "Review"
-                      moves owned → in_review; "Done" marks it done (from owned or
-                      in_review); the owner avatar in the Owner cell releases it.
-                      Hidden entirely on an unassigned row (assign first). */}
-                  {g.owner && g.state !== 'in_review' && g.state !== 'done' && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setTriage(g, 'in_review');
-                      }}
-                      aria-label="Mark in review"
-                      title="Mark this detection as in review"
-                      className="inline-flex items-center whitespace-nowrap rounded-badge border border-amber-400/40 bg-amber-400/10 px-[9px] py-[3px] font-sans text-[11px] font-semibold text-amber-300 hover:brightness-125"
-                    >
-                      Review
-                    </button>
-                  )}
-                  {g.owner && g.state !== 'done' && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setTriage(g, 'done');
-                      }}
-                      aria-label="Mark done"
-                      title="Mark this detection's triage as done"
-                      className="inline-flex items-center whitespace-nowrap rounded-badge border border-emerald-400/40 bg-emerald-400/10 px-[9px] py-[3px] font-sans text-[11px] font-semibold text-emerald-300 hover:brightness-125"
-                    >
-                      Done
-                    </button>
-                  )}
-                  {/* E2.1: the last re-run failed — offer an explicit RETRY that
-                      re-investigates the group's representative event (reuses the
-                      existing hunt path), so the analyst can act without opening
-                      the stale report first. Only when there IS a failed retry and
-                      no live run in flight. */}
-                  {g.lastAttempt && !g.triaging && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        huntGroup(g);
-                      }}
-                      disabled={!!huntGroupPending[gk]}
-                      aria-label="Retry investigation"
-                      title="The newest investigation failed. Investigate the representative event again."
-                      className="inline-flex items-center gap-1 whitespace-nowrap rounded-badge border px-[9px] py-[3px] font-sans text-[11px] font-semibold disabled:opacity-50"
-                      style={{ borderColor: 'rgba(239,68,68,.4)', background: 'rgba(239,68,68,.08)', color: '#f87171' }}
-                    >
-                      {huntGroupPending[gk] ? <Spinner size={11} color="#f87171" /> : <Zap size={11} />}
-                      Retry
-                    </button>
-                  )}
+                  {/* The main control of the row comes first, at the same x on
+                      every row: Open investigation, or Investigate. The other
+                      controls sit under it, quiet (triage-12). */}
                   {g.invId || g.triaging ? (
-                    // A report exists (or one is in flight) — one clean "Open" action.
-                    <button
+                    // An investigation exists, or one is in flight. One control
+                    // opens it in the drawer, named "Open investigation":
+                    // "report" named an investigation (usability study
+                    // 2026-11-22, B22). It opens no new page, so it has no
+                    // external-link icon (triage-6).
+                    // Quiet: the verdict chip is the strongest mark of a row.
+                    // A bordered button on each of 45 rows ran down the
+                    // right edge (review round 3, T8).
+                    <Button
+                      variant="quiet"
                       onClick={(e) => {
                         e.stopPropagation();
                         openDrawer(reportRunId(g) ?? g.id);
                       }}
-                      aria-label="Open investigation"
-                      title="Open the investigation report"
-                      className="inline-flex items-center gap-1 whitespace-nowrap rounded-badge border border-border-input px-[9px] py-[3px] font-sans text-[11px] font-semibold text-accent hover:border-accent hover:bg-[#141b25]"
+                      title="Open the investigation of this alert group in a drawer."
                     >
-                      Open report
-                      <ArrowUpRight size={12} />
-                    </button>
+                      Open investigation
+                      <ChevronRight size={12} aria-hidden />
+                    </Button>
                   ) : (
-                    // No report yet — investigate the group's representative event.
-                    <button
+                    // No report yet: investigate the group's representative event.
+                    <Button
+                      variant="secondary"
                       onClick={(e) => {
                         e.stopPropagation();
                         huntGroup(g);
                       }}
-                      disabled={!!huntGroupPending[gk]}
+                      loading={!!huntGroupPending[gk]}
                       title="Investigate the most-representative event in this group"
                       aria-label="Investigate"
-                      className="inline-flex items-center gap-1 whitespace-nowrap rounded-badge border px-[9px] py-[3px] font-sans text-[11px] font-semibold disabled:opacity-50"
-                      style={{ borderColor: 'rgba(139,92,246,.35)', background: 'rgba(139,92,246,.07)', color: '#a78bfa' }}
+                      icon={<Sparkles size={12} />}
                     >
-                      {huntGroupPending[gk] ? <Spinner size={11} color="#a78bfa" /> : <Sparkles size={11} />}
                       Investigate
-                    </button>
+                    </Button>
                   )}
+                  {/* E2.1: the last re-run failed. An explicit Retry
+                      re-investigates the group's representative event (the
+                      existing hunt path), so the analyst can act without
+                      opening the stale report first. Only when there IS a
+                      failed retry and no live run in flight. */}
+                  {g.lastAttempt && !g.triaging && (
+                    <Button
+                      variant="quiet"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        huntGroup(g);
+                      }}
+                      loading={!!huntGroupPending[gk]}
+                      aria-label="Retry investigation"
+                      title="The newest investigation failed. Investigate the representative event again."
+                      icon={<Zap size={11} />}
+                    >
+                      Retry
+                    </Button>
+                  )}
+                  {/* E2.3 triage-state actions: only on an OWNED row. "Review"
+                      moves owned → in_review; "Done" marks it done (from owned or
+                      in_review); the owner avatar in the Owner cell releases it.
+                      Hidden entirely on an unassigned row (assign first). */}
+                  {g.owner && g.state !== 'done' && (
+                    <div className="flex items-center gap-1">
+                      {g.state !== 'in_review' && (
+                        <Button
+                          variant="quiet"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setTriage(g, 'in_review');
+                          }}
+                          aria-label="Mark in review"
+                          title="Mark this detection as in review"
+                        >
+                          Review
+                        </Button>
+                      )}
+                      <Button
+                        variant="quiet"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setTriage(g, 'done');
+                        }}
+                        aria-label="Mark done"
+                        title="Mark this detection's triage as done"
+                      >
+                        Done
+                      </Button>
+                    </div>
+                  )}
+                  {/* With authentication off the owner cell does not show,
+                      and it held the only release. A group that an earlier
+                      assign owns keeps a way back here (review 2026-12-06,
+                      parity-r2). */}
+                  {authOff && g.owner && (
+                    <Button
+                      variant="quiet"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        release(g);
+                      }}
+                      loading={!!ownerPending[gk]}
+                      aria-label={`Release ${g.name}`}
+                      title={`Assigned to ${g.owner}. Select to release it.`}
+                    >
+                      Release
+                    </Button>
+                  )}
+                  {/* Wave 2 Task 7: Detection tuning now lives in the Operate
+                      hub, but noise NOMINATIONS still start here. Quiet, so it
+                      does not compete with the row's triage actions, and on
+                      its own line under them on every row (triage-12). RU2: the
+                      link opens the decision page of the rule, which holds the
+                      decision and the mute. */}
+                  <NavArrow
+                    to={tuneRule(g.name, g.kind).href}
+                    tone="quiet"
+                    onClick={(e) => e.stopPropagation()}
+                    title={tuneRule(g.name, g.kind).title}
+                  >
+                    Tune rule
+                  </NavArrow>
                 </div>
               </div>
 
@@ -3690,24 +4328,41 @@ export function Alerts() {
               {isExp && (
                 <div className="animate-fadeUp-slow border-b border-border-faint bg-bg pb-1.5 pt-1">
                   {eventsLoading[gk] && (
-                    <div className="py-2.5 pl-[50px] font-mono text-[11.5px] text-faint"><LoadingInline size={11}>Loading events</LoadingInline></div>
+                    <div className="py-2.5 pl-12 text-meta text-faint"><LoadingInline size={11}>Loading events</LoadingInline></div>
                   )}
                   {!eventsLoading[gk] && eventsError[gk] && (
                     <div
                       role="alert"
-                      className="flex items-center gap-2.5 py-2.5 pl-[50px] pr-3.5 font-mono text-[11.5px] text-danger"
+                      className="flex items-center gap-2.5 py-2.5 pl-12 pr-3.5 text-meta text-text-2"
                     >
+                      <AlertTriangle size={12} className="flex-none text-dim" aria-hidden />
                       <span className="min-w-0 break-words">Could not load the events for this group. {eventsError[gk]}</span>
-                      <button
-                        onClick={() => fetchFirstPage(g)}
-                        className="flex-shrink-0 rounded-control border border-border-strong bg-surface-3 px-2 py-0.5 font-sans text-[11px] font-semibold text-text hover:border-accent"
-                      >
-                        Retry
-                      </button>
+                      <Button onClick={() => fetchFirstPage(g)}>Retry</Button>
                     </div>
                   )}
                   {!eventsLoading[gk] && !eventsError[gk] && (groupEvents[gk]?.length ?? 0) === 0 && (
-                    <div className="py-2.5 pl-[50px] font-mono text-[11.5px] text-faint">No events in window.</div>
+                    <div className="py-2.5 pl-12 text-meta text-faint">No events in window.</div>
+                  )}
+                  {/* The heads of the event columns, once above the events
+                      (triage-19). Each event row showed a time, a dash and a
+                      verdict with no word of what each column holds. */}
+                  {(groupEvents[gk]?.length ?? 0) > 0 && (
+                    <div
+                      data-testid="event-head"
+                      aria-hidden
+                      // The caps label of a column head, as the head row
+                      // above (review 2026-12-06, triage-x15).
+                      className="label-caps grid items-center gap-2.5 pb-1 pl-9 pr-3.5 pt-1"
+                      style={{ gridTemplateColumns: EVENT_GRID }}
+                    >
+                      <span />
+                      <span>Time, UTC</span>
+                      <span>Severity</span>
+                      <span>Flow</span>
+                      <span>Host</span>
+                      <span>Verdict</span>
+                      <span />
+                    </div>
                   )}
                   {bucketEvents(groupEvents[gk] ?? []).map((b, bi) => {
                     const bk = `${gk}:${bi}`;
@@ -3725,7 +4380,11 @@ export function Alerts() {
                           navigate={navigate}
                           openDrawer={openDrawer}
                           huntEvent={huntEvent}
-                          ackState={ev.id ? eventAck[ev.id] : undefined}
+                          // The ack of this tab, else the flag that Security
+                          // Onion stored on the alert. The row counted "4
+                          // acknowledged" while each event offered an open
+                          // Acknowledge (review 2026-12-06, triage-w11).
+                          ackState={ev.id ? eventAck[ev.id] ?? (ev.acknowledged ? 'done' : undefined) : undefined}
                           onAck={(e) => {
                             if (e.id) void ackSomeEvents([e.id]);
                           }}
@@ -3738,7 +4397,7 @@ export function Alerts() {
                       <div
                         key={bk}
                         data-testid="event-bucket-row"
-                        className="grid items-center gap-2.5 py-[7px] pl-[36px] pr-3.5 font-mono text-[11.5px] hover:bg-surface-2"
+                        className="grid items-center gap-2.5 py-2 pl-[36px] pr-3.5 text-meta hover:bg-surface-2"
                         style={{ gridTemplateColumns: EVENT_GRID }}
                       >
                         {/* selects every event this bucket covers */}
@@ -3758,21 +4417,21 @@ export function Alerts() {
                             A clock time alone hid a run that crossed midnight
                             (R2-D17). */}
                         <div className="flex min-w-0 flex-col leading-tight">
-                          <UtcTime testId="event-time" className="break-words text-text-2" iso={b.first} to={b.last} />
-                          {b.head.ago && <RelTime className="text-[10px] text-faint" iso={b.last} text={`newest ${b.head.ago} ago`} />}
+                          <UtcTime testId="event-time" className="break-words font-mono text-text-2" iso={b.first} to={b.last} />
+                          {b.head.ago && <RelTime className="text-micro text-faint" iso={b.last} text={`newest ${b.head.ago} ago`} />}
                         </div>
                         {/* severity */}
                         <div><SeverityTag sev={(b.head.sev ?? 'unknown') as Severity} /></div>
                         {/* src → dst:port, plus the collapsed count */}
                         <div className="flex min-w-0 items-center gap-1.5 flex-wrap">
-                          <FlowBadge src={b.head.src} dst={b.head.dst} port={b.head.port} className="text-[11.5px]" />
-                          <span className="flex-shrink-0 text-faint" title={`This row holds ${b.events.length} identical events.`}>
+                          <FlowBadge src={b.head.src} dst={b.head.dst} port={b.head.port} className="text-meta" />
+                          <span className="flex-shrink-0 font-mono text-faint" title={`This row holds ${b.events.length} identical events.`}>
                             ×{b.events.length}
                           </span>
                         </div>
                         {/* host the detection fired on */}
                         <div className="flex min-w-0 flex-col leading-tight">
-                          <span className="break-words text-dim">{b.head.host}</span>
+                          <span className="break-words font-mono text-dim">{b.head.host}</span>
                         </div>
                         {/* verdict provenance, shared by every event in the run */}
                         <div className="flex min-w-0 items-center">
@@ -3780,34 +4439,32 @@ export function Alerts() {
                         </div>
                         {/* unfold into individual rows */}
                         <div className="flex justify-end">
-                          <button
-                            type="button"
+                          <Button
+                            variant="quiet"
                             onClick={(e) => {
                               e.stopPropagation();
                               setOpenBuckets((s) => ({ ...s, [bk]: true }));
                             }}
-                            className="inline-flex items-center whitespace-nowrap font-sans text-[11px] font-semibold text-dim hover:text-accent"
                           >
                             Show each ({b.events.length})
-                          </button>
+                          </Button>
                         </div>
                       </div>
                     );
                   })}
                   {!eventsLoading[gk] && eventsMore[gk] && (
                     <div className="py-1.5 pl-[36px] pr-3.5">
-                      <button
+                      <Button
+                        variant="quiet"
                         onClick={(e) => {
                           e.stopPropagation();
                           loadMoreEvents(g);
                         }}
                         disabled={eventsLoadingMore[gk]}
-                        className="inline-flex items-center gap-1.5 rounded-badge border border-border-input px-[9px] py-[3px] font-mono text-[11px] font-semibold text-dim hover:text-text disabled:opacity-60"
-                        style={{ background: 'rgba(148,163,184,.06)' }}
+                        icon={eventsLoadingMore[gk] ? <Spinner size={11} /> : <ChevronRight size={12} className="rotate-90" />}
                       >
-                        {eventsLoadingMore[gk] ? <Spinner size={11} /> : <ChevronRight size={12} className="rotate-90" />}
                         {eventsLoadingMore[gk] ? 'Loading' : 'Load more'}
-                      </button>
+                      </Button>
                     </div>
                   )}
                 </div>
@@ -3817,9 +4474,13 @@ export function Alerts() {
         })}
       </div>
 
-      <div className="mt-2.5 font-mono text-[12px] text-faint">
-        {countOf(shown, 'detection')} · grouped · select a row to expand its events
-      </div>
+      {/* The count is in the line under the title and on the All view. A
+          third count here repeated it (review 2026-12-06, triage-w7). */}
+      {visible.length > 0 && (
+        <div data-testid="alerts-footer" className="mt-2.5 text-meta text-faint">
+          {ALERTS_FOOTER}
+        </div>
+      )}
 
       {/* keyboard cheatsheet (E2.5) — `?` opens; Esc / backdrop closes */}
       {keyHelpOpen && <KeyHelpOverlay onClose={() => setKeyHelpOpen(false)} rowKeys />}
@@ -3827,6 +4488,7 @@ export function Alerts() {
       {/* investigation drawer */}
       <AlertDrawer
         drawerId={drawerId}
+        loadingRow={walkIndex >= 0 ? visible[walkIndex] ?? null : null}
         starting={starting}
         onClose={closeDrawer}
         returnFocusRef={drawerReturnRef}
@@ -3834,15 +4496,43 @@ export function Alerts() {
         onReHunt={openDrawer}
         onComplete={onDrawerComplete}
         onAcked={onDrawerAcked}
-        onEscalate={(inv) =>
+        onEscalate={(inv) => {
           // The drawer's investigation may sit outside the screen's filter, so
           // its escalate takes the server's default window, as the settled bar
-          // in the report does.
-          askEscalate([drawerGroup(inv)], {})
-        }
+          // in the report does. When the page shows that window with no
+          // filter, its query names the same write, and the confirm then
+          // states the count of the rows (RU3d). The confirm always names the
+          // window of the write, and says when the page shows another one
+          // (walk 2026-11-23, Q4).
+          const counts = pageCountsDrawerEscalate(alertQuery);
+          askEscalate([drawerGroup(inv)], counts ? alertQuery : {}, undefined, {
+            words: DRAWER_WRITE_WINDOW,
+            pageNote: counts ? null : drawerPageNote(alertQuery),
+          });
+        }}
+        escalatePlan={(inv) => {
+          // The row of the drawer fired last before the window of the write,
+          // so the press opens no case. The drawer offered "Open cases · last
+          // 24 hours" on a lead whose detection last fired 95 days ago
+          // (review 2026-12-06, R3-T11). The time is on the row: no read.
+          const row = walkIndex >= 0 ? visible[walkIndex] : null;
+          if (outsideWriteWindow(row)) return NO_CASE_PLAN;
+          return pageCountsDrawerEscalate(alertQuery) ? pressPlan([drawerGroup(inv)], groups ?? [], ESCALATE_CAP) : null;
+        }}
         escalatingNames={escalatingNames}
-        nextName={nextReport?.name ?? null}
-        onNext={openNextReport}
+        nextName={walk.next?.name ?? null}
+        onNext={() => openRow(walk.next)}
+        prevName={walk.prev?.name ?? null}
+        onPrev={() => openRow(walk.prev)}
+        place={walk.place}
+        peek={peekGroup}
+        peekPending={peekGroup ? !!huntGroupPending[groupKey(peekGroup)] : false}
+        onInvestigatePeek={(g) => {
+          setPeekKey(null);
+          huntGroup(g);
+        }}
+        onOpenPeek={(g) => openRow(g)}
+        tuneHref={(g) => tuneRule(g.name, g.kind).href}
         onShowSibling={(s) => {
           // The drawer closes and hands the focus to the row of the sibling.
           drawerRowKeyRef.current = groupKey({ kind: s.kind, name: s.name });
@@ -3855,6 +4545,7 @@ export function Alerts() {
         <EscalateConfirm
           targets={escalateAsk.targets}
           plan={escalateAskPlan}
+          writeWindow={escalateAsk.writeWindow}
           onCancel={() => setEscalateAsk(null)}
           onConfirm={() => {
             const ask = escalateAsk;
@@ -3868,6 +4559,39 @@ export function Alerts() {
   );
 }
 
+/** The index of the drawer's row in the list, or -1. */
+function drawerRowIndex(list: AlertGroup[], drawerId: string, rowKey: string | null): number {
+  let i = list.findIndex((g) => g.invId === drawerId);
+  if (i < 0 && rowKey) i = list.findIndex((g) => groupKey(g) === rowKey);
+  return i;
+}
+
+/** The row before the drawer's row that has a report to open. */
+export function previousReportBefore(
+  list: AlertGroup[],
+  drawerId: string,
+  rowKey: string | null,
+): AlertGroup | null {
+  const i = drawerRowIndex(list, drawerId, rowKey);
+  if (i < 0) return null;
+  for (let j = i - 1; j >= 0; j -= 1) if (list[j].invId) return list[j];
+  return null;
+}
+
+/** The place of the drawer's report among the rows that have a report:
+ *  "3 of 14". Null when the drawer's row is not in the list. */
+export function reportPosition(
+  list: AlertGroup[],
+  drawerId: string,
+  rowKey: string | null,
+): { at: number; of: number } | null {
+  const i = drawerRowIndex(list, drawerId, rowKey);
+  if (i < 0) return null;
+  const withReport = list.filter((g) => !!g.invId);
+  const at = withReport.indexOf(list[i]);
+  return at < 0 ? null : { at: at + 1, of: withReport.length };
+}
+
 /** The next row after the drawer's row that has a report to open. */
 export function nextReportAfter(
   list: AlertGroup[],
@@ -3878,6 +4602,22 @@ export function nextReportAfter(
   if (i < 0 && rowKey) i = list.findIndex((g) => groupKey(g) === rowKey);
   if (i < 0) return null;
   return list.slice(i + 1).find((g) => !!g.invId) ?? null;
+}
+
+/** The place of the drawer in the walk over every row of the list, with
+ *  the rows before and after it (triage-5). The walk went over the rows
+ *  with an investigation only, and stopped where 33 untriaged groups
+ *  waited. A row with no investigation opens as a group in the drawer. */
+export function rowWalk(
+  list: AlertGroup[],
+  index: number,
+): { prev: AlertGroup | null; next: AlertGroup | null; place: { at: number; of: number } | null } {
+  if (index < 0 || index >= list.length) return { prev: null, next: null, place: null };
+  return {
+    prev: index > 0 ? list[index - 1] : null,
+    next: index + 1 < list.length ? list[index + 1] : null,
+    place: { at: index + 1, of: list.length },
+  };
 }
 
 /** The per-press caps of the group writes, as the server enforces them
@@ -4004,16 +4744,23 @@ export function ackButtonTitle(plan: PressPlan | null): string | undefined {
   return `One press acknowledges at most ${ACK_CAP} alerts of each group. Press Acknowledge again for ${others}.`;
 }
 
-/** The sentences an escalate confirm shows: what one press opens. */
-export function escalateConfirmText(targets: GroupRef[], plan: PressPlan | null): string {
+/** The sentences an escalate confirm shows: what one press opens.
+ *  `writeWindow` names the window of a write that is not the window of the
+ *  page, as "the last 24 hours" (walk 2026-11-23, Q4). */
+export function escalateConfirmText(targets: GroupRef[], plan: PressPlan | null, writeWindow?: string): string {
   const many = targets.length > 1;
-  const what = many ? `${targets.length} detections` : targets[0].name;
+  const name = many ? `${targets.length} detections` : targets[0].name;
+  const what = writeWindow ? `${name} in ${writeWindow}` : name;
   const capSentence = `One press opens at most ${ESCALATE_CAP} cases${many ? ' for each detection' : ''}.`;
   if (plan == null) {
     return `Open one Security Onion case for each alert of ${what}. ${capSentence}`;
   }
   const s: string[] = [];
   const handled = plan.escalated + plan.acked;
+  if (plan.total === 0) {
+    // A read of the window of the write found no alert of the rule.
+    return `No alert of ${name} fired in ${writeWindow ?? 'this window'}. soc-ai opens no case.`;
+  }
   if (plan.press === 0) {
     // Every alert is already handled (R2-I2). The press opens nothing, and
     // the confirm must not promise a case.
@@ -4071,11 +4818,15 @@ export function escalateConfirmText(targets: GroupRef[], plan: PressPlan | null)
 function EscalateConfirm({
   targets,
   plan,
+  writeWindow,
   onCancel,
   onConfirm,
 }: {
   targets: GroupRef[];
   plan: PressPlan | null;
+  /** The window of a drawer escalate, and the sentence that says the page
+   *  shows another window. */
+  writeWindow?: WriteWindow;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -4105,12 +4856,12 @@ function EscalateConfirm({
         aria-modal="true"
         aria-label="Confirm escalate"
         data-testid="escalate-confirm"
-        className="relative w-[460px] max-w-[calc(100vw-32px)] rounded-panel-lg border p-6"
-        style={{ background: '#0e1117', borderColor: '#1c232e' }}
+        className="relative w-[460px] max-w-[calc(100vw-32px)] rounded-panel border p-6"
+        style={{ background: 'rgb(var(--surface-card))', borderColor: 'rgb(var(--border-2))' }}
       >
-        <div className="mb-4 text-[14px] font-semibold">Escalate to Security Onion</div>
+        <div className="mb-4 text-body font-semibold">Escalate to Security Onion</div>
         <div
-          className="mb-5 flex items-start gap-2 rounded-[7px] border px-3 py-2.5 text-[12.5px] leading-[1.5]"
+          className="mb-5 flex items-start gap-2 rounded-control border px-3 py-2.5 text-body leading-[1.5]"
           style={
             writes
               ? { borderColor: 'rgba(240,68,56,.35)', background: 'rgba(240,68,56,.07)', color: '#fca5a5' }
@@ -4120,13 +4871,15 @@ function EscalateConfirm({
           <AlertTriangle size={13} className="mt-px flex-none" />
           <span>
             {writes ? 'This writes to Security Onion. ' : ''}
-            {escalateConfirmText(targets, plan)}
+            {escalateConfirmText(targets, plan, writeWindow?.words)}
+            {writeWindow?.pageNote ? ` ${writeWindow.pageNote}` : ''}
+            {writes ? ` ${NO_UNDO}` : ''}
           </span>
         </div>
         {/* The cases the alerts are already on, each a link to its page in
             the Security Onion console (R2-I2). */}
         {(plan?.cases ?? []).some((c) => !!c.url) && (
-          <div data-testid="escalate-confirm-cases" className="-mt-2 mb-5 flex flex-wrap gap-x-3 gap-y-1 text-[12.5px]">
+          <div data-testid="escalate-confirm-cases" className="-mt-2 mb-5 flex flex-wrap gap-x-3 gap-y-1 text-body">
             {(plan?.cases ?? [])
               .filter((c): c is { id: string; url: string } => !!c.url)
               .map((c) => (
@@ -4147,14 +4900,14 @@ function EscalateConfirm({
         <div className="flex justify-end gap-2.5">
           <button
             onClick={onCancel}
-            className="rounded-control border border-border-strong bg-surface-3 px-4 py-2 text-[13px] font-semibold text-text-2 hover:text-text"
+            className="rounded-control border border-border-strong bg-surface-3 px-4 py-2 text-body font-semibold text-text-2 hover:text-text"
           >
             {writes ? 'Cancel' : 'Close'}
           </button>
           {writes && (
             <button
               onClick={onConfirm}
-              className="rounded-control border border-danger bg-[rgba(240,68,56,.1)] px-4 py-2 text-[13px] font-semibold text-[#fca5a5] hover:bg-[rgba(240,68,56,.18)]"
+              className="rounded-control border border-danger bg-[rgba(240,68,56,.1)] px-4 py-2 text-body font-semibold text-[#fca5a5] hover:bg-[rgba(240,68,56,.18)]"
             >
               {plan == null
                 ? 'Open the cases'
@@ -4172,13 +4925,226 @@ function drawerGroup(inv: Inv): GroupRef {
   return { name: inv.name, kind: inv.kind };
 }
 
+/** The window of a group write that names no range: the default of the server
+ *  (alerts_query.DEFAULT_RANGE). */
+const DEFAULT_WRITE_RANGE = '24h';
+
+/** True when the rows on screen count the escalate of the drawer (RU3d). That
+ *  escalate sends no range and no filter, so the server takes its default
+ *  window. The rows count the same alerts only when the page shows that
+ *  window with no filter. */
+export function pageCountsDrawerEscalate(query: AlertQuery): boolean {
+  return query.range === DEFAULT_WRITE_RANGE && !query.q && !query.hideAcked;
+}
+
+/** The label of the drawer button that opens one case for each alert of the
+ *  detection (RU3d): "Open N cases" with the count of one press, at most
+ *  ESCALATE_CAP. The label read "Escalate", which names one case on the
+ *  investigation page. Null when the press opens no case. With no plan the
+ *  count is unknown, and the label states no number. */
+export function drawerEscalateLabel(plan: PressPlan | null): string | null {
+  // The label names the window of the write. It showed only in the tooltip,
+  // over a page of 95 days (walk 2026-11-23, Q4).
+  const when = ' · last 24 hours';
+  if (!plan) return `Open cases${when}`;
+  if (plan.press === 0) return null;
+  const n = `${plan.press.toLocaleString()} ${plan.press === 1 ? 'case' : 'cases'}`;
+  return plan.upTo ? `Open at most ${n}${when}` : `Open ${n}${when}`;
+}
+
+/** The window of a drawer escalate in words: the default of the server. */
+export const DRAWER_WRITE_WINDOW = 'the last 24 hours';
+
+/** The window of a group write that is not the window of the page. */
+interface WriteWindow {
+  words: string;
+  /** The sentence that says the page shows another window, or null. */
+  pageNote: string | null;
+}
+
+/** The sentence of the confirm when the page shows other alerts than the
+ *  drawer escalate writes, or null when it shows the same window. */
+export function drawerPageNote(query: AlertQuery): string | null {
+  if (query.range !== DEFAULT_WRITE_RANGE) return 'The page shows another window.';
+  if (query.q) return 'The page shows a filter that this write does not use.';
+  return null;
+}
+
+/** The plan of a press that opens no case. */
+const NO_CASE_PLAN: PressPlan = { total: 0, press: 0, rest: 0, upTo: false, escalated: 0, acked: 0, cases: [], casesComplete: true };
+
+/** True when the newest alert of the row is older than the window of the
+ *  drawer escalate, so the press opens no case. A row with no time gives no
+ *  answer, and the drawer keeps its button. */
+export function outsideWriteWindow(row: Pick<AlertGroup, 'latestTs'> | null, now = Date.now()): boolean {
+  const at = row?.latestTs ? Date.parse(row.latestTs) : Number.NaN;
+  return Number.isFinite(at) && now - at > 24 * 3600_000;
+}
+
+/** The plan of a drawer escalate from a read of the window of the write. A
+ *  rule the read does not list has no alert in the window, unless the grid
+ *  cut the list. A cut list gives no count. */
+export function writeWindowPlan(target: GroupRef, queue: AlertQueue): PressPlan | null {
+  const rows = [...queue.groups, ...(queue.mutedGroups ?? [])];
+  if (rows.some((g) => groupKey(g) === groupKey(target))) return pressPlan([target], rows, ESCALATE_CAP);
+  if (queue.truncated) return null;
+  return NO_CASE_PLAN;
+}
+
+/** What the drawer button does, with the window of the write and the cap. */
+export const DRAWER_ESCALATE_TITLE =
+  `Open one Security Onion case for each alert of this detection from the last 24 hours. ` +
+  `One press opens at most ${ESCALATE_CAP} cases.`;
+
 /** Whether the drawer header offers Escalate. A hunt has no alert in Security
  *  Onion. A settled run with no actions shows its own Escalate in the report,
- *  and a second button for the same write would only confuse. */
-function drawerCanEscalate(inv: Inv): boolean {
+ *  and a second button for the same write would only confuse. A false
+ *  positive verdict gets no case for each alert of its rule (RU3d). */
+export function drawerCanEscalate(inv: Pick<Inv, 'kind' | 'verdict' | 'status' | 'actions' | 'fallback'>): boolean {
   if (inv.kind === 'hunt') return false;
+  if (inv.verdict === 'false_positive') return false;
   const settledBar = inv.status === 'complete' && inv.actions.length === 0 && !inv.fallback;
   return !settledBar;
+}
+
+/**
+ * An alert group with no investigation, in the drawer (triage-5). The walk
+ * of Next and Previous goes over every row of the list, so the drawer shows
+ * a group that soc-ai has not investigated. Nothing starts until the analyst
+ * presses Investigate, the one primary.
+ */
+export function GroupPeek({
+  g,
+  pending,
+  onInvestigate,
+  onOpen,
+  tuneHref,
+}: {
+  g: AlertGroup;
+  pending: boolean;
+  onInvestigate: () => void;
+  /** Open the investigation of the group in the drawer. */
+  onOpen?: () => void;
+  tuneHref?: string;
+}) {
+  const flow = rowFlow(g);
+  // A poll can give the group an investigation while the peek is open: a
+  // sweep or another analyst started one. The peek then said "soc-ai has not
+  // investigated this alert group" beside Investigate, whose press started a
+  // duplicate investigation (review 2026-12-06, triage-r4).
+  const investigated = !!(g.invId || g.triaging);
+  return (
+    <div className="p-4" data-testid="group-peek">
+      <Brief
+        tone="neutral"
+        stack
+        title={g.name}
+        titleTestId="group-peek-title"
+        meta={
+          <span>
+            Alert group · <span className="font-mono">{g.count.toLocaleString()}</span>{' '}
+            {g.count === 1 ? 'event' : 'events'} in the window
+            {g.latest ? (
+              <>
+                {' '}
+                {/* The UTC time is in the hover, as on the row (triage-r7). */}
+                · newest <RelTime testId="group-peek-newest" className="font-mono" iso={g.latestTs} text={g.latest} />
+              </>
+            ) : null}
+          </span>
+        }
+        below={
+          <div className="flex flex-col gap-2">
+            <div className="label-caps">What waits on you</div>
+            {g.invId && onOpen ? (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <Button variant="primary" size="md" data-testid="group-peek-open" onClick={onOpen}>
+                  Open investigation
+                </Button>
+              </div>
+            ) : (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              <Button
+                variant="primary"
+                size="md"
+                data-testid="group-peek-investigate"
+                onClick={onInvestigate}
+                loading={pending}
+                disabled={investigated}
+                icon={<Sparkles size={13} />}
+              >
+                Investigate
+              </Button>
+              <span className="min-w-0 max-w-[80ch] flex-[1_1_16rem] text-meta text-dim">
+                {investigated
+                  ? 'An investigation of this alert group is in progress.'
+                  : 'soc-ai investigates the most representative event of the group.'}
+              </span>
+            </div>
+            )}
+            {tuneHref && (
+              <NavArrow to={tuneHref} tone="quiet" className="self-start">
+                Tune rule
+              </NavArrow>
+            )}
+          </div>
+        }
+      >
+        <BriefSection label="The alert group">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-dim">
+            <SeverityTag sev={g.sev} />
+            {flow.src || flow.dst ? <FlowBadge src={flow.src ?? undefined} dst={flow.dst ?? undefined} /> : null}
+            {g.host && (
+              <span>
+                on <span className="font-mono">{g.host}</span>
+              </span>
+            )}
+          </div>
+        </BriefSection>
+        <BriefSection label="The answer">
+          <p data-testid="group-peek-answer" className="text-body text-text-2">
+            {g.invId
+              ? 'soc-ai has an investigation of this alert group.'
+              : g.triaging
+                ? 'soc-ai investigates this alert group now.'
+                : 'soc-ai has not investigated this alert group.'}
+          </p>
+        </BriefSection>
+      </Brief>
+    </div>
+  );
+}
+
+/** The head of the drawer while its read runs, from the row of the walk:
+ *  the name, the verdict and the reason, then dim bars for the remainder.
+ *  The drawer was an empty panel with a spinner while the row behind it
+ *  held these facts (review 2026-12-06, triage-x12). The read replaces it. */
+export function DrawerLoadingHead({ g }: { g: AlertGroup }) {
+  const pill = rowPill(g);
+  const reason = rowReason(g);
+  return (
+    <div data-testid="drawer-loading-head" aria-busy="true" className="flex flex-col gap-3 p-4">
+      {/* The title of the brief that the read draws: text-title, or the
+          lead size for a long name (components/ui/Brief.tsx). */}
+      <div className={cn('break-words font-semibold text-text', g.name.length > LONG_TITLE_CHARS ? 'text-lead' : 'text-title')}>
+        {g.name}
+      </div>
+      {pill.verdict && pill.verdict !== 'untriaged' && (
+        <div className="flex items-center gap-2">
+          <VerdictPill verdict={pill.verdict} conf={pill.conf} inherited={false} showInherited={false} />
+        </div>
+      )}
+      {reason && <p className="max-w-[80ch] break-words text-body text-text-2">{reason}</p>}
+      <div className="flex flex-col gap-2 pt-2">
+        <SkeletonBar width={420} />
+        <SkeletonBar width={360} />
+        <SkeletonBar width={280} />
+      </div>
+      <span className="text-meta text-dim">
+        <LoadingInline>Loading investigation</LoadingInline>
+      </span>
+    </div>
+  );
 }
 
 function AlertDrawer({
@@ -4191,11 +5157,23 @@ function AlertDrawer({
   onComplete,
   onAcked,
   onEscalate,
+  escalatePlan,
   escalatingNames = [],
   nextName = null,
   onNext,
+  prevName = null,
+  onPrev,
+  place = null,
   onShowSibling,
+  peek = null,
+  peekPending = false,
+  onInvestigatePeek,
+  onOpenPeek,
+  tuneHref,
+  loadingRow = null,
 }: {
+  /** The row of the walk, which the drawer shows while its read runs. */
+  loadingRow?: AlertGroup | null;
   drawerId: string | null;
   starting: AlertGroup | null;
   onClose: () => void;
@@ -4205,20 +5183,60 @@ function AlertDrawer({
   onComplete: () => void;
   onAcked?: (ruleName: string) => void;
   onEscalate?: (inv: Inv) => void;
+  /** What one press of the escalate writes, or null when the count is unknown. */
+  escalatePlan?: (inv: Inv) => PressPlan | null;
   escalatingNames?: string[];
   /** The rule of the next alert with a report, or null at the end of the list. */
   nextName?: string | null;
   onNext?: () => void;
+  /** The rule of the previous alert with a report, or null at the start. */
+  prevName?: string | null;
+  onPrev?: () => void;
+  /** The place of the report among the rows that have a report. */
+  place?: { at: number; of: number } | null;
   /** Show a same-flow sibling of the report on the list. */
   onShowSibling?: (sibling: AlertSibling) => void;
+  /** A row with no investigation that the walk shows (triage-5). */
+  peek?: AlertGroup | null;
+  /** The Investigate of the peek is on its way. */
+  peekPending?: boolean;
+  onInvestigatePeek?: (g: AlertGroup) => void;
+  /** Open the investigation that a poll gave to the group of the peek. */
+  onOpenPeek?: (g: AlertGroup) => void;
+  /** The rule page of a group, for the Tune rule link of the peek. */
+  tuneHref?: (g: AlertGroup) => string;
 }) {
   const [tick, setTick] = useState(0);
-  const [cancelling, setCancelling] = useState(false);
+  // A cancel on its way, by the investigation of the press. After Next, the
+  // Cancel of B read "Cancelling" and took no press until the cancel of A
+  // answered (review of the design refresh, X5).
+  const [cancellingOn, setCancellingOn] = useState<Record<string, true>>({});
   const demo = useDemo(); // demo: cancel is demo-blocked — don't offer it
-  const { data: inv, loading, error, refetch } = useAsync<Inv | null>(
-    () => (drawerId ? getInvestigation(drawerId) : Promise.resolve(null)),
-    [drawerId, tick]
+  // Each read carries its address, as the investigation page does. useAsync
+  // keeps the last data through the read of a new address and through its
+  // failure, so after Next the drawer showed A on its way to B, with the
+  // name, the report and the Escalate of A. A failed read of B showed the
+  // error card next to the report of A (review of the design refresh, Y1).
+  // The drawer shows only the investigation that the read of its address
+  // returned. A failed read of the same address keeps the investigation.
+  // A write in the drawer waits for the read that shows its result, so the
+  // receipt of an override and the new verdict show in one render (N6).
+  const { key: writeKey, reload: readAfterWrite, landed } = useAwaitableReload();
+  const { data: read, loading, error, lastUpdated, refetch } = useAsync<{ address: string; inv: Inv; key: number } | null>(
+    () =>
+      drawerId
+        ? getInvestigation(drawerId).then((found) => ({ address: drawerId, inv: found, key: writeKey }))
+        : Promise.resolve(null),
+    [drawerId, tick, writeKey]
   );
+  const inv = read && read.address === drawerId ? read.inv : null;
+  useEffect(() => {
+    if (read) landed(read.key);
+  }, [read, landed]);
+  useEffect(() => {
+    if (error) landed(writeKey);
+  }, [error, writeKey, landed]);
+  const cancelling = !!inv && !!cancellingOn[inv.id];
 
   // Poll a running investigation until it lands a verdict; refresh the alert
   // list once it completes so the verdict badge updates without a manual reload.
@@ -4242,88 +5260,142 @@ function AlertDrawer({
   }, [inv, tick, onComplete]);
 
   const isStarting = !!starting && !drawerId;
+  const isPeek = !!peek && !drawerId && !isStarting;
+  const escalateLabel =
+    inv && onEscalate && drawerCanEscalate(inv) ? drawerEscalateLabel(escalatePlan?.(inv) ?? null) : null;
 
   return (
     <Drawer
-      open={!!drawerId || isStarting}
+      open={!!drawerId || isStarting || isPeek}
       onClose={onClose}
       returnFocusRef={returnFocusRef}
-      ariaLabel={inv?.name ?? starting?.name ?? 'Investigation'}
+      ariaLabel={inv?.name ?? starting?.name ?? (isPeek ? peek?.name : undefined) ?? 'Investigation'}
       header={
+        // The strip moves through the list and holds no write (triage-1).
+        // The title is the title of the brief in the report. The escalate of
+        // the rule is in what waits on the analyst, and the cancel of a run
+        // in progress is in the running block.
         <>
-          {/* KindBadge, not a hand-rolled chip: this one hardcoded Suricata's
-              blue whatever kind it printed, so a hunt-promoted or generic-alert
-              investigation still opened wearing a Suricata colour. */}
-          <KindBadge kind={inv?.kind ?? starting?.kind ?? 'alert'} />
-          <div className="min-w-0 flex-1 break-words text-[14px] font-semibold" title={inv?.name ?? starting?.name ?? 'Investigation'}>
-            {inv?.name ?? starting?.name ?? 'Investigation'}
-          </div>
-          {inv?.status === 'investigating' && !demo && (
-            <button
-              disabled={cancelling}
-              onClick={() => {
-                setCancelling(true);
-                void cancelHunt(inv.id)
-                  .then(() => setTick((x) => x + 1))
-                  .catch(() => {})
-                  .finally(() => setCancelling(false));
-              }}
-              className="flex items-center gap-1.5 text-[12px] text-dim hover:text-danger disabled:opacity-50"
+          {onPrev && (
+            <Button
+              variant="quiet"
+              data-testid="drawer-prev"
+              onClick={onPrev}
+              disabled={!prevName}
+              icon={<ChevronLeft size={13} />}
+              title={
+                prevName
+                  ? `Open the previous alert: ${prevName}. Keys: k or the up arrow.`
+                  : 'This is the first alert group of the list.'
+              }
             >
-              <X size={13} /> {cancelling ? 'Cancelling' : 'Cancel'}
-            </button>
+              Previous
+            </Button>
           )}
-          {inv && onEscalate && drawerCanEscalate(inv) && (
-            <button
-              onClick={() => onEscalate(inv)}
-              disabled={escalatingNames.includes(inv.name)}
-              title="Open a Security Onion case for each alert in this detection"
-              className="flex items-center gap-1.5 text-[12px] font-semibold text-[#fca5a5] hover:text-danger disabled:opacity-50"
-            >
-              {escalatingNames.includes(inv.name) ? <Spinner size={12} /> : null}
-              {escalatingNames.includes(inv.name) ? 'Escalating' : 'Escalate'}
-            </button>
+          {place && (
+            <span data-testid="drawer-position" className="whitespace-nowrap text-meta text-dim">
+              <span className="font-mono tabular-nums">{place.at}</span> of{' '}
+              <span className="font-mono tabular-nums">{place.of}</span>
+            </span>
           )}
           {onNext && (
-            <button
+            <Button
+              variant="quiet"
               data-testid="drawer-next"
               onClick={onNext}
               disabled={!nextName}
               title={
                 nextName
                   ? `Open the next alert: ${nextName}. Keys: j or the down arrow.`
-                  : 'No later alert in this list has a report.'
+                  : 'This is the last alert group of the list.'
               }
-              className="flex items-center gap-1 text-[12px] font-semibold text-dim hover:text-accent disabled:opacity-40"
             >
               Next <ChevronRight size={13} />
-            </button>
+            </Button>
           )}
+          <div className="min-w-0 flex-1" />
           {inv && (
-            <button
-              onClick={() => navigateToPermalink(inv.id)}
-              className="flex items-center gap-1.5 text-[12px] text-dim hover:text-accent"
+            <NavArrow
+              to={`/investigation/${inv.id}`}
+              state={{ from: '/alerts' }}
+              data-testid="drawer-full-page"
+              title="Open this investigation on its own page."
+              onClick={(e) => {
+                e.preventDefault();
+                navigateToPermalink(inv.id);
+              }}
             >
-              <ArrowUpRight size={13} /> Permalink
-            </button>
+              Full page
+            </NavArrow>
           )}
-          <button onClick={onClose} aria-label="Close" className="flex p-[3px] text-faint hover:text-text">
-            <X size={16} />
-          </button>
+          <Button variant="quiet" onClick={onClose} aria-label="Close" icon={<X size={16} />} />
         </>
       }
     >
       {isStarting && <LoadingState label={`Starting the investigation of ${starting?.name}`} />}
-      {drawerId && loading && !inv && <LoadingState label="Loading investigation" />}
-      {error && <div className="p-4"><ErrorState error={error} onRetry={refetch} /></div>}
+      {isPeek && peek && (
+        <GroupPeek
+          g={peek}
+          pending={peekPending}
+          onInvestigate={() => onInvestigatePeek?.(peek)}
+          onOpen={onOpenPeek ? () => onOpenPeek(peek) : undefined}
+          tuneHref={tuneHref?.(peek)}
+        />
+      )}
+      {drawerId && loading && !inv &&
+        (loadingRow ? <DrawerLoadingHead g={loadingRow} /> : <LoadingState label="Loading investigation" />)}
+      {error && !inv && <div className="p-4"><ErrorState error={error} onRetry={refetch} /></div>}
+      {inv && error && (
+        <div className="px-4 pt-4">
+          <StaleNotice since={lastUpdated} onRefresh={refetch} reason="refresh-failed" retrying={inv.status === 'investigating'} />
+        </div>
+      )}
       {inv && (
         <Investigation
           inv={inv}
           layout="drawer"
           onReHunt={onReHunt}
-          onVerdictApplied={() => setTick((x) => x + 1)}
+          onVerdictApplied={readAfterWrite}
           onAcked={onAcked}
           onShowSibling={onShowSibling}
+          onCancelRun={
+            inv.status === 'investigating' && !demo
+              ? () => {
+                  const id = inv.id;
+                  setCancellingOn((m) => ({ ...m, [id]: true }));
+                  void cancelHunt(id)
+                    .then(() => setTick((x) => x + 1))
+                    .catch(() => {})
+                    .finally(() =>
+                      setCancellingOn((m) => {
+                        const next = { ...m };
+                        delete next[id];
+                        return next;
+                      }),
+                    );
+                }
+              : undefined
+          }
+          cancelling={cancelling}
+          waitsExtra={
+            onEscalate && escalateLabel ? (
+              // The escalate of every alert of the rule, with its window in
+              // the label and a confirm that counts the cases (Q4, RU3d). It
+              // sat in the strip of the drawer, 10 px from Next (triage-1).
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <Button
+                  variant="secondary"
+                  data-testid="drawer-escalate"
+                  onClick={() => onEscalate(inv)}
+                  loading={escalatingNames.includes(inv.name)}
+                  title={DRAWER_ESCALATE_TITLE}
+                >
+                  {escalatingNames.includes(inv.name) ? 'Opening cases' : escalateLabel}
+                </Button>
+                <span className="min-w-0 max-w-[80ch] flex-[1_1_16rem] text-meta text-dim">{DRAWER_ESCALATE_TITLE}</span>
+              </div>
+            ) : undefined
+          }
         />
       )}
     </Drawer>

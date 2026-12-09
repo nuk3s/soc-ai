@@ -1,6 +1,8 @@
 import { Bookmark, EyeOff, Plus, Search, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { cn } from '../lib/cn';
+import { SkeletonBar } from './States';
+import { Button } from './ui/Button';
 
 /**
  * The list layer's one toolbar.
@@ -31,7 +33,9 @@ import { cn } from '../lib/cn';
 export interface ToolbarPreset {
   id: string;
   label: string;
-  count?: number | string;
+  /** Null is a count that soc-ai has not read yet: a dim bar of fixed width
+   *  holds its place, so the chips do not move when the count lands. */
+  count?: number | string | null;
   active: boolean;
   /** One sentence that states what the chip filters to. */
   title?: string;
@@ -94,18 +98,55 @@ export interface ListToolbarProps {
    *  how four list screens taught an analyst the feature did not exist
    *  (dogfood 2026-09-07, D3). */
   saveViewUnavailable?: string | null;
+  /** Show `saveViewUnavailable` in the hover of the disabled Save view only,
+   *  with no sentence beside it. Optional; the default shows the sentence. */
+  saveViewNoteInHover?: boolean;
+  /** Draw no facet row when the screen gives it no search, no facets and no
+   *  trailing control. Optional; the default keeps the row of 37 px. */
+  collapseEmptyFacets?: boolean;
   search?: ListToolbarSearch;
   /** The screen's own facet controls. */
   children?: ReactNode;
   /** Right-aligned extras that stay put through a selection (density, Rebuild now). */
   trailing?: ReactNode;
+  /** Right-aligned extras on the row of the views, such as the density and
+   *  the sort. The facet row then keeps its filters on one line. Without a
+   *  row of views they go to the facet row. */
+  viewsTrailing?: ReactNode;
   selection?: ListToolbarSelection;
+  /** A class for the selection strip, such as the height of a column head
+   *  row of two lines that the strip must cover. */
+  selectionClassName?: string;
   /** A transient status line — "Deleted 2 investigations", a sweep note. */
   note?: ReactNode;
 }
 
+// A filter chip is a toggle of the view: 28 px tall, as a small Button, with
+// the control radius. Weight 500 (design system, 2026-12-05). A chip that is
+// not selected is quiet: no border and no fill. The selected chip is
+// surface-3 with the control border and the text color. Accent is for the
+// focus ring only. The chips had an accent border and an accent wash, a look
+// apart from every other control (seams 2026-12-06, S6). The border is
+// transparent on a quiet chip, so a press does not move the row.
 const CHIP_BASE =
-  'flex items-center gap-1.5 rounded-chip border px-[10px] py-[5px] text-[12px] font-semibold transition-colors';
+  'flex h-7 items-center gap-1.5 rounded-control border px-2.5 text-meta font-medium transition-colors duration-120 ease-out';
+
+/** The classes of one filter chip, selected or not. Every filter row of the
+ *  console uses them: the presets here, the type filter of Needs you, the
+ *  tabs of the lead list, the filters of the analytic hits and of the
+ *  Campaigns list. Four looks of one control were in use (seams 2026-12-06,
+ *  S6 and S8). */
+export function filterChipClass(active: boolean): string {
+  return cn(
+    CHIP_BASE,
+    active ? 'border-border-strong bg-surface-3 text-text' : 'border-transparent text-dim hover:bg-surface-3 hover:text-text-2',
+  );
+}
+
+/** The classes of the count in a filter chip: mono, brighter on the selected chip. */
+export function filterChipCountClass(active: boolean): string {
+  return cn('font-mono text-micro tabular-nums', active ? 'text-text-2' : 'text-faint');
+}
 
 function Chip({
   label,
@@ -118,7 +159,7 @@ function Chip({
   deleteLabel,
 }: {
   label: string;
-  count?: number | string;
+  count?: number | string | null;
   active: boolean;
   onClick: () => void;
   icon?: ReactNode;
@@ -133,20 +174,17 @@ function Chip({
         aria-pressed={active}
         title={title}
         onClick={onClick}
-        className={cn(
-          CHIP_BASE,
-          active
-            ? 'border-accent/50 bg-accent/10 text-[#cfe0ff]'
-            : 'border-border-2 bg-surface-1 text-dim hover:border-border-strong hover:text-text-2',
-          onDelete ? 'pr-[26px]' : '',
-        )}
+        className={cn(filterChipClass(active), onDelete ? 'pr-[26px]' : '')}
       >
         {icon}
         <span className="max-w-[220px] break-words">{label}</span>
-        {count != null && (
-          <span className="rounded-chip bg-surface-3 px-1.5 py-px font-mono text-[10.5px] text-dim">
-            {count}
+        {count === null ? (
+          <span data-testid="chip-count-pending" className="flex items-center">
+            <span className="sr-only">counting</span>
+            <SkeletonBar width={16} height={8} />
           </span>
+        ) : (
+          count !== undefined && <span className={filterChipCountClass(active)}>{count}</span>
         )}
       </button>
       {onDelete && (
@@ -184,27 +222,24 @@ function DeleteConfirm({
 }) {
   return (
     <span
-      className={cn(CHIP_BASE, 'border-danger/50 bg-danger/10 text-danger')}
+      className={cn(CHIP_BASE, 'border-border-strong bg-surface-1 text-text-2')}
       role="group"
       aria-label={`Delete the saved view "${name}"?`}
     >
       <span className="max-w-[160px] break-words">Delete "{name}"?</span>
-      <button
-        type="button"
+      {/* A delete of a view has no undo: the one red button (design system). */}
+      <Button
+        variant="danger"
+        className="h-6 px-2"
         autoFocus
         onClick={onConfirm}
         aria-label={`Confirm delete of the saved view "${name}"`}
-        className="rounded-control border border-danger px-1.5 py-px text-[11.5px] font-semibold text-danger hover:bg-danger/15"
       >
         Delete
-      </button>
-      <button
-        type="button"
-        onClick={onCancel}
-        className="rounded-control border border-border-strong px-1.5 py-px text-[11.5px] font-semibold text-dim hover:text-text"
-      >
+      </Button>
+      <Button variant="quiet" className="h-6 px-2" onClick={onCancel}>
         Cancel
-      </button>
+      </Button>
     </span>
   );
 }
@@ -220,11 +255,15 @@ export function ListToolbar({
   onSaveView,
   search,
   children,
-  trailing,
+  trailing: facetTrailing,
+  viewsTrailing,
   selection,
+  selectionClassName,
   note,
   viewError,
   saveViewUnavailable,
+  saveViewNoteInHover = false,
+  collapseEmptyFacets = false,
 }: ListToolbarProps) {
   const [naming, setNaming] = useState(false);
   const [draft, setDraft] = useState('');
@@ -236,6 +275,7 @@ export function ListToolbar({
   // A screen that CANNOT save a view still gets the row, because that is the
   // only place the reason can be said.
   const hasChips = !!presets?.length || !!views?.length || !!onSaveView || !!saveViewUnavailable;
+  const trailing = facetTrailing ?? (hasChips ? undefined : viewsTrailing);
   const selecting = (selection?.count ?? 0) > 0;
 
   const commitName = () => {
@@ -269,7 +309,7 @@ export function ListToolbar({
           data-testid="list-toolbar-views"
           className="mb-2.5 flex flex-wrap items-center gap-1.5"
         >
-          <span className="mr-0.5 text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint">
+          <span className="mr-0.5 text-meta text-dim">
             {presetsLabel}
           </span>
           {presets?.map((p) => (
@@ -330,65 +370,52 @@ export function ListToolbar({
                   }}
                   placeholder="Name this view"
                   aria-label="Name this view"
-                  className="w-[190px] rounded-control border border-border-input bg-bg px-2.5 py-[5px] text-[12px] text-text outline-none focus:border-accent"
+                  className="w-[190px] rounded-control border border-border-input bg-bg px-2.5 py-1 text-meta text-text outline-none focus:border-accent"
                 />
-                <button
-                  type="button"
-                  onClick={commitName}
-                  disabled={saving}
-                  className="rounded-control border border-accent/50 bg-accent/10 px-2.5 py-[5px] text-[12px] font-semibold text-[#cfe0ff] disabled:opacity-60"
-                >
+                <Button variant="primary" onClick={commitName} disabled={saving}>
                   {saving ? 'Saving' : 'Save'}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="quiet"
                   onClick={() => {
                     setDraft('');
                     setNaming(false);
                   }}
-                  className="rounded-control border border-border-strong px-2.5 py-[5px] text-[12px] font-semibold text-dim hover:text-text"
                 >
                   Cancel
-                </button>
+                </Button>
               </span>
             ) : (
-              <button
-                type="button"
+              <Button
+                variant="quiet"
+                icon={<Plus size={12} />}
                 onClick={() => setNaming(true)}
                 title="Save the filters currently applied as a named view. Views follow you between workstations."
-                className={cn(
-                  CHIP_BASE,
-                  'border-dashed border-border-strong bg-transparent text-faint hover:text-text-2',
-                )}
               >
-                <Plus size={11} className="flex-none" />
                 Save view
-              </button>
+              </Button>
             ))}
           {/* Unavailable, and saying so. The control stays visible and inert so
               the analyst learns the feature exists and what it needs, instead
               of finding a blank strip and drawing the other conclusion. */}
           {!onSaveView && saveViewUnavailable && (
             <>
-              <button
-                type="button"
-                disabled
-                title={saveViewUnavailable}
-                className={cn(
-                  CHIP_BASE,
-                  'cursor-not-allowed border-dashed border-border-2 bg-transparent text-faint opacity-70',
-                )}
-              >
-                <Plus size={11} className="flex-none" />
+              <Button variant="quiet" icon={<Plus size={12} />} disabled title={saveViewUnavailable}>
                 Save view
-              </button>
-              <span className="text-[11.5px] text-faint">{saveViewUnavailable}</span>
+              </Button>
+              {!saveViewNoteInHover && <span className="text-meta text-faint">{saveViewUnavailable}</span>}
             </>
           )}
           {viewError && (
-            <span role="alert" className="text-[11.5px] text-danger">
+            <span role="alert" className="text-meta text-danger">
               {viewError}
             </span>
+          )}
+          {viewsTrailing && (
+            <>
+              <div className="flex-1" />
+              {viewsTrailing}
+            </>
           )}
         </div>
       )}
@@ -399,6 +426,7 @@ export function ListToolbar({
           Hunts removed the screen's only filter, wiped the typed search term
           out of the box while it was still applied server-side, and left
           "Clear" (which discards the selection) as the only way back. */}
+      {!(collapseEmptyFacets && !search && children == null && trailing == null) && (
       <div className="mb-2.5 flex min-h-[37px] flex-wrap items-center gap-2">
         {search && (
           <span className="relative flex items-center">
@@ -416,7 +444,7 @@ export function ListToolbar({
               }
               className={cn(
                 !(search.fitPlaceholder && search.placeholder) && 'w-[240px]',
-                'rounded-control border border-border-input bg-bg py-[7px] pl-[28px] pr-3 text-[12.5px] text-text outline-none focus:border-accent',
+                'h-8 rounded-control border border-border-input bg-bg pl-[28px] pr-3 text-body text-text outline-none focus:border-accent',
               )}
             />
           </span>
@@ -429,16 +457,24 @@ export function ListToolbar({
           </>
         )}
       </div>
+      )}
 
       {/* Its own row: a bulk-action result names the hosts it did and did not
           reach, which is long enough to shove a right-aligned control onto a
           second line if it shares the facet row. */}
-      {note && <div className="mb-2.5 text-[12.5px] text-text-2">{note}</div>}
+      {note && <div className="mb-2.5 text-body text-text-2">{note}</div>}
 
       {/* The selection strip, APPENDED under the facets rather than replacing
           them. Compact and accented so it reads as a mode without costing the
-          filters their place. */}
-      {selecting && selection && <SelectionStrip selection={selection} />}
+          filters their place. It lies over the column head row of the list in
+          a holder of no height: the first tick moved every row down 64 px, so
+          the next checkbox was not under the pointer (review 2026-12-06,
+          triage-x5). */}
+      {selecting && selection && (
+        <div data-testid="list-toolbar-selection-holder" className="relative z-20 h-0">
+          <SelectionStrip selection={selection} overlay className={selectionClassName} />
+        </div>
+      )}
     </div>
   );
 }
@@ -454,19 +490,27 @@ export function ListToolbar({
 export function SelectionStrip({
   selection,
   className,
+  overlay = false,
 }: {
   selection: ListToolbarSelection;
   className?: string;
+  /** The strip lies over the column head row and takes no place. */
+  overlay?: boolean;
 }) {
+  // One frame in both forms: the leads list drew a taller strip with no
+  // shadow beside the strip of the other lists (review 2026-12-06,
+  // hunt-x12). Only the position differs.
   return (
     <div
       data-testid="list-toolbar-selection"
+      data-overlay={overlay ? 'true' : undefined}
       className={cn(
-        'mb-3.5 flex flex-wrap items-center gap-2 rounded-card border border-accent-deep bg-[#0d1726] px-[11px] py-[7px]',
+        'flex flex-wrap items-center gap-2 rounded-panel border border-accent-deep bg-surface-3 px-3 py-px shadow-dropdown',
+        overlay ? 'absolute inset-x-0 top-0' : 'mb-3.5',
         className,
       )}
     >
-      <span className="text-[12.5px] text-dim">
+      <span className="text-body text-dim">
         {selection.summary ?? (
           <>
             <span className="font-mono text-accent">{selection.count}</span>{' '}
@@ -483,7 +527,7 @@ export function SelectionStrip({
           onClick={selection.onClearOffPage}
           disabled={!selection.onClearOffPage}
           title="These were selected under a different filter or on another page. They are still included in a bulk action."
-          className="flex items-center gap-1.5 rounded-badge border border-warn/40 bg-warn/10 px-[7px] py-[2px] text-[11.5px] font-semibold text-warn enabled:hover:border-warn"
+          className="flex items-center gap-1.5 rounded-chip border border-warn/40 bg-warn/10 px-2 py-0.5 text-meta font-semibold text-warn enabled:hover:border-warn"
         >
           <EyeOff size={11} className="flex-none" />
           {selection.offPageCount} not on this page
@@ -491,13 +535,9 @@ export function SelectionStrip({
         </button>
       )}
       {selection.actions}
-      <button
-        type="button"
-        onClick={selection.onClear}
-        className="rounded-[7px] border border-border-strong bg-transparent px-[11px] py-1.5 text-[12.5px] font-semibold text-dim hover:border-danger hover:text-danger"
-      >
+      <Button variant="quiet" onClick={selection.onClear}>
         Clear
-      </button>
+      </Button>
     </div>
   );
 }

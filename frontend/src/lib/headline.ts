@@ -179,15 +179,39 @@ function bodyAfter(sum: string, first: string): string {
 }
 
 /** The headline with its field paths and tool ids out. `paths` holds the
- *  paths it took out, for the cited evidence chips. */
-export function plainHeadline(text: string): { text: string; paths: string[] } {
+ *  paths it took out, for the cited evidence chips.
+ *
+ *  `cited` holds the document ids that the record cites. A parenthesis of
+ *  cited ids or of known tool names goes too, with a "cites" in front of
+ *  it: the answer read "confirm command execution (X5-PX6ABvPAn45WM9juR,
+ *  Rp-cX6ABvPAn45WMoUt2)" and "(host_alert_profile)" (review 2026-12-06,
+ *  triage-x7). The Cited evidence block holds the ids. A parenthesis such as
+ *  (CVE-2023-46604) stays. */
+export function plainHeadline(
+  text: string,
+  cited: Iterable<string> = [],
+): { text: string; paths: string[] } {
   const paths: string[] = [];
-  let out = text.replace(/\s*\(([^()]*)\)/g, (whole, inner: string) => {
-    const items = inner.split(/[,;]\s*|\s+and\s+/).map((x) => x.trim()).filter(Boolean);
+  const citedSet = new Set(cited);
+  // A context key of the model names three words or more, such as
+  // host_alert_profile. A name such as svc_backup has two, and stays.
+  const quiet = (x: string) =>
+    citedSet.has(x) || isKnownTool(x.startsWith('t_') ? x : `t_${x}`) || /^[a-z][a-z0-9]*(?:_[a-z0-9]+){2,}$/.test(x);
+  let out = text.replace(/(\s+cit(?:es|ing|ed))?\s*\(([^()]*)\)/g, (whole, _word: string | undefined, inner: string) => {
+    const items = inner
+      .replace(/^\s*cites?:?\s+/i, '')
+      .split(/[,;]\s*|\s+and\s+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
     if (items.length > 0 && items.every(isFieldPath)) {
       paths.push(...items);
       return '';
     }
+    if (items.length > 0 && items.every((x) => isFieldPath(x) || quiet(x))) {
+      paths.push(...items.filter(isFieldPath));
+      return '';
+    }
+    // A plain parenthesis keeps its word in front.
     return whole;
   });
   out = plainText(out);

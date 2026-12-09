@@ -86,7 +86,7 @@ export function RoleChoice({
           onChange={(e) => pick(e.target.value)}
           className={cn(
             'cursor-pointer appearance-none bg-transparent pr-5 text-text outline-none',
-            form ? 'w-full px-3 py-2 text-[13px]' : 'py-[7px] pl-[11px] font-mono text-[12.5px]',
+            form ? 'w-full px-3 py-2 text-body' : 'py-2 pl-3 font-mono text-body',
           )}
         >
           <option value="" className="bg-surface-1 text-text">
@@ -121,7 +121,7 @@ export function RoleChoice({
           placeholder="Type the role"
           className={cn(
             'rounded-control border border-border-input bg-bg text-text outline-none focus:border-accent',
-            form ? 'w-full px-3 py-2 text-[13px]' : 'w-[180px] px-2.5 py-[6px] text-[12.5px]',
+            form ? 'w-full px-3 py-2 text-body' : 'w-[180px] px-2.5 py-1.5 text-body',
           )}
         />
       )}

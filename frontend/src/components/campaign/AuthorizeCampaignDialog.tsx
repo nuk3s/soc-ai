@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { AlertTriangle, Check, Crosshair, Server, ShieldCheck, X } from 'lucide-react';
 import {
   ApiError,
@@ -35,12 +35,14 @@ import {
 import { demoBlocked, useDemo } from '../../lib/demo';
 import { Spinner } from '../States';
 import { MachinesPicture } from './MachinesPicture';
+import { Button } from '../ui/Button';
+import { useModalSurface } from '../../lib/useModalSurface';
 
-const LABEL = 'mb-1.5 block text-[12px] font-semibold text-dim';
+const LABEL = 'mb-1.5 block text-meta font-semibold text-dim';
 const FIELD =
-  'w-full rounded-control border border-border-input bg-bg px-3 py-2 text-[13px] text-text outline-none focus:border-accent';
+  'w-full rounded-control border border-border-input bg-bg px-3 py-2 text-body text-text outline-none focus:border-accent';
 const LISTED_INK = 'rgb(var(--text-2))';
-const LOUD_INK = 'rgb(var(--danger))';
+const LOUD_INK = 'rgb(var(--warn))';
 
 /** The UTC day of an ISO time, as the date field holds it. */
 function dayOf(iso: string): string {
@@ -75,7 +77,7 @@ function errorText(err: unknown): string {
  * small picture: the actors on the left, the targets on the right, a line for
  * each attack between them. Each machine is a check box, listed by default.
  * A line between two listed machines is inside. A line with an unlisted end
- * is dashed in the danger tone: it stays loud.
+ * is dashed in the warn tone: its investigations still wait on the analyst.
  *
  * Then the numbers: the investigations inside, those of them that wait today,
  * and those outside, side by side in two boxes of one size. The server counts
@@ -134,14 +136,11 @@ export function AuthorizeCampaignDialog({
     };
   }, [open, campaign.id]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  // The dialog keeps the modal contract: the row keys of the page under it
+  // stop, focus moves in and comes back, Tab stays inside, Escape closes it
+  // (review 2026-12-06, shell-r2).
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalSurface({ open, onClose, containerRef: dialogRef });
 
   if (!open) return null;
 
@@ -208,24 +207,25 @@ export function AuthorizeCampaignDialog({
         aria-modal="true"
         aria-labelledby={titleId}
         data-testid="authorize-campaign-dialog"
-        className="relative max-h-[calc(100vh-48px)] w-[760px] max-w-[calc(100vw-32px)] overflow-y-auto rounded-panel-lg border p-6"
-        style={{ background: '#0e1117', borderColor: '#1c232e' }}
+        ref={dialogRef}
+        className="relative max-h-[calc(100vh-48px)] w-[760px] max-w-[calc(100vw-32px)] overflow-y-auto rounded-panel border p-6"
+        style={{ background: 'rgb(var(--surface-card))', borderColor: 'rgb(var(--border-2))' }}
       >
-        <button onClick={onClose} className="absolute right-4 top-4 text-ghost hover:text-text" aria-label="Close">
-          <X size={16} />
-        </button>
-        <div id={titleId} className="mb-1 pr-6 text-[14px] font-semibold">
+        <Button variant="quiet" onClick={onClose} className="absolute right-3 top-3 w-7 px-0" aria-label="Close">
+          <X size={16} aria-hidden />
+        </Button>
+        <div id={titleId} className="mb-1 pr-6 text-body font-semibold">
           {AUTHORIZE_TITLE}
         </div>
-        <p className="mb-4 break-words pr-6 text-[12.5px] leading-[1.5] text-dim">{campaign.title}</p>
+        <p className="mb-4 break-words pr-6 text-body leading-[1.5] text-dim">{campaign.title}</p>
 
         {loadError && (
-          <div role="alert" className="mb-3 break-words text-[12.5px] text-danger">
+          <div role="alert" className="mb-3 break-words text-body text-danger">
             {loadError}
           </div>
         )}
         {!draft && !loadError && (
-          <div className="mb-4 flex items-center gap-2 text-[12.5px] text-dim">
+          <div className="mb-4 flex items-center gap-2 text-body text-dim">
             <Spinner size={13} /> {AUTHORIZE_READING}
           </div>
         )}
@@ -241,57 +241,57 @@ export function AuthorizeCampaignDialog({
               onToggle={toggle}
             />
             {!hasBoth && (
-              <div data-testid="authorize-needs-both" role="note" className="mb-3 text-[12.5px] text-warn">
+              <div data-testid="authorize-needs-both" role="note" className="mb-3 text-body text-warn">
                 {AUTHORIZE_NEEDS_BOTH}
               </div>
             )}
 
-            <p data-testid="authorize-period" className="mb-3 break-words text-[12.5px] leading-[1.5] text-text-2">
+            <p data-testid="authorize-period" className="mb-3 break-words text-body leading-[1.5] text-text-2">
               {authorizationPeriodSentence(draft.startsAt, expiresAt ?? draft.expiresAt)}
             </p>
 
             {unlisted.size > 0 && (
-              <p data-testid="authorize-counts-scope" className="mb-1.5 text-[12px] text-dim">
+              <p data-testid="authorize-counts-scope" className="mb-1.5 text-meta text-dim">
                 {COUNTS_ALL_LISTED}
               </p>
             )}
             <div className="mb-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div
                 data-testid="authorize-inside"
-                className="rounded-[7px] border border-border-strong bg-surface-2 px-3 py-2.5 text-[12.5px] leading-[1.5]"
+                className="rounded-control border border-border-strong bg-surface-2 px-3 py-2.5 text-body leading-[1.5]"
               >
                 <div className="flex items-start gap-2">
-                  <ShieldCheck size={14} aria-hidden className="mt-[2px] flex-none text-text-2" />
+                  <ShieldCheck size={14} aria-hidden className="mt-0.5 flex-none text-text-2" />
                   <div className="min-w-0 break-words">
-                    <div className="text-[13px] font-semibold text-text">{insideSentence(draft.inside, draft.waiting)}</div>
+                    <div className="text-body font-semibold text-text">{insideSentence(draft.inside, draft.waiting)}</div>
                     <div className="mt-0.5 text-dim">{AUTHORIZE_QUIET_TAIL}</div>
                   </div>
                 </div>
               </div>
               <div
                 data-testid="authorize-outside"
-                className="rounded-[7px] border border-danger/45 bg-danger/[.07] px-3 py-2.5 text-[12.5px] leading-[1.5]"
+                className="rounded-control border border-warn/45 bg-warn/[.07] px-3 py-2.5 text-body leading-[1.5]"
               >
                 <div className="flex items-start gap-2">
-                  <AlertTriangle size={14} aria-hidden className="mt-[2px] flex-none text-danger" />
+                  <AlertTriangle size={14} aria-hidden className="mt-0.5 flex-none text-warn" />
                   <div className="min-w-0 break-words">
-                    <div className="text-[13px] font-semibold text-text">{outsideSentence(draft.outside)}</div>
+                    <div className="text-body font-semibold text-text">{outsideSentence(draft.outside)}</div>
                     <div className="mt-0.5 text-dim">{AUTHORIZE_LOUD_TAIL}</div>
                   </div>
                 </div>
               </div>
             </div>
             {unlisted.size > 0 && (
-              <p data-testid="authorize-unlisted" className="mb-3 break-words text-[12.5px] font-semibold text-danger">
+              <p data-testid="authorize-unlisted" className="mb-3 break-words text-body font-semibold text-warn">
                 {unlistedSentence(touched)}
               </p>
             )}
-            <p className="mb-4 break-words text-[12px] leading-[1.5] text-dim">{AUTHORIZE_LATER}</p>
+            <p className="mb-4 break-words text-meta leading-[1.5] text-dim">{AUTHORIZE_LATER}</p>
 
             {draft.earlier && (
               <p
                 data-testid="authorize-earlier"
-                className="mb-4 break-words rounded-[7px] border border-border px-3 py-2 text-[12.5px] leading-[1.5] text-text-2"
+                className="mb-4 break-words rounded-control border border-border px-3 py-2 text-body leading-[1.5] text-text-2"
               >
                 {earlierRecordSentence(draft.earlier)}
               </p>
@@ -322,7 +322,7 @@ export function AuthorizeCampaignDialog({
                 onChange={(e) => setNote(e.target.value)}
                 className={FIELD}
               />
-              <div className="mt-1 text-[11.5px] text-faint">{NOTE_OPTIONAL}</div>
+              <div className="mt-1 text-meta text-faint">{NOTE_OPTIONAL}</div>
             </div>
             <div className="mb-4">
               <label htmlFor={expiryId} className={LABEL}>
@@ -337,46 +337,43 @@ export function AuthorizeCampaignDialog({
                 onChange={(e) => setDay(e.target.value)}
                 className={`${FIELD} max-w-[13rem]`}
               />
-              <div data-testid="authorize-expiry-limit" className="mt-1 text-[11.5px] text-faint">
+              <div data-testid="authorize-expiry-limit" className="mt-1 text-meta text-faint">
                 {expiryLimitSentence(draft.maxExpiresAt)}
               </div>
             </div>
 
-            <div className="mb-4 rounded-[7px] border border-warn/35 bg-warn/[.07] px-3 py-2.5 text-[12.5px] leading-[1.5] text-text-2">
-              <div className="flex items-start gap-2">
-                <AlertTriangle size={13} aria-hidden className="mt-[3px] flex-none text-warn" />
-                <div data-testid="authorize-writes" className="min-w-0 break-words">
-                  {AUTHORIZE_WRITES.map((line) => (
-                    <div key={line}>{line}</div>
-                  ))}
-                </div>
-              </div>
+            {/* The consequence of the press, in plain dim text above the
+                buttons, as in the close dialog. Amber is for what waits on
+                the analyst, and a write consequence waits on nobody (walk 3,
+                objects-x12). */}
+            <div data-testid="authorize-writes" className="mb-4 min-w-0 break-words text-meta text-dim">
+              {AUTHORIZE_WRITES.map((line) => (
+                <div key={line}>{line}</div>
+              ))}
             </div>
           </>
         )}
 
         {error && (
-          <div role="alert" className="mb-3 break-words text-[12.5px] text-danger">
+          <div role="alert" className="mb-3 break-words text-body text-danger">
             {error}
           </div>
         )}
 
-        <div className="flex flex-wrap justify-end gap-2">
-          <button
-            onClick={onClose}
-            className="rounded-control border border-border-strong bg-surface-3 px-4 py-2 text-[13px] font-semibold text-text-2 hover:text-text"
-          >
+        {/* The buttons stay in view at the foot of a dialog that scrolls.
+            At 1100 by 800 the primary sat under the visible area (walk 3,
+            objects-x12). The DOM order does not change. */}
+        <div
+          data-testid="dialog-footer"
+          className="sticky -bottom-6 -mx-6 -mb-6 flex flex-wrap justify-end gap-2 border-t border-border-2 bg-surface-card px-6 pb-6 pt-3"
+        >
+          <Button variant="quiet" size="md" onClick={onClose}>
             Cancel
-          </button>
+          </Button>
           {draft && (
-            <button
-              disabled={!canSave}
-              onClick={save}
-              className="flex items-center gap-1.5 rounded-control border border-accent bg-[rgba(75,139,245,.14)] px-4 py-2 text-[13px] font-semibold text-accent hover:bg-[rgba(75,139,245,.22)] disabled:opacity-60"
-            >
-              {saving ? <Spinner size={13} /> : <Check size={13} />}
+            <Button variant="primary" size="md" disabled={!canSave} loading={saving} icon={<Check size={13} />} onClick={save}>
               {AUTHORIZE_TITLE}
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -386,7 +383,7 @@ export function AuthorizeCampaignDialog({
 
 /** The machines of the draft as the attack graph draws them, each one a
  *  check box. A line between two listed machines is inside. A line with an
- *  unlisted end is dashed in the danger tone: it stays loud. */
+ *  unlisted end is dashed in the warn tone: its investigations still wait on the analyst. */
 function ScopePicture({
   actors,
   targets,
@@ -410,24 +407,24 @@ function ScopePicture({
       <label
         data-testid="authorize-party"
         data-listed={on}
-        className={`flex min-h-[46px] cursor-pointer items-start gap-2 rounded-card border px-2.5 py-2 ${
-          on ? 'border-border-strong bg-surface-2' : 'border-dashed border-danger/45 bg-transparent'
+        className={`flex min-h-[46px] cursor-pointer items-start gap-2 rounded-panel border px-2.5 py-2 ${
+          on ? 'border-border-strong bg-surface-2' : 'border-dashed border-warn/45 bg-transparent'
         }`}
       >
-        <input type="checkbox" className="mt-[3px] flex-none" checked={on} onChange={() => onToggle(p.machineKey)} />
-        <Icon size={14} aria-hidden className={`mt-[2px] flex-none ${on ? 'text-text-2' : 'text-dim'}`} />
+        <input type="checkbox" className="mt-1 flex-none" checked={on} onChange={() => onToggle(p.machineKey)} />
+        <Icon size={14} aria-hidden className={`mt-0.5 flex-none ${on ? 'text-text-2' : 'text-dim'}`} />
         <span className="min-w-0 flex-1">
-          <span className={`block break-words text-[12.5px] font-semibold leading-tight ${on ? 'text-text' : 'text-dim'}`}>
+          <span className={`block break-words text-body font-semibold leading-tight ${on ? 'text-text' : 'text-dim'}`}>
             {name}
           </span>
           {p.address && p.address !== name && (
-            <span className="mt-0.5 block break-words font-mono text-[10.5px] leading-tight text-faint">{p.address}</span>
+            <span className="mt-0.5 block break-words font-mono text-micro leading-tight text-faint">{p.address}</span>
           )}
-          <span className={`mt-0.5 block break-words text-[11px] leading-tight ${on ? 'text-dim' : 'text-danger'}`}>
+          <span className={`mt-0.5 block break-words text-micro leading-tight ${on ? 'text-dim' : 'text-warn'}`}>
             {on ? AUTHORIZE_LISTED : AUTHORIZE_NOT_LISTED}
           </span>
         </span>
-        {on && <ShieldCheck size={14} aria-hidden className="mt-[2px] flex-none text-text-2" />}
+        {on && <ShieldCheck size={14} aria-hidden className="mt-0.5 flex-none text-text-2" />}
       </label>
     );
   };
@@ -442,14 +439,14 @@ function ScopePicture({
       row={row}
       inside={(e) => listed.has(e.source) && listed.has(e.target)}
       legend={
-        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-dim">
+        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-micro text-dim">
           <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
             <span aria-hidden className="h-0 w-4 border-t-2" style={{ borderColor: LISTED_INK }} />
             Both machines listed: inside
           </span>
           <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
             <span aria-hidden className="h-0 w-4 border-t-2 border-dashed" style={{ borderColor: LOUD_INK }} />
-            A machine not listed: outside, stays loud
+            A machine not listed: outside, still waits on you
           </span>
         </div>
       }

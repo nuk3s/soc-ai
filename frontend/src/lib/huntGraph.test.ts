@@ -2,7 +2,7 @@
 // connect, and which link a threat finding sits on. Each test pins one part of
 // the answer in the shaped data, before anything draws.
 import { describe, expect, it } from 'vitest';
-import { findingNodeId, HUNT_COLOR, hostNodeId, huntGraphView, MAX_MAP_HOSTS } from './huntGraph';
+import { findingCardId, findingNodeId, HUNT_COLOR, hostNodeId, huntGraphView, MAX_MAP_HOSTS } from './huntGraph';
 import { SEVERITY } from './tokens';
 import type { HuntFinding } from './types';
 
@@ -69,11 +69,27 @@ describe('huntGraphView: how the entities connect', () => {
     expect(nodes[hostNodeId('files-01')].lines[1].text).toBe('no finding names it');
   });
 
-  it('opens a host page through the entity link logic, and a finding opens nothing', () => {
+  it('opens a host page through the entity link logic, and a finding links to its card', () => {
     const nodes = Object.fromEntries(huntGraphView(FINDINGS, ['files-01']).view.nodes.map((n) => [n.id, n]));
     expect(nodes[hostNodeId('198.51.100.7')].href).toBe('/entity/198.51.100.7');
     expect(nodes[hostNodeId('files-01')].href).toBe('/entity/files-01');
-    expect(nodes[findingNodeId(0)].href).toBeUndefined();
+    // The page scrolls to the card of the finding and moves the focus there.
+    expect(nodes[findingNodeId(0)].href).toBe(`#${findingCardId(0)}`);
+    expect(nodes[findingNodeId(0)].tooltip[nodes[findingNodeId(0)].tooltip.length - 1]).toBe('Select it to go to its card.');
+    expect(huntGraphView(FINDINGS).view.legend.some((l) => l.label === 'Select a finding to go to its card')).toBe(true);
+  });
+
+  it('numbers a finding as its card does when the page charts no failed query', () => {
+    // The page drops the failed query F1, so the three charted findings are
+    // the cards F2, F3 and F4.
+    const map = huntGraphView(FINDINGS, [], [1, 2, 3]);
+    const first = map.view.nodes.find((n) => n.id === findingNodeId(1));
+    expect(first?.glyph).toBe('F2');
+    expect(first?.href).toBe('#hunt-finding-2');
+    expect(first?.tooltip[0]).toMatch(/^F2: /);
+    expect(map.view.edges.every((e) => e.source !== findingNodeId(0))).toBe(true);
+    // NEGATIVE CONTROL: with no ordinals the list position answers.
+    expect(huntGraphView(FINDINGS).view.nodes[0].glyph).toBe('F1');
   });
 
   it('shows a long finding title whole, over several lines', () => {
@@ -136,5 +152,37 @@ describe('huntGraphView: nothing to draw, and too much', () => {
     // No edge points at a host the map left off.
     const ids = new Set(map.view.nodes.map((n) => n.id));
     expect(map.view.edges.every((e) => ids.has(e.target))).toBe(true);
+  });
+});
+
+// Round 3, H11: the map drew finding titles in large mono, and a threat edge
+// of about 5 px in full red. A title is a sentence in sans, the meta line is
+// data in mono, a threat edge is 2 px and every other edge 1 px.
+describe('huntGraphView: a calm map', () => {
+  it('writes the title of a finding in sans and its meta line in mono', () => {
+    const { view } = huntGraphView(FINDINGS);
+    const f = view.nodes.find((n) => n.id === findingNodeId(0))!;
+    const meta = f.lines[f.lines.length - 1];
+    expect(f.lines.slice(0, -1).every((l) => l.prose)).toBe(true);
+    expect(f.lines.slice(0, -1).map((l) => l.text).join(' ')).toBe(LONG_TITLE);
+    // The meta line is dim. The node color states the severity, and a red
+    // line under an amber node gave one finding two colors (hunt-w15).
+    expect(meta).toEqual({ text: 'high · threat', tone: 'secondary' });
+    expect(f.lines.some((l) => l.tone === 'threat')).toBe(false);
+    // NEGATIVE CONTROL: a host name is data, in mono.
+    const host = view.nodes.find((n) => n.id === hostNodeId('192.168.10.20'))!;
+    expect(host.lines.some((l) => l.prose)).toBe(false);
+  });
+
+  it('draws a threat edge 2 px in the danger tone and every other edge 1 px in the neutral tone', () => {
+    const { view } = huntGraphView(FINDINGS);
+    const threat = view.edges.filter((e) => e.threat);
+    const other = view.edges.filter((e) => !e.threat);
+    expect(threat.length).toBeGreaterThan(0);
+    expect(other.length).toBeGreaterThan(0);
+    expect(threat.every((e) => e.width === 2 && e.color === HUNT_COLOR.threat)).toBe(true);
+    expect(other.every((e) => e.width === 1 && e.color === HUNT_COLOR.line)).toBe(true);
+    // The hover keeps the count of the cited documents.
+    expect(threat[0].tooltip.join(' ')).toContain('The finding cites 4 documents.');
   });
 });

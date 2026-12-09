@@ -7,19 +7,25 @@ import {
   retryCampaignCase,
   revokeCampaignAuthorization,
   type CampaignDetail,
+  type CampaignHuntAnswer,
 } from '../../lib/api';
 import { acknowledgementOf, decisionState, remainsToAcknowledge } from '../../lib/campaignDecision';
 import {
   ACKNOWLEDGE_REST_ACTION,
+  ACKNOWLEDGE_UNREAD,
   AUTHORIZE_ACTION,
   CASE_ACTION,
   CASE_FAILED,
   CASE_LINK,
   CASE_PENDING,
   CASE_PENDING_DETAIL,
+  CASE_REOPEN_ACTION,
   CASE_REOPEN_CONFIRM,
   CASE_RETRY_ACTION,
   CASE_RETRY_FAILED,
+  CASE_SUBMIT_EXISTING,
+  KNOWN_CASE_LEAD,
+  KNOWN_CASE_NO_DECISION,
   CLOSE_ACTION,
   DECISION_FAILED,
   REASON_REQUIRED,
@@ -38,22 +44,16 @@ import {
   decisionNote,
   decisionSentence,
   insideWords,
+  knownCase,
   waitsSentence,
 } from '../../lib/campaignWords';
 import { demoBlocked, useDemo } from '../../lib/demo';
+import { Button } from '../ui/Button';
+import { DataToken } from '../ui/Chip';
 import { SinceDecisionLines } from './SinceDecision';
 
-const PRIMARY =
-  'flex-none whitespace-nowrap rounded-control border border-accent bg-[rgba(75,139,245,.14)] px-3 py-1.5 text-[12.5px] font-semibold text-accent hover:bg-[rgba(75,139,245,.22)] disabled:opacity-60';
-const SECONDARY =
-  'flex-none whitespace-nowrap rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-[12.5px] font-semibold text-text-2 hover:text-text disabled:opacity-60';
-/** The three decisions of a campaign that waits: one visual weight, so none
- *  of them reads as the default. */
-/** A fact of the case: a count beside the state line. */
-const FACT =
-  'inline-flex items-center rounded-chip border border-border-strong bg-surface-3 px-2 py-0.5 font-mono text-[11.5px] text-text-2';
-const DECISION =
-  'flex-none whitespace-nowrap rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-[12.5px] font-semibold text-text hover:border-accent hover:text-accent disabled:opacity-60';
+/** The indent of the lines under the state line: the icon and its gap. */
+const INDENT = 'pl-[27px]';
 
 function errorText(err: unknown): string {
   return err instanceof Error && err.message ? err.message : DECISION_FAILED;
@@ -67,11 +67,11 @@ function errorText(err: unknown): string {
  *  that Security Onion refused states the reason in that bar. A request for
  *  a case with no readable answer reads calm, with the one button "Try
  *  again". A campaign with a case states since when, who, the link to the
- *  case, the alerts attached, the comments of soc-ai and "Open again". A closed campaign reads calm: who closed
+ *  case, the alerts attached, the comments of soc-ai and "Reopen the decision". A closed campaign reads calm: who closed
  *  it, when, the reason, the note, the alerts that soc-ai acknowledged, and
  *  the button "Open again". When alerts of the close are left to acknowledge,
- *  the button "Acknowledge the remaining alerts" with the count of the close
- *  scope stands beside it. An authorized campaign reads calm too: the label,
+ *  the button "Acknowledge the remaining alerts" stands in the row "Waits on
+ *  the analyst" (AcknowledgeRest). An authorized campaign reads calm too: the label,
  *  who, when, the expiry, the investigations inside, and the button "Revoke"
  *  while the authorization is in force. Open again and Revoke state what they
  *  write before the press. Revoke asks for a reason.
@@ -85,6 +85,15 @@ export function sinceInBar(c: CampaignDetail): boolean {
   return Boolean(c.sinceDecision) && decisionState(c) === 'waits' && c.case?.state !== 'pending';
 }
 
+/** True when the wait starts at the reopen that the lines of the earlier
+ *  decision state: "Opened again on <time>". The wait line then states no
+ *  time, so the time shows once (walk 2026-12-06, objects-w5 and shell-w7). */
+export function waitStartsAtReopen(c: CampaignDetail): boolean {
+  const reopened = c.sinceDecision?.reopenedAt;
+  if (!reopened || !c.waitsSince || !sinceInBar(c)) return false;
+  return Date.parse(reopened) === Date.parse(c.waitsSince);
+}
+
 export function DecisionBar({
   campaign: c,
   onCloseRequest,
@@ -93,6 +102,9 @@ export function DecisionBar({
   onCaseRequest,
   canAuthorize = false,
   onShowNew,
+  answer = null,
+  answerLinkText,
+  since = true,
 }: {
   campaign: CampaignDetail;
   onCloseRequest: () => void;
@@ -105,33 +117,21 @@ export function DecisionBar({
   canAuthorize?: boolean;
   /** Opens the investigations of the campaign with only the new ones (SD3). */
   onShowNew?: () => void;
+  /** The newest hunt answer, with the status of its finding, that the bar
+   *  of a reopened campaign states (objects-1). */
+  answer?: (CampaignHuntAnswer & { findingStatus?: string | null }) | null;
+  /** The words of the link of that answer. */
+  answerLinkText?: string;
+  /** False when the page states the lines of the earlier decision in a part
+   *  of its own: the campaign header puts them in "Decision in force". */
+  since?: boolean;
 }) {
   const demo = useDemo();
   const [confirming, setConfirming] = useState(false);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The alerts that the close scope still counts: undefined before the read,
-  // null when the grid did not answer.
-  const [scopeAlerts, setScopeAlerts] = useState<number | null | undefined>(undefined);
-  const [reads, setReads] = useState(0);
   const state = decisionState(c);
-  const closedId = state === 'closed' ? c.id : null;
-  useEffect(() => {
-    if (closedId === null) return;
-    let live = true;
-    Promise.resolve()
-      .then(() => getCampaignCloseScope(closedId))
-      .then((scope) => {
-        if (live) setScopeAlerts(scope?.alerts ?? null);
-      })
-      .catch(() => {
-        if (live) setScopeAlerts(null);
-      });
-    return () => {
-      live = false;
-    };
-  }, [closedId, reads]);
   if (state === 'unknown') return null;
 
   if (state === 'waits' && c.case?.state === 'pending') {
@@ -140,46 +140,76 @@ export function DecisionBar({
 
   if (state === 'waits') {
     const failure = c.case?.state === 'failed' ? caseFailureWords(c.case.failure) : null;
+    // One primary among the decisions (design system, 2026-12-05,
+    // objects-17). A campaign holds confirmed true positives, so the case is
+    // the press that an analyst makes first. With no case on this server the
+    // close is the primary. The other decisions stay secondary.
+    const caseOffered = Boolean(onCaseRequest) && c.case !== undefined;
+    // Security Onion already holds a case for the campaign: the press
+    // records it and opens no second case, so the button says so.
+    const held = caseOffered ? knownCase(c.changes) : null;
     return (
-      <div
-        data-testid="campaign-decision"
-        data-state="waits"
-        className="mt-2.5 rounded-card border border-warn/40 bg-warn/10 px-3 py-2"
-      >
-        {/* A campaign that opened again states the earlier decision and
-            what is new since it, above the line of the wait. */}
-        {c.sinceDecision && (
-          <SinceDecisionLines since={c.sinceDecision} onShowNew={onShowNew} answer={c.answers?.[0] ?? null} />
-        )}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <Clock size={15} aria-hidden className="flex-none text-warn" />
-          <span data-testid="campaign-decision-state" className="min-w-0 flex-[1_1_20rem] break-words text-[13px] text-text">
-            {waitsSentence(c.waitsSince)}
+      <div data-testid="campaign-decision" data-state="waits">
+        <div className="flex items-start gap-3">
+          <Clock size={15} aria-hidden className="mt-0.5 flex-none text-warn" />
+          <span data-testid="campaign-decision-state" className="min-w-0 break-words text-body text-text">
+            {waitsSentence(waitStartsAtReopen(c) ? null : c.waitsSince)}
           </span>
-          {/* The decisions wrap as one group, so no button stands alone on a line. */}
-          <div data-testid="campaign-decisions" className="ml-auto flex max-w-full flex-wrap justify-end gap-2">
-            {onCaseRequest && c.case !== undefined && (
-              <button type="button" data-testid="campaign-case" onClick={onCaseRequest} className={DECISION}>
-                {CASE_ACTION}
-              </button>
+        </div>
+        {/* The case that Security Onion holds stands above the buttons
+            as a sentence, so the press below reads as the next step. It
+            stood under "Record the case", and a stranger could not tell
+            if the case was recorded (walk 3, objects-x6). */}
+        {held && (
+          <p data-testid="campaign-known-case" className={`mt-1.5 break-words text-body text-text-2 ${INDENT}`}>
+            {`${KNOWN_CASE_LEAD} `}
+            {held.url ? (
+              <a href={held.url} target="_blank" rel="noopener noreferrer" title={CASE_LINK} className="max-w-full">
+                <DataToken icon={<ExternalLink size={11} />} className="hover:text-text hover:underline">
+                  {held.id}
+                </DataToken>
+              </a>
+            ) : (
+              <DataToken>{held.id}</DataToken>
             )}
-            {canAuthorize && onAuthorizeRequest && (
-              <button type="button" data-testid="campaign-authorize" onClick={onAuthorizeRequest} className={DECISION}>
-                {AUTHORIZE_ACTION}
-              </button>
-            )}
-            <button type="button" data-testid="campaign-close" onClick={onCloseRequest} className={DECISION}>
-              {CLOSE_ACTION}
-            </button>
-          </div>
+            {`. ${KNOWN_CASE_NO_DECISION}`}
+          </p>
+        )}
+        {/* The decisions wrap as one group, so no button stands alone on a line. */}
+        <div data-testid="campaign-decisions" className={`mt-2 flex flex-wrap gap-2 ${INDENT}`}>
+          {caseOffered && (
+            <Button size="md" variant="primary" data-testid="campaign-case" onClick={onCaseRequest}>
+              {held ? CASE_SUBMIT_EXISTING : CASE_ACTION}
+            </Button>
+          )}
+          {canAuthorize && onAuthorizeRequest && (
+            <Button size="md" data-testid="campaign-authorize" onClick={onAuthorizeRequest}>
+              {AUTHORIZE_ACTION}
+            </Button>
+          )}
+          <Button
+            size="md"
+            variant={caseOffered ? 'secondary' : 'primary'}
+            data-testid="campaign-close"
+            onClick={onCloseRequest}
+          >
+            {CLOSE_ACTION}
+          </Button>
         </div>
         {failure !== null && (
-          <div
-            data-testid="campaign-case-failed"
-            className="mt-1 break-words pl-[27px] text-[12.5px] leading-snug text-text-2"
-          >
+          <div data-testid="campaign-case-failed" className={`mt-1.5 break-words text-body text-text-2 ${INDENT}`}>
             {failure ? `${CASE_FAILED} ${failure}` : CASE_FAILED}
           </div>
+        )}
+        {/* A campaign that opened again states the earlier decision and
+            what is new since it, under the decisions. */}
+        {since && c.sinceDecision && (
+          <SinceDecisionLines
+            since={c.sinceDecision}
+            onShowNew={onShowNew}
+            answer={answer}
+            answerLinkText={answerLinkText}
+          />
         )}
       </div>
     );
@@ -195,7 +225,6 @@ export function DecisionBar({
   // A close and a case clear the same way.
   const reopenable = closed || onCase;
   const ack = closed ? acknowledgementOf(c.changes, decision) : null;
-  const rest = closed && remainsToAcknowledge(c.changes, decision, scopeAlerts);
   const noteText = decisionNote(decision.note);
   const Icon = closed ? CheckCircle2 : onCase ? Briefcase : ShieldCheck;
   const soCase = onCase ? c.case : null;
@@ -218,6 +247,179 @@ export function DecisionBar({
       .finally(() => setBusy(false));
   };
 
+  return (
+    <div data-testid="campaign-decision" data-state={state} className="mt-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <Icon size={15} aria-hidden className="flex-none text-dim" />
+        <span data-testid="campaign-decision-state" className="min-w-0 flex-[1_1_20rem] break-words text-body text-text-2">
+          {onCase ? caseOpenSentence(soCase, decision) : decisionSentence(decision)}
+        </span>
+        {soCase?.url && (
+          <a
+            data-testid="campaign-case-link"
+            href={soCase.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex flex-none items-center gap-1 whitespace-nowrap text-body font-semibold text-accent hover:underline"
+          >
+            {CASE_LINK}
+            <ExternalLink size={12} aria-hidden />
+          </a>
+        )}
+        {reopenable && !confirming && (
+          <Button
+            data-testid="campaign-reopen"
+            onClick={() => {
+              setError(null);
+              setConfirming(true);
+            }}
+          >
+            {onCase ? CASE_REOPEN_ACTION : REOPEN_ACTION}
+          </Button>
+        )}
+      </div>
+      {soCase && (typeof soCase.alerts === 'number' || typeof soCase.comments === 'number') && (
+        <div className={`mt-1.5 flex flex-wrap gap-1.5 ${INDENT}`}>
+          {typeof soCase.alerts === 'number' && (
+            <DataToken testId="campaign-case-alerts">{caseAttachedWords(soCase.alerts)}</DataToken>
+          )}
+          {typeof soCase.comments === 'number' && (
+            <DataToken testId="campaign-case-comments">{caseCommentsWords(soCase.comments)}</DataToken>
+          )}
+        </div>
+      )}
+      {(noteText || ack) && (
+        <div className={`mt-1 flex flex-col gap-0.5 ${INDENT} text-body text-dim`}>
+          {noteText && (
+            <span data-testid="campaign-decision-note" className="break-words">
+              {noteText}
+            </span>
+          )}
+          {ack && (
+            <span data-testid="campaign-decision-ack" className="break-words">
+              {acknowledgedSentence(ack.detail)}
+            </span>
+          )}
+        </div>
+      )}
+      {confirming && (
+        <div data-testid="campaign-reopen-confirm" className={`mt-2 border-t border-border-2 ${INDENT} pt-2`}>
+          <p className="break-words text-body leading-snug text-text-2">
+            {onCase ? CASE_REOPEN_CONFIRM : REOPEN_CONFIRM}
+          </p>
+          <label htmlFor={`reopen-note-${c.id}`} className="mt-2 block text-meta font-semibold text-dim">
+            Note
+          </label>
+          <input
+            id={`reopen-note-${c.id}`}
+            data-testid="campaign-reopen-note"
+            value={note}
+            maxLength={2000}
+            onChange={(e) => setNote(e.target.value)}
+            className="mt-1 w-full rounded-control border border-border-input bg-bg px-2.5 py-1.5 text-body text-text outline-none focus:border-accent"
+          />
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button variant="primary" data-testid="campaign-reopen-submit" loading={busy} onClick={reopen}>
+              {onCase ? CASE_REOPEN_ACTION : REOPEN_ACTION}
+            </Button>
+            <Button
+              variant="quiet"
+              disabled={busy}
+              onClick={() => {
+                setConfirming(false);
+                setError(null);
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
+      {error && (
+        <div role="alert" className={`mt-1.5 ${INDENT} text-body text-danger`}>
+          {error}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Whether the remaining alerts of a close wait on the analyst. `unknown`:
+ *  the close scope is in work, or the grid gave no count. */
+export type RestState = 'waits' | 'none' | 'unknown';
+
+/**
+ * "Acknowledge the remaining alerts" of a closed campaign. The
+ * acknowledgement of a close runs after the close, and a restart in that
+ * minute loses the rest. The button sat in the bar of the decision, and the
+ * row "Waits on the analyst" read "Nothing of this campaign waits on you."
+ * beside it (review of the design refresh, R18). An acknowledge changes no
+ * decision: it is a write that waits, so the header puts it in that row.
+ * `onState` tells the header whether the rest waits.
+ */
+export function AcknowledgeRest({
+  campaign: c,
+  onDecided,
+  onState,
+  primary = false,
+}: {
+  campaign: CampaignDetail;
+  onDecided: (next: CampaignDetail) => void;
+  onState?: (state: RestState) => void;
+  /** True when the button is the one press of a header part. The rest of a
+   *  close is a follow-up and not a wait, so the button is secondary unless
+   *  nothing else in the part asks for a press (review 2026-12-06,
+   *  objects-r1). */
+  primary?: boolean;
+}) {
+  const demo = useDemo();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // The alerts that the close scope still counts: undefined before the read,
+  // null when the grid did not answer.
+  const [scopeAlerts, setScopeAlerts] = useState<number | null | undefined>(undefined);
+  const [reads, setReads] = useState(0);
+  const decision = c.decision;
+  const closedId = decisionState(c) === 'closed' && decision ? c.id : null;
+  useEffect(() => {
+    if (closedId === null) return;
+    let live = true;
+    Promise.resolve()
+      .then(() => getCampaignCloseScope(closedId))
+      .then((scope) => {
+        if (live) setScopeAlerts(scope?.alerts ?? null);
+      })
+      .catch(() => {
+        if (live) setScopeAlerts(null);
+      });
+    return () => {
+      live = false;
+    };
+  }, [closedId, reads]);
+  const rest = closedId !== null && !!decision && remainsToAcknowledge(c.changes, decision, scopeAlerts);
+  const restState: RestState =
+    closedId === null ? 'none' : rest ? 'waits' : scopeAlerts == null ? 'unknown' : 'none';
+  useEffect(() => {
+    onState?.(restState);
+  }, [restState, onState]);
+
+  if (closedId === null) return null;
+  if (!rest) {
+    // The close scope is in work. The part keeps the height of the button,
+    // so the button that lands about 1 s later pushes nothing down (walk
+    // 2026-12-06, objects-w8). The header gives the line "Nothing waits" of
+    // a closed campaign the same height, so a read with no rest does not
+    // move the part either.
+    if (scopeAlerts === undefined) {
+      return <div aria-hidden data-testid="campaign-acknowledge-pending" className="h-8" />;
+    }
+    // The grid gave no count, so the page cannot say that no alert remains.
+    return scopeAlerts === null ? (
+      <p data-testid="campaign-acknowledge-unread" className="break-words text-body text-text-2">
+        {ACKNOWLEDGE_UNREAD}
+      </p>
+    ) : null;
+  }
   const acknowledgeRest = () => {
     const blocked = demoBlocked(demo);
     if (blocked) {
@@ -234,124 +436,18 @@ export function DecisionBar({
       .catch((err: unknown) => setError(errorText(err)))
       .finally(() => setBusy(false));
   };
-
   return (
-    <div
-      data-testid="campaign-decision"
-      data-state={state}
-      className="mt-2.5 rounded-card border border-border bg-surface-2 px-3 py-2"
-    >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <Icon size={15} aria-hidden className="flex-none text-dim" />
-        <span data-testid="campaign-decision-state" className="min-w-0 flex-[1_1_20rem] break-words text-[13px] text-text-2">
-          {onCase ? caseOpenSentence(soCase, decision) : decisionSentence(decision)}
-        </span>
-        {soCase?.url && (
-          <a
-            data-testid="campaign-case-link"
-            href={soCase.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex flex-none items-center gap-1 whitespace-nowrap text-[12.5px] font-semibold text-accent hover:underline"
-          >
-            {CASE_LINK}
-            <ExternalLink size={12} aria-hidden />
-          </a>
+    <div data-testid="campaign-acknowledge-rest-row">
+      <Button variant={primary ? 'primary' : 'secondary'} size="md" data-testid="campaign-acknowledge-rest" loading={busy} onClick={acknowledgeRest}>
+        {ACKNOWLEDGE_REST_ACTION}
+        {scopeAlerts != null && scopeAlerts > 0 && (
+          <span data-testid="campaign-acknowledge-count" className="ml-1.5 font-mono tabular-nums">
+            {scopeAlerts.toLocaleString('en-US')}
+          </span>
         )}
-        {rest && !confirming && (
-          <button
-            type="button"
-            data-testid="campaign-acknowledge-rest"
-            disabled={busy}
-            onClick={acknowledgeRest}
-            className={SECONDARY}
-          >
-            {ACKNOWLEDGE_REST_ACTION}
-            {scopeAlerts != null && scopeAlerts > 0 && (
-              <span data-testid="campaign-acknowledge-count" className="ml-1.5 font-mono text-dim">
-                {scopeAlerts.toLocaleString('en-US')}
-              </span>
-            )}
-          </button>
-        )}
-        {reopenable && !confirming && (
-          <button
-            type="button"
-            data-testid="campaign-reopen"
-            onClick={() => {
-              setError(null);
-              setConfirming(true);
-            }}
-            className={SECONDARY}
-          >
-            {REOPEN_ACTION}
-          </button>
-        )}
-      </div>
-      {soCase && (typeof soCase.alerts === 'number' || typeof soCase.comments === 'number') && (
-        <div className="mt-1.5 flex flex-wrap gap-1.5 pl-[27px]">
-          {typeof soCase.alerts === 'number' && (
-            <span data-testid="campaign-case-alerts" className={FACT}>
-              {caseAttachedWords(soCase.alerts)}
-            </span>
-          )}
-          {typeof soCase.comments === 'number' && (
-            <span data-testid="campaign-case-comments" className={FACT}>
-              {caseCommentsWords(soCase.comments)}
-            </span>
-          )}
-        </div>
-      )}
-      {(noteText || ack) && (
-        <div className="mt-1 flex flex-col gap-0.5 pl-[27px] text-[12.5px] leading-snug text-dim">
-          {noteText && (
-            <span data-testid="campaign-decision-note" className="break-words">
-              {noteText}
-            </span>
-          )}
-          {ack && (
-            <span data-testid="campaign-decision-ack" className="break-words">
-              {acknowledgedSentence(ack.detail)}
-            </span>
-          )}
-        </div>
-      )}
-      {confirming && (
-        <div data-testid="campaign-reopen-confirm" className="mt-2 border-t border-border pl-[27px] pt-2">
-          <p className="break-words text-[12.5px] leading-snug text-text-2">
-            {onCase ? CASE_REOPEN_CONFIRM : REOPEN_CONFIRM}
-          </p>
-          <label htmlFor={`reopen-note-${c.id}`} className="mt-2 block text-[12px] font-semibold text-dim">
-            Note
-          </label>
-          <input
-            id={`reopen-note-${c.id}`}
-            data-testid="campaign-reopen-note"
-            value={note}
-            maxLength={2000}
-            onChange={(e) => setNote(e.target.value)}
-            className="mt-1 w-full rounded-control border border-border-input bg-bg px-2.5 py-1.5 text-[12.5px] text-text outline-none focus:border-accent"
-          />
-          <div className="mt-2 flex flex-wrap gap-2">
-            <button type="button" data-testid="campaign-reopen-submit" disabled={busy} onClick={reopen} className={PRIMARY}>
-              {REOPEN_ACTION}
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setConfirming(false);
-                setError(null);
-              }}
-              className={SECONDARY}
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
+      </Button>
       {error && (
-        <div role="alert" className="mt-1.5 pl-[27px] text-[12.5px] text-danger">
+        <div role="alert" className="mt-1.5 text-body text-danger">
           {error}
         </div>
       )}
@@ -402,31 +498,25 @@ function AuthorizedBar({
   };
 
   return (
-    <div
-      data-testid="campaign-decision"
-      data-state="authorized"
-      className="mt-2.5 rounded-card border border-border bg-surface-2 px-3 py-2"
-    >
+    <div data-testid="campaign-decision" data-state="authorized" className="mt-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <ShieldCheck size={15} aria-hidden className="flex-none text-text-2" />
-        <span data-testid="campaign-decision-state" className="min-w-0 flex-[1_1_20rem] break-words text-[13px] text-text-2">
+        <span data-testid="campaign-decision-state" className="min-w-0 flex-[1_1_20rem] break-words text-body text-text-2">
           {authorizedSentence(a, c.decision)}
         </span>
         {inForce && !confirming && (
-          <button
-            type="button"
+          <Button
             data-testid="campaign-revoke"
             onClick={() => {
               setError(null);
               setConfirming(true);
             }}
-            className={SECONDARY}
           >
             {REVOKE_ACTION}
-          </button>
+          </Button>
         )}
       </div>
-      <div className="mt-1 flex flex-col gap-0.5 pl-[27px] text-[12.5px] leading-snug text-dim">
+      <div className={`mt-1 flex flex-col gap-0.5 ${INDENT} text-body text-dim`}>
         <span data-testid="campaign-decision-inside" className="break-words">
           {`${insideWords(a.inside)}.`}
         </span>
@@ -437,9 +527,9 @@ function AuthorizedBar({
         )}
       </div>
       {confirming && (
-        <div data-testid="campaign-revoke-confirm" className="mt-2 border-t border-border pl-[27px] pt-2">
-          <p className="break-words text-[12.5px] leading-snug text-text-2">{REVOKE_CONFIRM}</p>
-          <label htmlFor={`revoke-reason-${c.id}`} className="mt-2 block text-[12px] font-semibold text-dim">
+        <div data-testid="campaign-revoke-confirm" className={`mt-2 border-t border-border-2 ${INDENT} pt-2`}>
+          <p className="break-words text-body leading-snug text-text-2">{REVOKE_CONFIRM}</p>
+          <label htmlFor={`revoke-reason-${c.id}`} className="mt-2 block text-meta font-semibold text-dim">
             Reason
           </label>
           <input
@@ -448,34 +538,33 @@ function AuthorizedBar({
             value={reason}
             maxLength={2000}
             onChange={(e) => setReason(e.target.value)}
-            className="mt-1 w-full rounded-control border border-border-input bg-bg px-2.5 py-1.5 text-[12.5px] text-text outline-none focus:border-accent"
+            className="mt-1 w-full rounded-control border border-border-input bg-bg px-2.5 py-1.5 text-body text-text outline-none focus:border-accent"
           />
           <div className="mt-2 flex flex-wrap gap-2">
-            <button
-              type="button"
+            <Button
+              variant="primary"
               data-testid="campaign-revoke-submit"
-              disabled={busy || !reason.trim()}
+              disabled={!reason.trim()}
+              loading={busy}
               onClick={revoke}
-              className={PRIMARY}
             >
               {REVOKE_ACTION}
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="quiet"
               disabled={busy}
               onClick={() => {
                 setConfirming(false);
                 setError(null);
               }}
-              className={SECONDARY}
             >
               Cancel
-            </button>
+            </Button>
           </div>
         </div>
       )}
       {error && (
-        <div role="alert" className="mt-1.5 pl-[27px] text-[12.5px] text-danger">
+        <div role="alert" className={`mt-1.5 ${INDENT} text-body text-danger`}>
           {error}
         </div>
       )}
@@ -518,57 +607,50 @@ function PendingCaseBar({
   };
 
   return (
-    <div
-      data-testid="campaign-decision"
-      data-state="case_pending"
-      className="mt-2.5 rounded-card border border-border bg-surface-2 px-3 py-2"
-    >
+    <div data-testid="campaign-decision" data-state="case_pending">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <HelpCircle size={15} aria-hidden className="flex-none text-text-2" />
-        <span data-testid="campaign-decision-state" className="min-w-0 flex-[1_1_20rem] break-words text-[13px] text-text">
+        <span data-testid="campaign-decision-state" className="min-w-0 flex-[1_1_20rem] break-words text-body text-text">
           {CASE_PENDING}
         </span>
         {!confirming && (
-          <button
-            type="button"
+          <Button
             data-testid="campaign-case-retry"
             onClick={() => {
               setError(null);
               setConfirming(true);
             }}
-            className={SECONDARY}
           >
             {CASE_RETRY_ACTION}
-          </button>
+          </Button>
         )}
       </div>
-      <div className="mt-1 flex flex-col gap-0.5 pl-[27px] text-[12.5px] leading-snug text-dim">
+      <div className={`mt-1 flex flex-col gap-0.5 ${INDENT} text-body text-dim`}>
         {since && <span className="break-words">{since}</span>}
         <span className="break-words">{CASE_PENDING_DETAIL}</span>
       </div>
       {confirming && (
-        <div data-testid="campaign-case-retry-confirm" className="mt-2 border-t border-border pl-[27px] pt-2">
-          <p className="break-words text-[12.5px] leading-snug text-text-2">{caseRetryConfirm(c.title)}</p>
+        <div data-testid="campaign-case-retry-confirm" className={`mt-2 border-t border-border-2 ${INDENT} pt-2`}>
+          <p className="break-words text-body leading-snug text-text-2">{caseRetryConfirm(c.title)}</p>
           <div className="mt-2 flex flex-wrap gap-2">
-            <button type="button" disabled={busy} onClick={retry} className={PRIMARY}>
+            <Button variant="primary" loading={busy} onClick={retry}>
               {CASE_RETRY_ACTION}
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="quiet"
               disabled={busy}
               onClick={() => {
                 setConfirming(false);
                 setError(null);
               }}
-              className={SECONDARY}
             >
               Cancel
-            </button>
+            </Button>
           </div>
         </div>
       )}
       {error && (
-        <div role="alert" className="mt-1.5 pl-[27px] text-[12.5px] text-danger">
+        <div role="alert" className={`mt-1.5 ${INDENT} text-body text-danger`}>
           {error}
         </div>
       )}

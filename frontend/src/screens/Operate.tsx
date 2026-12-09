@@ -1,11 +1,13 @@
-import { ArrowRight, BookOpen, Gauge, History, ShieldCheck, Stethoscope, TrendingUp, Wrench } from 'lucide-react';
-import type { ReactNode } from 'react';
-import { Link } from 'react-router-dom';
 import { EscalationLedgerPanel } from '../components/EscalationLedgerPanel';
 import { HuntCatalogPanel } from '../components/HuntCatalogPanel';
 import { Panel, PanelHeader } from '../components/Panel';
+import { OperatorPanels } from '../components/status/OperatorPanels';
 import { StatusDependenciesPanel } from '../components/StatusDependenciesPanel';
 import { StatusJobsPanel } from '../components/StatusJobsPanel';
+import { NavArrow } from '../components/ui/NavArrow';
+import { PageHeader } from '../components/ui/PageHeader';
+import { pageFrame } from '../components/ui/PageFrame';
+import { usePageScroll } from '../lib/pageScroll';
 
 // ---------------------------------------------------------------------------
 // Operate — the hub for the operator's loop, as opposed to the analyst's
@@ -52,9 +54,6 @@ interface CardDef {
   title: string;
   purpose: string;
   to: string;
-  // Pre-instantiated (HuntDetail.tsx's STEP_ICON idiom), not a component
-  // reference — sidesteps re-typing lucide's exact prop signature.
-  icon: ReactNode;
 }
 
 /**
@@ -82,69 +81,52 @@ interface CardDef {
  * - Backtest / Runbooks → `/backtest` / `/runbooks`, existing top-level
  *   routes (App.tsx).
  */
+// Three cards. The cards "Verdict quality", "Backtest" and "Runbooks" are
+// gone (design refresh 2026-11-22): the Verdict quality panel is on this page
+// now, and Backtest and Runbooks are pages of the Operator entry of the
+// sidebar. The cards repeated the sidebar (usability study 2026-11-22, E18).
 const CARD_DEFS: CardDef[] = [
   {
     title: 'Model fitness',
     purpose: 'Measure if the model is fit for triage.',
     to: '/config#agent',
-    icon: <Gauge size={16} />,
-  },
-  {
-    title: 'Verdict quality',
-    purpose: 'Measure the quality of the verdicts. The nightly eval shows the trend.',
-    to: '/config#quality',
-    icon: <TrendingUp size={16} />,
   },
   {
     title: 'Audit chain',
     purpose: 'Verify that the tamper-evident record is intact.',
     to: '/config#diagnostics',
-    icon: <ShieldCheck size={16} />,
-  },
-  {
-    title: 'Backtest',
-    purpose: 'Replay closed alerts through the current triage.',
-    to: '/backtest',
-    icon: <History size={16} />,
   },
   {
     title: 'Diagnostics',
     purpose: 'Run the setup checks and read the results.',
     to: '/config#diagnostics',
-    icon: <Stethoscope size={16} />,
-  },
-  {
-    title: 'Runbooks',
-    purpose: 'Write the procedures that the model cites in a verdict.',
-    to: '/runbooks',
-    icon: <BookOpen size={16} />,
   },
 ];
 
-/** Exported for the table-driven test — title/purpose/to only; the icon is a
- * render-time concern, not part of the data shape the test asserts on. */
-export const CARDS: { title: string; purpose: string; to: string }[] = CARD_DEFS.map(
-  ({ title, purpose, to }) => ({ title, purpose, to }),
-);
+/** Exported for the table-driven test. A panel head carries no icon (review
+ *  2026-12-06, round 4, fC), so a card is its title, purpose and target. */
+export const CARDS: { title: string; purpose: string; to: string }[] = CARD_DEFS;
 
 export function Operate() {
+  // The place of the page on Back (seams Y6). The panels read their own
+  // data, and the hook tries again while the page grows.
+  const pageScrollRef = usePageScroll(true);
   return (
-    <div className="px-[22px] pb-[60px] pt-5">
-      {/* page header — same register as Backtest.tsx's */}
-      <div data-tour="status-header" className="mb-5">
-        <div className="flex items-center gap-2">
-          <Wrench size={19} className="text-accent" />
-          {/* "Status": the group and its first page both read "Operate". */}
-          <div className="text-[20px] font-semibold tracking-[-.015em]">Status</div>
-        </div>
-        <div className="mt-0.5 max-w-[720px] text-[13px] text-dim">
-          This page shows the state of the automatic work. Check that the grid and the model
-          gateway answer. Check that each job and each analytic runs. Check that each escalation
-          has an answer. Open the checks of the model and the audit chain.
-        </div>
-      </div>
+    // The frame of every list page (PageFrame): the h1 stands at the y of
+    // the other list pages and of the skeleton of the page (review
+    // 2026-12-06, shell-w2). It stood 4 px lower.
+    <div ref={pageScrollRef} className={pageFrame('list')}>
+      {/* One sentence under the title. The explainer of what to check on
+          this page moved into the page tour, because no paragraph comes
+          before the first panel (review 2026-12-05, system design rule 3). */}
+      <PageHeader
+        title="Status"
+        tour="status-header"
+        testId="status-header"
+        sentence="The state of the grid, the model gateway and the automatic work."
+      />
 
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid gap-6 md:grid-cols-2">
         {/* First, because every job below needs them: is the grid up, and
             does the model gateway answer? Then the jobs themselves. */}
         {/* Each wrapper is the full-width grid item and holds the anchor of
@@ -153,6 +135,11 @@ export function Operate() {
         <div data-tour="status-dependencies" className="md:col-span-2">
           <StatusDependenciesPanel />
         </div>
+        {/* The operator panels of the former Dashboard: Setup health first,
+            then Auto-Investigate, Verdict quality and Enrichment posture
+            (design refresh 2026-11-22). Status is the one source of system
+            state. */}
+        <OperatorPanels />
         <div data-tour="status-jobs" className="md:col-span-2">
           <StatusJobsPanel />
         </div>
@@ -167,22 +154,26 @@ export function Operate() {
         <div data-tour="status-escalations" className="md:col-span-2">
           <EscalationLedgerPanel />
         </div>
-        {CARD_DEFS.map(({ title, purpose, to, icon }) => (
-          <Panel key={title}>
-            <PanelHeader icon={icon} title={title} />
-            <div className="flex flex-col gap-3 px-[15px] py-3.5">
-              <div className="text-[12.5px] leading-[1.5] text-dim">{purpose}</div>
-              <Link
-                to={to}
-                aria-label={`Open ${title}`}
-                className="inline-flex w-fit items-center gap-1.5 rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-text hover:border-accent"
+        {/* The three links to Settings stand in one panel, one row each.
+            Three panels of one sentence and one link each read as stubs
+            (walk 3, 2026-12-06, shell-x6). */}
+        <Panel className="md:col-span-2">
+          <PanelHeader title="Checks in Settings" />
+          <div data-testid="status-settings-checks">
+            {CARD_DEFS.map(({ title, purpose, to }) => (
+              <div
+                key={title}
+                className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t border-border-2 px-4 py-3 first:border-t-0"
               >
-                Open
-                <ArrowRight size={12} />
-              </Link>
-            </div>
-          </Panel>
-        ))}
+                <span className="w-[140px] flex-none text-body font-medium text-text">{title}</span>
+                <span className="min-w-0 flex-1 text-body text-dim">{purpose}</span>
+                <NavArrow size="body" to={to} aria-label={`Open ${title}`}>
+                  Open
+                </NavArrow>
+              </div>
+            ))}
+          </div>
+        </Panel>
       </div>
     </div>
   );

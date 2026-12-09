@@ -12,6 +12,8 @@ vi.mock('../lib/api', async (importOriginal) => ({
   resolveMachine: vi.fn(),
   getObservations: vi.fn(),
   getLeads: vi.fn(),
+  // The traffic read of an address page. It stays in work in these tests.
+  getHostActivity: vi.fn(() => new Promise(() => {})),
 }));
 
 import { ApiError, getEntity, getLeads, getObservations, resolveMachine } from '../lib/api';

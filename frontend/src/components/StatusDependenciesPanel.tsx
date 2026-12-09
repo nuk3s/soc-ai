@@ -1,9 +1,8 @@
-import { Network } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { NavArrow } from './ui/NavArrow';
+import { StateChip as UiStateChip, type StateTone } from './ui/Chip';
 
 import { getHealth, type Health, type HealthComponent } from '../lib/api';
 import { agoWords, timeTitle } from '../lib/timeRange';
-import { tint } from '../lib/tokens';
 import { useAsync } from '../lib/useAsync';
 import { Panel, PanelHeader } from './Panel';
 import { Freshness, LoadingState } from './States';
@@ -122,23 +121,21 @@ export async function readHealth(): Promise<HealthRead> {
   }
 }
 
-export const DEP_COLOR: Record<DepState, string> = {
-  up: '#3fb950',
-  slow: '#f5a623',
-  down: '#f85149',
-  unknown: '#8b949e',
+/** The tone of each state, under the colour roles of the design system:
+ *  green is healthy, amber waits, red is a failure, and the rest is neutral. */
+export const DEP_TONE: Record<DepState, StateTone> = {
+  up: 'ok',
+  slow: 'waits',
+  down: 'threat',
+  unknown: 'neutral',
 };
 
 function StateChip({ state }: { state: DepState }) {
-  const color = DEP_COLOR[state];
   return (
-    <span
-      className="inline-flex w-fit items-center gap-1.5 rounded-chip border px-1.5 py-px text-[11px] font-semibold"
-      style={{ color, borderColor: tint(color, 0.4), background: tint(color, 0.09) }}
-    >
-      <span className="h-1.5 w-1.5 rounded-full" style={{ background: color }} />
-      {state}
-    </span>
+    // The wire word stays the text. The chip shows it in sentence case.
+    <UiStateChip tone={DEP_TONE[state]} className="w-fit">
+      <span className="inline-block first-letter:uppercase">{state}</span>
+    </UiStateChip>
   );
 }
 
@@ -160,7 +157,6 @@ export function StatusDependenciesPanel() {
   return (
     <Panel className="md:col-span-2">
       <PanelHeader
-        icon={<Network size={16} />}
         title="Dependencies"
         right={<Freshness at={read.lastUpdated} />}
       />
@@ -173,7 +169,7 @@ export function StatusDependenciesPanel() {
               <li
                 key={r.key}
                 data-testid="status-dependency"
-                className="flex flex-col gap-1.5 px-[15px] py-2.5 text-[13px] md:grid md:grid-cols-[160px_88px_1fr_auto] md:items-baseline md:gap-3"
+                className="flex flex-col gap-1.5 px-4 py-2.5 text-body md:grid md:grid-cols-[160px_88px_1fr_auto] md:items-baseline md:gap-3"
               >
                 <span data-part="name" className="font-semibold text-text-2">
                   {r.name}
@@ -182,22 +178,22 @@ export function StatusDependenciesPanel() {
                 <div className="min-w-0">
                   <div className="text-text-2">{r.reason}</div>
                   {r.detail && (
-                    <div className="mt-0.5 break-words font-mono text-[10.5px] leading-[1.5] text-faint">
+                    <div className="mt-0.5 break-words text-meta text-faint">
                       {r.detail}
                     </div>
                   )}
                 </div>
-                <Link
+                <NavArrow
                   to={SETTINGS_HREF}
                   aria-label={`Open the ${r.name} connection settings`}
-                  className="w-fit text-[12px] text-accent hover:underline"
+                  className="w-fit"
                 >
                   Connection settings
-                </Link>
+                </NavArrow>
               </li>
             ))}
           </ul>
-          <div className="border-t border-border px-[15px] py-2.5 text-[11.5px] leading-[1.55] text-faint">
+          <div className="border-t border-border px-4 py-2.5 text-meta leading-[1.55] text-faint">
             soc-ai reads the grid and calls the model gateway. A row that is not up names the
             reason. {checked && <span title={timeTitle(checkedAt ?? null)}>{checked}</span>}
           </div>

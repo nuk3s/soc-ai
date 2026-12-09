@@ -70,6 +70,16 @@ _ERROR_PHRASES: tuple[tuple[str, str], ...] = (
     ("authenticationexception", "the data source rejected the credentials"),
     ("authorizationexception", "the data source refused the query"),
     ("search_phase_execution", "the data source rejected the query"),
+    # A 503 with this type: the cluster had no master or had not recovered its
+    # state. One such error wrote seven catalog hunts whose detail held the
+    # raw ApiError text (lab round 2026-11-22, AN3).
+    ("cluster_block_exception", "the grid blocked the query"),
+)
+# The sentence of a grid error that no needle above names. The composer of a
+# failed-run finding writes it in place of the raw text. The raw text stays in
+# the sweep trail and in the warning of the sweep loop.
+_ERROR_UNNAMED = (
+    "The grid returned an error{where}. The application log holds the text of the error."
 )
 _STAGES = ("precondition", "undecided", "detection")
 
@@ -80,8 +90,13 @@ _STAGES = ("precondition", "undecided", "detection")
 _PARTIAL_SHARDS_RE = re.compile(r"partial search results\b.*?(\d+) of (\d+) shards failed", re.I)
 
 
-def plain_error(text: str | None) -> str:
-    """Say what went wrong in plain sentences, or return the text unchanged."""
+def plain_error(text: str | None, *, unnamed: bool = False) -> str:
+    """Say what went wrong in plain sentences, or return the text unchanged.
+
+    ``unnamed`` gives the general sentence for a text that no phrase names.
+    The composer of a failed-run finding asks for it. The other callers test
+    ``plain != raw`` to pick their own default, so they keep the raw text.
+    """
     raw = (text or "").strip()
     if not raw:
         return ""
@@ -98,7 +113,7 @@ def plain_error(text: str | None) -> str:
     for needle, phrase in _ERROR_PHRASES:
         if needle in lowered:
             return f"{phrase[0].upper()}{phrase[1:]}{where}."
-    return raw
+    return _ERROR_UNNAMED.format(where=where) if unnamed else raw
 
 
 # The head of a failed-run finding before 2026-10-19 (R3 STE). The composer
@@ -255,7 +270,7 @@ def candidate_findings(spec: HuntSpec, run: SpecRun) -> list[dict[str, Any]]:
                 "title": f"{spec.title}: could not run",
                 "detail": (
                     f"The analytic {spec.id} could not run on the grid. The result is "
-                    f"unknown. {plain_error(run.error)}"
+                    f"unknown. {plain_error(run.error, unnamed=True)}"
                 ),
                 "severity": "medium",
                 "category": "visibility_gap",
@@ -439,7 +454,10 @@ def spec_report(spec: HuntSpec, run: SpecRun) -> dict[str, Any]:
             f"{_precondition_window(spec, run)}. This is a coverage gap."
         )
     elif run.error is not None:
-        narrative = f"{spec.title}: the run failed. The result is unknown. {plain_error(run.error)}"
+        narrative = (
+            f"{spec.title}: the run failed. The result is unknown. "
+            f"{plain_error(run.error, unnamed=True)}"
+        )
     elif findings:
         # Only facts this run actually established. The old version summed
         # query truncation, budget pressure and already-handled conditions into
@@ -529,7 +547,11 @@ def hunt_outcome(status: str, findings: Any) -> tuple[int, str]:
     ``outcome`` is empty unless the hunt completed; then ``threats``, ``clean``,
     ``gap`` (the hunt saw nothing but blindness) or ``failed`` (a query raised).
     The Hunts page paints from this, and the lead store settles a lead from
-    it, so the two can never disagree about what a hunt found.
+    it, so the two can never disagree about what a hunt found. Both add the
+    one test of :func:`soc_ai.hunting.outcome.answer_withheld`: a ``clean``
+    hunt whose assessment reads suspicious or cannot determine, or whose
+    report states that it cannot determine its answer, reads "Suspicious" or
+    "No answer" and closes no lead.
 
     A gap finding beside observation findings is a caveat, not the outcome.
     A hunt that looked at the host, explained what it saw and found no

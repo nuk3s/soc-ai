@@ -1,8 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Button } from './ui/Button';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
 import {
   ApiError,
+  getAnalytic,
   getAnalyticHits,
   getHuntCatalog,
   markAnalyticShadowHitsRead,
@@ -10,6 +12,7 @@ import {
   markShadowHitRead,
   setAnalyticStatus,
   startHuntConsole,
+  type AnalyticDailyLimit,
   type AnalyticHit,
   type AnalyticHitFilter,
   type AnalyticHitGroup,
@@ -19,9 +22,16 @@ import {
 import { evaluations, loopRuns, runsInProfileSweep } from '../lib/analyticRuns';
 import { entityPath as pathOfEntity } from '../lib/entityPath';
 import { plural } from '../lib/plural';
-import { ago, timeTitle } from '../lib/timeRange';
+import {
+  HIT_COUNTS_TITLE,
+  hitsInWindowWords,
+  unreadAnyAgeWords,
+  windowedHitWords,
+} from '../lib/hitCounts';
+import { ago, timeTitle, type PageWindow } from '../lib/timeRange';
 import {
   CHIP_ANALYTIC_REMOVED,
+  CHIP_HELD_BY_SYSTEM,
   CHIP_LIVE,
   CHIP_LOCAL,
   CHIP_NO_LEAD,
@@ -40,13 +50,20 @@ import {
   chipRead,
   hitGroupMarkRead,
 } from '../lib/tooltips';
-import { useAsync } from '../lib/useAsync';
-import { AnalyticDrawer } from './AnalyticDrawer';
+import { useAsync, type UseAsyncResult } from '../lib/useAsync';
+import {
+  AnalyticDrawer,
+  ApprovalLimit,
+  MOVED_BY_SOC_AI,
+  limitPrefill,
+  limitToSend,
+} from './AnalyticDrawer';
 import { DISMISS_REASONS, REASON_LABEL, benignLine } from './LeadsStrip';
 import { Definition } from './Definition';
 import { DocumentChip } from './DocumentDrawer';
 import { CollapseChevron, Panel } from './Panel';
 import { LoadingInline, StaleNotice } from './States';
+import { filterChipClass, filterChipCountClass } from './ListToolbar';
 
 // ---------------------------------------------------------------------------
 // Analytic hits — every hit an analytic wrote in the last 7 days, live and
@@ -89,8 +106,12 @@ const SECTION_NOTE =
 /** The hits one request reads. "Show more" reads one more page of this size. */
 export const HITS_PAGE = 50;
 
-/** The days the block covers. The request and the label read this one number. */
+/** The days the block covers when the page lends it no window. The request
+ *  and the label read this one number. */
 export const HITS_WINDOW_DAYS = 7;
+
+/** The window words of the block with no page window. */
+const DEFAULT_WINDOW_LABEL = `last ${HITS_WINDOW_DAYS} days`;
 
 /** The label beside the heading: the two parts of the list, each with its
  *  own window.
@@ -101,10 +122,19 @@ export const HITS_WINDOW_DAYS = 7;
  *  gets both windows in words. */
 export function hitsWindowLabel(
   all: number,
-  window: { days: number; in_window: number; older_unread: number } | null | undefined,
+  window:
+    | { days: number; in_window: number; older_unread: number; new?: number; seen_again?: number }
+    | null
+    | undefined,
+  label: string = DEFAULT_WINDOW_LABEL,
+  unread?: number,
 ): string {
-  if (!window) return `last ${HITS_WINDOW_DAYS} days and older unread · ${all}`;
-  return `${window.in_window} in the last ${window.days} days · ${window.older_unread} older unread`;
+  if (!window) return `${label} and older unread · ${all}`;
+  // The three numbers of every surface (WI2). An older server sends two.
+  if (typeof window.new === 'number' && typeof window.seen_again === 'number' && unread !== undefined) {
+    return `${windowedHitWords(label, { new: window.new, seen_again: window.seen_again })} · ${unreadAnyAgeWords(unread)}`;
+  }
+  return `${window.in_window} in the ${label} · ${window.older_unread} older unread`;
 }
 
 const SHOW_MORE_TOOLTIP = `Read the next ${HITS_PAGE} hits of this list.`;
@@ -118,10 +148,13 @@ const SHOW_MORE_TOOLTIP = `Read the next ${HITS_PAGE} hits of this list.`;
 async function readHitPages(
   filter: AnalyticHitFilter,
   pages: number,
+  window?: PageWindow,
 ): Promise<AnalyticHitsPage> {
+  // One window for every page of one read, so two pages cannot disagree.
+  const span = window ? window.bounds() : { days: HITS_WINDOW_DAYS };
   const answers = await Promise.all(
     Array.from({ length: pages }, (_, n) =>
-      getAnalyticHits({ days: HITS_WINDOW_DAYS, filter, limit: HITS_PAGE, offset: n * HITS_PAGE }),
+      getAnalyticHits({ ...span, filter, limit: HITS_PAGE, offset: n * HITS_PAGE }),
     ),
   );
   const seen = new Set<number>();
@@ -156,8 +189,11 @@ const FILTERS: { id: AnalyticHitFilter; label: string; title: string }[] = [
  *  found nothing because it read nothing. "The profile analytics found
  *  nothing." over a dead grid was the same false all-clear (dogfood
  *  2026-10-19 H1-D2). */
-export function emptyHitsText(catalog: HuntCatalog | null | undefined): string {
-  const head = 'No analytic hit in the last 7 days.';
+export function emptyHitsText(
+  catalog: HuntCatalog | null | undefined,
+  label: string = DEFAULT_WINDOW_LABEL,
+): string {
+  const head = `No analytic hit in the ${label}.`;
   if (!catalog) return `${head} soc-ai cannot tell if the sweeps ran.`;
   const match = loopRuns(catalog, 'match');
   const profile = loopRuns(catalog, 'profile');
@@ -265,11 +301,15 @@ function missingText(hit: AnalyticHit): string {
  *
  *  The card read "Decide there" over a lead an analyst had promoted the day
  *  before. The decision was made, and the card sent the analyst to make it
- *  again. A status the four words do not name keeps the open sentence: the lead
- *  is the place to decide, whatever else it is. */
-function leadNote(status: string | null): string {
-  if (status === 'dismissed') return 'The lead that held this hit was dismissed.';
-  if (status === 'promoted') return 'The lead that held this hit was promoted.';
+ *  again. A closed lead prints the end state the server sends, in the words
+ *  of the lead list. The card read "was dismissed" and "was promoted" beside
+ *  a list that said "Closed. The lead hunt found no threat." (study
+ *  2026-11-22, D6). An open lead keeps the open sentence: the lead is the
+ *  place to decide. */
+function leadNote(status: string | null, label?: string | null): string {
+  if (label?.trim()) return label.trim();
+  // An older server sends the status alone.
+  if (status === 'dismissed' || status === 'promoted') return 'The lead is closed.';
   return 'The lead holds this hit. Decide there.';
 }
 
@@ -336,8 +376,8 @@ function BenignForm({
     }
   };
   return (
-    <div className="col-span-2 flex flex-wrap items-center gap-2 text-[12px]" data-testid="benign-form">
-      <span className="basis-full text-[11.5px] text-dim">
+    <div className="col-span-2 flex flex-wrap items-center gap-2 text-meta" data-testid="benign-form">
+      <span className="basis-full text-meta text-dim">
         The hit is marked benign with this reason. It counts toward no lead.
       </span>
       <label htmlFor={selectId}>Reason</label>
@@ -360,18 +400,18 @@ function BenignForm({
         placeholder="Note, optional"
         className="min-w-[200px] flex-1 rounded-control border border-border bg-surface-2 px-2 py-1"
       />
-      <button
+      <Button
+        variant="primary"
         type="button"
         disabled={!reason || busy}
         onClick={() => void confirm()}
-        className="rounded-control bg-accent px-3 py-1 font-semibold text-white disabled:opacity-50"
       >
         Confirm benign
-      </button>
+      </Button>
       <button type="button" onClick={onCancel} className="text-dim">
         Cancel
       </button>
-      {failed && <span className="basis-full text-[11.5px] text-danger">{failed}</span>}
+      {failed && <span className="basis-full text-meta text-danger">{failed}</span>}
     </div>
   );
 }
@@ -396,6 +436,18 @@ function Group({ label, children }: { label: string; children: ReactNode }) {
  * an overlapping analytic reaches its drawer on the Analytics tab.
  */
 function Evidence({ hit }: { hit: AnalyticHit }) {
+  // The Overlap chip opens the drawer on the tab that holds this list. It was
+  // a link to `/hunts?tab=analytics&open=<id>`, so the press dropped the hit
+  // filter and the window, and the list behind the drawer read All (review
+  // R38). The chip sets the analytic on the address of the list.
+  const [params] = useSearchParams();
+  const { pathname } = useLocation();
+  const overlapHref = (analytic: string) => {
+    const next = new URLSearchParams(pathname === '/hunts' ? params : undefined);
+    next.set('open', analytic);
+    next.set('tab', 'analytics');
+    return `/hunts?${next.toString()}`;
+  };
   const r = hit.receipts;
   const ids = hitDocumentIds(hit);
   const dry = r?.dry_run;
@@ -404,7 +456,7 @@ function Evidence({ hit }: { hit: AnalyticHit }) {
   return (
     <div
       data-testid="analytic-hit-evidence"
-      className="col-span-2 mt-2 rounded-panel border border-border bg-surface-1 p-3 text-[11.5px]"
+      className="col-span-2 mt-2 rounded-panel border border-border bg-surface-1 p-3 text-meta"
     >
       <Group label="Matched documents">
         {ids.length === 0 ? (
@@ -434,7 +486,7 @@ function Evidence({ hit }: { hit: AnalyticHit }) {
           {overlap.map((o) => (
             <Link
               key={o.analytic}
-              to={`/hunts?tab=analytics&open=${encodeURIComponent(o.analytic)}`}
+              to={overlapHref(o.analytic)}
               title="A live analytic observed these documents. Open it to read what it does."
               className="rounded-chip border border-border-strong bg-surface-2 px-1.5 py-px font-mono text-accent hover:underline"
             >
@@ -474,7 +526,7 @@ function Chip({
     <span
       title={title}
       style={style}
-      className={`flex-none rounded-chip border px-1.5 py-px text-[10.5px] ${
+      className={`flex-none rounded-chip border px-1.5 py-px text-micro ${
         tone === 'faint' ? 'border-border-faint text-faint' : 'border-border-strong text-dim'
       }`}
     >
@@ -566,18 +618,21 @@ function HitCard({
   // The panel has something to show: receipts, or the ids of the documents.
   const hasEvidence = Boolean(hit.receipts) || hitDocumentIds(hit).length > 0;
   const when = hit.first_seen_at ?? hit.born_at;
+  // The window of the list reads the newest sighting. The card states it
+  // first, then the first sighting (study 2026-11-22, D20).
+  const lastSeen = hit.born_at;
 
   return (
     <li
       data-testid={`analytic-hit-${hit.id}`}
       data-hit-status={recordedLive ? 'live' : 'shadow'}
       data-read={recordedLive ? undefined : read ? 'true' : 'false'}
-      className={`grid grid-cols-[1fr_auto] gap-x-4 gap-y-1.5 border-t border-border-faint px-[15px] py-3 ${
+      className={`grid grid-cols-[1fr_auto] gap-x-4 gap-y-1.5 border-t border-border-faint px-4 py-3 ${
         !recordedLive && read ? 'opacity-70' : ''
       }`}
       style={
         recordedLive
-          ? { borderLeft: '3px solid #4b8bf5', background: 'rgba(75,139,245,.05)' }
+          ? { borderLeft: '3px solid rgb(var(--accent))', background: 'rgba(75,139,245,.05)' }
           : { borderLeft: '3px dashed rgba(210,153,34,.6)' }
       }
     >
@@ -586,7 +641,7 @@ function HitCard({
             tier once. The card states the hit, and the chips that are about
             this hit alone. */}
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint">
+          <span className="text-meta text-dim">
             Hit:
           </span>
           {unread && (
@@ -598,21 +653,24 @@ function HitCard({
           )}
           <Link
             to={keyPath(hit.entity_kind, hit.entity_key)}
-            className="font-mono text-[12.5px] font-semibold text-accent hover:underline"
+            className="font-mono text-body font-semibold text-accent hover:underline"
           >
             {hit.entity_key}
           </Link>
-          <span className="text-[11px] text-dim">{plural(hit.document_count, 'document')}</span>
+          <span className="text-micro text-dim">{plural(hit.document_count, 'document')}</span>
           {/* `born_at` moves with the newest sighting, so the card read an
               observation a week old as 20 minutes old. */}
           <span
             data-testid="analytic-hit-time"
-            className="font-mono text-[11px] text-dim"
+            className="font-mono text-micro text-dim"
             title={timeTitle(when)}
           >
+            {lastSeen && lastSeen !== when && (
+              <span title={timeTitle(lastSeen)}>last seen {ago(lastSeen)} · </span>
+            )}
             first seen {ago(when)}
           </span>
-          <span className="font-mono text-[11px] text-dim">
+          <span className="font-mono text-micro text-dim">
             seen {plural(hit.occurrences ?? 1, 'time')}
           </span>
           {hit.lead_id !== null ? (
@@ -620,7 +678,7 @@ function HitCard({
               <span className="text-faint">·</span>
               <Link
                 to={`/leads/${hit.lead_id}`}
-                className="text-[11.5px] text-accent hover:underline"
+                className="text-meta text-accent hover:underline"
               >
                 Lead {hit.lead_id}
               </Link>
@@ -655,23 +713,23 @@ function HitCard({
         </div>
 
         {summary && (
-          <div data-testid="analytic-hit-summary" className="mt-1.5 text-[12.5px] text-text-2">
+          <div data-testid="analytic-hit-summary" className="mt-1.5 text-body text-text-2">
             {summary}
           </div>
         )}
         {recordedLive && shadowAnalytic && hit.analytic_held_by_system && (
-          <div data-testid="analytic-hit-held" className="mt-1.5 text-[11.5px] text-warn">
+          <div data-testid="analytic-hit-held" className="mt-1.5 text-meta text-warn">
             {`soc-ai held this analytic in shadow after this hit. ${hit.analytic_held_by_system} ` +
               'The hit counts toward a lead. Approve or reject the analytic.'}
           </div>
         )}
         {benign && (
-          <div data-testid="analytic-hit-benign" className="mt-1.5 text-[11.5px] text-dim">
+          <div data-testid="analytic-hit-benign" className="mt-1.5 text-meta text-dim">
             {benignLine(hit)}
           </div>
         )}
         {!provable && (
-          <div className="mt-1.5 text-[11.5px] leading-[1.6] text-dim">
+          <div className="mt-1.5 text-meta leading-[1.6] text-dim">
             {`The evidence is incomplete. Missing: ${missingText(hit)}. This analytic did not ` +
               'prove its hit. This is not an all-clear.'}
           </div>
@@ -683,25 +741,25 @@ function HitCard({
               <button
                 type="button"
                 onClick={toggleEvidence}
-                className="rounded-control border border-border-strong px-3 py-1 text-[11.5px] font-semibold"
+                className="rounded-control border border-border-strong px-3 py-1 text-meta font-semibold"
               >
                 {open ? 'Hide evidence' : 'Show evidence'}
               </button>
-              <span className="text-[11px] text-dim">
+              <span className="text-micro text-dim">
                 {plural(hitDocumentIds(hit).length || hit.document_count, 'document id')}
               </span>
             </>
           ) : (
             // No id is stored, so a button would open an empty panel. The
             // lead holds the documents when one holds the hit.
-            <span data-testid="analytic-hit-no-ids" className="text-[11.5px] text-dim">
+            <span data-testid="analytic-hit-no-ids" className="text-meta text-dim">
               {hit.lead_id !== null
                 ? `Open lead ${hit.lead_id} to read the documents.`
                 : 'soc-ai stored no document id for this hit.'}
             </span>
           )}
         </div>
-        {failed && <div className="mt-1.5 text-[11.5px] text-warn">{failed}</div>}
+        {failed && <div className="mt-1.5 text-meta text-warn">{failed}</div>}
       </div>
 
       <div className="flex flex-col items-stretch gap-1.5 self-start">
@@ -711,24 +769,24 @@ function HitCard({
                 second hunt beside it. The lead has a page, so this is a link. */}
             <Link
               to={`/leads/${hit.lead_id}`}
-              className="rounded-control px-3 py-1 text-center text-[12px] font-semibold text-accent underline hover:opacity-80"
+              className="rounded-control px-3 py-1 text-center text-meta font-semibold text-accent underline hover:opacity-80"
             >
               Open lead {hit.lead_id}
             </Link>
-            <span className="max-w-[150px] text-[11px] text-faint">
-              {leadNote(hit.lead_status)}
+            <span className="max-w-[150px] text-micro text-faint">
+              {leadNote(hit.lead_status, hit.lead_label)}
             </span>
           </>
         ) : (
           <>
-            <button
+            <Button
+              variant="primary"
               type="button"
               disabled={busy}
               onClick={hunt}
-              className="rounded-control bg-accent px-3 py-1 text-[11.5px] font-semibold text-white disabled:opacity-50"
             >
               Hunt this entity
-            </button>
+            </Button>
             {/* C7: a live hit the analyst reads as benign. The only act was
                 a hunt, and five Windows updates each asked for one. */}
             {recordedLive && !benign && (
@@ -736,7 +794,7 @@ function HitCard({
                 type="button"
                 disabled={busy}
                 onClick={() => setMarkingBenign((v) => !v)}
-                className="rounded-control border border-border-strong px-3 py-1 text-[11.5px] font-semibold disabled:opacity-50"
+                className="rounded-control border border-border-strong px-3 py-1 text-meta font-semibold disabled:opacity-50"
               >
                 Mark benign
               </button>
@@ -750,7 +808,7 @@ function HitCard({
           <button
             type="button"
             onClick={markRead}
-            className="px-3 text-[11px] text-dim hover:underline"
+            className="px-3 text-micro text-dim hover:underline"
           >
             Mark read
           </button>
@@ -784,12 +842,25 @@ export interface HitGroup {
   exists: boolean;
   hits: number;
   unread: number;
+  /** The hits of the group new in the window, and the ones seen again in it.
+   *  null when the server did not count them. */
+  newHits: number | null;
+  seenAgain: number | null;
   machines: number;
   accounts: number;
   /** True when the server counted the group over the whole list. False when
    *  the block counted the hits it has read, for a server that sends no group. */
   counted: boolean;
   rows: AnalyticHit[];
+  /** The reason soc-ai moved the analytic to shadow, while that hold lasts.
+   *  null on any other analytic. */
+  held: string | null;
+}
+
+/** The hold reason a row of the group carries, for a server that sends none
+ *  on the group. */
+function heldOf(rows: readonly AnalyticHit[]): string | null {
+  return rows.find((h) => h.analytic_held_by_system)?.analytic_held_by_system ?? null;
 }
 
 /** An analytic id in words, for a group whose analytic the catalog lost and
@@ -836,10 +907,13 @@ export function groupHits(
       exists: g.analytic_exists,
       hits: Math.max(g.hits, mine.length),
       unread: Math.max(0, g.unread - readHere),
+      newHits: typeof g.new === 'number' ? g.new : null,
+      seenAgain: typeof g.seen_again === 'number' ? g.seen_again : null,
       machines: g.machines,
       accounts: g.accounts,
       counted: true,
       rows: mine,
+      held: g.held_by_system ?? heldOf(mine),
     });
   }
   for (const [id, mine] of byAnalytic) {
@@ -857,10 +931,13 @@ export function groupHits(
       hits: mine.length,
       unread: mine.filter((h) => h.recorded_in_shadow && h.read !== true && !readIds.has(h.id))
         .length,
+      newHits: null,
+      seenAgain: null,
       machines: keys(false),
       accounts: keys(true),
       counted: false,
       rows: mine,
+      held: heldOf(mine),
     });
   }
   return out;
@@ -868,9 +945,16 @@ export function groupHits(
 
 /** "116 hits · 116 unread · 44 machines". The unread part is for an analytic
  *  in shadow, and for any analytic that still holds an unread hit. */
-function groupCountsText(group: HitGroup): string {
-  const parts = [plural(group.hits, 'hit')];
-  if (group.status === 'shadow' || group.unread > 0) parts.push(`${group.unread} unread`);
+function groupCountsText(group: HitGroup, windowLabel: string = DEFAULT_WINDOW_LABEL): string {
+  // The three numbers of every surface, with the window (WI2). A group the
+  // server did not count states the hits the list has read.
+  const parts =
+    group.newHits !== null && group.seenAgain !== null
+      ? [windowedHitWords(windowLabel, { new: group.newHits, seen_again: group.seenAgain })]
+      : [plural(group.hits, 'hit')];
+  if (group.status === 'shadow' || group.unread > 0) {
+    parts.push(group.newHits !== null ? unreadAnyAgeWords(group.unread) : `${group.unread} unread`);
+  }
   if (group.machines > 0 || group.accounts === 0) parts.push(plural(group.machines, 'machine'));
   if (group.accounts > 0) parts.push(plural(group.accounts, 'account'));
   return parts.join(' · ');
@@ -886,6 +970,7 @@ function groupCountsText(group: HitGroup): string {
  */
 function HitGroupBlock({
   group,
+  windowLabel,
   loadedAt,
   wasRead,
   onRead,
@@ -893,6 +978,8 @@ function HitGroupBlock({
   onOpenAnalytic,
 }: {
   group: HitGroup;
+  /** The window of the list in words. */
+  windowLabel: string;
   /** When the block loaded its counts. A bulk read takes the hits up to it. */
   loadedAt: number | null;
   wasRead: (hit: AnalyticHit) => boolean;
@@ -906,9 +993,15 @@ function HitGroupBlock({
   const [why, setWhy] = useState('');
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  // The daily hit limit of the analytic. The group carries none, so the
+  // Approve press reads it from the analytic.
+  const [limit, setLimit] = useState<AnalyticDailyLimit | null>(null);
+  const [limitValue, setLimitValue] = useState('');
+  const limitSent = approving ? limitToSend(limitValue, limit) : undefined;
 
   const liveAnalytic = group.exists && group.status === 'live';
   const shadowAnalytic = group.exists && group.status === 'shadow';
+  const held = shadowAnalytic ? group.held : null;
   // A shadow hit must prove itself before the analytic can go live on it. The
   // header offers the approval when a hit the list has read proves itself.
   const provable = group.rows.some(
@@ -951,10 +1044,13 @@ function HitGroupBlock({
     setBusy(true);
     setFailed(null);
     try {
-      await setAnalyticStatus(group.id, to, why);
+      const raised = to === 'live' ? limitSent : undefined;
+      if (raised === undefined || raised === null) await setAnalyticStatus(group.id, to, why);
+      else await setAnalyticStatus(group.id, to, why, raised);
       setApproving(false);
       setRejecting(false);
       setWhy('');
+      setLimitValue('');
       // A retirement takes the hits off the list. An approval leaves them on
       // the shadow half, so the decision reads them.
       if (to === 'live' && group.unread > 0) {
@@ -975,7 +1071,7 @@ function HitGroupBlock({
   const shown = open ? group.rows : group.rows.slice(0, GROUP_PREVIEW);
   const folded = group.rows.length - GROUP_PREVIEW;
   const decisionClass =
-    'rounded-control border px-3 py-1 text-[11.5px] font-semibold disabled:opacity-50';
+    'rounded-control border px-3 py-1 text-meta font-semibold disabled:opacity-50';
 
   return (
     <section
@@ -983,18 +1079,18 @@ function HitGroupBlock({
       aria-label={`Analytic: ${group.title}`}
       className="border-t border-border"
     >
-      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 bg-surface-2/40 px-[15px] py-2.5">
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 bg-surface-2/40 px-4 py-2.5">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint">
+            <span className="text-meta text-dim">
               Analytic:
             </span>
             {group.exists ? (
               <button
                 type="button"
                 data-testid="analytic-group-title"
-                className={`text-left text-[13px] hover:underline ${
-                  liveAnalytic ? 'font-bold' : 'font-medium'
+                className={`text-left text-body hover:underline ${
+                  liveAnalytic ? 'font-semibold' : 'font-medium'
                 }`}
                 title={TITLE_TOOLTIP}
                 onClick={() => onOpenAnalytic(group.id)}
@@ -1006,7 +1102,7 @@ function HitGroupBlock({
               // the id is text and not a control.
               <span
                 data-testid="analytic-group-title"
-                className="text-[13px] text-dim"
+                className="text-body text-dim"
                 title={`Analytic ${group.id}`}
               >
                 {group.title}
@@ -1021,6 +1117,18 @@ function HitGroupBlock({
             ) : (
               <Chip label="analytic removed" title={CHIP_ANALYTIC_REMOVED} tone="faint" />
             )}
+            {/* The hold beside the badge. The badge said "shadow" alone, and
+                only the drawer on the Analytics tab named the move by soc-ai
+                (lab round 2026-11-22, AN1). */}
+            {held && (
+              <span
+                data-testid="analytic-group-held"
+                className="text-meta text-warn"
+                title={CHIP_HELD_BY_SYSTEM}
+              >
+                <span className="font-semibold">{MOVED_BY_SOC_AI}.</span> {held}
+              </span>
+            )}
             <Chip
               label={group.tier === 'shipped' ? 'shipped' : 'local'}
               title={group.tier === 'shipped' ? CHIP_SHIPPED : CHIP_LOCAL}
@@ -1028,13 +1136,13 @@ function HitGroupBlock({
           </div>
           <div
             data-testid="analytic-group-counts"
-            className="mt-1 font-mono text-[11.5px] tabular-nums text-dim"
-            title={HIT_GROUP_FOLD}
+            className="mt-1 font-mono text-meta tabular-nums text-dim"
+            title={`${HIT_COUNTS_TITLE} ${HIT_GROUP_FOLD}`}
           >
-            {groupCountsText(group)}
+            {groupCountsText(group, windowLabel)}
           </div>
           {effects.length > 0 && (
-            <div data-testid="analytic-group-effects" className="mt-1 text-[11.5px] leading-[1.5] text-faint">
+            <div data-testid="analytic-group-effects" className="mt-1 text-meta leading-[1.5] text-faint">
               {effects.join(' ')}
             </div>
           )}
@@ -1048,6 +1156,14 @@ function HitGroupBlock({
               onClick={() => {
                 setApproving(true);
                 setRejecting(false);
+                // The count against the limit, before the press of Confirm.
+                Promise.resolve(getAnalytic(group.id))
+                  .then((d) => {
+                    const found = d?.daily_limit ?? null;
+                    setLimit(found);
+                    setLimitValue(limitPrefill(found));
+                  })
+                  .catch(() => undefined);
               }}
               className={decisionClass}
               style={{ color: AMBER, borderColor: 'rgba(210,153,34,.5)' }}
@@ -1082,10 +1198,10 @@ function HitGroupBlock({
           )}
         </div>
         {(approving || rejecting) && (
-          <div className="flex basis-full flex-wrap items-center gap-2 text-[12px]">
+          <div className="flex basis-full flex-wrap items-center gap-2 text-meta">
             {/* "Reject" named no outcome. The analytic is retired, it stops
                 running, and the reason is stored on the transition. */}
-            <span data-testid="analytic-decision-note" className="basis-full text-[11.5px] text-dim">
+            <span data-testid="analytic-decision-note" className="basis-full text-meta text-dim">
               {approving
                 ? `The analytic goes live with this reason. It raises what it finds.${
                     group.unread > 0
@@ -1096,20 +1212,25 @@ function HitGroupBlock({
                   }`
                 : 'The analytic is retired with this reason. It stops running. Its hits leave this list.'}
             </span>
+            {approving && limit && (
+              <div className="basis-full">
+                <ApprovalLimit limit={limit} value={limitValue} onValue={setLimitValue} />
+              </div>
+            )}
             <input
               value={why}
               onChange={(e) => setWhy(e.target.value)}
               placeholder={approving ? 'Why it goes live' : 'Why it is rejected'}
               className="min-w-[260px] flex-1 rounded-control border border-border bg-surface-2 px-2 py-1"
             />
-            <button
+            <Button
+              variant="primary"
               type="button"
-              disabled={!why || busy}
+              disabled={!why || busy || limitSent === null}
               onClick={() => void decide(approving ? 'live' : 'retired')}
-              className="rounded-control bg-accent px-3 py-1 font-semibold text-white disabled:opacity-50"
             >
               Confirm
-            </button>
+            </Button>
             <button
               type="button"
               onClick={() => {
@@ -1123,7 +1244,7 @@ function HitGroupBlock({
           </div>
         )}
         {failed && (
-          <div data-testid="analytic-group-failed" className="basis-full text-[11.5px] text-warn">
+          <div data-testid="analytic-group-failed" className="basis-full text-meta text-warn">
             {failed}
           </div>
         )}
@@ -1136,7 +1257,7 @@ function HitGroupBlock({
         </ul>
       )}
       {(folded > 0 || (group.counted && group.rows.length < group.hits)) && (
-        <div className="flex flex-wrap items-center gap-3 border-t border-border-faint px-[15px] py-2 text-[11.5px] text-dim">
+        <div className="flex flex-wrap items-center gap-3 border-t border-border-faint px-4 py-2 text-meta text-dim">
           {folded > 0 && (
             <button
               type="button"
@@ -1161,10 +1282,18 @@ function HitGroupBlock({
 }
 
 export function AnalyticHits({
+  window: pageWindow,
   onAnalyticChanged,
   collapsed = false,
   onToggleCollapsed,
+  sharedCatalog,
 }: {
+  /** The catalog the page already holds. The block reads its own without
+   *  one. On the Analytics tab the tab label, this block and the table read
+   *  one catalog. */
+  sharedCatalog?: UseAsyncResult<HuntCatalog>;
+  /** The window of the page. The block reads the last 7 days without one. */
+  window?: PageWindow;
   onAnalyticChanged?: () => void;
   /** The fold of the section. The page holds it, because a Needs-you link has
    *  to open this block before it scrolls to it. */
@@ -1190,9 +1319,12 @@ export function AnalyticHits({
   });
   const pages = paging.filter === filter ? paging.pages : 1;
 
-  const hits = useAsync(() => readHitPages(filter, pages), [filter, reload, pages], {
-    refetchInterval: 60_000,
-  });
+  const windowLabel = pageWindow?.label ?? DEFAULT_WINDOW_LABEL;
+  const hits = useAsync(
+    () => readHitPages(filter, pages, pageWindow),
+    [filter, reload, pages, pageWindow?.key],
+    { refetchInterval: 60_000 },
+  );
   const rows = hits.data?.hits ?? [];
   // The total of the filter on screen, from the server. The window can hold
   // more hits than the pages read, and the list said nothing about the rest.
@@ -1200,7 +1332,11 @@ export function AnalyticHits({
   const showMore = () => setPaging({ filter, pages: pages + 1 });
   // Whether the sweeps ran decides what an empty list means. Read on the
   // catalog's own cadence.
-  const catalog = useAsync(getHuntCatalog, [], { refetchInterval: 300_000 });
+  const hasShared = !!sharedCatalog;
+  const ownCatalog = useAsync(() => (hasShared ? Promise.resolve(null) : getHuntCatalog()), [hasShared], {
+    refetchInterval: hasShared ? 0 : 300_000,
+  });
+  const catalog: Pick<UseAsyncResult<HuntCatalog | null>, 'data'> = sharedCatalog ?? ownCatalog;
 
   const wasRead = (hit: AnalyticHit) => hit.read === true || readIds.has(hit.id);
 
@@ -1221,7 +1357,9 @@ export function AnalyticHits({
   // unread count when its newest sighting is older than the window, by the
   // rule the unread chip follows.
   const servedWindow = hits.data?.window;
-  const windowStart = Date.now() - (servedWindow?.days ?? HITS_WINDOW_DAYS) * 86_400_000;
+  const windowStart = servedWindow?.since
+    ? Date.parse(servedWindow.since)
+    : Date.now() - (servedWindow?.days ?? HITS_WINDOW_DAYS) * 86_400_000;
   const readHereOlder = rows.filter(
     (h) =>
       h.recorded_in_shadow &&
@@ -1233,6 +1371,9 @@ export function AnalyticHits({
   const hitsWindow = servedWindow
     ? { ...servedWindow, older_unread: Math.max(0, servedWindow.older_unread - readHereOlder) }
     : undefined;
+  // The server counts the three numbers of every surface (WI2).
+  const threeNumbers =
+    typeof servedWindow?.new === 'number' && typeof servedWindow?.seen_again === 'number';
   // W1: with no unread hit the block folds to one line. The analyst opens
   // the hits on request. A filter in the address is a request already, and a
   // list with no hit keeps its empty-state sentence.
@@ -1267,8 +1408,8 @@ export function AnalyticHits({
 
   return (
     <Panel className="mb-4" id="analytic-hits">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-[15px] py-2.5">
-        <span className="flex items-center gap-2 text-[13px] font-semibold">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+        <span className="flex items-center gap-2 text-body font-semibold">
           {onToggleCollapsed && (
             <CollapseChevron
               collapsed={collapsed}
@@ -1281,27 +1422,27 @@ export function AnalyticHits({
             Analytic hits{' '}
             <span
               data-testid="analytic-hits-window"
-              className="font-mono text-[11.5px] font-normal text-faint"
+              className="text-meta font-normal text-faint"
               title={
-                'The hits that an analytic saw in the last 7 days, and the unread shadow hits ' +
-                'that are older. The list holds an unread shadow hit at any age.'
+                threeNumbers
+                  ? `${HIT_COUNTS_TITLE} The list holds the hits of the ${windowLabel} and every unread shadow hit.`
+                  : `The hits that an analytic saw in the ${windowLabel}, and the unread shadow hits ` +
+                    'from outside that window. The list holds an unread shadow hit at any age.'
               }
             >
-              {counts ? hitsWindowLabel(counts.all, hitsWindow) : `last ${HITS_WINDOW_DAYS} days · —`}
+              {counts
+                ? hitsWindowLabel(counts.all, hitsWindow, windowLabel, threeNumbers ? counts.unread : undefined)
+                : `${windowLabel} · —`}
               {/* Folded, the Unread chip is out of sight, and the unread count
-                  is the one number that says whether this block holds work. */}
-              {collapsed && counts
+                  is the one number that says whether this block holds work.
+                  The three numbers state it already. */}
+              {collapsed && counts && !threeNumbers
                 ? ` · ${counts.unread} ${hitsWindow ? 'unread in all' : 'unread'}`
                 : ''}
             </span>
           </span>
         </span>
-        <span className="text-[11.5px] text-dim">{SECTION_NOTE}</span>
       </div>
-
-      {/* What a hit is, before the hits. The definition stays while the section
-          is folded: a folded block still says what it holds. */}
-      <Definition of="hit" className="px-[15px] pt-2" />
 
       {collapsed ? (
         <div id={BODY_ID} className="pb-2" />
@@ -1311,20 +1452,24 @@ export function AnalyticHits({
         <div
           id={BODY_ID}
           data-testid="analytic-hits-quiet"
-          className="flex flex-wrap items-center gap-2 px-[15px] py-2.5 text-[12.5px] text-dim"
+          className="flex flex-wrap items-center gap-2 px-4 py-2.5 text-body text-dim"
         >
-          <span>{`${plural(hitsWindow?.in_window ?? counts?.all ?? 0, 'hit')} in 7 days. None waits on you.`}</span>
+          <span>
+            {threeNumbers && hitsWindow
+              ? `${hitsInWindowWords(windowLabel, { new: hitsWindow.new ?? 0, seen_again: hitsWindow.seen_again ?? 0 })}. None waits on you.`
+              : `${plural(hitsWindow?.in_window ?? counts?.all ?? 0, 'hit')} in the ${windowLabel}. None waits on you.`}
+          </span>
           <button
             type="button"
             onClick={() => setShowQuiet(true)}
-            className="text-[12px] font-semibold text-accent hover:underline"
+            className="text-meta font-semibold text-accent hover:underline"
           >
             Show hits
           </button>
         </div>
       ) : (
         <div id={BODY_ID}>
-      <div className="flex flex-wrap items-center gap-1.5 px-[15px] py-2">
+      <div className="flex flex-wrap items-center gap-1.5 px-4 py-2">
         {FILTERS.map((f) => (
           <button
             key={f.id}
@@ -1332,16 +1477,11 @@ export function AnalyticHits({
             aria-pressed={filter === f.id}
             onClick={() => setFilter(f.id)}
             title={f.title}
-            className={`rounded-chip border px-2 py-px text-[11px] ${
-              filter === f.id
-                ? 'border-accent text-accent'
-                : 'border-border-faint text-dim hover:text-text-2'
-            }`}
+            // The one filter chip of the console (seams 2026-12-06, S8).
+            className={filterChipClass(filter === f.id)}
           >
             {f.label}
-            {counts && (
-              <span className="ml-1 font-mono tabular-nums text-faint">{counts[f.id]}</span>
-            )}
+            {counts && <span className={filterChipCountClass(filter === f.id)}>{counts[f.id]}</span>}
           </button>
         ))}
       </div>
@@ -1351,7 +1491,7 @@ export function AnalyticHits({
           a dead API read as a fresh list. Two consecutive failures is the house
           threshold: one missed poll is a blip. */}
       {hits.failCount >= 2 && (
-        <div className="px-[15px] pb-2">
+        <div className="px-4 pb-2">
           <StaleNotice
             since={hits.lastUpdated}
             onRefresh={hits.refetch}
@@ -1362,14 +1502,14 @@ export function AnalyticHits({
       )}
 
       {!hits.data ? (
-        <div className="px-[15px] py-2.5 text-[12.5px] text-dim">
+        <div className="px-4 py-2.5 text-body text-dim">
           {hits.error ? 'Could not read the analytic hits.' : <LoadingInline>Reading the analytic hits</LoadingInline>}
         </div>
       ) : rows.length === 0 ? (
         // Absence is stated, with the reason it is not an all-clear.
-        <div className="px-[15px] py-2.5 text-[12.5px] text-dim">
+        <div className="px-4 py-2.5 text-body text-dim">
           {filter === 'all'
-            ? emptyHitsText(catalog.data)
+            ? emptyHitsText(catalog.data, windowLabel)
             : 'No hit under this filter. Another filter may hold one.'}
         </div>
       ) : (
@@ -1379,6 +1519,7 @@ export function AnalyticHits({
             <HitGroupBlock
               key={group.id}
               group={group}
+              windowLabel={windowLabel}
               loadedAt={hits.lastUpdated}
               wasRead={wasRead}
               onRead={markedRead}
@@ -1388,10 +1529,10 @@ export function AnalyticHits({
           ))}
           {/* The list held 50 of 148 hits and ended with no word about the
               rest. The line states the share, and the control reads more. */}
-          <div className="flex flex-wrap items-center gap-3 border-t border-border-faint px-[15px] py-2.5">
+          <div className="flex flex-wrap items-center gap-3 border-t border-border-faint px-4 py-2.5">
             <span
               data-testid="analytic-hits-shown"
-              className="font-mono text-[11.5px] tabular-nums text-dim"
+              className="text-meta tabular-nums text-dim"
             >
               {rows.length} of {plural(total, 'hit')}
             </span>
@@ -1401,7 +1542,7 @@ export function AnalyticHits({
                 disabled={hits.loading}
                 onClick={showMore}
                 title={SHOW_MORE_TOOLTIP}
-                className="rounded-control border border-border-strong px-3 py-1 text-[11.5px] font-semibold disabled:opacity-50"
+                className="rounded-control border border-border-strong px-3 py-1 text-meta font-semibold disabled:opacity-50"
               >
                 {hits.loading ? 'Reading' : 'Show more'}
               </button>
@@ -1411,6 +1552,18 @@ export function AnalyticHits({
       )}
         </div>
       )}
+
+      {/* What a hit is and the order of the list, in a closed fold after
+          the hits: no explainer comes before the first content (review
+          2026-12-06, hunt-14 and system-10). The fold stays while the
+          section is folded: a folded block still says what it holds. */}
+      <details data-testid="analytic-hits-about" className="border-t border-border-2 px-4 py-2.5 text-meta text-dim">
+        <summary className="cursor-pointer select-none font-medium text-text-2 hover:text-text">
+          What a hit is
+        </summary>
+        <Definition of="hit" className="mt-1.5 max-w-[80ch]" />
+        <p className="mt-1.5 max-w-[80ch]">{SECTION_NOTE}</p>
+      </details>
 
       {/* Mounted only while it is open. `Drawer` registers with the modal
           stack before it renders. */}

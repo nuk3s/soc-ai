@@ -17,10 +17,10 @@ function freshness(iso: string | null): string {
  * "Active" (dogfood 2026-10-19, H1-D11). */
 type SourceRow = DataSource & { state?: string };
 
-const GREEN = '#3fb950';
-const AMBER = '#f5a623';
-const GREY = '#8b949e';
-const RED = '#f85149';
+const GREEN = 'rgb(var(--success))';
+const AMBER = 'rgb(var(--warn))';
+const GREY = 'rgb(var(--dim))';
+const RED = 'rgb(var(--danger))';
 
 const STATE_STYLE: Record<string, { color: string; label: string }> = {
   active: { color: GREEN, label: 'Active' },
@@ -56,23 +56,23 @@ export function DataSourcesPanel({
   const sources: SourceRow[] = data?.sources ?? [];
 
   return (
-    <div id="data-sources" className="mb-[22px] scroll-mt-6">
+    <div id="data-sources" className="mb-6 scroll-mt-6">
       <div className="mb-1 flex items-center gap-2">
-        <div className="text-[15px] font-semibold">Data sources</div>
+        <div className="text-lead font-semibold">Data sources</div>
         {onToggleCollapse && (
           <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} label="Toggle Data sources" />
         )}
       </div>
       {!collapsed && (
       <>
-      <div className="mb-3 text-[12.5px] leading-[1.5] text-dim">
+      <div className="mb-3 text-body leading-[1.5] text-dim">
         The first row is the grid. soc-ai reads every alert and event from it. The agent uses
         two types of source for enrichment. A local feed sends nothing out of this network. An
         online lookup is opt-in.{' '}
         <HelpText text="Set the provider keys in Settings > API keys. Turn on the online lookups in Settings > Online enrichment." />
       </div>
-      <div className="overflow-hidden rounded-card border border-border bg-surface-1">
-        <div className="grid grid-cols-[1fr_120px_90px_80px_100px] gap-2 border-b border-border bg-surface-2 px-3.5 py-2 text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint">
+      <div className="overflow-hidden rounded-panel border border-border bg-surface-1">
+        <div className="grid grid-cols-[1fr_120px_90px_80px_100px] gap-2 border-b border-border bg-surface-2 px-3.5 py-2 label-caps">
           <div>Source</div>
           <div>Type</div>
           <div>Freshness</div>
@@ -96,26 +96,26 @@ export function DataSourcesPanel({
                 className="grid grid-cols-[1fr_120px_90px_80px_100px] items-center gap-2 border-b border-border-faint px-3.5 py-3 last:border-b-0"
               >
                 <div className="min-w-0">
-                  <div className="text-[13px] font-medium">{s.name}</div>
-                  <div className="mt-0.5 text-[11px] leading-[1.4] text-faint">
+                  <div className="text-body font-medium">{s.name}</div>
+                  <div className="mt-0.5 text-micro leading-[1.4] text-faint">
                     <HelpText text={s.note} />
                   </div>
                 </div>
-                <div className="text-[11.5px] text-dim">
+                <div className="text-meta text-dim">
                   {s.category}
-                  <div className="text-[10px] text-faint">
+                  <div className="text-micro text-faint">
                     {s.egress === 'none' ? 'zero-egress' : 'sends data out'}
                   </div>
                 </div>
-                <div className="font-mono text-[11.5px] text-dim">
+                <div className="font-mono text-meta text-dim">
                   {s.category === 'Local feed' ? freshness(s.last_refreshed) : '—'}
                 </div>
-                <div className="text-[11.5px] text-dim">
+                <div className="text-meta text-dim">
                   {s.needs_key ? (s.key_configured ? 'set ✓' : 'missing') : '—'}
                 </div>
                 <div>
                   <span
-                    className="inline-flex items-center gap-1.5 text-[11.5px]"
+                    className="inline-flex items-center gap-1.5 text-meta"
                     style={{ color: st.color }}
                   >
                     <span className="h-1.5 w-1.5 rounded-full" style={{ background: st.color }} />

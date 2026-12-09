@@ -137,6 +137,32 @@ def _counted_descriptor(
     }
 
 
+# The OQL grammar has no time bucket: a `groupby` builds `terms` aggregations
+# only (soc_ai.so_client.oql._build_terms_aggs), so the note names no per-day
+# or per-hour form.
+_SAMPLE_NOTE = (
+    "These {returned} hits are a sample of {total} records. A statement about all "
+    "records needs an aggregation. Add `| groupby <field>` to count a property over "
+    "all records."
+)
+
+
+def _sample_descriptor(returned: int, total: int, lower_bound: bool) -> dict[str, Any] | None:
+    """The ``sample`` payload of a plain query that returned fewer hits than its total.
+
+    None when the hits are every record. The model read 30 hits of 103
+    records on production and stated two facts about all 103 that were false.
+    """
+    if returned >= total:
+        return None
+    counted = f"at least {total}" if lower_bound else str(total)
+    return {
+        "returned": returned,
+        "total": total,
+        "note": _SAMPLE_NOTE.format(returned=returned, total=counted),
+    }
+
+
 # The fields that say WHICH documents a query reads. A term on one of them is
 # the dataset of the query, so the field check counts inside it.
 _SCOPE_FIELDS: frozenset[str] = frozenset({*fields.DATASET_NAME_FIELDS, "event.module"})
@@ -490,6 +516,10 @@ async def query_events_oql(
     )
     result.counted = _counted_descriptor(result.aggregations, settings.events_index_pattern)
     result.window = window
+    if not has_aggregating_stage:
+        result.sample = _sample_descriptor(
+            len(result.hits), result.total, result.total_is_lower_bound
+        )
     # The model sees the form that the grid took, so its next query is right.
     result.rewrites = list(rewrites) or None
     # A query with no aggregating stage documents `aggregations is None`; the

@@ -67,7 +67,8 @@ import { ShellProvider } from '../shell/ShellContext';
 import { CHIP_CATALOG_RUN, TYPE_LEAD } from '../lib/tooltips';
 import type { HuntsQuery } from '../lib/api';
 import type { HuntRow } from '../lib/types';
-import { Hunts } from './Hunts';
+import { Hunts, huntsTabOf } from './Hunts';
+import huntsSource from './Hunts.tsx?raw';
 
 /** The address bar, so a test can read what a chip wrote there. */
 function LocationProbe() {
@@ -75,7 +76,7 @@ function LocationProbe() {
   return <div data-testid="loc">{l.pathname + l.search}</div>;
 }
 
-function renderHunts(demo = false, path = '/hunts') {
+function renderHunts(demo = false, path = '/hunts?tab=hunts') {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <DemoProvider demo={demo}>
@@ -268,15 +269,25 @@ describe('Hunts selection does not cost the only filter', () => {
       } as unknown as HuntRow,
     ]);
     renderHunts();
-    await screen.findByText('Look for hosts beaconing to rare external IPs');
+    // The list strips the leading verb, as the hunt page does (hunt-12).
+    await screen.findByText('Hosts beaconing to rare external IPs');
     const boxes = screen.getAllByRole('checkbox');
     fireEvent.click(boxes[boxes.length - 1]);
     const strip = await screen.findByTestId('list-toolbar-selection');
-    expect(within(strip).getByText(/Hunt again \(1 selected\)/)).toBeTruthy();
+    expect(within(strip).getByText(/^Hunt again \(1\)$/)).toBeTruthy();
     // The presets are still there and still clickable — and NOT inside the strip.
     expect(screen.getByText('24h')).toBeTruthy();
     expect(screen.getByText('7d')).toBeTruthy();
     expect(within(strip).queryByText('24h')).toBeNull();
+    // hunt-x12 (review 2026-12-06): the strip lies in a holder of no height,
+    // so the tick moves no row under the pointer.
+    const holder = screen.getByTestId('list-toolbar-selection-holder');
+    expect(holder.className).toContain('h-0');
+    expect(holder).toContainElement(strip);
+    expect(strip.className).toContain('absolute');
+    // NEGATIVE CONTROL: Clear removes the holder with the strip.
+    fireEvent.click(within(strip).getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(screen.queryByTestId('list-toolbar-selection-holder')).toBeNull());
   });
 });
 
@@ -284,6 +295,38 @@ describe('Hunts selection does not cost the only filter', () => {
 // unwindowed (all-time) — while the table below is server-filtered to the
 // screen's time range. "89 hunts" over a 1-row table read as broken. The
 // header must instead be derived from the same windowed rows the table shows.
+// hunt-x9 (review 2026-12-06): the Custom range of the Hunts page showed the
+// 12-hour clock of the browser zone. It takes UTC text as on Alerts and
+// Investigations, Escape closes it, and the focus goes back to its button.
+describe('Hunts custom range is in UTC', () => {
+  it('takes UTC fields, reads the window in UTC, and closes on Escape', async () => {
+    vi.mocked(getHunts).mockResolvedValue([]);
+    getHuntSchedulesMock.mockResolvedValue({ schedules: [], masterSwitchEnabled: true });
+    renderHunts();
+    const trigger = await screen.findByLabelText('Custom date range');
+    fireEvent.click(trigger);
+    expect((await screen.findByTestId('custom-range-zone')).textContent).toBe(
+      'The fields are in UTC, with a 24-hour clock.',
+    );
+    // NEGATIVE CONTROL: no field takes the browser zone.
+    expect(document.querySelector('input[type="datetime-local"]')).toBeNull();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('custom-range-zone')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+
+    fireEvent.click(trigger);
+    fireEvent.change(await screen.findByTestId('custom-range-from'), { target: { value: '2026-09-01 04:00' } });
+    fireEvent.change(screen.getByTestId('custom-range-to'), { target: { value: '2026-09-08 04:00' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    await waitFor(() =>
+      expect(getHunts).toHaveBeenLastCalledWith(
+        expect.objectContaining({ since: '2026-09-01T04:00:00.000Z', until: '2026-09-08T04:00:00.000Z' }),
+      ),
+    );
+  });
+});
+
 describe('Hunts header counts the window, not all time', () => {
   it('the header line counts the WINDOW (the rows), not all time', async () => {
     vi.mocked(getHuntStats).mockResolvedValue([
@@ -611,14 +654,14 @@ describe('Hunts kind chip lives in the URL', () => {
     vi.mocked(getHunts).mockImplementation(serverByKind(MIXED));
     renderHunts();
     await screen.findByText('typed by an analyst');
-    expect(loc()).toBe('/hunts');
+    expect(loc()).toBe('/hunts?tab=hunts');
 
     fireEvent.click(chip('Manual'));
-    await waitFor(() => expect(loc()).toBe('/hunts?kind=chat'));
+    await waitFor(() => expect(loc()).toBe('/hunts?tab=hunts&kind=chat'));
     await waitFor(() => expect(lastQuery()).toMatchObject({ kind: 'chat' }));
 
     fireEvent.click(chip('All'));
-    await waitFor(() => expect(loc()).toBe('/hunts'));
+    await waitFor(() => expect(loc()).toBe('/hunts?tab=hunts'));
     await waitFor(() => expect(lastQuery()).not.toHaveProperty('kind'));
   });
 
@@ -639,8 +682,9 @@ describe('Hunts kind chip lives in the URL', () => {
     await screen.findByText('recorded by a spec');
 
     fireEvent.click(await screen.findByTitle('Apply the saved view "Mine"'));
-    // The view names a window too, and the address holds both (R3-D12).
-    await waitFor(() => expect(loc()).toBe('/hunts?kind=chat&range=24h'));
+    // The view names a window too, and the address holds both (R3-D12). The
+    // deep link named no tab, so the page wrote the tab that it implied.
+    await waitFor(() => expect(loc()).toBe('/hunts?kind=chat&tab=hunts&range=24h'));
     await waitFor(() => expect(lastQuery()).toMatchObject({ kind: 'chat' }));
     expect(await screen.findByText('typed by an analyst')).toBeTruthy();
     expect(screen.queryByText('recorded by a spec')).toBeNull();
@@ -895,7 +939,62 @@ describe('Hunts and Analytics tabs', () => {
     renderHunts();
     await screen.findByText('typed by an analyst');
     expect(screen.queryByTestId('shadow-hits-band')).toBeNull();
-    expect(screen.getByRole('button', { name: /^Hunts$/ })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: /^Hunts/ }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  // Design refresh 2026-11-22: three tabs, one for each job. The plain
+  // address is the Leads tab: the leads are the first rows of the console.
+  it('opens on the leads from the plain address, with the three tabs in the order of the work', async () => {
+    getHuntSchedulesMock.mockResolvedValue({ schedules: [], masterSwitchEnabled: true });
+    vi.mocked(getHunts).mockResolvedValue([kindRow({ id: 'H1', objective: 'typed by an analyst' })]);
+    renderHunts(false, '/hunts');
+    await screen.findByTestId('hunts-panel-leads');
+    expect(screen.getAllByRole('tab').map((t) => t.getAttribute('data-testid'))).toEqual([
+      'hunts-tab-leads',
+      'hunts-tab-hunts',
+      'hunts-tab-analytics',
+    ]);
+    expect(screen.getByTestId('hunts-tab-leads').getAttribute('aria-selected')).toBe('true');
+    // One tab on screen: the hunt list and the analytics are not on the page.
+    expect(screen.queryByTestId('hunts-panel-hunts')).toBeNull();
+    expect(screen.queryByTestId('hunts-panel-analytics')).toBeNull();
+    expect(screen.queryByText('typed by an analyst')).toBeNull();
+  });
+
+  // The older surfaces and the bookmarks hold links with no `tab`. A filter
+  // of the hunt list or the composer opens the Hunts tab. A hit filter or a
+  // hit anchor opens the Analytics tab.
+  it('reads the tab of an address that names none', () => {
+    const tabOf = (search: string, hash = '') => huntsTabOf(new URLSearchParams(search), hash);
+    expect(tabOf('')).toBe('leads');
+    expect(tabOf('range=30d')).toBe('leads');
+    expect(tabOf('leads=needs_decision', '#leads')).toBe('leads');
+    expect(tabOf('kind=catalog')).toBe('hunts');
+    expect(tabOf('new=1&objective=x')).toBe('hunts');
+    expect(tabOf('hits=unread', '#analytic-hits')).toBe('analytics');
+    expect(tabOf('', '#shadow-hits')).toBe('analytics');
+    // A named tab wins.
+    expect(tabOf('tab=hunts&hits=unread')).toBe('hunts');
+    expect(tabOf('tab=analytics&kind=catalog')).toBe('analytics');
+    expect(tabOf('tab=bogus')).toBe('leads');
+  });
+
+  // The threats that wait, the queue strip and the authorized activity cards
+  // left the console. The Needs you page holds the first two, and the
+  // Investigations page holds the cards.
+  it('holds no threat block, no queue strip and no authorized activity card on any tab', async () => {
+    getHuntSchedulesMock.mockResolvedValue({ schedules: [], masterSwitchEnabled: true });
+    vi.mocked(getHunts).mockResolvedValue([]);
+    for (const path of ['/hunts', '/hunts?tab=hunts', '/hunts?tab=analytics']) {
+      const view = renderHunts(false, path);
+      await screen.findByRole('heading', { level: 1, name: 'Hunts' });
+      expect(screen.queryByTestId('confirmed-threats')).toBeNull();
+      expect(screen.queryByTestId('needs-you')).toBeNull();
+      expect(screen.queryByText(/^Authorized activity$/i)).toBeNull();
+      view.unmount();
+    }
+    // The page mounts none of the three blocks, so it reads none of their data.
+    expect(huntsSource).not.toMatch(/<ConfirmedThreats|<NeedsYouStrip|<AuthorizedActivityCards/);
   });
 
   it('renders the Analytics tab from the address and hides the hunt list', async () => {
@@ -946,14 +1045,28 @@ describe('Hunts and Analytics tabs', () => {
   it('writes the tab into the address and takes it out again', async () => {
     getHuntSchedulesMock.mockResolvedValue({ schedules: [], masterSwitchEnabled: true });
     vi.mocked(getHunts).mockResolvedValue([]);
-    renderHunts();
-    await screen.findByRole('button', { name: /^Analytics/ });
+    renderHunts(false, '/hunts');
+    await screen.findByRole('tab', { name: /^Analytics/ });
 
-    fireEvent.click(screen.getByRole('button', { name: /^Analytics/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Analytics/ }));
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/hunts?tab=analytics'));
 
-    fireEvent.click(screen.getByRole('button', { name: /^Hunts$/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Hunts/ }));
+    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/hunts?tab=hunts'));
+
+    // Leads is the plain address.
+    fireEvent.click(screen.getByRole('tab', { name: /^Leads/ }));
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/hunts'));
+  });
+
+  it('takes the parameters of a tab out of the address when the tab changes', async () => {
+    getHuntSchedulesMock.mockResolvedValue({ schedules: [], masterSwitchEnabled: true });
+    vi.mocked(getHunts).mockResolvedValue([]);
+    renderHunts(false, '/hunts?tab=hunts&kind=chat&range=30d');
+    await screen.findByTestId('hunts-panel-hunts');
+    fireEvent.click(screen.getByRole('tab', { name: /^Analytics/ }));
+    // The window is the window of the page, so it stays.
+    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/hunts?tab=analytics&range=30d'));
   });
 });
 
@@ -1014,7 +1127,9 @@ describe('Hunts list lead rows', () => {
     await show([
       { ...LEAD_ROW, id: 'H2', kind: 'chat', starter: 'analyst', leadId: null, objective, title: objective },
     ]);
-    expect((await screen.findByText(objective)).getAttribute('title')).toBe(objective);
+    // The row reads the title with no leading verb, and the hover holds the
+    // whole objective (hunt-12).
+    expect((await screen.findByText(objective.replace(/^Hunt for i/, 'I'))).getAttribute('title')).toBe(objective);
   });
 
   it('reads the starter as the lead it came from', async () => {
@@ -1060,15 +1175,25 @@ describe('Hunts list status word', () => {
   });
 
   it('names the gap in the findings tooltip with the one phrase', async () => {
-    await show({ ...base, outcome: 'gap', outcome_headline: 'The hunt could not see the DNS logs.' });
+    await show({ ...base, findingCount: 3, outcome: 'gap', outcome_headline: 'The hunt could not see the DNS logs.' });
     const cell = (await screen.findByText('No threat found, visibility gap')).closest('.grid')!;
     const findings = within(cell as HTMLElement).getByTitle(/^No threat found, visibility gap\./);
-    expect(findings.textContent).toBe('—');
+    // hunt-f6: a hunt that ran states its findings, as its page does. The
+    // dash is for a hunt that could not run (the test below).
+    expect(findings.textContent).toBe('3');
+    expect(findings.getAttribute('title')).toContain('The hunt page lists its 3 findings.');
     // A gap is a gap in one type of telemetry. "found no telemetry" read as a
     // host with no telemetry at all on a host that shipped host logs.
     const title = findings.getAttribute('title') ?? '';
     expect(title).not.toMatch(/found no telemetry for/);
     expect(title).toContain('The hunt could not see the DNS logs.');
+  });
+
+  it('states the findings of a hunt with no answer', async () => {
+    await show({ ...base, findingCount: 5, outcome: 'no_answer', outcome_label: 'No answer' });
+    const status = await screen.findByTestId('hunt-status');
+    const row = status.closest('.grid') as HTMLElement;
+    expect(within(row).getByTitle(/^No answer\./).textContent).toBe('5');
   });
 
   // The list compared the legacy codes 'failed' and 'gap'. The server sends
@@ -1084,10 +1209,15 @@ describe('Hunts list status word', () => {
     });
     const status = await screen.findByTestId('hunt-status');
     expect(status.textContent).toBe('Could not run');
-    expect(status.getAttribute('data-tone')).toBe('muted');
+    expect(status.getAttribute('data-tone')).toBe('neutral');
     const row = status.closest('.grid') as HTMLElement;
     const findings = within(row).getByTitle(/^Could not run\./);
-    expect(findings.textContent).toBe('—');
+    // Dim words, no dash character (review 2026-12-06, hunt-x7).
+    expect(findings.textContent).toBe('not counted');
+    // The status is the state chip of the Leads tab: a wash, not coloured text.
+    expect(status.className).toContain('rounded-chip');
+    // Hunt again shows on each row from the xl width (hunt-x7).
+    expect(within(row).getByRole('button', { name: 'Hunt again' }).className).toContain('xl:opacity-100');
     expect(findings.getAttribute('title')).toContain('The grid did not accept a connection.');
   });
 
@@ -1101,7 +1231,7 @@ describe('Hunts list status word', () => {
     });
     const status = await screen.findByTestId('hunt-status');
     expect(status.textContent).toBe('Threat found');
-    expect(status.getAttribute('data-tone')).toBe('danger');
+    expect(status.getAttribute('data-tone')).toBe('threat');
     const cell = within(status.closest('.grid') as HTMLElement).getByTitle(/^1 threat finding · 1 other finding/);
     expect(cell.textContent).toBe('2');
   });
@@ -1113,13 +1243,13 @@ describe('Hunts list status word', () => {
       findingCount: 7,
       threatFindingCount: 4,
       outcome: 'threats_confirmed',
-      outcome_label: '3 confirmed · 1 not judged · of 4 threat findings',
+      outcome_label: '3 confirmed · 1 needs more info · of 4 threat findings',
       findingsInvestigated: 4,
       findingsTotal: 4,
       findingsConfirmed: 3,
     });
     const status = await screen.findByTestId('hunt-status');
-    expect(status.textContent).toBe('3 confirmed · 1 not judged · of 4 threat findings');
+    expect(status.textContent).toBe('3 confirmed · 1 needs more info · of 4 threat findings');
     const row = status.closest('.grid') as HTMLElement;
     expect(row.textContent).not.toMatch(/\d+ · \d+ threat\b/);
     cleanup();
@@ -1135,7 +1265,7 @@ describe('Hunts list status word', () => {
       findingsConfirmed: 3,
     });
     expect((await screen.findByTestId('hunt-status')).textContent).toBe(
-      '3 confirmed · 1 not judged · of 4 threat findings',
+      '3 confirmed · 1 needs more info · of 4 threat findings',
     );
   });
 
@@ -1146,7 +1276,7 @@ describe('Hunts list status word', () => {
     await show({ ...base, status: 'error', outcome: '' });
     const stopped = await screen.findByTestId('hunt-status');
     expect(stopped.textContent).toBe('Could not run');
-    expect(stopped.getAttribute('data-tone')).toBe('muted');
+    expect(stopped.getAttribute('data-tone')).toBe('neutral');
     expect(stopped.getAttribute('title')).toBe('An error stopped the hunt before it finished.');
   });
 
@@ -1156,7 +1286,7 @@ describe('Hunts list status word', () => {
     await show({ ...base, status: 'error', outcome: 'could_not_run', outcome_label: 'Could not run', steps: 14 });
     const stopped = await screen.findByTestId('hunt-status');
     expect(stopped.textContent).toBe('Stopped with an error after 14 steps');
-    expect(stopped.getAttribute('data-tone')).toBe('muted');
+    expect(stopped.getAttribute('data-tone')).toBe('neutral');
   });
 });
 
@@ -1208,7 +1338,10 @@ describe('Hunts analytics tab count', () => {
     vi.mocked(getAnalytics).mockResolvedValue(LIST as never);
     vi.mocked(getHuntCatalog).mockResolvedValue(CATALOG as never);
     renderHunts();
-    await screen.findByText('18 · 16 live (4 measuring, 11 blind, 1 failed) · 1 shadow · 1 candidate');
+    // The tab states the total, and its hover the breakdown (review
+    // 2026-12-05, hunt-7). The panel count line prints the breakdown once.
+    await waitFor(() => expect(screen.getByTestId('hunts-tab-analytics-count')).toHaveAttribute('title', '18 · 16 live (4 measuring, 11 blind, 1 failed) · 1 shadow · 1 candidate'));
+    expect(screen.getByTestId('hunts-tab-analytics-count').textContent).toBe('18');
   });
 
   it('reads the list and the catalog once for the tab and the panel together', async () => {
@@ -1217,7 +1350,10 @@ describe('Hunts analytics tab count', () => {
     vi.mocked(getAnalytics).mockClear().mockResolvedValue(LIST as never);
     vi.mocked(getHuntCatalog).mockClear().mockResolvedValue(CATALOG as never);
     renderHunts(false, '/hunts?tab=analytics');
-    await screen.findByText('18 · 16 live (4 measuring, 11 blind, 1 failed) · 1 shadow · 1 candidate');
+    // The tab states the total, and its hover the breakdown (review
+    // 2026-12-05, hunt-7). The panel count line prints the breakdown once.
+    await waitFor(() => expect(screen.getByTestId('hunts-tab-analytics-count')).toHaveAttribute('title', '18 · 16 live (4 measuring, 11 blind, 1 failed) · 1 shadow · 1 candidate'));
+    expect(screen.getByTestId('hunts-tab-analytics-count').textContent).toBe('18');
     expect(vi.mocked(getAnalytics).mock.calls.length).toBe(1);
     expect(vi.mocked(getHuntCatalog).mock.calls.length).toBe(1);
   });
@@ -1229,7 +1365,10 @@ describe('Hunts analytics tab count', () => {
     vi.mocked(getAnalytics).mockResolvedValue(LIST as never);
     vi.mocked(getHuntCatalog).mockReturnValue(new Promise(() => {}) as never);
     renderHunts();
-    await screen.findByText('18 · 16 live · 1 shadow · 1 candidate');
+    // The tab states the total, and its hover the breakdown (review
+    // 2026-12-05, hunt-7). The panel count line prints the breakdown once.
+    await waitFor(() => expect(screen.getByTestId('hunts-tab-analytics-count')).toHaveAttribute('title', '18 · 16 live · 1 shadow · 1 candidate'));
+    expect(screen.getByTestId('hunts-tab-analytics-count').textContent).toBe('18');
   });
 });
 
@@ -1264,7 +1403,7 @@ describe('Hunts list navigation rule', () => {
     const row = (await screen.findByText('typed by an analyst')).closest('.grid') as HTMLElement;
     expect(row.className).not.toContain('cursor-pointer');
     fireEvent.click(within(row).getByText('3'));
-    expect(screen.getByTestId('loc').textContent).toBe('/hunts');
+    expect(screen.getByTestId('loc').textContent).toBe('/hunts?tab=hunts');
   });
 
   // Frame 7's catalog-run sentence sat in the tooltips module, imported
@@ -1282,7 +1421,10 @@ describe('Hunts list navigation rule', () => {
     ) as HTMLElement;
     const leadRow = screen.getByText('started from a lead').closest('.grid') as HTMLElement;
     expect(within(catalogRow).getByTitle(CHIP_CATALOG_RUN).textContent).toBe('catalog');
-    expect(within(leadRow).getByTitle(TYPE_LEAD).textContent).toBe('lead');
+    // The Started by cell names the lead, so the tags hold no second type
+    // chip (review 2026-12-05, hunt-13).
+    expect(within(leadRow).queryByTitle(TYPE_LEAD)).toBeNull();
+    expect(within(leadRow).getByRole('link', { name: 'lead 5' })).toBeTruthy();
   });
 
   it('sends a lead row to the hunt from the objective and to the lead from the starter', async () => {
@@ -1313,8 +1455,9 @@ describe('Hunts #shadow-hits lands on the unread hits', () => {
     getHuntSchedulesMock.mockResolvedValue({ schedules: [], masterSwitchEnabled: true });
     vi.mocked(getHunts).mockResolvedValue([]);
     renderHunts(false, '/hunts#shadow-hits');
+    // The anchor names no tab, so the page writes the tab that it implies.
     await waitFor(() =>
-      expect(screen.getByTestId('loc').textContent).toBe('/hunts?hits=unread'),
+      expect(screen.getByTestId('loc').textContent).toBe('/hunts?hits=unread&tab=analytics'),
     );
   });
 
@@ -1323,7 +1466,9 @@ describe('Hunts #shadow-hits lands on the unread hits', () => {
     vi.mocked(getHunts).mockResolvedValue([]);
     renderHunts(false, '/hunts?hits=live#shadow-hits');
     await screen.findByTestId('loc');
-    expect(screen.getByTestId('loc').textContent).toBe('/hunts?hits=live');
+    await waitFor(() =>
+      expect(screen.getByTestId('loc').textContent).toBe('/hunts?hits=live&tab=analytics'),
+    );
   });
 });
 
@@ -1381,17 +1526,19 @@ describe('Hunts block window', () => {
     await waitFor(() => expect(screen.getByTestId('loc').textContent).not.toContain('range='));
   });
 
-  it('names the leads when the window holds no hunt and a lead has one', async () => {
+  // The leads are on their own tab now, so the empty hunt list names that
+  // tab. A lead links to its hunt at any age.
+  it('names the Leads tab when the window holds no hunt', async () => {
     getHuntSchedulesMock.mockResolvedValue({ schedules: [], masterSwitchEnabled: true });
     vi.mocked(getHunts).mockResolvedValue([]);
     vi.mocked(getHuntStats).mockResolvedValue([
       { label: 'Hunts', value: '17', sub: 'recent', tone: 'accent' },
     ]);
-    vi.mocked(getLeads).mockResolvedValue([HUNTED_LEAD] as never);
     renderHunts();
-    expect(
-      await screen.findByText('No hunts in the last 7 days. The leads above link to older hunts.'),
-    ).toBeTruthy();
+    const empty = await screen.findByText(/No hunts in the last 7 days\./);
+    expect(empty.textContent).toBe(
+      'No hunts in the last 7 days. Widen the time range above. A lead on the Leads tab links to its hunt at any age.',
+    );
   });
 
   it('points at the time range when no lead holds a hunt either', async () => {
@@ -1402,7 +1549,7 @@ describe('Hunts block window', () => {
     ]);
     vi.mocked(getLeads).mockResolvedValue([{ ...HUNTED_LEAD, hunt_id: null, hunt_status: null }] as never);
     renderHunts();
-    const empty = await screen.findByText(/No hunts in this window/);
+    const empty = await screen.findByText(/No hunts in the last 7 days/);
     expect(empty.textContent).toMatch(/Widen the time range above/);
   });
 });

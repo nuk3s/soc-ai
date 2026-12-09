@@ -501,23 +501,37 @@ def _slow_grid(settings: Settings) -> Any:
         return _RealElasticClient(settings)
 
 
-async def test_coverage_check_reads_a_slow_count_as_latency_not_connectivity(
+async def test_coverage_check_states_only_what_a_slow_count_measured(
     tmp_path: Path,
 ) -> None:
-    """A count that passed the probe budget on a reachable grid is latency.
+    """Two counts that pass the probe budget give a warning with measured facts.
 
     Production read this row as "Fix Elasticsearch connectivity first" on
-    2026-10-05 while the reachability rows of the same run passed. The
-    control: a refused connection keeps the connectivity hint.
+    2026-10-05 while the reachability rows of the same run passed. The text
+    of that fix then said "The grid answered the reachability rows of this
+    run. This is grid latency. The connection to the grid works." This check
+    runs beside those rows and reads none of them, so it knew neither fact
+    (2026-11-19). The control: a refused connection keeps the connectivity
+    hint.
     """
     settings = _settings(tmp_path)
-    with patch("soc_ai.doctor.ElasticClient", return_value=_slow_grid(settings)):
+    grid = _slow_grid(settings)
+    with patch("soc_ai.doctor.ElasticClient", return_value=grid):
         result = await doctor.check_index_pattern_coverage(settings)
     assert result.status == "WARN"
-    assert "latency" in result.detail
-    assert "connection to the grid works" in result.detail
-    assert result.hint is not None and "node load" in result.hint
-    assert "Fix the grid connection" not in (result.hint or "")
+    assert "did not end in 5 s, in two attempts" in result.detail
+    assert "The coverage of the pattern is unknown." in result.detail
+    # No fact that this check did not measure, and no label for a diagnosis.
+    for claim in ("latency", "connection to the grid works", "reachability rows", "answered"):
+        assert claim not in result.detail
+    # The hint names the row that holds the fact, for both outcomes of it.
+    assert result.hint is not None
+    assert 'the row "elasticsearch" of this doctor run' in result.hint
+    assert "If that row passes" in result.hint and "node load" in result.hint
+    assert "If that row fails, correct that row first." in result.hint
+    assert "Fix the grid connection" not in result.hint
+    # Two attempts of three counts each.
+    assert grid._client.search.await_count == 6
 
     from unittest.mock import AsyncMock as _AsyncMock
 
@@ -531,8 +545,44 @@ async def test_coverage_check_reads_a_slow_count_as_latency_not_connectivity(
     with patch("soc_ai.doctor.ElasticClient", return_value=refused):
         result = await doctor.check_index_pattern_coverage(settings)
     assert result.status == "WARN"
-    assert "latency" not in result.detail
+    assert "two attempts" not in result.detail
     assert result.hint is not None and "grid connection" in result.hint.lower()
+    # A refused connection gets one attempt: a second one answers nothing new.
+    assert raw.search.await_count == 3
+
+
+async def test_coverage_check_takes_the_answer_of_a_second_attempt(tmp_path: Path) -> None:
+    """A first count that passes the probe budget is no warning when the second answers.
+
+    On production the first count of a dataset took 7.3 s against a budget of
+    5 s, and the same count then took 0.03 s (2026-11-19). The row warned on
+    a grid that answers. The control above: two slow attempts still warn.
+    """
+    from unittest.mock import AsyncMock as _AsyncMock
+
+    from elastic_transport import ConnectionTimeout as _ConnectionTimeout
+    from soc_ai.so_client.elastic import ElasticClient as _RealElasticClient
+
+    settings = _settings(tmp_path)
+    answer = {
+        "took": 3,
+        "timed_out": False,
+        "_shards": {"total": 3, "successful": 3, "skipped": 0, "failed": 0},
+        "hits": {"total": {"value": 42, "relation": "eq"}, "hits": []},
+    }
+    raw = _AsyncMock()
+    # The first attempt: one of the three counts passes the budget.
+    raw.search.side_effect = [_ConnectionTimeout("Connection timed out"), answer, answer] + [
+        answer
+    ] * 3
+    with patch("soc_ai.so_client.elastic.AsyncElasticsearch", return_value=raw):
+        grid = _RealElasticClient(settings)
+    with patch("soc_ai.doctor.ElasticClient", return_value=grid):
+        result = await doctor.check_index_pattern_coverage(settings)
+    assert result.status == "PASS", result.detail
+    assert "suricata.alert=42" in result.detail
+    assert "two attempts" not in result.detail
+    assert raw.search.await_count == 6
 
 
 async def test_coverage_check_reaches_its_partial_arm_under_the_opt_out(

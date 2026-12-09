@@ -1105,6 +1105,26 @@ def test_conn_pass_for_an_unlisted_host_reads_the_docs():
     assert resp["aggregations"]["newest"]["value"] is None
 
 
+def test_conn_pass_for_an_address_that_is_a_peer_only_names_the_machines_that_talked():
+    """The page of an external address asks which machines talked with it.
+
+    The model lists the address as a peer of a machine. The answer turns the
+    traffic round: the machine is the peer of the address, and the direction
+    is reversed.
+    """
+    resp = mock_es.search_docs(_conn_body("198.51.100.7"), [], traffic=_traffic())
+    total = _conn_total_agrees(resp)
+    aggs = resp["aggregations"]
+    # The machine received from the address, so the address sent to the machine.
+    assert [b["key"] for b in aggs["out"]["peers"]["buckets"]] == [_HOST]
+    assert aggs["in"]["peers"]["buckets"] == []
+    assert total == 48  # the daily rate of the peer over one day
+    # The machine sees the same count on its side.
+    host = mock_es.search_docs(_conn_body(), [], traffic=_traffic())["aggregations"]
+    (seen,) = [b for b in host["in"]["peers"]["buckets"] if b["key"] == "198.51.100.7"]
+    assert seen["doc_count"] == total
+
+
 def _users_body(ip: str = _HOST, window: str = "now-24h") -> dict:
     """The query and the aggs of host_activity._fetch_users."""
     datasets = ["windows.security", "system.auth"]

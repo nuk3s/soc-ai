@@ -6,7 +6,7 @@
 //
 // A hunt that completed in a degraded state wears a mark and states it. A lost
 // hunt states a plain cause, and the raw error opens on a click.
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AboutInfo, HuntDetailData } from '../lib/types';
@@ -171,6 +171,36 @@ describe('HuntDetail lost hunt', () => {
     mount();
     await screen.findByTestId('hunt-failure-reason');
     expect(screen.queryByTestId('hunt-error-detail-toggle')).toBeNull();
+  });
+
+  // hunt-w5: red is for a threat or a failure. A cancel is an act of the
+  // analyst, so its line wears no red frame and no icon. The trace it names
+  // is open.
+  it('states a cancelled hunt in a plain line, and opens the trace', async () => {
+    vi.mocked(getHunt).mockResolvedValue(lost({ status: 'cancelled', errorDetail: null, steps: 1 } as Partial<HuntDetailData>));
+    mount();
+    const banner = await screen.findByTestId('hunt-stopped-banner');
+    expect(banner).toHaveAttribute('data-tone', 'neutral');
+    expect(banner.className).not.toMatch(/danger|border/);
+    expect(banner.querySelector('svg')).toBeNull();
+    expect(screen.getByTestId('hunt-timeline')).toHaveAttribute('data-open', 'true');
+    // The chip of the brief states the stop. No second pill beside the title.
+    expect(screen.queryByText('Cancelled', { exact: true })).toBeNull();
+    expect(within(screen.getByTestId('hunt-found')).getByTestId('hunt-disposition').textContent).toBe('Cancelled after 1 step');
+  });
+
+  // Review 2026-12-06, hunt-x11: an errored hunt framed "The trace below
+  // shows how far the hunt got." in red with a warning icon. Red is for a
+  // threat and a failed write, and the sentence holds no error.
+  it('states a hunt that stopped with an error in the same plain line', async () => {
+    vi.mocked(getHunt).mockResolvedValue(lost());
+    mount();
+    const banner = await screen.findByTestId('hunt-stopped-banner');
+    expect(banner).toHaveAttribute('data-tone', 'neutral');
+    expect(banner.className).not.toMatch(/danger|border/);
+    expect(banner.querySelector(':scope > span > svg')).toBeNull();
+    expect(banner.getAttribute('style')).toBeNull();
+    expect(screen.getByTestId('hunt-timeline')).toHaveAttribute('data-open', 'true');
   });
 
   it('offers no toggle on a hunt that completed', async () => {

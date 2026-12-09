@@ -16388,6 +16388,3613 @@
    ]
   },
   {
+   "id": "01DEMOM5K68E99M776MHK2S3TR",
+   "alert_es_id": "BK8SVmwbAbHaEgSq57ps",
+   "rule_name": "ET DROP urlhaus.abuse.ch malware distribution URL",
+   "verdict": "false_positive",
+   "confidence": 0.64,
+   "rationale": null,
+   "summary": "ws-sales-02 (10.20.10.26) asked 193.42.39.117 for /favicon.ico when the browser tab reloaded. The server answered 404 with 162 bytes. No file reached the host. The rule fires on the address alone.",
+   "report": {
+    "verdict": "false_positive",
+    "confidence": 0.64,
+    "summary": "ws-sales-02 (10.20.10.26) asked 193.42.39.117 for /favicon.ico when the browser tab reloaded. The server answered 404 with 162 bytes. No file reached the host. The rule fires on the address alone.",
+    "citations": [
+     "tool t_query_zeek_logs:status_code=404"
+    ],
+    "recommended_actions": [
+     {
+      "tool_name": "ack_alert",
+      "tool_args": {
+       "alert_id": "BK8SVmwbAbHaEgSq57ps"
+      },
+      "rationale": "The request fetched no file."
+     }
+    ],
+    "field_reconciliation": null,
+    "validator_note": null,
+    "local_verdict": null
+   },
+   "src_ip": "10.20.10.26",
+   "dest_ip": "193.42.39.117",
+   "community_id": "1:ew1TQDjCY48sge4crX4WhN8DBd0=",
+   "status": "complete",
+   "started_by": "auto-triage",
+   "is_fallback": false,
+   "created_at": "2026-10-21T06:16:12",
+   "finished_at": "2026-10-21T06:18:36",
+   "events": [
+    {
+     "kind": "session_start",
+     "sequence": 1,
+     "payload": {
+      "alert_id": "BK8SVmwbAbHaEgSq57ps",
+      "pipeline": "synth_first"
+     }
+    },
+    {
+     "kind": "enriched_alert_context",
+     "sequence": 2,
+     "payload": {
+      "alert": {
+       "id": "BK8SVmwbAbHaEgSq57ps",
+       "timestamp": "2026-10-21T06:10:12.493Z",
+       "rule_name": "ET DROP urlhaus.abuse.ch malware distribution URL",
+       "rule_uuid": null,
+       "severity_label": "high",
+       "severity_score": 3,
+       "network_community_id": "1:ew1TQDjCY48sge4crX4WhN8DBd0=",
+       "source_ip": "10.20.10.26",
+       "source_port": 50877,
+       "destination_ip": "193.42.39.117",
+       "destination_port": 80,
+       "host_name": "so-sensor-1",
+       "host_ip": [],
+       "user_name": null,
+       "message": null,
+       "tags": [],
+       "event_action": null,
+       "alert_action": "allowed",
+       "classtype": null,
+       "event_module": "suricata",
+       "event_dataset": "suricata.alert",
+       "event_category": "network",
+       "zeek_http_uri": "/favicon.ico",
+       "zeek_http_status_code": 404
+      },
+      "community_id_events": [],
+      "host_events": [],
+      "user_events": [],
+      "process_events": [],
+      "file_events": [],
+      "pivot_summary": null,
+      "host_alert_profile": null,
+      "prefetch_gaps": [],
+      "typed_zeek": null,
+      "enrichments": {}
+     }
+    },
+    {
+     "kind": "decision_template_match",
+     "sequence": 3,
+     "payload": {
+      "matched": false,
+      "template_id": null,
+      "verdict": null
+     }
+    },
+    {
+     "kind": "synth_round1_skipped",
+     "sequence": 4,
+     "payload": {
+      "reason": "definitely_investigate"
+     }
+    },
+    {
+     "kind": "investigation_loop_entered",
+     "sequence": 5,
+     "payload": {
+      "reason": "definitely_investigate",
+      "round1_verdict": null,
+      "round1_confidence": null
+     }
+    },
+    {
+     "kind": "model_response",
+     "sequence": 6,
+     "payload": {
+      "content": "The request names an icon. I check what the server sent back.",
+      "reasoning_trace": ""
+     }
+    },
+    {
+     "kind": "tool_call",
+     "sequence": 7,
+     "payload": {
+      "tool_name": "t_query_zeek_logs",
+      "args": "{\"src_ip\": \"10.20.10.26\", \"log_types\": [\"http\", \"files\"]}",
+      "tool_call_id": "call-k2s3tr-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 8,
+     "payload": {
+      "tool_name": "t_query_zeek_logs",
+      "result": {
+       "total": 1,
+       "summary": "GET /favicon.ico, status 404, 162 bytes, no file"
+      },
+      "tool_call_id": "call-k2s3tr-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 9,
+     "payload": {
+      "round": 1,
+      "phase": "investigation_loop",
+      "evidence": [
+       "The server answered 404 and sent no file (tool t_query_zeek_logs:status_code=404)"
+      ],
+      "tentative_verdict": "false_positive",
+      "tentative_summary": "ws-sales-02 (10.20.10.26) asked 193.42.39.117 for /favicon.ico when the browser tab reloaded. The server answered 404 with 162 bytes. No file reached the host. The rule fires on the address alone."
+     }
+    },
+    {
+     "kind": "citation_validation",
+     "sequence": 10,
+     "payload": {
+      "round": 1,
+      "counts": {
+       "valid": 1,
+       "strict": 1,
+       "semantic": 0
+      },
+      "total": 1,
+      "invalid_examples": [],
+      "valid_citations": [
+       "tool t_query_zeek_logs:status_code=404"
+      ],
+      "coverage_ratio": 1.0,
+      "invalid_ratio": 0.0,
+      "per_citation": [
+       {
+        "citation": "tool t_query_zeek_logs:status_code=404",
+        "kind": "tool",
+        "resolved": true,
+        "resolution_kind": "strict_tool"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "triage_report",
+     "sequence": 11,
+     "payload": {
+      "verdict": "false_positive",
+      "confidence": 0.64,
+      "summary": "ws-sales-02 (10.20.10.26) asked 193.42.39.117 for /favicon.ico when the browser tab reloaded. The server answered 404 with 162 bytes. No file reached the host. The rule fires on the address alone.",
+      "citations": [
+       "tool t_query_zeek_logs:status_code=404"
+      ],
+      "recommended_actions": [
+       {
+        "tool_name": "ack_alert",
+        "tool_args": {
+         "alert_id": "BK8SVmwbAbHaEgSq57ps"
+        },
+        "rationale": "The request fetched no file."
+       }
+      ],
+      "field_reconciliation": null,
+      "validator_note": null,
+      "local_verdict": null
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 12,
+     "payload": {
+      "recommended_count": 1
+     }
+    }
+   ]
+  },
+  {
+   "id": "01DEMOQJYD4QKXZYF4QBMJ7W5V",
+   "alert_es_id": "GD69GPWUrQ7ycIzwlT9s",
+   "rule_name": "ws-sales-02 downloaded an executable named preview.png",
+   "verdict": "needs_more_info",
+   "confidence": 0.5,
+   "rationale": null,
+   "summary": "The file reached ws-sales-02. The grid holds no endpoint record of a start of the file, and the host sends no process events. soc-ai cannot tell whether the download ran.",
+   "report": {
+    "verdict": "needs_more_info",
+    "confidence": 0.5,
+    "summary": "The file reached ws-sales-02. The grid holds no endpoint record of a start of the file, and the host sends no process events. soc-ai cannot tell whether the download ran.",
+    "citations": [
+     "GD69GPWUrQ7ycIzwlT9s"
+    ],
+    "recommended_actions": [],
+    "field_reconciliation": null,
+    "validator_note": null,
+    "local_verdict": null
+   },
+   "src_ip": "193.42.39.117",
+   "dest_ip": "10.20.10.26",
+   "community_id": null,
+   "status": "complete",
+   "started_by": "system:hunt",
+   "is_fallback": false,
+   "created_at": "2026-10-21T07:57:12",
+   "finished_at": "2026-10-21T07:59:42",
+   "events": [
+    {
+     "kind": "session_start",
+     "sequence": 1,
+     "payload": {
+      "alert_id": "GD69GPWUrQ7ycIzwlT9s",
+      "pipeline": "synth_first"
+     }
+    },
+    {
+     "kind": "enriched_alert_context",
+     "sequence": 2,
+     "payload": {
+      "alert": {
+       "id": "GD69GPWUrQ7ycIzwlT9s",
+       "timestamp": "2026-10-21T05:50:16.493Z",
+       "rule_name": "ws-sales-02 downloaded an executable named preview.png",
+       "rule_uuid": null,
+       "severity_label": "high",
+       "severity_score": 3,
+       "network_community_id": "1:2J/5VJAyeB+Ka5vtEibb1RXBWiQ=",
+       "source_ip": "193.42.39.117",
+       "source_port": 49731,
+       "destination_ip": "10.20.10.26",
+       "destination_port": 80,
+       "host_name": "so-sensor-1",
+       "host_ip": [],
+       "user_name": null,
+       "message": null,
+       "tags": [],
+       "event_action": null,
+       "alert_action": "allowed",
+       "classtype": null,
+       "event_module": "zeek",
+       "event_dataset": "zeek.files",
+       "event_category": "network"
+      },
+      "community_id_events": [],
+      "host_events": [],
+      "user_events": [],
+      "process_events": [],
+      "file_events": [],
+      "pivot_summary": null,
+      "host_alert_profile": null,
+      "prefetch_gaps": [],
+      "typed_zeek": null,
+      "enrichments": {}
+     }
+    },
+    {
+     "kind": "decision_template_match",
+     "sequence": 3,
+     "payload": {
+      "matched": false,
+      "template_id": null,
+      "verdict": null
+     }
+    },
+    {
+     "kind": "synth_round1_skipped",
+     "sequence": 4,
+     "payload": {
+      "reason": "definitely_investigate"
+     }
+    },
+    {
+     "kind": "investigation_loop_entered",
+     "sequence": 5,
+     "payload": {
+      "reason": "definitely_investigate",
+      "round1_verdict": null,
+      "round1_confidence": null
+     }
+    },
+    {
+     "kind": "model_response",
+     "sequence": 6,
+     "payload": {
+      "content": "I look for a start of preview.png on ws-sales-02.",
+      "reasoning_trace": ""
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 7,
+     "payload": {
+      "round": 1,
+      "phase": "investigation_loop",
+      "evidence": [
+       "The file is a Windows executable (path alert.event_dataset)"
+      ],
+      "tentative_verdict": "needs_more_info",
+      "tentative_summary": "The file reached ws-sales-02. The grid holds no endpoint record of a start of the file, and the host sends no process events. soc-ai cannot tell whether the download ran.",
+      "open_questions": [
+       "Did preview.png start on ws-sales-02?",
+       "Does the endpoint agent of ws-sales-02 send process events?"
+      ]
+     }
+    },
+    {
+     "kind": "citation_validation",
+     "sequence": 8,
+     "payload": {
+      "round": 1,
+      "counts": {
+       "valid": 1,
+       "strict": 1,
+       "semantic": 0
+      },
+      "total": 1,
+      "invalid_examples": [],
+      "valid_citations": [
+       "GD69GPWUrQ7ycIzwlT9s"
+      ],
+      "coverage_ratio": 1.0,
+      "invalid_ratio": 0.0,
+      "per_citation": [
+       {
+        "citation": "GD69GPWUrQ7ycIzwlT9s",
+        "kind": "id",
+        "resolved": true,
+        "resolution_kind": "strict_id"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "triage_report",
+     "sequence": 9,
+     "payload": {
+      "verdict": "needs_more_info",
+      "confidence": 0.5,
+      "summary": "The file reached ws-sales-02. The grid holds no endpoint record of a start of the file, and the host sends no process events. soc-ai cannot tell whether the download ran.",
+      "citations": [
+       "GD69GPWUrQ7ycIzwlT9s"
+      ],
+      "recommended_actions": [],
+      "field_reconciliation": null,
+      "validator_note": null,
+      "local_verdict": null
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 10,
+     "payload": {
+      "recommended_count": 0
+     }
+    }
+   ],
+   "kind": "hunt",
+   "hunt_id": "01DEMO7F60WWJCRRGEBMF3851B",
+   "finding_ordinal": 0,
+   "subject_json": {
+    "type": "hunt",
+    "hunt_id": "01DEMO7F60WWJCRRGEBMF3851B",
+    "objective": "Find executables that internal hosts downloaded under an image name in the last 2 days.",
+    "lead_id": null
+   }
+  },
+  {
+   "id": "01DEMO7C4TTN4E7W99ZWHG3MTX",
+   "alert_es_id": "DTBy2fmgqM3BAup9FbYj",
+   "rule_name": "ET INFO DYNAMIC_DNS Query to a *.duckdns .org Domain",
+   "verdict": "needs_more_info",
+   "confidence": 0.5,
+   "rationale": null,
+   "summary": "ws-hr-01 (10.20.10.31) resolved a name of a dynamic DNS service through dc01. The name points to a home broadband address. The grid holds no later connection from ws-hr-01 to that address. The lookup alone does not show who asked for it.",
+   "report": {
+    "verdict": "needs_more_info",
+    "confidence": 0.5,
+    "summary": "ws-hr-01 (10.20.10.31) resolved a name of a dynamic DNS service through dc01. The name points to a home broadband address. The grid holds no later connection from ws-hr-01 to that address. The lookup alone does not show who asked for it.",
+    "citations": [
+     "tool t_query_events_oql returned 0 hits"
+    ],
+    "recommended_actions": [],
+    "field_reconciliation": null,
+    "validator_note": null,
+    "local_verdict": null
+   },
+   "src_ip": "10.20.10.31",
+   "dest_ip": "10.20.0.10",
+   "community_id": "1:i+Ei4lowPCVoDp0POVoPpI+kG3g=",
+   "status": "complete",
+   "started_by": "auto-triage",
+   "is_fallback": false,
+   "created_at": "2026-09-18T12:00:00",
+   "finished_at": "2026-09-18T12:03:06",
+   "events": [
+    {
+     "kind": "session_start",
+     "sequence": 1,
+     "payload": {
+      "alert_id": "DTBy2fmgqM3BAup9FbYj",
+      "pipeline": "synth_first"
+     }
+    },
+    {
+     "kind": "enriched_alert_context",
+     "sequence": 2,
+     "payload": {
+      "alert": {
+       "id": "DTBy2fmgqM3BAup9FbYj",
+       "timestamp": "2026-09-18T11:50:00.000Z",
+       "rule_name": "ET INFO DYNAMIC_DNS Query to a *.duckdns .org Domain",
+       "rule_uuid": null,
+       "severity_label": "medium",
+       "severity_score": 2,
+       "network_community_id": "1:i+Ei4lowPCVoDp0POVoPpI+kG3g=",
+       "source_ip": "10.20.10.31",
+       "source_port": 53122,
+       "destination_ip": "10.20.0.10",
+       "destination_port": 53,
+       "host_name": "so-sensor-1",
+       "host_ip": [],
+       "user_name": null,
+       "message": null,
+       "tags": [],
+       "event_action": null,
+       "alert_action": "allowed",
+       "classtype": null,
+       "event_module": "suricata",
+       "event_dataset": "suricata.alert",
+       "event_category": "network"
+      },
+      "community_id_events": [],
+      "host_events": [],
+      "user_events": [],
+      "process_events": [],
+      "file_events": [],
+      "pivot_summary": null,
+      "host_alert_profile": null,
+      "prefetch_gaps": [],
+      "typed_zeek": null,
+      "enrichments": {}
+     }
+    },
+    {
+     "kind": "decision_template_match",
+     "sequence": 3,
+     "payload": {
+      "matched": false,
+      "template_id": null,
+      "verdict": null
+     }
+    },
+    {
+     "kind": "synth_round1_skipped",
+     "sequence": 4,
+     "payload": {
+      "reason": "definitely_investigate"
+     }
+    },
+    {
+     "kind": "investigation_loop_entered",
+     "sequence": 5,
+     "payload": {
+      "reason": "definitely_investigate",
+      "round1_verdict": null,
+      "round1_confidence": null
+     }
+    },
+    {
+     "kind": "model_response",
+     "sequence": 6,
+     "payload": {
+      "content": "I check whether ws-hr-01 connected to the address after the lookup.",
+      "reasoning_trace": ""
+     }
+    },
+    {
+     "kind": "tool_call",
+     "sequence": 7,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "args": "{\"query\": \"source.ip:10.20.10.31 AND event.dataset:zeek.conn\", \"time_range_minutes\": 1440}",
+      "tool_call_id": "call-hg3mtx-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 8,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "result": {
+       "total": 0,
+       "summary": "no connection to the resolved address"
+      },
+      "tool_call_id": "call-hg3mtx-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 9,
+     "payload": {
+      "round": 1,
+      "phase": "investigation_loop",
+      "evidence": [
+       "No connection followed the lookup (tool t_query_events_oql)"
+      ],
+      "tentative_verdict": "needs_more_info",
+      "tentative_summary": "ws-hr-01 (10.20.10.31) resolved a name of a dynamic DNS service through dc01. The name points to a home broadband address. The grid holds no later connection from ws-hr-01 to that address. The lookup alone does not show who asked for it.",
+      "open_questions": [
+       "Which program on ws-hr-01 asked for the name?",
+       "Does the HR team use a file share at home?"
+      ]
+     }
+    },
+    {
+     "kind": "citation_validation",
+     "sequence": 10,
+     "payload": {
+      "round": 1,
+      "counts": {
+       "valid": 1,
+       "strict": 1,
+       "semantic": 0
+      },
+      "total": 1,
+      "invalid_examples": [],
+      "valid_citations": [
+       "tool t_query_events_oql returned 0 hits"
+      ],
+      "coverage_ratio": 1.0,
+      "invalid_ratio": 0.0,
+      "per_citation": [
+       {
+        "citation": "tool t_query_events_oql returned 0 hits",
+        "kind": "tool",
+        "resolved": true,
+        "resolution_kind": "strict_tool"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "triage_report",
+     "sequence": 11,
+     "payload": {
+      "verdict": "needs_more_info",
+      "confidence": 0.5,
+      "summary": "ws-hr-01 (10.20.10.31) resolved a name of a dynamic DNS service through dc01. The name points to a home broadband address. The grid holds no later connection from ws-hr-01 to that address. The lookup alone does not show who asked for it.",
+      "citations": [
+       "tool t_query_events_oql returned 0 hits"
+      ],
+      "recommended_actions": [],
+      "field_reconciliation": null,
+      "validator_note": null,
+      "local_verdict": null
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 12,
+     "payload": {
+      "recommended_count": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "01DEMO8AGVWWVNSAK3Y353GRK1",
+   "alert_es_id": "iX0aY8OMjgpi6HSyZljK",
+   "rule_name": "ET POLICY curl User-Agent Outbound",
+   "verdict": "false_positive",
+   "confidence": 0.9,
+   "rationale": null,
+   "summary": "The nightly backup script of bkp01 reads the status page of the backup provider with curl. The request runs at 02:00 each night.",
+   "report": {
+    "verdict": "false_positive",
+    "confidence": 0.9,
+    "summary": "The nightly backup script of bkp01 reads the status page of the backup provider with curl. The request runs at 02:00 each night.",
+    "citations": [
+     "tool t_query_events_oql returned 7 hits"
+    ],
+    "recommended_actions": [
+     {
+      "tool_name": "ack_alert",
+      "tool_args": {
+       "alert_id": "iX0aY8OMjgpi6HSyZljK"
+      },
+      "rationale": "The backup script of bkp01 reads the status page of the provider"
+     }
+    ],
+    "field_reconciliation": null,
+    "validator_note": null,
+    "local_verdict": null
+   },
+   "src_ip": "10.20.0.25",
+   "dest_ip": "198.51.100.150",
+   "community_id": "1:hsS+0GUQt80WFlFPEqrMd15sxoU=",
+   "status": "complete",
+   "started_by": "auto-triage",
+   "is_fallback": false,
+   "created_at": "2026-10-12T12:00:00",
+   "finished_at": "2026-10-12T12:01:54",
+   "events": [
+    {
+     "kind": "session_start",
+     "sequence": 1,
+     "payload": {
+      "alert_id": "iX0aY8OMjgpi6HSyZljK",
+      "pipeline": "synth_first"
+     }
+    },
+    {
+     "kind": "enriched_alert_context",
+     "sequence": 2,
+     "payload": {
+      "alert": {
+       "id": "iX0aY8OMjgpi6HSyZljK",
+       "timestamp": "2026-10-12T11:56:00.000Z",
+       "rule_name": "ET POLICY curl User-Agent Outbound",
+       "rule_uuid": null,
+       "severity_label": "medium",
+       "severity_score": 2,
+       "network_community_id": "1:hsS+0GUQt80WFlFPEqrMd15sxoU=",
+       "source_ip": "10.20.0.25",
+       "source_port": 50357,
+       "destination_ip": "198.51.100.150",
+       "destination_port": 80,
+       "host_name": "so-sensor-1",
+       "host_ip": [],
+       "user_name": null,
+       "message": null,
+       "tags": [],
+       "event_action": null,
+       "alert_action": "allowed",
+       "classtype": null,
+       "event_module": "suricata",
+       "event_dataset": "suricata.alert",
+       "event_category": "network"
+      },
+      "community_id_events": [],
+      "host_events": [],
+      "user_events": [],
+      "process_events": [],
+      "file_events": [],
+      "pivot_summary": null,
+      "host_alert_profile": null,
+      "prefetch_gaps": [],
+      "typed_zeek": null,
+      "enrichments": {}
+     }
+    },
+    {
+     "kind": "decision_template_match",
+     "sequence": 3,
+     "payload": {
+      "matched": false,
+      "template_id": null,
+      "verdict": null
+     }
+    },
+    {
+     "kind": "synth_round1_skipped",
+     "sequence": 4,
+     "payload": {
+      "reason": "definitely_investigate"
+     }
+    },
+    {
+     "kind": "investigation_loop_entered",
+     "sequence": 5,
+     "payload": {
+      "reason": "definitely_investigate",
+      "round1_verdict": null,
+      "round1_confidence": null
+     }
+    },
+    {
+     "kind": "model_response",
+     "sequence": 6,
+     "payload": {
+      "content": "I check whether the flow matches a known task.",
+      "reasoning_trace": ""
+     }
+    },
+    {
+     "kind": "tool_call",
+     "sequence": 7,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "args": "{\"query\": \"source.ip:10.20.0.25 AND destination.ip:198.51.100.150\", \"time_range_minutes\": 10080}",
+      "tool_call_id": "call-53grk1-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 8,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "result": {
+       "total": 7,
+       "summary": "the same flow on each day of the week"
+      },
+      "tool_call_id": "call-53grk1-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 9,
+     "payload": {
+      "round": 1,
+      "phase": "investigation_loop",
+      "evidence": [
+       "The backup script of bkp01 reads the status page of the provider (tool t_query_events_oql)"
+      ],
+      "tentative_verdict": "false_positive",
+      "tentative_summary": "The nightly backup script of bkp01 reads the status page of the backup provider with curl. The request runs at 02:00 each night."
+     }
+    },
+    {
+     "kind": "citation_validation",
+     "sequence": 10,
+     "payload": {
+      "round": 1,
+      "counts": {
+       "valid": 1,
+       "strict": 1,
+       "semantic": 0
+      },
+      "total": 1,
+      "invalid_examples": [],
+      "valid_citations": [
+       "tool t_query_events_oql returned 7 hits"
+      ],
+      "coverage_ratio": 1.0,
+      "invalid_ratio": 0.0,
+      "per_citation": [
+       {
+        "citation": "tool t_query_events_oql returned 7 hits",
+        "kind": "tool",
+        "resolved": true,
+        "resolution_kind": "strict_tool"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "triage_report",
+     "sequence": 11,
+     "payload": {
+      "verdict": "false_positive",
+      "confidence": 0.9,
+      "summary": "The nightly backup script of bkp01 reads the status page of the backup provider with curl. The request runs at 02:00 each night.",
+      "citations": [
+       "tool t_query_events_oql returned 7 hits"
+      ],
+      "recommended_actions": [
+       {
+        "tool_name": "ack_alert",
+        "tool_args": {
+         "alert_id": "iX0aY8OMjgpi6HSyZljK"
+        },
+        "rationale": "The backup script of bkp01 reads the status page of the provider"
+       }
+      ],
+      "field_reconciliation": null,
+      "validator_note": null,
+      "local_verdict": null
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 12,
+     "payload": {
+      "recommended_count": 1
+     }
+    }
+   ]
+  },
+  {
+   "id": "01DEMOSNB0HR3WZVFZZVKGP422",
+   "alert_es_id": "8KP8AbHw4eHEjLcpxDD5",
+   "rule_name": "ET INFO Packed Executable Download",
+   "verdict": "false_positive",
+   "confidence": 0.8,
+   "rationale": null,
+   "summary": "build01 downloads packed release tools from the package mirror for the nightly build. The files match the hashes of the build manifest.",
+   "report": {
+    "verdict": "false_positive",
+    "confidence": 0.8,
+    "summary": "build01 downloads packed release tools from the package mirror for the nightly build. The files match the hashes of the build manifest.",
+    "citations": [
+     "tool t_query_events_oql returned 7 hits"
+    ],
+    "recommended_actions": [
+     {
+      "tool_name": "ack_alert",
+      "tool_args": {
+       "alert_id": "8KP8AbHw4eHEjLcpxDD5"
+      },
+      "rationale": "The build server downloads its release tools"
+     }
+    ],
+    "field_reconciliation": null,
+    "validator_note": null,
+    "local_verdict": null
+   },
+   "src_ip": "10.20.0.35",
+   "dest_ip": "198.51.100.120",
+   "community_id": "1:tXhYdiA3ZoXNrK/RRvSS2Etb8os=",
+   "status": "complete",
+   "started_by": "auto-triage",
+   "is_fallback": false,
+   "created_at": "2026-10-21T16:00:00",
+   "finished_at": "2026-10-21T16:01:54",
+   "events": [
+    {
+     "kind": "session_start",
+     "sequence": 1,
+     "payload": {
+      "alert_id": "8KP8AbHw4eHEjLcpxDD5",
+      "pipeline": "synth_first"
+     }
+    },
+    {
+     "kind": "enriched_alert_context",
+     "sequence": 2,
+     "payload": {
+      "alert": {
+       "id": "8KP8AbHw4eHEjLcpxDD5",
+       "timestamp": "2026-10-21T15:56:00.000Z",
+       "rule_name": "ET INFO Packed Executable Download",
+       "rule_uuid": null,
+       "severity_label": "medium",
+       "severity_score": 2,
+       "network_community_id": "1:tXhYdiA3ZoXNrK/RRvSS2Etb8os=",
+       "source_ip": "10.20.0.35",
+       "source_port": 50670,
+       "destination_ip": "198.51.100.120",
+       "destination_port": 80,
+       "host_name": "so-sensor-1",
+       "host_ip": [],
+       "user_name": null,
+       "message": null,
+       "tags": [],
+       "event_action": null,
+       "alert_action": "allowed",
+       "classtype": null,
+       "event_module": "suricata",
+       "event_dataset": "suricata.alert",
+       "event_category": "network"
+      },
+      "community_id_events": [],
+      "host_events": [],
+      "user_events": [],
+      "process_events": [],
+      "file_events": [],
+      "pivot_summary": null,
+      "host_alert_profile": null,
+      "prefetch_gaps": [],
+      "typed_zeek": null,
+      "enrichments": {}
+     }
+    },
+    {
+     "kind": "decision_template_match",
+     "sequence": 3,
+     "payload": {
+      "matched": false,
+      "template_id": null,
+      "verdict": null
+     }
+    },
+    {
+     "kind": "synth_round1_skipped",
+     "sequence": 4,
+     "payload": {
+      "reason": "definitely_investigate"
+     }
+    },
+    {
+     "kind": "investigation_loop_entered",
+     "sequence": 5,
+     "payload": {
+      "reason": "definitely_investigate",
+      "round1_verdict": null,
+      "round1_confidence": null
+     }
+    },
+    {
+     "kind": "model_response",
+     "sequence": 6,
+     "payload": {
+      "content": "I check whether the flow matches a known task.",
+      "reasoning_trace": ""
+     }
+    },
+    {
+     "kind": "tool_call",
+     "sequence": 7,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "args": "{\"query\": \"source.ip:10.20.0.35 AND destination.ip:198.51.100.120\", \"time_range_minutes\": 10080}",
+      "tool_call_id": "call-kgp422-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 8,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "result": {
+       "total": 7,
+       "summary": "the same flow on each day of the week"
+      },
+      "tool_call_id": "call-kgp422-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 9,
+     "payload": {
+      "round": 1,
+      "phase": "investigation_loop",
+      "evidence": [
+       "The build server downloads its release tools (tool t_query_events_oql)"
+      ],
+      "tentative_verdict": "false_positive",
+      "tentative_summary": "build01 downloads packed release tools from the package mirror for the nightly build. The files match the hashes of the build manifest."
+     }
+    },
+    {
+     "kind": "citation_validation",
+     "sequence": 10,
+     "payload": {
+      "round": 1,
+      "counts": {
+       "valid": 1,
+       "strict": 1,
+       "semantic": 0
+      },
+      "total": 1,
+      "invalid_examples": [],
+      "valid_citations": [
+       "tool t_query_events_oql returned 7 hits"
+      ],
+      "coverage_ratio": 1.0,
+      "invalid_ratio": 0.0,
+      "per_citation": [
+       {
+        "citation": "tool t_query_events_oql returned 7 hits",
+        "kind": "tool",
+        "resolved": true,
+        "resolution_kind": "strict_tool"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "triage_report",
+     "sequence": 11,
+     "payload": {
+      "verdict": "false_positive",
+      "confidence": 0.8,
+      "summary": "build01 downloads packed release tools from the package mirror for the nightly build. The files match the hashes of the build manifest.",
+      "citations": [
+       "tool t_query_events_oql returned 7 hits"
+      ],
+      "recommended_actions": [
+       {
+        "tool_name": "ack_alert",
+        "tool_args": {
+         "alert_id": "8KP8AbHw4eHEjLcpxDD5"
+        },
+        "rationale": "The build server downloads its release tools"
+       }
+      ],
+      "field_reconciliation": null,
+      "validator_note": null,
+      "local_verdict": null
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 12,
+     "payload": {
+      "recommended_count": 1
+     }
+    }
+   ]
+  },
+  {
+   "id": "01DEMON35BHZ8DNSM99PQ3EHEN",
+   "alert_es_id": "0yUv6WAMg6o2BrM6Gdtu",
+   "rule_name": "ET SCAN Nmap Scripting Engine User-Agent Detected (Nmap Scripting Engine)",
+   "verdict": "false_positive",
+   "confidence": 0.93,
+   "rationale": null,
+   "summary": "scan01 is the vulnerability scanner of the IT team. Its weekly scan of web01 sends the Nmap user agent.",
+   "report": {
+    "verdict": "false_positive",
+    "confidence": 0.93,
+    "summary": "scan01 is the vulnerability scanner of the IT team. Its weekly scan of web01 sends the Nmap user agent.",
+    "citations": [
+     "tool t_query_events_oql returned 7 hits"
+    ],
+    "recommended_actions": [
+     {
+      "tool_name": "ack_alert",
+      "tool_args": {
+       "alert_id": "0yUv6WAMg6o2BrM6Gdtu"
+      },
+      "rationale": "The weekly scan of the IT team"
+     }
+    ],
+    "field_reconciliation": null,
+    "validator_note": null,
+    "local_verdict": null
+   },
+   "src_ip": "10.20.0.40",
+   "dest_ip": "10.20.0.30",
+   "community_id": "1:WMp6Vml7/3bmwPeT8qgjtY7NVVo=",
+   "status": "complete",
+   "started_by": "auto-triage",
+   "is_fallback": false,
+   "created_at": "2026-10-22T08:00:00",
+   "finished_at": "2026-10-22T08:01:54",
+   "events": [
+    {
+     "kind": "session_start",
+     "sequence": 1,
+     "payload": {
+      "alert_id": "0yUv6WAMg6o2BrM6Gdtu",
+      "pipeline": "synth_first"
+     }
+    },
+    {
+     "kind": "enriched_alert_context",
+     "sequence": 2,
+     "payload": {
+      "alert": {
+       "id": "0yUv6WAMg6o2BrM6Gdtu",
+       "timestamp": "2026-10-22T07:56:00.000Z",
+       "rule_name": "ET SCAN Nmap Scripting Engine User-Agent Detected (Nmap Scripting Engine)",
+       "rule_uuid": null,
+       "severity_label": "medium",
+       "severity_score": 2,
+       "network_community_id": "1:WMp6Vml7/3bmwPeT8qgjtY7NVVo=",
+       "source_ip": "10.20.0.40",
+       "source_port": 50200,
+       "destination_ip": "10.20.0.30",
+       "destination_port": 80,
+       "host_name": "so-sensor-1",
+       "host_ip": [],
+       "user_name": null,
+       "message": null,
+       "tags": [],
+       "event_action": null,
+       "alert_action": "allowed",
+       "classtype": "Attempted Information Leak",
+       "event_module": "suricata",
+       "event_dataset": "suricata.alert",
+       "event_category": "network"
+      },
+      "community_id_events": [],
+      "host_events": [],
+      "user_events": [],
+      "process_events": [],
+      "file_events": [],
+      "pivot_summary": null,
+      "host_alert_profile": null,
+      "prefetch_gaps": [],
+      "typed_zeek": null,
+      "enrichments": {}
+     }
+    },
+    {
+     "kind": "decision_template_match",
+     "sequence": 3,
+     "payload": {
+      "matched": false,
+      "template_id": null,
+      "verdict": null
+     }
+    },
+    {
+     "kind": "synth_round1_skipped",
+     "sequence": 4,
+     "payload": {
+      "reason": "definitely_investigate"
+     }
+    },
+    {
+     "kind": "investigation_loop_entered",
+     "sequence": 5,
+     "payload": {
+      "reason": "definitely_investigate",
+      "round1_verdict": null,
+      "round1_confidence": null
+     }
+    },
+    {
+     "kind": "model_response",
+     "sequence": 6,
+     "payload": {
+      "content": "I check whether the flow matches a known task.",
+      "reasoning_trace": ""
+     }
+    },
+    {
+     "kind": "tool_call",
+     "sequence": 7,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "args": "{\"query\": \"source.ip:10.20.0.40 AND destination.ip:10.20.0.30\", \"time_range_minutes\": 10080}",
+      "tool_call_id": "call-q3ehen-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 8,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "result": {
+       "total": 7,
+       "summary": "the same flow on each day of the week"
+      },
+      "tool_call_id": "call-q3ehen-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 9,
+     "payload": {
+      "round": 1,
+      "phase": "investigation_loop",
+      "evidence": [
+       "The weekly scan of the IT team (tool t_query_events_oql)"
+      ],
+      "tentative_verdict": "false_positive",
+      "tentative_summary": "scan01 is the vulnerability scanner of the IT team. Its weekly scan of web01 sends the Nmap user agent."
+     }
+    },
+    {
+     "kind": "citation_validation",
+     "sequence": 10,
+     "payload": {
+      "round": 1,
+      "counts": {
+       "valid": 1,
+       "strict": 1,
+       "semantic": 0
+      },
+      "total": 1,
+      "invalid_examples": [],
+      "valid_citations": [
+       "tool t_query_events_oql returned 7 hits"
+      ],
+      "coverage_ratio": 1.0,
+      "invalid_ratio": 0.0,
+      "per_citation": [
+       {
+        "citation": "tool t_query_events_oql returned 7 hits",
+        "kind": "tool",
+        "resolved": true,
+        "resolution_kind": "strict_tool"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "triage_report",
+     "sequence": 11,
+     "payload": {
+      "verdict": "false_positive",
+      "confidence": 0.93,
+      "summary": "scan01 is the vulnerability scanner of the IT team. Its weekly scan of web01 sends the Nmap user agent.",
+      "citations": [
+       "tool t_query_events_oql returned 7 hits"
+      ],
+      "recommended_actions": [
+       {
+        "tool_name": "ack_alert",
+        "tool_args": {
+         "alert_id": "0yUv6WAMg6o2BrM6Gdtu"
+        },
+        "rationale": "The weekly scan of the IT team"
+       }
+      ],
+      "field_reconciliation": null,
+      "validator_note": null,
+      "local_verdict": null
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 12,
+     "payload": {
+      "recommended_count": 1
+     }
+    }
+   ]
+  },
+  {
+   "id": "01DEMOJDM1BMQCEXGR30GA5FAB",
+   "alert_es_id": "mTIW8HLlAZUV8pRlzoMg",
+   "rule_name": "certutil on ws-fin-02 downloaded a file from an outside address",
+   "verdict": "needs_more_info",
+   "confidence": 0.45,
+   "rationale": null,
+   "summary": "certutil fetched a file of 410 KB to ws-fin-02. The address hosts no known tool, and the grid holds no process record after the download. soc-ai cannot tell whether the file ran.",
+   "report": {
+    "verdict": "needs_more_info",
+    "confidence": 0.45,
+    "summary": "certutil fetched a file of 410 KB to ws-fin-02. The address hosts no known tool, and the grid holds no process record after the download. soc-ai cannot tell whether the file ran.",
+    "citations": [
+     "mTIW8HLlAZUV8pRlzoMg"
+    ],
+    "recommended_actions": [],
+    "field_reconciliation": null,
+    "validator_note": null,
+    "local_verdict": null
+   },
+   "src_ip": "10.20.10.22",
+   "dest_ip": "198.51.100.61",
+   "community_id": null,
+   "status": "complete",
+   "started_by": "system:hunt",
+   "is_fallback": false,
+   "created_at": "2026-10-22T02:59:00",
+   "finished_at": "2026-10-22T03:01:30",
+   "events": [
+    {
+     "kind": "session_start",
+     "sequence": 1,
+     "payload": {
+      "alert_id": "mTIW8HLlAZUV8pRlzoMg",
+      "pipeline": "synth_first"
+     }
+    },
+    {
+     "kind": "enriched_alert_context",
+     "sequence": 2,
+     "payload": {
+      "alert": {
+       "id": "mTIW8HLlAZUV8pRlzoMg",
+       "timestamp": "2026-10-22T02:15:00.000Z",
+       "rule_name": "certutil on ws-fin-02 downloaded a file from an outside address",
+       "rule_uuid": null,
+       "severity_label": "high",
+       "severity_score": 3,
+       "network_community_id": "1:pW14NoaHT6bCoY98ronrbjRKg+U=",
+       "source_ip": "10.20.10.22",
+       "source_port": 49731,
+       "destination_ip": "198.51.100.61",
+       "destination_port": 80,
+       "host_name": "so-sensor-1",
+       "host_ip": [],
+       "user_name": null,
+       "message": null,
+       "tags": [],
+       "event_action": null,
+       "alert_action": "allowed",
+       "classtype": null,
+       "event_module": "zeek",
+       "event_dataset": "zeek.http",
+       "event_category": "network"
+      },
+      "community_id_events": [],
+      "host_events": [],
+      "user_events": [],
+      "process_events": [],
+      "file_events": [],
+      "pivot_summary": null,
+      "host_alert_profile": null,
+      "prefetch_gaps": [],
+      "typed_zeek": null,
+      "enrichments": {}
+     }
+    },
+    {
+     "kind": "decision_template_match",
+     "sequence": 3,
+     "payload": {
+      "matched": false,
+      "template_id": null,
+      "verdict": null
+     }
+    },
+    {
+     "kind": "synth_round1_skipped",
+     "sequence": 4,
+     "payload": {
+      "reason": "definitely_investigate"
+     }
+    },
+    {
+     "kind": "investigation_loop_entered",
+     "sequence": 5,
+     "payload": {
+      "reason": "definitely_investigate",
+      "round1_verdict": null,
+      "round1_confidence": null
+     }
+    },
+    {
+     "kind": "model_response",
+     "sequence": 6,
+     "payload": {
+      "content": "I look for a process start after the download.",
+      "reasoning_trace": ""
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 7,
+     "payload": {
+      "round": 1,
+      "phase": "investigation_loop",
+      "evidence": [
+       "certutil fetched a file from an outside address (path alert.event_dataset)"
+      ],
+      "tentative_verdict": "needs_more_info",
+      "tentative_summary": "certutil fetched a file of 410 KB to ws-fin-02. The address hosts no known tool, and the grid holds no process record after the download. soc-ai cannot tell whether the file ran.",
+      "open_questions": [
+       "Did the file from the download run on ws-fin-02?"
+      ]
+     }
+    },
+    {
+     "kind": "citation_validation",
+     "sequence": 8,
+     "payload": {
+      "round": 1,
+      "counts": {
+       "valid": 1,
+       "strict": 1,
+       "semantic": 0
+      },
+      "total": 1,
+      "invalid_examples": [],
+      "valid_citations": [
+       "mTIW8HLlAZUV8pRlzoMg"
+      ],
+      "coverage_ratio": 1.0,
+      "invalid_ratio": 0.0,
+      "per_citation": [
+       {
+        "citation": "mTIW8HLlAZUV8pRlzoMg",
+        "kind": "id",
+        "resolved": true,
+        "resolution_kind": "strict_id"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "triage_report",
+     "sequence": 9,
+     "payload": {
+      "verdict": "needs_more_info",
+      "confidence": 0.45,
+      "summary": "certutil fetched a file of 410 KB to ws-fin-02. The address hosts no known tool, and the grid holds no process record after the download. soc-ai cannot tell whether the file ran.",
+      "citations": [
+       "mTIW8HLlAZUV8pRlzoMg"
+      ],
+      "recommended_actions": [],
+      "field_reconciliation": null,
+      "validator_note": null,
+      "local_verdict": null
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 10,
+     "payload": {
+      "recommended_count": 0
+     }
+    }
+   ],
+   "kind": "hunt",
+   "hunt_id": "01DEMO53ZM5YP0H3J7MHA2PW5C",
+   "finding_ordinal": 0,
+   "subject_json": {
+    "type": "hunt",
+    "hunt_id": "01DEMO53ZM5YP0H3J7MHA2PW5C",
+    "objective": "[lead 7] Investigate 10.20.10.22. The lead formed from a new outbound port and a new process.\nObservations:\n- ws-fin-02 ran certutil.exe with a URL argument for the first time.\n- ws-fin-02 reached cam-lobby on tcp/8000, a port cam-lobby has never served.\nDecide whether these observations together describe malicious activity on this entity. Name what you could not check.\n\nEvidence documents, by observation:\n- ws-fin-02 ran certutil.exe with a URL argument for the first time.: no document ids recorded\n- ws-fin-02 reached cam-lobby on tcp/8000, a port cam-lobby has never served.: no document ids recorded",
+    "lead_id": 7
+   }
+  },
+  {
+   "id": "01DEMO3ZZNW0J3KXFY17PKH46Y",
+   "alert_es_id": "HUfEheGzqzqIgdRJiI9J",
+   "rule_name": "TeamViewer session from ws-mkt-01 to an outside address",
+   "verdict": "false_positive",
+   "confidence": 0.9,
+   "rationale": null,
+   "summary": "The help desk opened ticket 4471 for ws-mkt-01 and started the TeamViewer session from its own account. The session ended when the ticket closed.",
+   "report": {
+    "verdict": "false_positive",
+    "confidence": 0.9,
+    "summary": "The help desk opened ticket 4471 for ws-mkt-01 and started the TeamViewer session from its own account. The session ended when the ticket closed.",
+    "citations": [
+     "HUfEheGzqzqIgdRJiI9J"
+    ],
+    "recommended_actions": [],
+    "field_reconciliation": null,
+    "validator_note": null,
+    "local_verdict": null
+   },
+   "src_ip": "10.20.10.21",
+   "dest_ip": "198.51.100.61",
+   "community_id": null,
+   "status": "complete",
+   "started_by": "system:hunt",
+   "is_fallback": false,
+   "created_at": "2026-10-22T05:48:00",
+   "finished_at": "2026-10-22T05:50:30",
+   "events": [
+    {
+     "kind": "session_start",
+     "sequence": 1,
+     "payload": {
+      "alert_id": "HUfEheGzqzqIgdRJiI9J",
+      "pipeline": "synth_first"
+     }
+    },
+    {
+     "kind": "enriched_alert_context",
+     "sequence": 2,
+     "payload": {
+      "alert": {
+       "id": "HUfEheGzqzqIgdRJiI9J",
+       "timestamp": "2026-10-22T05:05:00.000Z",
+       "rule_name": "TeamViewer session from ws-mkt-01 to an outside address",
+       "rule_uuid": null,
+       "severity_label": "high",
+       "severity_score": 3,
+       "network_community_id": "1:wkp9sqfYhkOfOAnoNGoA6WMroZg=",
+       "source_ip": "10.20.10.21",
+       "source_port": 49731,
+       "destination_ip": "198.51.100.61",
+       "destination_port": 5938,
+       "host_name": "so-sensor-1",
+       "host_ip": [],
+       "user_name": null,
+       "message": null,
+       "tags": [],
+       "event_action": null,
+       "alert_action": "allowed",
+       "classtype": null,
+       "event_module": "zeek",
+       "event_dataset": "zeek.conn",
+       "event_category": "network"
+      },
+      "community_id_events": [],
+      "host_events": [],
+      "user_events": [],
+      "process_events": [],
+      "file_events": [],
+      "pivot_summary": null,
+      "host_alert_profile": null,
+      "prefetch_gaps": [],
+      "typed_zeek": null,
+      "enrichments": {}
+     }
+    },
+    {
+     "kind": "decision_template_match",
+     "sequence": 3,
+     "payload": {
+      "matched": false,
+      "template_id": null,
+      "verdict": null
+     }
+    },
+    {
+     "kind": "synth_round1_skipped",
+     "sequence": 4,
+     "payload": {
+      "reason": "definitely_investigate"
+     }
+    },
+    {
+     "kind": "investigation_loop_entered",
+     "sequence": 5,
+     "payload": {
+      "reason": "definitely_investigate",
+      "round1_verdict": null,
+      "round1_confidence": null
+     }
+    },
+    {
+     "kind": "model_response",
+     "sequence": 6,
+     "payload": {
+      "content": "I check the help desk record and the print queue.",
+      "reasoning_trace": ""
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 7,
+     "payload": {
+      "round": 1,
+      "phase": "investigation_loop",
+      "evidence": [
+       "The flow matches a known task (path alert.event_dataset)"
+      ],
+      "tentative_verdict": "false_positive",
+      "tentative_summary": "The help desk opened ticket 4471 for ws-mkt-01 and started the TeamViewer session from its own account. The session ended when the ticket closed."
+     }
+    },
+    {
+     "kind": "citation_validation",
+     "sequence": 8,
+     "payload": {
+      "round": 1,
+      "counts": {
+       "valid": 1,
+       "strict": 1,
+       "semantic": 0
+      },
+      "total": 1,
+      "invalid_examples": [],
+      "valid_citations": [
+       "HUfEheGzqzqIgdRJiI9J"
+      ],
+      "coverage_ratio": 1.0,
+      "invalid_ratio": 0.0,
+      "per_citation": [
+       {
+        "citation": "HUfEheGzqzqIgdRJiI9J",
+        "kind": "id",
+        "resolved": true,
+        "resolution_kind": "strict_id"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "triage_report",
+     "sequence": 9,
+     "payload": {
+      "verdict": "false_positive",
+      "confidence": 0.9,
+      "summary": "The help desk opened ticket 4471 for ws-mkt-01 and started the TeamViewer session from its own account. The session ended when the ticket closed.",
+      "citations": [
+       "HUfEheGzqzqIgdRJiI9J"
+      ],
+      "recommended_actions": [],
+      "field_reconciliation": null,
+      "validator_note": null,
+      "local_verdict": null
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 10,
+     "payload": {
+      "recommended_count": 0
+     }
+    }
+   ],
+   "kind": "hunt",
+   "hunt_id": "01DEMOHYN4XHF49P6EH793YMC4",
+   "finding_ordinal": 0,
+   "subject_json": {
+    "type": "hunt",
+    "hunt_id": "01DEMOHYN4XHF49P6EH793YMC4",
+    "objective": "[lead 9] Investigate 10.20.10.21. The lead formed from a new outbound port and a new process.\nObservations:\n- ws-mkt-01 ran TeamViewer.exe, a remote administration tool, for the first time.\n- ws-mkt-01 reached prn-02 on tcp/9100 outside office hours.\nDecide whether these observations together describe malicious activity on this entity. Name what you could not check.\n\nEvidence documents, by observation:\n- ws-mkt-01 ran TeamViewer.exe, a remote administration tool, for the first time.: no document ids recorded\n- ws-mkt-01 reached prn-02 on tcp/9100 outside office hours.: no document ids recorded",
+    "lead_id": 9
+   }
+  },
+  {
+   "id": "01DEMO41ZG700T2NTAEVPAPT1M",
+   "alert_es_id": "PkDtHV6tmFXnMpuy5W5W",
+   "rule_name": "Print jobs from ws-mkt-01 to prn-02 at night",
+   "verdict": "false_positive",
+   "confidence": 0.85,
+   "rationale": null,
+   "summary": "The print jobs are the poster files of the marketing team. A user queued them before leaving, and prn-02 printed them at night.",
+   "report": {
+    "verdict": "false_positive",
+    "confidence": 0.85,
+    "summary": "The print jobs are the poster files of the marketing team. A user queued them before leaving, and prn-02 printed them at night.",
+    "citations": [
+     "PkDtHV6tmFXnMpuy5W5W"
+    ],
+    "recommended_actions": [],
+    "field_reconciliation": null,
+    "validator_note": null,
+    "local_verdict": null
+   },
+   "src_ip": "10.20.10.21",
+   "dest_ip": "10.20.30.12",
+   "community_id": null,
+   "status": "complete",
+   "started_by": "system:hunt",
+   "is_fallback": false,
+   "created_at": "2026-10-22T05:51:00",
+   "finished_at": "2026-10-22T05:53:30",
+   "events": [
+    {
+     "kind": "session_start",
+     "sequence": 1,
+     "payload": {
+      "alert_id": "PkDtHV6tmFXnMpuy5W5W",
+      "pipeline": "synth_first"
+     }
+    },
+    {
+     "kind": "enriched_alert_context",
+     "sequence": 2,
+     "payload": {
+      "alert": {
+       "id": "PkDtHV6tmFXnMpuy5W5W",
+       "timestamp": "2026-10-22T05:10:00.000Z",
+       "rule_name": "Print jobs from ws-mkt-01 to prn-02 at night",
+       "rule_uuid": null,
+       "severity_label": "high",
+       "severity_score": 3,
+       "network_community_id": "1:3WqrRoGSh2mO100gfGihVyRsL+Y=",
+       "source_ip": "10.20.10.21",
+       "source_port": 49731,
+       "destination_ip": "10.20.30.12",
+       "destination_port": 9100,
+       "host_name": "so-sensor-1",
+       "host_ip": [],
+       "user_name": null,
+       "message": null,
+       "tags": [],
+       "event_action": null,
+       "alert_action": "allowed",
+       "classtype": null,
+       "event_module": "zeek",
+       "event_dataset": "zeek.conn",
+       "event_category": "network"
+      },
+      "community_id_events": [],
+      "host_events": [],
+      "user_events": [],
+      "process_events": [],
+      "file_events": [],
+      "pivot_summary": null,
+      "host_alert_profile": null,
+      "prefetch_gaps": [],
+      "typed_zeek": null,
+      "enrichments": {}
+     }
+    },
+    {
+     "kind": "decision_template_match",
+     "sequence": 3,
+     "payload": {
+      "matched": false,
+      "template_id": null,
+      "verdict": null
+     }
+    },
+    {
+     "kind": "synth_round1_skipped",
+     "sequence": 4,
+     "payload": {
+      "reason": "definitely_investigate"
+     }
+    },
+    {
+     "kind": "investigation_loop_entered",
+     "sequence": 5,
+     "payload": {
+      "reason": "definitely_investigate",
+      "round1_verdict": null,
+      "round1_confidence": null
+     }
+    },
+    {
+     "kind": "model_response",
+     "sequence": 6,
+     "payload": {
+      "content": "I check the help desk record and the print queue.",
+      "reasoning_trace": ""
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 7,
+     "payload": {
+      "round": 1,
+      "phase": "investigation_loop",
+      "evidence": [
+       "The flow matches a known task (path alert.event_dataset)"
+      ],
+      "tentative_verdict": "false_positive",
+      "tentative_summary": "The print jobs are the poster files of the marketing team. A user queued them before leaving, and prn-02 printed them at night."
+     }
+    },
+    {
+     "kind": "citation_validation",
+     "sequence": 8,
+     "payload": {
+      "round": 1,
+      "counts": {
+       "valid": 1,
+       "strict": 1,
+       "semantic": 0
+      },
+      "total": 1,
+      "invalid_examples": [],
+      "valid_citations": [
+       "PkDtHV6tmFXnMpuy5W5W"
+      ],
+      "coverage_ratio": 1.0,
+      "invalid_ratio": 0.0,
+      "per_citation": [
+       {
+        "citation": "PkDtHV6tmFXnMpuy5W5W",
+        "kind": "id",
+        "resolved": true,
+        "resolution_kind": "strict_id"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "triage_report",
+     "sequence": 9,
+     "payload": {
+      "verdict": "false_positive",
+      "confidence": 0.85,
+      "summary": "The print jobs are the poster files of the marketing team. A user queued them before leaving, and prn-02 printed them at night.",
+      "citations": [
+       "PkDtHV6tmFXnMpuy5W5W"
+      ],
+      "recommended_actions": [],
+      "field_reconciliation": null,
+      "validator_note": null,
+      "local_verdict": null
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 10,
+     "payload": {
+      "recommended_count": 0
+     }
+    }
+   ],
+   "kind": "hunt",
+   "hunt_id": "01DEMOHYN4XHF49P6EH793YMC4",
+   "finding_ordinal": 1,
+   "subject_json": {
+    "type": "hunt",
+    "hunt_id": "01DEMOHYN4XHF49P6EH793YMC4",
+    "objective": "[lead 9] Investigate 10.20.10.21. The lead formed from a new outbound port and a new process.\nObservations:\n- ws-mkt-01 ran TeamViewer.exe, a remote administration tool, for the first time.\n- ws-mkt-01 reached prn-02 on tcp/9100 outside office hours.\nDecide whether these observations together describe malicious activity on this entity. Name what you could not check.\n\nEvidence documents, by observation:\n- ws-mkt-01 ran TeamViewer.exe, a remote administration tool, for the first time.: no document ids recorded\n- ws-mkt-01 reached prn-02 on tcp/9100 outside office hours.: no document ids recorded",
+    "lead_id": 9
+   }
+  },
+  {
+   "id": "01DEMO5F4S9F3TKV6JQNTAE8MT",
+   "alert_es_id": "wBNHh2s4DB1EM2CndVTm",
+   "rule_name": "ET EXPLOIT Apache Tomcat Manager Default Credentials Login",
+   "verdict": "true_positive",
+   "confidence": 0.9,
+   "rationale": null,
+   "summary": "ws-ops-01 (10.20.10.17) logged on to the Tomcat manager of app01 (10.20.0.21) with the default account. The server answered 200 and opened a session.",
+   "report": {
+    "verdict": "true_positive",
+    "confidence": 0.9,
+    "summary": "ws-ops-01 (10.20.10.17) logged on to the Tomcat manager of app01 (10.20.0.21) with the default account. The server answered 200 and opened a session.",
+    "citations": [
+     "tool t_query_zeek_logs returned 3 hits",
+     "path alert.rule_name"
+    ],
+    "recommended_actions": [],
+    "field_reconciliation": null,
+    "validator_note": null,
+    "local_verdict": null,
+    "impact": "succeeded",
+    "authorized_activity": {
+     "state": "matched",
+     "id": 1,
+     "label": "Penetration test of app01",
+     "by": "r.patel",
+     "expires_at": "2026-10-21T04:00:00Z",
+     "matched_at": "2026-10-20T16:08:00"
+    }
+   },
+   "src_ip": "10.20.10.17",
+   "dest_ip": "10.20.0.21",
+   "community_id": "1:GzDHG0anz2DEBa7Xx8pm285kZC0=",
+   "status": "complete",
+   "started_by": "auto-triage",
+   "is_fallback": false,
+   "created_at": "2026-10-20T16:05:00",
+   "finished_at": "2026-10-20T16:08:00",
+   "events": [
+    {
+     "kind": "session_start",
+     "sequence": 1,
+     "payload": {
+      "alert_id": "wBNHh2s4DB1EM2CndVTm",
+      "pipeline": "synth_first"
+     }
+    },
+    {
+     "kind": "enriched_alert_context",
+     "sequence": 2,
+     "payload": {
+      "alert": {
+       "id": "wBNHh2s4DB1EM2CndVTm",
+       "timestamp": "2026-10-20T16:00:00.000Z",
+       "rule_name": "ET EXPLOIT Apache Tomcat Manager Default Credentials Login",
+       "rule_uuid": null,
+       "severity_label": "high",
+       "severity_score": 3,
+       "network_community_id": "1:GzDHG0anz2DEBa7Xx8pm285kZC0=",
+       "source_ip": "10.20.10.17",
+       "source_port": 51770,
+       "destination_ip": "10.20.0.21",
+       "destination_port": 8080,
+       "host_name": "so-sensor-1",
+       "host_ip": [],
+       "user_name": null,
+       "message": null,
+       "tags": [],
+       "event_action": null,
+       "alert_action": "allowed",
+       "classtype": "Web Application Attack",
+       "event_module": "suricata",
+       "event_dataset": "suricata.alert",
+       "event_category": "network"
+      },
+      "community_id_events": [],
+      "host_events": [],
+      "user_events": [],
+      "process_events": [],
+      "file_events": [],
+      "pivot_summary": null,
+      "host_alert_profile": null,
+      "prefetch_gaps": [],
+      "typed_zeek": null,
+      "enrichments": {}
+     }
+    },
+    {
+     "kind": "decision_template_match",
+     "sequence": 3,
+     "payload": {
+      "matched": false,
+      "template_id": null,
+      "verdict": null
+     }
+    },
+    {
+     "kind": "synth_round1_skipped",
+     "sequence": 4,
+     "payload": {
+      "reason": "definitely_investigate"
+     }
+    },
+    {
+     "kind": "investigation_loop_entered",
+     "sequence": 5,
+     "payload": {
+      "reason": "definitely_investigate",
+      "round1_verdict": null,
+      "round1_confidence": null
+     }
+    },
+    {
+     "kind": "model_response",
+     "sequence": 6,
+     "payload": {
+      "content": "The request carries the default account. I check the answer.",
+      "reasoning_trace": ""
+     }
+    },
+    {
+     "kind": "tool_call",
+     "sequence": 7,
+     "payload": {
+      "tool_name": "t_query_zeek_logs",
+      "args": "{\"src_ip\": \"10.20.10.17\", \"log_types\": [\"http\"]}",
+      "tool_call_id": "call-tae8mt-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 8,
+     "payload": {
+      "tool_name": "t_query_zeek_logs",
+      "result": {
+       "total": 3,
+       "summary": "the requests of the alert and their answers"
+      },
+      "tool_call_id": "call-tae8mt-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 9,
+     "payload": {
+      "round": 1,
+      "phase": "investigation_loop",
+      "evidence": [
+       "The request and the answer of the server (tool t_query_zeek_logs)"
+      ],
+      "tentative_verdict": "true_positive",
+      "tentative_summary": "ws-ops-01 (10.20.10.17) logged on to the Tomcat manager of app01 (10.20.0.21) with the default account. The server answered 200 and opened a session."
+     }
+    },
+    {
+     "kind": "citation_validation",
+     "sequence": 10,
+     "payload": {
+      "round": 1,
+      "counts": {
+       "valid": 2,
+       "strict": 2,
+       "semantic": 0
+      },
+      "total": 2,
+      "invalid_examples": [],
+      "valid_citations": [
+       "tool t_query_zeek_logs returned 3 hits",
+       "path alert.rule_name"
+      ],
+      "coverage_ratio": 1.0,
+      "invalid_ratio": 0.0,
+      "per_citation": [
+       {
+        "citation": "tool t_query_zeek_logs returned 3 hits",
+        "kind": "tool",
+        "resolved": true,
+        "resolution_kind": "strict_tool"
+       },
+       {
+        "citation": "path alert.rule_name",
+        "kind": "path",
+        "resolved": true,
+        "resolution_kind": "strict_path"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "triage_report",
+     "sequence": 11,
+     "payload": {
+      "verdict": "true_positive",
+      "confidence": 0.9,
+      "summary": "ws-ops-01 (10.20.10.17) logged on to the Tomcat manager of app01 (10.20.0.21) with the default account. The server answered 200 and opened a session.",
+      "citations": [
+       "tool t_query_zeek_logs returned 3 hits",
+       "path alert.rule_name"
+      ],
+      "recommended_actions": [],
+      "field_reconciliation": null,
+      "validator_note": null,
+      "local_verdict": null,
+      "impact": "succeeded"
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 12,
+     "payload": {
+      "recommended_count": 0
+     }
+    }
+   ],
+   "authorization_id": 1
+  },
+  {
+   "id": "01DEMOSB74E7R9D0CPQKFHVMD3",
+   "alert_es_id": "jDB1CTlIjzjydUDyXWHG",
+   "rule_name": "ET WEB_SERVER SQL Injection Attempt",
+   "verdict": "true_positive",
+   "confidence": 0.84,
+   "rationale": null,
+   "summary": "ws-ops-01 sent a SQL injection string to the login form of app01. The form refused it.",
+   "report": {
+    "verdict": "true_positive",
+    "confidence": 0.84,
+    "summary": "ws-ops-01 sent a SQL injection string to the login form of app01. The form refused it.",
+    "citations": [
+     "tool t_query_zeek_logs returned 3 hits",
+     "path alert.rule_name"
+    ],
+    "recommended_actions": [],
+    "field_reconciliation": null,
+    "validator_note": null,
+    "local_verdict": null,
+    "impact": "attempted",
+    "authorized_activity": {
+     "state": "matched",
+     "id": 1,
+     "label": "Penetration test of app01",
+     "by": "r.patel",
+     "expires_at": "2026-10-21T04:00:00Z",
+     "matched_at": "2026-10-20T22:08:00"
+    }
+   },
+   "src_ip": "10.20.10.17",
+   "dest_ip": "10.20.0.21",
+   "community_id": "1:iIDQIGOGrruMdKBjFVKDjWwF/RQ=",
+   "status": "complete",
+   "started_by": "auto-triage",
+   "is_fallback": false,
+   "created_at": "2026-10-20T22:05:00",
+   "finished_at": "2026-10-20T22:08:00",
+   "events": [
+    {
+     "kind": "session_start",
+     "sequence": 1,
+     "payload": {
+      "alert_id": "jDB1CTlIjzjydUDyXWHG",
+      "pipeline": "synth_first"
+     }
+    },
+    {
+     "kind": "enriched_alert_context",
+     "sequence": 2,
+     "payload": {
+      "alert": {
+       "id": "jDB1CTlIjzjydUDyXWHG",
+       "timestamp": "2026-10-20T22:00:00.000Z",
+       "rule_name": "ET WEB_SERVER SQL Injection Attempt",
+       "rule_uuid": null,
+       "severity_label": "high",
+       "severity_score": 3,
+       "network_community_id": "1:iIDQIGOGrruMdKBjFVKDjWwF/RQ=",
+       "source_ip": "10.20.10.17",
+       "source_port": 51881,
+       "destination_ip": "10.20.0.21",
+       "destination_port": 8080,
+       "host_name": "so-sensor-1",
+       "host_ip": [],
+       "user_name": null,
+       "message": null,
+       "tags": [],
+       "event_action": null,
+       "alert_action": "allowed",
+       "classtype": "Web Application Attack",
+       "event_module": "suricata",
+       "event_dataset": "suricata.alert",
+       "event_category": "network"
+      },
+      "community_id_events": [],
+      "host_events": [],
+      "user_events": [],
+      "process_events": [],
+      "file_events": [],
+      "pivot_summary": null,
+      "host_alert_profile": null,
+      "prefetch_gaps": [],
+      "typed_zeek": null,
+      "enrichments": {}
+     }
+    },
+    {
+     "kind": "decision_template_match",
+     "sequence": 3,
+     "payload": {
+      "matched": false,
+      "template_id": null,
+      "verdict": null
+     }
+    },
+    {
+     "kind": "synth_round1_skipped",
+     "sequence": 4,
+     "payload": {
+      "reason": "definitely_investigate"
+     }
+    },
+    {
+     "kind": "investigation_loop_entered",
+     "sequence": 5,
+     "payload": {
+      "reason": "definitely_investigate",
+      "round1_verdict": null,
+      "round1_confidence": null
+     }
+    },
+    {
+     "kind": "model_response",
+     "sequence": 6,
+     "payload": {
+      "content": "I check whether the form accepted the string.",
+      "reasoning_trace": ""
+     }
+    },
+    {
+     "kind": "tool_call",
+     "sequence": 7,
+     "payload": {
+      "tool_name": "t_query_zeek_logs",
+      "args": "{\"src_ip\": \"10.20.10.17\", \"log_types\": [\"http\"]}",
+      "tool_call_id": "call-fhvmd3-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 8,
+     "payload": {
+      "tool_name": "t_query_zeek_logs",
+      "result": {
+       "total": 3,
+       "summary": "the requests of the alert and their answers"
+      },
+      "tool_call_id": "call-fhvmd3-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 9,
+     "payload": {
+      "round": 1,
+      "phase": "investigation_loop",
+      "evidence": [
+       "The request and the answer of the server (tool t_query_zeek_logs)"
+      ],
+      "tentative_verdict": "true_positive",
+      "tentative_summary": "ws-ops-01 sent a SQL injection string to the login form of app01. The form refused it."
+     }
+    },
+    {
+     "kind": "citation_validation",
+     "sequence": 10,
+     "payload": {
+      "round": 1,
+      "counts": {
+       "valid": 2,
+       "strict": 2,
+       "semantic": 0
+      },
+      "total": 2,
+      "invalid_examples": [],
+      "valid_citations": [
+       "tool t_query_zeek_logs returned 3 hits",
+       "path alert.rule_name"
+      ],
+      "coverage_ratio": 1.0,
+      "invalid_ratio": 0.0,
+      "per_citation": [
+       {
+        "citation": "tool t_query_zeek_logs returned 3 hits",
+        "kind": "tool",
+        "resolved": true,
+        "resolution_kind": "strict_tool"
+       },
+       {
+        "citation": "path alert.rule_name",
+        "kind": "path",
+        "resolved": true,
+        "resolution_kind": "strict_path"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "triage_report",
+     "sequence": 11,
+     "payload": {
+      "verdict": "true_positive",
+      "confidence": 0.84,
+      "summary": "ws-ops-01 sent a SQL injection string to the login form of app01. The form refused it.",
+      "citations": [
+       "tool t_query_zeek_logs returned 3 hits",
+       "path alert.rule_name"
+      ],
+      "recommended_actions": [],
+      "field_reconciliation": null,
+      "validator_note": null,
+      "local_verdict": null,
+      "impact": "attempted"
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 12,
+     "payload": {
+      "recommended_count": 0
+     }
+    }
+   ],
+   "authorization_id": 1
+  },
+  {
+   "id": "01DEMODAT70FZBV1ZM2781ZRZR",
+   "alert_es_id": "BrFAqUE5xphNCjf3as4J",
+   "rule_name": "ET WEB_SERVER Tomcat Manager WAR Upload",
+   "verdict": "true_positive",
+   "confidence": 0.88,
+   "rationale": null,
+   "summary": "ws-ops-01 uploaded a WAR file to the Tomcat manager of app01, and app01 deployed it.",
+   "report": {
+    "verdict": "true_positive",
+    "confidence": 0.88,
+    "summary": "ws-ops-01 uploaded a WAR file to the Tomcat manager of app01, and app01 deployed it.",
+    "citations": [
+     "tool t_query_zeek_logs returned 3 hits",
+     "path alert.rule_name"
+    ],
+    "recommended_actions": [],
+    "field_reconciliation": null,
+    "validator_note": null,
+    "local_verdict": null,
+    "impact": "succeeded"
+   },
+   "src_ip": "10.20.10.17",
+   "dest_ip": "10.20.0.21",
+   "community_id": "1:Tn0ckB8JrSvy5vG42OeGIjbXAbc=",
+   "status": "complete",
+   "started_by": "auto-triage",
+   "is_fallback": false,
+   "created_at": "2026-10-21T16:05:00",
+   "finished_at": "2026-10-21T16:08:00",
+   "events": [
+    {
+     "kind": "session_start",
+     "sequence": 1,
+     "payload": {
+      "alert_id": "BrFAqUE5xphNCjf3as4J",
+      "pipeline": "synth_first"
+     }
+    },
+    {
+     "kind": "enriched_alert_context",
+     "sequence": 2,
+     "payload": {
+      "alert": {
+       "id": "BrFAqUE5xphNCjf3as4J",
+       "timestamp": "2026-10-21T16:00:00.000Z",
+       "rule_name": "ET WEB_SERVER Tomcat Manager WAR Upload",
+       "rule_uuid": null,
+       "severity_label": "high",
+       "severity_score": 3,
+       "network_community_id": "1:Tn0ckB8JrSvy5vG42OeGIjbXAbc=",
+       "source_ip": "10.20.10.17",
+       "source_port": 51560,
+       "destination_ip": "10.20.0.21",
+       "destination_port": 8080,
+       "host_name": "so-sensor-1",
+       "host_ip": [],
+       "user_name": null,
+       "message": null,
+       "tags": [],
+       "event_action": null,
+       "alert_action": "allowed",
+       "classtype": "Web Application Attack",
+       "event_module": "suricata",
+       "event_dataset": "suricata.alert",
+       "event_category": "network"
+      },
+      "community_id_events": [],
+      "host_events": [],
+      "user_events": [],
+      "process_events": [],
+      "file_events": [],
+      "pivot_summary": null,
+      "host_alert_profile": null,
+      "prefetch_gaps": [],
+      "typed_zeek": null,
+      "enrichments": {}
+     }
+    },
+    {
+     "kind": "decision_template_match",
+     "sequence": 3,
+     "payload": {
+      "matched": false,
+      "template_id": null,
+      "verdict": null
+     }
+    },
+    {
+     "kind": "synth_round1_skipped",
+     "sequence": 4,
+     "payload": {
+      "reason": "definitely_investigate"
+     }
+    },
+    {
+     "kind": "investigation_loop_entered",
+     "sequence": 5,
+     "payload": {
+      "reason": "definitely_investigate",
+      "round1_verdict": null,
+      "round1_confidence": null
+     }
+    },
+    {
+     "kind": "model_response",
+     "sequence": 6,
+     "payload": {
+      "content": "I check whether app01 deployed the file.",
+      "reasoning_trace": ""
+     }
+    },
+    {
+     "kind": "tool_call",
+     "sequence": 7,
+     "payload": {
+      "tool_name": "t_query_zeek_logs",
+      "args": "{\"src_ip\": \"10.20.10.17\", \"log_types\": [\"http\"]}",
+      "tool_call_id": "call-81zrzr-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 8,
+     "payload": {
+      "tool_name": "t_query_zeek_logs",
+      "result": {
+       "total": 3,
+       "summary": "the requests of the alert and their answers"
+      },
+      "tool_call_id": "call-81zrzr-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 9,
+     "payload": {
+      "round": 1,
+      "phase": "investigation_loop",
+      "evidence": [
+       "The request and the answer of the server (tool t_query_zeek_logs)"
+      ],
+      "tentative_verdict": "true_positive",
+      "tentative_summary": "ws-ops-01 uploaded a WAR file to the Tomcat manager of app01, and app01 deployed it."
+     }
+    },
+    {
+     "kind": "citation_validation",
+     "sequence": 10,
+     "payload": {
+      "round": 1,
+      "counts": {
+       "valid": 2,
+       "strict": 2,
+       "semantic": 0
+      },
+      "total": 2,
+      "invalid_examples": [],
+      "valid_citations": [
+       "tool t_query_zeek_logs returned 3 hits",
+       "path alert.rule_name"
+      ],
+      "coverage_ratio": 1.0,
+      "invalid_ratio": 0.0,
+      "per_citation": [
+       {
+        "citation": "tool t_query_zeek_logs returned 3 hits",
+        "kind": "tool",
+        "resolved": true,
+        "resolution_kind": "strict_tool"
+       },
+       {
+        "citation": "path alert.rule_name",
+        "kind": "path",
+        "resolved": true,
+        "resolution_kind": "strict_path"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "triage_report",
+     "sequence": 11,
+     "payload": {
+      "verdict": "true_positive",
+      "confidence": 0.88,
+      "summary": "ws-ops-01 uploaded a WAR file to the Tomcat manager of app01, and app01 deployed it.",
+      "citations": [
+       "tool t_query_zeek_logs returned 3 hits",
+       "path alert.rule_name"
+      ],
+      "recommended_actions": [],
+      "field_reconciliation": null,
+      "validator_note": null,
+      "local_verdict": null,
+      "impact": "succeeded"
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 12,
+     "payload": {
+      "recommended_count": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "01DEMOD76ECJH7M1PRCCFE1TEM",
+   "alert_es_id": "5yePpRXR01bekZLrFVtN",
+   "rule_name": "ET WEB_SERVER JSP Webshell Command Execution",
+   "verdict": "true_positive",
+   "confidence": 0.91,
+   "rationale": null,
+   "summary": "ws-ops-01 ran commands through a JSP web shell on app01. One command asked dc02 for the members of the Domain Admins group.",
+   "report": {
+    "verdict": "true_positive",
+    "confidence": 0.91,
+    "summary": "ws-ops-01 ran commands through a JSP web shell on app01. One command asked dc02 for the members of the Domain Admins group.",
+    "citations": [
+     "tool t_query_zeek_logs returned 3 hits",
+     "path alert.rule_name"
+    ],
+    "recommended_actions": [
+     {
+      "tool_name": "escalate_to_case",
+      "tool_args": {
+       "alert_id": "5yePpRXR01bekZLrFVtN",
+       "case_title": "Web shell on app01 queries the domain",
+       "case_description": "A web shell on app01 ran a group query against the domain. Confirm with the red team that the query is part of the test."
+      },
+      "rationale": "The web shell reached past the target of the test."
+     }
+    ],
+    "field_reconciliation": null,
+    "validator_note": null,
+    "local_verdict": null,
+    "impact": "succeeded"
+   },
+   "src_ip": "10.20.10.17",
+   "dest_ip": "10.20.0.21",
+   "community_id": "1:c7jdlkkvF0lcUGp/HzmRpnu9o1E=",
+   "status": "complete",
+   "started_by": "auto-triage",
+   "is_fallback": false,
+   "created_at": "2026-10-22T07:05:00",
+   "finished_at": "2026-10-22T07:08:00",
+   "events": [
+    {
+     "kind": "session_start",
+     "sequence": 1,
+     "payload": {
+      "alert_id": "5yePpRXR01bekZLrFVtN",
+      "pipeline": "synth_first"
+     }
+    },
+    {
+     "kind": "enriched_alert_context",
+     "sequence": 2,
+     "payload": {
+      "alert": {
+       "id": "5yePpRXR01bekZLrFVtN",
+       "timestamp": "2026-10-22T07:00:00.000Z",
+       "rule_name": "ET WEB_SERVER JSP Webshell Command Execution",
+       "rule_uuid": null,
+       "severity_label": "high",
+       "severity_score": 3,
+       "network_community_id": "1:c7jdlkkvF0lcUGp/HzmRpnu9o1E=",
+       "source_ip": "10.20.10.17",
+       "source_port": 51394,
+       "destination_ip": "10.20.0.21",
+       "destination_port": 8080,
+       "host_name": "so-sensor-1",
+       "host_ip": [],
+       "user_name": null,
+       "message": null,
+       "tags": [],
+       "event_action": null,
+       "alert_action": "allowed",
+       "classtype": "Web Application Attack",
+       "event_module": "suricata",
+       "event_dataset": "suricata.alert",
+       "event_category": "network"
+      },
+      "community_id_events": [],
+      "host_events": [],
+      "user_events": [],
+      "process_events": [],
+      "file_events": [],
+      "pivot_summary": null,
+      "host_alert_profile": null,
+      "prefetch_gaps": [],
+      "typed_zeek": null,
+      "enrichments": {}
+     }
+    },
+    {
+     "kind": "decision_template_match",
+     "sequence": 3,
+     "payload": {
+      "matched": false,
+      "template_id": null,
+      "verdict": null
+     }
+    },
+    {
+     "kind": "synth_round1_skipped",
+     "sequence": 4,
+     "payload": {
+      "reason": "definitely_investigate"
+     }
+    },
+    {
+     "kind": "investigation_loop_entered",
+     "sequence": 5,
+     "payload": {
+      "reason": "definitely_investigate",
+      "round1_verdict": null,
+      "round1_confidence": null
+     }
+    },
+    {
+     "kind": "model_response",
+     "sequence": 6,
+     "payload": {
+      "content": "The request runs a command. I read what the command did.",
+      "reasoning_trace": ""
+     }
+    },
+    {
+     "kind": "tool_call",
+     "sequence": 7,
+     "payload": {
+      "tool_name": "t_query_zeek_logs",
+      "args": "{\"src_ip\": \"10.20.10.17\", \"log_types\": [\"http\"]}",
+      "tool_call_id": "call-fe1tem-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 8,
+     "payload": {
+      "tool_name": "t_query_zeek_logs",
+      "result": {
+       "total": 3,
+       "summary": "the requests of the alert and their answers"
+      },
+      "tool_call_id": "call-fe1tem-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 9,
+     "payload": {
+      "round": 1,
+      "phase": "investigation_loop",
+      "evidence": [
+       "The request and the answer of the server (tool t_query_zeek_logs)"
+      ],
+      "tentative_verdict": "true_positive",
+      "tentative_summary": "ws-ops-01 ran commands through a JSP web shell on app01. One command asked dc02 for the members of the Domain Admins group."
+     }
+    },
+    {
+     "kind": "citation_validation",
+     "sequence": 10,
+     "payload": {
+      "round": 1,
+      "counts": {
+       "valid": 2,
+       "strict": 2,
+       "semantic": 0
+      },
+      "total": 2,
+      "invalid_examples": [],
+      "valid_citations": [
+       "tool t_query_zeek_logs returned 3 hits",
+       "path alert.rule_name"
+      ],
+      "coverage_ratio": 1.0,
+      "invalid_ratio": 0.0,
+      "per_citation": [
+       {
+        "citation": "tool t_query_zeek_logs returned 3 hits",
+        "kind": "tool",
+        "resolved": true,
+        "resolution_kind": "strict_tool"
+       },
+       {
+        "citation": "path alert.rule_name",
+        "kind": "path",
+        "resolved": true,
+        "resolution_kind": "strict_path"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "triage_report",
+     "sequence": 11,
+     "payload": {
+      "verdict": "true_positive",
+      "confidence": 0.91,
+      "summary": "ws-ops-01 ran commands through a JSP web shell on app01. One command asked dc02 for the members of the Domain Admins group.",
+      "citations": [
+       "tool t_query_zeek_logs returned 3 hits",
+       "path alert.rule_name"
+      ],
+      "recommended_actions": [
+       {
+        "tool_name": "escalate_to_case",
+        "tool_args": {
+         "alert_id": "5yePpRXR01bekZLrFVtN",
+         "case_title": "Web shell on app01 queries the domain",
+         "case_description": "A web shell on app01 ran a group query against the domain. Confirm with the red team that the query is part of the test."
+        },
+        "rationale": "The web shell reached past the target of the test."
+       }
+      ],
+      "field_reconciliation": null,
+      "validator_note": null,
+      "local_verdict": null,
+      "impact": "succeeded"
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 12,
+     "payload": {
+      "recommended_count": 1
+     }
+    }
+   ]
+  },
+  {
+   "id": "01DEMO6QGRPTFQQ8X2EWN2YSBW",
+   "alert_es_id": "XvDRLPU7COGGpU1nT4Ug",
+   "rule_name": "ET EXPLOIT Apache Struts OGNL Injection Attempt",
+   "verdict": "true_positive",
+   "confidence": 0.8,
+   "rationale": null,
+   "summary": "vpn01 (10.20.0.60) sent an OGNL expression to web01 (10.20.0.30) on port 8080.",
+   "report": {
+    "verdict": "true_positive",
+    "confidence": 0.8,
+    "summary": "vpn01 (10.20.0.60) sent an OGNL expression to web01 (10.20.0.30) on port 8080.",
+    "citations": [
+     "tool t_query_zeek_logs returned 3 hits",
+     "path alert.rule_name"
+    ],
+    "recommended_actions": [],
+    "field_reconciliation": null,
+    "validator_note": null,
+    "local_verdict": null,
+    "impact": "attempted"
+   },
+   "src_ip": "10.20.0.60",
+   "dest_ip": "10.20.0.30",
+   "community_id": "1:UkOfXvZH9+odjNBQ2lCw7lljzYQ=",
+   "status": "complete",
+   "started_by": "auto-triage",
+   "is_fallback": false,
+   "created_at": "2026-10-22T05:05:00",
+   "finished_at": "2026-10-22T05:08:00",
+   "events": [
+    {
+     "kind": "session_start",
+     "sequence": 1,
+     "payload": {
+      "alert_id": "XvDRLPU7COGGpU1nT4Ug",
+      "pipeline": "synth_first"
+     }
+    },
+    {
+     "kind": "enriched_alert_context",
+     "sequence": 2,
+     "payload": {
+      "alert": {
+       "id": "XvDRLPU7COGGpU1nT4Ug",
+       "timestamp": "2026-10-22T05:00:00.000Z",
+       "rule_name": "ET EXPLOIT Apache Struts OGNL Injection Attempt",
+       "rule_uuid": null,
+       "severity_label": "high",
+       "severity_score": 3,
+       "network_community_id": "1:UkOfXvZH9+odjNBQ2lCw7lljzYQ=",
+       "source_ip": "10.20.0.60",
+       "source_port": 51230,
+       "destination_ip": "10.20.0.30",
+       "destination_port": 8080,
+       "host_name": "so-sensor-1",
+       "host_ip": [],
+       "user_name": null,
+       "message": null,
+       "tags": [],
+       "event_action": null,
+       "alert_action": "allowed",
+       "classtype": "Web Application Attack",
+       "event_module": "suricata",
+       "event_dataset": "suricata.alert",
+       "event_category": "network"
+      },
+      "community_id_events": [],
+      "host_events": [],
+      "user_events": [],
+      "process_events": [],
+      "file_events": [],
+      "pivot_summary": null,
+      "host_alert_profile": null,
+      "prefetch_gaps": [],
+      "typed_zeek": null,
+      "enrichments": {}
+     }
+    },
+    {
+     "kind": "decision_template_match",
+     "sequence": 3,
+     "payload": {
+      "matched": false,
+      "template_id": null,
+      "verdict": null
+     }
+    },
+    {
+     "kind": "synth_round1_skipped",
+     "sequence": 4,
+     "payload": {
+      "reason": "definitely_investigate"
+     }
+    },
+    {
+     "kind": "investigation_loop_entered",
+     "sequence": 5,
+     "payload": {
+      "reason": "definitely_investigate",
+      "round1_verdict": null,
+      "round1_confidence": null
+     }
+    },
+    {
+     "kind": "model_response",
+     "sequence": 6,
+     "payload": {
+      "content": "The request holds an OGNL expression. I check the answer of web01.",
+      "reasoning_trace": ""
+     }
+    },
+    {
+     "kind": "tool_call",
+     "sequence": 7,
+     "payload": {
+      "tool_name": "t_query_zeek_logs",
+      "args": "{\"src_ip\": \"10.20.0.60\", \"log_types\": [\"http\"]}",
+      "tool_call_id": "call-n2ysbw-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 8,
+     "payload": {
+      "tool_name": "t_query_zeek_logs",
+      "result": {
+       "total": 3,
+       "summary": "the requests of the alert and their answers"
+      },
+      "tool_call_id": "call-n2ysbw-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 9,
+     "payload": {
+      "round": 1,
+      "phase": "investigation_loop",
+      "evidence": [
+       "The request and the answer of the server (tool t_query_zeek_logs)"
+      ],
+      "tentative_verdict": "true_positive",
+      "tentative_summary": "vpn01 (10.20.0.60) sent an OGNL expression to web01 (10.20.0.30) on port 8080."
+     }
+    },
+    {
+     "kind": "citation_validation",
+     "sequence": 10,
+     "payload": {
+      "round": 1,
+      "counts": {
+       "valid": 2,
+       "strict": 2,
+       "semantic": 0
+      },
+      "total": 2,
+      "invalid_examples": [],
+      "valid_citations": [
+       "tool t_query_zeek_logs returned 3 hits",
+       "path alert.rule_name"
+      ],
+      "coverage_ratio": 1.0,
+      "invalid_ratio": 0.0,
+      "per_citation": [
+       {
+        "citation": "tool t_query_zeek_logs returned 3 hits",
+        "kind": "tool",
+        "resolved": true,
+        "resolution_kind": "strict_tool"
+       },
+       {
+        "citation": "path alert.rule_name",
+        "kind": "path",
+        "resolved": true,
+        "resolution_kind": "strict_path"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "triage_report",
+     "sequence": 11,
+     "payload": {
+      "verdict": "true_positive",
+      "confidence": 0.8,
+      "summary": "vpn01 (10.20.0.60) sent an OGNL expression to web01 (10.20.0.30) on port 8080.",
+      "citations": [
+       "tool t_query_zeek_logs returned 3 hits",
+       "path alert.rule_name"
+      ],
+      "recommended_actions": [],
+      "field_reconciliation": null,
+      "validator_note": null,
+      "local_verdict": null,
+      "impact": "attempted"
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 12,
+     "payload": {
+      "recommended_count": 0
+     }
+    }
+   ]
+  },
+  {
+   "id": "01DEMO9QQAHE2F7JPEPB0FW69J",
+   "alert_es_id": "nvvCIGKZOLafjqmSOLnE",
+   "rule_name": "fs01 sent 3.1 GB over SMB to bkp01",
+   "verdict": "false_positive",
+   "confidence": 0.62,
+   "rationale": null,
+   "summary": "The transfer is the nightly copy of the file shares of fs01 to bkp01. The backup job writes the same share each night at 01:00.",
+   "report": {
+    "verdict": "false_positive",
+    "confidence": 0.62,
+    "summary": "The transfer is the nightly copy of the file shares of fs01 to bkp01. The backup job writes the same share each night at 01:00.",
+    "citations": [
+     "nvvCIGKZOLafjqmSOLnE"
+    ],
+    "recommended_actions": [],
+    "field_reconciliation": null,
+    "validator_note": null,
+    "local_verdict": null,
+    "ends": {
+     "source": "10.20.0.20",
+     "target": "10.20.0.25"
+    }
+   },
+   "src_ip": "10.20.0.20",
+   "dest_ip": "10.20.0.25",
+   "community_id": null,
+   "status": "complete",
+   "started_by": "system:hunt",
+   "is_fallback": false,
+   "created_at": "2026-10-22T00:10:00",
+   "finished_at": "2026-10-22T00:12:30",
+   "events": [
+    {
+     "kind": "session_start",
+     "sequence": 1,
+     "payload": {
+      "alert_id": "nvvCIGKZOLafjqmSOLnE",
+      "pipeline": "synth_first"
+     }
+    },
+    {
+     "kind": "enriched_alert_context",
+     "sequence": 2,
+     "payload": {
+      "alert": {
+       "id": "nvvCIGKZOLafjqmSOLnE",
+       "timestamp": "2026-10-21T23:20:00.000Z",
+       "rule_name": "fs01 sent 3.1 GB over SMB to bkp01",
+       "rule_uuid": null,
+       "severity_label": "high",
+       "severity_score": 3,
+       "network_community_id": "1:dNSKsDikn3Cnz5E1v6xvX6QvMYI=",
+       "source_ip": "10.20.0.20",
+       "source_port": 49731,
+       "destination_ip": "10.20.0.25",
+       "destination_port": 445,
+       "host_name": "so-sensor-1",
+       "host_ip": [],
+       "user_name": null,
+       "message": null,
+       "tags": [],
+       "event_action": null,
+       "alert_action": "allowed",
+       "classtype": null,
+       "event_module": "zeek",
+       "event_dataset": "zeek.smb_files",
+       "event_category": "network"
+      },
+      "community_id_events": [],
+      "host_events": [],
+      "user_events": [],
+      "process_events": [],
+      "file_events": [],
+      "pivot_summary": null,
+      "host_alert_profile": null,
+      "prefetch_gaps": [],
+      "typed_zeek": null,
+      "enrichments": {}
+     }
+    },
+    {
+     "kind": "decision_template_match",
+     "sequence": 3,
+     "payload": {
+      "matched": false,
+      "template_id": null,
+      "verdict": null
+     }
+    },
+    {
+     "kind": "synth_round1_skipped",
+     "sequence": 4,
+     "payload": {
+      "reason": "definitely_investigate"
+     }
+    },
+    {
+     "kind": "investigation_loop_entered",
+     "sequence": 5,
+     "payload": {
+      "reason": "definitely_investigate",
+      "round1_verdict": null,
+      "round1_confidence": null
+     }
+    },
+    {
+     "kind": "model_response",
+     "sequence": 6,
+     "payload": {
+      "content": "I compare the transfer with the backup schedule.",
+      "reasoning_trace": ""
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 7,
+     "payload": {
+      "round": 1,
+      "phase": "investigation_loop",
+      "evidence": [
+       "The copy matches the nightly backup (path alert.event_dataset)"
+      ],
+      "tentative_verdict": "false_positive",
+      "tentative_summary": "The transfer is the nightly copy of the file shares of fs01 to bkp01. The backup job writes the same share each night at 01:00."
+     }
+    },
+    {
+     "kind": "citation_validation",
+     "sequence": 8,
+     "payload": {
+      "round": 1,
+      "counts": {
+       "valid": 1,
+       "strict": 1,
+       "semantic": 0
+      },
+      "total": 1,
+      "invalid_examples": [],
+      "valid_citations": [
+       "nvvCIGKZOLafjqmSOLnE"
+      ],
+      "coverage_ratio": 1.0,
+      "invalid_ratio": 0.0,
+      "per_citation": [
+       {
+        "citation": "nvvCIGKZOLafjqmSOLnE",
+        "kind": "id",
+        "resolved": true,
+        "resolution_kind": "strict_id"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "triage_report",
+     "sequence": 9,
+     "payload": {
+      "verdict": "false_positive",
+      "confidence": 0.62,
+      "summary": "The transfer is the nightly copy of the file shares of fs01 to bkp01. The backup job writes the same share each night at 01:00.",
+      "citations": [
+       "nvvCIGKZOLafjqmSOLnE"
+      ],
+      "recommended_actions": [],
+      "field_reconciliation": null,
+      "validator_note": null,
+      "local_verdict": null,
+      "ends": {
+       "source": "10.20.0.20",
+       "target": "10.20.0.25"
+      }
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 10,
+     "payload": {
+      "recommended_count": 0
+     }
+    }
+   ],
+   "kind": "hunt",
+   "hunt_id": "01DEMO139ACGEER510YV8Q6RSX",
+   "finding_ordinal": 0,
+   "subject_json": {
+    "type": "hunt",
+    "hunt_id": "01DEMO139ACGEER510YV8Q6RSX",
+    "objective": "Read the campaign jump01 against fs01. Look for data that fs01 sent to other internal machines after the PsExec service.",
+    "lead_id": null
+   }
+  },
+  {
+   "id": "01DEMOBQ2N62896EYNYKJ2NC1M",
+   "alert_es_id": "lRVDTUpTUZXYMBba1eZp",
+   "rule_name": "jump01 ran a remote command on fs01",
+   "verdict": "true_positive",
+   "confidence": 0.88,
+   "rationale": null,
+   "summary": "jump01 started a process on fs01 through WMI six minutes before the PsExec service. The same account ran both. The command worked on fs01.",
+   "report": {
+    "verdict": "true_positive",
+    "confidence": 0.88,
+    "summary": "jump01 started a process on fs01 through WMI six minutes before the PsExec service. The same account ran both. The command worked on fs01.",
+    "citations": [
+     "lRVDTUpTUZXYMBba1eZp"
+    ],
+    "recommended_actions": [],
+    "field_reconciliation": null,
+    "validator_note": null,
+    "local_verdict": null,
+    "impact": "succeeded",
+    "stage": "action",
+    "event_time": "2026-10-21T20:47:56+00:00",
+    "ends": {
+     "source": "10.20.0.50",
+     "target": "10.20.0.20"
+    }
+   },
+   "src_ip": "10.20.0.50",
+   "dest_ip": "10.20.0.20",
+   "community_id": null,
+   "status": "complete",
+   "started_by": "system:hunt",
+   "is_fallback": false,
+   "created_at": "2026-10-22T03:08:00",
+   "finished_at": "2026-10-22T03:10:30",
+   "events": [
+    {
+     "kind": "session_start",
+     "sequence": 1,
+     "payload": {
+      "alert_id": "lRVDTUpTUZXYMBba1eZp",
+      "pipeline": "synth_first"
+     }
+    },
+    {
+     "kind": "enriched_alert_context",
+     "sequence": 2,
+     "payload": {
+      "alert": {
+       "id": "lRVDTUpTUZXYMBba1eZp",
+       "timestamp": "2026-10-21T20:47:56.957Z",
+       "rule_name": "jump01 ran a remote command on fs01",
+       "rule_uuid": null,
+       "severity_label": "high",
+       "severity_score": 3,
+       "network_community_id": "1:bWQdy0/vPatkTBzneDMMeihePnQ=",
+       "source_ip": "10.20.0.50",
+       "source_port": 49731,
+       "destination_ip": "10.20.0.20",
+       "destination_port": 135,
+       "host_name": "so-sensor-1",
+       "host_ip": [],
+       "user_name": null,
+       "message": null,
+       "tags": [],
+       "event_action": null,
+       "alert_action": "allowed",
+       "classtype": null,
+       "event_module": "zeek",
+       "event_dataset": "zeek.dce_rpc",
+       "event_category": "network"
+      },
+      "community_id_events": [],
+      "host_events": [],
+      "user_events": [],
+      "process_events": [],
+      "file_events": [],
+      "pivot_summary": null,
+      "host_alert_profile": null,
+      "prefetch_gaps": [],
+      "typed_zeek": null,
+      "enrichments": {}
+     }
+    },
+    {
+     "kind": "decision_template_match",
+     "sequence": 3,
+     "payload": {
+      "matched": false,
+      "template_id": null,
+      "verdict": null
+     }
+    },
+    {
+     "kind": "synth_round1_skipped",
+     "sequence": 4,
+     "payload": {
+      "reason": "definitely_investigate"
+     }
+    },
+    {
+     "kind": "investigation_loop_entered",
+     "sequence": 5,
+     "payload": {
+      "reason": "definitely_investigate",
+      "round1_verdict": null,
+      "round1_confidence": null
+     }
+    },
+    {
+     "kind": "model_response",
+     "sequence": 6,
+     "payload": {
+      "content": "I read the WMI call and the account that made it.",
+      "reasoning_trace": ""
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 7,
+     "payload": {
+      "round": 1,
+      "phase": "investigation_loop",
+      "evidence": [
+       "The WMI call returned a process id (path alert.event_dataset)"
+      ],
+      "tentative_verdict": "true_positive",
+      "tentative_summary": "jump01 started a process on fs01 through WMI six minutes before the PsExec service. The same account ran both. The command worked on fs01."
+     }
+    },
+    {
+     "kind": "citation_validation",
+     "sequence": 8,
+     "payload": {
+      "round": 1,
+      "counts": {
+       "valid": 1,
+       "strict": 1,
+       "semantic": 0
+      },
+      "total": 1,
+      "invalid_examples": [],
+      "valid_citations": [
+       "lRVDTUpTUZXYMBba1eZp"
+      ],
+      "coverage_ratio": 1.0,
+      "invalid_ratio": 0.0,
+      "per_citation": [
+       {
+        "citation": "lRVDTUpTUZXYMBba1eZp",
+        "kind": "id",
+        "resolved": true,
+        "resolution_kind": "strict_id"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "triage_report",
+     "sequence": 9,
+     "payload": {
+      "verdict": "true_positive",
+      "confidence": 0.88,
+      "summary": "jump01 started a process on fs01 through WMI six minutes before the PsExec service. The same account ran both. The command worked on fs01.",
+      "citations": [
+       "lRVDTUpTUZXYMBba1eZp"
+      ],
+      "recommended_actions": [],
+      "field_reconciliation": null,
+      "validator_note": null,
+      "local_verdict": null,
+      "impact": "succeeded",
+      "stage": "action",
+      "event_time": "2026-10-21T20:47:56+00:00",
+      "ends": {
+       "source": "10.20.0.50",
+       "target": "10.20.0.20"
+      }
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 10,
+     "payload": {
+      "recommended_count": 0
+     }
+    }
+   ],
+   "kind": "hunt",
+   "hunt_id": "01DEMOBGTHASR5P1N2MK4Z89AY",
+   "finding_ordinal": 0,
+   "subject_json": {
+    "type": "hunt",
+    "hunt_id": "01DEMOBGTHASR5P1N2MK4Z89AY",
+    "objective": "Read the campaign jump01 against fs01 for new activity between its machines.",
+    "lead_id": null
+   }
+  },
+  {
+   "id": "01DEMOE67RSGFX292RYZ23WVQY",
+   "alert_es_id": "KP8NUInJQOwf0XzOJxHY",
+   "rule_name": "ET MALWARE Possible Cobalt Strike Beacon (GET)",
+   "verdict": "true_positive",
+   "confidence": 0.9,
+   "rationale": null,
+   "summary": "ws-eng-05 (10.20.10.35) sends GET requests to 193.29.13.44 every 60 seconds with the URI and the headers of a Cobalt Strike profile. The address answers each one.",
+   "report": {
+    "verdict": "true_positive",
+    "confidence": 0.9,
+    "summary": "ws-eng-05 (10.20.10.35) sends GET requests to 193.29.13.44 every 60 seconds with the URI and the headers of a Cobalt Strike profile. The address answers each one.",
+    "citations": [
+     "tool t_beacon_profile:median_interval_s=60"
+    ],
+    "recommended_actions": [
+     {
+      "tool_name": "escalate_to_case",
+      "tool_args": {
+       "alert_id": "KP8NUInJQOwf0XzOJxHY",
+       "case_title": "Cobalt Strike beacon from ws-eng-05",
+       "case_description": "Isolate ws-eng-05. It beacons to a Cobalt Strike team server."
+      },
+      "rationale": "A periodic beacon to a team server is an active infection."
+     }
+    ],
+    "field_reconciliation": null,
+    "validator_note": null,
+    "local_verdict": null
+   },
+   "src_ip": "10.20.10.35",
+   "dest_ip": "193.29.13.44",
+   "community_id": "1:I0TFfLB+CHDdEKChpdLqcN8YP6o=",
+   "status": "complete",
+   "started_by": "auto-triage",
+   "is_fallback": false,
+   "created_at": "2026-10-22T11:00:00",
+   "finished_at": "2026-10-22T11:04:00",
+   "events": [
+    {
+     "kind": "session_start",
+     "sequence": 1,
+     "payload": {
+      "alert_id": "KP8NUInJQOwf0XzOJxHY",
+      "pipeline": "synth_first"
+     }
+    },
+    {
+     "kind": "enriched_alert_context",
+     "sequence": 2,
+     "payload": {
+      "alert": {
+       "id": "KP8NUInJQOwf0XzOJxHY",
+       "timestamp": "2026-10-22T10:52:00.000Z",
+       "rule_name": "ET MALWARE Possible Cobalt Strike Beacon (GET)",
+       "rule_uuid": null,
+       "severity_label": "high",
+       "severity_score": 3,
+       "network_community_id": "1:I0TFfLB+CHDdEKChpdLqcN8YP6o=",
+       "source_ip": "10.20.10.35",
+       "source_port": 50991,
+       "destination_ip": "193.29.13.44",
+       "destination_port": 80,
+       "host_name": "so-sensor-1",
+       "host_ip": [],
+       "user_name": null,
+       "message": null,
+       "tags": [],
+       "event_action": null,
+       "alert_action": "allowed",
+       "classtype": null,
+       "event_module": "suricata",
+       "event_dataset": "suricata.alert",
+       "event_category": "network"
+      },
+      "community_id_events": [],
+      "host_events": [],
+      "user_events": [],
+      "process_events": [],
+      "file_events": [],
+      "pivot_summary": null,
+      "host_alert_profile": null,
+      "prefetch_gaps": [],
+      "typed_zeek": null,
+      "enrichments": {}
+     }
+    },
+    {
+     "kind": "decision_template_match",
+     "sequence": 3,
+     "payload": {
+      "matched": false,
+      "template_id": null,
+      "verdict": null
+     }
+    },
+    {
+     "kind": "synth_round1_skipped",
+     "sequence": 4,
+     "payload": {
+      "reason": "definitely_investigate"
+     }
+    },
+    {
+     "kind": "investigation_loop_entered",
+     "sequence": 5,
+     "payload": {
+      "reason": "definitely_investigate",
+      "round1_verdict": null,
+      "round1_confidence": null
+     }
+    },
+    {
+     "kind": "model_response",
+     "sequence": 6,
+     "payload": {
+      "content": "The pattern matches a Cobalt Strike profile. I check the cadence.",
+      "reasoning_trace": ""
+     }
+    },
+    {
+     "kind": "tool_call",
+     "sequence": 7,
+     "payload": {
+      "tool_name": "t_beacon_profile",
+      "args": "{\"src_ip\": \"10.20.10.35\", \"dst_ip\": \"193.29.13.44\"}",
+      "tool_call_id": "call-23wvqy-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 8,
+     "payload": {
+      "tool_name": "t_beacon_profile",
+      "result": {
+       "connections": 52,
+       "median_interval_s": 60,
+       "jitter_ratio": 0.1
+      },
+      "tool_call_id": "call-23wvqy-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 9,
+     "payload": {
+      "round": 1,
+      "phase": "investigation_loop",
+      "evidence": [
+       "52 requests at a 60 s interval (tool t_beacon_profile:median_interval_s=60)"
+      ],
+      "tentative_verdict": "true_positive",
+      "tentative_summary": "ws-eng-05 (10.20.10.35) sends GET requests to 193.29.13.44 every 60 seconds with the URI and the headers of a Cobalt Strike profile. The address answers each one."
+     }
+    },
+    {
+     "kind": "citation_validation",
+     "sequence": 10,
+     "payload": {
+      "round": 1,
+      "counts": {
+       "valid": 1,
+       "strict": 1,
+       "semantic": 0
+      },
+      "total": 1,
+      "invalid_examples": [],
+      "valid_citations": [
+       "tool t_beacon_profile:median_interval_s=60"
+      ],
+      "coverage_ratio": 1.0,
+      "invalid_ratio": 0.0,
+      "per_citation": [
+       {
+        "citation": "tool t_beacon_profile:median_interval_s=60",
+        "kind": "tool",
+        "resolved": true,
+        "resolution_kind": "strict_tool"
+       }
+      ]
+     }
+    },
+    {
+     "kind": "triage_report",
+     "sequence": 11,
+     "payload": {
+      "verdict": "true_positive",
+      "confidence": 0.9,
+      "summary": "ws-eng-05 (10.20.10.35) sends GET requests to 193.29.13.44 every 60 seconds with the URI and the headers of a Cobalt Strike profile. The address answers each one.",
+      "citations": [
+       "tool t_beacon_profile:median_interval_s=60"
+      ],
+      "recommended_actions": [
+       {
+        "tool_name": "escalate_to_case",
+        "tool_args": {
+         "alert_id": "KP8NUInJQOwf0XzOJxHY",
+         "case_title": "Cobalt Strike beacon from ws-eng-05",
+         "case_description": "Isolate ws-eng-05. It beacons to a Cobalt Strike team server."
+        },
+        "rationale": "A periodic beacon to a team server is an active infection."
+       }
+      ],
+      "field_reconciliation": null,
+      "validator_note": null,
+      "local_verdict": null
+     }
+    },
+    {
+     "kind": "action_executed",
+     "sequence": 12,
+     "payload": {
+      "index": 0,
+      "tool_name": "escalate_to_case",
+      "title": "Escalate to case",
+      "success": true,
+      "by": "r.patel",
+      "case_id": "e71178bd-b783-516d-81ce-e7b11eca41d2",
+      "at": "2026-10-22T11:09:00+00:00"
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 13,
+     "payload": {
+      "recommended_count": 1
+     }
+    }
+   ]
+  },
+  {
+   "id": "01DEMODSC002931CYDZFNHTV9P",
+   "alert_es_id": "w0oTctcrIBm23fI4XEli",
+   "rule_name": "ET INFO Observed DNS Query to .cloud TLD",
+   "verdict": null,
+   "confidence": null,
+   "rationale": null,
+   "summary": null,
+   "report": null,
+   "src_ip": "10.20.10.21",
+   "dest_ip": "10.20.0.11",
+   "community_id": "1:NoAykBw3/YGA+8ehtzOxCqMAcy8=",
+   "status": "error",
+   "started_by": "auto-triage",
+   "is_fallback": false,
+   "created_at": "2026-10-22T07:00:00",
+   "finished_at": "2026-10-22T07:02:00",
+   "events": [
+    {
+     "kind": "session_start",
+     "sequence": 1,
+     "payload": {
+      "alert_id": "w0oTctcrIBm23fI4XEli",
+      "pipeline": "synth_first"
+     }
+    },
+    {
+     "kind": "enriched_alert_context",
+     "sequence": 2,
+     "payload": {
+      "alert": {
+       "id": "w0oTctcrIBm23fI4XEli",
+       "timestamp": "2026-10-22T06:57:00.000Z",
+       "rule_name": "ET INFO Observed DNS Query to .cloud TLD",
+       "rule_uuid": null,
+       "severity_label": "low",
+       "severity_score": 1,
+       "network_community_id": "1:NoAykBw3/YGA+8ehtzOxCqMAcy8=",
+       "source_ip": "10.20.10.21",
+       "source_port": 55210,
+       "destination_ip": "10.20.0.11",
+       "destination_port": 53,
+       "host_name": "so-sensor-1",
+       "host_ip": [],
+       "user_name": null,
+       "message": null,
+       "tags": [],
+       "event_action": null,
+       "alert_action": "allowed",
+       "classtype": null,
+       "event_module": "suricata",
+       "event_dataset": "suricata.alert",
+       "event_category": "network"
+      },
+      "community_id_events": [],
+      "host_events": [],
+      "user_events": [],
+      "process_events": [],
+      "file_events": [],
+      "pivot_summary": null,
+      "host_alert_profile": null,
+      "prefetch_gaps": [],
+      "typed_zeek": null,
+      "enrichments": {}
+     }
+    },
+    {
+     "kind": "error",
+     "sequence": 3,
+     "payload": {
+      "message": "ReadTimeout: the model gateway did not answer in 120 seconds",
+      "type": "ReadTimeout",
+      "phase": "synthesizer"
+     }
+    }
+   ]
+  },
+  {
    "id": "01DEMOHTJ6ERDECEC13462CNX3",
    "alert_es_id": "XFqAXKB8BmVx78gVsUGF",
    "rule_name": "ET INFO External IP Lookup Domain (ipify .org) in DNS Lookup",
@@ -19770,6 +23377,951 @@
       "recommended_actions": [],
       "confidence": 0.8,
       "charts": []
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 5,
+     "payload": {
+      "finding_count": 1
+     }
+    }
+   ],
+   "findings_total": 0,
+   "findings_investigated": 0
+  },
+  {
+   "id": "01DEMO7F60WWJCRRGEBMF3851B",
+   "objective": "Find executables that internal hosts downloaded under an image name in the last 2 days.",
+   "objective_hash": "2c0e5729a9d9c76187cfb19ef87b3b59",
+   "kind": "chat",
+   "status": "complete",
+   "narrative": "One host downloaded an executable under an image name: ws-sales-02, from a DROP-listed address. The grid holds no record of a start of the file.",
+   "report": {
+    "findings": [
+     {
+      "title": "ws-sales-02 downloaded an executable named preview.png",
+      "detail": "ws-sales-02 fetched /img/preview.png from 193.42.39.117. The file is a Windows executable of 3 MB. The grid holds no process record of the file.",
+      "severity": "high",
+      "category": "threat",
+      "hosts": [
+       "ws-sales-02"
+      ],
+      "citations": [
+       "1N6cTp8BwxVkvmc70vqC",
+       "GD69GPWUrQ7ycIzwlT9s"
+      ],
+      "mitre_techniques": [
+       "T1105"
+      ]
+     },
+     {
+      "title": "No other host fetched an executable under an image name",
+      "detail": "The other workstations downloaded image files only.",
+      "severity": "info",
+      "category": "observation",
+      "hosts": [],
+      "citations": [
+       "zeek.files"
+      ],
+      "mitre_techniques": []
+     }
+    ],
+    "narrative": "One host downloaded an executable under an image name: ws-sales-02, from a DROP-listed address. The grid holds no record of a start of the file.",
+    "affected_hosts": [
+     "ws-sales-02"
+    ],
+    "mitre_techniques": [
+     "T1105"
+    ],
+    "recommended_actions": [],
+    "confidence": 0.7,
+    "charts": [],
+    "assessment": "suspicious"
+   },
+   "findings_count": 2,
+   "threat_findings_count": 1,
+   "started_by": "j.chen",
+   "starter": "analyst",
+   "lead_id": null,
+   "created_at": "2026-10-21T07:50:12",
+   "finished_at": "2026-10-21T08:02:12",
+   "events": [
+    {
+     "kind": "hunt_started",
+     "sequence": 1,
+     "payload": {
+      "objective": "Find executables that internal hosts downloaded under an image name in the last 2 days."
+     }
+    },
+    {
+     "kind": "tool_call",
+     "sequence": 2,
+     "payload": {
+      "tool_name": "t_query_zeek_logs",
+      "tool_call_id": "call-f3851b-1",
+      "args": {
+       "log_types": [
+        "files"
+       ],
+       "mime_type": "application/x-dosexec"
+      }
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 3,
+     "payload": {
+      "tool_call_id": "call-f3851b-1",
+      "result": {
+       "total": 1,
+       "summary": "one executable under an image name, on ws-sales-02"
+      }
+     }
+    },
+    {
+     "kind": "hunt_report",
+     "sequence": 4,
+     "payload": {
+      "findings": [
+       {
+        "title": "ws-sales-02 downloaded an executable named preview.png",
+        "detail": "ws-sales-02 fetched /img/preview.png from 193.42.39.117. The file is a Windows executable of 3 MB. The grid holds no process record of the file.",
+        "severity": "high",
+        "category": "threat",
+        "hosts": [
+         "ws-sales-02"
+        ],
+        "citations": [
+         "1N6cTp8BwxVkvmc70vqC",
+         "GD69GPWUrQ7ycIzwlT9s"
+        ],
+        "mitre_techniques": [
+         "T1105"
+        ]
+       },
+       {
+        "title": "No other host fetched an executable under an image name",
+        "detail": "The other workstations downloaded image files only.",
+        "severity": "info",
+        "category": "observation",
+        "hosts": [],
+        "citations": [
+         "zeek.files"
+        ],
+        "mitre_techniques": []
+       }
+      ],
+      "narrative": "One host downloaded an executable under an image name: ws-sales-02, from a DROP-listed address. The grid holds no record of a start of the file.",
+      "affected_hosts": [
+       "ws-sales-02"
+      ],
+      "mitre_techniques": [
+       "T1105"
+      ],
+      "recommended_actions": [],
+      "confidence": 0.7,
+      "charts": [],
+      "assessment": "suspicious"
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 5,
+     "payload": {
+      "finding_count": 2
+     }
+    }
+   ],
+   "findings_total": 1,
+   "findings_investigated": 1,
+   "finding_investigations": {
+    "0": {
+     "state": "ended",
+     "investigation_id": "01DEMOQJYD4QKXZYF4QBMJ7W5V",
+     "origin": "opened"
+    }
+   }
+  },
+  {
+   "id": "01DEMO53ZM5YP0H3J7MHA2PW5C",
+   "objective": "[lead 7] Investigate 10.20.10.22. The lead formed from a new outbound port and a new process.\nObservations:\n- ws-fin-02 ran certutil.exe with a URL argument for the first time.\n- ws-fin-02 reached cam-lobby on tcp/8000, a port cam-lobby has never served.\nDecide whether these observations together describe malicious activity on this entity. Name what you could not check.\n\nEvidence documents, by observation:\n- ws-fin-02 ran certutil.exe with a URL argument for the first time.: no document ids recorded\n- ws-fin-02 reached cam-lobby on tcp/8000, a port cam-lobby has never served.: no document ids recorded",
+   "objective_hash": "639b8b511f072ba2e564e79c1a45361c",
+   "kind": "lead",
+   "status": "complete",
+   "narrative": "certutil on ws-fin-02 downloaded a file of 410 KB from 198.51.100.61. The grid holds no record of what ran after the download.",
+   "report": {
+    "findings": [
+     {
+      "title": "certutil on ws-fin-02 downloaded a file from an outside address",
+      "detail": "ws-fin-02 ran certutil.exe -urlcache against 198.51.100.61 and saved a file of 410 KB.",
+      "severity": "medium",
+      "category": "threat",
+      "hosts": [
+       "ws-fin-02"
+      ],
+      "citations": [
+       "mTIW8HLlAZUV8pRlzoMg"
+      ],
+      "mitre_techniques": [
+       "T1105"
+      ]
+     },
+     {
+      "title": "The camera port is the new lobby monitor",
+      "detail": "ws-fin-02 opened the stream page of cam-lobby once.",
+      "severity": "info",
+      "category": "observation",
+      "hosts": [],
+      "citations": [
+       "zeek.conn"
+      ],
+      "mitre_techniques": []
+     }
+    ],
+    "narrative": "certutil on ws-fin-02 downloaded a file of 410 KB from 198.51.100.61. The grid holds no record of what ran after the download.",
+    "affected_hosts": [
+     "ws-fin-02"
+    ],
+    "mitre_techniques": [
+     "T1105"
+    ],
+    "recommended_actions": [],
+    "confidence": 0.6,
+    "charts": []
+   },
+   "findings_count": 2,
+   "threat_findings_count": 1,
+   "started_by": "auto-hunt",
+   "starter": "lead",
+   "lead_id": 7,
+   "created_at": "2026-10-22T02:50:00",
+   "finished_at": "2026-10-22T03:04:00",
+   "events": [
+    {
+     "kind": "hunt_started",
+     "sequence": 1,
+     "payload": {
+      "objective": "[lead 7] Investigate 10.20.10.22. The lead formed from a new outbound port and a new process.\nObservations:\n- ws-fin-02 ran certutil.exe with a URL argument for the first time.\n- ws-fin-02 reached cam-lobby on tcp/8000, a port cam-lobby has never served.\nDecide whether these observations together describe malicious activity on this entity. Name what you could not check.\n\nEvidence documents, by observation:\n- ws-fin-02 ran certutil.exe with a URL argument for the first time.: no document ids recorded\n- ws-fin-02 reached cam-lobby on tcp/8000, a port cam-lobby has never served.: no document ids recorded"
+     }
+    },
+    {
+     "kind": "tool_call",
+     "sequence": 2,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "tool_call_id": "call-a2pw5c-1",
+      "args": {
+       "oql": "source.ip:10.20.10.22 AND event.dataset:zeek.http"
+      }
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 3,
+     "payload": {
+      "tool_call_id": "call-a2pw5c-1",
+      "result": {
+       "total": 2,
+       "summary": "certutil fetched a file from 198.51.100.61"
+      }
+     }
+    },
+    {
+     "kind": "hunt_report",
+     "sequence": 4,
+     "payload": {
+      "findings": [
+       {
+        "title": "certutil on ws-fin-02 downloaded a file from an outside address",
+        "detail": "ws-fin-02 ran certutil.exe -urlcache against 198.51.100.61 and saved a file of 410 KB.",
+        "severity": "medium",
+        "category": "threat",
+        "hosts": [
+         "ws-fin-02"
+        ],
+        "citations": [
+         "mTIW8HLlAZUV8pRlzoMg"
+        ],
+        "mitre_techniques": [
+         "T1105"
+        ]
+       },
+       {
+        "title": "The camera port is the new lobby monitor",
+        "detail": "ws-fin-02 opened the stream page of cam-lobby once.",
+        "severity": "info",
+        "category": "observation",
+        "hosts": [],
+        "citations": [
+         "zeek.conn"
+        ],
+        "mitre_techniques": []
+       }
+      ],
+      "narrative": "certutil on ws-fin-02 downloaded a file of 410 KB from 198.51.100.61. The grid holds no record of what ran after the download.",
+      "affected_hosts": [
+       "ws-fin-02"
+      ],
+      "mitre_techniques": [
+       "T1105"
+      ],
+      "recommended_actions": [],
+      "confidence": 0.6,
+      "charts": []
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 5,
+     "payload": {
+      "finding_count": 2
+     }
+    }
+   ],
+   "findings_total": 1,
+   "findings_investigated": 1,
+   "finding_investigations": {
+    "0": {
+     "state": "ended",
+     "investigation_id": "01DEMOJDM1BMQCEXGR30GA5FAB",
+     "origin": "opened"
+    }
+   }
+  },
+  {
+   "id": "01DEMOPM1CRBHKX9QJG97BFTR0",
+   "objective": "[lead 8] Investigate 10.20.10.40. The lead formed from a new process and a new served port.\nObservations:\n- mac-design-01 ran rclone, a file transfer tool, for the first time.\n- mac-design-01 reached prn-02 on tcp/8611, a port prn-02 has never served.\nDecide whether these observations together describe malicious activity on this entity. Name what you could not check.\n\nEvidence documents, by observation:\n- mac-design-01 ran rclone, a file transfer tool, for the first time.: no document ids recorded\n- mac-design-01 reached prn-02 on tcp/8611, a port prn-02 has never served.: no document ids recorded",
+   "objective_hash": "a33c52b7f02e99a1da115cbd8cdc2b31",
+   "kind": "lead",
+   "status": "complete",
+   "narrative": "rclone on mac-design-01 copies the design files to fs01 each hour. The new port on prn-02 is the scan service of the new printer. No threat found.",
+   "report": {
+    "findings": [
+     {
+      "title": "rclone copies design files to fs01",
+      "detail": "The copies run each hour to the share of the design team.",
+      "severity": "info",
+      "category": "observation",
+      "hosts": [
+       "mac-design-01"
+      ],
+      "citations": [
+       "zeek.conn"
+      ],
+      "mitre_techniques": []
+     }
+    ],
+    "narrative": "rclone on mac-design-01 copies the design files to fs01 each hour. The new port on prn-02 is the scan service of the new printer. No threat found.",
+    "affected_hosts": [
+     "mac-design-01"
+    ],
+    "mitre_techniques": [],
+    "recommended_actions": [],
+    "confidence": 0.8,
+    "charts": []
+   },
+   "findings_count": 1,
+   "threat_findings_count": 0,
+   "started_by": "auto-hunt",
+   "starter": "lead",
+   "lead_id": 8,
+   "created_at": "2026-10-19T10:00:00",
+   "finished_at": "2026-10-19T10:09:00",
+   "events": [
+    {
+     "kind": "hunt_started",
+     "sequence": 1,
+     "payload": {
+      "objective": "[lead 8] Investigate 10.20.10.40. The lead formed from a new process and a new served port.\nObservations:\n- mac-design-01 ran rclone, a file transfer tool, for the first time.\n- mac-design-01 reached prn-02 on tcp/8611, a port prn-02 has never served.\nDecide whether these observations together describe malicious activity on this entity. Name what you could not check.\n\nEvidence documents, by observation:\n- mac-design-01 ran rclone, a file transfer tool, for the first time.: no document ids recorded\n- mac-design-01 reached prn-02 on tcp/8611, a port prn-02 has never served.: no document ids recorded"
+     }
+    },
+    {
+     "kind": "tool_call",
+     "sequence": 2,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "tool_call_id": "call-7bftr0-1",
+      "args": {
+       "oql": "source.ip:10.20.10.40 AND event.dataset:zeek.conn"
+      }
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 3,
+     "payload": {
+      "tool_call_id": "call-7bftr0-1",
+      "result": {
+       "total": 48,
+       "summary": "rclone copies design files to fs01 each hour"
+      }
+     }
+    },
+    {
+     "kind": "hunt_report",
+     "sequence": 4,
+     "payload": {
+      "findings": [
+       {
+        "title": "rclone copies design files to fs01",
+        "detail": "The copies run each hour to the share of the design team.",
+        "severity": "info",
+        "category": "observation",
+        "hosts": [
+         "mac-design-01"
+        ],
+        "citations": [
+         "zeek.conn"
+        ],
+        "mitre_techniques": []
+       }
+      ],
+      "narrative": "rclone on mac-design-01 copies the design files to fs01 each hour. The new port on prn-02 is the scan service of the new printer. No threat found.",
+      "affected_hosts": [
+       "mac-design-01"
+      ],
+      "mitre_techniques": [],
+      "recommended_actions": [],
+      "confidence": 0.8,
+      "charts": []
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 5,
+     "payload": {
+      "finding_count": 1
+     }
+    }
+   ],
+   "findings_total": 0,
+   "findings_investigated": 0
+  },
+  {
+   "id": "01DEMOHYN4XHF49P6EH793YMC4",
+   "objective": "[lead 9] Investigate 10.20.10.21. The lead formed from a new outbound port and a new process.\nObservations:\n- ws-mkt-01 ran TeamViewer.exe, a remote administration tool, for the first time.\n- ws-mkt-01 reached prn-02 on tcp/9100 outside office hours.\nDecide whether these observations together describe malicious activity on this entity. Name what you could not check.\n\nEvidence documents, by observation:\n- ws-mkt-01 ran TeamViewer.exe, a remote administration tool, for the first time.: no document ids recorded\n- ws-mkt-01 reached prn-02 on tcp/9100 outside office hours.: no document ids recorded",
+   "objective_hash": "2f75b0c18471a17c1d328d8534542e62",
+   "kind": "lead",
+   "status": "complete",
+   "narrative": "ws-mkt-01 ran a TeamViewer session to an outside address and sent print jobs to prn-02 at night. Each finding has a false positive verdict.",
+   "report": {
+    "findings": [
+     {
+      "title": "TeamViewer session from ws-mkt-01 to an outside address",
+      "detail": "ws-mkt-01 held a TeamViewer session of 38 minutes with 198.51.100.61.",
+      "severity": "medium",
+      "category": "threat",
+      "hosts": [
+       "ws-mkt-01"
+      ],
+      "citations": [
+       "HUfEheGzqzqIgdRJiI9J"
+      ],
+      "mitre_techniques": [
+       "T1219"
+      ]
+     },
+     {
+      "title": "Print jobs from ws-mkt-01 to prn-02 at night",
+      "detail": "ws-mkt-01 sent 4 print jobs of 30 MB each to prn-02 on tcp/9100 at 23:10.",
+      "severity": "low",
+      "category": "threat",
+      "hosts": [
+       "ws-mkt-01",
+       "prn-02"
+      ],
+      "citations": [
+       "PkDtHV6tmFXnMpuy5W5W"
+      ],
+      "mitre_techniques": []
+     }
+    ],
+    "narrative": "ws-mkt-01 ran a TeamViewer session to an outside address and sent print jobs to prn-02 at night. Each finding has a false positive verdict.",
+    "affected_hosts": [
+     "ws-mkt-01",
+     "prn-02"
+    ],
+    "mitre_techniques": [
+     "T1219"
+    ],
+    "recommended_actions": [],
+    "confidence": 0.7,
+    "charts": []
+   },
+   "findings_count": 2,
+   "threat_findings_count": 2,
+   "started_by": "auto-hunt",
+   "starter": "lead",
+   "lead_id": 9,
+   "created_at": "2026-10-22T05:40:00",
+   "finished_at": "2026-10-22T05:56:00",
+   "events": [
+    {
+     "kind": "hunt_started",
+     "sequence": 1,
+     "payload": {
+      "objective": "[lead 9] Investigate 10.20.10.21. The lead formed from a new outbound port and a new process.\nObservations:\n- ws-mkt-01 ran TeamViewer.exe, a remote administration tool, for the first time.\n- ws-mkt-01 reached prn-02 on tcp/9100 outside office hours.\nDecide whether these observations together describe malicious activity on this entity. Name what you could not check.\n\nEvidence documents, by observation:\n- ws-mkt-01 ran TeamViewer.exe, a remote administration tool, for the first time.: no document ids recorded\n- ws-mkt-01 reached prn-02 on tcp/9100 outside office hours.: no document ids recorded"
+     }
+    },
+    {
+     "kind": "tool_call",
+     "sequence": 2,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "tool_call_id": "call-93ymc4-1",
+      "args": {
+       "oql": "source.ip:10.20.10.21 AND destination.port:5938"
+      }
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 3,
+     "payload": {
+      "tool_call_id": "call-93ymc4-1",
+      "result": {
+       "total": 3,
+       "summary": "three sessions to 198.51.100.61:5938"
+      }
+     }
+    },
+    {
+     "kind": "hunt_report",
+     "sequence": 4,
+     "payload": {
+      "findings": [
+       {
+        "title": "TeamViewer session from ws-mkt-01 to an outside address",
+        "detail": "ws-mkt-01 held a TeamViewer session of 38 minutes with 198.51.100.61.",
+        "severity": "medium",
+        "category": "threat",
+        "hosts": [
+         "ws-mkt-01"
+        ],
+        "citations": [
+         "HUfEheGzqzqIgdRJiI9J"
+        ],
+        "mitre_techniques": [
+         "T1219"
+        ]
+       },
+       {
+        "title": "Print jobs from ws-mkt-01 to prn-02 at night",
+        "detail": "ws-mkt-01 sent 4 print jobs of 30 MB each to prn-02 on tcp/9100 at 23:10.",
+        "severity": "low",
+        "category": "threat",
+        "hosts": [
+         "ws-mkt-01",
+         "prn-02"
+        ],
+        "citations": [
+         "PkDtHV6tmFXnMpuy5W5W"
+        ],
+        "mitre_techniques": []
+       }
+      ],
+      "narrative": "ws-mkt-01 ran a TeamViewer session to an outside address and sent print jobs to prn-02 at night. Each finding has a false positive verdict.",
+      "affected_hosts": [
+       "ws-mkt-01",
+       "prn-02"
+      ],
+      "mitre_techniques": [
+       "T1219"
+      ],
+      "recommended_actions": [],
+      "confidence": 0.7,
+      "charts": []
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 5,
+     "payload": {
+      "finding_count": 2
+     }
+    }
+   ],
+   "findings_total": 2,
+   "findings_investigated": 2,
+   "finding_investigations": {
+    "0": {
+     "state": "ended",
+     "investigation_id": "01DEMO3ZZNW0J3KXFY17PKH46Y",
+     "origin": "opened"
+    },
+    "1": {
+     "state": "ended",
+     "investigation_id": "01DEMO41ZG700T2NTAEVPAPT1M",
+     "origin": "opened"
+    }
+   }
+  },
+  {
+   "id": "01DEMO139ACGEER510YV8Q6RSX",
+   "objective": "Read the campaign jump01 against fs01. Look for data that fs01 sent to other internal machines after the PsExec service.",
+   "objective_hash": "77e62dba5e798609bc5b38cac51e2f5b",
+   "kind": "chat",
+   "status": "complete",
+   "narrative": "fs01 sent 3.1 GB over SMB to bkp01 after the PsExec service started.",
+   "report": {
+    "findings": [
+     {
+      "title": "fs01 sent 3.1 GB over SMB to bkp01",
+      "detail": "fs01 wrote 3.1 GB to a share of bkp01 between 01:00 and 01:40.",
+      "severity": "medium",
+      "category": "threat",
+      "hosts": [
+       "fs01",
+       "bkp01"
+      ],
+      "citations": [
+       "nvvCIGKZOLafjqmSOLnE"
+      ],
+      "mitre_techniques": [
+       "T1074"
+      ]
+     }
+    ],
+    "narrative": "fs01 sent 3.1 GB over SMB to bkp01 after the PsExec service started.",
+    "affected_hosts": [
+     "fs01",
+     "bkp01"
+    ],
+    "mitre_techniques": [],
+    "recommended_actions": [],
+    "confidence": 0.6,
+    "charts": []
+   },
+   "findings_count": 1,
+   "threat_findings_count": 1,
+   "started_by": "j.chen",
+   "starter": "analyst",
+   "lead_id": null,
+   "created_at": "2026-10-22T00:00:00",
+   "finished_at": "2026-10-22T00:14:00",
+   "events": [
+    {
+     "kind": "hunt_started",
+     "sequence": 1,
+     "payload": {
+      "objective": "Read the campaign jump01 against fs01. Look for data that fs01 sent to other internal machines after the PsExec service.",
+      "campaign_ids": [
+       1
+      ]
+     }
+    },
+    {
+     "kind": "tool_call",
+     "sequence": 2,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "tool_call_id": "call-8q6rsx-1",
+      "args": {
+       "oql": "source.ip:10.20.0.20 AND destination.port:445"
+      }
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 3,
+     "payload": {
+      "tool_call_id": "call-8q6rsx-1",
+      "result": {
+       "total": 12,
+       "summary": "one large transfer to bkp01"
+      }
+     }
+    },
+    {
+     "kind": "hunt_report",
+     "sequence": 4,
+     "payload": {
+      "findings": [
+       {
+        "title": "fs01 sent 3.1 GB over SMB to bkp01",
+        "detail": "fs01 wrote 3.1 GB to a share of bkp01 between 01:00 and 01:40.",
+        "severity": "medium",
+        "category": "threat",
+        "hosts": [
+         "fs01",
+         "bkp01"
+        ],
+        "citations": [
+         "nvvCIGKZOLafjqmSOLnE"
+        ],
+        "mitre_techniques": [
+         "T1074"
+        ]
+       }
+      ],
+      "narrative": "fs01 sent 3.1 GB over SMB to bkp01 after the PsExec service started.",
+      "affected_hosts": [
+       "fs01",
+       "bkp01"
+      ],
+      "mitre_techniques": [],
+      "recommended_actions": [],
+      "confidence": 0.6,
+      "charts": []
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 5,
+     "payload": {
+      "finding_count": 1
+     }
+    }
+   ],
+   "findings_total": 1,
+   "findings_investigated": 1,
+   "finding_investigations": {
+    "0": {
+     "state": "ended",
+     "investigation_id": "01DEMO9QQAHE2F7JPEPB0FW69J",
+     "origin": "opened"
+    }
+   }
+  },
+  {
+   "id": "01DEMOBGTHASR5P1N2MK4Z89AY",
+   "objective": "Read the campaign jump01 against fs01 for new activity between its machines.",
+   "objective_hash": "faadd9e112f5e7ff8fca200aa227b447",
+   "kind": "campaign",
+   "status": "complete",
+   "narrative": "jump01 ran a remote command on fs01 through WMI six minutes before the PsExec service. The command started a process on fs01.",
+   "report": {
+    "findings": [
+     {
+      "title": "jump01 ran a remote command on fs01",
+      "detail": "jump01 called Win32_Process.Create on fs01 over DCOM. The call returned a process id.",
+      "severity": "high",
+      "category": "threat",
+      "hosts": [
+       "jump01",
+       "fs01"
+      ],
+      "citations": [
+       "lRVDTUpTUZXYMBba1eZp"
+      ],
+      "mitre_techniques": [
+       "T1047"
+      ]
+     }
+    ],
+    "narrative": "jump01 ran a remote command on fs01 through WMI six minutes before the PsExec service. The command started a process on fs01.",
+    "affected_hosts": [
+     "jump01",
+     "fs01"
+    ],
+    "mitre_techniques": [
+     "T1047"
+    ],
+    "recommended_actions": [],
+    "confidence": 0.85,
+    "charts": [],
+    "assessment": "suspicious"
+   },
+   "findings_count": 1,
+   "threat_findings_count": 1,
+   "started_by": "campaign-hunt",
+   "starter": "campaign",
+   "lead_id": null,
+   "created_at": "2026-10-22T03:00:00",
+   "finished_at": "2026-10-22T03:12:00",
+   "events": [
+    {
+     "kind": "hunt_started",
+     "sequence": 1,
+     "payload": {
+      "objective": "Read the campaign jump01 against fs01 for new activity between its machines.",
+      "campaign_ids": [
+       1
+      ]
+     }
+    },
+    {
+     "kind": "tool_call",
+     "sequence": 2,
+     "payload": {
+      "tool_name": "t_query_zeek_logs",
+      "tool_call_id": "call-4z89ay-1",
+      "args": {
+       "src_ip": "10.20.0.50",
+       "log_types": [
+        "dce_rpc"
+       ]
+      }
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 3,
+     "payload": {
+      "tool_call_id": "call-4z89ay-1",
+      "result": {
+       "total": 2,
+       "summary": "a WMI process create on fs01 before the PsExec service"
+      }
+     }
+    },
+    {
+     "kind": "hunt_report",
+     "sequence": 4,
+     "payload": {
+      "findings": [
+       {
+        "title": "jump01 ran a remote command on fs01",
+        "detail": "jump01 called Win32_Process.Create on fs01 over DCOM. The call returned a process id.",
+        "severity": "high",
+        "category": "threat",
+        "hosts": [
+         "jump01",
+         "fs01"
+        ],
+        "citations": [
+         "lRVDTUpTUZXYMBba1eZp"
+        ],
+        "mitre_techniques": [
+         "T1047"
+        ]
+       }
+      ],
+      "narrative": "jump01 ran a remote command on fs01 through WMI six minutes before the PsExec service. The command started a process on fs01.",
+      "affected_hosts": [
+       "jump01",
+       "fs01"
+      ],
+      "mitre_techniques": [
+       "T1047"
+      ],
+      "recommended_actions": [],
+      "confidence": 0.85,
+      "charts": [],
+      "assessment": "suspicious"
+     }
+    },
+    {
+     "kind": "done",
+     "sequence": 5,
+     "payload": {
+      "finding_count": 1
+     }
+    }
+   ],
+   "findings_total": 1,
+   "findings_investigated": 1,
+   "finding_investigations": {
+    "0": {
+     "state": "ended",
+     "investigation_id": "01DEMOBQ2N62896EYNYKJ2NC1M",
+     "origin": "opened"
+    }
+   }
+  },
+  {
+   "id": "01DEMO4P8FY43KKD1CKBR117QS",
+   "objective": "Find logons of svc-backup outside its backup window in the last 2 days.",
+   "objective_hash": "d74db4c901aa1235a08c5ae8201a9f89",
+   "kind": "chat",
+   "status": "complete",
+   "narrative": "Suspicious. svc-backup logged on to fs01 at 01:40 UTC, two hours before its backup window. No record names the process that used the logon.",
+   "report": {
+    "findings": [
+     {
+      "title": "svc-backup logged on to fs01 outside its backup window",
+      "detail": "The logon came from bkp01 at 01:40 UTC. The backup window starts at 03:30 UTC. The account read no file after the logon.",
+      "severity": "low",
+      "category": "observation",
+      "hosts": [
+       "fs01",
+       "bkp01"
+      ],
+      "citations": [
+       "windows.security"
+      ],
+      "mitre_techniques": []
+     }
+    ],
+    "narrative": "Suspicious. svc-backup logged on to fs01 at 01:40 UTC, two hours before its backup window. No record names the process that used the logon.",
+    "affected_hosts": [
+     "fs01",
+     "bkp01"
+    ],
+    "mitre_techniques": [],
+    "recommended_actions": [],
+    "confidence": 0.55,
+    "charts": [],
+    "assessment": "suspicious"
+   },
+   "findings_count": 1,
+   "threat_findings_count": 0,
+   "started_by": "r.patel",
+   "starter": "analyst",
+   "lead_id": null,
+   "created_at": "2026-10-22T08:40:00",
+   "finished_at": "2026-10-22T08:47:00",
+   "events": [
+    {
+     "kind": "hunt_started",
+     "sequence": 1,
+     "payload": {
+      "objective": "Find logons of svc-backup outside its backup window in the last 2 days."
+     }
+    },
+    {
+     "kind": "tool_call",
+     "sequence": 2,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "tool_call_id": "call-r117qs-1",
+      "args": {
+       "oql": "user.name:svc-backup AND event.code:4624"
+      }
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 3,
+     "payload": {
+      "tool_call_id": "call-r117qs-1",
+      "result": {
+       "total": 1,
+       "summary": "one logon of svc-backup on fs01 at 01:40 UTC"
+      }
+     }
+    },
+    {
+     "kind": "hunt_report",
+     "sequence": 4,
+     "payload": {
+      "findings": [
+       {
+        "title": "svc-backup logged on to fs01 outside its backup window",
+        "detail": "The logon came from bkp01 at 01:40 UTC. The backup window starts at 03:30 UTC. The account read no file after the logon.",
+        "severity": "low",
+        "category": "observation",
+        "hosts": [
+         "fs01",
+         "bkp01"
+        ],
+        "citations": [
+         "windows.security"
+        ],
+        "mitre_techniques": []
+       }
+      ],
+      "narrative": "Suspicious. svc-backup logged on to fs01 at 01:40 UTC, two hours before its backup window. No record names the process that used the logon.",
+      "affected_hosts": [
+       "fs01",
+       "bkp01"
+      ],
+      "mitre_techniques": [],
+      "recommended_actions": [],
+      "confidence": 0.55,
+      "charts": [],
+      "assessment": "suspicious"
      }
     },
     {
@@ -38302,6 +42854,129 @@
     "shadow": false,
     "single_signal": false,
     "decisions_json": []
+   },
+   {
+    "id": 7,
+    "status": "promoted",
+    "formed_at": "2026-10-22T02:35:00",
+    "updated_at": "2026-10-22T03:04:00",
+    "entities_json": [
+     [
+      "host",
+      "10.20.10.22"
+     ]
+    ],
+    "kinds_json": [
+     "novel_consumed_port",
+     "novel_process"
+    ],
+    "weight_at_formation": 1.1,
+    "scope_count": 1,
+    "hunt_id": "01DEMO53ZM5YP0H3J7MHA2PW5C",
+    "shadow": false,
+    "single_signal": false,
+    "decisions_json": [
+     {
+      "action": "promoted",
+      "at": "2026-10-22T03:04:00+00:00",
+      "by": "system:hunt",
+      "investigation_id": "01DEMOJDM1BMQCEXGR30GA5FAB",
+      "reason": "finding_verdict",
+      "verdicts": [
+       {
+        "ordinal": 0,
+        "investigation_id": "01DEMOJDM1BMQCEXGR30GA5FAB",
+        "verdict": "needs_more_info",
+        "confidence": 0.45
+       }
+      ],
+      "hunt_id": "01DEMO53ZM5YP0H3J7MHA2PW5C"
+     }
+    ],
+    "investigation_id": "01DEMOJDM1BMQCEXGR30GA5FAB"
+   },
+   {
+    "id": 8,
+    "status": "open",
+    "formed_at": "2026-10-19T09:00:00",
+    "updated_at": "2026-10-22T03:00:00",
+    "entities_json": [
+     [
+      "host",
+      "10.20.10.40"
+     ]
+    ],
+    "kinds_json": [
+     "novel_consumed_port",
+     "novel_process",
+     "novel_served_port"
+    ],
+    "weight_at_formation": 1.6,
+    "scope_count": 1,
+    "hunt_id": null,
+    "shadow": false,
+    "single_signal": false,
+    "decisions_json": [
+     {
+      "action": "closed_by_hunt",
+      "at": "2026-10-19T10:09:00+00:00",
+      "by": "auto-hunt",
+      "reason": "hunt_clean",
+      "hunt_id": "01DEMOPM1CRBHKX9QJG97BFTR0"
+     },
+     {
+      "action": "reopened",
+      "at": "2026-10-22T03:00:00+00:00",
+      "by": "auto-hunt",
+      "reason": "new_type"
+     }
+    ]
+   },
+   {
+    "id": 9,
+    "status": "promoted",
+    "formed_at": "2026-10-22T05:25:00",
+    "updated_at": "2026-10-22T05:56:00",
+    "entities_json": [
+     [
+      "host",
+      "10.20.10.21"
+     ]
+    ],
+    "kinds_json": [
+     "novel_consumed_port",
+     "novel_process"
+    ],
+    "weight_at_formation": 1.1,
+    "scope_count": 1,
+    "hunt_id": "01DEMOHYN4XHF49P6EH793YMC4",
+    "shadow": false,
+    "single_signal": false,
+    "decisions_json": [
+     {
+      "action": "promoted",
+      "at": "2026-10-22T05:56:00+00:00",
+      "by": "system:hunt",
+      "investigation_id": "01DEMO3ZZNW0J3KXFY17PKH46Y",
+      "reason": "finding_verdict",
+      "verdicts": [
+       {
+        "ordinal": 0,
+        "investigation_id": "01DEMO3ZZNW0J3KXFY17PKH46Y",
+        "verdict": "false_positive",
+        "confidence": 0.9
+       },
+       {
+        "ordinal": 1,
+        "investigation_id": "01DEMO41ZG700T2NTAEVPAPT1M",
+        "verdict": "false_positive",
+        "confidence": 0.85
+       }
+      ],
+      "hunt_id": "01DEMOHYN4XHF49P6EH793YMC4"
+     }
+    ],
+    "investigation_id": "01DEMO3ZZNW0J3KXFY17PKH46Y"
    }
   ],
   "entity_observations": [
@@ -39051,6 +43726,246 @@
     "document_ids": [
      "O9oxTp8BwxVkvmc71EWd"
     ]
+   },
+   {
+    "id": 27,
+    "entity_kind": "host",
+    "entity_key": "10.20.10.17",
+    "kind": "off_hours",
+    "spec_id": "profile-activity-outside-measured-hours",
+    "fingerprint": "f236da1eb136e9da8988eca256d0e3c2",
+    "birth_weight": 0.3,
+    "born_at": "2026-10-22T02:00:00",
+    "first_seen_at": "2026-10-22T02:00:00",
+    "observed_at": "2026-10-22T02:00:00",
+    "occurrences": 1,
+    "summary": "ws-ops-01 was active in an hour it has not used in 30 days.",
+    "evidence_json": null,
+    "source": "profile",
+    "shadow": false,
+    "read_at": null,
+    "lead_id": null,
+    "document_ids": null
+   },
+   {
+    "id": 28,
+    "entity_kind": "host",
+    "entity_key": "10.20.0.40",
+    "kind": "off_hours",
+    "spec_id": "profile-activity-outside-measured-hours",
+    "fingerprint": "871006411ac09b6c13f7a540d4770434",
+    "birth_weight": 0.3,
+    "born_at": "2026-10-22T06:00:00",
+    "first_seen_at": "2026-10-22T06:00:00",
+    "observed_at": "2026-10-22T06:00:00",
+    "occurrences": 1,
+    "summary": "scan01 was active in an hour it has not used in 30 days.",
+    "evidence_json": null,
+    "source": "profile",
+    "shadow": false,
+    "read_at": null,
+    "lead_id": null,
+    "document_ids": null
+   },
+   {
+    "id": 29,
+    "entity_kind": "host",
+    "entity_key": "10.20.10.31",
+    "kind": "off_hours",
+    "spec_id": "profile-activity-outside-measured-hours",
+    "fingerprint": "c09ac4f1791ddce52f23a293c5aea2d9",
+    "birth_weight": 0.3,
+    "born_at": "2026-10-22T09:50:00",
+    "first_seen_at": "2026-10-22T09:50:00",
+    "observed_at": "2026-10-22T09:50:00",
+    "occurrences": 1,
+    "summary": "ws-hr-01 was active in an hour it has not used in 30 days.",
+    "evidence_json": null,
+    "source": "profile",
+    "shadow": false,
+    "read_at": null,
+    "lead_id": null,
+    "document_ids": null
+   },
+   {
+    "id": 30,
+    "entity_kind": "host",
+    "entity_key": "10.20.10.21",
+    "kind": "off_hours",
+    "spec_id": "profile-activity-outside-measured-hours",
+    "fingerprint": "0f8cf8896d546d97250729529c95011e",
+    "birth_weight": 0.3,
+    "born_at": "2026-10-22T10:45:00",
+    "first_seen_at": "2026-10-22T10:45:00",
+    "observed_at": "2026-10-22T10:45:00",
+    "occurrences": 1,
+    "summary": "ws-mkt-01 was active in an hour it has not used in 30 days.",
+    "evidence_json": null,
+    "source": "profile",
+    "shadow": true,
+    "read_at": null,
+    "lead_id": null,
+    "document_ids": null
+   },
+   {
+    "id": 31,
+    "entity_kind": "host",
+    "entity_key": "10.20.10.35",
+    "kind": "off_hours",
+    "spec_id": "profile-activity-outside-measured-hours",
+    "fingerprint": "be78a46003fc54d7a6d17e5a77aa7552",
+    "birth_weight": 0.3,
+    "born_at": "2026-10-22T11:35:00",
+    "first_seen_at": "2026-10-22T11:35:00",
+    "observed_at": "2026-10-22T11:35:00",
+    "occurrences": 1,
+    "summary": "ws-eng-05 was active in an hour it has not used in 30 days.",
+    "evidence_json": null,
+    "source": "profile",
+    "shadow": true,
+    "read_at": null,
+    "lead_id": null,
+    "document_ids": null
+   },
+   {
+    "id": 32,
+    "entity_kind": "host",
+    "entity_key": "10.20.10.22",
+    "kind": "novel_process",
+    "spec_id": "prior-workstation-remote-execution-tooling",
+    "fingerprint": "8b769b1ad1632158bfe94ef581ef3941",
+    "birth_weight": 0.6,
+    "born_at": "2026-10-22T02:20:00",
+    "first_seen_at": "2026-10-22T02:20:00",
+    "observed_at": "2026-10-22T02:20:00",
+    "occurrences": 1,
+    "summary": "ws-fin-02 ran certutil.exe with a URL argument for the first time.",
+    "evidence_json": null,
+    "source": "profile",
+    "shadow": false,
+    "read_at": null,
+    "lead_id": 7,
+    "document_ids": null
+   },
+   {
+    "id": 33,
+    "entity_kind": "host",
+    "entity_key": "10.20.10.22",
+    "kind": "novel_consumed_port",
+    "spec_id": "prior-workstation-to-network-device-novel-port",
+    "fingerprint": "8950ebc742a31ee895099f37bdbee9e2",
+    "birth_weight": 0.5,
+    "born_at": "2026-10-22T02:30:00",
+    "first_seen_at": "2026-10-22T02:30:00",
+    "observed_at": "2026-10-22T02:30:00",
+    "occurrences": 1,
+    "summary": "ws-fin-02 reached cam-lobby on tcp/8000, a port cam-lobby has never served.",
+    "evidence_json": null,
+    "source": "profile",
+    "shadow": false,
+    "read_at": null,
+    "lead_id": 7,
+    "document_ids": null
+   },
+   {
+    "id": 34,
+    "entity_kind": "host",
+    "entity_key": "10.20.10.40",
+    "kind": "novel_process",
+    "spec_id": "prior-workstation-remote-execution-tooling",
+    "fingerprint": "f91b88d9b531566cbea2073d4ce1555c",
+    "birth_weight": 0.8,
+    "born_at": "2026-10-19T08:40:00",
+    "first_seen_at": "2026-10-19T08:40:00",
+    "observed_at": "2026-10-19T08:40:00",
+    "occurrences": 1,
+    "summary": "mac-design-01 ran rclone, a file transfer tool, for the first time.",
+    "evidence_json": null,
+    "source": "profile",
+    "shadow": false,
+    "read_at": null,
+    "lead_id": 8,
+    "document_ids": null
+   },
+   {
+    "id": 35,
+    "entity_kind": "host",
+    "entity_key": "10.20.10.40",
+    "kind": "novel_served_port",
+    "spec_id": "prior-workstation-to-network-device-novel-port",
+    "fingerprint": "3b1a01cc87b76d055a6df25c70102c9f",
+    "birth_weight": 0.8,
+    "born_at": "2026-10-19T08:50:00",
+    "first_seen_at": "2026-10-19T08:50:00",
+    "observed_at": "2026-10-19T08:50:00",
+    "occurrences": 1,
+    "summary": "mac-design-01 reached prn-02 on tcp/8611, a port prn-02 has never served.",
+    "evidence_json": null,
+    "source": "profile",
+    "shadow": false,
+    "read_at": null,
+    "lead_id": 8,
+    "document_ids": null
+   },
+   {
+    "id": 36,
+    "entity_kind": "host",
+    "entity_key": "10.20.10.40",
+    "kind": "novel_consumed_port",
+    "spec_id": "prior-server-internet-nonweb-novel-port",
+    "fingerprint": "734b54ad42ab8b1f22f39a906f15b69e",
+    "birth_weight": 0.5,
+    "born_at": "2026-10-22T03:00:00",
+    "first_seen_at": "2026-10-22T03:00:00",
+    "observed_at": "2026-10-22T03:00:00",
+    "occurrences": 1,
+    "summary": "mac-design-01 connected to 198.51.100.44 on tcp/2022, a port it has never used.",
+    "evidence_json": null,
+    "source": "profile",
+    "shadow": false,
+    "read_at": null,
+    "lead_id": 8,
+    "document_ids": null
+   },
+   {
+    "id": 37,
+    "entity_kind": "host",
+    "entity_key": "10.20.10.21",
+    "kind": "novel_process",
+    "spec_id": "prior-workstation-remote-execution-tooling",
+    "fingerprint": "d15049d4cba270ea1134c9cf1a2369cc",
+    "birth_weight": 0.6,
+    "born_at": "2026-10-22T05:10:00",
+    "first_seen_at": "2026-10-22T05:10:00",
+    "observed_at": "2026-10-22T05:10:00",
+    "occurrences": 1,
+    "summary": "ws-mkt-01 ran TeamViewer.exe, a remote administration tool, for the first time.",
+    "evidence_json": null,
+    "source": "profile",
+    "shadow": false,
+    "read_at": null,
+    "lead_id": 9,
+    "document_ids": null
+   },
+   {
+    "id": 38,
+    "entity_kind": "host",
+    "entity_key": "10.20.10.21",
+    "kind": "novel_consumed_port",
+    "spec_id": "prior-workstation-to-network-device-novel-port",
+    "fingerprint": "86e4a37a38cc9b9b2365ddfb074976e6",
+    "birth_weight": 0.5,
+    "born_at": "2026-10-22T05:20:00",
+    "first_seen_at": "2026-10-22T05:20:00",
+    "observed_at": "2026-10-22T05:20:00",
+    "occurrences": 1,
+    "summary": "ws-mkt-01 reached prn-02 on tcp/9100 outside office hours.",
+    "evidence_json": null,
+    "source": "profile",
+    "shadow": false,
+    "read_at": null,
+    "lead_id": 9,
+    "document_ids": null
    }
   ],
   "grid_gaps": [
@@ -39074,6 +43989,16 @@
     "created_at": "2026-10-21T13:10:00",
     "updated_at": "2026-10-21T13:10:00",
     "reason": "The analytic wrote 5 hits in 24 hours. Its daily hit limit is 3."
+   },
+   {
+    "analytic_id": "profile-activity-outside-measured-hours",
+    "tier": "shipped",
+    "status": "shadow",
+    "spec_text": null,
+    "created_by": "r.patel",
+    "created_at": "2026-10-12T12:00:00",
+    "updated_at": "2026-10-22T10:00:00",
+    "reason": "The analytic wrote 5 hits in 24 hours. Its daily hit limit is 4."
    }
   ],
   "analytic_versions": [
@@ -39097,6 +44022,73 @@
         "window_hours": 24,
         "window_start": "2026-10-20T13:10:00Z",
         "window_end": "2026-10-21T13:10:00Z"
+       }
+      ]
+     }
+    }
+   },
+   {
+    "id": 1002,
+    "analytic_id": "profile-activity-outside-measured-hours",
+    "from_status": "live",
+    "to_status": "retired",
+    "who": "r.patel",
+    "at": "2026-10-12T12:00:00",
+    "why": "The analytic fires on each night shift of the operations team.",
+    "spec_before": "id: profile-activity-outside-measured-hours\ntitle: A host is active in an hour it has never used before\ndescription: >\n  Every machine keeps a schedule. A workstation runs while someone uses it. A\n  server runs in its maintenance window. A backup job runs in its slot.\n\n  Activity in an hour a host has never used is not a finding on its own, because\n  people work late. It is a second signal. It turns a lone novel destination\n  into a result worth reading.\n\n  This is the weakest clause in the design. Daylight saving, shift changes and\n  travel all move a host's schedule without an incident. This clause contributes\n  to a lead. It never forms a lead alone.\n\n  A host with no measured active hours does not fire. An empty set means the\n  sweep never saw the host active. That is a coverage gap.\n\nlevel: low\nevaluator: profile\n# The tier 2 budget is one hit per 100 host-days. The seven day production\n# replay of 2026-10-05 read 1.8 hits per 100 host-days for this analytic. On\n# about 130 measured hosts the budget is close to one hit a day. The self-healing\n# hold moves the analytic to shadow past three hits in a day or under a precision\n# of 0.25 on its hunted leads, and an analyst approves it back to live.\nfire_budget_per_day: 3\nprecision_floor: 0.25\nscope_field: host.name\nscope_kind: host\n\nprofile:\n  dimension: active_hours\n  test: outside_active_hours\n\nattack:\n  - T1029\n\nfalse_positives:\n  - A person works late, travels, or works in another timezone. This analytic\n    expects all 3 cases. They are the reason this clause carries the lowest\n    weight.\n  - A daylight saving transition moves every hour on the host by 1. The shift\n    lasts about 2 weeks. The baseline then absorbs it.\n  - An operator schedules a new job. The job establishes its hour within the\n    support window.\n\nreferences:\n  - https://attack.mitre.org/techniques/T1029/\n",
+    "spec_after": "id: profile-activity-outside-measured-hours\ntitle: A host is active in an hour it has never used before\ndescription: >\n  Every machine keeps a schedule. A workstation runs while someone uses it. A\n  server runs in its maintenance window. A backup job runs in its slot.\n\n  Activity in an hour a host has never used is not a finding on its own, because\n  people work late. It is a second signal. It turns a lone novel destination\n  into a result worth reading.\n\n  This is the weakest clause in the design. Daylight saving, shift changes and\n  travel all move a host's schedule without an incident. This clause contributes\n  to a lead. It never forms a lead alone.\n\n  A host with no measured active hours does not fire. An empty set means the\n  sweep never saw the host active. That is a coverage gap.\n\nlevel: low\nevaluator: profile\n# The tier 2 budget is one hit per 100 host-days. The seven day production\n# replay of 2026-10-05 read 1.8 hits per 100 host-days for this analytic. On\n# about 130 measured hosts the budget is close to one hit a day. The self-healing\n# hold moves the analytic to shadow past three hits in a day or under a precision\n# of 0.25 on its hunted leads, and an analyst approves it back to live.\nfire_budget_per_day: 3\nprecision_floor: 0.25\nscope_field: host.name\nscope_kind: host\n\nprofile:\n  dimension: active_hours\n  test: outside_active_hours\n\nattack:\n  - T1029\n\nfalse_positives:\n  - A person works late, travels, or works in another timezone. This analytic\n    expects all 3 cases. They are the reason this clause carries the lowest\n    weight.\n  - A daylight saving transition moves every hour on the host by 1. The shift\n    lasts about 2 weeks. The baseline then absorbs it.\n  - An operator schedules a new job. The job establishes its hour within the\n    support window.\n\nreferences:\n  - https://attack.mitre.org/techniques/T1029/\n",
+    "receipts_json": null
+   },
+   {
+    "id": 1003,
+    "analytic_id": "profile-activity-outside-measured-hours",
+    "from_status": "retired",
+    "to_status": "shadow",
+    "who": "r.patel",
+    "at": "2026-10-13T12:00:00",
+    "why": "Measure the analytic in shadow after the change of the shift plan.",
+    "spec_before": null,
+    "spec_after": null,
+    "receipts_json": null
+   },
+   {
+    "id": 1004,
+    "analytic_id": "profile-activity-outside-measured-hours",
+    "from_status": "shadow",
+    "to_status": "live",
+    "who": "r.patel",
+    "at": "2026-10-20T18:00:00",
+    "why": "The shadow week holds 2 or 3 hits a day.",
+    "spec_before": null,
+    "spec_after": null,
+    "receipts_json": {
+     "receipts": [],
+     "daily_limit": {
+      "value": 4,
+      "by": "r.patel"
+     }
+    }
+   },
+   {
+    "id": 1005,
+    "analytic_id": "profile-activity-outside-measured-hours",
+    "from_status": "live",
+    "to_status": "shadow",
+    "who": "system:self-heal",
+    "at": "2026-10-22T10:00:00",
+    "why": "The analytic wrote 5 hits in 24 hours. Its daily hit limit is 4.",
+    "spec_before": null,
+    "spec_after": null,
+    "receipts_json": {
+     "evidence": {
+      "breaches": [
+       {
+        "rule": "fire_budget",
+        "hits": 5,
+        "budget": 4,
+        "window_hours": 24,
+        "window_start": "2026-10-21T10:00:00Z",
+        "window_end": "2026-10-22T10:00:00Z"
        }
       ]
      }
@@ -39228,6 +44220,17 @@
     "created_at": "2026-10-21T23:00:00"
    }
   ],
+  "detection_override": [
+   {
+    "id": 1,
+    "rule_name": "ET SCAN Nmap Scripting Engine User-Agent Detected (Nmap Scripting Engine)",
+    "action": "mute",
+    "reason": "The vulnerability scanner of the IT team.",
+    "created_by": "j.chen",
+    "created_at": "2026-10-22T09:00:00",
+    "active": true
+   }
+  ],
   "runbook": [
    {
     "id": 1,
@@ -39352,6 +44355,226 @@
      "cluster": 16,
      "already": 0
     }
+   },
+   {
+    "id": 2,
+    "rule_name": "ET INFO Packed Executable Download",
+    "decision": "leave_open",
+    "include_weak": false,
+    "note": "The build server downloads packed tools. Keep the alerts for the audit.",
+    "decided_by": "r.patel",
+    "decided_at": "2026-10-22T02:00:00",
+    "state": "done",
+    "alerts": 0,
+    "failed": 0,
+    "investigations": 0,
+    "acknowledged": 0,
+    "finished_at": "2026-10-22T02:00:00",
+    "ends_at": "2026-11-21T02:00:00",
+    "ended_at": null,
+    "end_cause": null,
+    "ended_by": null,
+    "detail": null
+   }
+  ],
+  "authorized_activity": [
+   {
+    "id": 1,
+    "label": "Penetration test of app01",
+    "note": null,
+    "sources": [
+     {
+      "address": "10.20.10.17",
+      "machine_key": "agent:f61bae0c-e344-5774-98cf-c5780ebfe8d1",
+      "name": "ws-ops-01"
+     }
+    ],
+    "target_address": "10.20.0.21",
+    "target_machine_key": "agent:c850414c-8f18-5a1c-a482-dba01f8fa613",
+    "target_name": "app01",
+    "rule_names": [
+     "ET EXPLOIT Apache Tomcat Manager Default Credentials Login",
+     "ET WEB_SERVER SQL Injection Attempt"
+    ],
+    "rule_class": "exploit_attempt",
+    "source_investigation_id": "01DEMO5F4S9F3TKV6JQNTAE8MT",
+    "starts_at": "2026-10-20T15:00:00",
+    "expires_at": "2026-10-21T04:00:00",
+    "created_by": "r.patel",
+    "created_at": "2026-10-20T17:00:00",
+    "campaign_id": null,
+    "parties": null
+   },
+   {
+    "id": 2,
+    "label": "Penetration test of app01",
+    "note": "The red team retests app01 this week.",
+    "sources": [],
+    "target_address": "",
+    "target_machine_key": null,
+    "target_name": null,
+    "rule_names": [],
+    "rule_class": "",
+    "source_investigation_id": null,
+    "starts_at": "2026-10-20T16:00:00",
+    "expires_at": "2026-10-26T12:00:00",
+    "created_by": "r.patel",
+    "created_at": "2026-10-22T03:00:00",
+    "campaign_id": 2,
+    "parties": [
+     {
+      "machine_key": "agent:f61bae0c-e344-5774-98cf-c5780ebfe8d1",
+      "role": "actor",
+      "name": "ws-ops-01",
+      "addresses": [
+       "10.20.10.17"
+      ]
+     },
+     {
+      "machine_key": "agent:c850414c-8f18-5a1c-a482-dba01f8fa613",
+      "role": "target",
+      "name": "app01",
+      "addresses": [
+       "10.20.0.21"
+      ]
+     }
+    ]
+   }
+  ],
+  "campaigns": [
+   {
+    "id": 1,
+    "status": "withdrawn",
+    "seed_run_id": "01DEMOMN84EQQ566EMY50AFMFS",
+    "title": "jump01 against fs01",
+    "bottom_line": "",
+    "stage": "action",
+    "first_event": "2026-10-20T12:00:00",
+    "last_event": "2026-10-20T12:00:00",
+    "member_count": 1,
+    "detail": {},
+    "built_at": "2026-10-20T12:00:00",
+    "created_at": "2026-10-20T12:00:00"
+   },
+   {
+    "id": 2,
+    "status": "withdrawn",
+    "seed_run_id": "01DEMO5F4S9F3TKV6JQNTAE8MT",
+    "title": "ws-ops-01 against app01",
+    "bottom_line": "",
+    "stage": "access",
+    "first_event": "2026-10-20T12:00:00",
+    "last_event": "2026-10-20T12:00:00",
+    "member_count": 1,
+    "detail": {},
+    "built_at": "2026-10-20T12:00:00",
+    "created_at": "2026-10-20T12:00:00",
+    "decision": "authorized",
+    "decided_at": "2026-10-22T03:00:00",
+    "decided_by": "r.patel",
+    "decision_basis": {
+     "last_event": "2026-10-21T16:00:00",
+     "stage": "access",
+     "parties": [
+      "agent:c850414c-8f18-5a1c-a482-dba01f8fa613",
+      "agent:f61bae0c-e344-5774-98cf-c5780ebfe8d1"
+     ]
+    },
+    "authorization_id": 2
+   },
+   {
+    "id": 3,
+    "status": "withdrawn",
+    "seed_run_id": "01DEMO6QGRPTFQQ8X2EWN2YSBW",
+    "title": "vpn01 against web01",
+    "bottom_line": "",
+    "stage": "attempt",
+    "first_event": "2026-10-20T12:00:00",
+    "last_event": "2026-10-20T12:00:00",
+    "member_count": 1,
+    "detail": {},
+    "built_at": "2026-10-20T12:00:00",
+    "created_at": "2026-10-20T12:00:00",
+    "decision": "closed",
+    "close_reason": "false_positive",
+    "decided_by": "j.chen",
+    "decided_at": "2026-10-22T09:00:00",
+    "decision_note": "The VPN appliance runs a health check against web01.",
+    "decision_basis": {
+     "last_event": "2026-10-22T09:00:00",
+     "stage": "attempt",
+     "parties": [
+      "agent:108c54e9-51e9-5e3d-b54e-7c99b6d1d863",
+      "agent:bf93e6f0-2061-5ac8-9cb8-33327db3f171"
+     ]
+    }
+   }
+  ],
+  "campaign_changes": [
+   {
+    "id": 1,
+    "campaign_id": 1,
+    "type": "formed",
+    "detail": {},
+    "created_at": "2026-10-21T23:00:00"
+   },
+   {
+    "id": 2,
+    "campaign_id": 2,
+    "type": "formed",
+    "detail": {},
+    "created_at": "2026-10-20T17:00:00"
+   },
+   {
+    "id": 3,
+    "campaign_id": 2,
+    "type": "decided",
+    "detail": {
+     "decision": "authorized",
+     "authorizationId": 2,
+     "label": "Penetration test of app01",
+     "by": "r.patel"
+    },
+    "created_at": "2026-10-22T03:00:00"
+   },
+   {
+    "id": 4,
+    "campaign_id": 3,
+    "type": "formed",
+    "detail": {},
+    "created_at": "2026-10-22T06:00:00"
+   },
+   {
+    "id": 5,
+    "campaign_id": 3,
+    "type": "decided",
+    "detail": {
+     "decision": "closed",
+     "reason": "false_positive",
+     "by": "j.chen",
+     "acknowledge": false
+    },
+    "created_at": "2026-10-22T09:00:00"
+   }
+  ],
+  "hunt_answers": [
+   {
+    "id": 1,
+    "hunt_id": "01DEMO139ACGEER510YV8Q6RSX",
+    "subject_type": "campaign",
+    "subject_id": 1,
+    "outcome": "new_activity",
+    "finding_ordinal": 0,
+    "answered_at": "2026-10-22T00:14:00"
+   },
+   {
+    "id": 2,
+    "hunt_id": "01DEMOBGTHASR5P1N2MK4Z89AY",
+    "subject_type": "campaign",
+    "subject_id": 1,
+    "outcome": "new_activity",
+    "finding_ordinal": 0,
+    "answered_at": "2026-10-22T03:12:00"
    }
   ]
  },
@@ -39921,6 +45144,522 @@
     "network": {
      "community_id": "1:rxncUFls9YNzIs+Pgi/Bhdj0lhg=",
      "transport": "tcp"
+    },
+    "host": {
+     "name": "so-sensor-1"
+    },
+    "observer": {
+     "name": "so-sensor-1"
+    }
+   }
+  },
+  {
+   "_index": "logs-suricata.alert-default",
+   "_id": "BK8SVmwbAbHaEgSq57ps",
+   "_source": {
+    "@timestamp": "2026-10-21T06:10:12.493Z",
+    "event": {
+     "kind": "alert",
+     "dataset": "suricata.alert",
+     "module": "suricata",
+     "category": "network",
+     "severity": 3,
+     "severity_label": "high",
+     "acknowledged": false,
+     "escalated": false
+    },
+    "tags": [
+     "alert"
+    ],
+    "rule": {
+     "name": "ET DROP urlhaus.abuse.ch malware distribution URL",
+     "uuid": null,
+     "category": null
+    },
+    "source": {
+     "ip": "10.20.10.26",
+     "port": 50877
+    },
+    "destination": {
+     "ip": "193.42.39.117",
+     "port": 80
+    },
+    "network": {
+     "community_id": "1:ew1TQDjCY48sge4crX4WhN8DBd0=",
+     "transport": "tcp"
+    },
+    "host": {
+     "name": "so-sensor-1"
+    },
+    "observer": {
+     "name": "so-sensor-1"
+    }
+   }
+  },
+  {
+   "_index": "logs-suricata.alert-default",
+   "_id": "DTBy2fmgqM3BAup9FbYj",
+   "_source": {
+    "@timestamp": "2026-09-18T11:50:00.000Z",
+    "event": {
+     "kind": "alert",
+     "dataset": "suricata.alert",
+     "module": "suricata",
+     "category": "network",
+     "severity": 2,
+     "severity_label": "medium",
+     "acknowledged": false,
+     "escalated": false
+    },
+    "tags": [
+     "alert"
+    ],
+    "rule": {
+     "name": "ET INFO DYNAMIC_DNS Query to a *.duckdns .org Domain",
+     "uuid": null,
+     "category": null
+    },
+    "source": {
+     "ip": "10.20.10.31",
+     "port": 53122
+    },
+    "destination": {
+     "ip": "10.20.0.10",
+     "port": 53
+    },
+    "network": {
+     "community_id": "1:i+Ei4lowPCVoDp0POVoPpI+kG3g=",
+     "transport": "udp"
+    },
+    "host": {
+     "name": "so-sensor-1"
+    },
+    "observer": {
+     "name": "so-sensor-1"
+    }
+   }
+  },
+  {
+   "_index": "logs-suricata.alert-default",
+   "_id": "iX0aY8OMjgpi6HSyZljK",
+   "_source": {
+    "@timestamp": "2026-10-12T11:56:00.000Z",
+    "event": {
+     "kind": "alert",
+     "dataset": "suricata.alert",
+     "module": "suricata",
+     "category": "network",
+     "severity": 2,
+     "severity_label": "medium",
+     "acknowledged": false,
+     "escalated": false
+    },
+    "tags": [
+     "alert"
+    ],
+    "rule": {
+     "name": "ET POLICY curl User-Agent Outbound",
+     "uuid": null,
+     "category": null
+    },
+    "source": {
+     "ip": "10.20.0.25",
+     "port": 50357
+    },
+    "destination": {
+     "ip": "198.51.100.150",
+     "port": 80
+    },
+    "network": {
+     "community_id": "1:hsS+0GUQt80WFlFPEqrMd15sxoU=",
+     "transport": "tcp"
+    },
+    "host": {
+     "name": "so-sensor-1"
+    },
+    "observer": {
+     "name": "so-sensor-1"
+    }
+   }
+  },
+  {
+   "_index": "logs-suricata.alert-default",
+   "_id": "8KP8AbHw4eHEjLcpxDD5",
+   "_source": {
+    "@timestamp": "2026-10-21T15:56:00.000Z",
+    "event": {
+     "kind": "alert",
+     "dataset": "suricata.alert",
+     "module": "suricata",
+     "category": "network",
+     "severity": 2,
+     "severity_label": "medium",
+     "acknowledged": false,
+     "escalated": false
+    },
+    "tags": [
+     "alert"
+    ],
+    "rule": {
+     "name": "ET INFO Packed Executable Download",
+     "uuid": null,
+     "category": null
+    },
+    "source": {
+     "ip": "10.20.0.35",
+     "port": 50670
+    },
+    "destination": {
+     "ip": "198.51.100.120",
+     "port": 80
+    },
+    "network": {
+     "community_id": "1:tXhYdiA3ZoXNrK/RRvSS2Etb8os=",
+     "transport": "tcp"
+    },
+    "host": {
+     "name": "so-sensor-1"
+    },
+    "observer": {
+     "name": "so-sensor-1"
+    }
+   }
+  },
+  {
+   "_index": "logs-suricata.alert-default",
+   "_id": "0yUv6WAMg6o2BrM6Gdtu",
+   "_source": {
+    "@timestamp": "2026-10-22T07:56:00.000Z",
+    "event": {
+     "kind": "alert",
+     "dataset": "suricata.alert",
+     "module": "suricata",
+     "category": "network",
+     "severity": 2,
+     "severity_label": "medium",
+     "acknowledged": false,
+     "escalated": false
+    },
+    "tags": [
+     "alert"
+    ],
+    "rule": {
+     "name": "ET SCAN Nmap Scripting Engine User-Agent Detected (Nmap Scripting Engine)",
+     "uuid": null,
+     "category": "Attempted Information Leak"
+    },
+    "source": {
+     "ip": "10.20.0.40",
+     "port": 50200
+    },
+    "destination": {
+     "ip": "10.20.0.30",
+     "port": 80
+    },
+    "network": {
+     "community_id": "1:WMp6Vml7/3bmwPeT8qgjtY7NVVo=",
+     "transport": "tcp"
+    },
+    "host": {
+     "name": "so-sensor-1"
+    },
+    "observer": {
+     "name": "so-sensor-1"
+    }
+   }
+  },
+  {
+   "_index": "logs-suricata.alert-default",
+   "_id": "wBNHh2s4DB1EM2CndVTm",
+   "_source": {
+    "@timestamp": "2026-10-20T16:00:00.000Z",
+    "event": {
+     "kind": "alert",
+     "dataset": "suricata.alert",
+     "module": "suricata",
+     "category": "network",
+     "severity": 3,
+     "severity_label": "high",
+     "acknowledged": false,
+     "escalated": false
+    },
+    "tags": [
+     "alert"
+    ],
+    "rule": {
+     "name": "ET EXPLOIT Apache Tomcat Manager Default Credentials Login",
+     "uuid": null,
+     "category": "Web Application Attack"
+    },
+    "source": {
+     "ip": "10.20.10.17",
+     "port": 51770
+    },
+    "destination": {
+     "ip": "10.20.0.21",
+     "port": 8080
+    },
+    "network": {
+     "community_id": "1:GzDHG0anz2DEBa7Xx8pm285kZC0=",
+     "transport": "tcp"
+    },
+    "host": {
+     "name": "so-sensor-1"
+    },
+    "observer": {
+     "name": "so-sensor-1"
+    }
+   }
+  },
+  {
+   "_index": "logs-suricata.alert-default",
+   "_id": "jDB1CTlIjzjydUDyXWHG",
+   "_source": {
+    "@timestamp": "2026-10-20T22:00:00.000Z",
+    "event": {
+     "kind": "alert",
+     "dataset": "suricata.alert",
+     "module": "suricata",
+     "category": "network",
+     "severity": 3,
+     "severity_label": "high",
+     "acknowledged": false,
+     "escalated": false
+    },
+    "tags": [
+     "alert"
+    ],
+    "rule": {
+     "name": "ET WEB_SERVER SQL Injection Attempt",
+     "uuid": null,
+     "category": "Web Application Attack"
+    },
+    "source": {
+     "ip": "10.20.10.17",
+     "port": 51881
+    },
+    "destination": {
+     "ip": "10.20.0.21",
+     "port": 8080
+    },
+    "network": {
+     "community_id": "1:iIDQIGOGrruMdKBjFVKDjWwF/RQ=",
+     "transport": "tcp"
+    },
+    "host": {
+     "name": "so-sensor-1"
+    },
+    "observer": {
+     "name": "so-sensor-1"
+    }
+   }
+  },
+  {
+   "_index": "logs-suricata.alert-default",
+   "_id": "BrFAqUE5xphNCjf3as4J",
+   "_source": {
+    "@timestamp": "2026-10-21T16:00:00.000Z",
+    "event": {
+     "kind": "alert",
+     "dataset": "suricata.alert",
+     "module": "suricata",
+     "category": "network",
+     "severity": 3,
+     "severity_label": "high",
+     "acknowledged": false,
+     "escalated": false
+    },
+    "tags": [
+     "alert"
+    ],
+    "rule": {
+     "name": "ET WEB_SERVER Tomcat Manager WAR Upload",
+     "uuid": null,
+     "category": "Web Application Attack"
+    },
+    "source": {
+     "ip": "10.20.10.17",
+     "port": 51560
+    },
+    "destination": {
+     "ip": "10.20.0.21",
+     "port": 8080
+    },
+    "network": {
+     "community_id": "1:Tn0ckB8JrSvy5vG42OeGIjbXAbc=",
+     "transport": "tcp"
+    },
+    "host": {
+     "name": "so-sensor-1"
+    },
+    "observer": {
+     "name": "so-sensor-1"
+    }
+   }
+  },
+  {
+   "_index": "logs-suricata.alert-default",
+   "_id": "5yePpRXR01bekZLrFVtN",
+   "_source": {
+    "@timestamp": "2026-10-22T07:00:00.000Z",
+    "event": {
+     "kind": "alert",
+     "dataset": "suricata.alert",
+     "module": "suricata",
+     "category": "network",
+     "severity": 3,
+     "severity_label": "high",
+     "acknowledged": false,
+     "escalated": false
+    },
+    "tags": [
+     "alert"
+    ],
+    "rule": {
+     "name": "ET WEB_SERVER JSP Webshell Command Execution",
+     "uuid": null,
+     "category": "Web Application Attack"
+    },
+    "source": {
+     "ip": "10.20.10.17",
+     "port": 51394
+    },
+    "destination": {
+     "ip": "10.20.0.21",
+     "port": 8080
+    },
+    "network": {
+     "community_id": "1:c7jdlkkvF0lcUGp/HzmRpnu9o1E=",
+     "transport": "tcp"
+    },
+    "host": {
+     "name": "so-sensor-1"
+    },
+    "observer": {
+     "name": "so-sensor-1"
+    }
+   }
+  },
+  {
+   "_index": "logs-suricata.alert-default",
+   "_id": "XvDRLPU7COGGpU1nT4Ug",
+   "_source": {
+    "@timestamp": "2026-10-22T05:00:00.000Z",
+    "event": {
+     "kind": "alert",
+     "dataset": "suricata.alert",
+     "module": "suricata",
+     "category": "network",
+     "severity": 3,
+     "severity_label": "high",
+     "acknowledged": false,
+     "escalated": false
+    },
+    "tags": [
+     "alert"
+    ],
+    "rule": {
+     "name": "ET EXPLOIT Apache Struts OGNL Injection Attempt",
+     "uuid": null,
+     "category": "Web Application Attack"
+    },
+    "source": {
+     "ip": "10.20.0.60",
+     "port": 51230
+    },
+    "destination": {
+     "ip": "10.20.0.30",
+     "port": 8080
+    },
+    "network": {
+     "community_id": "1:UkOfXvZH9+odjNBQ2lCw7lljzYQ=",
+     "transport": "tcp"
+    },
+    "host": {
+     "name": "so-sensor-1"
+    },
+    "observer": {
+     "name": "so-sensor-1"
+    }
+   }
+  },
+  {
+   "_index": "logs-suricata.alert-default",
+   "_id": "KP8NUInJQOwf0XzOJxHY",
+   "_source": {
+    "@timestamp": "2026-10-22T10:52:00.000Z",
+    "event": {
+     "kind": "alert",
+     "dataset": "suricata.alert",
+     "module": "suricata",
+     "category": "network",
+     "severity": 3,
+     "severity_label": "high",
+     "acknowledged": false,
+     "escalated": false
+    },
+    "tags": [
+     "alert"
+    ],
+    "rule": {
+     "name": "ET MALWARE Possible Cobalt Strike Beacon (GET)",
+     "uuid": null,
+     "category": null
+    },
+    "source": {
+     "ip": "10.20.10.35",
+     "port": 50991
+    },
+    "destination": {
+     "ip": "193.29.13.44",
+     "port": 80
+    },
+    "network": {
+     "community_id": "1:I0TFfLB+CHDdEKChpdLqcN8YP6o=",
+     "transport": "tcp"
+    },
+    "host": {
+     "name": "so-sensor-1"
+    },
+    "observer": {
+     "name": "so-sensor-1"
+    }
+   }
+  },
+  {
+   "_index": "logs-suricata.alert-default",
+   "_id": "w0oTctcrIBm23fI4XEli",
+   "_source": {
+    "@timestamp": "2026-10-22T06:57:00.000Z",
+    "event": {
+     "kind": "alert",
+     "dataset": "suricata.alert",
+     "module": "suricata",
+     "category": "network",
+     "severity": 1,
+     "severity_label": "low",
+     "acknowledged": false,
+     "escalated": false
+    },
+    "tags": [
+     "alert"
+    ],
+    "rule": {
+     "name": "ET INFO Observed DNS Query to .cloud TLD",
+     "uuid": null,
+     "category": null
+    },
+    "source": {
+     "ip": "10.20.10.21",
+     "port": 55210
+    },
+    "destination": {
+     "ip": "10.20.0.11",
+     "port": 53
+    },
+    "network": {
+     "community_id": "1:NoAykBw3/YGA+8ehtzOxCqMAcy8=",
+     "transport": "udp"
     },
     "host": {
      "name": "so-sensor-1"
@@ -45279,6 +51018,195 @@
     "zeek": {
      "files": {
       "mime_type": "application/x-dosexec"
+     }
+    }
+   }
+  },
+  {
+   "_index": "logs-zeek.files-default",
+   "_id": "GD69GPWUrQ7ycIzwlT9s",
+   "_source": {
+    "@timestamp": "2026-10-21T05:50:16.493Z",
+    "event": {
+     "dataset": "zeek.files",
+     "module": "zeek",
+     "category": "network"
+    },
+    "source": {
+     "ip": "193.42.39.117",
+     "port": 49731
+    },
+    "destination": {
+     "ip": "10.20.10.26",
+     "port": 80
+    },
+    "network": {
+     "community_id": "1:VQhJAvqroHUTj4hy0VjCrLJ3/cw="
+    },
+    "host": {
+     "name": "so-sensor-1"
+    },
+    "zeek": {
+     "files": {
+      "mime_type": "application/x-dosexec",
+      "filename": "preview.png"
+     }
+    }
+   }
+  },
+  {
+   "_index": "logs-zeek.http-default",
+   "_id": "mTIW8HLlAZUV8pRlzoMg",
+   "_source": {
+    "@timestamp": "2026-10-22T02:15:00.000Z",
+    "event": {
+     "dataset": "zeek.http",
+     "module": "zeek",
+     "category": "network"
+    },
+    "source": {
+     "ip": "10.20.10.22",
+     "port": 49731
+    },
+    "destination": {
+     "ip": "198.51.100.61",
+     "port": 80
+    },
+    "network": {
+     "community_id": "1:pW14NoaHT6bCoY98ronrbjRKg+U="
+    },
+    "host": {
+     "name": "so-sensor-1"
+    },
+    "zeek": {
+     "http": {
+      "uri": "/u/tool.bin",
+      "user_agent": "CertUtil URL Agent"
+     }
+    }
+   }
+  },
+  {
+   "_index": "logs-zeek.conn-default",
+   "_id": "HUfEheGzqzqIgdRJiI9J",
+   "_source": {
+    "@timestamp": "2026-10-22T05:05:00.000Z",
+    "event": {
+     "dataset": "zeek.conn",
+     "module": "zeek",
+     "category": "network"
+    },
+    "source": {
+     "ip": "10.20.10.21",
+     "port": 49731
+    },
+    "destination": {
+     "ip": "198.51.100.61",
+     "port": 5938
+    },
+    "network": {
+     "community_id": "1:wkp9sqfYhkOfOAnoNGoA6WMroZg="
+    },
+    "host": {
+     "name": "so-sensor-1"
+    },
+    "zeek": {
+     "conn": {
+      "duration": 2280.0
+     }
+    }
+   }
+  },
+  {
+   "_index": "logs-zeek.conn-default",
+   "_id": "PkDtHV6tmFXnMpuy5W5W",
+   "_source": {
+    "@timestamp": "2026-10-22T05:10:00.000Z",
+    "event": {
+     "dataset": "zeek.conn",
+     "module": "zeek",
+     "category": "network"
+    },
+    "source": {
+     "ip": "10.20.10.21",
+     "port": 49731
+    },
+    "destination": {
+     "ip": "10.20.30.12",
+     "port": 9100
+    },
+    "network": {
+     "community_id": "1:3WqrRoGSh2mO100gfGihVyRsL+Y="
+    },
+    "host": {
+     "name": "so-sensor-1"
+    },
+    "zeek": {
+     "conn": {
+      "duration": 2280.0
+     }
+    }
+   }
+  },
+  {
+   "_index": "logs-zeek.dce_rpc-default",
+   "_id": "lRVDTUpTUZXYMBba1eZp",
+   "_source": {
+    "@timestamp": "2026-10-21T20:47:56.957Z",
+    "event": {
+     "dataset": "zeek.dce_rpc",
+     "module": "zeek",
+     "category": "network"
+    },
+    "source": {
+     "ip": "10.20.0.50",
+     "port": 49731
+    },
+    "destination": {
+     "ip": "10.20.0.20",
+     "port": 135
+    },
+    "network": {
+     "community_id": "1:bWQdy0/vPatkTBzneDMMeihePnQ="
+    },
+    "host": {
+     "name": "so-sensor-1"
+    },
+    "zeek": {
+     "dce_rpc": {
+      "endpoint": "IWbemServices",
+      "operation": "ExecMethod"
+     }
+    }
+   }
+  },
+  {
+   "_index": "logs-zeek.smb_files-default",
+   "_id": "nvvCIGKZOLafjqmSOLnE",
+   "_source": {
+    "@timestamp": "2026-10-21T23:20:00.000Z",
+    "event": {
+     "dataset": "zeek.smb_files",
+     "module": "zeek",
+     "category": "network"
+    },
+    "source": {
+     "ip": "10.20.0.20",
+     "port": 49731
+    },
+    "destination": {
+     "ip": "10.20.0.25",
+     "port": 445
+    },
+    "network": {
+     "community_id": "1:dNSKsDikn3Cnz5E1v6xvX6QvMYI="
+    },
+    "host": {
+     "name": "so-sensor-1"
+    },
+    "zeek": {
+     "smb_files": {
+      "size": 3100000000
      }
     }
    }

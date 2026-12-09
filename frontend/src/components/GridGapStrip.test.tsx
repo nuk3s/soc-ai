@@ -195,3 +195,44 @@ describe('the grid gap strip', () => {
     expect(getGridGaps).toHaveBeenCalledTimes(1);
   });
 });
+
+// The host page reads the gaps of its window for the Connections rate, and
+// the strip sent the same read a second time (host page speed, 2026-11-24).
+describe('the read of the page', () => {
+  const pageRead = (data: ReturnType<typeof reply> | null, error: Error | null = null) => ({
+    data,
+    loading: false,
+    error,
+    lastUpdated: null,
+    failCount: 0,
+    refetch: () => {},
+  });
+
+  it('states the gaps of the read of the page and sends no read', async () => {
+    render(<GridGapStrip range="7d" read={pageRead(reply([CLOSED]))} />);
+    expect((await screen.findByTestId('grid-gap')).textContent).toBe(CLOSED_TEXT);
+    await settle();
+    expect(getGridGaps).not.toHaveBeenCalled();
+  });
+
+  it('shows nothing when the read of the page failed', async () => {
+    // NEGATIVE CONTROL: a failed read states no gap, as the own read does.
+    render(<GridGapStrip range="7d" read={pageRead(null, new Error('grid down'))} />);
+    await settle();
+    expect(screen.queryByTestId('grid-gap-strip')).toBeNull();
+    expect(getGridGaps).not.toHaveBeenCalled();
+  });
+});
+
+// hunt-f12: amber marks a wait on the analyst. A gap of the grid is a state,
+// so the strip is a neutral note.
+describe('the colour of the strip', () => {
+  it('is a neutral note with no amber', async () => {
+    vi.mocked(getGridGaps).mockResolvedValue(reply([CLOSED]));
+    render(<GridGapStrip range="7d" />);
+    const strip = await screen.findByTestId('grid-gap-strip');
+    expect(strip.className).not.toMatch(/warn/);
+    expect(strip.innerHTML).not.toMatch(/text-warn/);
+    expect(strip.className).toMatch(/border-border-2/);
+  });
+});

@@ -4,7 +4,7 @@
 // machines, the last at 15:08 UTC. Those alerts take the verdict of an
 // earlier investigation and get no investigation of their own. Each surface
 // now states the span to the later of the two times.
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import type { CampaignDetail, CampaignHuntAnswer, CampaignSinceDecision } from '../../lib/api';
@@ -13,7 +13,8 @@ import {
   alertsFoldDetail,
   campaignLaterSentence,
   campaignSpan,
-  eventsFacts,
+  eventsFactRows,
+  factText,
   heldInvestigations,
   lastActivityOf,
   sinceLaterSentence,
@@ -36,6 +37,8 @@ import { HostCampaigns } from './HostCampaigns';
 const LATER = '2026-10-29T15:08:41Z';
 const RULE_ROW = PAIR.rules[0];
 const view = (ui: React.ReactElement) => render(<MemoryRouter>{ui}</MemoryRouter>);
+/** Open the fold that holds the facts of the activity (walk 2026-12-06, objects-w4). */
+const openActivity = () => fireEvent.click(screen.getByRole('button', { name: 'Expand Activity and order of events' }));
 
 describe('the span of a campaign', () => {
   it('ends at the last activity', () => {
@@ -54,6 +57,7 @@ describe('the span of a campaign', () => {
   it('states the later end in the header, the Confirmed threats row and the host page', () => {
     const campaign: CampaignDetail = { ...CAMPAIGN_WAITS, lastActivity: LATER };
     const { unmount } = view(<CampaignView campaign={campaign} />);
+    openActivity();
     expect(screen.getByTestId('campaign-period')).toHaveTextContent(/to 2026-10-29 15:08 UTC$/);
     unmount();
     const row = view(<ThreatCampaignRow c={{ ...THREAT_CAMPAIGN, lastActivity: LATER }} />);
@@ -140,10 +144,11 @@ describe('one count for one fact on the campaign page', () => {
       ],
     };
     expect(alertCounts(events)).toEqual({ confirmedAlerts: 1118, confirmedRules: 8, otherAlerts: 80, otherRules: 2 });
-    expect(eventsFacts(events)).toMatch(/^1,118 alerts of 8 confirmed rules\. soc-ai did not confirm 80 alerts of 2 other rules\. /);
+    expect(eventsFactRows(events).slice(0, 2).map(factText)).toEqual(['1,118 alerts of 8 rules', '80 alerts of 2 other rules']);
     expect(alertsFoldDetail(events)).toBe('8 confirmed rules, 2 other rules');
     view(<CampaignView campaign={{ ...CAMPAIGN_WAITS, events }} />);
-    expect(screen.getByTestId('campaign-facts')).toHaveTextContent('1,118 alerts of 8 confirmed rules.');
+    openActivity();
+    expect(screen.getByTestId('campaign-fact-confirmed')).toHaveTextContent('Confirmed alerts1,118 alerts of 8 rules');
     expect(screen.getByTestId('fold-alerts-detail')).toHaveTextContent('8 confirmed rules, 2 other rules');
   });
 
@@ -151,7 +156,7 @@ describe('one count for one fact on the campaign page', () => {
     // NEGATIVE CONTROL: no other rule, no second count.
     const events = { ...EVENTS, pairs: [pair(ACTOR.machineKey, TARGET.machineKey, { alerts: 47, otherAlerts: 0, rules: [{ ...RULE_ROW, verdict: 'true_positive' as const }] })] };
     expect(alertsFoldDetail(events)).toBe('3 confirmed rules');
-    expect(eventsFacts(events)).not.toContain('did not confirm');
+    expect(eventsFactRows(events).map((r) => r.key)).not.toContain('other');
   });
 
   it('counts the investigations of the authorization line as the fold does', () => {

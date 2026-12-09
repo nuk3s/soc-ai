@@ -271,6 +271,16 @@ class EsSearchResult(BaseModel):
     result whose fields are all present: that zero is a zero on the value.
     """
 
+    sample: dict[str, Any] | None = None
+    """``{"returned", "total", "note"}`` when the hits are a sample, or ``None``.
+
+    Set by a tool on a plain query that returned fewer hits than ``total``.
+    On production the model read 30 hits of 103 records and stated two facts
+    about all 103, and both were false. The note tells the model that a
+    statement about all records needs an aggregation. ``None`` on a complete
+    result and on a ``groupby`` result.
+    """
+
     rewrites: list[str] | None = None
     """Each exact rewrite of the query before the search, or ``None``.
 

@@ -220,3 +220,37 @@ describe('last seen', () => {
     expect(lastSeenOf(null)).toBeNull();
   });
 });
+
+// Review 2026-12-06, shell-f8: the strip repeated the Users panel and, for a
+// window with no connection record, the Volume and Peers panels.
+describe('the strip beside the activity panels', () => {
+  const beside = (a: HostActivity) =>
+    render(
+      <MemoryRouter>
+        <HostKpis ip={IP} services={[]} activity={a} state="ok" range="24h" besidePanels />
+      </MemoryRouter>,
+    );
+
+  it('leaves out the Users card and an empty Connections card', () => {
+    beside(activity({ peers: [], users: [{ name: 'root', events: 3, last_seen: '2026-08-07T08:40:00Z' }] as HostActivity['users'] }));
+    expect(screen.queryByTestId('kpi-users')).toBeNull();
+    expect(screen.queryByTestId('kpi-events')).toBeNull();
+    expect(screen.getByTestId('kpi-alerts')).toBeTruthy();
+    expect(screen.getByTestId('kpi-services')).toBeTruthy();
+  });
+
+  it('keeps a Connections card with records, because it states the rate', () => {
+    // NEGATIVE CONTROL: a window with records keeps the card.
+    beside(activity({ volume: hourly(Array.from({ length: 24 }, () => 10)) }));
+    expect(screen.getByTestId('kpi-events')).toBeTruthy();
+    expect(screen.getByTestId('kpi-events-rate')).toBeTruthy();
+    expect(screen.queryByTestId('kpi-users')).toBeNull();
+  });
+
+  it('keeps every card on a page with no panels', () => {
+    // NEGATIVE CONTROL: the strip alone states each count.
+    kpis(activity({ peers: [] }));
+    expect(screen.getByTestId('kpi-users')).toBeTruthy();
+    expect(screen.getByTestId('kpi-events')).toBeTruthy();
+  });
+});

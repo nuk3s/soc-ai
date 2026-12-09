@@ -45,7 +45,7 @@ import { Hunts, STATUS_COLUMN } from './Hunts';
 
 const ROW: HuntRow = {
   id: 'H1',
-  objective: 'Hunt for hosts beaconing to rare external IPs',
+  objective: 'Hosts beaconing to rare external IPs',
   kind: 'chat',
   status: 'complete',
   findingCount: 4,
@@ -63,7 +63,7 @@ const STATS: HuntStat[] = [
   { label: 'In progress', value: '1', sub: 'running now', tone: 'sigma' },
 ];
 
-function renderHunts(path = '/hunts') {
+function renderHunts(path = '/hunts?tab=hunts') {
   getHuntsMock.mockResolvedValue([ROW]);
   getHuntStatsMock.mockResolvedValue(STATS);
   getHuntTemplatesMock.mockResolvedValue([]);
@@ -86,33 +86,43 @@ const follows = (a: Element, b: Element) =>
 const composer = () => screen.queryByPlaceholderText(/hunt for beaconing to rare external IPs/i);
 
 describe('Hunts page anatomy', () => {
-  // W1: the leads start directly under Needs you. They started 1,977 px down
-  // a 900 px screen, under twelve hits that waited on nobody.
-  it('reads by the work, top to bottom', async () => {
-    renderHunts();
-    await screen.findByText(ROW.objective);
-
+  // W1: the leads started 1,977 px down a 900 px screen, under twelve hits
+  // that waited on nobody. The console has one tab for each job now (design
+  // refresh 2026-11-22), and each tab opens on its first rows.
+  it('opens each tab on the rows of its job, under the header', async () => {
+    const leadsView = renderHunts('/hunts');
+    const leads = await screen.findByTestId('leads-strip');
     const stats = screen.getByTestId('hunt-stats-line');
-    // The confirmed threats come first, above Needs you, with their own
-    // window (review 2026-11-12, ui-hunt 1).
-    const threats = screen.getByTestId('confirmed-threats');
-    const needsYou = screen.getByTestId('needs-you');
-    const hits = document.getElementById('analytic-hits')!;
-    const leads = screen.getByTestId('leads-strip');
-    // The hunt section states what a hunt is, where it used to state that the
-    // list holds agent runs only. One sentence, not two saying one thing.
-    const section = screen.getByTestId('define-hunt');
-    const objectiveHeader = screen.getByText('Objective');
+    const tabs = screen.getByRole('tablist');
+    expect(follows(stats, tabs)).toBe(true);
+    // The leads are the first block under the tabs.
+    expect(screen.getByTestId('hunts-panel-leads').firstElementChild?.contains(leads)).toBe(true);
+    expect(document.getElementById('analytic-hits')).toBeNull();
+    expect(screen.queryByTestId('define-hunt')).toBeNull();
+    // The threats and the queue strip are on the Needs you page.
+    expect(screen.queryByTestId('confirmed-threats')).toBeNull();
+    expect(screen.queryByTestId('needs-you')).toBeNull();
+    expect(getThreatsMock).not.toHaveBeenCalled();
+    leadsView.unmount();
 
-    expect(follows(stats, threats)).toBe(true);
-    expect(follows(threats, needsYou)).toBe(true);
-    expect(screen.getByTestId('confirmed-threats-title').textContent).toBe('Confirmed threats · last 7 days');
-    const since = Date.parse(getThreatsMock.mock.calls[0][0].since);
-    expect(Math.abs(Date.now() - since - 7 * 86_400_000)).toBeLessThan(60_000);
-    expect(follows(needsYou, leads)).toBe(true);
-    expect(follows(leads, hits)).toBe(true);
-    expect(follows(hits, section)).toBe(true);
-    expect(follows(section, objectiveHeader)).toBe(true);
+    const huntsView = renderHunts('/hunts?tab=hunts');
+    await screen.findByText(ROW.objective);
+    // The hunt section lists the hunts, then states what a hunt is: no
+    // explainer comes before the first row (review 2026-12-05, hunt-15).
+    const section = screen.getByTestId('define-hunt');
+    expect(follows(screen.getByRole('tablist'), section)).toBe(true);
+    expect(follows(screen.getByText('Objective'), section)).toBe(true);
+    expect(screen.queryByTestId('leads-strip')).toBeNull();
+    expect(document.getElementById('analytic-hits')).toBeNull();
+    huntsView.unmount();
+
+    renderHunts('/hunts?tab=analytics');
+    await screen.findByTestId('define-analytic');
+    // What the analytics wrote comes before the table of the analytics.
+    const hits = document.getElementById('analytic-hits')!;
+    expect(follows(screen.getByRole('tablist'), hits)).toBe(true);
+    expect(follows(hits, screen.getByTestId('define-analytic'))).toBe(true);
+    expect(screen.queryByTestId('leads-strip')).toBeNull();
   });
 
   // K7: "No threat observed" wrapped onto two lines in a 100 px column. The
@@ -126,7 +136,15 @@ describe('Hunts page anatomy', () => {
     expect(columns[columns.length - 4]).toBe(STATUS_COLUMN);
     // Negative control: the old width is gone.
     expect(STATUS_COLUMN).not.toBe('100px');
-    expect(Number.parseInt(STATUS_COLUMN, 10)).toBeGreaterThanOrEqual(210);
+    // Review 2026-12-05, hunt-13: a floor and a share of the free width. The
+    // long outcome wraps under the dot in a narrow window. Review 2026-12-06,
+    // hunt-w12: the floor is 120 px, so the objective takes the width.
+    // Review 2026-12-06, hunt-x14: the floor is 100 px, and 20 px go to the
+    // tags floor.
+    // Walk 5, hunt-objects-z2: "No threat found" needs 112 px on one line,
+    // so the floor is 120 px. NEGATIVE CONTROL: the floor of 100 px is gone.
+    expect(STATUS_COLUMN).toBe('minmax(120px,1fr)');
+    expect(STATUS_COLUMN).not.toBe('minmax(100px,1fr)');
   });
 
   it('heads the hunt list with the shared toolbar', async () => {
@@ -198,20 +216,76 @@ describe('Hunts list column widths', () => {
 
   // The objective held the chips until 2026-10-07. The chips moved to the
   // tags column and the objective wraps whole, so the floor dropped from
-  // 260px to 170px and the table fits a 1280px window.
-  it('floors the objective at 170px and lets the counters shrink first', async () => {
+  // 260px to 170px and the table fits a 1280px window. The objective shows
+  // its first sentence since 2026-12-06, and the floor is 160px, so the
+  // table fits the card at 1100px (hunt-13).
+  // Review 2026-12-06, hunt-w12: at 1100 px the objective held about 150 px
+  // and wrapped to 12 lines. The floor is 224px, and the floors still sum to
+  // 830px, so the card holds the table at 1100px.
+  // Review 2026-12-06, hunt-x14: the objective floor is 200px, and 24px go
+  // to the tags floor.
+  it('floors the objective at 182px and holds the counters at 64px', async () => {
     renderHunts();
     await screen.findByText(ROW.objective);
     const header = screen.getByText('Objective').parentElement as HTMLElement;
     const template = gridOf(header);
-    expect(template).toContain('minmax(170px, 1fr)');
+    // The objective takes the largest share of the free width (hunt-13).
+    // Walk 5, hunt-objects-z2: the floor is 182px, and 18px go to the status
+    // floor.
+    expect(template).toContain('minmax(182px,3fr)');
+    const floors = Array.from(template.matchAll(/minmax\((\d+)px,[^)]*\)|(\d+)px/g), (m) => Number(m[1] ?? m[2]));
+    const tracks = floors.length;
+    // The floors, the gaps of 10px and the padding of 32px fit 830px.
+    expect(floors.reduce((a, b) => a + b, 0) + (tracks - 1) * 10 + 32).toBeLessThanOrEqual(830);
+    // Each row reads from its first line, as the objective does.
+    const row = screen.getByText(ROW.objective).closest('.grid') as HTMLElement;
+    expect(row.className).toContain('items-start');
+    expect(row.className).not.toContain('items-center');
     // Findings and Hosts carry a floor well under their preferred width, so
     // they are the tracks the browser takes the shortfall from.
-    expect(template).toMatch(/minmax\(52px, 100px\)/);
-    expect(template).toMatch(/minmax\(48px, 90px\)/);
+    // The Findings floor holds its head, so the heads Findings and Hosts do
+    // not touch at 1100 px (review 2026-12-06, hunt-x14).
+    // Walk 5, hunt-objects-z2: Findings and Hosts grew to 100px and 90px for
+    // one digit, and the status track stayed at its floor. Each holds 64px
+    // at most now.
+    const cols = template.split(' ');
+    expect(cols[3]).toBe('64px');
+    expect(cols[4]).toBe('minmax(48px,64px)');
+    // NEGATIVE CONTROL: the wide counter tracks are gone.
+    expect(template).not.toMatch(/minmax\(64px, 100px\)|minmax\(48px, 90px\)/);
     // The row uses the same template as its header. They drifted once.
-    const row = screen.getByText(ROW.objective).closest('.grid') as HTMLElement;
     expect(gridOf(row)).toBe(template);
+  });
+
+  // Review 2026-12-06, hunt-x7 and hunt-x14: at 1100px the tags track held
+  // 54px, and a campaign chip of 133px reached under the row actions. A
+  // wrapped chip needs 89px for its name, so the tags floor is 96px. jsdom
+  // has no layout, so the template and the class of the chip are the check.
+  it('floors the tags track at the width of a wrapped campaign chip', async () => {
+    renderHunts();
+    await screen.findByText(ROW.objective);
+    const header = screen.getByText('Objective').parentElement as HTMLElement;
+    const columns = gridOf(header).split(' ');
+    // Tags, actions: the tags track is second from the end.
+    const tags = columns[columns.length - 2];
+    const floor = Number(/^minmax\((\d+)px,/.exec(tags)?.[1] ?? 0);
+    expect(floor).toBeGreaterThanOrEqual(96);
+    // NEGATIVE CONTROL: the old floor of 52px is gone.
+    expect(tags).not.toBe('minmax(52px,max-content)');
+  });
+
+  // Review 2026-12-07, hunt-y2: each row is its own grid, so a track sized by
+  // content took the width of the chips of its row, and a tagged row stood
+  // 61px left of its heads. No track of the template reads its content.
+  it('sizes no track of the hunt table by its content', async () => {
+    renderHunts();
+    await screen.findByText(ROW.objective);
+    const header = screen.getByText('Objective').parentElement as HTMLElement;
+    const template = gridOf(header);
+    expect(template).not.toMatch(/max-content|min-content|\bauto\b|fit-content/);
+    // NEGATIVE CONTROL: the pattern catches the template of round 5.
+    expect('28px minmax(96px,max-content) 56px').toMatch(/max-content|min-content|\bauto\b|fit-content/);
+    expect(gridOf(screen.getByText(ROW.objective).closest('.grid') as HTMLElement)).toBe(template);
   });
 
   // The mockup reads Objective, Started by, Findings, Hosts, Status, Started:

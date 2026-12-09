@@ -1,7 +1,11 @@
-import { AlertTriangle, CheckCircle2, History, Loader2, Play, ShieldCheck, Square } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Check, Loader2, Play, Square, X } from 'lucide-react';
+import { Button } from '../components/ui/Button';
+import { StateChip, stateTone } from '../components/ui/Chip';
+import { PageHeader } from '../components/ui/PageHeader';
+import { RowButton } from '../components/ui/RowButton';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Panel } from '../components/Panel';
+import { Panel, PanelHeader } from '../components/Panel';
 import { ErrorState } from '../components/States';
 import {
   type Health,
@@ -26,6 +30,8 @@ import type {
   SocVerdict,
 } from '../lib/types';
 import { RelTime } from '../components/RelTime';
+import { pageFrame } from '../components/ui/PageFrame';
+import { usePageScroll } from '../lib/pageScroll';
 
 // ---------------------------------------------------------------------------
 // Backtest — "prove it on my last N days". Point soc-ai at a historical window
@@ -57,12 +63,13 @@ const VERDICT_LABEL: Record<SocVerdict, string> = {
   inconclusive: verdictLabel('inconclusive'),
   no_verdict: 'No verdict',
 };
-const VERDICT_COLOR: Record<SocVerdict, string> = {
-  true_positive: verdictMeta('true_positive').color,
-  false_positive: verdictMeta('false_positive').color,
-  needs_more_info: verdictMeta('needs_more_info').color,
-  inconclusive: verdictMeta('inconclusive').color,
-  no_verdict: verdictMeta('untriaged').color,
+/** The chip tone of each verdict, from the one label table (lib/labels). */
+const VERDICT_TONE: Record<SocVerdict, ReturnType<typeof stateTone>> = {
+  true_positive: stateTone(verdictMeta('true_positive').tone),
+  false_positive: stateTone(verdictMeta('false_positive').tone),
+  needs_more_info: stateTone(verdictMeta('needs_more_info').tone),
+  inconclusive: stateTone(verdictMeta('inconclusive').tone),
+  no_verdict: 'neutral',
 };
 const DISPOSITION_LABEL: Record<HumanDisposition, string> = {
   true_positive: 'Escalated (TP)',
@@ -157,6 +164,8 @@ export function Backtest() {
 
   const running = !!data?.active;
   activeRef.current = running;
+  // The place of the page on Back, as on the other pages (seams Y6).
+  const pageScrollRef = usePageScroll(!loading || !!data);
 
   // The grid and the model gateway, as the header pill reads them. A run
   // against a dead dependency records one failure per alert, so the page
@@ -184,7 +193,7 @@ export function Backtest() {
     }
   }, [confirming]);
   // The stored runs. Read again when a run starts or ends (R5-I10).
-  const runs = useAsync(() => getBacktestRuns(), [reloadKey, running]);
+  const runs = useAsync(() => getBacktestRuns(RUNS_READ), [reloadKey, running]);
   // An older run the operator opened from the list. Null shows the latest.
   const [viewId, setViewId] = useState<string | null>(null);
   const viewed = useAsync<BacktestData | null>(
@@ -265,32 +274,34 @@ export function Backtest() {
   };
 
   return (
-    <div className="px-[22px] pb-[60px] pt-5">
-      {/* page header */}
-      <div data-tour="backtest-header" className="mb-5">
-        <div className="flex items-center gap-2">
-          <History size={19} className="text-accent" />
-          <div className="text-[20px] font-semibold tracking-[-.015em]">Backtest</div>
-        </div>
-        <div className="mt-0.5 max-w-[720px] text-[13px] text-dim">
-          Measure soc-ai on your own alerts. soc-ai replays its triage over a sample of alerts that
-          your analysts already closed in Security Onion. soc-ai then compares its verdicts with
-          the verdicts of your analysts. An escalated alert counts as a true positive. An
-          acknowledged alert counts as a false positive. soc-ai reads Security Onion and writes
-          nothing back.
-        </div>
-      </div>
+    // The frame of every list page (PageFrame): the h1 stands at the y of
+    // the other list pages and of the skeleton of the page (review
+    // 2026-12-06, shell-w2). It stood 4 px lower.
+    <div ref={pageScrollRef} className={pageFrame('list')}>
+      {/* One sentence under the title. The explainer of how a backtest
+          counts is in the fold at the end of the page, because no paragraph
+          comes before the first content (review 2026-12-05, design rule 3). */}
+      <PageHeader
+        title="Backtest"
+        tour="backtest-header"
+        testId="backtest-header"
+        // Line 2 states a fact: the count of the stored backtests and the
+        // time of the newest. The explainer is in the fold at the end of the
+        // page (walk 4, 2026-12-07, shell-y8).
+        sentence={backtestsSentence(runs.data?.runs ?? null)}
+      />
 
       {/* run form */}
-      <Panel className="mb-5 p-4">
-        <div className="mb-3 text-[13px] font-semibold">New backtest</div>
+      <Panel className="mb-6">
+        <PanelHeader title="New backtest" />
+        <div className="p-4">
         <div data-tour="backtest-form" className="flex flex-wrap items-end gap-4">
           <Field label="Window">
             <select
               value={windowDays}
               onChange={(e) => setWindowDays(Number(e.target.value))}
               disabled={running}
-              className="rounded-control border border-border-input bg-bg px-3 py-2 text-[13px] text-text outline-none focus:border-accent disabled:opacity-50"
+              className="h-8 rounded-control border border-border-input bg-bg px-3 text-body font-medium text-text outline-none focus:border-accent disabled:opacity-50"
             >
               {WINDOWS.map((w) => (
                 <option key={w.days} value={w.days}>
@@ -304,7 +315,7 @@ export function Backtest() {
               value={sampleSize}
               onChange={(e) => setSampleSize(Number(e.target.value))}
               disabled={running}
-              className="rounded-control border border-border-input bg-bg px-3 py-2 text-[13px] text-text outline-none focus:border-accent disabled:opacity-50"
+              className="h-8 rounded-control border border-border-input bg-bg px-3 text-body font-medium text-text outline-none focus:border-accent disabled:opacity-50"
             >
               {SAMPLES.map((n) => (
                 <option key={n} value={n}>
@@ -318,7 +329,7 @@ export function Backtest() {
               value={minSeverity}
               onChange={(e) => setMinSeverity(e.target.value)}
               disabled={running}
-              className="rounded-control border border-border-input bg-bg px-3 py-2 text-[13px] text-text outline-none focus:border-accent disabled:opacity-50"
+              className="h-8 rounded-control border border-border-input bg-bg px-3 text-body font-medium text-text outline-none focus:border-accent disabled:opacity-50"
             >
               {SEVERITIES.map((s) => (
                 <option key={s.value} value={s.value}>
@@ -327,23 +338,20 @@ export function Backtest() {
               ))}
             </select>
           </Field>
-          <button
+          <Button
+            variant="primary"
+            size="md"
             ref={runButton}
             onClick={() => setConfirming(true)}
             disabled={starting || running || !!blocked || confirming}
             title={blocked ?? undefined}
-            className="flex items-center gap-1.5 rounded-control bg-accent px-[15px] py-2 text-[13px] font-semibold text-white hover:bg-accent-deep disabled:cursor-not-allowed disabled:opacity-50"
+            icon={starting || running ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
           >
-            {starting || running ? (
-              <Loader2 size={15} className="animate-spin" />
-            ) : (
-              <Play size={15} />
-            )}
             {running ? 'Running' : starting ? 'Starting' : 'Run backtest'}
-          </button>
+          </Button>
         </div>
         {blocked && !running && (
-          <div role="status" className="mt-2.5 text-[12px] text-warn">
+          <div role="status" className="mt-2.5 text-meta text-warn">
             {blocked}
           </div>
         )}
@@ -358,28 +366,24 @@ export function Backtest() {
                 closeConfirm();
               }
             }}
-            className="mt-3 flex flex-wrap items-center gap-2.5 rounded-control border border-border-strong bg-surface-2 px-3 py-2.5"
+            className="mt-3 flex flex-wrap items-center gap-2.5 rounded-control bg-surface-3 px-3 py-2.5"
           >
-            <span className="min-w-[240px] flex-1 text-[12.5px] text-text-2">
+            <span className="min-w-[240px] flex-1 text-body text-text-2">
               {backtestCostText(sampleSize, data?.max_sample, data?.estimate?.seconds_per_alert)}
             </span>
-            <button
+            <Button
+              variant="primary"
               onClick={launch}
               disabled={starting || !!blocked}
-              className="rounded-control bg-accent px-[13px] py-1.5 text-[12px] font-semibold text-white hover:bg-accent-deep disabled:cursor-not-allowed disabled:opacity-50"
             >
               Start backtest
-            </button>
-            <button
-              ref={confirmCancel}
-              onClick={closeConfirm}
-              className="rounded-control border border-border-strong px-[13px] py-1.5 text-[12px] font-semibold text-dim hover:text-text"
-            >
+            </Button>
+            <Button variant="quiet" ref={confirmCancel} onClick={closeConfirm}>
               Cancel
-            </button>
+            </Button>
           </div>
         )}
-        <div className="mt-2.5 text-[11.5px] text-faint">
+        <div className="mt-2.5 text-meta text-faint">
           {[
             'Each sampled alert is one investigation by the model.',
             data?.max_sample
@@ -388,30 +392,31 @@ export function Backtest() {
             'soc-ai samples only the alerts that your analysts closed.',
           ].join(' ')}
         </div>
-        {startError && <div className="mt-2 text-[12px] text-danger">{startError}</div>}
+        {startError && <div className="mt-2 text-meta text-danger">{startError}</div>}
+        </div>
       </Panel>
 
       {/* live progress */}
       {running && data && (
-        <Panel className="mb-5 p-4">
+        <Panel className="mb-6 p-4">
           {sampling ? (
             <div data-testid="backtest-sampling">
-              <div className="mb-1 flex items-center gap-2 text-[13px] font-semibold text-accent">
+              <div className="mb-1 flex items-center gap-2 text-body font-medium text-text">
                 <Loader2 size={15} className="animate-spin" />
                 soc-ai reads Security Onion for the alerts your analysts closed
               </div>
-              <div className="text-[12px] text-dim">
+              <div className="text-meta text-dim">
                 soc-ai has replayed no alert yet. soc-ai still samples the window.
               </div>
             </div>
           ) : (
             <>
-              <div className="mb-2 flex items-center gap-2 text-[13px] font-semibold text-accent">
+              <div className="mb-2 flex items-center gap-2 text-body font-medium text-text">
                 <Loader2 size={15} className="animate-spin" />
                 soc-ai replays {data.total} closed alert{data.total === 1 ? '' : 's'}
               </div>
               <ProgressBar done={data.replayed + data.failed} total={data.total} />
-              <div className="mt-2 text-[12px] text-dim">
+              <div className="mt-2 text-meta text-dim">
                 {data.replayed + data.failed} / {data.total} replayed
                 {data.current && (
                   <span className="text-faint">
@@ -447,10 +452,10 @@ export function Backtest() {
         <div
           data-testid="backtest-refused"
           role="status"
-          className="mb-3 rounded-card border border-border bg-surface-2 px-4 py-3 text-[12px]"
+          className="mb-4 text-meta"
         >
           <div className="mb-1 flex items-center gap-1.5 font-semibold text-warn">
-            <AlertTriangle size={13} /> The last backtest attempt did not run
+            <AlertTriangle size={13} aria-hidden /> The last backtest attempt did not run
           </div>
           <div className="text-text-2">{data.refused.hint}</div>
           {storedRun && (
@@ -463,7 +468,7 @@ export function Backtest() {
       {!running && storedRun && data?.note && (
         <div
           data-testid="backtest-note"
-          className="mb-3 rounded-card border border-border bg-surface-2 px-4 py-2.5 text-[12px] text-warn"
+          className="mb-4 text-meta text-text-2"
         >
           {data.note}
         </div>
@@ -481,19 +486,14 @@ export function Backtest() {
       {/* results / errors / empty */}
       {viewing ? (
         <div data-testid="backtest-viewed">
-          <div className="mb-3 flex flex-wrap items-center gap-2.5 rounded-card border border-border bg-surface-2 px-4 py-2.5 text-[12px] text-text-2">
+          <div className="mb-4 flex flex-wrap items-center gap-2.5 text-meta text-text-2">
             <span className="flex-1">
               This is an earlier run.{' '}
               {viewed.data?.finished_at
                 ? `It finished at ${absTime(viewed.data.finished_at)}.`
                 : ''}
             </span>
-            <button
-              onClick={() => setViewId(null)}
-              className="rounded-control border border-border-strong px-[11px] py-1 text-[11.5px] font-semibold text-dim hover:text-text"
-            >
-              Show the latest run
-            </button>
+            <Button onClick={() => setViewId(null)}>Show the latest run</Button>
           </div>
           {viewed.error ? (
             <ErrorState error={viewed.error} onRetry={viewed.refetch} />
@@ -504,7 +504,7 @@ export function Backtest() {
           ) : viewed.data?.status === 'cancelled' ? (
             <CancelledRun data={viewed.data} />
           ) : viewed.data ? (
-            <Panel className="p-6 text-center text-[13px] text-faint">
+            <Panel className="p-6 text-center text-body text-faint">
               This run has no result yet.
             </Panel>
           ) : null}
@@ -519,7 +519,7 @@ export function Backtest() {
         <CancelledRun data={data} />
       ) : !running && !loading ? (
         <div data-testid="backtest-empty">
-          <Panel className="p-8 text-center text-[13px] text-faint">
+          <Panel className="p-8 text-center text-body text-faint">
             {data?.refused
               ? 'soc-ai has no earlier backtest result.'
               : data?.note
@@ -528,6 +528,20 @@ export function Backtest() {
           </Panel>
         </div>
       ) : null}
+
+      {/* The explainer, closed, at the end of the page (design rule 3). */}
+      <details data-testid="backtest-explainer" className="mt-6 text-body text-dim">
+        <summary className="cursor-pointer text-meta font-medium text-dim hover:text-text">
+          How a backtest measures soc-ai
+        </summary>
+        <p className="mt-2 max-w-[80ch]">
+          Measure soc-ai on your own alerts. soc-ai replays its triage over a sample of alerts that
+          your analysts already closed in Security Onion. soc-ai then compares its verdicts with
+          the verdicts of your analysts. An escalated alert counts as a true positive. An
+          acknowledged alert counts as a false positive. soc-ai reads Security Onion and writes
+          nothing back.
+        </p>
+      </details>
     </div>
   );
 }
@@ -537,7 +551,7 @@ export function Backtest() {
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="flex flex-col gap-1">
-      <span className="text-[11px] uppercase tracking-[.05em] text-dim">{label}</span>
+      <span className="text-meta font-medium text-dim">{label}</span>
       {children}
     </label>
   );
@@ -551,6 +565,20 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
  * disagreement — "soc-ai disagrees with human analysts 90% of the time" when the
  * truth was the sensor was blind for 18 of 20 replays. Those runs now land as
  * `error` and stop here: the coverage is stated, the score is not. */
+/** The number of stored backtests that the page reads at most. */
+const RUNS_READ = 20;
+
+/** Line 2 of the header: the count of the stored backtests. The read holds
+ *  the newest 20 at most. The time of the newest is in the report line and
+ *  in Past runs, so the header does not state it a third time. Before a read
+ *  that succeeded, the line names the page. */
+export function backtestsSentence(runs: BacktestRunSummary[] | null): string {
+  if (!runs) return 'soc-ai compares its verdicts with the verdicts of your analysts.';
+  if (runs.length === 0) return 'No backtest yet.';
+  if (runs.length >= RUNS_READ) return `${RUNS_READ} or more stored backtests.`;
+  return `${runs.length} stored backtest${runs.length === 1 ? '' : 's'}.`;
+}
+
 /** The stored runs, newest first (R5-I10). Each row opens its report. */
 function PastRuns({
   runs,
@@ -562,32 +590,40 @@ function PastRuns({
   onOpen: (id: string) => void;
 }) {
   return (
-    <Panel className="mb-5">
-      <div className="border-b border-border px-4 py-3 text-[13px] font-semibold">Past runs</div>
+    <Panel className="mb-6">
+      <PanelHeader title="Past runs" count={runs.length} />
       <ul data-testid="backtest-runs" data-tour="backtest-runs" className="max-h-[260px] overflow-y-auto">
         {runs.map((r) => {
           const shown = r.backtest_id === shownId;
           const when = r.finished_at ?? r.started_at;
           return (
-            <li
-              key={r.backtest_id}
-              className={`flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2 text-[12px] last:border-0 ${shown ? 'bg-surface-2' : ''}`}
-            >
-              {when ? <UtcTime className="min-w-[150px] text-text-2" iso={when} /> : <span className="min-w-[150px] text-text-2">No date</span>}
-              <span className="text-dim">
-                {r.listed ? 'Listed alerts' : r.window_days ? `${r.window_days}-day window` : ''}
-              </span>
-              <span className="text-dim">
-                {r.sampled ?? 0} alert{r.sampled === 1 ? '' : 's'}
-              </span>
-              <span className="flex-1 font-semibold text-text-2">{runScore(r)}</span>
-              <button
+            // The whole row opens its run, and the run on screen wears the
+            // selection tint. A bare "Open" or "Shown" at the far right had
+            // no look of a control (review 2026-12-06, shell-w15).
+            <li key={r.backtest_id} className="border-b border-border-2 last:border-0">
+              <RowButton
+                data-testid="backtest-run-row"
                 onClick={() => onOpen(r.backtest_id)}
-                disabled={shown}
-                className="rounded-control border border-border-strong px-[11px] py-1 text-[11.5px] font-semibold text-dim hover:text-text disabled:cursor-default disabled:opacity-60"
+                current={shown}
+                className="flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-meta"
               >
-                {shown ? 'Shown' : 'Open'}
-              </button>
+                {when ? <UtcTime className="min-w-[150px] text-text-2" iso={when} /> : <span className="min-w-[150px] text-text-2">No date</span>}
+                <span className="text-dim">
+                  {r.listed ? 'Listed alerts' : r.window_days ? `${r.window_days}-day window` : ''}
+                </span>
+                <span className="text-dim">
+                  {r.sampled ?? 0} alert{r.sampled === 1 ? '' : 's'}
+                </span>
+                <span className="flex-1 font-medium text-text-2">{runScore(r)}</span>
+                {shown ? (
+                  <span className="text-dim">Shown</span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 font-medium text-accent group-hover:underline">
+                    Open
+                    <ArrowRight size={12} aria-hidden className="flex-none" />
+                  </span>
+                )}
+              </RowButton>
             </li>
           );
         })}
@@ -629,7 +665,7 @@ function CancelControl({
 }) {
   if (pending) {
     return (
-      <div role="status" className="mt-2.5 flex items-center gap-1.5 text-[12px] text-warn">
+      <div role="status" className="mt-2.5 flex items-center gap-1.5 text-meta text-dim">
         <Loader2 size={13} className="animate-spin" />
         soc-ai stops the backtest after the current alert.
       </div>
@@ -648,39 +684,26 @@ function CancelControl({
               onKeep();
             }
           }}
-          className="flex flex-wrap items-center gap-2.5 rounded-control border border-border-strong bg-surface-2 px-3 py-2.5"
+          className="flex flex-wrap items-center gap-2.5 rounded-control bg-surface-3 px-3 py-2.5"
         >
-          <span className="min-w-[240px] flex-1 text-[12.5px] text-text-2">
+          <span className="min-w-[240px] flex-1 text-body text-text-2">
             Stop the backtest after the current alert. soc-ai keeps the {finished} result
             {finished === 1 ? '' : 's'} so far.
           </span>
-          <button
-            autoFocus
-            onClick={onConfirm}
-            disabled={sending}
-            className="rounded-control border border-warn px-[13px] py-1.5 text-[12px] font-semibold text-warn hover:bg-[rgba(245,166,35,.1)] disabled:cursor-not-allowed disabled:opacity-50"
-          >
+          <Button autoFocus onClick={onConfirm} loading={sending}>
             Stop the backtest
-          </button>
-          <button
-            onClick={onKeep}
-            className="rounded-control border border-border-strong px-[13px] py-1.5 text-[12px] font-semibold text-dim hover:text-text"
-          >
+          </Button>
+          <Button variant="quiet" onClick={onKeep}>
             Keep running
-          </button>
+          </Button>
         </div>
       ) : (
-        <button
-          onClick={onOpen}
-          disabled={sending}
-          className="flex items-center gap-1.5 rounded-control border border-border-strong px-[11px] py-1 text-[11.5px] font-semibold text-dim hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <Square size={11} />
+        <Button onClick={onOpen} disabled={sending} icon={<Square size={12} />}>
           Cancel backtest
-        </button>
+        </Button>
       )}
       {error && (
-        <div role="alert" className="mt-1.5 text-[12px] text-danger">
+        <div role="alert" className="mt-1.5 text-meta text-danger">
           {error}
         </div>
       )}
@@ -698,14 +721,14 @@ function CancelledRun({ data }: { data: BacktestData }) {
   const scored = !!r && r.rows.length > 0 && decided > 0 && !r.completion?.degraded;
   return (
     <div data-testid="backtest-cancelled">
-      <div className="mb-3 flex items-center gap-1.5 rounded-card border border-border bg-surface-2 px-4 py-2.5 text-[12px] font-semibold text-warn">
-        <Square size={12} />
+      <div className="mb-4 flex items-center gap-1.5 text-meta font-medium text-text-2">
+        <Square size={12} aria-hidden className="text-dim" />
         Cancelled after {after} of {of} alerts.
       </div>
       {scored ? (
         <Results data={data} />
       ) : (
-        <Panel className="p-6 text-center text-[13px] text-faint">
+        <Panel className="p-6 text-center text-body text-faint">
           {after === 0
             ? 'There is no score to report. No alert finished before the cancel.'
             : `There is no score to report. Only ${decided} of ${after} finished replays produced a verdict.`}
@@ -719,12 +742,12 @@ function InterruptedRun({ data }: { data: BacktestData }) {
   const c = data.results?.completion;
   return (
     <div data-testid="backtest-interrupted">
-      <Panel className="p-6 text-center text-[13px] text-danger">
+      <Panel className="p-6 text-center text-body text-danger">
         {c
           ? `This backtest stopped early. Only ${c.decided} of ${c.total} replays produced a verdict.`
           : 'The last backtest did not finish. Check the service logs. Run the backtest again.'}
         {c && (
-          <div className="mt-1.5 text-[12px] text-faint">
+          <div className="mt-1.5 text-meta text-faint">
             soc-ai could not replay the remaining {c.no_verdict}. There is no score to report.
             This is an infrastructure result. Check the grid. Run the backtest again.
           </div>
@@ -760,7 +783,7 @@ function Results({ data }: { data: BacktestData }) {
       {/* When this backtest actually ran — without it the results read as
           current no matter how stale they are (dogfood 2026-07-15). */}
       {data.finished_at && (
-        <div className="mb-3 text-[12px] text-faint" data-testid="backtest-ran-at">
+        <div className="mb-3 text-meta text-faint" data-testid="backtest-ran-at">
           Ran <RelTime iso={data.finished_at} />, at <UtcTime iso={data.finished_at} />
         </div>
       )}
@@ -769,7 +792,7 @@ function Results({ data }: { data: BacktestData }) {
       {r.completion && r.completion.no_verdict > 0 && (
         <div
           data-testid="backtest-partial-coverage"
-          className="mb-3 rounded-card border border-border bg-surface-2 px-4 py-2.5 text-[12px] text-warn"
+          className="mb-4 max-w-[80ch] text-meta text-text-2"
         >
           soc-ai replayed {r.completion.decided} of {r.completion.total} sampled alerts. The
           other {r.completion.no_verdict} produced no verdict. The rates below exclude them. They
@@ -778,13 +801,12 @@ function Results({ data }: { data: BacktestData }) {
       )}
 
       {/* headline metric cards */}
-      <div data-tour="backtest-figures" className="mb-5 grid grid-cols-1 gap-3 md:grid-cols-3">
+      <div data-tour="backtest-figures" className="mb-6 grid grid-cols-1 gap-6 md:grid-cols-3">
         {noEscalated ? (
           <MetricCard
             label="Agreement with analysts"
             value="Not measurable"
             sub="No escalated alert in the window. Agreement is not measurable."
-            color="#8b94a3"
             small
           />
         ) : (
@@ -792,7 +814,6 @@ function Results({ data }: { data: BacktestData }) {
             label="Agreement with analysts"
             value={pct(m.agreement_rate)}
             sub={`${m.counts.agreements} of ${m.counts.decided ?? m.counts.total} replayed verdicts matched the analyst verdict`}
-            color="#4b8bf5"
           />
         )}
         {/* An agreement figure. Auto-acknowledge also needs the confidence
@@ -803,74 +824,77 @@ function Results({ data }: { data: BacktestData }) {
           label="False-positive agreement"
           value={pct(fpAgreement(m))}
           sub={`soc-ai called ${m.counts.fp_cleared} of ${m.counts.human_fp_decided ?? m.counts.human_fp} acknowledged alerts a false positive.`}
-          color="#3fb950"
         />
         <MissedTpCard missed={missed} humanTp={m.counts.human_tp} rows={r.missed_tp_rows} />
       </div>
 
       {/* confusion matrix */}
-      <Panel className="mb-5 p-4">
-        <div className="mb-3 text-[13px] font-semibold">Confusion matrix</div>
-        <ConfusionTable confusion={r.confusion} />
-        {m.n_needs_more_info > 0 && (
-          <div className="mt-2 text-[11.5px] text-faint">
-            soc-ai returned {VERDICT_LABEL.needs_more_info} on {m.n_needs_more_info} alert
-            {m.n_needs_more_info === 1 ? '' : 's'}. Each one counts as a non-match.
-          </div>
-        )}
+      <Panel className="mb-6">
+        <PanelHeader title="Confusion matrix" />
+        <div className="p-4">
+          <ConfusionTable confusion={r.confusion} />
+          {m.n_needs_more_info > 0 && (
+            <div className="mt-2 text-meta text-faint">
+              soc-ai returned {VERDICT_LABEL.needs_more_info} on {m.n_needs_more_info} alert
+              {m.n_needs_more_info === 1 ? '' : 's'}. Each one counts as a non-match.
+            </div>
+          )}
+        </div>
       </Panel>
 
       {/* per-alert table */}
       <Panel className="mb-4">
-        <div className="border-b border-border px-4 py-3 text-[13px] font-semibold">
-          Per-alert comparison
-          <span className="ml-2 text-[12px] font-normal text-dim">
-            {data.requested != null && data.requested !== data.sampled
-              ? `${data.requested} requested · `
-              : ''}
-            {data.sampled} replayed · window {data.params?.window_days}d
-            {data.params?.min_severity ? ` · ≥ ${data.params.min_severity}` : ''}
-          </span>
-          {data.skipped_reason && (
-            <div data-testid="backtest-skipped" className="mt-1 text-[11.5px] font-normal text-faint">
-              {data.skipped_reason}
-            </div>
-          )}
-        </div>
+        <PanelHeader
+          title="Per-alert comparison"
+          note={
+            <>
+              {data.requested != null && data.requested !== data.sampled ? `${data.requested} requested · ` : ''}
+              {data.sampled} replayed · window {data.params?.window_days}d
+              {data.params?.min_severity ? ` · ≥ ${data.params.min_severity}` : ''}
+            </>
+          }
+          // The reason of a skip sits under the head, above the divider.
+          divider={!data.skipped_reason}
+        />
+        {data.skipped_reason && (
+          <div data-testid="backtest-skipped" className="-mt-1 border-b border-border px-4 pb-2.5 text-meta text-faint">
+            {data.skipped_reason}
+          </div>
+        )}
         <RowsTable rows={r.rows} />
       </Panel>
 
       {/* proxy caveat */}
-      <div className="rounded-card border border-border bg-surface-2 px-4 py-3 text-[11.5px] leading-relaxed text-faint">
-        <span className="font-semibold text-dim">How soc-ai derives ground truth:</span> {r.caveat}
-      </div>
+      <p className="max-w-[80ch] text-meta text-faint">
+        <span className="font-medium text-dim">How soc-ai derives ground truth:</span> {r.caveat}
+      </p>
     </>
   );
 }
 
+/** One figure of the report: a label in sentence case, the number in mono,
+ *  and one dim sentence. A plain number is neutral (design system colour
+ *  roles). A figure that cannot be measured is dim words. */
 function MetricCard({
   label,
   value,
   sub,
-  color,
   small = false,
 }: {
   label: string;
   value: string;
   sub: string;
-  color: string;
   small?: boolean;
 }) {
   return (
-    <Panel className="px-4 py-3.5">
-      <div className="text-[11px] uppercase tracking-[.05em] text-dim">{label}</div>
+    <Panel className="px-4 py-4">
+      <div className="text-meta font-medium text-dim">{label}</div>
       <div
-        className={`mt-1 font-semibold tabular-nums ${small ? 'text-[20px] leading-[45px]' : 'text-[30px]'}`}
-        style={{ color }}
+        className={`mt-1 font-semibold ${small ? 'text-title text-dim' : 'font-mono text-numeral tabular-nums text-text'}`}
       >
         {value}
       </div>
-      <div className="mt-1 text-[11.5px] text-faint">{sub}</div>
+      <div className="mt-1 text-meta text-faint">{sub}</div>
     </Panel>
   );
 }
@@ -892,35 +916,29 @@ function MissedTpCard({
         label="Missed true positives"
         value="Not measurable"
         sub="No escalated alert in the window. soc-ai had no true positive to miss."
-        color="#8b94a3"
         small
       />
     );
   }
+  // The one figure with a state: a missed true positive is a threat that
+  // soc-ai would have closed, so the number is red and a threat chip names
+  // it. A zero states its fact twice at most: the numeral and the sentence
+  // (review 2026-12-05, shell-r4: a green "None missed" chip made three). The
+  // card keeps the frame of the other two (one border depth).
   const safe = missed === 0;
-  const color = safe ? '#3fb950' : '#f04438';
-  const bg = safe ? 'rgba(63,185,80,.07)' : 'rgba(240,68,56,.08)';
-  const border = safe ? 'rgba(63,185,80,.32)' : 'rgba(240,68,56,.40)';
   return (
-    <div
-      className="rounded-panel border px-4 py-3.5"
-      style={{ background: bg, borderColor: border }}
-    >
-      <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-[.05em]" style={{ color }}>
-        {safe ? <ShieldCheck size={13} /> : <AlertTriangle size={13} />}
-        Missed true positives
-      </div>
-      <div className="mt-1 flex items-baseline gap-2">
-        <div className="text-[30px] font-semibold tabular-nums" style={{ color }}>
+    <Panel className="px-4 py-4">
+      <div className="flex items-center gap-1.5 text-meta font-medium text-dim">Missed true positives</div>
+      <div className="mt-1 flex items-center gap-2">
+        <div
+          data-testid="missed-tp-count"
+          className={`font-mono text-numeral font-semibold tabular-nums ${safe ? 'text-text' : 'text-danger'}`}
+        >
           {missed}
         </div>
-        {safe && (
-          <span className="flex items-center gap-1 text-[12px] font-semibold text-success">
-            <CheckCircle2 size={13} /> none missed
-          </span>
-        )}
+        {!safe && <StateChip tone="threat">Threat missed</StateChip>}
       </div>
-      <div className="mt-1 text-[11.5px]" style={{ color: safe ? '#7ea88a' : '#e88' }}>
+      <div className={`mt-1 text-meta ${safe ? 'text-faint' : 'text-text-2'}`}>
         {safe
           ? humanTp === 1
             ? 'soc-ai did not call the one escalated alert a false positive.'
@@ -928,7 +946,7 @@ function MissedTpCard({
           : `soc-ai called ${missed} escalated alert${missed === 1 ? '' : 's'} a false positive. A missed true positive is the most serious error.`}
       </div>
       {!safe && rows.length > 0 && (
-        <ul className="mt-2 space-y-0.5 text-[11.5px]" style={{ color: '#e88' }}>
+        <ul className="mt-2 space-y-0.5 text-meta text-text-2">
           {rows.slice(0, 4).map((row) => (
             <li key={row.alert_id} className="break-words" title={row.rule_name || row.alert_id}>
               • {row.rule_name || row.alert_id}
@@ -937,7 +955,7 @@ function MissedTpCard({
           {rows.length > 4 && <li className="text-faint">+ {rows.length - 4} more</li>}
         </ul>
       )}
-    </div>
+    </Panel>
   );
 }
 
@@ -945,12 +963,14 @@ function ConfusionTable({ confusion }: { confusion: BacktestConfusion }) {
   const dispositions: HumanDisposition[] = ['true_positive', 'false_positive'];
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[520px] border-collapse text-[12.5px]">
+      <table className="w-full min-w-[520px] border-collapse text-body">
         <thead>
-          <tr className="text-dim">
-            <th className="px-2 py-1.5 text-left font-semibold">Analyst ↓ / soc-ai →</th>
+          {/* A column head is a caps label, as in the table of the alerts
+              below (review 2026-12-06, shell S2). */}
+          <tr>
+            <th className="label-caps px-2 py-1.5 text-left">Analyst ↓ / soc-ai →</th>
             {SOC_ORDER.map((v) => (
-              <th key={v} className="px-2 py-1.5 text-right font-semibold" style={{ color: VERDICT_COLOR[v] }}>
+              <th key={v} className="label-caps px-2 py-1.5 text-right">
                 {VERDICT_LABEL[v]}
               </th>
             ))}
@@ -958,8 +978,8 @@ function ConfusionTable({ confusion }: { confusion: BacktestConfusion }) {
         </thead>
         <tbody>
           {dispositions.map((disp) => (
-            <tr key={disp} className="border-t border-border">
-              <td className="px-2 py-1.5 font-semibold text-text-2">{DISPOSITION_LABEL[disp]}</td>
+            <tr key={disp} className="border-t border-border-2">
+              <td className="px-2 py-1.5 font-medium text-text-2">{DISPOSITION_LABEL[disp]}</td>
               {SOC_ORDER.map((v) => {
                 const n = confusion[disp]?.[v] ?? 0;
                 // The diagonal (agreement) cells are the ones we want to be big.
@@ -967,11 +987,9 @@ function ConfusionTable({ confusion }: { confusion: BacktestConfusion }) {
                 return (
                   <td
                     key={v}
-                    className="px-2 py-1.5 text-right tabular-nums"
-                    style={{
-                      color: n === 0 ? '#7d8896' : agree ? '#3fb950' : '#cdd5e0',
-                      fontWeight: agree && n > 0 ? 600 : 400,
-                    }}
+                    className={`px-2 py-1.5 text-right font-mono tabular-nums ${
+                      n === 0 ? 'text-faint' : agree ? 'font-semibold text-text' : 'text-text-2'
+                    }`}
                   >
                     {n}
                   </td>
@@ -987,30 +1005,30 @@ function ConfusionTable({ confusion }: { confusion: BacktestConfusion }) {
 
 function RowsTable({ rows }: { rows: BacktestRow[] }) {
   if (rows.length === 0) {
-    return <div className="px-4 py-8 text-center text-[13px] text-faint">The table has no rows.</div>;
+    return <div className="px-4 py-8 text-center text-body text-faint">The table has no rows.</div>;
   }
   return (
     <div data-tour="backtest-table" className="overflow-x-auto">
-      <table className="w-full min-w-[640px] border-collapse text-[12.5px]">
+      <table className="w-full min-w-[640px] border-collapse text-body">
         <thead>
-          <tr className="border-b border-border text-[11px] uppercase tracking-[.04em] text-dim">
-            <th className="px-4 py-2 text-left font-semibold">Rule</th>
-            <th className="px-4 py-2 text-left font-semibold">Analyst disposition</th>
-            <th className="px-4 py-2 text-left font-semibold">soc-ai verdict</th>
-            <th className="px-4 py-2 text-right font-semibold">Match</th>
+          <tr className="border-b border-border-2">
+            <th className="label-caps px-4 py-2 text-left">Rule</th>
+            <th className="label-caps px-4 py-2 text-left">Analyst disposition</th>
+            <th className="label-caps px-4 py-2 text-left">soc-ai verdict</th>
+            <th className="label-caps px-4 py-2 text-right">Match</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((row) => {
             const verdict: SocVerdict = row.soc_ai_verdict ?? 'no_verdict';
             return (
-              <tr key={row.alert_id} className="border-b border-border last:border-0">
+              <tr key={row.alert_id} className="border-b border-border-2 last:border-0">
                 <td className="max-w-[280px] break-words px-4 py-2 text-text" title={row.rule_name}>
                   {/* The replay behind the verdict (R5-I10). */}
                   {row.investigation_id ? (
                     <Link
                       to={`/investigation/${encodeURIComponent(row.investigation_id)}`}
-                      className="text-text underline decoration-border-strong underline-offset-2 hover:text-accent hover:decoration-accent"
+                      className="text-text transition-colors duration-120 ease-out hover:text-accent hover:underline"
                     >
                       {row.rule_name || row.alert_id}
                     </Link>
@@ -1018,26 +1036,32 @@ function RowsTable({ rows }: { rows: BacktestRow[] }) {
                     row.rule_name || row.alert_id
                   )}
                 </td>
-                <td className="px-4 py-2" style={{ color: VERDICT_COLOR[row.human_disposition] }}>
-                  {DISPOSITION_LABEL[row.human_disposition]}
+                <td className="px-4 py-2">
+                  <StateChip tone={VERDICT_TONE[row.human_disposition]}>
+                    {DISPOSITION_LABEL[row.human_disposition]}
+                  </StateChip>
                 </td>
-                <td className="px-4 py-2" style={{ color: VERDICT_COLOR[verdict] }}>
-                  {VERDICT_LABEL[verdict]}
+                <td className="px-4 py-2">
+                  <StateChip tone={VERDICT_TONE[verdict]}>{VERDICT_LABEL[verdict]}</StateChip>
                 </td>
                 <td className="px-4 py-2 text-right">
                   {row.match ? (
-                    <CheckCircle2
+                    // A match is quiet. A mismatch is the fact to read, so it
+                    // is the stronger mark. Neither is a threat or a health
+                    // state, so neither is red or green (colour roles).
+                    <Check
                       size={15}
                       role="img"
                       aria-label="Match"
-                      className="ml-auto text-success"
+                      className="ml-auto text-faint"
                     />
                   ) : (
-                    <AlertTriangle
+                    <X
                       size={15}
+                      strokeWidth={2.5}
                       role="img"
                       aria-label="No match"
-                      className="ml-auto text-danger"
+                      className="ml-auto text-text"
                     />
                   )}
                 </td>

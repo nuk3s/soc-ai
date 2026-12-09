@@ -73,6 +73,7 @@ vi.mock('../lib/notifications', async (importOriginal) => ({
 }));
 
 import { RowTags, TAGS_COLUMN, TAGS_HEADER_TITLE } from '../components/RowTags';
+import { SyntheticEvalBadge } from '../components/Badges';
 import { getAlerts, getHunts, listInvestigations } from '../lib/api';
 import { DemoProvider } from '../lib/demo';
 import { ToastProvider } from '../lib/toast';
@@ -80,7 +81,6 @@ import type { AlertGroup, HuntRow, InvestigationList, InvestigationRow } from '.
 import { ShellProvider } from '../shell/ShellContext';
 import { queueOf } from '../test/alertQueue';
 import { Alerts } from './Alerts';
-import { Dashboard } from './Dashboard';
 import { Hunts } from './Hunts';
 import { Investigations } from './Investigations';
 
@@ -181,16 +181,51 @@ describe('the tags cell', () => {
     ]);
   });
 
+  it('names the Undo in the title of the Dismissed chip', () => {
+    render(<RowTags dismissed />);
+    expect(screen.getByText('Dismissed')).toHaveAttribute(
+      'title',
+      'An operator dismissed this failure. Status does not count it. The investigation page offers Undo.',
+    );
+  });
+
+  // The owner, 2026-11-24: the chip states the actor and the time of the
+  // Dismiss, as the line of the investigation page does.
+  it('states the actor and the time of the Dismiss in the title of the Dismissed chip', () => {
+    const { unmount } = render(<RowTags dismissed dismissedAt="2026-11-24T10:02:41+00:00" dismissedBy="casey" />);
+    expect(screen.getByText('Dismissed')).toHaveAttribute(
+      'title',
+      'Dismissed by casey at 2026-11-24 10:02 UTC. Status does not count this investigation. ' +
+        'The investigation page offers Undo.',
+    );
+    unmount();
+    // A row dismissed before the store held an actor states the time alone.
+    render(<RowTags dismissed dismissedAt="2026-11-24T10:02:41+00:00" dismissedBy={null} />);
+    expect(screen.getByText('Dismissed')).toHaveAttribute(
+      'title',
+      'Dismissed at 2026-11-24 10:02 UTC. Status does not count this investigation. ' +
+        'The investigation page offers Undo.',
+    );
+  });
+
   it('renders an empty cell on a row with no chip, so the column holds its width', () => {
     render(<RowTags />);
     const cell = screen.getByTestId('row-tags');
     expect(cell.children).toHaveLength(0);
   });
 
-  // The widest chip, "Synthetic evaluation data", measures 154px in Chromium.
-  it('has one fixed width that fits the widest chip', () => {
+  // The widest chip, "Synthetic evaluation data", is about 179px on one line
+  // at 12 px. The column stays at 160px, and the label wraps in the cell
+  // (review 2026-12-05, F4).
+  it('has one fixed width, and the widest chip wraps in it', () => {
     expect(TAGS_COLUMN).toMatch(/^\d+px$/);
     expect(Number.parseInt(TAGS_COLUMN, 10)).toBeGreaterThanOrEqual(156);
+    render(<SyntheticEvalBadge />);
+    const chip = screen.getByText('Synthetic evaluation data').closest('[data-tone]') as HTMLElement;
+    expect(chip.className).toContain('max-w-full');
+    // NEGATIVE CONTROL: nothing in the chip keeps the label on one line.
+    expect(chip.className).not.toContain('whitespace-nowrap');
+    expect(chip.querySelector('.whitespace-nowrap')).toBeNull();
   });
 });
 
@@ -232,6 +267,8 @@ describe('the Investigations list', () => {
     ranBy: 'backtest',
     runClass: 'deep',
     errorDismissed: true,
+    errorDismissedAt: '2026-11-24T10:02:41+00:00',
+    errorDismissedBy: 'token:ci',
     isPrimary: false,
     chatCount: 2,
     alertId: 'ev-full',
@@ -284,6 +321,16 @@ describe('the Investigations list', () => {
     expect(header.getAttribute('title')).toBe(TAGS_HEADER_TITLE);
     expect(columnOf(header)).toBe(columnOf(tags));
     expect(columnOf(tags)).toBe(tags.parentElement!.children.length - 2);
+  });
+
+  it('states the actor and the time of the row in the title of the Dismissed chip', async () => {
+    await mount();
+    const tags = screen.getByTestId('inv-tags-INV-FULL');
+    expect(within(tags).getByText('Dismissed')).toHaveAttribute(
+      'title',
+      'Dismissed by token:ci at 2026-11-24 10:02 UTC. Status does not count this investigation. ' +
+        'The investigation page offers Undo.',
+    );
   });
 });
 
@@ -339,12 +386,17 @@ describe('the Alerts list', () => {
     await mount();
     const header = screen.getByTestId('tags-header');
     const full = screen.getByTestId('alert-tags-es-1');
-    expect(chipTexts(full)).toEqual(['sigma', '3', 'uncounted']);
+    expect(chipTexts(full)).toEqual(['sigma', '3 acknowledged', 'uncounted']);
+    // triage-12: the count reads in words on the row, not as a bare number.
     expect(within(full).getByTitle('3 acknowledged')).toBeTruthy();
     // Negative control: a counted group with no handled alert has its type only.
     expect(chipTexts(screen.getByTestId('alert-tags-es-2'))).toEqual(['suricata']);
-    expect(columnOf(header)).toBe(columnOf(full));
-    expect(columnOf(full)).toBe(full.parentElement!.children.length - 2);
+    // The row holds the tags in a cell with 12 px of left padding, the pad of
+    // the Tags head (39d8c73f). That cell is the grid column of the row.
+    const cell = full.parentElement!;
+    expect(cell.className).toContain('pl-3');
+    expect(columnOf(header)).toBe(columnOf(cell));
+    expect(columnOf(cell)).toBe(cell.parentElement!.children.length - 2);
   });
 });
 
@@ -374,7 +426,7 @@ describe('the Hunts table', () => {
       { ...HUNT, id: 'H-BARE', objective: BARE_NAME, kind: 'chat', chatCount: 0, isSynthEval: false },
     ]);
     render(
-      <MemoryRouter initialEntries={['/hunts']}>
+      <MemoryRouter initialEntries={['/hunts?tab=hunts']}>
         <DemoProvider demo={false}>
           <ShellProvider>
             <Routes>
@@ -403,38 +455,5 @@ describe('the Hunts table', () => {
     expect(chipTexts(screen.getByTestId('hunt-tags-H-BARE'))).toEqual([]);
     const header = screen.getByTestId('tags-header');
     expect(columnOf(header)).toBe(columnOf(full));
-  });
-});
-
-describe('the Dashboard recent list', () => {
-  it('puts the name first on both rows and the chips in the tags cell at the end', async () => {
-    vi.mocked(listInvestigations).mockResolvedValue(
-      invList([
-        invRow({ id: 'INV-FULL', name: FULL_NAME, kind: 'hunt', isSynthEval: true }),
-        invRow({ id: 'INV-BARE' }),
-      ]),
-    );
-    render(
-      <MemoryRouter>
-        <Dashboard />
-      </MemoryRouter>,
-    );
-    await screen.findByText(FULL_NAME);
-    const rows = screen.getAllByTestId('recent-investigation');
-    const [fullRow, bareRow] = rows;
-    const full = within(fullRow).getByTestId('recent-title-cell');
-    const bare = within(bareRow).getByTestId('recent-title-cell');
-    // The title cell is the first cell of both rows.
-    expect(columnOf(full)).toBe(0);
-    expect(columnOf(bare)).toBe(0);
-    for (const text of CHIP_TEXT) expect(full.textContent).not.toContain(text);
-    expect(full.querySelector('a')!.textContent).toBe(FULL_NAME);
-    // The tags cell is the last cell of the row, and has the one width.
-    const tags = within(fullRow).getByTestId('recent-tags-INV-FULL');
-    expect(chipTexts(tags)).toEqual(['hunt', 'Synthetic evaluation data']);
-    const slot = tags.parentElement!;
-    expect(columnOf(slot)).toBe(fullRow.children.length - 1);
-    expect(slot.style.width).toBe(TAGS_COLUMN);
-    expect(chipTexts(within(bareRow).getByTestId('recent-tags-INV-BARE'))).toEqual(['suricata']);
   });
 });

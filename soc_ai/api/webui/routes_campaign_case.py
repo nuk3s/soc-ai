@@ -520,7 +520,7 @@ async def _open_locked(
             raise _not_found()
         if row.status == campaign_svc.STATUS_ACTIVE and row.decision == decisions.DECISION_CASE:
             # Rule 1: a second press finds the case and opens none.
-            return await _read_out(db, campaign_id, fresh=fresh)
+            return await _read_out(db, campaign_id, fresh=fresh, state=request.app.state)
         _refuse_decided(row)
         state = await campaign_case.state_of(db, row)
         if state.open_intent is not None:
@@ -766,7 +766,7 @@ async def _record_opened(
                 by=by,
                 cause="campaign_decided",
             )
-        return await _read_out(db, campaign_id, fresh=fresh)
+        return await _read_out(db, campaign_id, fresh=fresh, state=request.app.state)
 
 
 async def _record_existing(
@@ -847,7 +847,7 @@ async def _record_existing(
             by=by,
             action="case decision",
         )
-        return await _read_out(db, campaign_id, fresh=fresh)
+        return await _read_out(db, campaign_id, fresh=fresh, state=request.app.state)
 
 
 @router.post("/campaigns/{campaign_id}/case/retry", response_model=CampaignOut)
@@ -911,7 +911,7 @@ async def retry_campaign_case(request: Request, campaign_id: int) -> CampaignOut
         await commit_after_record(
             request, db, AUDIT_SESSION, "campaign_case_retry", cleared, by=by, action="retry"
         )
-        return await _read_out(db, campaign_id, fresh=fresh)
+        return await _read_out(db, campaign_id, fresh=fresh, state=request.app.state)
 
 
 __all__ = [

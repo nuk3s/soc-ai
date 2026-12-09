@@ -19,7 +19,7 @@ waits when three things hold:
 * the analyst did not decide on the investigation itself (round "decide
   once" part 2, OW1): its report holds no analyst resolution, an action that
   the console can execute is still open, or the run has no such action and
-  nobody acknowledged or escalated its alert
+  nobody acknowledged or escalated its alert or marked it as handled
   (:func:`soc_ai.api.webui.action_rules.analyst_decided`).
 
 So a standing true positive is in exactly one part: ``decided``,

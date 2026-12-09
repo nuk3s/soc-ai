@@ -78,7 +78,6 @@ vi.mock('../lib/api', async (importOriginal) => ({
 import { getHunt, getHunts, getInvestigations, getNotifications, listInvestigations } from '../lib/api';
 import { ShellProvider } from '../shell/ShellContext';
 import { Topbar } from '../shell/Topbar';
-import { Dashboard } from './Dashboard';
 import { HuntDetail } from './HuntDetail';
 import { Hunts } from './Hunts';
 import { Investigation } from './Investigation';
@@ -174,7 +173,7 @@ const invDetail = (over: Partial<Inv>): Inv =>
 
 const mountHunts = () =>
   render(
-    <MemoryRouter initialEntries={['/hunts']}>
+    <MemoryRouter initialEntries={['/hunts?tab=hunts']}>
       <DemoProvider demo={false}>
         <Routes>
           <Route path="/hunts" element={<Hunts />} />
@@ -366,29 +365,6 @@ describe('Investigation failed states — synthetic-evaluation badge', () => {
   it('shows no badge on an ordinary errored run', () => {
     mountInvestigation(invDetail({ isSynthEval: false, status: 'error' }));
     screen.getByText('This investigation did not finish');
-    expect(screen.queryByText(BADGE)).toBeNull();
-  });
-});
-
-describe('Dashboard recent investigations — synthetic-evaluation badge', () => {
-  const mountDashboard = () =>
-    render(
-      <MemoryRouter>
-        <Dashboard />
-      </MemoryRouter>,
-    );
-
-  it('badges a synth-eval row', async () => {
-    vi.mocked(listInvestigations).mockResolvedValue(invList([invRow({ isSynthEval: true })]));
-    mountDashboard();
-    await screen.findByText('Planted C2 beacon');
-    expect(screen.getByText(BADGE)).toBeInTheDocument();
-  });
-
-  it('shows no badge on an ordinary row', async () => {
-    vi.mocked(listInvestigations).mockResolvedValue(invList([invRow({ isSynthEval: false })]));
-    mountDashboard();
-    await screen.findByText('Planted C2 beacon');
     expect(screen.queryByText(BADGE)).toBeNull();
   });
 });

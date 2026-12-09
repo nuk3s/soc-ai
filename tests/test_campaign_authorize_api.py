@@ -267,6 +267,51 @@ def test_create_writes_the_record_the_decision_the_marks_and_the_beyond_change(
     ) == sorted(web_1)
 
 
+def test_the_list_states_the_campaign_and_the_machines_of_a_campaign_record(
+    client: TestClient,
+) -> None:
+    """The card of a campaign record printed "to" with two empty sides: the
+    list sent no campaign field."""
+    campaign_id, web_1, _web_2 = seed_campaign(client)
+    assert _authorize(client, campaign_id).status_code == 200
+    (row,) = client.get("/api/v1/authorized-activity").json()["rows"]
+    assert row["campaign_id"] == campaign_id
+    assert row["parties"] == [
+        {"machine_key": "agent:a1", "role": "actor", "name": "actor-a", "addresses": [ACTOR]},
+        {"machine_key": "ip:t1", "role": "target", "name": "web-1", "addresses": [TARGET]},
+    ]
+    assert (row["sources"], row["rule_names"], row["target"]["address"]) == ([], [], "")
+    assert row["runs_total"] == len(web_1)
+
+
+def test_the_list_states_no_campaign_for_a_record_of_the_rule_list_form(
+    client: TestClient,
+) -> None:
+    """A negative control: a record with a rule list is no campaign record."""
+
+    async def work(db: Any) -> None:
+        await seed_hosts(db)
+        await aa.create(
+            db,
+            label="Autumn test",
+            note=None,
+            sources=[aa.ScopeEntry(ACTOR, "agent:a1", "actor-a")],
+            target=aa.ScopeEntry(TARGET, "ip:t1", "web-1"),
+            rule_names=[RULE],
+            rule_class="exploit_attempt",
+            source_investigation_id=None,
+            starts_at=utcnow() - timedelta(hours=1),
+            expires_at=utcnow() + timedelta(days=1),
+            created_by="casey",
+        )
+
+    _do(client, work)
+    (row,) = client.get("/api/v1/authorized-activity").json()["rows"]
+    assert (row["campaign_id"], row["parties"]) == (None, [])
+    assert [s["address"] for s in row["sources"]] == [ACTOR]
+    assert row["target"]["address"] == TARGET
+
+
 def test_a_failed_audit_write_changes_nothing(client: TestClient) -> None:
     campaign_id, web_1, _web_2 = seed_campaign(client)
     client.app.state.audit = _Down()

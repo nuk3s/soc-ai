@@ -48,6 +48,15 @@ export function alertsHref(ip: string, range: HostActivityRange = '7d'): string 
   return `/alerts?range=${range}&hide_acked=false&q=${encodeURIComponent(clause)}`;
 }
 
+/** The window of a panel or a card on the host page: "Last 24h", "Last 7d".
+ *  The page header states the window as "24h" and "7d". Each panel and card
+ *  states it in this one form. The cards read "· 24h" and the investigations
+ *  read "· 24h · 0" beside the "Last 24h" of the panels (review 2026-12-06,
+ *  shell-w10). */
+export function windowNote(range: HostActivityRange): string {
+  return `Last ${range}`;
+}
+
 /** The words of a window for a sentence: "24 hours", "7 days". */
 export function windowWords(range: HostActivityRange): string {
   return range === '7d' ? '7 days' : '24 hours';
@@ -255,6 +264,15 @@ export interface HostKpisProps {
   alertVerdicts?: number;
   /** The recorded grid gaps in the window. The rate leaves out their hours. */
   gaps?: readonly GridGap[];
+  /** `services`: only the Services card, with no grid around it. The page
+   *  shows it beside the one line of an empty window (system-19): the three
+   *  window cards then hold only zeros. */
+  only?: 'services';
+  /** True when the page shows the Peers, Volume and Users panels above the
+   *  strip. The strip then leaves out the Users card, and the Connections
+   *  card of a window with no connection record: the panels state both
+   *  facts (review 2026-12-06, shell-f8). */
+  besidePanels?: boolean;
 }
 
 export function HostKpis({
@@ -268,6 +286,8 @@ export function HostKpis({
   range,
   alertVerdicts = 0,
   gaps,
+  only,
+  besidePanels = false,
 }: HostKpisProps) {
   // The three counts follow the 24h and 7d buttons. The Services card is a
   // fact of the machine and names its source (dogfood 2026-11-17, AB1).
@@ -304,11 +324,70 @@ export function HostKpis({
     gaps: gaps ?? [],
   });
 
+  const servicesCard = (
+    <Kpi
+      testId="kpi-services"
+      // A fact of the machine, with no page window: the label names its
+      // source, and the dashed card sits after the window counts. The card
+      // read "Services · 30d" beside a 24h toggle (dogfood 2026-11-17, AB1).
+      label={servicesSource === 'profile' ? 'Services · profile' : 'Services · last sweep'}
+      fact
+      title={
+        servicesSource === 'profile'
+          ? `The ports this host serves, from the profile of up to ${profileDays} days. This is a fact of the machine. The 24h and 7d buttons do not change it.`
+          : 'The ports this host serves, from the last sweep. This is a fact of the machine. The 24h and 7d buttons do not change it.'
+      }
+      value={services == null ? UNKNOWN : services.length.toLocaleString()}
+      sub={
+        services == null ? (
+          'the sweep holds no service data for this host'
+        ) : services.length === 0 ? (
+          'this host serves no ports'
+        ) : servicesStale ? (
+          <span
+            data-testid="kpi-services-stale"
+            title="The sweep found these ports. The evidence is old or weak, so the page does not assert them. A new sweep confirms them."
+          >
+            {services.slice(0, PORTS_SHOWN).join(', ')}
+            {rest > 0 ? ` +${rest} more` : ''}
+            {/* Old evidence is a fact of the value, not a wait: dim words
+                after the ports (review 2026-12-06, objects-r3). */}
+            <span className="text-faint">
+              {' · '}
+              {servicesStale === 'low confidence' ? servicesStale : `stale ${servicesStale}`}
+            </span>
+          </span>
+        ) : (
+          // WHICH ports, not "ports": tcp/8006 answers "is this the Proxmox
+          // box?" from the strip, which is the question the count alone
+          // sends a reader down the page to answer.
+          <span title="The ports this host answers on, ranked by connection count.">
+            {services.slice(0, PORTS_SHOWN).join(', ')}
+            {rest > 0 ? ` +${rest} more` : ''}
+            {servicesSource === 'profile' ? ' · from the profile' : ''}
+          </span>
+        )
+      }
+      icon={<Network size={16} />}
+      // A plain count: the text tone. Accent is for a control only, and the
+      // card read a blue numeral (review 2026-12-06, objects-r4).
+      tone={services == null ? UNKNOWN_TONE : 'text-text'}
+    />
+  );
+  if (only === 'services') return servicesCard;
+
+  // The panels state the users and an empty volume, so the strip does not
+  // state them a second time. A card with a reading the grid could not give
+  // stays, because the panels then state no number.
+  const showUsers = !besidePanels;
+  const showEvents = !besidePanels || liveSub != null || events == null || events > 0 || (peerCount ?? 0) > 0;
+  const cards = 2 + (showUsers ? 1 : 0) + (showEvents ? 1 : 0);
+
   return (
-    <div className="mb-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
-      <Kpi
+    <div className={`mb-3 grid grid-cols-2 gap-3 ${cards === 4 ? 'lg:grid-cols-4' : cards === 3 ? 'lg:grid-cols-3' : ''}`}>
+      {showUsers && <Kpi
         testId="kpi-users"
-        label={`Users · ${range}`}
+        label={`Users · ${windowNote(range)}`}
         value={users == null ? UNKNOWN : users.length.toLocaleString()}
         sub={
           liveSub ??
@@ -321,11 +400,11 @@ export function HostKpis({
               : 'accounts seen authenticating')
         }
         icon={<Users size={16} />}
-        tone={users == null ? UNKNOWN_TONE : 'text-kind-sigma'}
-      />
-      <Kpi
+        tone={users == null ? UNKNOWN_TONE : 'text-text'}
+      />}
+      {showEvents && <Kpi
         testId="kpi-events"
-        label={`Connections · ${range}`}
+        label={`Connections · ${windowNote(range)}`}
         value={events == null ? UNKNOWN : events.toLocaleString()}
         sub={
           liveSub ??
@@ -345,16 +424,16 @@ export function HostKpis({
           ))
         }
         icon={<Activity size={16} />}
-        tone={events == null ? UNKNOWN_TONE : 'text-mono-green'}
+        tone={events == null ? UNKNOWN_TONE : 'text-text'}
         // Only under a number the grid answered: a sparkline beside a dash
         // would draw a reading that does not exist.
         chart={
           activity != null ? <EventsSparkline volume={activity.volume} range={range} /> : undefined
         }
-      />
+      />}
       <Kpi
         testId="kpi-alerts"
-        label={`Alerts raised · ${alertRange}`}
+        label={`Alerts raised · ${windowNote(alertRange)}`}
         // The card follows the 24h and 7d buttons like the cards beside it
         // (dogfood 2026-11-17, AB1). An older server sends the 7-day count
         // alone, and the card then names 7 days.
@@ -363,7 +442,12 @@ export function HostKpis({
         sub={
           <>
             <div>
-              {liveSub ?? (alertCount != null && alertCount > 0 ? 'detections naming this host' : 'nothing fired')}
+              {liveSub ??
+                (alertCount != null && alertCount > 0
+                  ? alertCount === 1
+                    ? 'detection naming this host'
+                    : 'detections naming this host'
+                  : 'nothing fired')}
             </div>
             {alertVerdicts > 0 && (
               <div
@@ -394,58 +478,12 @@ export function HostKpis({
           </>
         }
         icon={<ShieldAlert size={16} />}
-        tone={
-          alertCount == null
-            ? UNKNOWN_TONE
-            : alertCount > 0
-              ? 'text-danger'
-              : 'text-mono-green'
-        }
+        // A count of raised alerts is no confirmed threat and no health
+        // state, so it reads in the text tone (design system, 2026-12-05:
+        // red is a threat only, green is healthy or done only).
+        tone={alertCount == null ? UNKNOWN_TONE : 'text-text'}
       />
-      <Kpi
-        testId="kpi-services"
-        // A fact of the machine, with no page window: the label names its
-        // source, and the dashed card sits after the window counts. The card
-        // read "Services · 30d" beside a 24h toggle (dogfood 2026-11-17, AB1).
-        label={servicesSource === 'profile' ? 'Services · profile' : 'Services · last sweep'}
-        fact
-        title={
-          servicesSource === 'profile'
-            ? `The ports this host serves, from the profile of up to ${profileDays} days. This is a fact of the machine. The 24h and 7d buttons do not change it.`
-            : 'The ports this host serves, from the last sweep. This is a fact of the machine. The 24h and 7d buttons do not change it.'
-        }
-        value={services == null ? UNKNOWN : services.length.toLocaleString()}
-        sub={
-          services == null ? (
-            'the sweep holds no service data for this host'
-          ) : services.length === 0 ? (
-            'this host serves no ports'
-          ) : servicesStale ? (
-            <span
-              data-testid="kpi-services-stale"
-              title="The sweep found these ports. The evidence is old or weak, so the page does not assert them. A new sweep confirms them."
-            >
-              {services.slice(0, PORTS_SHOWN).join(', ')}
-              {rest > 0 ? ` +${rest} more` : ''}
-              <span className="text-warn">
-                {' · '}
-                {servicesStale === 'low confidence' ? servicesStale : `stale ${servicesStale}`}
-              </span>
-            </span>
-          ) : (
-            // WHICH ports, not "ports": tcp/8006 answers "is this the Proxmox
-            // box?" from the strip, which is the question the count alone
-            // sends a reader down the page to answer.
-            <span title="The ports this host answers on, ranked by connection count.">
-              {services.slice(0, PORTS_SHOWN).join(', ')}
-              {rest > 0 ? ` +${rest} more` : ''}
-              {servicesSource === 'profile' ? ' · from the profile' : ''}
-            </span>
-          )
-        }
-        icon={<Network size={16} />}
-        tone={services == null ? UNKNOWN_TONE : 'text-accent'}
-      />
+      {servicesCard}
     </div>
   );
 }

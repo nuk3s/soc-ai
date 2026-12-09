@@ -70,13 +70,29 @@ export function isKnownTool(name: string): boolean {
 const CALL_FORM = /^t_([a-z][a-z0-9_]*)\s*\((.*)\)\s*$/i;
 const SPACE_FORM = /^t_([a-z][a-z0-9_]*)\s+(\S.*)$/;
 const BARE_FORM = /^t_([a-z][a-z0-9_]*)$/;
+/** "t_host_dossier:10.1.10.254": the tool, a colon, then its argument. The
+ *  hunt cards showed the raw token as a document control that opened a
+ *  drawer for a document that does not exist (review 2026-12-05, hunt-f11). */
+const COLON_FORM = /^t_([a-z][a-z0-9_]*):(\S.*)$/;
+/** "t_query_cases: 10.1.10.254": the tool, a colon and a space, then its
+ *  argument. A document id holds no space, so this form reads in words for
+ *  every tool, and an unknown tool reads its name in words. The Lead 2 hunt
+ *  showed "t_query_cases: 10.1.10.254" raw (round 3, H3). */
+const COLON_SPACE_FORM = /^t_([a-z][a-z0-9_]*):\s+(\S.*)$/;
+/** "window 2026-10-23T21:12Z to 2026-11-22T21:12Z (t_query_events_oql)": the
+ *  argument first, then the tool in parentheses. A document id holds no
+ *  space, so this form reads in words for every tool. The Campaign 3 hunt
+ *  showed the chip raw (review 2026-12-06, round 3 H3). */
+const TRAILING_TOOL_FORM = /^(\S.*\s.*?)\s*\(t_([a-z][a-z0-9_]*)\)\s*$/;
 
 /**
  * A tool citation in words, or null for a document id.
  *
- * "t_origin_chain(10.99.0.40)" reads "Origin chain of 10.99.0.40".
+ * "t_origin_chain(10.99.0.40)" reads "Origin chain: 10.99.0.40".
  * "t_query_events_oql BPFDoor groupby" reads "Event search: BPFDoor groupby".
- * A bare "t_first_seen" reads "First sighting" when the map holds the tool. A
+ * A bare "t_first_seen" reads "First sighting" when the map holds the tool.
+ * "t_host_dossier:10.1.10.254" reads "Host record: 10.1.10.254" for a tool
+ * that the map holds. A
  * document id holds no space and no parenthesis, so an id that starts with
  * "t_" stays an id unless the map names it.
  */
@@ -95,11 +111,22 @@ function toolCitationWords(citation: string): string | null {
       .map((a) => a.replace(/^\s*[a-z_]+\s*=\s*/i, '').replace(/^["']|["']$/g, '').trim())
       .filter(Boolean);
     const noun = toolLabel(call[1]);
-    return args.length ? `${noun} of ${args.join(', ')}` : noun;
+    // One form for a tool with its argument on every surface: the noun, a
+    // colon, the argument. "Host record of X" on one hunt page and "Host
+    // record: X" on another read as two things (seam X6).
+    return args.length ? `${noun}: ${args.join(', ')}` : noun;
   }
+  const trailing = text.match(TRAILING_TOOL_FORM);
+  if (trailing) return `${toolLabel(trailing[2])}: ${trailing[1].trim()}`;
+  const colonSpaced = text.match(COLON_SPACE_FORM);
+  if (colonSpaced) return `${toolLabel(colonSpaced[1])}: ${colonSpaced[2].trim()}`;
   const spaced = text.match(SPACE_FORM);
   if (spaced) return `${toolLabel(spaced[1])}: ${spaced[2].trim()}`;
   const bare = text.match(BARE_FORM);
   if (bare && isKnownTool(bare[1])) return toolLabel(bare[1]);
+  // A document id can hold a colon, so the colon form reads in words only
+  // for a tool that the map holds.
+  const colon = text.match(COLON_FORM);
+  if (colon && isKnownTool(colon[1])) return `${toolLabel(colon[1])}: ${colon[2].trim()}`;
   return null;
 }

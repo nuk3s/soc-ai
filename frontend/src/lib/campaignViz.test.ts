@@ -10,6 +10,8 @@ import {
   TICK_STEPS,
   bucketMs,
   clusterPoints,
+  countPlace,
+  joinForCounts,
   highestStage,
   huntChanges,
   insideSpan,
@@ -485,5 +487,50 @@ describe('huntChanges', () => {
     expect(
       huntChanges([{ id: 7, type: 'reopened', at: '2026-11-15T11:00:00Z', detail: { cause: 'activity' } }]),
     ).toHaveLength(1);
+  });
+});
+
+// Walk 3, objects-x7: at 1440 px the marks of 3, 30 and 266 alerts drew a
+// plain dot, and the numbers on screen added to 601 of 903.
+describe('joinForCounts', () => {
+  const at = Date.parse('2026-09-01T00:00:00Z');
+  const counts = [3, 30, 10, 270, 3, 5, 270, 266, 46];
+  // Marks 20 minutes apart.
+  const points: TimePoint[] = counts.map((count, i) => ({
+    id: `p${i}`,
+    t: at + i * 20 * MINUTE,
+    stage: i === 3 ? 'access' : 'reconnaissance',
+    label: String(i),
+    count,
+  }));
+  const marksAt = (pixelsPerHour: number, join: boolean) => {
+    const scale = (t: number) => ((t - at) / HOUR) * pixelsPerHour;
+    const raw = clusterPoints(points, scale, 18);
+    const marks = join ? joinForCounts(raw, 14) : raw;
+    return marks.map((m, i) => ({ count: m.count, place: countPlace(marks, i, 14), stage: m.stage }));
+  };
+
+  it('draws each count of more than one alert, so the numbers add to the total at each width', () => {
+    for (const width of [70, 100]) {
+      // NEGATIVE CONTROL: with no join some count has no room at this width.
+      expect(marksAt(width, false).some((m) => m.count > 1 && m.place === null)).toBe(true);
+      const marks = marksAt(width, true);
+      expect(marks.filter((m) => m.count > 1).every((m) => m.place !== null)).toBe(true);
+      const drawn = marks.filter((m) => m.place !== null).reduce((sum, m) => sum + m.count, 0);
+      expect(drawn).toBe(903);
+    }
+  });
+
+  it('gives a joined mark the highest stage of its parts', () => {
+    const marks = marksAt(70, true);
+    const withAccess = marks.find((m) => m.stage === 'access');
+    expect(withAccess).toBeDefined();
+    expect(marks.filter((m) => m.stage === 'access')).toHaveLength(1);
+  });
+
+  it('keeps marks that each have room for their count', () => {
+    // NEGATIVE CONTROL: on a wide scale each count fits, and no mark joins.
+    const marks = marksAt(2000, true);
+    expect(marks.map((m) => m.count)).toEqual(counts);
   });
 });

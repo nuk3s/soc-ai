@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from soc_ai.api.webui._campaign_link import InvestigationCampaignOut
 from soc_ai.api.webui._event_timeline import EventTimelineOut
 from soc_ai.config import Settings
-from soc_ai.event_time import WAVE_GAP_SECONDS, as_utc, gap_words
+from soc_ai.event_time import WAVE_GAP_SECONDS, as_utc, context_documents, gap_words
 from soc_ai.secret_scrub import scrub_secrets
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.so_client.fields import get_dotted
@@ -23,6 +23,7 @@ from soc_ai.store.models import Investigation
 from soc_ai.webui import (
     timeline_labels,
 )
+from soc_ai.webui.related import RelatedOut
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -72,6 +73,9 @@ _TL_GROUP = {
     # The same-session lookup runs during prompt assembly too, before any
     # synthesis, so it belongs with the rest of the prefetch story.
     "session_prior": "Prefetch & pivots",
+    # The earlier verdicts on this rule and pair are read during prompt
+    # assembly too.
+    "earlier_verdicts": "Prefetch & pivots",
     # The analyst verdict on this alert, read while the prompt is assembled.
     "analyst_verdict": "Prefetch & pivots",
     # Holding a verdict is a decision, not a lookup.
@@ -129,6 +133,11 @@ _TL_SKIP = {
     # action" (action_rules.SETTLED_EVENT). The parts of the true positives
     # read it.
     "analyst_settled",
+    # The analyst marked the investigation as handled, or put it back in
+    # Needs you: the two kinds of the mark in action_rules, which this module
+    # cannot import. The page states the line of the mark.
+    "analyst_handled",
+    "analyst_handled_undone",
     # The Oracle rule shadow ledger. It changes nothing on the run, and
     # Detection tuning shows the tally.
     "oracle_shadow",
@@ -1173,7 +1182,28 @@ def _special_step(kind: str, p: dict[str, Any]) -> tuple[str, str] | None:
             f"Host dossier: asset context for {n} host{'' if n == 1 else 's'}",
             _dossier_event_detail(p),
         )
+    if kind == "earlier_verdicts":
+        return timeline_labels.title_for(kind, p), _earlier_verdicts_detail(p)
     return None
+
+
+def _earlier_verdicts_detail(p: dict[str, Any]) -> str:
+    """The counts of each verdict, as the prompt states them. Context, never evidence."""
+    counts = p.get("counts")
+    tally = ", ".join(
+        f"{n} {str(v).replace('_', ' ')}"
+        for v, n in sorted(
+            (counts or {}).items() if isinstance(counts, dict) else [],
+            key=lambda kv: (-int(kv[1] or 0), str(kv[0])),
+        )
+        if isinstance(n, int) and n > 0
+    )
+    days = p.get("window_days")
+    window = f" in the last {days} days" if isinstance(days, int) and days > 0 else ""
+    return (
+        f"Earlier verdicts of soc-ai on this rule and pair{window}: {tally or 'none'}. "
+        "The model read them as context. They are not evidence."
+    )
 
 
 def _detail_for(kind: str, p: dict[str, Any] | None, result: Any = None) -> str:
@@ -1383,6 +1413,19 @@ class RecommendedActionOut(BaseModel):
     # the pending-action list, the needs-you count and the execute route read.
     # Dismiss stays on. None when the console may execute the action.
     blockedReason: str | None = None
+    # The code of the rule behind ``blockedReason``, the one the execute route
+    # answers with: ``no_case_for_comment``, ``no_campaign_case``, ``campaign``
+    # and the others of :mod:`soc_ai.api.webui.action_rules`. The card reads it
+    # for the one step that lifts the block. None with no block.
+    blockedCode: str | None = None
+    # The Security Onion case of the action, from the records of soc-ai. A
+    # done escalate: the case that the press opened or found. A comment: the
+    # case that the press writes to, or wrote to. ``caseFrom``
+    # says where the case of an open comment comes from: ``escalate`` for the
+    # case that this investigation opened, ``campaign`` for the case of the
+    # campaign that holds it. Both are None when no case is known.
+    case: CaseRefOut | None = None
+    caseFrom: str | None = None
     # A note on an action that stays executable and waits on no one
     # (:func:`soc_ai.api.webui.action_rules.action_note`). ``noteCode`` is
     # ``campaign`` for a run that a campaign holds: ``note`` reads "Part of
@@ -1462,6 +1505,10 @@ class CaseRefOut(BaseModel):
 
     id: str
     url: str | None = None
+
+
+# ``RecommendedActionOut.case`` names the model above before it exists.
+RecommendedActionOut.model_rebuild()
 
 
 class WaitingActionOut(BaseModel):
@@ -1844,6 +1891,7 @@ def _citations_out(report: dict[str, Any], events: list[Any]) -> list[CitationOu
 
 # The lists of grid documents in a stored alert context. A path into one of
 # them names a document by its index: ``community_id_events.0.zeek_http_status``.
+# A list name can be a dotted path: ``target_follow_on.events.0.zeek_http_uri``.
 _CONTEXT_DOCUMENT_LISTS = frozenset(
     {
         "community_id_events",
@@ -1851,6 +1899,7 @@ _CONTEXT_DOCUMENT_LISTS = frozenset(
         "user_events",
         "process_events",
         "file_events",
+        "target_follow_on.events",
         "subject_documents",
     }
 )
@@ -1884,11 +1933,16 @@ def _cited_field(context: Mapping[str, Any], path: str) -> tuple[str | None, str
     holder: Any = None
     if parts[0] == "alert":
         holder = context.get("alert")
-    elif parts[0] in _CONTEXT_DOCUMENT_LISTS and len(parts) > 1 and parts[1].isdigit():
-        docs = context.get(parts[0])
-        index = int(parts[1])
-        if isinstance(docs, list) and index < len(docs):
-            holder = docs[index]
+    else:
+        for name in _CONTEXT_DOCUMENT_LISTS:
+            head = name.split(".")
+            n = len(head)
+            if parts[:n] == head and len(parts) > n and parts[n].isdigit():
+                docs = context_documents(context, name)
+                index = int(parts[n])
+                if index < len(docs):
+                    holder = docs[index]
+                break
     doc_id = holder.get("id") if isinstance(holder, dict) else None
     return (
         doc_id if isinstance(doc_id, str) and doc_id.strip() else None,
@@ -2202,6 +2256,11 @@ class InvestigationOut(BaseModel):
     # lets the drawer render the Dismiss button as already-done instead of
     # offering a redundant ack.
     errorDismissed: bool = False
+    # The time (ISO, UTC) and the actor of that ack (migration 0077). The
+    # dismissed line states both. Null with no ack. A row that was dismissed
+    # before 0077 has the time and a null actor.
+    errorDismissedAt: str | None = None
+    errorDismissedBy: str | None = None
     # Ordered model reasoning traces (the <think> blocks) captured per model turn.
     # Surfaced so an analyst can see WHY a verdict was reached — the "show your
     # work" explainability the timeline (which skips model_response) drops.
@@ -2318,11 +2377,37 @@ class InvestigationOut(BaseModel):
     # "Cleared from Needs you on {date} by {user}: {reason}." Null when no
     # clear stands. The verdict stays the verdict of the run.
     needsYouCleared: str | None = None
+    # True when the investigation waits in Needs you with a verdict that is
+    # not settled, by the rule of the queue (inv_svc.waits_unsettled). The
+    # page offers "Close with no verdict" by this field, and the route
+    # refuses each other investigation.
+    canCloseNoVerdict: bool = False
+    # True when only a close with no verdict holds the investigation out of
+    # Needs you, so it waits again when the close goes
+    # (needs_you_clear.can_put_back). The page offers "Put back in Needs
+    # you" by this field, and the route refuses each other investigation.
+    canPutBack: bool = False
+    # The one line of a mark of "Mark as handled" that stands
+    # (needs_you_handled.handled_sentence): who marked the investigation and
+    # when. Null when no mark stands.
+    needsYouHandled: str | None = None
+    # True when the investigation is a true positive that waits in Needs you
+    # with no step that the console can write (routes_meta.handled_controls).
+    # The page offers "Mark as handled" by this field.
+    canMarkHandled: bool = False
+    # True when only the mark holds the investigation out of Needs you, so it
+    # waits again when the mark goes. The page offers "Put back in Needs you"
+    # by this field.
+    canUndoHandled: bool = False
     # The rule decision that waits for this investigation (round 3, RS6):
     # null, or the page of its rule, the count of the open false positives of
     # the rule and the group of this one, when this investigation is an open
     # false positive (soc_ai.webui.rule_decisions).
     ruleDecision: RuleDecisionRefOut | None = None
+    # The other objects of the activity of this investigation, each with an
+    # exact relation, the worst verdict first (soc_ai.webui.related). Null
+    # when the read failed.
+    related: RelatedOut | None = None
 
 
 def _host_contexts(profiles: Any) -> list[dict[str, Any]]:
@@ -2484,8 +2569,24 @@ def _executed_actions(events: list[Any]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def _ack_pending_note(events: list[Any]) -> str | None:
-    """Why a pending ack waits for a person while auto-ack is armed, or None."""
+def _ack_pending_note(
+    events: list[Any],
+    *,
+    analyst_verdict: str | None = None,
+    analyst_read: bool = False,
+) -> str | None:
+    """Why a pending ack waits for a person while auto-ack is armed, or None.
+
+    ``analyst_verdict`` is the analyst verdict that stands on the alert now,
+    and ``analyst_read`` says that the caller read it. The hold of reason
+    ``analyst_verdict`` names the verdict that stood when the run finished.
+    A later override makes that sentence stale: the page said "An analyst set
+    this alert to needs more info" under a true positive set after it (review
+    round 3, T10). When the caller read the present verdict and it differs
+    from the verdict of the event, the sentence goes. The action rule then
+    states the present verdict on the card. A caller that did not read it
+    keeps the sentence.
+    """
     from soc_ai.webui.rule_decisions import (  # noqa: PLC0415 - lazy: that module reads this one
         hold_label as _hold_label,
     )
@@ -2503,6 +2604,8 @@ def _ack_pending_note(events: list[Any]) -> str | None:
             # arm held the alert (dogfood 2026-11-19, D8).
             ack_pending_note = f"soc-ai holds this acknowledge. {_hold_label('high_stakes')}"
         elif p.get("reason") == "analyst_verdict":
+            if analyst_read and analyst_verdict != p.get("analyst_verdict"):
+                break
             ack_pending_note = (
                 f"An analyst set this alert to {_verdict_words(p.get('analyst_verdict'))}. "
                 "soc-ai does not acknowledge it."
@@ -2566,6 +2669,12 @@ COMMENT_CASE_UNKNOWN = (
     "The alert is already on a Security Onion case, and soc-ai does not know the "
     "case. Add the comment in Security Onion."
 )
+
+
+# The tools whose done card carries the case of its receipt. The card of a
+# done escalate read "soc-ai created case <id>" as plain text (range walk
+# 2026-11-22, w5).
+_CASE_RECEIPT_TOOLS = ("escalate_to_case", "add_case_comment")
 
 
 def _escalate_done_with_no_case(executed: dict[str, dict[str, Any]]) -> bool:
@@ -2632,6 +2741,8 @@ def _build_actions(
     alert_unacked: bool = False,
     ran_at: str | None = None,
     replay: bool = False,
+    analyst_verdict: str | None = None,
+    analyst_read: bool = False,
 ) -> list[RecommendedActionOut]:
     """Recommended actions from historical approval events or report recommendations.
 
@@ -2650,6 +2761,9 @@ def _build_actions(
     the model recommended, because that is part of what the backtest
     measured. Every action is closed with :data:`REPLAY_ACTION_NOTE`, so the
     console offers no Execute button, and the execute route refuses the write.
+
+    ``analyst_verdict`` and ``analyst_read`` are the analyst verdict that
+    stands on the alert now. See :func:`_ack_pending_note`.
     """
     if replay:
         return [
@@ -2674,7 +2788,9 @@ def _build_actions(
     dismissed = _dismissals(events)
     case_unknown = _escalate_done_with_no_case(executed)
 
-    ack_pending_note = _ack_pending_note(events)
+    ack_pending_note = _ack_pending_note(
+        events, analyst_verdict=analyst_verdict, analyst_read=analyst_read
+    )
 
     def _ack_note(tn: str) -> str | None:
         # Only the NEW already-acked case gets a note; auto-ack keeps the UI's
@@ -2745,6 +2861,9 @@ def _build_actions(
         dis = (
             None if applied else (dismissed.get(_action_identity(a)) or dismissed.get(f"#idx:{i}"))
         )
+        # The case that the receipt of a done escalate or comment names. The
+        # route adds the link: this builder reads no settings.
+        receipt_case = _str_or_none(exec_p.get("case_id")) if exec_p is not None else None
         receipt = None
         if tn == "ack_alert" and applied:
             receipt = _rule_receipt(exec_p, at) or (
@@ -2766,6 +2885,11 @@ def _build_actions(
                 dismissedBy=_str_or_none(dis.get("by")) if dis else None,
                 dismissedAt=_str_or_none(dis.get("at")) if dis else None,
                 ruleDecisionReceipt=receipt,
+                case=(
+                    CaseRefOut(id=receipt_case)
+                    if receipt_case and applied and tn in _CASE_RECEIPT_TOOLS
+                    else None
+                ),
             )
         )
     return out
@@ -2977,6 +3101,12 @@ def _build_timeline(events: list[Any]) -> tuple[list[TimelineStepOut], int, int,
                 else "No pattern matched: a full investigation ran"
             )
             detail = _detail_for(e.kind, p)
+            # A template that did not match gives no verdict. It only routes
+            # the run to the full investigation, so it is no "Decision" step:
+            # the page showed two verdict steps on every run (triage-9).
+            if not p.get("matched"):
+                group = "Routing"
+
         elif (special := _special_step(e.kind, p)) is not None:
             title, detail = special
         else:

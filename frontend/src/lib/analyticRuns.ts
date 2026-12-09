@@ -274,21 +274,43 @@ export const WAITING_TITLE =
 export const FAILED_TITLE =
   'The newest run of this analytic failed. It read no document. The line under the status says why.';
 
+// The two words of a newest run that read no document (lab round 2026-11-22,
+// AN2). The catalog sweep runs the precondition query of the analytic first.
+// No document: the run is blind. An error: the run failed. Status showed seven
+// analytics "blind" and a bell entry "The grid refused the query" for the
+// same analytics, and no legend defined the word.
+
+/** What "blind" means on an analytic. The baseline block counts hosts and
+ *  defines its own blind. */
+export const BLIND_MEANS =
+  'the grid holds no event of the type that this analytic reads. A zero then does not show a clean grid.';
+
+/** What "failed" means on an analytic run. */
+export const FAILED_MEANS =
+  'the grid refused the query, or it did not answer. The run read no document.';
+
 export const BLIND_RUN_TITLE =
-  'The newest run matched nothing that this analytic reads. The telemetry is absent. A zero here does not show a clean grid.';
+  `Blind: ${BLIND_MEANS} The newest run matched nothing that this analytic reads.`;
 
 export const UNMEASURED_TITLE =
   'The newest profile sweep scored this analytic against no host. A zero here does not show a clean network.';
 
 /** How the live analytics ran on their newest run. `measuring`: the run read
  *  documents, or the profile sweep scored a host. `blind`: the run matched
- *  nothing the analytic reads, or the profile sweep scored no host. `failed`:
- *  the newest run failed. `notRunning`: the loop is off, waits for its first
- *  run, or the console has not read the catalog. The four add up to `live`. */
+ *  nothing the analytic reads. `unmeasured`: the profile sweep scored the
+ *  analytic against no host. `failed`: the newest run failed. `notRunning`:
+ *  the loop is off, waits for its first run, or the console has not read the
+ *  catalog. The five add up to `live`.
+ *
+ *  `blind` counted the unscored analytics too, and the tab read "10 blind"
+ *  beside the doctor line "8 live analytics were blind on their last sweep"
+ *  (browser walk 2026-11-23, O15). The row of an unscored analytic reads
+ *  "measured no host", and the tab now uses that word. */
 export interface LiveCoverage {
   live: number;
   measuring: number;
   blind: number;
+  unmeasured: number;
   failed: number;
   notRunning: number;
 }
@@ -300,13 +322,14 @@ export function liveCoverage(
   catalog: HuntCatalog | null | undefined,
 ): LiveCoverage {
   const specOf = new Map((catalog?.specs ?? []).map((s) => [s.id, s] as const));
-  const out: LiveCoverage = { live: 0, measuring: 0, blind: 0, failed: 0, notRunning: 0 };
+  const out: LiveCoverage = { live: 0, measuring: 0, blind: 0, unmeasured: 0, failed: 0, notRunning: 0 };
   for (const a of analytics) {
     if (a.status !== 'live') continue;
     out.live += 1;
     const state = specRunState(catalog, specOf.get(a.id), a.evaluator);
     if (state === true) out.measuring += 1;
-    else if (state === 'blind' || state === 'unmeasured') out.blind += 1;
+    else if (state === 'blind') out.blind += 1;
+    else if (state === 'unmeasured') out.unmeasured += 1;
     else if (state === 'failed') out.failed += 1;
     else out.notRunning += 1;
   }
@@ -323,6 +346,7 @@ export function liveCoverage(
 export function liveCoverageWords(c: LiveCoverage, catalogRead: boolean): string {
   if (!catalogRead || c.live === 0) return `${c.live} live`;
   const parts = [`${c.measuring} measuring`, `${c.blind} blind`];
+  if (c.unmeasured > 0) parts.push(`${c.unmeasured} measured no host`);
   if (c.failed > 0) parts.push(`${c.failed} failed`);
   if (c.notRunning > 0) parts.push(`${c.notRunning} not running`);
   return `${c.live} live (${parts.join(', ')})`;

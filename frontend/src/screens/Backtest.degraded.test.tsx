@@ -20,6 +20,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   startBacktest: vi.fn(),
 }));
 
+import { MemoryRouter } from 'react-router-dom';
 import { Backtest } from './Backtest';
 
 const IDLE: BacktestData = {
@@ -39,7 +40,12 @@ const IDLE: BacktestData = {
 
 const mount = async (d: BacktestData) => {
   state.current = d;
-  render(<Backtest />);
+  // The page keeps its place on Back, so it reads the router (seams Y6).
+  render(
+    <MemoryRouter>
+      <Backtest />
+    </MemoryRouter>,
+  );
   await screen.findByText('New backtest');
 };
 

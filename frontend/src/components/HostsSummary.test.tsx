@@ -54,6 +54,17 @@ describe('HostsSummary — the cards', () => {
     expect(card.textContent).toMatch(/60 named · 84 unnamed/);
   });
 
+  // Walk 3, objects-x9: six tiles had three heights at 1440 px. Each cell of
+  // the grid and each card link fills the height of its row.
+  it('gives the tiles of one row one height', () => {
+    mount(SUMMARY);
+    const grid = screen.getByTestId('card-machines').parentElement!;
+    expect(grid.className).toContain('[&>*]:h-full');
+    for (const id of ['card-machines', 'card-with-agent', 'card-new']) {
+      expect(screen.getByTestId(id).className.split(' ')).toEqual(expect.arrayContaining(['h-full', '[&>div]:h-full']));
+    }
+  });
+
   it('makes each card a link to the filter it counts', () => {
     mount(SUMMARY);
     const href = (id: string) => screen.getByTestId(id).getAttribute('href');

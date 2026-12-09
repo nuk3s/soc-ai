@@ -283,6 +283,147 @@ def test_the_outside_line_names_the_reason() -> None:
     )
 
 
+# ── The machine behind a reason ────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("label", "over", "found"),
+    [
+        (
+            "a source that is not listed",
+            {"source_key": "agent:a2", "source_address": ACTOR_2},
+            auth.Found("source", ACTOR_2, frozenset({"agent:a2"})),
+        ),
+        (
+            "a listed target as the source against an unlisted machine",
+            {
+                "source_key": "ip:t1",
+                "source_address": TARGET,
+                "target_key": "ip:t2",
+                "target_address": TARGET_2,
+            },
+            auth.Found("source", TARGET, frozenset({"ip:t1"})),
+        ),
+        (
+            "a target that is not listed",
+            {"target_key": "ip:t2", "target_address": TARGET_2},
+            auth.Found("target", TARGET_2, frozenset({"ip:t2"})),
+        ),
+        (
+            "a source address that now resolves to another machine",
+            {"source_key": "agent:a2"},
+            auth.Found("source", ACTOR, frozenset({"agent:a2"})),
+        ),
+        (
+            "a target address that now resolves to no machine",
+            {"target_key": None},
+            auth.Found("target", TARGET, frozenset()),
+        ),
+        (
+            "a host of the finding that is not listed",
+            {"kind": KIND_FINDING, "named": ((TARGET, "ip:t1"), (TARGET_2, "ip:t2"))},
+            auth.Found("finding", TARGET_2, frozenset({"ip:t2"})),
+        ),
+        (
+            "a host of the finding by its name",
+            {"kind": KIND_FINDING, "named": ((TARGET, "ip:t1"), ("web-1", None))},
+            auth.Found("finding", "web-1", frozenset()),
+        ),
+        (
+            "a name in the text that only another machine carries",
+            {"mentions": (("web-1", frozenset({"ip:t1"})), ("web-2", frozenset({"ip:t2"})))},
+            auth.Found("report", "web-2", frozenset({"ip:t2"})),
+        ),
+        (
+            "an address in the text that no machine carries",
+            {"mentions": ((ACTOR, frozenset({"agent:a1"})), ("203.0.113.77", frozenset()))},
+            auth.Found("report", "203.0.113.77", frozenset()),
+        ),
+        (
+            "a name in the text that two unlisted machines carry",
+            {"mentions": (("shared", frozenset({"ip:y1", "ip:y2"})),)},
+            auth.Found("report", "shared", frozenset({"ip:y1", "ip:y2"})),
+        ),
+    ],
+)
+def test_the_reason_names_the_address_or_the_name_behind_it(
+    label: str, over: dict[str, Any], found: auth.Found
+) -> None:
+    held = ends(**over)
+    why = auth.why_outside(scope(), held)
+    assert why in (auth.WHY_SOURCE, auth.WHY_TARGET, auth.WHY_MACHINE), label
+    assert auth.found_outside(scope(), held, why) == found, label
+    # The machine behind a reason is never a machine that the role lists.
+    wanted = {
+        auth.WHY_SOURCE: scope().actors,
+        auth.WHY_TARGET: scope().targets,
+        auth.WHY_MACHINE: scope().actors | scope().targets,
+    }[why]
+    assert not (found.keys & wanted), label
+
+
+@pytest.mark.parametrize(
+    ("label", "over", "why"),
+    [
+        ("an inside investigation", {}, None),
+        ("an event after the expiry", {"event_time": NOW + timedelta(days=7)}, "expired"),
+        ("a hit of a deception sensor", {"decoy": True}, "target"),
+        ("no source address", {"source_key": None, "source_address": None}, "source"),
+        ("machine names that soc-ai cannot read", {"mentions": (auth._NAMES_UNREAD,)}, "machine"),
+    ],
+)
+def test_a_reason_with_no_machine_names_none(
+    label: str, over: dict[str, Any], why: str | None
+) -> None:
+    """A negative control: the function names no machine that the rule did
+    not find. A listed machine in the text is never the machine behind a
+    reason."""
+    held = ends(**over)
+    assert auth.why_outside(scope(), held) == why, label
+    assert auth.found_outside(scope(), held, why) is None, label
+    listed_only = ends(mentions=(("web-1", frozenset({"ip:t1"})),))
+    for reason in auth.WHYS:
+        named = auth.found_outside(scope(), listed_only, reason)
+        assert named is None or named.place != "report", label
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"actor-a reached web-2 ({TARGET}).",
+        f"actor-a reached {TARGET} (web-2).",
+        f"actor-a reached web-2 at {TARGET}.",
+    ],
+)
+def test_a_name_beside_a_listed_address_is_still_a_third_machine(text: str) -> None:
+    """The rule in force. The text puts the name of another machine beside
+    the address of a listed machine. The name is a mention of the machine
+    that carries it, so the investigation is outside. A second-name
+    condition needs a decision of the owner (lab round 2026-11-22, CA1a)."""
+    names = {"web-1": frozenset({"ip:t1"}), "web-2": frozenset({"ip:t2"})}
+    keys = {TARGET: frozenset({"ip:t1"})}
+    mentions = tuple(
+        (word, found if found is not None else keys[word])
+        for word, found in auth.mentions_of([text], names)
+    )
+    held = ends(mentions=mentions)
+    assert auth.why_outside(scope(), held) == auth.WHY_MACHINE
+    assert auth.found_outside(scope(), held, auth.WHY_MACHINE) == auth.Found(
+        "report", "web-2", frozenset({"ip:t2"})
+    )
+
+
+def test_the_machine_behind_a_reason_changes_no_answer() -> None:
+    """A negative control: each loud case keeps its reason. The name of a
+    listed machine beside a third machine does not hide the third machine."""
+    both = ends(mentions=(("web-1", frozenset({"ip:t1"})), ("web-2", frozenset({"ip:t2"}))))
+    before = auth.why_outside(scope(), both)
+    assert auth.found_outside(scope(), both, before) == auth.Found(
+        "report", "web-2", frozenset({"ip:t2"})
+    )
+    assert auth.why_outside(scope(), both) == before == auth.WHY_MACHINE
+
+
 # ── The store form ─────────────────────────────────────────────────────────
 
 
@@ -657,3 +798,43 @@ async def test_a_revoke_clears_each_mark_and_the_decision_and_forms_no_lead(make
                 },
             }
         ]
+
+
+# ── The relay of a name lookup ─────────────────────────────────────────────
+
+_CLIENT, _RESOLVER = "10.40.60.129", "10.20.0.22"
+
+
+@pytest.mark.parametrize(
+    ("kind", "stored", "hosts", "want"),
+    [
+        # An alert run of an older release with the DNS server as its target.
+        (KIND_ALERT, (_CLIENT, _RESOLVER), (), (_CLIENT, None)),
+        # A finding run with its stored ends reversed: the server as the attacker.
+        (KIND_FINDING, (_RESOLVER, _CLIENT), (_CLIENT,), (_CLIENT, None)),
+        # A finding about the DNS server keeps its ends.
+        (KIND_FINDING, (_CLIENT, _RESOLVER), (_RESOLVER,), (_CLIENT, _RESOLVER)),
+    ],
+)
+def test_the_ends_of_a_lookup_follow_the_relay_rule(
+    kind: str, stored: tuple[str, str], hosts: tuple[str, ...], want: tuple[Any, Any]
+) -> None:
+    from soc_ai.so_client.models import SoAlert
+
+    alert = SoAlert(
+        id="dns-0001",
+        source_ip=_CLIENT,
+        destination_ip=_RESOLVER,
+        destination_port=53,
+        classtype="Potentially Bad Traffic",
+    )
+    holder = SimpleNamespace(
+        report={"ends": {"source": stored[0], "target": stored[1]}},
+        src_ip=_CLIENT,
+        dest_ip=_RESOLVER,
+        host_name=None,
+    )
+    assert auth._ends(holder, kind, alert, hosts) == want
+    # Negative control: the same flow on port 445 keeps the stored ends.
+    other = alert.model_copy(update={"destination_port": 445})
+    assert auth._ends(holder, kind, other, hosts) == stored

@@ -59,6 +59,8 @@ const listInvestigations = vi.hoisted(() => vi.fn());
 const listSavedViews = vi.hoisted(() => vi.fn());
 const dismissAction = vi.hoisted(() => vi.fn());
 const restoreAction = vi.hoisted(() => vi.fn());
+// The read of the Dismiss scope. The default answer: each investigation stays.
+const getDismissScope = vi.hoisted(() => vi.fn());
 
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
@@ -66,9 +68,16 @@ vi.mock('../lib/api', async (importOriginal) => ({
   listSavedViews,
   dismissAction,
   restoreAction,
+  getDismissScope,
 }));
 
-import { bulkDismissConfirmText, bulkDismissResultText } from '../components/WaitingActionsBulk';
+import { emitNeedsYouChanged } from '../lib/api';
+import { DISMISS_LEAVES_TEXT, DISMISS_SCOPE_FAILED, DISMISS_SCOPE_READING } from '../lib/dismissScope';
+import {
+  bulkDismissConfirmText,
+  bulkDismissLeavesText,
+  bulkDismissResultText,
+} from '../components/WaitingActionsBulk';
 import { Investigations } from './Investigations';
 
 const RULE_A = 'ET MALWARE Known C2 Beacon';
@@ -94,7 +103,17 @@ beforeEach(() => {
   listSavedViews.mockResolvedValue([]);
   dismissAction.mockReset();
   restoreAction.mockReset();
+  getDismissScope.mockReset();
+  getDismissScope.mockResolvedValue({ leaves: [] });
 });
+
+/** The confirm button of the bulk Dismiss, once the read of the scope answered. */
+async function confirmReady(): Promise<HTMLButtonElement> {
+  const confirm = await screen.findByTestId('bulk-dismiss-confirm');
+  const button = within(confirm).getByRole('button', { name: 'Confirm dismiss' }) as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
+  return button;
+}
 
 /** Select the rows of the list: the header box is the first checkbox. */
 async function selectRows(n: number) {
@@ -117,8 +136,11 @@ describe('Dismiss for the selection on the pending-action list', () => {
     expect(confirm.textContent).toContain('Dismiss 3 recommended actions on 2 investigations.');
     // The focus goes to Cancel: Enter then dismisses nothing.
     expect(document.activeElement?.textContent).toBe('Cancel');
+    const press = await confirmReady();
+    // NEGATIVE CONTROL: the server states no queue effect, and the confirm adds none.
+    expect(confirm.textContent).not.toContain('Needs you');
     await act(async () => {
-      fireEvent.click(within(confirm).getByRole('button', { name: 'Confirm dismiss' }));
+      fireEvent.click(press);
     });
     await waitFor(() => expect(dismissAction).toHaveBeenCalledTimes(3));
     expect(dismissAction.mock.calls).toEqual([
@@ -148,8 +170,9 @@ describe('Dismiss for the selection on the pending-action list', () => {
     mount('/investigations?range=30d&actions=pending');
     await selectRows(2);
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss actions (3)' }));
+    const press = await confirmReady();
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Confirm dismiss' }));
+      fireEvent.click(press);
     });
     const result = await screen.findByTestId('bulk-dismiss-result');
     await act(async () => {
@@ -179,8 +202,9 @@ describe('Dismiss for the selection on the pending-action list', () => {
     mount('/investigations?range=30d&actions=pending');
     await selectRows(2);
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss actions (3)' }));
+    const press = await confirmReady();
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Confirm dismiss' }));
+      fireEvent.click(press);
     });
     const result = await screen.findByTestId('bulk-dismiss-result');
     expect(result.textContent).toContain('Dismissed 1 of 3 recommended actions.');
@@ -218,7 +242,100 @@ describe('Dismiss for the selection on the pending-action list', () => {
   });
 });
 
+// Lab round 2026-11-22, X13: the confirm of the bulk Dismiss stated no queue
+// effect, and the press took each selected investigation out of Needs you.
+describe('the queue effect in the confirm of the bulk Dismiss', () => {
+  const ALL = [
+    { id: 'INV-A', index: 0 },
+    { id: 'INV-B', index: 0 },
+    { id: 'INV-B', index: 1 },
+  ];
+
+  async function open() {
+    listInvestigations.mockResolvedValueOnce(list([A, B])).mockResolvedValue(list([]));
+    dismissAction.mockResolvedValue(DISMISSED);
+    mount('/investigations?range=30d&actions=pending');
+    await selectRows(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss actions (3)' }));
+    return screen.getByTestId('bulk-dismiss-confirm');
+  }
+
+  it('reads one scope for every action of the press, holds the press, then states the leave', async () => {
+    let answer: (scope: { leaves: string[] }) => void = () => {};
+    getDismissScope.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const confirm = await open();
+    // One read names each action that the press dismisses.
+    expect(getDismissScope).toHaveBeenCalledTimes(1);
+    expect(getDismissScope).toHaveBeenCalledWith(ALL);
+    expect(confirm.textContent).toContain(DISMISS_SCOPE_READING);
+    const button = within(confirm).getByRole('button', { name: 'Confirm dismiss' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(dismissAction).not.toHaveBeenCalled();
+    await act(async () => answer({ leaves: ['INV-A', 'INV-B'] }));
+    expect(confirm.textContent).toContain('The 2 investigations then leave Needs you.');
+    expect(button.disabled).toBe(false);
+  });
+
+  it('NEGATIVE CONTROL: states only the investigations that the server names', async () => {
+    getDismissScope.mockResolvedValueOnce({ leaves: ['INV-B'] });
+    const confirm = await open();
+    await confirmReady();
+    expect(confirm.textContent).toContain('1 of the 2 investigations then leaves Needs you.');
+    expect(confirm.textContent).not.toContain('The 2 investigations');
+  });
+
+  it('states a failed read of the scope and holds the press no longer', async () => {
+    getDismissScope.mockRejectedValueOnce(new Error('The request did not return in 20 s.'));
+    const confirm = await open();
+    const press = await confirmReady();
+    expect(confirm.textContent).toContain(DISMISS_SCOPE_FAILED);
+    expect(confirm.textContent).not.toContain('then leave');
+    await act(async () => {
+      fireEvent.click(press);
+    });
+    await waitFor(() => expect(dismissAction).toHaveBeenCalledTimes(3));
+  });
+
+  it('reads again when Needs you changes while the confirm is open, and not during its own press', async () => {
+    const confirm = await open();
+    const press = await confirmReady();
+    expect(confirm.textContent).not.toContain('Needs you');
+    getDismissScope.mockResolvedValueOnce({ leaves: ['INV-A'] });
+    act(() => emitNeedsYouChanged());
+    await waitFor(() =>
+      expect(confirm.textContent).toContain('1 of the 2 investigations then leaves Needs you.'),
+    );
+    expect(getDismissScope).toHaveBeenCalledTimes(2);
+    // Each dismissal of the press changes Needs you when the server answers,
+    // like the client function. The press reads no scope, and the confirm
+    // keeps the sentence that it stated.
+    dismissAction.mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => {
+            emitNeedsYouChanged();
+            resolve(DISMISSED);
+          }, 0),
+        ),
+    );
+    fireEvent.click(press);
+    expect(confirm.textContent).toContain('1 of the 2 investigations then leaves Needs you.');
+    await waitFor(() => expect(dismissAction).toHaveBeenCalledTimes(3));
+    await screen.findByTestId('bulk-dismiss-result');
+    expect(getDismissScope).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('the words of the press', () => {
+  it('states the investigations that leave Needs you', () => {
+    expect(bulkDismissLeavesText(0, 2)).toBeNull();
+    expect(bulkDismissLeavesText(1, 1)).toBe(DISMISS_LEAVES_TEXT);
+    expect(bulkDismissLeavesText(2, 2)).toBe('The 2 investigations then leave Needs you.');
+    expect(bulkDismissLeavesText(1, 3)).toBe('1 of the 3 investigations then leaves Needs you.');
+    expect(bulkDismissLeavesText(2, 3)).toBe('2 of the 3 investigations then leave Needs you.');
+  });
+
   it('states the count, the record and the undo', () => {
     const targets = [
       { runId: 'INV-A', name: RULE_A, actions: [action(0, 'escalate', RULE_A)] },
@@ -232,6 +349,13 @@ describe('the words of the press', () => {
     expect(bulkDismissConfirmText(targets.slice(0, 1), 1)).toContain(
       '1 selected investigation is not on this list. The press skips it.',
     );
+    // The queue effect goes before the undo.
+    expect(bulkDismissConfirmText(targets, 0, 'The 2 investigations then leave Needs you.')).toEqual([
+      'Dismiss 3 recommended actions on 2 investigations.',
+      'Dismiss writes nothing to Security Onion. soc-ai records your name and the time.',
+      'The 2 investigations then leave Needs you.',
+      'You can undo the dismissal from the result line.',
+    ]);
   });
 
   it('states a press that dismissed all, and an undo that failed in part', () => {

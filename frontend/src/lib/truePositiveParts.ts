@@ -12,7 +12,7 @@ import { plural } from './plural';
 import { utcStamp } from './timeRange';
 import type { TruePositiveParts } from './types';
 
-export type PartKey = 'waiting' | 'decided' | 'authorized' | 'handled' | 'superseded' | 'other' | 'earlier';
+export type PartKey = 'waiting' | 'waitingCampaign' | 'decided' | 'authorized' | 'handled' | 'superseded' | 'other' | 'earlier';
 
 const DECISION_NOUN: Record<string, string> = { closed: 'close', authorized: 'authorization', case: 'case' };
 
@@ -53,13 +53,37 @@ export interface PartPhrase {
 
 const be = (n: number) => (n === 1 ? 'is' : 'are');
 
+const wait = (n: number) => (n === 1 ? 'waits' : 'wait');
+
 /** One sentence for each part: the part that waits always, each other part
- *  with a count above 0. */
+ *  with a count above 0.
+ *
+ *  The part that waits splits by who decides (review 2026-12-06, triage-x3).
+ *  The list read "12 wait." beside "Needs you 5": 7 of the 12 were in a
+ *  campaign with no decision, and Needs you lists that campaign and not its
+ *  investigations. An older server sends no split, and the part keeps the
+ *  one count. */
 export function partPhrases(p: TruePositiveParts): PartPhrase[] {
   const n = (v: number) => v.toLocaleString();
-  const out: PartPhrase[] = [
-    { key: 'waiting', n: p.waiting, text: `${n(p.waiting)} ${p.waiting === 1 ? 'waits' : 'wait'}.` },
-  ];
+  const out: PartPhrase[] = [];
+  if (p.waitingInCampaign === undefined) {
+    out.push({ key: 'waiting', n: p.waiting, text: `${n(p.waiting)} ${wait(p.waiting)}.` });
+  } else {
+    const inCampaign = Math.min(p.waitingInCampaign, p.waiting);
+    const own = p.waiting - inCampaign;
+    out.push({ key: 'waiting', n: own, text: `${n(own)} ${wait(own)} on you.` });
+    if (inCampaign > 0) {
+      const cs = p.waitingCampaigns ?? [];
+      const [one] = cs;
+      const whose =
+        cs.length === 1 && one
+          ? `the decision of campaign ${one.id}`
+          : cs.length > 1
+            ? `the decisions of ${cs.length.toLocaleString()} campaigns`
+            : 'the decision of a campaign';
+      out.push({ key: 'waitingCampaign', n: inCampaign, text: `${n(inCampaign)} ${wait(inCampaign)} on ${whose}.` });
+    }
+  }
   if (p.decided > 0) {
     out.push({ key: 'decided', n: p.decided, text: `${n(p.decided)} ${be(p.decided)} in a decided campaign.` });
   }
@@ -102,8 +126,12 @@ export function partsSentence(p: TruePositiveParts): string {
   return [`${plural(p.total, 'true positive')}.`, ...partPhrases(p).map((x) => x.text)].join(' ');
 }
 
-/** The tone class of a part: the part that waits wears the danger color when
- *  it holds a count, and each other part reads neutral. */
+/** The tone class of a part: a part that waits wears the wait color when it
+ *  holds a count, and each other part reads neutral. Red is for a threat
+ *  only, and a count of decisions that wait is not a threat (review
+ *  2026-12-06, triage-x3). */
 export function partTone(part: PartPhrase): string {
-  return part.key === 'waiting' && part.n > 0 ? 'font-semibold text-danger' : 'text-text-2';
+  return (part.key === 'waiting' || part.key === 'waitingCampaign') && part.n > 0
+    ? 'font-semibold text-warn'
+    : 'text-text-2';
 }

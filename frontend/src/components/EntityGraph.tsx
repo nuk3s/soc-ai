@@ -42,7 +42,7 @@ export function EntityGraph({ nodes, edges, highlight, height, showLegend = true
   return (
     <Suspense
       fallback={
-        <div className="flex items-center justify-center text-[12px] text-faint" style={{ height: height ?? 240 }}>
+        <div className="flex items-center justify-center text-meta text-faint" style={{ height: height ?? 240 }}>
           Loading the graph.
         </div>
       }

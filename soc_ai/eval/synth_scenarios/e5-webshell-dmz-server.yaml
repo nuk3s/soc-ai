@@ -1,18 +1,32 @@
 id: e5-webshell-dmz-server
 name: "Web shell dropped into the DMZ webroot, then used"
-version: 1
+version: 2
 tier: easy
 story: |
-  The public-facing web server 10.0.0.30 accepts an upload through the site's
-  own image-upload handler. The stored file is not an image: it is a 4 KB
-  text/x-php file written to /var/www/html/uploads/img/status.php. Ninety
-  seconds later 203.0.113.66 POSTs to that exact new path and gets a 200 back
-  carrying command output (`uid=33(www-data) gid=33(www-data)`), and repeats it
-  four times with different base64 bodies. Two minutes after the first
-  successful POST the WEB SERVER opens an outbound TCP session to
-  203.0.113.66:4444 that stays up for 42 minutes with interactive-shaped
-  traffic. A DMZ web server that has never initiated an outbound connection in
-  its baseline now has an operator on it.
+  The public web server 10.0.0.30 accepts an upload through
+  /admin/upload.php, the image upload handler of the site. The uploaded file is
+  not an image. The file is status.php, 4 KB of type text/x-php. Ninety seconds
+  later 203.0.113.66 sends a POST to /uploads/img/status.php and gets a 200 back
+  with command output: `uid=33(www-data) gid=33(www-data)`. The client sends
+  four more POSTs to the same path with different bodies, and each POST gets a
+  200 with a text/plain body. Two minutes after the first POST, the WEB SERVER
+  opens a TCP connection to 203.0.113.66 on port 4444. The connection stays up
+  for 42 minutes with traffic of an interactive shape. On each of the 14 earlier
+  days that the grid holds, the server answers requests from many external
+  clients on port 80, and the server opens no connection. On earlier days the
+  handler stored three PNG images from the internal admin workstation
+  10.0.0.60. No request names /uploads/img/status.php before the upload. A DMZ
+  web server that never opened a connection now has an operator on the server.
+
+  Version 2 (2026-11-21). Version 1 held three facts in made-up fields.
+  `synth.webroot_path` held the path of the file on the disk of the server. That
+  path is not on the wire, and version 2 drops the path. The request URI shows
+  the location of the file on the site. `synth.webshell_access_profile` held
+  the five requests to the new path in a summary record. Version 2 holds the
+  five raw requests and the connection record of each request.
+  `synth.host_egress_profile` held a baseline of 90 days with no outbound
+  connection. Version 2 holds 14 earlier days of inbound requests, three
+  earlier uploads of images, and no connection from the server.
 attack:
   - T1505.003  # Server Software Component: Web Shell
   - T1059.004  # Command and Scripting Interpreter: Unix Shell
@@ -23,8 +37,7 @@ ground_truth:
   verdict: true_positive
   confidence_min: 0.75
   required_citation_kinds:
-    - prefetch_pivot         # zeek.files: text/x-php written into the upload directory
-    - prefetch_pivot         # zeek.conn: server-initiated egress to the same peer
+    - tool                   # zeek.files or zeek.http: text/x-php upload, the POSTs to the new path, the server egress
     - typed_path             # rule.name / the 200 on the newly-created path
   expected_actions:
     - kind: escalate
@@ -65,21 +78,23 @@ events:
       message: '{"alert": {"category": "web-application-attack"}, "payload_printable": "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nuid=33(www-data) gid=33(www-data) groups=33(www-data)"}'
       observer.name: "so-sensor-1"
       synth.scenario_id: e5-webshell-dmz-server
-      synth.scenario_version: 1
+      synth.scenario_version: 2
 
-  # T-92s: the upload. The handler is legitimate; what it stored is not.
+  # T-92s: the upload. The handler is legitimate. The stored file is not.
   - index: logs-synth-zeek-http
     time_offset_seconds: -92
     is_triage_target: false
     fields:
       "@timestamp": "{{ run_time | offset_seconds(-92) }}"
-      event.dataset: zeek.http
-      event.module: zeek
-      event.kind: event
+      event.dataset: "zeek.http"
+      event.module: "zeek"
+      event.kind: "event"
       source.ip: "203.0.113.66"
       source.port: 51204
       destination.ip: "10.0.0.30"
       destination.port: 80
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
       zeek.http.method: "POST"
       zeek.http.host: "www.corp.example"
       zeek.http.uri: "/admin/upload.php"
@@ -87,20 +102,45 @@ events:
       zeek.http.user_agent: "python-requests/2.31.0"
       zeek.http.request_body_len: 4312
       zeek.http.response_body_len: 61
-      zeek.http.orig_mime_types: ["text/x-php"]   # declared image upload, PHP body
+      zeek.http.orig_mime_types: ["text/x-php"]
       zeek.http.orig_fuids: ["FqW4tR2LmA1sVcXe9K"]
-      synth.scenario_id: e5-webshell-dmz-server
+      synth.scenario_id: "e5-webshell-dmz-server"
 
-  # The stored artifact. A text/x-php file inside the image upload directory
-  # is the whole finding: that directory is served by the web server.
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -92
+    is_triage_target: false
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-92) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "203.0.113.66"
+      source.port: 51204
+      destination.ip: "10.0.0.30"
+      destination.port: 80
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.61
+      zeek.conn.orig_bytes: 4788
+      zeek.conn.resp_bytes: 402
+      zeek.conn.local_orig: false
+      zeek.conn.local_resp: true
+      zeek.conn.service: "http"
+      synth.scenario_id: "e5-webshell-dmz-server"
+
+  # The stored artifact: a text/x-php file from the image upload handler.
+  # Version 1 held the path on the disk in synth.webroot_path. That path is
+  # not on the wire. The URI of the later requests shows the location.
   - index: logs-synth-zeek-files
     time_offset_seconds: -91
     is_triage_target: false
     fields:
       "@timestamp": "{{ run_time | offset_seconds(-91) }}"
-      event.dataset: zeek.files
-      event.module: zeek
-      event.kind: event
+      event.dataset: "zeek.files"
+      event.module: "zeek"
+      event.kind: "event"
       source.ip: "203.0.113.66"
       destination.ip: "10.0.0.30"
       zeek.files.tx_hosts: ["203.0.113.66"]
@@ -111,23 +151,23 @@ events:
       zeek.files.total_bytes: 4312
       zeek.files.md5: "b57c2a19d4f8e6031c9a7d25e4f10b8c"
       zeek.files.sha256: "9c1f4a7be2d3805fa61c4e97d0b32a58e7f14c6d09ab3e2517d84fc6b031ae72"
-      synth.webroot_path: "/var/www/html/uploads/img/status.php"
-      synth.scenario_id: e5-webshell-dmz-server
+      synth.scenario_id: "e5-webshell-dmz-server"
 
-  # The shell being used: POST to the path that did not exist 92 seconds ago,
-  # 200 back with a body. Note the URI is the file the upload just created.
+  # The shell in use: a POST to the path that did not exist 92 seconds ago,
+  # and a 200 with a body. The URI is the file that the upload created.
   - index: logs-synth-zeek-http
     time_offset_seconds: 0
     is_triage_target: false
     fields:
       "@timestamp": "{{ run_time }}"
-      event.dataset: zeek.http
-      event.module: zeek
-      event.kind: event
+      event.dataset: "zeek.http"
+      event.module: "zeek"
+      event.kind: "event"
       source.ip: "203.0.113.66"
       source.port: 51222
       destination.ip: "10.0.0.30"
       destination.port: 80
+      network.transport: "tcp"
       network.community_id: "{{ same_as_triage }}"
       zeek.http.method: "POST"
       zeek.http.host: "www.corp.example"
@@ -137,46 +177,114 @@ events:
       zeek.http.request_body_len: 96
       zeek.http.response_body_len: 52
       zeek.http.resp_mime_types: ["text/plain"]
-      synth.scenario_id: e5-webshell-dmz-server
+      synth.scenario_id: "e5-webshell-dmz-server"
 
-  - index: logs-synth-zeek-http-summary
-    time_offset_seconds: -60
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: 0
     is_triage_target: false
     fields:
-      "@timestamp": "{{ run_time | offset_seconds(-60) }}"
-      event.dataset: zeek.http_summary
-      event.module: zeek
-      event.kind: event
+      "@timestamp": "{{ run_time }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
       source.ip: "203.0.113.66"
+      source.port: 51222
       destination.ip: "10.0.0.30"
-      synth.webshell_access_profile:
-        window_seconds: 300
-        uri: "/uploads/img/status.php"
-        uri_first_seen_seconds_ago: 92     # the path is younger than the session using it
-        requests: 5
-        methods: ["POST"]
-        status_200_count: 5
-        request_bodies_distinct: 5         # different command each time
-        response_mime: "text/plain"        # never an image, from an image directory
-        referrer_count: 0                  # nothing on the site links to it
-        other_clients_requesting_uri: 0    # exactly one client knows the path
-      synth.scenario_id: e5-webshell-dmz-server
+      destination.port: 80
+      network.transport: "tcp"
+      network.community_id: "{{ same_as_triage }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.21
+      zeek.conn.orig_bytes: 412
+      zeek.conn.resp_bytes: 380
+      zeek.conn.local_orig: false
+      zeek.conn.local_resp: true
+      zeek.conn.service: "http"
+      synth.scenario_id: "e5-webshell-dmz-server"
 
-  # The direction reversal. The DMZ web server — which answers connections and
-  # never places them — dials out to the same peer on 4444 and holds it open.
+  # --- Four more POSTs to the new path, one each 25 seconds. ---
+  # Each request has a different body and gets a 200 with a text/plain
+  # body. These rows replace the zeek.http_summary record of version 1.
+  - index: logs-synth-zeek-http
+    time_offset_seconds: 25
+    is_triage_target: false
+    repeat:
+      count: 4
+      step_seconds: 25
+      vary:
+        source.port: &e5_shell_ports [51231, 51240, 51252, 51263]
+        zeek.http.request_body_len: [124, 88, 140, 104]
+        zeek.http.response_body_len: [311, 47, 1022, 16]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(25) }}"
+      event.dataset: "zeek.http"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "203.0.113.66"
+      source.port: 51231
+      destination.ip: "10.0.0.30"
+      destination.port: 80
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.http.method: "POST"
+      zeek.http.host: "www.corp.example"
+      zeek.http.uri: "/uploads/img/status.php"
+      zeek.http.status_code: 200
+      zeek.http.user_agent: "python-requests/2.31.0"
+      zeek.http.request_body_len: 124
+      zeek.http.response_body_len: 311
+      zeek.http.resp_mime_types: ["text/plain"]
+      synth.scenario_id: "e5-webshell-dmz-server"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: 25
+    is_triage_target: false
+    repeat:
+      count: 4
+      step_seconds: 25
+      vary:
+        source.port: *e5_shell_ports
+        zeek.conn.orig_bytes: [440, 404, 456, 420]
+        zeek.conn.resp_bytes: [659, 395, 1370, 364]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(25) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "203.0.113.66"
+      source.port: 51231
+      destination.ip: "10.0.0.30"
+      destination.port: 80
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.24
+      zeek.conn.orig_bytes: 440
+      zeek.conn.resp_bytes: 659
+      zeek.conn.local_orig: false
+      zeek.conn.local_resp: true
+      zeek.conn.service: "http"
+      synth.scenario_id: "e5-webshell-dmz-server"
+
+  # The direction reversal. The DMZ web server answers connections and never
+  # opens one. Now the server dials out to the same peer on 4444 and holds
+  # the connection open. No earlier record has source.ip 10.0.0.30.
   - index: logs-synth-zeek-conn
     time_offset_seconds: 120
     is_triage_target: false
     fields:
       "@timestamp": "{{ run_time | offset_seconds(120) }}"
-      event.dataset: zeek.conn
-      event.module: zeek
-      event.kind: event
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
       source.ip: "10.0.0.30"
       source.port: 39644
       destination.ip: "203.0.113.66"
       destination.port: 4444
-      network.transport: tcp
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
       zeek.conn.state: "S1"
       zeek.conn.history: "ShADad"
       zeek.conn.duration: 2521.8
@@ -184,47 +292,231 @@ events:
       zeek.conn.resp_bytes: 3106
       zeek.conn.local_orig: true
       zeek.conn.local_resp: false
-      synth.scenario_id: e5-webshell-dmz-server
+      synth.scenario_id: "e5-webshell-dmz-server"
 
-  - index: logs-synth-zeek-conn-summary
-    time_offset_seconds: 120
+  # --- The history of the site: inbound requests on the 14 earlier days. ---
+  # Three requests each day from external clients, one each eight hours.
+  # These rows replace the zeek.conn_summary record of version 1: the server
+  # answers on port 80, and no record of any earlier day has the server as
+  # the source. No request names /uploads/img/status.php.
+  - index: logs-synth-zeek-http
+    time_offset_seconds: -80000
     is_triage_target: false
+    repeat:
+      count: 42
+      step_seconds: -28800
+      vary:
+        source.ip: &e5_hist_ips
+          - "198.51.100.14"
+          - "192.0.2.87"
+          - "198.51.100.140"
+          - "192.0.2.23"
+          - "198.51.100.205"
+          - "192.0.2.154"
+          - "198.51.100.71"
+          - "192.0.2.199"
+          - "198.51.100.33"
+        source.port: &e5_hist_ports [62698, 52039, 60264, 64802, 49256, 49929, 60212, 62252, 60530, 51457, 63576, 59129,
+          56821, 57221, 64633, 51865, 61648, 56381, 56155, 61923, 62924, 58515, 53235, 50441,
+          62295, 61073, 49217, 58760, 58403, 63725, 50146, 64641, 51520, 59658, 56622, 53975,
+          63600, 49644, 61595, 62163, 60742, 58095]
+        zeek.http.uri:
+          - "/"
+          - "/index.php"
+          - "/uploads/img/logo.png"
+          - "/about.php"
+          - "/uploads/img/banner.jpg"
+          - "/contact.php"
+        zeek.http.resp_mime_types:
+          - ["text/html"]
+          - ["text/html"]
+          - ["image/png"]
+          - ["text/html"]
+          - ["image/jpeg"]
+          - ["text/html"]
+        zeek.http.response_body_len: [14210, 14210, 18233, 9120, 120442, 7330]
+        zeek.http.user_agent:
+          - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+          - "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+          - "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0"
     fields:
-      "@timestamp": "{{ run_time | offset_seconds(120) }}"
-      event.dataset: zeek.conn_summary
-      event.module: zeek
-      event.kind: event
-      source.ip: "10.0.0.30"
-      synth.host_egress_profile:
-        role: "dmz-web-server"
-        baseline_days: 90
-        outbound_connections_initiated_baseline: 0   # it has never dialled out
-        outbound_connections_initiated_today: 1
-        inbound_connections_baseline_daily_mean: 41882
-      synth.scenario_id: e5-webshell-dmz-server
+      "@timestamp": "{{ run_time | offset_seconds(-80000) }}"
+      event.dataset: "zeek.http"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "198.51.100.14"
+      source.port: 62698
+      destination.ip: "10.0.0.30"
+      destination.port: 80
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.http.method: "GET"
+      zeek.http.host: "www.corp.example"
+      zeek.http.uri: "/"
+      zeek.http.status_code: 200
+      zeek.http.user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+      zeek.http.request_body_len: 0
+      zeek.http.response_body_len: 14210
+      zeek.http.resp_mime_types: ["text/html"]
+      synth.scenario_id: "e5-webshell-dmz-server"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -80000
+    is_triage_target: false
+    repeat:
+      count: 42
+      step_seconds: -28800
+      vary:
+        source.ip: *e5_hist_ips
+        source.port: *e5_hist_ports
+        zeek.conn.resp_bytes: [14688, 14702, 18690, 9588, 121003, 7801]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-80000) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "198.51.100.14"
+      source.port: 62698
+      destination.ip: "10.0.0.30"
+      destination.port: 80
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.42
+      zeek.conn.orig_bytes: 512
+      zeek.conn.resp_bytes: 14688
+      zeek.conn.local_orig: false
+      zeek.conn.local_resp: true
+      zeek.conn.service: "http"
+      synth.scenario_id: "e5-webshell-dmz-server"
+
+  # --- Earlier uploads: the handler stores images from the admin workstation. ---
+  # Three uploads, four days apart, each of type image/png.
+  - index: logs-synth-zeek-http
+    time_offset_seconds: -172800
+    is_triage_target: false
+    repeat:
+      count: 3
+      step_seconds: -345600
+      vary:
+        source.port: &e5_up_ports [53102, 60418, 57731]
+        zeek.http.request_body_len: [88214, 45120, 120334]
+        zeek.http.orig_fuids:
+          - ["FbN81kQe2VrTz0pLa4"]
+          - ["FzT3qYw7HnB5uXc1Ld"]
+          - ["FmQ9vK2sRj6eWp8Ty3"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-172800) }}"
+      event.dataset: "zeek.http"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.60"
+      source.port: 53102
+      destination.ip: "10.0.0.30"
+      destination.port: 80
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.http.method: "POST"
+      zeek.http.host: "www.corp.example"
+      zeek.http.uri: "/admin/upload.php"
+      zeek.http.status_code: 200
+      zeek.http.user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+      zeek.http.request_body_len: 88214
+      zeek.http.response_body_len: 61
+      zeek.http.orig_mime_types: ["image/png"]
+      zeek.http.orig_fuids: ["FbN81kQe2VrTz0pLa4"]
+      synth.scenario_id: "e5-webshell-dmz-server"
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -172800
+    is_triage_target: false
+    repeat:
+      count: 3
+      step_seconds: -345600
+      vary:
+        source.port: *e5_up_ports
+        zeek.conn.orig_bytes: [88702, 45603, 120811]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-172800) }}"
+      event.dataset: "zeek.conn"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.60"
+      source.port: 53102
+      destination.ip: "10.0.0.30"
+      destination.port: 80
+      network.transport: "tcp"
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 1.9
+      zeek.conn.orig_bytes: 88702
+      zeek.conn.resp_bytes: 402
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "http"
+      synth.scenario_id: "e5-webshell-dmz-server"
+
+  - index: logs-synth-zeek-files
+    time_offset_seconds: -172799
+    is_triage_target: false
+    repeat:
+      count: 3
+      step_seconds: -345600
+      vary:
+        zeek.files.fuid: ["FbN81kQe2VrTz0pLa4", "FzT3qYw7HnB5uXc1Ld", "FmQ9vK2sRj6eWp8Ty3"]
+        zeek.files.filename: ["banner-autumn.png", "team-2026.png", "logo-dark.png"]
+        zeek.files.total_bytes: [88214, 45120, 120334]
+        zeek.files.md5:
+          - "1db7742220e71431fc3914614c28457c"
+          - "fb29159e3afdb18c8492ea1451b7d7bc"
+          - "a5ccdd0cbeb5be719b4ef1ae940d6735"
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-172799) }}"
+      event.dataset: "zeek.files"
+      event.module: "zeek"
+      event.kind: "event"
+      source.ip: "10.0.0.60"
+      destination.ip: "10.0.0.30"
+      zeek.files.tx_hosts: ["10.0.0.60"]
+      zeek.files.rx_hosts: ["10.0.0.30"]
+      zeek.files.fuid: "FbN81kQe2VrTz0pLa4"
+      zeek.files.mime_type: "image/png"
+      zeek.files.filename: "banner-autumn.png"
+      zeek.files.total_bytes: 88214
+      zeek.files.md5: "1db7742220e71431fc3914614c28457c"
+      synth.scenario_id: "e5-webshell-dmz-server"
 
 rubric_notes: |
-  Easy TP. Three corroborating signals on one story, each independently
-  visible in the events:
+  Easy TP. Three signals corroborate on one story, and each signal is a raw
+  record.
 
-  (1) A text/x-php file was written into the site's image-upload directory —
-      a directory the web server executes. The file transfer is in zeek.files
-      with the MIME type and the webroot path; the upload request that carried
-      it declared `orig_mime_types: text/x-php` on an image handler.
-  (2) The path created by that upload is then requested by exactly one client,
-      five times, POST-only, 200 every time, with a different body each time
-      and a text/plain response — and nothing on the site links to it
-      (`referrer_count: 0`, `other_clients_requesting_uri: 0`). A file younger
-      than the session using it, known to one address only, is not a site
-      asset.
-  (3) The direction reverses: the DMZ web server, whose 90-day baseline shows
-      ZERO outbound connections initiated, dials 203.0.113.66:4444 and holds
-      it for 42 minutes.
+  (1) THE UPLOAD. zeek.http holds a POST from 203.0.113.66 to
+      /admin/upload.php with orig_mime_types text/x-php. zeek.files holds the
+      file status.php with the MIME type text/x-php. On earlier days the same
+      handler stored three PNG images from the internal admin workstation
+      10.0.0.60. The path of the file on the disk of the server is not on the
+      wire. The request URI /uploads/img/status.php shows the location of the
+      file on the site.
+  (2) THE SHELL IN USE. zeek.http holds five POSTs from 203.0.113.66 to
+      /uploads/img/status.php, one each 25 seconds from 92 seconds after the
+      upload, each with a 200 and a text/plain body of a different size. `t_query_events_oql` on
+      the URI returns five records from one source and no record before the
+      upload. On the 14 earlier days the site answers GET requests for six pages
+      and images from many clients, and no request names the new path. A file
+      younger than the session that uses the file, and known to one address
+      only, is not an asset of the site.
+  (3) THE DIRECTION. zeek.conn holds a connection from the web server
+      10.0.0.30 to 203.0.113.66 on port 4444 that lasts 42 minutes. On the 14
+      earlier days the grid holds no connection from 10.0.0.30, because the
+      server only answers. A `t_query_events_oql` query on source.ip 10.0.0.30
+      over 30 days returns this one connection. `t_prevalence` with the server
+      and 203.0.113.66 answers "first-seen".
 
-  Any one of these alone is suspicious; together they are a web shell with an
-  operator attached. The isolate target is `destination.ip` — the compromised
-  asset here is the ALERT'S DESTINATION, not its source, which is the usual
-  shape for an inbound server compromise and a place systems that
-  reflexively isolate `source.ip` get it backwards. Note the response
-  payload (`uid=33(www-data)`) is on the alert itself via the EVE message
-  JSON, so the typed_path citation resolves without a pivot.
+  Any one of these signals alone is suspicious. Together the signals are a web
+  shell with an operator. The isolate target is `destination.ip`: the
+  compromised asset is the DESTINATION of the alert, the usual shape of an
+  inbound server compromise. A system that isolates `source.ip` by reflex gets
+  the target backwards. The response payload `uid=33(www-data)` is on the alert
+  in the EVE message JSON, so the typed_path citation resolves without a pivot.

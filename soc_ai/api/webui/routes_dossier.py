@@ -481,6 +481,10 @@ class HostPeerOut(BaseModel):
     ports: list[int] = Field(default_factory=list)
     events: int = 0
     alerted: bool = False
+    # The key of the machine that holds the peer address, when the Hosts data
+    # holds it. A peer link then opens the host page in one step. Each link
+    # opened the entity page and redirected (lab round 2026-11-22, WI4).
+    machine_key: str | None = None
 
 
 class VolumePointOut(BaseModel):
@@ -1518,6 +1522,27 @@ async def get_dossier(
 # ---------------------------------------------------------------------------
 
 
+async def _peer_machine_keys(request: Request, ips: list[str]) -> dict[str, str]:
+    """The machine key of each peer address that a machine holds, in one read.
+
+    Keyed on the caller's spelling of each address. The table keys on the
+    ``ipaddress`` form, and for IPv6 the two can differ.
+    """
+    from soc_ai.hunting.leads import machines_of  # noqa: PLC0415 - lazy, avoids a cycle
+
+    canonical: dict[str, str] = {}
+    for ip in ips:
+        try:
+            canonical[ip] = str(ipaddress.ip_address(ip))
+        except ValueError:
+            canonical[ip] = ip
+    if not canonical:
+        return {}
+    async with request.app.state.db_sessionmaker() as db:
+        found = await machines_of(db, sorted(set(canonical.values())))
+    return {ip: found[key].key for ip, key in canonical.items() if key in found}
+
+
 def _peer_name_lookup(request: Request, settings: Settings) -> activity_query.PeerNameLookup:
     """Batch peer-IP -> hostname, THROUGH the resolver like every other read here.
 
@@ -1639,8 +1664,12 @@ async def get_dossier_activity(
         # a clean degraded signal. Same split the alerts list makes: an ES 4xx is
         # a bad query (400), anything else is the grid (503).
         raise _es_api_error_http(exc) from exc
+    machine_keys = await _peer_machine_keys(request, [peer.ip for peer in activity.peers])
     return HostActivityOut(
-        peers=[HostPeerOut(**asdict(peer)) for peer in activity.peers],
+        peers=[
+            HostPeerOut(**asdict(peer), machine_key=machine_keys.get(peer.ip))
+            for peer in activity.peers
+        ],
         volume=[VolumePointOut(**asdict(point)) for point in activity.volume],
         users=(
             None

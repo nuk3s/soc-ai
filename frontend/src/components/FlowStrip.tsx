@@ -37,7 +37,7 @@ const BASE = 'inline-flex flex-wrap items-center gap-x-1 rounded-chip border px-
 
 const STATE_CLASS: Record<FlowStepState, string> = {
   done: 'border-transparent text-text-2',
-  current: 'border-accent bg-[rgba(75,139,245,.12)] font-semibold text-text',
+  current: 'border-accent bg-accent/[0.12] font-semibold text-text',
   next: 'border-dashed border-accent/60 text-text-2',
   not_yet: 'border-transparent text-faint',
 };
@@ -82,7 +82,7 @@ export interface FlowStripProps {
 export function FlowStrip({ steps, label = 'The flow', className }: FlowStripProps) {
   if (steps.length === 0) return null;
   return (
-    <nav aria-label={label} data-testid="flow-strip" className={cn('text-[11.5px] leading-[1.6]', className)}>
+    <nav aria-label={label} data-testid="flow-strip" className={cn('text-meta leading-[1.6]', className)}>
       <ol className="flex flex-wrap items-center gap-x-1 gap-y-1">
         {steps.map((step, i) => (
           <li

@@ -45,12 +45,17 @@ const mount = (i: Inv) =>
 
 describe('the headline', () => {
   it('moves a field path to a cited evidence chip', () => {
-    const { container } = mount(inv('The exploit ran (alert.rule_metadata.metadata_tags).'));
+    mount(inv('The exploit ran (alert.rule_metadata.metadata_tags).'));
     expect(screen.getByText('The exploit ran.')).toBeTruthy();
     // K1: the chip names the field in words, and the tooltip keeps the path.
     expect(screen.getByTestId('cited-path').textContent).toBe('Rule tags');
     expect(screen.getByTestId('cited-path').getAttribute('title')).toContain('alert.rule_metadata.metadata_tags');
-    expect(container.querySelector('.text-\\[21px\\]')?.textContent).not.toContain('alert.rule_metadata');
+    // Query the headline by its test id. A class query matched the
+    // confidence number first, which also has the title size (review
+    // 2026-12-05, F3).
+    const headline = screen.getByTestId('verdict-headline').textContent ?? '';
+    expect(headline).toContain('The exploit ran.');
+    expect(headline).not.toContain('alert.rule_metadata');
   });
 
   it('control: a plain headline has no path chip', () => {
@@ -103,11 +108,46 @@ describe('the headline and the body', () => {
     expect(screen.queryByTestId('first-line') !== null).toBe(shown);
   });
 
+  // Walk 2026-11-23, Q12: the card read "True positive. Impact: attempted.",
+  // and the list row of the same investigation read "Attack attempted".
+  it.each([
+    ['attempted', 'True positive. Attack attempted. 10.99.0.40 to 10.99.0.30.'],
+    ['succeeded', 'True positive. Attack succeeded. 10.99.0.40 to 10.99.0.30.'],
+    ['none', 'True positive. No impact. 10.99.0.40 to 10.99.0.30.'],
+  ])('names the impact %s with the words of the impact chip', (impact, expected) => {
+    mount(
+      lowered({
+        verdict: 'true_positive',
+        firstLine: `True positive. Impact: ${impact}. 10.99.0.40 to 10.99.0.30.`,
+        impact,
+      } as Partial<Inv>),
+    );
+    expect(screen.getByTestId('first-line').textContent).toBe(expected);
+  });
+
+  it('NEGATIVE CONTROL: an impact that the line does not state leaves the line as it is', () => {
+    // The line names "Impact: attempted." while the run states succeeded: the
+    // card does not rewrite the words of another impact.
+    mount(
+      lowered({
+        verdict: 'true_positive',
+        firstLine: 'True positive. Impact: attempted. devbox (Impact: attempted.) to mainsrv.',
+        impact: 'succeeded',
+      } as Partial<Inv>),
+    );
+    expect(screen.getByTestId('first-line').textContent).toBe(
+      'True positive. Impact: attempted. devbox (Impact: attempted.) to mainsrv.',
+    );
+  });
+
   it('control: a first line that is not text shows nothing', () => {
     mount(lowered({ firstLine: { v: 1 }, impact: 'succeeded' } as unknown as Partial<Inv>));
     expect(screen.queryByTestId('first-line')).toBeNull();
   });
 
+  // The note stays whole. The words "Verdict set by <user>:" move to the
+  // right column of the brief, which states who set the verdict once
+  // (triage-4).
   it('control: an analyst verdict keeps its whole note as the headline', () => {
     mount(
       lowered({
@@ -115,8 +155,7 @@ describe('the headline and the body', () => {
         resolution: { resolved_via: 'manual', resolved_by: 'analyst', original_verdict: 'true_positive' },
       } as Partial<Inv>),
     );
-    expect(screen.getByTestId('verdict-headline').textContent).toBe(
-      'Verdict set by analyst: a known scanner. The owner approved it.',
-    );
+    expect(screen.getByTestId('verdict-headline').textContent).toBe('A known scanner. The owner approved it.');
+    expect(screen.getByTestId('override-receipt').textContent).toContain('analyst');
   });
 });

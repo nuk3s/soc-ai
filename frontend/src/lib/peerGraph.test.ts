@@ -51,6 +51,19 @@ describe('peerGraphView: who this machine talks to', () => {
     const view = peerGraphView(HOST, PEERS);
     expect(view.nodes.find((n) => n.id === '198.51.100.7')!.href).toBe('/entity/198.51.100.7');
   });
+
+  // WI4: a peer that a machine holds opens its host page in one step. The
+  // link opened the entity page, which then redirected.
+  it('opens the host page of a peer that a machine holds', () => {
+    const view = peerGraphView(HOST, [
+      peer({ ip: '192.168.10.1', machine_key: 'agent:gw-01' }),
+      peer({ ip: '192.168.10.9', machine_key: null }),
+    ]);
+    const byId = Object.fromEntries(view.nodes.map((n) => [n.id, n]));
+    expect(byId['192.168.10.1'].href).toBe('/hosts/agent%3Agw-01');
+    // NEGATIVE CONTROL: an address no machine holds keeps the entity page.
+    expect(byId['192.168.10.9'].href).toBe('/entity/192.168.10.9');
+  });
 });
 
 describe('peerGraphView: how much', () => {

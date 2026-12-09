@@ -1,6 +1,10 @@
+import { usePageScroll } from '../lib/pageScroll';
 import { BookOpen, Eye, FileUp, History, Pencil, PackagePlus, Plus } from 'lucide-react';
+import { Button } from '../components/ui/Button';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { DataToken, StateChip } from '../components/ui/Chip';
+import { PageHeader } from '../components/ui/PageHeader';
+import { pageFrame } from '../components/ui/PageFrame';
 import {
   type PromotableRule,
   type Runbook,
@@ -16,7 +20,7 @@ import {
 } from '../lib/api';
 import { Markdown } from '../components/Markdown';
 import { mdToPlainExcerpt } from '../lib/mdExcerpt';
-import { ErrorState, LoadingState, Spinner } from '../components/States';
+import { ErrorState, LoadingState } from '../components/States';
 import { ago, timeTitle } from '../lib/timeRange';
 import { useAsync } from '../lib/useAsync';
 import { dominantVerdictLabel, dominantVerdictTitle, formatVerdictMix } from '../lib/verdictMix';
@@ -141,50 +145,45 @@ function toInput(d: DraftState): RunbookInput {
 }
 
 const inputCls =
-  'w-full rounded-control border border-border-input bg-bg px-3 py-1.5 text-[12.5px] text-text outline-none focus:border-accent';
-const labelCls = 'mb-1 block text-[11px] font-semibold uppercase tracking-[.06em] text-faint';
-const toolbarBtnCls =
-  'inline-flex items-center gap-1.5 rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-text hover:border-accent disabled:cursor-not-allowed disabled:opacity-40';
+  'w-full rounded-control border border-border-input bg-bg px-3 py-1.5 text-body text-text outline-none focus:border-accent';
+// A field label is sentence case. Caps are for a column head only.
+const labelCls = 'mb-1 block text-meta font-medium text-dim';
 
-/** Amber DRAFT chip — a machine-authored promotion draft awaiting approval.
- * The agent never retrieves a draft, so the badge is the "not live yet" cue. */
+/** The Draft chip: a machine-authored promotion draft that waits for the
+ * approval of the analyst. The agent never retrieves a draft, so the chip is
+ * the "not live yet" cue. Amber, because it waits on the analyst. */
 function DraftChip() {
   return (
-    <span
+    <StateChip
+      tone="waits"
       title="The draft comes from investigation history. The model does not cite this runbook until you approve it."
-      className="rounded px-1.5 py-0.5 text-[10px] font-bold"
-      style={{ background: '#f5a62322', color: '#f5a623' }}
     >
-      DRAFT
-    </span>
+      Draft
+    </StateChip>
   );
 }
 
 /** Embed-status chip — rendered only when the semantic tier is on (non-null). */
 function EmbedChip({ rb }: { rb: Runbook }) {
   if (rb.embedded === null || rb.embedded === undefined) return null; // tier off → not applicable
-  const [label, color, title] =
+  const [label, tone, title] =
     rb.embedded === false
       ? [
           'not embedded',
-          '#f5a623',
+          'waits' as const,
           'This runbook has no embedding vector. The gateway was down during the save. Run “Re-embed runbooks” in Settings → Retrieval.',
         ]
       : rb.stale
         ? [
             'stale embedding',
-            '#f5a623',
+            'waits' as const,
             'The embedding model is not the configured model. Run “Re-embed runbooks” in Settings → Retrieval.',
           ]
-        : ['embedded', '#12b76a', 'The semantic-search vector is current.'];
+        : ['embedded', 'ok' as const, 'The semantic-search vector is current.'];
   return (
-    <span
-      title={title}
-      className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-      style={{ background: `${color}22`, color }}
-    >
+    <StateChip tone={tone} title={title}>
       {label}
-    </span>
+    </StateChip>
   );
 }
 
@@ -208,7 +207,12 @@ function ruleAlertsHref(rule: string): string {
  * the preview shows the actual body.
  */
 function previewExcerpt(content: string, title: string): string {
-  const excerpt = mdToPlainExcerpt(content);
+  // The heading lines go before the excerpt. A heading joined the sentence
+  // after it, so the preview read "Normal The domain controller ... Confirm
+  // Check the signer" (walk 3, 2026-12-06, shell-x7). A runbook of headings
+  // only keeps its headings.
+  const body = content.replace(/^\s{0,3}#{1,6}\s.*$/gm, '');
+  const excerpt = mdToPlainExcerpt(body.trim() ? body : content);
   const t = title.trim();
   if (t && excerpt.toLowerCase().startsWith(t.toLowerCase())) {
     return excerpt.slice(t.length).replace(/^[\s:·–—-]+/, '');
@@ -223,6 +227,10 @@ export function Runbooks() {
   // null = form closed; 'new' = add form; a number = editing that runbook.
   const [editing, setEditing] = useState<'new' | number | null>(null);
   const [draft, setDraft] = useState<DraftState>(EMPTY_DRAFT);
+  // The draft as the editor opened it. A draft equal to it holds no change,
+  // so the list stays open: a press on another row opens that runbook and
+  // Escape closes the editor (review 2026-12-07, shell-y2).
+  const [baseline, setBaseline] = useState<DraftState>(EMPTY_DRAFT);
   const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
@@ -270,6 +278,30 @@ export function Runbooks() {
     });
   }, [runbooks, query]);
 
+  const changed =
+    editing !== null &&
+    (draft.title !== baseline.title ||
+      draft.content !== baseline.content ||
+      draft.tags !== baseline.tags ||
+      draft.linked_rules !== baseline.linked_rules);
+  // The list locks only while the editor holds a change.
+  const locked = busy || changed;
+
+  // Escape closes an editor that holds no change (shell-y2). An armed delete
+  // and an open dialog keep Escape for themselves.
+  useEffect(() => {
+    if (editing === null || changed || pendingDelete !== null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"], [aria-modal="true"]')) return;
+      cancel();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+    // cancel only sets state; its identity changes on each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing, changed, pendingDelete]);
+
   // Escape cancels an armed delete wherever the focus is (R5-D24).
   useEffect(() => {
     if (pendingDelete === null) return;
@@ -281,17 +313,21 @@ export function Runbooks() {
   }, [pendingDelete]);
 
   const openNew = () => {
+    setPendingDelete(null);
     setActionError('');
     setSavedNote('');
     setDraft(EMPTY_DRAFT);
+    setBaseline(EMPTY_DRAFT);
     setPreview(false);
     setEditingDraft(false);
     setEditing('new');
   };
   const openEdit = (rb: Runbook) => {
+    setPendingDelete(null);
     setActionError('');
     setSavedNote('');
     setDraft(toDraft(rb));
+    setBaseline(toDraft(rb));
     // An existing runbook opens RENDERED (it's markdown — reading comes before
     // editing); the Write toggle is one click away. A new runbook starts in
     // write mode since there is nothing to render yet.
@@ -300,8 +336,10 @@ export function Runbooks() {
     setEditing(rb.id);
   };
   const cancel = () => {
+    setPendingDelete(null);
     setEditing(null);
     setDraft(EMPTY_DRAFT);
+    setBaseline(EMPTY_DRAFT);
     setEditingDraft(false);
     setActionError('');
     setSavedNote('');
@@ -318,6 +356,7 @@ export function Runbooks() {
         const rb = await createRunbook(toInput(draft));
         setEditing(rb.id);
         setDraft(toDraft(rb));
+        setBaseline(toDraft(rb));
         setEditingDraft(rb.draft);
         setSavedNote('soc-ai created the runbook.');
       } else if (typeof editing === 'number') {
@@ -448,27 +487,21 @@ export function Runbooks() {
   // viewport instead of a fixed 12-row box. Below lg it keeps a generous
   // min-height (55vh) and stays resizable.
   const form = (
-    <div className="flex min-h-0 flex-col rounded-card border border-border bg-surface-1 p-3.5 lg:flex-1">
+    <div className="flex min-h-0 flex-col rounded-panel border border-border-2 bg-surface-1 p-4 lg:flex-1">
       {/* DRAFT banner: visible whenever an unapproved promotion draft is open.
           Approve is the ONLY way a draft becomes agent-retrievable. */}
       {editingDraft && typeof editing === 'number' && (
         <div
-          className="mb-3 flex flex-none flex-wrap items-center gap-2.5 rounded-control border px-3 py-2"
-          style={{ borderColor: 'rgba(245,166,35,.45)', background: 'rgba(245,166,35,.08)' }}
+          className="mb-3 flex flex-none flex-wrap items-center gap-2.5 rounded-control border border-warn/45 bg-warn/[0.08] px-3 py-2"
         >
           <DraftChip />
-          <span className="min-w-[200px] flex-1 text-[12px] leading-[1.45] text-dim">
+          <span className="min-w-[200px] flex-1 text-meta text-dim">
             The draft comes from this rule's investigation history. Review the draft and edit
             it. The model does not cite the draft until you approve it.
           </span>
-          <button
-            onClick={() => void approve()}
-            disabled={busy || !draft.title.trim()}
-            className="rounded-[7px] border px-[13px] py-1.5 text-[12px] font-semibold disabled:cursor-not-allowed disabled:opacity-50"
-            style={{ borderColor: '#f5a623', color: '#f5a623' }}
-          >
-            {busy ? 'Working' : 'Approve'}
-          </button>
+          <Button variant="primary" onClick={() => void approve()} loading={busy} disabled={!draft.title.trim()}>
+            Approve
+          </Button>
         </div>
       )}
       <div className="mb-3">
@@ -489,24 +522,24 @@ export function Runbooks() {
           <label
             id={contentLabelId}
             htmlFor={preview ? undefined : contentId}
-            className="block text-[11px] font-semibold uppercase tracking-[.06em] text-faint"
+            className="block text-meta font-medium text-dim"
           >
             Markdown content
           </label>
-          <button
-            type="button"
+          <Button
+            variant="quiet"
             onClick={() => setPreview((p) => !p)}
-            className="inline-flex items-center gap-1 text-[11px] font-semibold text-dim hover:text-text"
+            icon={preview ? <Pencil size={12} /> : <Eye size={12} />}
+            className="-mr-2.5"
           >
-            {preview ? <Pencil size={11} /> : <Eye size={11} />}
             {preview ? 'Write' : 'Preview'}
-          </button>
+          </Button>
         </div>
         {preview ? (
           <div
             role="region"
             aria-labelledby={contentLabelId}
-            className="min-h-[55vh] flex-1 overflow-y-auto rounded-control border border-border-input bg-bg px-3 py-2 text-[12.5px] leading-[1.55] text-text lg:min-h-[240px]"
+            className="min-h-[55vh] flex-1 overflow-y-auto rounded-control border border-border-input bg-bg px-3 py-2 text-body text-text lg:min-h-[240px]"
           >
             {draft.content.trim() ? (
               <Markdown>{draft.content}</Markdown>
@@ -521,7 +554,7 @@ export function Runbooks() {
             onChange={(e) => setDraft({ ...draft, content: e.target.value })}
             placeholder="The procedure the model cites. Describe what is normal on this network. Give the confirm steps and the dismiss steps. Name the known-benign hosts and the pivot queries."
             rows={12}
-            className={`${inputCls} min-h-[55vh] flex-1 resize-y font-mono leading-[1.55] lg:min-h-[240px] lg:resize-none`}
+            className={`${inputCls} min-h-[55vh] flex-1 resize-y font-mono lg:min-h-[240px] lg:resize-none`}
           />
         )}
       </div>
@@ -551,27 +584,63 @@ export function Runbooks() {
           />
         </div>
       </div>
-      {actionError && <div className="mb-2 text-[12px] text-danger">{actionError}</div>}
+      {actionError && <div className="mb-2 text-meta text-danger">{actionError}</div>}
       {savedNote && !actionError && (
-        <div role="status" className="mb-2 text-[12px] text-success">
+        <div role="status" className="mb-2 text-meta text-success">
           {savedNote}
         </div>
       )}
-      <div className="flex items-center gap-2">
-        <button
-          onClick={() => void save()}
-          disabled={busy || !draft.title.trim()}
-          className="rounded-[7px] border border-accent px-[13px] py-1.5 text-[12px] font-semibold text-accent disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {busy ? 'Saving' : editing === 'new' ? 'Create runbook' : 'Save changes'}
-        </button>
-        <button
-          onClick={cancel}
-          className="rounded-[7px] border border-border-strong px-[13px] py-1.5 text-[12px] font-semibold text-dim hover:text-text"
-        >
-          Cancel
-        </button>
-      </div>
+      {typeof editing === 'number' && pendingDelete === editing ? (
+        <>
+          {/* What a delete does, beside the armed confirm (R5-D24). */}
+          <div
+            data-testid={`runbook-delete-confirm-${editing}`}
+            role="alert"
+            className="mb-2 text-meta text-danger"
+          >
+            Select Confirm delete to remove the runbook “{draft.title}”. The model then stops
+            citing it. You cannot undo this.
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="danger" size="md" onClick={() => void remove(editing)} disabled={busy}>
+              Confirm delete
+            </Button>
+            {/* The safe choice holds the focus. */}
+            <Button variant="quiet" size="md" autoFocus onClick={() => setPendingDelete(null)} disabled={busy}>
+              Cancel
+            </Button>
+          </div>
+        </>
+      ) : (
+        <div className="flex items-center gap-2">
+          {/* With an open draft, Approve in the banner is the one primary. */}
+          <Button
+            variant={editingDraft ? 'secondary' : 'primary'}
+            size="md"
+            onClick={() => void save()}
+            loading={busy}
+            disabled={!draft.title.trim()}
+          >
+            {editing === 'new' ? 'Create runbook' : 'Save changes'}
+          </Button>
+          <Button variant="quiet" size="md" onClick={cancel}>
+            Cancel
+          </Button>
+          {/* Delete shows on the open runbook only, as a quiet danger
+              action at the end of the row (review 2026-12-06, shell-w15). */}
+          {typeof editing === 'number' && (
+            <Button
+              variant="quiet-danger"
+              size="md"
+              onClick={() => setPendingDelete(editing)}
+              disabled={busy}
+              className="ml-auto"
+            >
+              Delete
+            </Button>
+          )}
+        </div>
+      )}
     </div>
   );
 
@@ -582,86 +651,105 @@ export function Runbooks() {
   // full-width (the Alerts idiom — the shell imposes no max-width) and on lg+
   // pins to the viewport height with each pane scrolling internally, so the
   // editor always gets the whole window.
+  // The place of the list on Back (lib/pageScroll.ts). On a wide screen the
+  // list pane scrolls inside the page, so the ref is on the pane.
+  const pageScrollRef = usePageScroll(!loading && !!data);
   return (
-    <div className="flex flex-col px-[22px] pb-[60px] pt-5 lg:h-full lg:pb-4">
-      <div className="flex flex-none items-center gap-2.5">
-        <BookOpen size={19} className="text-accent" />
-        <div className="text-[20px] font-semibold tracking-[-.015em]">Runbooks</div>
-      </div>
-      <div data-tour="runbooks-header" className="mb-4 mt-0.5 max-w-[880px] flex-none text-[13px] leading-[1.55] text-dim">
-        A runbook holds your team's own triage guidance. During an investigation, the model
-        searches the runbooks and cites the best match. The verdict then cites <strong>your</strong> procedure. A runbook that names a
-        detection rule under <em>Linked rules</em> ranks first if that rule fires. Every runbook
-        stays local. soc-ai never writes a runbook to Security Onion.
-      </div>
-
-      {/* toolbar: bulk actions + new (search lives in the list pane) */}
-      <div data-tour="runbooks-toolbar" className="mb-3 flex flex-none flex-wrap items-center gap-2">
-        <div className="flex-1" />
-        {/* Import: hidden file input driven by the button (browser File API). */}
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".md,.markdown,.txt,text/markdown,text/plain"
-          multiple
-          className="hidden"
-          onChange={(e) => {
-            void importFiles(e.target.files);
-            e.target.value = ''; // allow re-picking the same files
-          }}
-        />
-        <button
-          onClick={() => fileInputRef.current?.click()}
-          disabled={busy}
-          title="Import one or more markdown files. Each file can carry optional front-matter with title, tags and rules."
-          className={toolbarBtnCls}
-        >
-          <FileUp size={13} />
-          Import files
-        </button>
-        <button
-          onClick={() => void loadPack()}
-          disabled={busy}
-          title="Add the shipped starter pack of 10 generic SOC runbooks. The pack covers beaconing, scans, brute force, DNS, phishing, lateral movement, data exfiltration, cryptomining, TLS and tuning. The pack skips any title you already have."
-          className={toolbarBtnCls}
-        >
-          {busy ? <Spinner size={12} /> : <PackagePlus size={13} />}
-          Load starter pack
-        </button>
-        <button
-          data-tour="runbooks-draft"
-          onClick={() => void togglePromo()}
-          disabled={busy}
-          title="Draft a runbook from the investigations this deployment already ran. The model writes a draft for this network. You review and approve it."
-          className={toolbarBtnCls}
-        >
-          <History size={13} />
-          Draft from history
-        </button>
-        {editing === null && (
-          <button onClick={openNew} disabled={busy} className={toolbarBtnCls}>
-            <Plus size={13} />
-            New runbook
-          </button>
-        )}
-      </div>
+    // The frame of a list page: the gutter and the top offset of every page
+    // (review 2026-12-06, shell S2).
+    <div className={pageFrame('list', 'flex flex-col lg:h-full lg:pb-4')}>
+      {/* Import: hidden file input driven by the button (browser File API). */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".md,.markdown,.txt,text/markdown,text/plain"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          void importFiles(e.target.files);
+          e.target.value = ''; // allow re-picking the same files
+        }}
+      />
+      {/* The header: the title, the actions and one sentence. The explainer
+          of how the model uses a runbook is in the fold at the end of the
+          page, because no paragraph comes before the first content (review
+          2026-12-05, design rule 3). New runbook is the one primary. */}
+      <PageHeader
+        title="Runbooks"
+        tour="runbooks-header"
+        testId="runbooks-header"
+        className="mb-4 flex-none"
+        // The count shows only after a read that succeeded. A failed first
+        // read stated "0 runbooks." above the error (review 2026-12-06,
+        // shell-r1). A refetch keeps the prior data, so its count stays.
+        sentence={
+          !data
+            ? 'The triage guidance of your team. The model cites the best match.'
+            : `${runbooks.length} runbook${runbooks.length === 1 ? '' : 's'}. The model cites the best match during an investigation.`
+        }
+        actions={
+          <div data-tour="runbooks-toolbar" className="flex flex-wrap items-center gap-2">
+            <Button
+              size="md"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={busy}
+              title="Import one or more markdown files. Each file can carry optional front-matter with title, tags and rules."
+              icon={<FileUp size={13} />}
+            >
+              Import files
+            </Button>
+            <Button
+              size="md"
+              onClick={() => void loadPack()}
+              loading={busy}
+              title="Add the shipped starter pack of 10 generic SOC runbooks. The pack covers beaconing, scans, brute force, DNS, phishing, lateral movement, data exfiltration, cryptomining, TLS and tuning. The pack skips any title you already have."
+              icon={<PackagePlus size={13} />}
+            >
+              Load starter pack
+            </Button>
+            <Button
+              size="md"
+              data-tour="runbooks-draft"
+              onClick={() => void togglePromo()}
+              disabled={busy}
+              aria-expanded={promoOpen}
+              title="Draft a runbook from the investigations this deployment already ran. The model writes a draft for this network. You review and approve it."
+              icon={<History size={13} />}
+            >
+              Draft from history
+            </Button>
+            {/* New runbook stays in the header while a runbook is open
+                (shell-y2). A change in the editor locks it. */}
+            <Button
+              size="md"
+              variant="primary"
+              onClick={openNew}
+              disabled={locked}
+              title={changed ? 'Save or cancel the change first.' : undefined}
+              icon={<Plus size={13} />}
+            >
+              New runbook
+            </Button>
+          </div>
+        }
+      />
 
       {/* Draft-from-history panel: the promotable rules with per-rule Draft it.
           Kept above the workspace so drafting flows straight into the editor. */}
       {promoOpen && (
-        <div className="mb-3 flex-none rounded-card border border-border bg-surface-1 px-3.5 py-3">
-          <div className="mb-1.5 text-[12px] font-semibold text-text">
+        <div className="mb-4 flex-none rounded-panel border border-border-2 bg-surface-1 px-4 py-3">
+          <h2 className="mb-1 text-body font-semibold text-text">
             Draft a runbook from investigation history
-          </div>
-          <div className="mb-2 max-w-[720px] text-[11.5px] leading-[1.5] text-faint">
+          </h2>
+          <div className="mb-2 max-w-[80ch] text-meta text-faint">
             The list holds each rule with 3 or more completed investigations and no runbook. The
             model summarizes the verdicts, the rationales and the analyst chat into a draft for
             this network. The model uses no draft until you approve it.
           </div>
-          {promoError && <div className="mb-2 text-[12px] text-danger">{promoError}</div>}
+          {promoError && <div className="mb-2 text-meta text-danger">{promoError}</div>}
           {promotable === null && <LoadingState />}
           {promotable !== null && promotable.length === 0 && !promoError && (
-            <div className="py-1 text-[12.5px] text-faint">
+            <div className="py-1 text-body text-faint">
               No rule is ready to draft. Either every rule with enough history already has a
               runbook, or no rule has 3 or more completed investigations. A draft counts as a
               runbook.
@@ -670,46 +758,43 @@ export function Runbooks() {
           {(promotable ?? []).map((r) => (
             <div
               key={r.rule_name}
-              className="flex flex-wrap items-center gap-2.5 border-t border-border-faint py-2 first:border-t-0"
+              className="flex flex-wrap items-center gap-2.5 border-t border-border-2 py-2 first:border-t-0"
             >
-              <span className="min-w-0 flex-1 break-words text-[12.5px] font-medium" title={r.rule_name}>
+              <span className="min-w-0 flex-1 break-words text-body font-medium" title={r.rule_name}>
                 {r.rule_name}
               </span>
-              <span className="text-[11.5px] text-faint">
+              <span className="text-meta text-faint">
                 {r.investigations} investigation{r.investigations === 1 ? '' : 's'} ·{' '}
                 {formatVerdictMix(r)}
               </span>
-              <span
-                className="rounded border border-border-strong bg-surface-3 px-1.5 py-0.5 text-[10.5px] text-dim"
-                title={dominantVerdictTitle(r.dominant_verdict)}
-              >
+              <StateChip tone="neutral" title={dominantVerdictTitle(r.dominant_verdict)}>
                 {dominantVerdictLabel(r.dominant_verdict)}
-              </span>
-              <button
+              </StateChip>
+              <Button
                 onClick={() => void draftFromHistory(r.rule_name)}
+                loading={draftingRule === r.rule_name}
                 disabled={busy || draftingRule !== null || editing !== null}
                 title={
                   editing !== null
                     ? 'Close the open editor first. The new draft opens there.'
                     : 'Make one call to the model. It summarizes the history of this rule into a draft. The call can take up to a minute.'
                 }
-                className={toolbarBtnCls}
+                icon={<History size={13} />}
               >
-                {draftingRule === r.rule_name ? <Spinner size={12} /> : <History size={13} />}
-                {draftingRule === r.rule_name ? 'Drafting' : 'Draft it'}
-              </button>
+                Draft it
+              </Button>
             </div>
           ))}
         </div>
       )}
 
       {bulkSummary && (
-        <div className="mb-3 flex-none rounded-control border border-border bg-surface-1 px-3 py-2 text-[12px] text-text">
+        <div role="status" className="mb-3 flex-none text-meta text-text-2">
           {bulkSummary}
         </div>
       )}
       {actionError && editing === null && (
-        <div className="mb-3 flex-none text-[12px] text-danger">{actionError}</div>
+        <div className="mb-3 flex-none text-meta text-danger">{actionError}</div>
       )}
 
       <div className="flex min-h-0 flex-col gap-4 lg:flex-1 lg:flex-row-reverse">
@@ -722,16 +807,18 @@ export function Runbooks() {
           {editing !== null ? (
             form
           ) : (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-card border border-dashed border-border bg-surface-1/50 px-6 py-10 text-center">
+            // One New runbook in a screen: the one in the header. The pane
+            // keeps the sentence, in the one border style of a panel
+            // (review 2026-12-06, shell-w15).
+            <div
+              data-testid="runbook-empty-pane"
+              className="flex flex-1 flex-col items-center justify-center gap-2 rounded-panel border border-border-2 px-6 py-10 text-center"
+            >
               <BookOpen size={22} className="text-faint" />
-              <div className="text-[13px] font-medium text-dim">No runbook open</div>
-              <div className="max-w-[380px] text-[12px] text-faint">
+              <div className="text-body font-medium text-dim">No runbook open</div>
+              <div className="max-w-[380px] text-meta text-faint">
                 Select a runbook from the list to edit it here. Select New runbook to start one.
               </div>
-              <button onClick={openNew} disabled={busy} className={`${toolbarBtnCls} mt-1`}>
-                <Plus size={13} />
-                New runbook
-              </button>
             </div>
           )}
         </div>
@@ -742,27 +829,39 @@ export function Runbooks() {
             data-tour="runbooks-search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={`Search ${runbooks.length} runbook${runbooks.length === 1 ? '' : 's'}`}
-            className="mb-2 w-full flex-none rounded-control border border-border-input bg-bg px-3 py-1.5 text-[12.5px] text-text outline-none focus:border-accent"
+            // The count shows only after a read that succeeded, as in the
+            // header. The field read "Search 0 runbooks" above a failed read
+            // (walk 3, 2026-12-06, shell-r1).
+            placeholder={
+              data ? `Search ${runbooks.length} runbook${runbooks.length === 1 ? '' : 's'}` : 'Search the runbooks'
+            }
+            data-testid="runbooks-search"
+            className="mb-2 h-8 w-full flex-none rounded-control border border-border-input bg-bg px-3 text-body text-text outline-none focus:border-accent"
           />
+          {changed && (
+            <div data-testid="runbook-list-locked" className="mb-2 flex-none text-meta text-dim">
+              Save or cancel the change first.
+            </div>
+          )}
           <div
+            ref={pageScrollRef}
             data-tour="runbooks-list"
-            className="overflow-hidden rounded-card border border-border bg-surface-1 lg:flex-1 lg:overflow-y-auto"
+            className="overflow-hidden rounded-panel border border-border-2 bg-surface-1 lg:flex-1 lg:overflow-y-auto"
           >
             {loading && <LoadingState />}
             {error && (
               <div className="p-3">
-                <ErrorState error={error} />
+                <ErrorState error={error} label="the runbooks" onRetry={() => setNonce((n) => n + 1)} />
               </div>
             )}
             {!loading && !error && runbooks.length === 0 && editing !== 'new' && (
-              <div className="px-3.5 py-5 text-[12.5px] text-faint">
+              <div className="px-3.5 py-5 text-body text-faint">
                 No runbooks yet. Write one, import your .md procedures, or load the starter pack.
                 The model then has a runbook to cite.
               </div>
             )}
             {!loading && !error && runbooks.length > 0 && visible.length === 0 && (
-              <div className="px-3.5 py-4 text-[12.5px] text-faint">
+              <div className="px-3.5 py-4 text-body text-faint">
                 No runbooks match “{query}”.
               </div>
             )}
@@ -773,7 +872,7 @@ export function Runbooks() {
                 return (
                 <div
                   key={rb.id}
-                  className={`border-b border-border-faint px-3.5 py-3 last:border-b-0 ${editing === rb.id ? 'bg-[#11161e]' : ''}`}
+                  className={`border-b border-border-2 px-4 py-3 last:border-b-0 ${editing === rb.id ? 'bg-surface-3' : ''}`}
                 >
                   <div className="flex items-start gap-3">
                     <div className="min-w-0 flex-1">
@@ -782,17 +881,17 @@ export function Runbooks() {
                       <button
                         type="button"
                         onClick={() => openEdit(rb)}
-                        disabled={busy || editing !== null}
+                        disabled={locked}
                         className="w-full min-w-0 text-left disabled:cursor-default"
                       >
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="break-words text-[13px] font-medium" title={rb.title}>
+                          <span className="break-words text-body font-medium" title={rb.title}>
                             {rb.title}
                           </span>
                           {rb.draft && <DraftChip />}
                           <EmbedChip rb={rb} />
                           <span
-                            className="text-[10.5px] text-faint"
+                            className="text-meta text-faint"
                             title={timeTitle(rb.updated_at)}
                             data-testid={`runbook-updated-${rb.id}`}
                           >
@@ -808,7 +907,7 @@ export function Runbooks() {
                           <div
                             data-testid={`runbook-preview-${rb.id}`}
                             title={preview}
-                            className="mt-0.5 max-h-[4.2em] overflow-hidden break-words text-[11.5px] leading-[1.4] text-faint"
+                            className="mt-0.5 max-h-[54px] overflow-hidden break-words text-meta text-faint"
                           >
                             {preview}
                           </div>
@@ -820,83 +919,51 @@ export function Runbooks() {
                       {(rb.linked_rules.length > 0 || rb.tags.length > 0) && (
                         <div className="mt-1.5 flex flex-wrap gap-1.5">
                           {rb.linked_rules.map((r) => (
-                            <Link
+                            <DataToken
                               key={`r-${r}`}
                               to={ruleAlertsHref(r)}
                               title="Show the alerts of this rule in the last 30 days. An empty list means that the rule matched no alert."
-                              aria-label={`Alerts of the linked rule ${r}`}
-                              className="rounded border border-accent/40 px-1.5 py-0.5 text-[10.5px] text-accent underline-offset-2 hover:border-accent hover:underline"
+                              ariaLabel={`Alerts of the linked rule ${r}`}
+                              wrap="word"
                             >
                               {r}
-                            </Link>
+                            </DataToken>
                           ))}
                           {rb.tags.map((t) => (
-                            <span
-                              key={`t-${t}`}
-                              className="rounded border border-border-strong bg-surface-3 px-1.5 py-0.5 text-[10.5px] text-dim"
-                            >
+                            <DataToken key={`t-${t}`} wrap="word">
                               {t}
-                            </span>
+                            </DataToken>
                           ))}
                         </div>
                       )}
                     </div>
-                    <div className="flex flex-none items-center gap-1.5">
-                      <button
-                        onClick={() => openEdit(rb)}
-                        disabled={busy || editing !== null}
-                        className="rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-text hover:border-accent disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        Edit
-                      </button>
-                      {pendingDelete === rb.id ? (
-                        <>
-                          <button
-                            onClick={() => void remove(rb.id)}
-                            disabled={busy}
-                            className="rounded-[7px] border border-danger px-[11px] py-[5px] text-[11.5px] font-semibold text-danger hover:bg-[rgba(240,68,56,.12)] disabled:cursor-not-allowed disabled:opacity-40"
-                          >
-                            Confirm delete
-                          </button>
-                          {/* The safe choice holds the focus. */}
-                          <button
-                            autoFocus
-                            onClick={() => setPendingDelete(null)}
-                            disabled={busy}
-                            className="rounded-[7px] border border-border-strong bg-surface-3 px-[11px] py-[5px] text-[11.5px] font-semibold text-dim hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
-                          >
-                            Cancel
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          onClick={() => setPendingDelete(rb.id)}
-                          disabled={busy || editing !== null}
-                          className="rounded-[7px] border px-[11px] py-[5px] text-[11.5px] font-semibold text-danger hover:bg-[rgba(240,68,56,.12)] disabled:cursor-not-allowed disabled:opacity-40"
-                          style={{ borderColor: 'rgba(240,68,56,.3)' }}
-                        >
-                          Delete
-                        </button>
-                      )}
-                    </div>
+                    {/* The row controls use Button (review 2026-12-05, B8).
+                        Delete is in the editor of the open runbook: a red
+                        Delete on every row read as the main act of the list
+                        (review 2026-12-06, shell-w15). */}
+                    <Button onClick={() => openEdit(rb)} disabled={locked} className="flex-none">
+                      Edit
+                    </Button>
                   </div>
-                  {/* What a delete does, beside the armed confirm (R5-D24). */}
-                  {pendingDelete === rb.id && (
-                    <div
-                      data-testid={`runbook-delete-confirm-${rb.id}`}
-                      role="alert"
-                      className="mt-2 text-[11.5px] leading-[1.45] text-danger"
-                    >
-                      Select Confirm delete to remove the runbook “{rb.title}”. The model then stops
-                      citing it. You cannot undo this.
-                    </div>
-                  )}
                 </div>
                 );
               })}
           </div>
         </div>
       </div>
+
+      {/* The explainer, closed, at the end of the page (design rule 3). */}
+      <details data-testid="runbooks-explainer" className="mt-4 flex-none text-body text-dim">
+        <summary className="cursor-pointer text-meta font-medium text-dim hover:text-text">
+          How the model uses a runbook
+        </summary>
+        <p className="mt-2 max-w-[80ch]">
+          A runbook holds your team's own triage guidance. During an investigation, the model
+          searches the runbooks and cites the best match. The verdict then cites <strong>your</strong> procedure. A runbook that names a
+          detection rule under <em>Linked rules</em> ranks first if that rule fires. Every runbook
+          stays local. soc-ai never writes a runbook to Security Onion.
+        </p>
+      </details>
     </div>
   );
 }

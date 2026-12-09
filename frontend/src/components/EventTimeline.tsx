@@ -12,12 +12,13 @@
 import { formatDuration, utcWindow } from '../lib/timeRange';
 import { EVENT_CITED, eventFindingTitle } from '../lib/tooltips';
 import type { EventTimeline, EventTimelineEntry, EventTimelineWave } from '../lib/types';
+import { AboutFold } from './AboutFold';
 import { DocumentChip } from './DocumentDrawer';
 import { Panel } from './Panel';
 import { UtcTime } from './UtcTime';
 
-const CHIP_CLASS =
-  'rounded-chip border border-border-strong bg-surface-2 px-1.5 py-px text-[10.5px] text-text-2';
+// A fact about the row in a quiet tag: no border, no accent (B3).
+const CHIP_CLASS = 'rounded-chip bg-surface-3 px-1.5 text-meta text-dim';
 
 function count(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -76,12 +77,12 @@ function EntryRow({ entry, markCited }: { entry: EventTimelineEntry; markCited: 
   const lasted = entry.end ? seconds(entry.at, entry.end) : null;
   const flow = ends(entry.source, entry.destination, entry.host);
   return (
-    <li data-testid="event-row" className="px-[15px] py-2 text-[12.5px]">
+    <li data-testid="event-row" className="px-4 py-2 text-body">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <UtcTime className="font-mono text-[11.5px] text-text-2" iso={entry.at} />
-        {entry.dataset && <span className="font-mono text-[11.5px] text-dim">{entry.dataset}</span>}
-        {flow && <span className="font-mono text-[11.5px] text-dim">{flow}</span>}
-        {lasted != null && lasted > 0 && <span className="text-[11.5px] text-dim">{`lasted ${formatDuration(lasted)}`}</span>}
+        <UtcTime className="font-mono text-meta text-text-2" iso={entry.at} />
+        {entry.dataset && <span className="font-mono text-meta text-dim">{entry.dataset}</span>}
+        {flow && <span className="font-mono text-meta text-dim">{flow}</span>}
+        {lasted != null && lasted > 0 && <span className="text-meta text-dim">{`lasted ${formatDuration(lasted)}`}</span>}
         {markCited && entry.cited && (
           <span className={CHIP_CLASS} title={EVENT_CITED}>
             cited
@@ -92,7 +93,9 @@ function EntryRow({ entry, markCited }: { entry: EventTimelineEntry; markCited: 
             {`F${ordinal + 1}`}
           </span>
         ))}
-        <DocumentChip id={entry.id} className="rounded-chip border border-border-strong bg-surface-2 px-1.5 py-px font-mono text-[10.5px] text-accent hover:bg-surface-3" />
+        {/* The id in the look of a DataToken, the look of the ids that the
+            verdict cites in the brief (B3). */}
+        <DocumentChip id={entry.id} />
       </div>
       {entry.label && (
         // The label is attacker-written text, shown whole. React escapes it.
@@ -111,7 +114,6 @@ export function EventTimelinePanel({ timeline }: { timeline: EventTimeline }) {
   for (const e of timeline.entries) byWave.set(e.wave, [...(byWave.get(e.wave) ?? []), e]);
   return (
     <Panel>
-      <p className="px-[15px] pt-3 text-[12.5px] text-dim">{intro(timeline)}</p>
       {timeline.waves.map((wave, i) => {
         const previous = i > 0 ? timeline.waves[i - 1] : null;
         const gap = previous ? seconds(previous.end, wave.start) : null;
@@ -119,13 +121,13 @@ export function EventTimelinePanel({ timeline }: { timeline: EventTimeline }) {
           // The gap line belongs to the wave it opens. It sat above the rule
           // of the wave header, so it read as the last line of the wave
           // before (review 2026-11-12). It now sits under the header.
-          <section key={wave.n} data-testid="event-wave" className="mt-2.5 border-t border-border">
-            <div className="flex flex-wrap items-baseline gap-x-2 px-[15px] pt-2">
-              <span className="text-[12.5px] font-semibold text-text">{`Wave ${wave.n}`}</span>
-              <span className="font-mono text-[11.5px] text-dim">{waveLine(wave)}</span>
+          <section key={wave.n} data-testid="event-wave" className="border-t border-border-2 pt-1 first:border-t-0">
+            <div className="flex flex-wrap items-baseline gap-x-2 px-4 pt-2">
+              <span className="text-body font-semibold text-text">{`Wave ${wave.n}`}</span>
+              <span className="font-mono text-meta text-dim">{waveLine(wave)}</span>
             </div>
             {previous && gap != null && (
-              <p data-testid="event-wave-gap" className="px-[15px] pt-0.5 text-[12px] italic text-faint">
+              <p data-testid="event-wave-gap" className="px-4 pt-0.5 text-meta italic text-faint">
                 {`This wave starts ${formatDuration(gap)} after wave ${previous.n} ends.`}
               </p>
             )}
@@ -138,7 +140,7 @@ export function EventTimelinePanel({ timeline }: { timeline: EventTimeline }) {
         );
       })}
       {(timeline.untimed > 0 || timeline.omitted > 0) && (
-        <div className="border-t border-border px-[15px] py-2.5 text-[12px] text-dim">
+        <div className="border-t border-border-2 px-4 py-2.5 text-meta text-dim">
           {timeline.untimed > 0 && (
             <p>
               {timeline.untimed === 1
@@ -155,6 +157,11 @@ export function EventTimelinePanel({ timeline }: { timeline: EventTimeline }) {
           )}
         </div>
       )}
+      {/* The fixed explainer of the list, closed, at the end (triage-8). It
+          stood before the first document on every investigation. */}
+      <AboutFold testId="event-timeline-about" className="border-t border-border-2 px-4 py-2">
+        {intro(timeline)}
+      </AboutFold>
     </Panel>
   );
 }

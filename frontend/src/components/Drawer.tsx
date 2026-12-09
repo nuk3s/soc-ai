@@ -61,7 +61,7 @@ export function Drawer({
         {header && (
           <div
             id="drawer-title"
-            className="flex flex-none items-center gap-2.5 border-b border-border px-4 py-[13px]"
+            className="flex flex-none items-center gap-2.5 border-b border-border px-4 py-3"
           >
             {header}
           </div>

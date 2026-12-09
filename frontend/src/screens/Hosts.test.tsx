@@ -286,6 +286,18 @@ const ready = () => screen.findByRole('link', { name: 'web01, 192.0.2.10' });
 // ---- the table --------------------------------------------------------------
 
 describe('Hosts table: one row per machine', () => {
+  // Walk 3, objects-x9: FIRST SEEN wrapped on two lines at 1440 px. On a
+  // wide screen each head keeps one line. At 1100 px a head of one line
+  // overran its column by 7 px, so the rule starts at the xl width.
+  it('keeps each sortable head on one line on a wide screen', async () => {
+    mount();
+    await ready();
+    const sort = screen.getByTitle(/^Sort by first seen/);
+    expect(sort.className).toContain('xl:whitespace-nowrap');
+    // NEGATIVE CONTROL: no head is held to one line at every width.
+    expect(sort.className.split(' ')).not.toContain('whitespace-nowrap');
+  });
+
   it('is a real table with column headers', async () => {
     mount();
     await ready();
@@ -293,9 +305,40 @@ describe('Hosts table: one row per machine', () => {
     const headers = within(table)
       .getAllByRole('columnheader')
       .map((h) => (h.textContent ?? '').trim());
-    expect(headers).toEqual(['Host', 'Address', 'Agent', 'Role', 'Findings', 'Events', 'First seen', 'Last seen']);
+    expect(headers).toEqual([
+      'Host',
+      'Address',
+      'Agent',
+      'Role',
+      'Work',
+      // The header states the window of the count (objects-12).
+      expect.stringMatching(/^Events(\d+ days|sweep window)$/),
+      'First seen',
+      'Last seen',
+    ]);
     // One row per machine: three machines, three body rows.
     expect(within(table).getAllByRole('row')).toHaveLength(4);
+  });
+
+  it('states the window of the Events column and the time of the state (objects-12)', async () => {
+    vi.mocked(getMachineSummary).mockResolvedValue({
+      ...SUMMARY,
+      lookback_days: 14,
+      last_sweep_at: '2026-10-02T12:10:28Z',
+    });
+    mount();
+    await ready();
+    const events = header('Events');
+    await waitFor(() => expect(events.textContent).toBe('Events14 days'));
+    expect(within(events).getByTestId('header-scope-events').textContent).toBe('14 days');
+    expect(events.getAttribute('title')).toBe(
+      'The events that the sweep of 2026-10-02 12:10 UTC counted for this machine, in the 14 days before it.',
+    );
+    // The schedule is off, so the header names the time of the state. It
+    // read "updated now" beside a sweep two months old.
+    expect((await screen.findByTestId('hosts-state-of')).textContent).toBe(
+      'State of 2026-10-02 12:10 UTC. Automatic sweeps are off.',
+    );
   });
 
   it('shows a machine with many addresses once, with the primary address and +N', async () => {
@@ -305,6 +348,8 @@ describe('Hosts table: one row per machine', () => {
     expect(within(row).getByText('192.0.2.10')).toBeTruthy();
     const more = within(row).getByTestId('address-more');
     expect(more.textContent).toBe('+6');
+    // NEGATIVE CONTROL: seven addresses keep the count, with no second line.
+    expect(within(row).queryByTestId('address-second')).toBeNull();
     // The other addresses ride the tooltip. The API sends the first five, so
     // the rest are counted.
     expect(more.getAttribute('title')).toBe(
@@ -314,19 +359,117 @@ describe('Hosts table: one row per machine', () => {
     expect(screen.getAllByText('web01', { selector: 'a' })).toHaveLength(1);
   });
 
+  // Walk O11: the list broke "10.20.30.254" into "10.20.30.2" and "54" beside
+  // its "+1", "10.40.50.129" into "10.40.50.12" and "9", and the agent name
+  // "securityonion" into "securityonio" and "n". Every cell broke at any
+  // letter. An address stays on one line, and the +N moves under it when the
+  // column has no room. An agent name breaks only between its words.
+  it('keeps an address on one line and breaks an agent name only between words', async () => {
+    const LONG = machine('agent:long', {
+      name: 'fleetserver-securityonion',
+      primary_ip: '198.51.100.254',
+      address_count: 2,
+      addresses: ['198.51.100.254', '198.51.100.253'],
+      agent: { id: 'long', name: 'fleetserver-securityonion', os: 'Red Hat Enterprise Linux 9.8', last_report: null },
+    });
+    vi.mocked(listMachines).mockResolvedValue(page([LONG]));
+    mount();
+    const row = await screen.findByTestId('machine-row-agent:long');
+    const address = within(row).getByText('198.51.100.254');
+    expect(address.className).toMatch(/\bwhitespace-nowrap\b/);
+    // Walk 4, objects-y8: the second address is written in full. A "+1" hid it.
+    expect(within(row).getByTestId('address-second')).toHaveTextContent('198.51.100.253');
+    expect(within(row).queryByTestId('address-more')).toBeNull();
+    expect(address.className).not.toMatch(/break-all/);
+    expect((address.parentElement as HTMLElement).className).toMatch(/\bflex-wrap\b/);
+    // The agent name equals the host name, so the cell does not repeat it
+    // (review 2026-12-06, objects-f9).
+    expect(within(row).getByTestId('agent-same-agent:long')).toHaveTextContent('same name');
+    expect(within(row).queryByText('fleetserver-securityonion', { selector: 'span' })).toBeNull();
+    expect(within(row).getByTestId('agent-same-agent:long').closest('[title]')?.getAttribute('title')).toMatch(
+      /^Agent fleetserver-securityonion\. /,
+    );
+    // The stale mark moves under a long name and leaves the name its width.
+    expect((within(row).getByTestId('agent-same-agent:long').parentElement as HTMLElement).className).toMatch(
+      /\bflex-wrap\b/,
+    );
+    // The column holds the longest IPv4 address at the narrowest table.
+    // Chromium draws "255.255.255.255" in the cell font in 120 px. A
+    // percentage width resolves against the width of the table, and each
+    // cell has 20 px of padding. The percentages leave room for the 38 px
+    // select column (objects-19).
+    const table = screen.getByTestId('hosts-table');
+    const minTable = Number(table.className.match(/min-w-\[(\d+)px\]/)?.[1]);
+    const share = Number(header('Address').className.match(/\bw-\[(\d+)%\]/)?.[1]);
+    expect(minTable * (share / 100) - 20).toBeGreaterThanOrEqual(120);
+    const shares = Array.from(table.querySelectorAll('th'))
+      .map((th) => Number(th.className.match(/\bw-\[(\d+)%\]/)?.[1] ?? 0))
+      .reduce((a, b) => a + b, 0);
+    expect(minTable * (1 - shares / 100)).toBeGreaterThanOrEqual(38);
+  });
+
+  it('breaks an agent name that differs from the host name only after a hyphen', async () => {
+    const OTHER = machine('agent:other', {
+      name: 'fleet',
+      primary_ip: '198.51.100.250',
+      agent: { id: 'other', name: 'fleetserver-securityonion', os: null, last_report: null },
+    });
+    vi.mocked(listMachines).mockResolvedValue(page([OTHER]));
+    mount();
+    const row = await screen.findByTestId('machine-row-agent:other');
+    const agent = within(row).getByText((_, el) => el?.tagName === 'SPAN' && el.textContent === 'fleetserver-securityonion');
+    // The one break point is after the hyphen; no break inside a word.
+    expect(agent.querySelectorAll('wbr')).toHaveLength(1);
+    expect(agent.innerHTML).toContain('-<wbr>');
+    expect(agent.className).toContain('[overflow-wrap:normal]');
+    expect(agent.className).not.toMatch(/\bbreak-(words|all)\b/);
+    // NEGATIVE CONTROL: a name that differs is shown, with no "same name".
+    expect(within(row).queryByTestId('agent-same-agent:other')).toBeNull();
+  });
+
+  // NEGATIVE CONTROL: a host name still breaks inside a long word, so a long
+  // name cannot push the row out of its column.
+  it('keeps the host name free to break', async () => {
+    mount();
+    await ready();
+    expect(screen.getByTestId(`machine-link-${PROXY.key}`).className).toMatch(/\bbreak-words\b/);
+  });
+
   it('names the machine and its name source, and says "no name" when there is none', async () => {
     mount();
     await ready();
-    expect(within(rowOf(PROXY)).getByText('agent', { selector: 'div' })).toBeTruthy();
+    expect(within(rowOf(PROXY)).getByText('agent', { selector: 'span' })).toBeTruthy();
     expect(within(rowOf(PRINTER)).getByText('DNS')).toBeTruthy();
     expect(within(rowOf(UNNAMED)).getByText('no name')).toBeTruthy();
   });
 
-  it('shows the agent name and OS, or "none"', async () => {
+  // Walk 2026-12-06, objects-w10: the OS name stood in up to three lines
+  // under the agent, and the rows ran from 50 to 110 px. The OS is in the
+  // hover of the cell.
+  it('shows the agent name with the OS in the hover, or "none"', async () => {
     mount();
     await ready();
-    expect(within(rowOf(PROXY)).getByText('Ubuntu 24.04')).toBeTruthy();
+    expect(within(rowOf(PROXY)).queryByText('Ubuntu 24.04')).toBeNull();
+    expect(within(rowOf(PROXY)).getByTitle(/Ubuntu 24\.04/)).toBeTruthy();
     expect(within(rowOf(UNNAMED)).getByText('none')).toBeTruthy();
+  });
+
+  it('gives the two show-all controls one look', async () => {
+    mount();
+    await ready();
+    const head = screen.queryByTestId('hosts-show-all-head');
+    const foot = screen.getByTestId('hosts-show-all-foot');
+    expect(foot.className).toContain('text-accent');
+    // NEGATIVE CONTROL of the old look: no underline at rest, no dim text.
+    expect(foot.className.split(' ')).not.toContain('underline');
+    expect(foot.className).not.toContain('text-dim');
+    if (head) expect(head.className).toContain('text-accent');
+    // Walk 3, objects-x9: one text and one weight for the two controls.
+    expect(foot.textContent).toBe('Show all machines.');
+    if (head) {
+      expect(head.className).toBe(foot.className);
+      expect(head.textContent).toBe(foot.textContent);
+    }
   });
 
   it('shows the role with its state from the wire', async () => {
@@ -370,7 +513,11 @@ describe('Hosts table: one row per machine', () => {
     expect(chip.textContent).toBe('security appliance');
     expect(within(cell).getByTestId('role-qualifier').textContent).toBe('low confidence');
     expect(chip.className).not.toContain('truncate');
-    expect(chip.className).toContain('whitespace-normal');
+    // The guess is words with no chip, and it wraps between its words only.
+    // break-words also broke "workstation" into "workstatio" and "n"
+    // (review 2026-12-06, objects-f9).
+    expect(chip.className).toContain('[overflow-wrap:normal]');
+    expect(chip.className).not.toMatch(/\bbreak-(words|all)\b/);
     expect(cell.className).toContain('flex-wrap');
     // The hover still says why the role is withheld.
     expect(cell.getAttribute('title')).toContain('The evidence is too weak to assert it.');
@@ -416,12 +563,52 @@ describe('Hosts table: one row per machine', () => {
 // ---- sorting ----------------------------------------------------------------
 
 describe('Hosts sort: every header sorts, both ways', () => {
-  it('lands on last seen, newest first, and says so with aria-sort', async () => {
+  // The list opened in the order of the last seen time, and it did not lead
+  // to the machines that need attention (usability study 2026-11-22, C14).
+  it('lands on the attention order, and the Work header says so with aria-sort', async () => {
     mount();
     await ready();
-    expect(lastQuery()).toMatchObject({ sort: 'last_seen', dir: 'desc' });
-    expect(header('Last seen').getAttribute('aria-sort')).toBe('descending');
+    expect(lastQuery()).toMatchObject({ sort: 'attention', dir: 'desc' });
+    expect(header('Work').getAttribute('aria-sort')).toBe('descending');
+    expect(header('Last seen').getAttribute('aria-sort')).toBe('none');
     expect(header('Host').getAttribute('aria-sort')).toBe('none');
+  });
+
+  // Review V4: an older address sorts on the findings key. That key orders
+  // on the true positives of 7 days, and the Work cell no longer shows that
+  // count. No header carried the key, so no arrow explained the order.
+  it('reads an older findings sort as the attention order of the Work header', async () => {
+    mount('/hosts?sort=findings&dir=desc');
+    await ready();
+    expect(lastQuery()).toMatchObject({ sort: 'attention', dir: 'desc' });
+    expect(header('Work').getAttribute('aria-sort')).toBe('descending');
+    expect(header('Last seen').getAttribute('aria-sort')).toBe('none');
+  });
+
+  // Walk O12: a press on the Work header asked for "?dir=asc". The server
+  // keeps a machine with no work last in both directions, so that order put
+  // the open leads first and was no reverse of the attention order. The
+  // attention order has one direction.
+  it('keeps the Work order in its one direction', async () => {
+    mount('/hosts?dir=asc');
+    await ready();
+    expect(lastQuery()).toMatchObject({ sort: 'attention', dir: 'desc' });
+    expect(header('Work').getAttribute('aria-sort')).toBe('descending');
+    const work = within(header('Work')).getByRole('button', { name: /^Work/ });
+    expect(work.getAttribute('title')).toBe('Sort by work, descending.');
+    fireEvent.click(work);
+    await waitFor(() => expect(url()).toBe('/hosts'));
+    expect(lastQuery()).toMatchObject({ sort: 'attention', dir: 'desc' });
+    expect(vi.mocked(listMachines).mock.calls.some(([q]) => q?.dir === 'asc')).toBe(false);
+  });
+
+  it('sorts on the last seen time from its header', async () => {
+    mount();
+    await ready();
+    fireEvent.click(within(header('Last seen')).getByRole('button', { name: /^Last seen/ }));
+    await waitFor(() => expect(lastQuery()).toMatchObject({ sort: 'last_seen', dir: 'desc' }));
+    expect(header('Last seen').getAttribute('aria-sort')).toBe('descending');
+    expect(header('Work').getAttribute('aria-sort')).toBe('none');
   });
 
   it('sorts on a header click, then toggles the direction', async () => {
@@ -481,6 +668,14 @@ describe('Hosts header filters', () => {
     ]);
     // A role no machine holds is not offered.
     expect(within(menu).queryByText('hypervisor')).toBeNull();
+    // Seams Y8: the note of the group set the width of the menu, and the
+    // menu reached the right edge of the window at 1440 px. The menu has a
+    // sensible width, and the labels wrap whole: no cut label.
+    expect(menu.className).toContain('max-w-[min(320px,calc(100vw-16px))]');
+    expect(menu.className).toContain('min-w-[200px]');
+    for (const item of within(menu).getAllByRole('menuitemradio')) {
+      expect(item.innerHTML).not.toMatch(/truncate|text-ellipsis|line-clamp/);
+    }
   });
 
   it('counts each menu choice under the activity the list shows', async () => {
@@ -503,7 +698,7 @@ describe('Hosts header filters', () => {
     expect(roleItems).toEqual(['any role', 'server16', 'workstation5', 'weak guess8', 'old guess0', 'no role81']);
     // The menu names the population its counts cover (dogfood 2026-10-06).
     expect(within(roleMenu).getByTestId('filter-group-note').textContent).toBe(
-      `Counts in this list of ${ACTIVE_SUMMARY.machines} machines with events.`,
+      `Counts in this list of ${ACTIVE_SUMMARY.machines} machines with events or open work.`,
     );
     fireEvent.keyDown(document, { key: 'Escape' });
     fireEvent.click(screen.getByRole('button', { name: 'Filter by agent' }));
@@ -511,6 +706,9 @@ describe('Hosts header filters', () => {
       'textContent',
       'without an agent136',
     );
+    // The labels sit at the left beside the check mark. A button centers its
+    // text, and the labels stood in the middle (walk 2026-12-06, objects-w10).
+    for (const item of screen.getAllByRole('menuitemradio')) expect(item.className).toContain('text-left');
     // The cards count every machine. They read the summary with no activity.
     expect(getMachineSummary).toHaveBeenCalledWith();
     expect(screen.getByTestId('sum-without-agent').textContent).toContain('132');
@@ -631,6 +829,9 @@ describe('Hosts stale agent marker', () => {
     mount();
     const marker = await screen.findByTestId('agent-stale-agent:old');
     expect(marker.textContent).toBe('stale');
+    // "stale" is a second fact: its own neutral chip, not a word that reads
+    // on with "same name" (review 2026-12-06, round 3, O4).
+    expect(marker.getAttribute('data-tone')).toBe('neutral');
     await waitFor(() => expect(marker.getAttribute('title')).toContain('Automatic sweeps are off.'));
     expect(marker.getAttribute('title')).toContain('The last sweep ran 61 h ago.');
     expect(marker.getAttribute('title')).toContain('The agent last reported 61 h ago.');
@@ -893,7 +1094,10 @@ describe('Hosts cards', () => {
     await waitFor(() =>
       expect(screen.getByTestId('hosts-summary').textContent).toMatch(/could not be read/i),
     );
-    expect(screen.getByTestId('hosts-count').textContent).toMatch(/could not be read/i);
+    // Walk 4, shell-y5: one sentence for a failed count, stated once.
+    expect(screen.getByTestId('hosts-count').textContent).toBe('soc-ai could not read the count.');
+    expect(screen.queryByTestId('hosts-census-count')).toBeNull();
+    expect(screen.queryByText(/could not count the machines/)).toBeNull();
   });
 });
 
@@ -907,7 +1111,7 @@ describe('Hosts empty states', () => {
     mount();
     expect(await screen.findByText(/No machines match the current filters/)).toBeTruthy();
     expect(screen.queryByText(/has not run yet/i)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /show all machines/i }));
+    fireEvent.click(screen.getByTestId('hosts-show-all-foot'));
     await waitFor(() => expect(lastQuery()).toMatchObject({ activity: 'all' }));
     await screen.findByText('no name');
   });
@@ -992,10 +1196,10 @@ describe('Hosts list scope', () => {
     mount();
     await waitFor(() =>
       expect(screen.getByTestId('hosts-list-scope').textContent).toBe(
-        'Showing 18 active machines of 37. Show all.',
+        'Showing 18 active machines of 37. Show all machines.',
       ),
     );
-    fireEvent.click(within(screen.getByTestId('hosts-list-scope')).getByRole('button', { name: 'Show all.' }));
+    fireEvent.click(within(screen.getByTestId('hosts-list-scope')).getByRole('button', { name: 'Show all machines.' }));
     await waitFor(() => expect(lastQuery()).toMatchObject({ activity: 'all' }));
   });
 
@@ -1207,15 +1411,393 @@ describe('Hosts list: findings and the last grid event', () => {
     );
     mount();
     const cell = await screen.findByTestId(`machine-findings-${PROXY.key}`);
-    expect(cell.textContent).toBe('27 confirmed in 7 days2 open leads');
-    expect(screen.getByTestId(`machine-findings-${UNNAMED.key}`).textContent).toBe('1 open lead');
+    // WI3: each count states its own window in visible text. The header
+    // stated "7d" over a count at any age (study 2026-11-22, C15).
+    expect(cell.textContent).toBe('27 true positives in 7 days2 open leads at any age');
+    expect(screen.getByTestId(`machine-findings-${UNNAMED.key}`).textContent).toBe('1 open lead at any age');
     expect(screen.queryByTestId(`machine-findings-${PRINTER.key}`)).toBeNull();
-    // The header states the window of each count.
-    const header = screen.getByRole('columnheader', { name: /Findings/ });
+    const header = screen.getByRole('columnheader', { name: /Work/ });
     expect(header.getAttribute('title')).toMatch(/last 7 days/);
-    // N15: the label states the window too, without a hover.
-    expect(within(header).getByTestId('header-scope-findings').textContent).toBe(' · 7d');
-    expect(header.textContent).toBe('Findings · 7d');
+    expect(header.getAttribute('title')).toMatch(/at any age/);
+    // One window on a header over two windows was the defect.
+    expect(within(header).queryByTestId('header-scope-findings')).toBeNull();
+  });
+
+  // WI3: the server sorted on the stored last seen while the cell printed a
+  // newer grid read, so "16h ago" stood above "now" (study 2026-11-22, C14).
+  it('shows the last seen the server sorted on, and reads no second value', async () => {
+    const live = new Date(Date.now() - 2 * 60_000).toISOString();
+    const older = new Date(Date.now() - 16 * 3_600_000).toISOString();
+    vi.mocked(listMachines).mockResolvedValue({
+      ...page([
+        { ...PROXY, last_seen: live, last_seen_from: 'grid' },
+        { ...PRINTER, last_seen: older, last_seen_from: 'sweep' },
+      ]),
+      last_seen_source: 'grid',
+    });
+    // A page read would put "now" on the printer, below "2m ago".
+    vi.mocked(getHostLastEvents).mockResolvedValue({ events: { '192.0.2.30': new Date().toISOString() }, window: '24h' });
+    mount();
+    await waitFor(() =>
+      expect(screen.getByTestId(`machine-last-seen-${PROXY.key}`).textContent).toBe('2m ago'),
+    );
+    expect(screen.getByTestId(`machine-last-seen-${PRINTER.key}`).textContent).toBe('16h ago');
+    expect(getHostLastEvents).not.toHaveBeenCalled();
+    expect(screen.getByTestId(`machine-last-seen-${PROXY.key}`).getAttribute('title')).toMatch(/sorts on it/);
+  });
+
+  // Production holds more machines than the list reads from the grid at
+  // once. The server then sorts on the last sweep, and every cell read the
+  // age of the sweep. The page reads the grid for its rows and says so.
+  it('reads the grid for the page and states the order when the server sorted on the sweep', async () => {
+    const older = new Date(Date.now() - 16 * 3_600_000).toISOString();
+    vi.mocked(listMachines).mockResolvedValue({
+      ...page([{ ...PRINTER, last_seen: older, last_seen_from: 'sweep' }]),
+      last_seen_source: 'sweep',
+    });
+    vi.mocked(getHostLastEvents).mockResolvedValue({
+      events: { [PRINTER.primary_ip]: new Date(Date.now() - 3 * 60_000).toISOString() },
+      window: '24h',
+    });
+    mount('/hosts?sort=last_seen');
+    await waitFor(() =>
+      expect(screen.getByTestId(`machine-last-seen-${PRINTER.key}`).textContent).toBe('3m ago'),
+    );
+    expect(getHostLastEvents).toHaveBeenCalled();
+    expect(screen.getByTestId('hosts-sort-note').textContent).toBe(
+      'The order follows the last sweep. Each cell shows the newest grid event of its machine.',
+    );
+  });
+
+  it('states no order note when the server sorted on the grid', async () => {
+    vi.mocked(listMachines).mockResolvedValue({ ...page([PROXY]), last_seen_source: 'grid' });
+    mount();
+    await screen.findByTestId(`machine-row-${PROXY.key}`);
+    expect(screen.queryByTestId('hosts-sort-note')).toBeNull();
+  });
+
+  it('offers the attention order and names its parts', async () => {
+    mount('/hosts?sort=name');
+    await screen.findByTestId(`machine-row-${PROXY.key}`);
+    const chip = screen.getByRole('button', { name: /Attention order/ });
+    expect(chip.getAttribute('title')).toBe(
+      'Sort the machines by the work on them: true positives that wait, then open leads, then departures in 7 days, then a campaign.',
+    );
+    fireEvent.click(chip);
+    await waitFor(() =>
+      expect(vi.mocked(listMachines).mock.calls.some(([q]) => q?.sort === 'attention')).toBe(true),
+    );
+  });
+
+  // The cell shows each count of the attention order, so the order of the
+  // rows and the values on the rows agree (study 2026-11-22, C14).
+  it('states what waits and the departures in the Work cell', async () => {
+    vi.mocked(listMachines).mockResolvedValue(
+      page([
+        {
+          ...PROXY,
+          findings: { confirmed: 5, open_leads: 1, days: 7 },
+          true_positives: { count: 5, days: 7 },
+          open_leads: { count: 1, days: null },
+          waiting: { count: 2, days: null },
+          departures: { count: 3, days: 7 },
+        },
+        {
+          ...UNNAMED,
+          findings: { confirmed: 0, open_leads: 0, days: 7 },
+          departures: { count: 1, days: 7 },
+        },
+        { ...PRINTER, findings: { confirmed: 0, open_leads: 0, days: 7 }, departures: { count: 0, days: 7 } },
+      ]),
+    );
+    mount();
+    const cell = await screen.findByTestId(`machine-findings-${PROXY.key}`);
+    expect([...cell.children].map((line) => line.textContent)).toEqual([
+      '2 true positives wait on you',
+      '1 open lead at any age',
+      '3 departures in 7 days',
+    ]);
+    // A machine with a departure and no verdict has work to show.
+    expect(screen.getByTestId(`machine-findings-${UNNAMED.key}`).textContent).toBe('1 departure in 7 days');
+    // NEGATIVE CONTROL: a machine with no work shows no count.
+    expect(screen.queryByTestId(`machine-findings-${PRINTER.key}`)).toBeNull();
+  });
+
+  // Review R17: a machine with 5 true positives in 7 days, all of them acted
+  // on, read "5 true positives in 7 days" in bold red. Red marks a true
+  // positive that waits. The attention order has no key for that line, so
+  // the red row sorted among the rows that read "none".
+  it('states no true positive that does not wait, so each line of the cell is a key of the order', async () => {
+    vi.mocked(listMachines).mockResolvedValue(
+      page([
+        {
+          ...PROXY,
+          findings: { confirmed: 5, open_leads: 0, days: 7 },
+          true_positives: { count: 5, days: 7 },
+          open_leads: { count: 0, days: null },
+          waiting: { count: 0, days: null },
+          departures: { count: 0, days: 7 },
+        },
+        {
+          ...UNNAMED,
+          findings: { confirmed: 5, open_leads: 1, days: 7 },
+          true_positives: { count: 5, days: 7 },
+          open_leads: { count: 1, days: null },
+          waiting: { count: 0, days: null },
+          departures: { count: 0, days: 7 },
+        },
+      ]),
+    );
+    mount();
+    await screen.findByTestId(`machine-row-${PROXY.key}`);
+    expect(screen.queryByTestId(`machine-findings-${PROXY.key}`)).toBeNull();
+    const row = screen.getByTestId(`machine-row-${PROXY.key}`);
+    expect(row.textContent).not.toMatch(/true positives? in 7 days/);
+    expect(row.querySelector('.text-danger')).toBeNull();
+    const cell = screen.getByTestId(`machine-findings-${UNNAMED.key}`);
+    expect([...cell.children].map((line) => line.textContent)).toEqual(['1 open lead at any age']);
+    expect(cell.querySelector('.text-danger')).toBeNull();
+  });
+
+  // The census tiles took the first screen above the list (study 2026-11-22,
+  // C14). A fold holds them, and its head states the count of the machines.
+  it('holds the census in a fold that is closed at first', async () => {
+    mount();
+    await screen.findByTestId(`machine-row-${PROXY.key}`);
+    const fold = screen.getByTestId('hosts-census') as HTMLDetailsElement;
+    expect(fold.open).toBe(false);
+    expect(within(fold).getByText('Census of the network')).toBeTruthy();
+    // The head states no count: the page header states it (review
+    // 2026-12-06, objects-r8).
+    await waitFor(() => expect(within(fold).getByTestId('hosts-summary')).toBeTruthy());
+    expect(screen.queryByTestId('hosts-census-count')).toBeNull();
+    // The fold sits under the list toolbar and above the table.
+    const table = screen.getByTestId('hosts-table');
+    expect(fold.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(fold).getByTestId('hosts-summary')).toBeTruthy();
+  });
+
+  it('names the campaign of a machine on its row', async () => {
+    vi.mocked(listMachines).mockResolvedValue(
+      page([
+        {
+          ...PROXY,
+          campaign: { id: 4, title: 'Authorized test from mainsrv', href: '/campaigns/4', decision: 'authorized', role: 'target' },
+        },
+        UNNAMED,
+      ]),
+    );
+    mount();
+    const chip = await screen.findByTestId(`machine-campaign-${PROXY.key}`);
+    // One line with the number of the campaign and the party role of the
+    // machine; the title is the hover (review 2026-12-05, objects-10).
+    expect(chip.textContent).toBe('Campaign 4 · target · authorized');
+    expect(chip.getAttribute('title')).toContain('Authorized test from mainsrv');
+    expect(chip.getAttribute('href')).toBe('/campaigns/4');
+    // NEGATIVE CONTROL: a machine in no campaign carries no chip.
+    expect(screen.queryByTestId(`machine-campaign-${UNNAMED.key}`)).toBeNull();
+  });
+
+  // Review 2026-12-06, objects-f2: the Work cell named no campaign that
+  // waits, while the host page and Needs you named it.
+  it('states a campaign that waits on a decision in the Work cell', async () => {
+    const none = { count: 0, days: null };
+    const quiet = { findings: { confirmed: 0, open_leads: 0, days: 7 }, true_positives: none, open_leads: none, waiting: none, departures: none };
+    vi.mocked(listMachines).mockResolvedValue(
+      page([
+        {
+          ...PROXY,
+          ...quiet,
+          campaign: { id: 1, title: 'actor-a against web-1', href: '/campaigns/1', decision: null, role: 'actor' },
+        },
+        {
+          ...UNNAMED,
+          ...quiet,
+          campaign: { id: 4, title: 'Authorized test from mainsrv', href: '/campaigns/4', decision: 'authorized', role: 'target' },
+        },
+      ]),
+    );
+    mount();
+    // A row whose only work is the campaign does not read "none".
+    const cell = await screen.findByTestId(`machine-findings-${PROXY.key}`);
+    expect([...cell.children].map((line) => line.textContent)).toEqual(['Campaign 1 waits on you']);
+    expect(within(cell).getByTestId('machine-campaign-waits').className).toContain('text-warn');
+    // NEGATIVE CONTROL: a campaign with a decision waits on nobody.
+    expect(screen.queryByTestId(`machine-findings-${UNNAMED.key}`)).toBeNull();
+    expect(screen.queryAllByTestId('machine-campaign-waits')).toHaveLength(1);
+  });
+
+  // Review 2026-12-06, round 3, O2: "1 true positive waits on you" was red
+  // and "Campaign 1 waits on you" amber in one cell. Both lines state a wait.
+  it('states each wait of the Work cell in the wait tone, never in red', async () => {
+    const none = { count: 0, days: null };
+    vi.mocked(listMachines).mockResolvedValue(
+      page([
+        {
+          ...PROXY,
+          findings: { confirmed: 1, open_leads: 1, days: 7 },
+          true_positives: none,
+          open_leads: { count: 1, days: null },
+          waiting: { count: 1, days: null },
+          departures: none,
+          campaign: { id: 1, title: 'actor-a against web-1', href: '/campaigns/1', decision: null, role: 'actor' },
+        },
+      ]),
+    );
+    mount();
+    const cell = await screen.findByTestId(`machine-findings-${PROXY.key}`);
+    const lines = [...cell.children] as HTMLElement[];
+    expect(lines.map((l) => l.textContent)).toEqual([
+      '1 true positive waits on you',
+      'Campaign 1 waits on you',
+      '1 open lead at any age',
+    ]);
+    expect(lines[0].className).toContain('text-warn');
+    expect(lines[1].className).toContain('text-warn');
+    expect(cell.querySelector('.text-danger')).toBeNull();
+    // NEGATIVE CONTROL: the open lead waits on nobody, so it is not amber.
+    expect(lines[2].className).not.toContain('text-warn');
+  });
+
+  // Walk 2026-12-06, objects-w1: a lead that waits on a decision read as a
+  // neutral "1 open lead" on the list, while the host page and Needs you
+  // said that it waits.
+  it('states the leads that wait on a decision apart from the other open leads', async () => {
+    const none = { count: 0, days: null };
+    const base = { true_positives: none, waiting: none, departures: none, campaign: null };
+    vi.mocked(listMachines).mockResolvedValue(
+      page([
+        {
+          ...PROXY,
+          ...base,
+          findings: { confirmed: 0, open_leads: 3, days: 7 },
+          open_leads: { count: 3, days: null },
+          leads_waiting: { count: 1, days: null },
+        },
+        {
+          ...UNNAMED,
+          ...base,
+          findings: { confirmed: 0, open_leads: 2, days: 7 },
+          open_leads: { count: 2, days: null },
+          leads_waiting: { count: 2, days: null },
+        },
+      ]),
+    );
+    mount();
+    const cell = await screen.findByTestId(`machine-findings-${PROXY.key}`);
+    const lines = [...cell.children] as HTMLElement[];
+    expect(lines.map((l) => l.textContent)).toEqual(['1 lead waits on you', '2 open leads at any age']);
+    expect(lines[0].className).toContain('text-warn');
+    // NEGATIVE CONTROL: when every open lead waits, no neutral line repeats them.
+    const all = screen.getByTestId(`machine-findings-${UNNAMED.key}`);
+    expect([...all.children].map((l) => l.textContent)).toEqual(['2 leads wait on you']);
+  });
+
+  it('keeps the one open-lead line for a server that sends no waiting leads', async () => {
+    const none = { count: 0, days: null };
+    vi.mocked(listMachines).mockResolvedValue(
+      page([
+        {
+          ...PROXY,
+          findings: { confirmed: 0, open_leads: 1, days: 7 },
+          true_positives: none,
+          open_leads: { count: 1, days: null },
+          waiting: none,
+          departures: none,
+          campaign: null,
+        },
+      ]),
+    );
+    mount();
+    const cell = await screen.findByTestId(`machine-findings-${PROXY.key}`);
+    expect(cell.textContent).toBe('1 open lead at any age');
+    expect(screen.queryByTestId('machine-leads-waiting')).toBeNull();
+  });
+
+  // Round 3, O10: at 1100 px "Campaign 1 · actor" ran past the Host column
+  // on one line that did not wrap.
+  it('lets the campaign chip wrap between its parts and never inside one', async () => {
+    vi.mocked(listMachines).mockResolvedValue(
+      page([
+        {
+          ...PROXY,
+          campaign: { id: 4, title: 'Authorized test', href: '/campaigns/4', decision: 'authorized', role: 'target' },
+        },
+      ]),
+    );
+    mount();
+    const chip = await screen.findByTestId(`machine-campaign-${PROXY.key}`);
+    expect(chip.className).not.toContain('whitespace-nowrap');
+    const parts = [...within(chip).getByTestId('machine-campaign-words').children] as HTMLElement[];
+    expect(parts.map((p) => p.textContent)).toEqual(['Campaign 4', '· target', '· authorized']);
+    expect(parts.every((p) => p.className.includes('whitespace-nowrap'))).toBe(true);
+    // Walk 2026-12-06, objects-w10: the wash is on the number alone, so the
+    // chip wraps whole and never breaks inside itself.
+    expect(parts[0].className).toContain('rounded-chip');
+    expect(parts.slice(1).every((p) => !p.className.includes('rounded-chip'))).toBe(true);
+    expect(chip.className).not.toContain('bg-surface-3');
+  });
+
+  // Walk 3, objects-x3: 10.99.0.50 is no party of campaign 1, but a true
+  // positive that names it waits on the campaign. The row named no campaign
+  // while the host page did. The server now sends the role "named".
+  it('names a campaign that waits on a true positive of a machine that is no party', async () => {
+    vi.mocked(listMachines).mockResolvedValue(
+      page([
+        {
+          ...PROXY,
+          findings: { confirmed: 0, open_leads: 0, days: 7 },
+          campaign: { id: 1, title: 'c', href: '/campaigns/1', decision: null, role: 'named' },
+        },
+      ]),
+    );
+    mount();
+    const chip = await screen.findByTestId(`machine-campaign-${PROXY.key}`);
+    const parts = [...within(chip).getByTestId('machine-campaign-words').children] as HTMLElement[];
+    expect(parts.map((p) => p.textContent)).toEqual(['Campaign 1', '· named by an investigation']);
+    const cell = await screen.findByTestId(`machine-findings-${PROXY.key}`);
+    expect(within(cell).getByTestId('machine-campaign-waits')).toHaveTextContent('Campaign 1 waits on you');
+  });
+
+  // Review 2026-12-06, objects-r4: an IPv6 primary ran over the Agent cell.
+  it('lets an IPv6 address break after a colon and keeps an IPv4 address whole', async () => {
+    const v6 = machine('ip:2001:db8::1', { primary_ip: '2001:db8:85a3:0:0:8a2e:370:7334', addresses: [] });
+    vi.mocked(listMachines).mockResolvedValue(page([PROXY, v6]));
+    mount();
+    const wide = await screen.findByTestId('address-primary-ip:2001:db8::1');
+    expect(wide.className).toContain('[overflow-wrap:anywhere]');
+    expect(wide.querySelectorAll('wbr')).toHaveLength(7);
+    expect(wide.textContent).toBe('2001:db8:85a3:0:0:8a2e:370:7334');
+    // NEGATIVE CONTROL: an IPv4 address stays on one line.
+    expect(screen.getByTestId(`address-primary-${PROXY.key}`).className).toContain('whitespace-nowrap');
+  });
+
+  // Round 3, O3: a failed sweep showed a red triangle beside the name and a
+  // second triangle in front of its sentence.
+  it('states a failed sweep once, with one dim mark', async () => {
+    const broken = machine('ip:192.0.2.140', {
+      primary_ip: '192.0.2.140',
+      addresses: ['192.0.2.140'],
+      flags: { ...NO_FLAGS, broken: true },
+      build_error: '192.0.2.140: TimeoutError:',
+    });
+    const never = machine('ip:192.0.2.141', {
+      primary_ip: '192.0.2.141',
+      addresses: ['192.0.2.141'],
+      flags: { ...NO_FLAGS, broken: true },
+      build_error: null,
+    });
+    vi.mocked(listMachines).mockResolvedValue(page([broken, never]));
+    mount('/hosts?activity=all');
+    const row = await screen.findByTestId('machine-row-ip:192.0.2.140');
+    expect(within(row).getAllByLabelText('build failed')).toHaveLength(1);
+    expect(row.querySelector('.text-danger')).toBeNull();
+    expect(within(row).getAllByText(/The sweep could not read/)).toHaveLength(1);
+    // NEGATIVE CONTROL: a row with no sentence keeps the flag, in the dim tone.
+    const other = screen.getByTestId('machine-row-ip:192.0.2.141');
+    const flag = within(other).getByLabelText('build failed');
+    expect(flag.className).toContain('text-dim');
+    expect(other.querySelector('.text-danger')).toBeNull();
   });
 
   it('reads the newest grid event of the page in one request', async () => {

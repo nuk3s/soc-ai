@@ -38,6 +38,12 @@ export interface Tour {
   /** react-router path patterns of the page the tour belongs to. Empty for
    *  the welcome tour, which runs over the shell on any page. */
   routes: string[];
+  /** For a page with tabs: the value of the `tab` parameter of the address
+   *  that the tour belongs to. Each tab renders only its own panel, so one
+   *  tour for all tabs skipped the steps of the other tabs. The tour with no
+   *  `tab` belongs to the address with no tab parameter, and to a page with
+   *  no tabs. */
+  tab?: string;
   steps: TourStep[];
 }
 

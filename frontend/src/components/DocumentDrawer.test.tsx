@@ -46,6 +46,21 @@ describe('DocumentDrawer header', () => {
   });
 });
 
+// triage-x13 (review 2026-12-06): the drawer had no close button.
+describe('the close button of the document drawer', () => {
+  it('closes the drawer, and the dialog name holds no button label', async () => {
+    const onClose = vi.fn();
+    render(
+      <ShellProvider>
+        <DocumentDrawer documentId="7Kq2c1" onClose={onClose} />
+      </ShellProvider>,
+    );
+    const dialog = await screen.findByRole('dialog', { name: 'Document' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('DocumentChip', () => {
   it('opens the drawer on the id and shows a flattened key', async () => {
     render(

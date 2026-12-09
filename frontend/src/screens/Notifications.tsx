@@ -1,15 +1,19 @@
+import { usePageScroll } from '../lib/pageScroll';
 import { Bell, X } from 'lucide-react';
 import { CampaignNoticeMark } from '../components/campaign/shared';
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { SyntheticEvalBadge } from '../components/Badges';
 import { DismissAllControl } from '../components/DismissAllControl';
 import { HuntOutcomeChip } from '../components/HuntOutcomeChip';
 import { ListToolbar } from '../components/ListToolbar';
 import { MultiSelect } from '../components/MultiSelect';
 import { NeedsYouBlock } from '../components/NeedsYouBlock';
-import { ErrorState, Freshness, LoadingState, StaleNotice } from '../components/States';
+import { PageHeader } from '../components/ui/PageHeader';
+import { Button } from '../components/ui/Button';
+import { ErrorState, Freshness, LoadingState, PendingCount, SkeletonRows, StaleNotice } from '../components/States';
 import { getNotifications } from '../lib/api';
+import { utcStamp } from '../lib/timeRange';
 import { reviewCount, useNeedsYouCount } from '../lib/needsYou';
 import {
   NOTIFICATIONS_CAP,
@@ -18,7 +22,7 @@ import {
   NO_NOTIFICATIONS,
   describeNotifications,
   dismissNotification,
-  formatNotificationTitle,
+  notificationTitleWords,
   formatNotificationWhen,
   getClearedAt,
   hasMoreNotifications,
@@ -38,10 +42,13 @@ import {
 import type { Notification } from '../lib/types';
 import { useAsync } from '../lib/useAsync';
 
+/** The dot of each tone. Red is a threat and amber a wait. An informational
+ *  row is neutral: the accent is for a thing to press (design system,
+ *  2026-12-05). */
 const TONE: Record<Notification['tone'], string> = {
-  danger: '#f04438',
-  warn: '#f5a623',
-  accent: '#4b8bf5',
+  danger: 'bg-danger',
+  warn: 'bg-warn',
+  accent: 'bg-dim',
 };
 
 /**
@@ -130,8 +137,27 @@ export function Notifications() {
     window.addEventListener(NOTIFICATIONS_DISMISSED_EVENT, bump);
     return () => window.removeEventListener(NOTIFICATIONS_DISMISSED_EVENT, bump);
   }, []);
-  const [kind, setKind] = useState<NotificationKind | 'all'>('all');
-  const [urgency, setUrgency] = useState<string[]>([]);
+  // The type and the urgency filters live in the address, so a reload and
+  // Back keep them (walk 3 2026-12-06, decide-x12). A change replaces the
+  // history entry: a filter is no new page.
+  const [params, setParams] = useSearchParams();
+  const kindParam = params.get('type');
+  const kind: NotificationKind | 'all' = NOTIFICATION_KINDS.some((k) => k.id === kindParam)
+    ? (kindParam as NotificationKind)
+    : 'all';
+  const urgency = (params.get('urgency') ?? '').split(',').filter((u) => URGENCY.some((o) => o.value === u));
+  const setFilterParam = (key: 'type' | 'urgency', value: string | null) =>
+    setParams(
+      (cur) => {
+        const next = new URLSearchParams(cur);
+        if (value) next.set(key, value);
+        else next.delete(key);
+        return next;
+      },
+      { replace: true },
+    );
+  const setKind = (k: NotificationKind | 'all') => setFilterParam('type', k === 'all' ? null : k);
+  const setUrgency = (u: string[]) => setFilterParam('urgency', u.length > 0 ? u.join(',') : null);
 
   // Every event the analyst has not hidden. The header count and "Dismiss all"
   // read THIS: a filter narrows what is shown, never what is active. The leads
@@ -203,10 +229,16 @@ export function Notifications() {
   const canDismissAll =
     lastUpdated !== null && (items.some((n) => n.dismissible !== false) || more || unreadHits !== 0);
 
-  const resetFilters = () => {
-    setKind('all');
-    setUrgency([]);
-  };
+  const resetFilters = () =>
+    setParams(
+      (cur) => {
+        const next = new URLSearchParams(cur);
+        next.delete('type');
+        next.delete('urgency');
+        return next;
+      },
+      { replace: true },
+    );
 
   // "All", then every kind this install actually produces — plus whichever kind
   // is pressed, so the last row of a kind draining away cannot strand the
@@ -240,18 +272,20 @@ export function Notifications() {
       <span
         data-testid="notification-tone"
         title={TONE_TITLE[nt.tone]}
-        className="h-2 w-2 flex-none rounded-full"
-        style={{ background: TONE[nt.tone], boxShadow: `0 0 7px ${TONE[nt.tone]}` }}
+        data-tone={nt.tone}
+        className={`h-2 w-2 flex-none rounded-full ${TONE[nt.tone]}`}
       />
       <div className="min-w-0 flex-1">
-        <div data-testid="notification-title" className="flex flex-wrap items-center gap-1.5 text-[13px]">
+        <div data-testid="notification-title" className="flex max-w-[80ch] flex-wrap items-center gap-1.5 text-body">
           {isCampaignRow(nt) && <CampaignNoticeMark stage={nt.stage} />}
           {nt.href ? (
-            <Link to={nt.href} className="text-accent hover:underline">
-              {formatNotificationTitle(nt.title)}
+            // The title is neutral, and the accent shows on hover. A list of
+            // titles all in accent read as noise (review 2026-12-05, B6).
+            <Link to={nt.href} className="text-text hover:text-accent hover:underline">
+              {notificationTitleWords(nt.title, nt.outcome)}
             </Link>
           ) : (
-            formatNotificationTitle(nt.title)
+            notificationTitleWords(nt.title, nt.outcome)
           )}
           {/* How a hunt ended, from its outcome field. */}
           <HuntOutcomeChip outcome={nt.outcome} />
@@ -259,61 +293,96 @@ export function Notifications() {
               real one — badge it wherever the row appears. */}
           {nt.isSynthEval && <SyntheticEvalBadge />}
         </div>
-        {formatNotificationWhen(nt.when) && (
-          <div className="mt-0.5 font-mono text-[11px] text-faint">
-            {formatNotificationWhen(nt.when)}
+        {nt.at ? (
+          // Every time of the console is in UTC (owner decision). The row
+          // read only "5h ago". The age stays in the hover text.
+          <div
+            data-testid="notification-at"
+            title={formatNotificationWhen(nt.when) ?? undefined}
+            className="mt-0.5 font-mono text-meta tabular-nums text-faint"
+          >
+            {utcStamp(nt.at)}
           </div>
+        ) : (
+          formatNotificationWhen(nt.when) && (
+            // A relative age such as "2h ago" reads as words, so it is sans.
+            // In mono the space before "ago" was a wide gap (review
+            // 2026-12-05, B4).
+            <div className="mt-0.5 text-meta tabular-nums text-faint">{formatNotificationWhen(nt.when)}</div>
+          )
         )}
       </div>
       {nt.dismissible !== false && (
-        <button
+        // A dismiss of a notice is no threat and no failed write: a quiet
+        // button with no red (design system, 2026-12-05).
+        <Button
+          variant="quiet"
           onClick={() => dismiss(nt.id)}
           aria-label="Dismiss"
           title="Take this notification off the list. It does not change the work it names."
-          className="flex flex-none p-1 text-faint hover:text-danger"
-        >
-          <X size={15} />
-        </button>
+          icon={<X size={15} />}
+          className="flex-none"
+        />
       )}
     </div>
   );
 
+  // The place of the page on Back (lib/pageScroll.ts).
+  const pageScrollRef = usePageScroll(!!data);
   return (
-    <div className="px-[22px] pb-[60px] pt-5">
-      <div className="mb-4 flex items-start justify-between gap-3">
-        <div data-tour="notifications-header">
-          <div className="flex items-baseline gap-3">
-            <div className="text-title">Notifications</div>
-            <Freshness at={lastUpdated} />
-          </div>
-          <div className="mt-0.5 text-[13px] text-dim">
+    <div ref={pageScrollRef} className="px-6 pb-12 pt-5">
+      {/* The header of a list page: the title, the one sentence of the count
+          and its scope, the freshness at the right, and Dismiss all (design
+          system, 2026-12-05). */}
+      <PageHeader
+        title="Notifications"
+        tour="notifications-header"
+        className="mb-4"
+        note={<Freshness at={lastUpdated} />}
+        sentence={
+          <>
             {/* The count stays UNFILTERED, like the sibling screens' header
                 counts — it is what the bell badge shows, and the two disagreeing
                 is the phantom-badge bug all over again. When a filter is on, say
                 how much of it is on screen instead of quietly restating it. */}
-            {filtered && `${visible.length} of ${items.length} shown. `}
-            {/* Names only the row types on the list, the loaded count, and
-                whether more exist (D3). */}
-            {describeNotifications(items, more)}
+            {/* No count while the first read is in flight: a dim bar of
+                fixed width holds its place (review 2026-12-06, triage-w5). */}
+            {loading && !data ? (
+              <PendingCount />
+            ) : error && !data ? (
+              // A failed read has no count. "0 notifications." stood over
+              // "Could not load notifications" (walk 3 2026-12-06,
+              // decide-x9). The error below states the failure.
+              null
+            ) : (
+              <>
+                {filtered && `${visible.length} of ${items.length} shown. `}
+                {/* Names only the row types on the list, the loaded count, and
+                    whether more exist (D3). */}
+                {describeNotifications(items, more)}
+              </>
+            )}
+          </>
+        }
+        actions={
+          // Dismiss all covers every event, whatever the filter shows, and
+          // the unread shadow hits. It steps over a row the server marks
+          // undismissible: one click that sweeps away a tamper finding is not
+          // a tamper alarm.
+          <div
+            data-tour={canDismissAll ? 'notifications-dismiss-all' : undefined}
+            className="flex max-w-[460px] flex-none flex-col items-end"
+          >
+            <DismissAllControl
+              rows={items}
+              more={more}
+              needsYou={needsYou}
+              loadedAt={lastUpdated}
+              onDone={refetch}
+            />
           </div>
-        </div>
-        {/* Dismiss all covers every event, whatever the filter shows, and
-            the unread shadow hits. It steps over a row the server marks
-            undismissible: one click that sweeps away a tamper finding is not
-            a tamper alarm. */}
-        <div
-          data-tour={canDismissAll ? 'notifications-dismiss-all' : undefined}
-          className="flex max-w-[460px] flex-none flex-col items-end"
-        >
-          <DismissAllControl
-            rows={items}
-            more={more}
-            needsYou={needsYou}
-            loadedAt={lastUpdated}
-            onDone={refetch}
-          />
-        </div>
-      </div>
+        }
+      />
       {failCount >= 2 && <StaleNotice since={lastUpdated} onRefresh={refetch} className="mb-3" />}
 
       {/* Every part of the count the bell badge shows, with its scope. The
@@ -322,13 +391,19 @@ export function Notifications() {
       <div data-tour="notifications-needs-you">
         <NeedsYouBlock
           state={needsYou}
-          className="mb-4 rounded-card border border-border bg-surface-1 px-4 py-3"
+          showTotal={false}
+          className="mb-4 rounded-panel border border-border bg-surface-1 px-4 py-3"
         />
       </div>
 
       {/* The shared list toolbar, in its sibling placement: directly above the
           list, chip row over facet row, so the four screens in this nav group
           line up on the same left edge and the same top edge. */}
+      {/* No filter over a list with nothing to filter: the toolbar shows when
+          the read holds a row or a filter is set. During the first read and
+          after a failed read the chip said "All 0" (walk 4 2026-12-07,
+          decide-y7, decide-y8). */}
+      {data && (items.length > 0 || kind !== 'all' || urgency.length > 0) && (
       <div data-tour="notifications-filters">
         <ListToolbar
           presets={presets}
@@ -343,34 +418,40 @@ export function Notifications() {
           />
         </ListToolbar>
       </div>
+      )}
 
-      <div data-tour="notifications-list" className="overflow-hidden rounded-card border border-border bg-surface-1">
-        {loading && <LoadingState />}
+      {/* A failed first read shows the error in place of the list panel:
+          the error box stood in a bordered panel, a box in a box (walk 3
+          2026-12-06, decide-x9). */}
+      {error && !data ? (
+        <ErrorState error={error} onRetry={refetch} label="notifications" />
+      ) : (
+      <div data-tour="notifications-list" className="overflow-hidden rounded-panel border border-border bg-surface-1">
+        {loading && !data ? <SkeletonRows label="Loading notifications" /> : loading && <LoadingState />}
         {error && (
           <div className="p-3">
             <ErrorState error={error} onRetry={refetch} label="notifications" />
           </div>
         )}
         {!loading && !error && items.length === 0 && (
-          <div className="px-4 py-12 text-center text-[13px] text-faint">
+          <div className="px-4 py-12 text-center text-body text-faint">
             <Bell size={20} className="mx-auto mb-2 opacity-40" />
-            {NO_NOTIFICATIONS}
+            {/* The header states the empty list. The panel states the time of
+                the read, as the empty Needs you list does (decide-y8). */}
+            <span data-testid="notifications-empty-read">
+              {lastUpdated ? `Read at ${utcStamp(new Date(lastUpdated).toISOString())}.` : NO_NOTIFICATIONS}
+            </span>
           </div>
         )}
         {/* Filtered-to-nothing is a different fact from having nothing, and it
             has a different way out. Saying "No active notifications." over a
             live queue would be a lie the operator can act on. */}
         {!loading && !error && items.length > 0 && visible.length === 0 && (
-          <div className="px-4 py-12 text-center text-[13px] text-faint">
+          <div className="px-4 py-12 text-center text-body text-faint">
             <Bell size={20} className="mx-auto mb-2 opacity-40" />
             No notifications match these filters.
             <div className="mt-2.5">
-              <button
-                onClick={resetFilters}
-                className="rounded-control border border-border-strong px-3 py-1.5 text-[12px] font-semibold text-dim hover:border-accent hover:text-text"
-              >
-                Show all notifications ({items.length})
-              </button>
+              <Button onClick={resetFilters}>Show all notifications ({items.length})</Button>
             </div>
           </div>
         )}
@@ -380,7 +461,7 @@ export function Notifications() {
                 <div
                   data-testid="notification-group"
                   title={GROUP_TITLE[g.id]}
-                  className="border-b border-border-faint bg-surface-2 px-4 py-1.5 text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint"
+                  className="border-b border-border-faint bg-surface-2 px-4 py-1.5 text-meta font-medium text-dim"
                 >
                   {g.label}
                 </div>
@@ -389,15 +470,13 @@ export function Notifications() {
             ))
           : visible.map(row)}
       </div>
+      )}
       {/* The API cut the list at the limit. A full answer can have more
           behind it, so the control loads 20 more rows. */}
       {more && !error && (
-        <button
-          onClick={() => setLimit((l) => nextNotificationLimit(l))}
-          className="mt-3 rounded-control border border-border-strong px-3 py-1.5 text-[12px] font-semibold text-dim hover:border-accent hover:text-text"
-        >
+        <Button onClick={() => setLimit((l) => nextNotificationLimit(l))} className="mt-3">
           Show more
-        </button>
+        </Button>
       )}
     </div>
   );

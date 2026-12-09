@@ -26,11 +26,12 @@ def test_load_all_scenarios_returns_every_validated_object() -> None:
 
     scenarios = triage_scenarios(load_all_scenarios(SCENARIOS_DIR))
 
-    # 17 malicious (e/m/h) + 8 benign (b) for the precision stratum. The
+    # 23 malicious (e/m/h) + 7 benign (b) for the precision stratum. The
     # catalogue was widened from 9+4 on 2026-08-26: at n=9 a single scenario
     # was 11% of recall, so a one-scenario swing moved the headline further
-    # than any observed improvement.
-    assert len(scenarios) == 25
+    # than any observed improvement. The four DNS scenarios b9, b10, m8 and m9
+    # joined on 2026-12-03, and m10 joined on 2026-12-04.
+    assert len(scenarios) == 30
     ids = {s.id for s in scenarios}
     expected_ids = {
         "e1-emotet-feodo-c2",
@@ -51,26 +52,30 @@ def test_load_all_scenarios_returns_every_validated_object() -> None:
         "h5-ransomware-staging",
         "h6-wmi-remote-exec-cradle",
         "b1-cdn-update-beacon",
-        "b2-authorized-vuln-scanner",
-        "b3-rmm-admin-lateral",
+        "m7-vuln-scan-no-authorization",
+        "h7-rmm-push-no-authorization",
         "b4-av-dns-reputation",
-        "b5-sanctioned-wmi-inventory",
+        "h8-wmi-inventory-no-authorization",
         "b6-backup-scheduled-transfer",
         "b7-browser-doh",
         "b8-dc-replication-partner",
+        "b9-resolver-loop-probe",
+        "b10-blocked-ad-lookup",
+        "m8-txt-c2-behind-forwarder",
+        "m9-sinkholed-c2-lookup",
+        "m10-failed-c2-search",
     }
     assert ids == expected_ids
     # The benign class is expected to be false_positive ground truth.
     benign = {s.id for s in scenarios if s.ground_truth.verdict == "false_positive"}
     assert benign == {
         "b1-cdn-update-beacon",
-        "b2-authorized-vuln-scanner",
-        "b3-rmm-admin-lateral",
         "b4-av-dns-reputation",
-        "b5-sanctioned-wmi-inventory",
         "b6-backup-scheduled-transfer",
         "b7-browser-doh",
         "b8-dc-replication-partner",
+        "b9-resolver-loop-probe",
+        "b10-blocked-ad-lookup",
     }
 
 
@@ -287,14 +292,14 @@ def test_select_scenarios_by_tier() -> None:
     }
     medium = select_scenarios(scenarios, selector="medium")
     assert {s.tier for s in medium} == {"medium"}
-    assert len(medium) == 10  # m1/m2/m3/m4/m5/m6 + benign b2/b4/b6/b7
+    assert len(medium) == 15  # m1 to m10 + benign b4/b6/b7/b9/b10
 
 
 def test_select_scenarios_all_returns_all() -> None:
     from soc_ai.eval.synth_loader import load_all_scenarios, select_scenarios
 
     scenarios = load_all_scenarios(SCENARIOS_DIR)
-    assert len(select_scenarios(scenarios, selector="all")) == 25
+    assert len(select_scenarios(scenarios, selector="all")) == 30
 
 
 def test_select_scenarios_by_explicit_ids() -> None:

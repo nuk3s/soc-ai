@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { AlertTriangle, Network } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import type {
   CampaignAuthorizationRecord,
   CampaignCase,
@@ -13,6 +13,7 @@ import type {
 } from '../../lib/api';
 import { campaignState, stateWaits } from '../../lib/campaignDecision';
 import {
+  CHIP_WAITS,
   beyondCountTitle,
   beyondCountWords,
   partyName,
@@ -21,13 +22,14 @@ import {
   stateLabel,
 } from '../../lib/campaignWords';
 import { stageColor } from '../../lib/campaignViz';
-import { machineHref } from '../../lib/hostsList';
+import { fromCampaignState, machineHref } from '../../lib/hostsList';
+import { StateChip } from '../ui/Chip';
 
 // The small parts the list page and the campaign page share: the state chip,
 // the stage chip and the name of a machine as a link to its host page.
 
-const CHIP =
-  'inline-flex flex-none items-center whitespace-nowrap rounded-chip border px-1.5 py-px text-[10.5px]';
+export const CHIP =
+  'inline-flex flex-none items-center whitespace-nowrap rounded-chip border px-1.5 py-px text-micro';
 
 /** The one state of a campaign (DC1, round "decide once"): Open, Ended,
  *  Closed, Authorized, Case, Merged or Withdrawn, with a one-sentence hover
@@ -35,8 +37,14 @@ const CHIP =
  *  no page shows "Open" beside "Closed". A campaign that waits on a decision
  *  wears the warning tone, because it is work. A decision and a campaign
  *  that is not active read neutral. */
+/** The word of the state chip of a campaign that waits on a decision, on a
+ *  row that states the activity in words. The campaign chip of a row uses
+ *  the same word (lib/campaignWords.ts). */
+export { CHIP_WAITS };
+
 export function CampaignStateChip({
   campaign,
+  waitWord = false,
 }: {
   campaign: {
     status: CampaignStatus;
@@ -46,28 +54,43 @@ export function CampaignStateChip({
     authorization?: Pick<CampaignAuthorizationRecord, 'expiresAt' | 'state'> | null;
     /** The case of the campaign: the hover text states its time. */
     case?: Pick<CampaignCase, 'openedAt'> | null;
+    /** The investigations beyond the authorization: the count of a list row
+     *  or the list of the campaign page. The hover text states them. */
+    beyond?: number | readonly unknown[] | null;
   };
+  /** True on a row that states the activity in words beside the chip: the
+   *  Campaigns list and the Campaigns block of a host. A campaign that waits
+   *  then reads "Waits" in the warning tone, and a campaign that does not
+   *  wait reads its state in the neutral tone. The amber chip read "Ended"
+   *  beside the sentence "Ended ... after 9 days", so amber marked a state
+   *  and the word showed twice (review 2026-12-06, objects-r3). */
+  waitWord?: boolean;
 }) {
   const state = campaignState(campaign);
   const waits = stateWaits(campaign);
-  const tone = waits ? 'border-warn/40 bg-warn/10 font-semibold text-warn' : 'border-border-strong bg-surface-2 text-text-2';
+  const beyond = Array.isArray(campaign.beyond) ? campaign.beyond.length : (campaign.beyond as number | null | undefined);
   const title = stateChipTitle({
     state,
     waits,
     authorization: campaign.authorization,
     caseOpenedAt: campaign.case?.openedAt,
     ended: campaign.status === 'ended',
+    beyond,
   });
+  // A StateChip: amber while the campaign waits on a decision, neutral for a
+  // decision and for a campaign that is not active (design system,
+  // 2026-12-05, finding system-3).
   return (
-    <span
-      data-testid="campaign-state"
+    <StateChip
+      tone={waits ? 'waits' : 'neutral'}
+      testId="campaign-state"
       data-state={state}
       data-waits={waits}
       title={title || undefined}
-      className={`${CHIP} ${tone}`}
+      className="whitespace-nowrap"
     >
-      {stateLabel(state)}
-    </span>
+      {waitWord && waits ? CHIP_WAITS : stateLabel(state)}
+    </StateChip>
   );
 }
 
@@ -102,7 +125,7 @@ export function CampaignNoticeMark({ stage }: { stage?: CampaignStage | null } =
       data-testid="notification-campaign"
       data-stage={known ? (stage ?? 'none') : undefined}
       title={known ? (stage ? `Stage reached: ${stageLabel(stage)}` : 'No proven stage') : undefined}
-      className="inline-flex flex-none items-center gap-[4px] whitespace-nowrap rounded-badge border border-border-strong bg-surface-2 px-[6px] py-[1px] align-[1px] text-[10.5px] font-semibold text-text-2"
+      className="inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-chip border border-border-strong bg-surface-2 px-1.5 py-px align-[1px] text-micro font-semibold text-text-2"
       style={color ? { borderColor: color } : undefined}
     >
       <Network size={10} aria-hidden className="flex-none" style={color ? { color } : undefined} />
@@ -119,12 +142,12 @@ export function CampaignStageChip({ stage }: { stage: CampaignStage | null }) {
     <span
       data-testid="campaign-stage"
       data-stage={stage}
-      className={`${CHIP} gap-1.5 border-border-strong bg-surface-2 text-text-2`}
+      className="inline-flex min-h-5 flex-none items-center gap-1.5 whitespace-nowrap rounded-chip bg-dim/[0.12] px-1.5 text-meta font-medium text-text-2"
     >
       <span
         aria-hidden
         data-testid="campaign-stage-dot"
-        className="h-2 w-2 flex-none rounded-full"
+        className="h-1.5 w-1.5 flex-none rounded-full"
         style={{ background: stageColor(stage) }}
       />
       {stageLabel(stage)}
@@ -132,7 +155,10 @@ export function CampaignStageChip({ stage }: { stage: CampaignStage | null }) {
   );
 }
 
-/** The name of a machine, linked to its host page. */
+/** The name of a machine, linked to its host page. On a campaign page the
+ *  link hands the host page the way back, so its crumb names the campaign.
+ *  Only the attack graph did, and the Machines fold and the Alerts table
+ *  led to "Hosts" (review 2026-12-06, objects-f3). */
 export function PartyLink({
   party,
   className = '',
@@ -143,9 +169,11 @@ export function PartyLink({
   };
   className?: string;
 }) {
+  const location = useLocation();
   return (
     <Link
       to={machineHref(party.machineKey)}
+      state={fromCampaignState(location.pathname, location.search)}
       className={`break-words text-accent hover:underline ${className}`}
       title={party.address ?? party.addresses?.[0] ?? party.machineKey}
     >

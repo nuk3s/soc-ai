@@ -39,6 +39,13 @@ the attacked host listed three false positives first.
   authorization. ``waiting`` counts the runs that wait
   (:mod:`soc_ai.campaigns.threat_parts`), and ``waitingHosts`` counts their
   affected machines, the machines of a campaign included.
+* ``olderWaiting`` counts the true positives of Needs you whose event is
+  before the window (round of 2026-11-22, SH1). The Dashboard said "No
+  confirmed threat waits for a decision." while Needs you held 18 true
+  positives with an event of 1 day and more. The count reads the list of
+  Needs you itself (:func:`soc_ai.api.webui.routes_meta.needs_you_runs`), so
+  ``waiting`` less ``waitingInCampaigns`` plus ``olderWaiting`` is the true
+  positive count of Needs you when the window ends now.
 
 The work is bounded. One read takes the runs. The labels, the marks, the
 event times and the waiting actions each take a fixed number of reads for
@@ -57,6 +64,7 @@ from urllib.parse import urlencode
 
 from fastapi import Query, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import func, select
 
 from soc_ai.api.webui import routes_hunts, routes_meta
 from soc_ai.api.webui._errors import api_error
@@ -65,6 +73,7 @@ from soc_ai.api.webui.routes_campaigns import CampaignRowOut
 from soc_ai.api.webui.routes_campaigns import _row_out as _campaign_row_out
 from soc_ai.campaigns import service as campaign_svc
 from soc_ai.campaigns import threat_parts
+from soc_ai.campaigns.facts import chunked
 from soc_ai.campaigns.types import STAGES
 from soc_ai.secret_scrub import scrub_secrets
 from soc_ai.store import authorized_activity as authorized_svc
@@ -265,6 +274,12 @@ class ThreatsOut(BaseModel):
     # The runs of the window that the earlier decision of a reopened campaign
     # covered (W2). They wait on nothing, and their campaign stays listed.
     earlier: ThreatEarlierOut = Field(default_factory=ThreatEarlierOut)
+    # The true positives of Needs you whose event is before the window, and
+    # the time of the newest such event (SH1). Needs you leaves out a true
+    # positive that a campaign holds, so this count does too. Null with the
+    # ``host`` filter: the count covers every machine.
+    olderWaiting: int | None = None
+    olderNewestEventAt: str | None = None
 
 
 @dataclass
@@ -569,8 +584,9 @@ async def _read(request: Request, start: datetime, end: datetime, host: str) -> 
         found, total = threats.runs, threats.total
         parts, links, marks = threats.parts.parts, threats.parts.links, threats.parts.marks
         ends = {inv.id: first_line_svc.run_ends(inv) for inv in found}
+        # The relay of a lookup is no end, but the first line names it.
         labels = await first_line_svc.labels_for_settings(
-            db, [value for pair in ends.values() for value in pair], settings
+            db, [value for inv in found for value in first_line_svc.line_values(inv)], settings
         )
         host_key = await _host_group_key(db, host, settings) if host else None
         groups: dict[str, _Group] = {}
@@ -670,6 +686,31 @@ async def _read(request: Request, start: datetime, end: datetime, host: str) -> 
         waiting_campaigns=len(set(on_campaign)),
         earlier=_earlier_out(covered, links, threats.parts.covered),
     )
+
+
+async def _older_waiting(request: Request, start: datetime) -> tuple[int, datetime | None]:
+    """The true positives of Needs you with an event before ``start``, and the newest event.
+
+    The set is the one that the Needs you list reads
+    (:func:`routes_meta.request_needs_you_runs` at every age): a true
+    positive whose part is ``waits`` and that no campaign holds. This adds no
+    rule. It reads the event time of each run of that set.
+    """
+    async with request.app.state.db_sessionmaker() as db:
+        found = await routes_meta.request_needs_you_runs(request, db, since=None)
+        count, newest = 0, None
+        for chunk in chunked(sorted(found)):
+            n, at = (
+                await db.execute(
+                    select(func.count(Investigation.id), func.max(Investigation.event_at)).where(
+                        Investigation.id.in_(chunk), Investigation.event_at < start
+                    )
+                )
+            ).one()
+            count += int(n or 0)
+            if at is not None and (newest is None or at > newest):
+                newest = at
+    return count, newest
 
 
 def _earlier_out(
@@ -805,10 +846,18 @@ async def list_threats(
     A run on which the analyst decided waits no more (``handled``).
     ``earlier`` counts the runs that the earlier decision of a reopened
     campaign covered (W2). They wait on nothing and are in no row.
+
+    ``olderWaiting`` counts the true positives of Needs you with an event
+    before ``since``, and ``olderNewestEventAt`` is the time of the newest
+    such event. Needs you leaves out a run that a campaign holds, so
+    ``waiting - waitingInCampaigns + olderWaiting`` is the true positive count
+    of Needs you when the window ends now. Both are null with ``host``.
     """
     start, end = _window(since, until)
     window = ThreatWindowOut(since=_iso_utc(start), until=_iso_utc(end))
-    read = await _read(request, start, end, (host or "").strip())
+    host = (host or "").strip()
+    read = await _read(request, start, end, host)
+    older, older_at = (None, None) if host else await _older_waiting(request, start)
     ranked: list[tuple[tuple[int, int, float], ThreatRowOut]] = []
     authorized: list[tuple[datetime, AuthorizedThreatOut]] = []
     for group in read.groups.values():
@@ -832,13 +881,15 @@ async def list_threats(
         total=read.total,
         waiting=read.waiting_runs,
         waitingHosts=read.waiting_hosts,
-        waitingHref=waiting_href(window, (host or "").strip()),
+        waitingHref=waiting_href(window, host),
         waitingInCampaigns=read.waiting_in_campaigns,
         waitingCampaigns=read.waiting_campaigns,
         decided=ThreatDecidedOut(
             campaigns=read.decided_campaigns, investigations=read.decided_runs
         ),
         earlier=read.earlier,
+        olderWaiting=older,
+        olderNewestEventAt=_iso_utc(older_at) if older_at is not None else None,
         campaigns=[
             ThreatCampaignOut(
                 **_campaign_row_out(c.row).model_dump(),

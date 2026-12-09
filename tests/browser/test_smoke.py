@@ -53,7 +53,7 @@ def test_walkthrough_smoke(page: Page, demo_stack: dict) -> None:
     page.fill("#username", manifest["admin_user"])
     page.fill("#password", manifest["admin_password"])
     page.click('button:has-text("Sign in")')
-    page.wait_for_url(re.compile(r"/app/(dashboard|alerts)"), timeout=20000)
+    page.wait_for_url(re.compile(r"/app/(needs-you|alerts)"), timeout=20000)
 
     # ---- alerts: a detection row appears; expand the first group -----------
     page.goto(f"{base}/app/alerts", wait_until="networkidle")

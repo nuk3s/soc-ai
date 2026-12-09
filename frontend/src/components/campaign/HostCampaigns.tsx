@@ -1,20 +1,24 @@
-import { Network } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { HostCampaign, ThreatCampaign } from '../../lib/api';
-import { alertsWords, gridReadWords, hostRoleLabel, lastActivityOf } from '../../lib/campaignWords';
+import { campaignAlertsWords, hostRoleLabel, lastActivityOf, rowAlertsTitle } from '../../lib/campaignWords';
 
 import { THREAT_CAMPAIGN_AUTHORIZED } from '../../lib/tooltips';
 import { CampaignStateChip } from './shared';
 import { StageMeter } from './StageMeter';
 import { UtcTime } from '../UtcTime';
+import { SectionHead } from '../ui/SectionHead';
+
+/** The hover of the scope word of the block. */
+export const HOST_CAMPAIGNS_SCOPE_TITLE =
+  'Every campaign of this host that is not withdrawn or merged. The 24h and 7d buttons do not change this list.';
 
 /** The campaigns of a machine on its host page, newest last event first. One
  *  line for each: the stage meter, the title as the link, the one state
  *  chip, the role of the machine in words, the period and the alerts.
  *
  *  The campaign waits on a decision, and its investigations do not: the
- *  state chip states the decision, or Open or Ended in the warning tone while
- *  the campaign waits. A count of the
+ *  state chip states the decision or the state in the neutral tone, or
+ *  "Waits" in the warning tone while the campaign waits. A count of the
  *  investigations that wait can no longer show, because the server counts
  *  none for an investigation that a campaign holds.
  *
@@ -36,15 +40,26 @@ export function HostCampaigns({
     <section
       data-testid="host-campaigns"
       aria-labelledby="host-campaigns-title"
-      className={`rounded-card border border-border bg-surface-1 px-3.5 py-2.5 ${className}`}
+      className={`rounded-panel border border-border bg-surface-1 px-3.5 py-2.5 ${className}`}
     >
-      <h2
-        id="host-campaigns-title"
-        className="mb-1.5 flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint"
-      >
-        <Network size={12} aria-hidden />
-        Campaigns
-      </h2>
+      {/* One section recipe on the host page (review 2026-12-06, round 4,
+          fC). The block lists each campaign of the machine that is not
+            withdrawn or merged, with any decision (campaigns_of_machine).
+            The page filter does not change the list. The scope is one word
+            beside the title, with the rule in its hover: the sentence of a
+            fixed window stood under the title, and the facts line of the
+            header states the same rule (review 2026-12-06, objects-r5). */}
+      <SectionHead
+        flush
+        className="mb-1.5"
+        title="Campaigns"
+        titleId="host-campaigns-title"
+        note={
+          <span data-testid="host-campaigns-window" title={HOST_CAMPAIGNS_SCOPE_TITLE}>
+            All time
+          </span>
+        }
+      />
       <ul className="flex flex-col gap-1.5">
         {campaigns.map((c) => {
           const threat = counts.get(c.id);
@@ -52,25 +67,32 @@ export function HostCampaigns({
             <li
               key={c.id}
               data-testid="host-campaign"
-              className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]"
+              className="flex flex-wrap items-center gap-x-3 gap-y-1 text-meta"
             >
               <StageMeter stage={c.stage} />
               <Link
                 to={`/campaigns/${c.id}`}
-                className="min-w-0 break-words text-[13px] font-semibold text-text hover:text-accent hover:underline"
+                className="min-w-0 break-words text-body font-semibold text-text hover:text-accent hover:underline"
               >
                 {c.title}
               </Link>
-              <CampaignStateChip campaign={c} />
+              <CampaignStateChip campaign={c} waitWord />
               <span data-testid="host-campaign-role" className="text-text-2">
                 {hostRoleLabel(c.role)}
               </span>
-              <span data-testid="host-campaign-period" className="font-mono text-[11.5px] text-dim">
+              <span data-testid="host-campaign-period" className="font-mono text-meta text-dim">
                 <UtcTime iso={c.firstEvent} to={lastActivityOf(c)} seconds={false} />
               </span>
               {typeof c.alerts === 'number' && (
-                <span data-testid="host-campaign-alerts" className="text-dim">
-                  {`${alertsWords(c.alerts)}${gridReadWords(c)}`}
+                // The phrase of the list row: the alerts between the
+                // parties and the rest apart. The time of a read that can
+                // be behind is in the hover, as on the list (objects-x4).
+                <span
+                  data-testid="host-campaign-alerts"
+                  className="text-dim"
+                  title={rowAlertsTitle(c.alertsBehind ? c.alertsReadAt : null)}
+                >
+                  {campaignAlertsWords(c.alerts, c.partyAlerts)}
                 </span>
               )}
               {threat && threat.authorized > 0 && (

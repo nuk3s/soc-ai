@@ -135,7 +135,7 @@ export function HelpMenu() {
           setOpen((o) => !o);
         }}
         onKeyDown={onButtonKey}
-        className="flex h-[34px] w-[34px] items-center justify-center rounded-control border border-border-2 text-dim hover:border-border-strong hover:text-text"
+        className="flex h-8 w-8 items-center justify-center rounded-control border border-border-2 text-dim hover:border-border-strong hover:text-text"
       >
         <HelpCircle size={16} />
       </button>
@@ -146,7 +146,7 @@ export function HelpMenu() {
           role="menu"
           aria-label="Help"
           onKeyDown={onMenuKey}
-          className="absolute right-0 top-[42px] z-[33] w-[248px] animate-fadeUp rounded-panel border border-border-input bg-surface-card p-1.5 shadow-dropdown"
+          className="absolute right-0 top-10 z-[33] w-[248px] animate-fadeUp rounded-panel border border-border-input bg-surface-card p-1.5 shadow-dropdown"
         >
           {tours && (
             <>
@@ -173,7 +173,7 @@ export function HelpMenu() {
             target="_blank"
             rel="noopener noreferrer"
             onClick={() => setOpen(false)}
-            className="flex w-full items-center gap-2 rounded-control px-2.5 py-2 text-left text-[12.5px] text-text-2 outline-none hover:bg-[#141b25] focus:bg-[#141b25]"
+            className="flex w-full items-center gap-2 rounded-control px-2.5 py-2 text-left text-body text-text-2 outline-none hover:bg-surface-3 focus:bg-surface-3"
           >
             <span className="flex-1">Open the guide</span>
             <span className="flex text-faint" aria-hidden="true">
@@ -188,7 +188,7 @@ export function HelpMenu() {
             rel="noopener noreferrer"
             data-testid="help-release-notes"
             onClick={() => setOpen(false)}
-            className="flex w-full items-center gap-2 rounded-control px-2.5 py-2 text-left text-[12.5px] text-text-2 outline-none hover:bg-[#141b25] focus:bg-[#141b25]"
+            className="flex w-full items-center gap-2 rounded-control px-2.5 py-2 text-left text-body text-text-2 outline-none hover:bg-surface-3 focus:bg-surface-3"
           >
             <span className="flex-1">Release notes</span>
             <span className="flex text-faint" aria-hidden="true">
@@ -232,13 +232,13 @@ function MenuItem({
       aria-labelledby={labelId}
       aria-describedby={hint ? hintId : undefined}
       onClick={disabled ? undefined : onSelect}
-      className="flex w-full flex-col items-start rounded-control px-2.5 py-2 text-left outline-none hover:bg-[#141b25] focus:bg-[#141b25] aria-disabled:cursor-default"
+      className="flex w-full flex-col items-start rounded-control px-2.5 py-2 text-left outline-none hover:bg-surface-3 focus:bg-surface-3 aria-disabled:cursor-default"
     >
-      <span id={labelId} className={`text-[12.5px] ${disabled ? 'text-faint' : 'text-text-2'}`}>
+      <span id={labelId} className={`text-body ${disabled ? 'text-faint' : 'text-text-2'}`}>
         {children}
       </span>
       {hint && (
-        <span id={hintId} className="mt-0.5 text-[11px] leading-[1.4] text-faint">
+        <span id={hintId} className="mt-0.5 text-micro leading-[1.4] text-faint">
           {hint}
         </span>
       )}

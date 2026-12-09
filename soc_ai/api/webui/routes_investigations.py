@@ -24,6 +24,7 @@ from soc_ai.api.webui import (
     routes_entity,
     routes_hunts,
 )
+from soc_ai.api.webui import failed_facts as failed_facts_svc
 from soc_ai.api.webui._campaign_link import CampaignLinkOut, investigation_link_for, link_for
 from soc_ai.api.webui._errors import api_error
 from soc_ai.api.webui._shared import (
@@ -52,6 +53,7 @@ from soc_ai.api.webui._timeline import (
     action_tool_names,
 )
 from soc_ai.api.webui.routes_alerts import _es_api_error_http, _grid_unavailable
+from soc_ai.campaigns import case as campaign_case
 from soc_ai.campaigns import finding_names, threat_parts
 from soc_ai.campaigns import service as campaign_svc
 from soc_ai.config import Settings
@@ -73,7 +75,9 @@ from soc_ai.webui import (
     finding_promotion,
     hunt_manager,
     needs_you_clear,
+    needs_you_handled,
 )
+from soc_ai.webui import related as related_svc
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -137,6 +141,17 @@ def _reached_no_verdict(inv: Investigation) -> bool:
     operator can clear.
     """
     return _row_status(inv) == "error" and not (inv.verdict or "").strip()
+
+
+def _dismissed_by(inv: Investigation) -> str | None:
+    """The actor of the Dismiss of a failed run, or None.
+
+    None with no Dismiss, and on a row dismissed before migration 0077: that
+    row has the time and no actor.
+    """
+    if inv.error_dismissed_at is None:
+        return None
+    return inv.error_dismissed_by or None
 
 
 def _subject_type(inv: Investigation) -> str:
@@ -242,6 +257,11 @@ class InvestigationRowOut(BaseModel):
     # `noVerdict` is True AND this is False. The row stays a pipeline error
     # historically; the ack only silences the dashboard nag.
     errorDismissed: bool = False
+    # The time (ISO, UTC) and the actor of that ack (migration 0077). The
+    # "Dismissed" chip states both in its title. Null with no ack. A row that
+    # was dismissed before 0077 has the time and a null actor.
+    errorDismissedAt: str | None = None
+    errorDismissedBy: str | None = None
     # What happened LAST to this row's alert, decided over the alert's WHOLE run
     # group exactly as `isPrimary` is. When it names a different run than this
     # one, the row is representative but not current — the case the list used to
@@ -303,6 +323,17 @@ class InvestigationRowOut(BaseModel):
     # holds no source. The list names them with no arrow, as the page does.
     # A row read "— → <address>" (dogfood 2026-11-17, N5). Null otherwise.
     findingHosts: list[str] | None = None
+    # The failed view only (verdict filter ``pipeline_error``, QU5). Null on
+    # every other row. ``failureKind`` is the class of the cause: ``gateway``,
+    # ``token_limit``, ``time_limit``, ``grid``, ``other``, ``alert_gone`` or
+    # ``unrecorded``. ``failureCause`` is
+    # the cause in one sentence, the words of the investigation page.
+    # ``laterVerdict`` is the verdict of a later investigation of the same
+    # alert, or a later verdict that the alert inherits by the pair key
+    # (failed_facts.LaterVerdictOut).
+    failureKind: str | None = None
+    failureCause: str | None = None
+    laterVerdict: failed_facts_svc.LaterVerdictOut | None = None
 
 
 def authorization_ref(mark: authorized_svc.Mark | None) -> _timeline.AuthorizationRefOut | None:
@@ -358,9 +389,9 @@ def _row(
     ``finding_hosts`` holds the hosts of the finding of a finding run. Its
     ends follow the rule of the page (:func:`_anchor_off_finding`).
     """
-    src, dst, host_name = inv.src_ip, inv.dest_ip, inv.host_name
+    src, dst = list_flow(inv, finding_hosts)
+    host_name = inv.host_name
     if finding_hosts and _anchor_off_finding({}, inv, list(finding_hosts)):
-        src, dst = first_line_svc.finding_ends(None, None, finding_hosts)
         host_name = None
     # A finding run with no source names the hosts of its finding, and the
     # row draws no arrow from nothing.
@@ -405,6 +436,8 @@ def _row(
         fallback=is_pipeline_fallback(inv.report),
         noVerdict=_reached_no_verdict(inv),
         errorDismissed=inv.error_dismissed_at is not None,
+        errorDismissedAt=_iso_utc(inv.error_dismissed_at) or None,
+        errorDismissedBy=_dismissed_by(inv),
         latestRunId=inv.id if latest_run is None else latest_run.id,
         latestRunStatus=latest_status,
         latestRunWhen=_ago(
@@ -459,6 +492,20 @@ def _row_headline(inv: Investigation) -> str | None:
     return scrub_secrets(headline).strip() or None
 
 
+def run_headline(
+    report: dict[str, Any], inv: Investigation, mark: authorized_svc.Mark | None
+) -> str:
+    """The bottom line of the verdict of a run, as the investigation page states it.
+
+    The headline of :func:`_timeline._run_text` under the mark of the run,
+    with any credential scrubbed. The investigation page (``rationale``) and
+    the Needs you row (``headline``) read this one function (lab round
+    2026-11-22, QU1). The row held the verdict and no reason (B27).
+    """
+    _summary, headline, _model = _timeline._run_text(report, inv)
+    return scrub_secrets(authorized_svc.run_text_for_mark(headline, mark))
+
+
 def _first_line(
     inv: Investigation, labels: dict[str, first_line_svc.HostLabel] | None, *, now: bool = False
 ) -> str | None:
@@ -475,7 +522,7 @@ async def _detail_first_line(request: Request, settings: Any, inv: Investigation
     """
     async with request.app.state.db_sessionmaker() as db:
         labels = await first_line_svc.labels_for_settings(
-            db, first_line_svc.run_values(inv), settings
+            db, first_line_svc.line_values(inv), settings
         )
         return _first_line(inv, labels, now=True)
 
@@ -493,7 +540,7 @@ async def _host_labels(
         for inv in runs
         if not (isinstance(inv.report, dict) and inv.report.get(first_line_svc.FIRST_LINE_KEY))
         or (isinstance(inv.report, dict) and inv.report.get("resolution"))
-        for value in first_line_svc.run_values(inv)
+        for value in first_line_svc.line_values(inv)
     ]
     if not values:
         return {}
@@ -677,6 +724,18 @@ class DecidedCampaignOut(BaseModel):
     investigations: int
 
 
+class WaitingCampaignOut(BaseModel):
+    """A campaign with no decision in force that holds true positives that wait.
+
+    The analyst decides on the campaign, so Needs you lists the campaign and
+    not these investigations (review 2026-12-05, objects-2).
+    """
+
+    id: int
+    title: str
+    investigations: int
+
+
 class EarlierCampaignOut(BaseModel):
     """A reopened campaign whose earlier decision covered true positives of the filter set (W2)."""
 
@@ -717,10 +776,24 @@ class TruePositivePartsOut(BaseModel):
     # reopened campaign covered, and those campaigns, the most first.
     earlier: int = 0
     earlierCampaigns: list[EarlierCampaignOut] = Field(default_factory=list)
+    # Review 2026-12-05, objects-2: the part of ``waiting`` that a campaign
+    # holds (:func:`soc_ai.campaigns.service.held`). Needs you lists each run
+    # that waits and that no campaign holds, so ``waiting - waitingInCampaign``
+    # is the count of the rule of Needs you, the count of the Hosts row. The
+    # rest waits on the decision of its campaign, and ``waitingCampaigns``
+    # names those campaigns, the most first. ``waiting`` does not change.
+    waitingInCampaign: int = 0
+    waitingCampaigns: list[WaitingCampaignOut] = Field(default_factory=list)
 
 
 def _parts_out(parts: threat_parts.Parts) -> TruePositivePartsOut:
     counted = threat_parts.counts(parts.parts)
+    # The runs that wait and that a campaign holds, by campaign (objects-2).
+    waiting_held: dict[int, int] = {}
+    for run_id in parts.ids(threat_parts.PART_WAITS):
+        link = parts.links.get(run_id)
+        if link is not None and campaign_svc.held(link):
+            waiting_held[link.id] = waiting_held.get(link.id, 0) + 1
     held = parts.decided_campaigns()
     titles = {link.id: link for link in parts.links.values()}
     covered = parts.earlier_campaigns()
@@ -748,6 +821,12 @@ def _parts_out(parts: threat_parts.Parts) -> TruePositivePartsOut:
         handled=counted[threat_parts.PART_HANDLED],
         superseded=counted[threat_parts.PART_SUPERSEDED],
         other=counted[threat_parts.PART_OTHER],
+        waitingInCampaign=sum(waiting_held.values()),
+        waitingCampaigns=[
+            WaitingCampaignOut(id=cid, title=titles[cid].title, investigations=n)
+            for cid, n in sorted(waiting_held.items(), key=lambda pair: (-pair[1], pair[0]))
+            if cid in titles
+        ],
         campaigns=[
             DecidedCampaignOut(
                 id=cid,
@@ -844,6 +923,9 @@ class InvestigationListOut(BaseModel):
     # With ``tp_parts``, the parts of the true positives of the filter set.
     # Null when the request did not ask, or when the set outgrew one read.
     truePositiveParts: TruePositivePartsOut | None = None
+    # The failed view only (verdict filter ``pipeline_error``, QU5): the
+    # retry rule of a failed alert from the settings in force. Null otherwise.
+    retryRule: failed_facts_svc.RetryRuleOut | None = None
 
 
 @router.get("/investigations", response_model=InvestigationListOut)
@@ -861,6 +943,7 @@ async def list_investigations(  # noqa: PLR0915 - one linear read of the filter 
     pending_action: bool = False,
     entity: str | None = None,
     authorization: int | None = None,
+    campaign: int | None = None,
     needs_you: bool = False,
     impact: str | None = None,
     sort: str | None = None,
@@ -924,6 +1007,11 @@ async def list_investigations(  # noqa: PLR0915 - one linear read of the filter 
     activity, by its id. The card of the authorization links here with its
     count. Each row carries ``authorizationId`` and ``authorization`` whatever
     the filter: a run inside an authorized scope stays in every list.
+
+    ``campaign`` keeps only the investigations that one campaign holds: each
+    member whose verdict does not differ, the runs that the fold
+    "Investigations" of the campaign page counts. The campaign page links
+    here. An unknown id keeps no run.
 
     ``needs_you`` keeps the runs that wait on the analyst: a verdict that
     needs more info, or a true positive that waits and that no campaign
@@ -1022,6 +1110,9 @@ async def list_investigations(  # noqa: PLR0915 - one linear read of the filter 
         if authorization is not None:
             matched = set(await authorized_svc.run_ids(db, authorization))
             only_ids = matched if only_ids is None else only_ids & matched
+        if campaign is not None:
+            held = set(await campaign_svc.member_run_ids(db, campaign))
+            only_ids = held if only_ids is None else only_ids & held
         if waits:
             only_ids = await _waiting_ids(db, since, until, only_ids, state=request.app.state)
         filters: dict[str, Any] = {
@@ -1100,7 +1191,12 @@ async def list_investigations(  # noqa: PLR0915 - one linear read of the filter 
         for row in rows:
             row.pendingActions = pending.get(row.id, 0)
             row.waitingActions = (waiting or {}).get(row.id, [])
+    # The failed view states the cause of each row and the retry rule (QU5).
+    failed_view = inv_svc.PIPELINE_ERROR_VERDICT in verdicts
+    retry_rule = failed_facts_svc.retry_rule(request.app.state.settings) if failed_view else None
     if wanted_state is None:
+        if failed_view:
+            await _with_failed_facts(request, rows, page.rows, combined)
         return InvestigationListOut(
             rows=rows,
             total=page.total,
@@ -1114,10 +1210,14 @@ async def list_investigations(  # noqa: PLR0915 - one linear read of the filter 
             includesBacktest=include_backtest,
             entityKeys=entity_keys,
             truePositiveParts=parts_out,
+            retryRule=retry_rule,
         )
     kept = [r for r in rows if _needs_retry(r) == (wanted_state == "live")]
+    shown = kept[offset : offset + limit]
+    if failed_view:
+        await _with_failed_facts(request, shown, page.rows, combined)
     return InvestigationListOut(
-        rows=kept[offset : offset + limit],
+        rows=shown,
         total=len(kept),
         # Counted over the partition, for the same reason the SQL figures are
         # counted over the filter set: a figure tallied from the visible page
@@ -1134,7 +1234,38 @@ async def list_investigations(  # noqa: PLR0915 - one linear read of the filter 
         backtestReplays=sum(1 for r in kept if inv_svc.is_backtest_actor(r.ranBy)),
         includesBacktest=include_backtest,
         entityKeys=entity_keys,
+        retryRule=retry_rule,
     )
+
+
+async def _with_failed_facts(
+    request: Request,
+    rows: Sequence[InvestigationRowOut],
+    runs: Sequence[Investigation],
+    refs: Sequence[inv_svc.RunRef],
+) -> None:
+    """Give each failed row its cause and the later verdict of its alert (QU5).
+
+    One read for the rows on the page. ``refs`` holds every run of the groups
+    of the page, the input of the primacy rule.
+    """
+    wanted = {row.id for row in rows if row.fallback or row.noVerdict}
+    failed = [inv for inv in runs if inv.id in wanted]
+    if not failed:
+        return
+    async with request.app.state.db_sessionmaker() as db:
+        facts = await failed_facts_svc.failed_facts(
+            db,
+            request.app.state.settings,
+            failed,
+            {inv.id: _group_key(inv) for inv in failed},
+            refs,
+        )
+    for row in rows:
+        found = facts.get(row.id)
+        if found is not None:
+            row.failureKind, row.failureCause = found.kind, found.cause
+            row.laterVerdict = found.later
 
 
 @router.get("/investigations/{inv_id}", response_model=InvestigationOut)
@@ -1188,7 +1319,26 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         # The authorized activity the run matched, and the line of a run
         # that is outside one.
         mark, outside_line = await _authorization_of(db, inv)
-        campaign = investigation_link_for(await campaign_svc.links_of(db, [inv.id]), inv.id)
+        links = await campaign_svc.links_of(db, [inv.id])
+        beyond = await campaign_svc.beyond_reason(db, links.get(inv.id), inv)
+        campaign = investigation_link_for(links, inv.id, beyond)
+        # The case of the campaign that holds the run: a comment may go to it.
+        holder = links.get(inv.id)
+        campaign_case_record = (
+            await campaign_case.case_of(db, holder.id)
+            if holder is not None and campaign_svc.held(holder)
+            else None
+        )
+        # The stored exclusion of the run: the route of the press reads it too.
+        campaign_excluded = inv.id in await campaign_svc.excluded_runs(db, [inv.id])
+        # The rule of the queue decides the control "Close with no verdict"
+        # and the control "Put back in Needs you".
+        can_close = await inv_svc.waits_unsettled(db, inv.id)
+        can_put_back = await needs_you_clear.can_put_back(db, inv)
+        # The rule of the queue decides "Mark as handled" and its put back too.
+        from soc_ai.api.webui.routes_meta import handled_controls  # noqa: PLC0415 - cycle
+
+        can_mark, can_undo = await handled_controls(db, inv, state=request.app.state)
 
     # A row stored before the store-side scrub existed can still hold a
     # credential the model quoted. Scrub the model-written text on read too.
@@ -1207,6 +1357,11 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         alert_unacked=ack_state is False,
         ran_at=_iso_utc(inv.finished_at or inv.created_at) or None,
         replay=inv_svc.is_backtest(inv),
+        # The analyst verdict that stands now. A hold that names an older
+        # analyst verdict is stale after an override (review round 3, T10).
+        # A hunt subject reads no analyst verdict of the alert.
+        analyst_verdict=standing_analyst.verdict if standing_analyst is not None else None,
+        analyst_read=bool(inv.alert_es_id) and not inv_svc.is_hunt_subject(inv),
     )
     anchor_status = (
         (await anchor_check.alert_status(request.app.state, [inv.alert_es_id])).get(
@@ -1229,6 +1384,10 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         anchor_status=anchor_status,
         authorized=mark.label if mark is not None and mark.holds else None,
         campaign=campaign,
+        campaign_case_id=(
+            campaign_case_record.case_id if campaign_case_record is not None else None
+        ),
+        campaign_excluded=campaign_excluded,
     )
 
     # The enriched-alert-context event carries the alert, the host's alert
@@ -1269,7 +1428,8 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
     # denies an authorization goes. The model never reads an authorization,
     # so such a sentence is ungrounded. The store keeps the report, so a
     # revoke returns the text (polish review 2026-11-13).
-    summary_text, headline_text, model_text = _text_under_mark(report, inv, actions, mark)
+    # The headline is run_headline, the rule of the Needs you row (QU1).
+    summary_text, _headline, model_text = _text_under_mark(report, inv, actions, mark)
     # The endpoints chip reads the alert's own fields. A host-reported alert
     # names a source address and a host, and no destination: the host is where
     # the alert came from, and it is never one end of the flow.
@@ -1324,6 +1484,8 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
     # One read of the citations: the page links them, and the Event timeline
     # lists the documents they name (change D).
     citations = _timeline._citations_out(report, events)
+    # The other verdicts on this activity, on a session of its own (AC2).
+    related = await related_svc.for_investigation(request.app.state.db_sessionmaker, inv.id)
     return InvestigationOut(
         id=inv.id,
         groupId=inv.alert_es_id or inv.id,
@@ -1336,7 +1498,7 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         reportedBy=reporter,
         verdict=_verdict(inv.verdict),
         conf=inv.confidence if inv.confidence is not None else 0.0,
-        rationale=scrub_secrets(headline_text),
+        rationale=run_headline(report, inv, mark),
         summary=[{"t": "text", "v": scrub_secrets(summary_text)}],
         status=(
             "investigating"
@@ -1389,10 +1551,14 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         # panel instead of the amber Needs-info block.
         fallback=_timeline._fallback_out(report),
         errorDismissed=inv.error_dismissed_at is not None,
+        errorDismissedAt=_iso_utc(inv.error_dismissed_at) or None,
+        errorDismissedBy=_dismissed_by(inv),
         subject=_subject_out(inv, hunt),
         huntId=inv.hunt_id,
         huntObjective=(hunt.objective if hunt else None),
-        promotedFinding=_with_name_note(_with_evidence(promoted, inv, hunt), name_note),
+        promotedFinding=_with_flow(
+            _with_name_note(_with_evidence(promoted, inv, hunt), name_note), inv, finding_hosts
+        ),
         alertAcked=alert_acked,
         isSynthEval=bool(inv.is_synth_eval),
         supersededBy=superseded_by,
@@ -1415,8 +1581,14 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         authorization=authorization_ref(mark),
         outsideAuthorizedScope=outside_line,
         campaign=campaign,
-        needsYouCleared=needs_you_clear.cleared_sentence(inv.report),
+        needsYouCleared=needs_you_clear.cleared_sentence(inv.report, verdict=inv.verdict),
+        canCloseNoVerdict=can_close,
+        canPutBack=can_put_back,
+        needsYouHandled=needs_you_handled.handled_sentence(events, verdict=inv.verdict),
+        canMarkHandled=can_mark,
+        canUndoHandled=can_undo,
         ruleDecision=rule_ref,
+        related=related,
     )
 
 
@@ -1500,6 +1672,8 @@ async def _apply_action_rule(
     anchor_status: str = anchor_check.NOT_ALERT,
     authorized: str | None = None,
     campaign: CampaignLinkOut | None = None,
+    campaign_case_id: str | None = None,
+    campaign_excluded: bool = False,
 ) -> tuple[str | None, list[CaseRefOut], bool]:
     """Set the ``blockedReason`` of each action card, under the one action rule.
 
@@ -1521,6 +1695,14 @@ async def _apply_action_rule(
     Escalate: the campaign opens the one case. Each card then carries the
     note ``campaign`` and the link of the campaign: the analyst decides on
     the campaign (:func:`action_rules.action_note`).
+
+    A comment goes to the case that covers the run
+    (:func:`action_rules.comment_case`): the case that the escalate of the run
+    opened, else ``campaign_case_id``, the case of the campaign that holds the
+    run. The card of an open comment carries that case, and the card of a done
+    escalate or comment carries the case of its receipt, each with its link.
+    ``campaign_excluded`` is the stored exclusion of the run: the campaign
+    then gives no case (:func:`action_rules.with_campaign`).
     """
     from soc_ai.api.webui.routes_actions import _observed_case_id  # noqa: PLC0415 - cycle
 
@@ -1535,17 +1717,30 @@ async def _apply_action_rule(
         analyst_verdict=analyst.verdict if analyst is not None else None,
         analyst_by=analyst.by if analyst is not None else None,
         case_id=_observed_case_id(list(events)),
+        case_unknown=_timeline._escalate_done_with_no_case(
+            _timeline._executed_actions(list(events))
+        ),
         authorized=authorized,
         demo=is_demo(settings),
     )
-    facts = action_rules.with_campaign(facts, campaign)
+    facts = action_rules.with_campaign(
+        facts, campaign, case_id=campaign_case_id, excluded=campaign_excluded
+    )
     note = action_rules.action_note(facts)
+    comment_case = action_rules.comment_case(facts)
     # The rule of Needs you decides whether an action waits. The demo blocks
     # every write, and its count is the count of the deployment it plays.
     requests = action_rules.run_requests(inv)
     live = dataclasses.replace(facts, demo=False)
     for action, tool_name in zip(actions, action_tool_names(events, report), strict=False):
-        action.blockedReason = action_rules.block_reason(facts, tool_name)
+        block = action_rules.action_block(facts, tool_name)
+        action.blockedReason = block.reason if block is not None else None
+        action.blockedCode = block.code if block is not None else None
+        if tool_name == "add_case_comment" and comment_case and not action.applied:
+            action.case = CaseRefOut(id=comment_case)
+            action.caseFrom = action_rules.comment_case_source(facts)
+        if action.case is not None:
+            action.case.url = case_links.case_url(settings, action.case.id)
         action.waits = (
             requests
             and not action.applied
@@ -1600,6 +1795,46 @@ async def _finding_hosts_of(db: Any, runs: Sequence[Investigation]) -> dict[str,
     return {run_id: finding_names.hosts_of(finding) for run_id, finding in findings.items()}
 
 
+def list_flow(
+    inv: Investigation, finding_hosts: Sequence[str] | None
+) -> tuple[str | None, str | None]:
+    """(source, target) that the Investigations list row prints for a run.
+
+    The columns of the row: the flow of the alert, or the flow of the anchor
+    of a finding run, which :func:`first_line_svc.finding_pair` keeps in the
+    direction of the anchor. A finding run whose anchor names no host of its
+    finding prints its first host as the target and no source
+    (:func:`_anchor_off_finding`). The stored ends of the report are not
+    read: they make the host that the finding names the victim.
+    """
+    if finding_hosts and _anchor_off_finding({}, inv, list(finding_hosts)):
+        return first_line_svc.finding_ends(None, None, finding_hosts)
+    return inv.src_ip, inv.dest_ip
+
+
+def finding_flow(inv: Investigation, finding_hosts: Sequence[str] | None) -> tuple[str, str] | None:
+    """(source, target) of the anchor flow of a finding run, or None when it holds no direction.
+
+    The rule of the Investigations list (:func:`list_flow`), for the Needs
+    you row and the direction block of the investigation page (lab round
+    2026-11-22, QU4). A finding that named only the internal machine that
+    opened outbound sessions read "external address, arrow, internal
+    machine" on both, and the list read the opposite (B5). None for a run
+    that no finding promoted, and for a flow with one end or one address.
+    """
+    if getattr(inv, "finding_ordinal", None) is None:
+        return None
+    source, target = (str(end or "").strip() for end in list_flow(inv, finding_hosts))
+    if not source or not target or source == target:
+        return None
+    return source, target
+
+
+async def finding_hosts_of(db: Any, runs: Sequence[Investigation]) -> dict[str, list[str]]:
+    """The hosts of the finding of each finding run, by run id: the read of the list."""
+    return await _finding_hosts_of(db, runs)
+
+
 def _anchor_off_finding(alert: dict[str, Any], inv: Investigation, hosts: list[str]) -> bool:
     """Whether the anchor of a finding run names an address and no host of its finding."""
     src = _str_or_none(alert.get("source_ip")) or _str_or_none(inv.src_ip)
@@ -1610,6 +1845,26 @@ def _anchor_off_finding(alert: dict[str, Any], inv: Investigation, hosts: list[s
 def _with_name_note(finding: dict[str, Any] | None, note: str | None) -> dict[str, Any] | None:
     """The promoted finding with its name note (``nameNote``), null when it has none."""
     return None if finding is None else {**finding, "nameNote": note}
+
+
+def _with_flow(
+    finding: dict[str, Any] | None, inv: Investigation, hosts: Sequence[str]
+) -> dict[str, Any] | None:
+    """The promoted finding with the direction of its anchor flow (QU4).
+
+    ``source`` and ``target`` follow :func:`finding_flow`, the rule of the
+    Investigations list. Both are null when the run holds no flow direction:
+    the page then names the hosts of the finding with no arrow. ``attacker``
+    and ``victim`` stay as the finding states them.
+    """
+    if finding is None:
+        return None
+    flow = finding_flow(inv, hosts)
+    return {
+        **finding,
+        "source": flow[0] if flow else None,
+        "target": flow[1] if flow else None,
+    }
 
 
 def _with_evidence(
@@ -1834,8 +2089,60 @@ async def cancel_hunt(inv_id: str, request: Request) -> dict[str, bool]:
     return {"cancelled": True}
 
 
-@router.post("/investigations/{inv_id}/dismiss-error")
-async def dismiss_pipeline_error(inv_id: str, request: Request) -> dict[str, bool]:
+# The session id of the audit records of a Dismiss and of its Undo.
+ERROR_DISMISS_AUDIT_SESSION = "error-dismiss"
+
+
+class ErrorDismissalOut(BaseModel):
+    """The state after a Dismiss or an Undo: the fields of the detail and of the row.
+
+    A repeat Dismiss answers the dismissal that stands, with the first time
+    and the first actor. An Undo answers ``errorDismissed=False`` and two nulls.
+    """
+
+    ok: bool = True
+    errorDismissed: bool = False
+    errorDismissedAt: str | None = None
+    errorDismissedBy: str | None = None
+
+
+def _error_dismissal_out(inv: Investigation) -> ErrorDismissalOut:
+    return ErrorDismissalOut(
+        errorDismissed=inv.error_dismissed_at is not None,
+        errorDismissedAt=_iso_utc(inv.error_dismissed_at) or None,
+        errorDismissedBy=_dismissed_by(inv),
+    )
+
+
+async def _audit_error_dismissal(
+    request: Request, kind: str, payload: dict[str, Any], *, by: str
+) -> None:
+    """Write the audit record of a Dismiss or of an Undo, after the store write.
+
+    The Dismiss and the Undo change no decision of the analyst on a threat and
+    nothing in Security Onion, so the record does not gate the write: it is
+    not ``mutating``, and a failed write is logged and the press stands. The
+    record of "Mark as handled" comes first and fails closed, because that
+    mark takes an investigation out of Needs you. Needs you never counts a
+    failed investigation.
+    """
+    try:
+        audit = getattr(request.app.state, "audit", None)
+        if audit is not None:
+            await audit.log_kind(ERROR_DISMISS_AUDIT_SESSION, kind, payload, user=by)
+    except Exception:
+        change = "dismissal" if kind == "error_dismissed" else "Undo"
+        _LOGGER.warning(
+            "The audit record %s of investigation %s failed. The %s stands.",
+            kind,
+            payload.get("investigation_id"),
+            change,
+            exc_info=True,
+        )
+
+
+@router.post("/investigations/{inv_id}/dismiss-error", response_model=ErrorDismissalOut)
+async def dismiss_pipeline_error(inv_id: str, request: Request) -> ErrorDismissalOut:
     """Acknowledge a run that produced no verdict so the Dashboard stops counting it.
 
     Both shapes the pipeline-error count holds are dismissible: an E1.2 fallback
@@ -1849,8 +2156,15 @@ async def dismiss_pipeline_error(inv_id: str, request: Request) -> dict[str, boo
     re-runnable. Idempotent (a repeat ack is a no-op 200). 404 for an unknown id;
     409 when the run reached a verdict and did not fail (there is no error to
     dismiss; the button is only shown where there is one, but we guard
-    server-side too).
+    server-side too). ``POST .../dismiss-error/undo`` takes the ack back.
+
+    The ack stores the caller (``identify_caller``) beside the time, and a
+    repeat keeps the first time and the first actor (owner, 2026-11-24). A
+    press that wrote gets the audit record ``error_dismissed`` after the
+    store write (:func:`_audit_error_dismissal`). The answer states the ack
+    that stands.
     """
+    by = await identify_caller(request)
     async with request.app.state.db_sessionmaker() as db:
         inv = await db.get(Investigation, inv_id)
         if inv is None:
@@ -1866,8 +2180,66 @@ async def dismiss_pipeline_error(inv_id: str, request: Request) -> dict[str, boo
                     ),
                 },
             )
-        await inv_svc.dismiss_error(db, inv_id)
-    return {"ok": True}
+        got = await inv_svc.dismiss_error(db, inv_id, by=by)
+        if got is None:
+            raise api_error(404, "not_found", "No investigation has this id.")
+        row, wrote = got
+        out = _error_dismissal_out(row)
+        payload = {
+            "investigation_id": row.id,
+            "status": row.status,
+            "verdict": row.verdict,
+            "user": by,
+            "dismissed_at": out.errorDismissedAt,
+        }
+    if wrote:
+        await _audit_error_dismissal(request, "error_dismissed", payload, by=by)
+    return out
+
+
+@router.post("/investigations/{inv_id}/dismiss-error/undo", response_model=ErrorDismissalOut)
+async def undo_dismiss_pipeline_error(inv_id: str, request: Request) -> ErrorDismissalOut:
+    """Take back the Dismiss of a run that produced no verdict.
+
+    The Dismiss has no confirm, so the page offers this Undo while the
+    dismissal stands. The route writes NULL back to the ack stamp, the state
+    before the Dismiss: Status, the bell and the Needs retry view count the
+    run again. It accepts the set of runs that the Dismiss accepts.
+    Idempotent: a run with no ack answers 200 and changes nothing. 404
+    ``not_found`` for an unknown id; 409 ``not_pipeline_error`` when the run
+    reached a verdict and did not fail. The Undo clears the time and the
+    actor. A press that cleared an ack gets the audit record
+    ``error_dismissed_undone`` after the store write, with the time and the
+    actor of the ack it removed.
+    """
+    by = await identify_caller(request)
+    async with request.app.state.db_sessionmaker() as db:
+        inv = await db.get(Investigation, inv_id)
+        if inv is None:
+            raise api_error(404, "not_found", "No investigation has this id.")
+        if not is_pipeline_fallback(inv.report) and not _reached_no_verdict(inv):
+            raise api_error(
+                409,
+                "not_pipeline_error",
+                "This investigation reached a verdict and did not fail. There is nothing to undo.",
+            )
+        removed = _error_dismissal_out(inv)
+        got = await inv_svc.undo_dismiss_error(db, inv_id)
+        if got is None:
+            raise api_error(404, "not_found", "No investigation has this id.")
+        row, wrote = got
+        out = _error_dismissal_out(row)
+        payload = {
+            "investigation_id": row.id,
+            "status": row.status,
+            "verdict": row.verdict,
+            "user": by,
+            "dismissed_at": removed.errorDismissedAt,
+            "dismissed_by": removed.errorDismissedBy,
+        }
+    if wrote:
+        await _audit_error_dismissal(request, "error_dismissed_undone", payload, by=by)
+    return out
 
 
 @router.delete("/investigations/{inv_id}", dependencies=[Depends(require_admin_api)])
@@ -2285,3 +2657,273 @@ async def request_more_info(
     async with request.app.state.db_sessionmaker() as db:
         await inv_svc.record_follow_up(db, inv_id, follow_up_id=new_inv_id, requested_by=started_by)
     return {"investigation_id": new_inv_id}
+
+
+# ── Close with no verdict (lab round 2026-11-22, EX4) ──────────────────────
+
+
+class CloseNoVerdictIn(BaseModel):
+    """A close of one investigation with no verdict, with the reason of the analyst."""
+
+    reason: str = Field(default="", max_length=2000)
+
+
+class CloseNoVerdictOut(BaseModel):
+    """``needsYouCleared`` is the line of the investigation page after the
+    write, as ``GET /investigations/{id}`` states it. Null after a put back."""
+
+    needsYouCleared: str | None = None
+
+
+async def _refuse_not_waiting(db: Any, inv: Investigation) -> None:
+    """409 unless the investigation waits in Needs you with a verdict that is not settled.
+
+    The rule is the rule of the queue (:func:`inv_svc.waits_unsettled`), so
+    the route takes each investigation that the queue holds by its verdict,
+    whatever its status, and no other. A second rule here took a status and a
+    verdict: it refused an investigation that failed after its report, and it
+    took an investigation that a newer one replaced and a backtest replay.
+    ``already_cleared`` names an item that only a close holds out of the
+    queue: the put back applies to it (:func:`needs_you_clear.can_put_back`).
+    """
+    if await inv_svc.waits_unsettled(db, inv.id):
+        return
+    if await needs_you_clear.can_put_back(db, inv):
+        raise api_error(
+            409,
+            "already_cleared",
+            "This item is closed already. Put it back in Needs you first.",
+        )
+    raise api_error(
+        409,
+        "not_waiting",
+        "Close with no verdict applies only to an investigation that waits in Needs you "
+        "with a verdict that needs more info.",
+    )
+
+
+@router.post("/investigations/{inv_id}/close-no-verdict", response_model=CloseNoVerdictOut)
+async def close_with_no_verdict(
+    inv_id: str, body: CloseNoVerdictIn, request: Request
+) -> CloseNoVerdictOut:
+    """Take one investigation with no settled verdict out of Needs you.
+
+    The investigation must wait in Needs you with a verdict that is not
+    settled, by the rule of the queue (:func:`_refuse_not_waiting`).
+
+    The clear of ``soc-ai needs-you clear`` for this one investigation
+    (:func:`needs_you_clear.close_one`): the audit record
+    ``needs_you_cleared`` first, then the record
+    ``report["needs_you_cleared"]`` with the person, the time and the reason.
+    A failed audit write changes nothing. The close writes nothing to
+    Security Onion, changes no verdict and dismisses no action. The mark is
+    on this investigation only: a later investigation of the same alert
+    waits again.
+
+    Refusals: 404 ``not_found``; 409 ``not_waiting`` and
+    ``already_cleared``; 422 ``reason_required``; 503 ``clear_failed``.
+    """
+    by = await identify_caller(request)
+    reason = scrub_secrets(" ".join(body.reason.split()))
+    if not reason:
+        raise api_error(422, "reason_required", "State the reason.")
+    async with request.app.state.db_sessionmaker() as db:
+        inv = await db.get(Investigation, inv_id)
+        if inv is None:
+            raise api_error(404, "not_found", "No investigation has this id.")
+        await _refuse_not_waiting(db, inv)
+        result = await needs_you_clear.close_one(
+            db,
+            inv,
+            reason=reason,
+            by=by,
+            audit=getattr(request.app.state, "audit", None),
+            state=request.app.state,
+        )
+        if result.failed is not None:
+            raise api_error(
+                503,
+                "clear_failed",
+                "soc-ai could not store the close, so it changed nothing. Try again.",
+            )
+        await db.refresh(inv)
+        return CloseNoVerdictOut(needsYouCleared=needs_you_clear.cleared_sentence(inv.report))
+
+
+@router.post("/investigations/{inv_id}/close-no-verdict/undo", response_model=CloseNoVerdictOut)
+async def put_back_in_needs_you(inv_id: str, request: Request) -> CloseNoVerdictOut:
+    """Put one investigation back in Needs you: remove the mark of a close with no verdict.
+
+    :func:`needs_you_clear.restore`, the restore of the command: the audit
+    record ``needs_you_restored`` first, then the record goes. The clear of a
+    true positive also dismissed its actions, so the command restores it.
+
+    The investigation must wait again after the press
+    (:func:`needs_you_clear.can_put_back`, the rule of the page control). A
+    later verdict or a newer investigation keeps it out of the queue, and the
+    route then answers ``not_waiting`` and writes nothing.
+
+    Refusals: 404 ``not_found`` and ``not_cleared``; 409 ``verdict_settled``
+    and ``not_waiting``; 503 ``restore_failed``.
+    """
+    by = await identify_caller(request)
+    async with request.app.state.db_sessionmaker() as db:
+        inv = await db.get(Investigation, inv_id)
+        if inv is None:
+            raise api_error(404, "not_found", "No investigation has this id.")
+        report = inv.report if isinstance(inv.report, dict) else {}
+        if not isinstance(report.get(inv_svc.NEEDS_YOU_CLEARED_KEY), dict):
+            raise api_error(
+                404, "not_cleared", "No close holds this investigation out of Needs you."
+            )
+        if not needs_you_clear.unsettled_record(report):
+            raise api_error(
+                409,
+                "verdict_settled",
+                "The clear of a true positive dismissed its actions. "
+                "Restore it with the command soc-ai needs-you restore.",
+            )
+        if not await needs_you_clear.can_put_back(db, inv):
+            raise api_error(
+                409,
+                "not_waiting",
+                "Put back applies only to an investigation that then waits in Needs you.",
+            )
+        try:
+            await needs_you_clear.restore(
+                db, inv_id, by=by, audit=getattr(request.app.state, "audit", None)
+            )
+        except Exception as exc:
+            await db.rollback()
+            _LOGGER.warning("needs-you: the put back of %s failed: %s", inv_id, exc)
+            raise api_error(
+                503,
+                "restore_failed",
+                "soc-ai could not put the item back, so it changed nothing. Try again.",
+            ) from exc
+    return CloseNoVerdictOut(needsYouCleared=None)
+
+
+# ── Mark as handled (owner decision 2026-11-23) ────────────────────────────
+
+
+class HandledOut(BaseModel):
+    """``needsYouHandled`` is the line of the investigation page after the
+    write, as ``GET /investigations/{id}`` states it. Null after a put back.
+    ``canUndoHandled`` is the page field of the put back after the write."""
+
+    needsYouHandled: str | None = None
+    canUndoHandled: bool = False
+
+
+async def _handled_events(db: Any, inv_id: str) -> list[Any]:
+    got = await inv_svc.get_with_events(db, inv_id)
+    return list(got[1]) if got is not None else []
+
+
+@router.post("/investigations/{inv_id}/handled", response_model=HandledOut)
+async def mark_as_handled(inv_id: str, request: Request) -> HandledOut:
+    """Take one true positive with no step that the console can write out of Needs you.
+
+    The analyst agrees with the verdict and did the work by hand. The rule
+    of the page control decides (:func:`routes_meta.handled_controls`): a
+    true positive that waits in Needs you with text actions only, a
+    promotion with no action, or writes that the promotion blocks for good.
+    The press takes no note.
+
+    :func:`needs_you_handled.mark`: the audit record ``needs_you_handled``
+    first, then the investigation event with the person and the time. A
+    failed audit write changes nothing. The mark writes nothing to Security
+    Onion and changes no verdict, no report and no action. It is on this
+    investigation only: a later investigation of the same alert waits again.
+
+    Refusals: 404 ``not_found``; 409 ``already_handled`` and
+    ``not_waiting``; 503 ``mark_failed``.
+    """
+    from soc_ai.api.webui.routes_meta import handled_controls  # noqa: PLC0415 - cycle
+
+    by = await identify_caller(request)
+    async with request.app.state.db_sessionmaker() as db:
+        inv = await db.get(Investigation, inv_id)
+        if inv is None:
+            raise api_error(404, "not_found", "No investigation has this id.")
+        can_mark, can_undo = await handled_controls(db, inv, state=request.app.state)
+        if can_undo:
+            raise api_error(
+                409,
+                "already_handled",
+                "This investigation is marked as handled already. Put it back in Needs you first.",
+            )
+        if not can_mark:
+            raise api_error(
+                409,
+                "not_waiting",
+                "Mark as handled applies only to a true positive that waits in Needs you "
+                "with no action that soc-ai can execute.",
+            )
+        try:
+            await needs_you_handled.mark(
+                db, inv, by=by, audit=getattr(request.app.state, "audit", None)
+            )
+        except Exception as exc:
+            await db.rollback()
+            _LOGGER.warning("needs-you: the mark of %s failed: %s", inv_id, exc)
+            raise api_error(
+                503,
+                "mark_failed",
+                "soc-ai could not store the change, so it changed nothing. Try again.",
+            ) from exc
+        inv = await db.get(Investigation, inv_id)
+        if inv is None:
+            raise api_error(404, "not_found", "No investigation has this id.")
+        _can_mark, can_undo = await handled_controls(db, inv, state=request.app.state)
+        events = await _handled_events(db, inv_id)
+        return HandledOut(
+            needsYouHandled=needs_you_handled.handled_sentence(events, verdict=inv.verdict),
+            canUndoHandled=can_undo,
+        )
+
+
+@router.post("/investigations/{inv_id}/handled/undo", response_model=HandledOut)
+async def put_back_handled(inv_id: str, request: Request) -> HandledOut:
+    """Put one investigation back in Needs you: end the mark of "Mark as handled".
+
+    :func:`needs_you_handled.undo`: the audit record
+    ``needs_you_handled_undone`` first, then the investigation event of the
+    put back. The investigation must wait again after the press
+    (:func:`routes_meta.handled_controls`, the rule of the page control). A
+    later write, a later verdict or a newer investigation keeps it out of
+    the queue, and the route then answers ``not_waiting`` and writes nothing.
+
+    Refusals: 404 ``not_found`` and ``not_handled``; 409 ``not_waiting``;
+    503 ``restore_failed``.
+    """
+    from soc_ai.api.webui.routes_meta import handled_controls  # noqa: PLC0415 - cycle
+
+    by = await identify_caller(request)
+    async with request.app.state.db_sessionmaker() as db:
+        inv = await db.get(Investigation, inv_id)
+        if inv is None:
+            raise api_error(404, "not_found", "No investigation has this id.")
+        if needs_you_handled.standing_mark(await _handled_events(db, inv_id)) is None:
+            raise api_error(404, "not_handled", "This investigation is not marked as handled.")
+        _can_mark, can_undo = await handled_controls(db, inv, state=request.app.state)
+        if not can_undo:
+            raise api_error(
+                409,
+                "not_waiting",
+                "Put back applies only to an investigation that then waits in Needs you.",
+            )
+        try:
+            await needs_you_handled.undo(
+                db, inv, by=by, audit=getattr(request.app.state, "audit", None)
+            )
+        except Exception as exc:
+            await db.rollback()
+            _LOGGER.warning("needs-you: the put back of the mark of %s failed: %s", inv_id, exc)
+            raise api_error(
+                503,
+                "restore_failed",
+                "soc-ai could not put the item back, so it changed nothing. Try again.",
+            ) from exc
+    return HandledOut(needsYouHandled=None, canUndoHandled=False)

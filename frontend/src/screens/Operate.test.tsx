@@ -6,9 +6,8 @@
 // removed from CARDS extends or shrinks this suite for free.
 //
 // The last test pins the YAGNI decision the plan calls out explicitly: the
-// six link cards fetch and poll NOTHING (the Dashboard's persistent
-// setup-health card already owns live status; the cards are pure
-// orientation). Proven by mocking every api fn a "show live status on this
+// six link cards fetch and poll NOTHING (the Setup health panel of this page
+// owns live status; the cards are pure orientation). Proven by mocking every api fn a "show live status on this
 // card" temptation could plausibly reach for and asserting none of them
 // fired — stronger than "no spinner visible", which a future poller could
 // satisfy while still leaking a network call under load (the class of gap
@@ -31,7 +30,7 @@
 // it fires. getHealth, getQualityTrend and getQualityEvalStatus moved from the
 // forbidden list to the admitted list on purpose (H1-D14, R5-I4): the job list
 // and the dependency block need them, and the cards still read nothing.
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -55,6 +54,12 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getDiscoveryScan: vi.fn(),
   getAuditVerifySchedule: vi.fn(),
   getMaintenance: vi.fn(),
+  // The operator panels that came from the Dashboard (design refresh 2026-11-22).
+  getMe: vi.fn(),
+  listInvestigations: vi.fn(),
+  getDataSources: vi.fn(),
+  getDetectionTuningSummary: vi.fn(),
+  getDossierConflicts: vi.fn(),
 }));
 
 import {
@@ -63,11 +68,15 @@ import {
   getAutoTriageStatus,
   getBacktest,
   getConfig,
+  getDataSources,
+  getDetectionTuningSummary,
   getDiscoveryScan,
+  getDossierConflicts,
   getDossierSweepHealth,
   getHealth,
   getHuntCatalog,
   getMaintenance,
+  getMe,
   getModelBattery,
   getModelFitness,
   getPreflight,
@@ -75,6 +84,7 @@ import {
   getQualityEvalStatus,
   getQualityTrend,
   getStrandedEscalations,
+  listInvestigations,
   refreshPreflight,
 } from '../lib/api';
 import { CARDS, Operate } from './Operate';
@@ -162,6 +172,18 @@ beforeEach(() => {
     blocklists_refreshed: null,
     blocklist_files: 0,
   });
+  // The operator panels. A session that is no admin, with each check green:
+  // the admin detail read never fires.
+  vi.mocked(getMe).mockReset().mockResolvedValue({ username: 'ana', role: 'analyst', status: '' });
+  vi.mocked(getPreflight)
+    .mockReset()
+    .mockResolvedValue({ status: 'green', failing: 0, warned: 0, checked_at: '2026-11-22T00:00:00+00:00' });
+  vi.mocked(listInvestigations).mockReset().mockResolvedValue({
+    rows: [], total: 0, running: 0, truePositives: 0, totalAll: 0, active: false, limit: 500, offset: 0,
+  });
+  vi.mocked(getDataSources).mockReset().mockResolvedValue({ sources: [] } as never);
+  vi.mocked(getDetectionTuningSummary).mockReset().mockResolvedValue({ pending: 0 });
+  vi.mocked(getDossierConflicts).mockReset().mockResolvedValue({ pending: 0, rows: [] } as never);
   for (const fn of FORBIDDEN) vi.mocked(fn).mockReset();
 });
 
@@ -171,7 +193,8 @@ beforeEach(() => {
 // whole api surface. These are the shapes that would tempt someone back toward
 // a poller here.
 const FORBIDDEN = [
-  getPreflight,
+  // The detail of the setup checks is an admin read, and it runs only when a
+  // check fails or warns. The summary is a read of the Setup health panel.
   getPreflightDetail,
   refreshPreflight,
   getModelFitness,
@@ -193,7 +216,18 @@ const ADMITTED = {
   getHuntCatalog,
   getStrandedEscalations,
   getAnalyticHits,
+  // The operator panels that came from the Dashboard: Setup health,
+  // Auto-Investigate, Verdict quality, Enrichment posture and the two notes.
+  getPreflight,
+  listInvestigations,
+  getDataSources,
+  getDetectionTuningSummary,
+  getDossierConflicts,
 };
+
+/** The reads that two panels make: the job list and an operator panel each
+ *  read the state of Auto-Investigate and the quality trend. */
+const TWICE = new Set(['getAutoTriageStatus', 'getQualityTrend']);
 
 function callCounts(): Record<string, number> {
   return Object.fromEntries(
@@ -201,7 +235,8 @@ function callCounts(): Record<string, number> {
   );
 }
 
-const every = (n: number) => Object.fromEntries(Object.keys(ADMITTED).map((name) => [name, n]));
+const every = (n: number) =>
+  Object.fromEntries(Object.keys(ADMITTED).map((name) => [name, TWICE.has(name) ? 2 * n : n]));
 
 function mount() {
   return render(
@@ -212,15 +247,11 @@ function mount() {
 }
 
 describe('Operate hub', () => {
-  it('exports exactly the six trust-instrument cards, in the spec order', () => {
-    expect(CARDS.map((c) => c.title)).toEqual([
-      'Model fitness',
-      'Verdict quality',
-      'Audit chain',
-      'Backtest',
-      'Diagnostics',
-      'Runbooks',
-    ]);
+  // Six cards became three (design refresh 2026-11-22). The Verdict quality
+  // panel is on the page, and Backtest and Runbooks are sidebar pages: the
+  // cards repeated the sidebar (usability study 2026-11-22, E18).
+  it('exports exactly the three link cards, in order', () => {
+    expect(CARDS.map((c) => c.title)).toEqual(['Model fitness', 'Audit chain', 'Diagnostics']);
   });
 
   // Hardcoded rather than read off CARDS[i].to: comparing a rendered href
@@ -232,11 +263,8 @@ describe('Operate hub', () => {
   // comment (2026-08-19, branch head fe12fb6).
   const EXPECTED_HREFS = [
     '/config#agent', // Model fitness
-    '/config#quality', // Verdict quality
     '/config#diagnostics', // Audit chain
-    '/backtest', // Backtest
     '/config#diagnostics', // Diagnostics
-    '/runbooks', // Runbooks
   ];
 
   it('renders every card title, its one-line purpose, and a link to its target — in CARDS order', () => {
@@ -255,6 +283,18 @@ describe('Operate hub', () => {
       expect(screen.getByText(card.purpose)).toBeInTheDocument();
       expect(links[i]).toHaveAttribute('href', EXPECTED_HREFS[i]);
     });
+  });
+
+  // Walk 3 (2026-12-06, shell-x6): three panels of one sentence and one link
+  // each read as stubs. The three links stand in one panel, one row each.
+  it('puts the three links in one panel, one row each', () => {
+    mount();
+    const box = screen.getByTestId('status-settings-checks');
+    expect(screen.getByText('Checks in Settings')).toBeInTheDocument();
+    for (const card of CARDS) {
+      expect(within(box).getByRole('link', { name: `Open ${card.title}` })).toBeInTheDocument();
+    }
+    expect(box.children).toHaveLength(CARDS.length);
   });
 
   it('the cards fetch and poll nothing; only the live panels read, once each', async () => {

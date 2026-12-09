@@ -240,7 +240,7 @@ describe('Notifications — the shared list toolbar', () => {
     await waitFor(() => expect(screen.queryAllByTestId('notification-row')).toHaveLength(0));
     // NOT the "No active notifications." empty state — five notifications are
     // active; the filters are what is hiding them.
-    expect(screen.queryByText('No active notifications.')).toBeNull();
+    expect(screen.queryByTestId('notifications-empty-read')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /show all notifications/i }));
     await waitFor(() => expect(screen.queryAllByTestId('notification-row')).toHaveLength(5));
   });
@@ -319,7 +319,7 @@ describe('Notifications — behaviour the toolbar must not have changed', () => 
     await waitFor(() => expect(visibleTitles()).toHaveLength(1));
 
     await dismissAllRows();
-    await waitFor(() => expect(screen.getByText('No active notifications.')).toBeTruthy());
+    expect(await screen.findByTestId('notifications-empty-read')).toHaveTextContent(/^Read at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\.$/);
     const dismissed = JSON.parse(localStorage.getItem('soc-ai:dismissed-notifications')!);
     expect(dismissed).toHaveLength(ROWS.length);
   });
@@ -338,7 +338,7 @@ describe('Notifications — what the header says the list holds', () => {
     await screen.findByText(/ET SCAN Suspicious inbound/);
     // Only the types on the list, each with its count (D3).
     expect(container.textContent).toContain(
-      '5 notifications: 1 system notice, 1 host disagreement, 1 running investigation, 1 completed investigation and 1 finished hunt. Finished investigations and hunts cover the last 24 h.',
+      '5 notifications: 1 system notice, 1 host disagreement, 1 running investigation, 1 completed investigation and 1 finished hunt. Finished investigations and hunts cover the last 24 hours.',
     );
     expect(container.textContent).not.toMatch(/shadow hit|lead/);
   });

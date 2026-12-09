@@ -399,6 +399,49 @@ async def test_a_promoted_finding_counts_as_a_lead_that_reached(
 
 
 @pytest.mark.asyncio
+async def test_a_close_on_a_hunt_with_no_answer_counts_on_neither_side(
+    settings_kratos: Settings,
+) -> None:
+    """An older build closed a lead as clean on a hunt that could not determine
+    its answer. That hunt did not test the lead, so the close is no clean
+    close. NEGATIVE CONTROL: a close on a hunt with a clear answer counts."""
+    engine, maker = await _db(settings_kratos)
+    async with maker() as db:
+        await _live(db, _spec_text(floor=0.9), at=_T0 - timedelta(days=20))
+        day = _T0 - timedelta(days=3)
+        texts = {
+            "HUNTNA01": "I cannot determine whether 192.0.2.9 is malicious.",
+            "HUNTOK01": "No malicious indication on 192.0.2.9.",
+        }
+        leads = {}
+        for hunt_id, narrative in texts.items():
+            lead = await _lead(
+                db,
+                status="dismissed",
+                formed_at=day,
+                dismissed_reason=HUNT_CLEAN_REASON,
+                hunt_id=hunt_id,
+            )
+            db.add(
+                Hunt(
+                    id=hunt_id,
+                    objective="o",
+                    kind="triggered",
+                    status="complete",
+                    lead_id=lead.id,
+                    narrative=narrative,
+                    report={"findings": [], "narrative": narrative},
+                )
+            )
+            leads[hunt_id] = int(lead.id)
+        await db.commit()
+        outcomes = await self_heal.lead_outcomes(db, _ID, since=_T0 - timedelta(days=30), until=_T0)
+    await engine.dispose()
+    assert outcomes.closed_clean == (leads["HUNTOK01"],)
+    assert outcomes.reached == ()
+
+
+@pytest.mark.asyncio
 async def test_a_floor_needs_five_decided_leads(settings_kratos: Settings) -> None:
     engine, maker = await _db(settings_kratos)
     async with maker() as db:
@@ -599,3 +642,14 @@ async def test_the_check_reads_the_effective_catalog(settings_kratos: Settings) 
         cat = await effective_catalog(db)
     await engine.dispose()
     assert cat.specs[_ID].fire_budget_per_day == 4
+
+
+def test_a_breach_in_the_first_hour_reads_one_hour() -> None:
+    """The sentence read "in 1 hours" for a breach inside the first hour (study of 2026-11-22)."""
+    now = datetime(2026, 11, 22, 12, 0, tzinfo=UTC)
+    first = self_heal._fire_breach(4, 3, start=now - timedelta(minutes=40), now=now)
+    assert first is not None
+    assert "in 1 hour since its approval to live" in first.sentence
+    later = self_heal._fire_breach(4, 3, start=now - timedelta(hours=3), now=now)
+    assert later is not None
+    assert "in 3 hours since its approval to live" in later.sentence

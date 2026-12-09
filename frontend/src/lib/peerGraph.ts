@@ -43,7 +43,25 @@ export function sqrtScale(value: number, max: number, lo: number, hi: number): n
   return Math.round((lo + (hi - lo) * Math.sqrt(Math.min(value, max) / max)) * 10) / 10;
 }
 
-export function peerGraphView(ip: string, peers: HostPeer[]): GraphView {
+/** The words for the subject of the graph. The page of an address that no
+ *  machine holds draws the same graph, and its subject is no host. */
+const SUBJECT_WORDS = {
+  host: { label: 'this host', sentence: 'This host.', directions: DIRECTION_WORDS },
+  address: {
+    label: 'this address',
+    sentence: 'This address.',
+    directions: {
+      out: 'Traffic: this address to the peer.',
+      in: 'Traffic: the peer to this address.',
+      both: 'Traffic: in both directions.',
+    } as Record<HostPeer['direction'], string>,
+  },
+} as const;
+
+export type PeerGraphSubject = keyof typeof SUBJECT_WORDS;
+
+export function peerGraphView(ip: string, peers: HostPeer[], subject: PeerGraphSubject = 'host'): GraphView {
+  const words = SUBJECT_WORDS[subject];
   // The subject is never its own peer. The server filters this too, but a row
   // for the host itself would draw a second node with the same id.
   const others = peers.filter((p) => p.ip !== ip);
@@ -57,13 +75,13 @@ export function peerGraphView(ip: string, peers: HostPeer[]): GraphView {
       id: ip,
       lines: [
         { text: ip, tone: 'primary' },
-        { text: 'this host', tone: 'secondary' },
+        { text: words.label, tone: 'secondary' },
       ],
       shape: 'circle',
       size: PEER_SIZE.self,
       color: PEER_COLOR.self,
       subject: true,
-      tooltip: [ip, 'This host.', `${plural(others.length, 'peer')} in this window.`, `${plural(total, 'connection event')} with them.`],
+      tooltip: [ip, words.sentence, `${plural(others.length, 'peer')} in this window.`, `${plural(total, 'connection event')} with them.`],
     },
   ];
   const edges: GraphEdgeView[] = [];
@@ -77,7 +95,7 @@ export function peerGraphView(ip: string, peers: HostPeer[]): GraphView {
     if (peer.alerted) lines.push({ text: 'alerted', tone: 'threat' });
 
     const facts = [
-      DIRECTION_WORDS[peer.direction],
+      words.directions[peer.direction],
       `${plural(peer.events, 'connection event')} in this window.`,
       peer.ports.length ? `Ports: ${peer.ports.join(', ')}.` : 'No port on record.',
     ];
@@ -90,7 +108,9 @@ export function peerGraphView(ip: string, peers: HostPeer[]): GraphView {
       size: sqrtScale(peer.events, maxEvents, PEER_SIZE.min, PEER_SIZE.max),
       color: internal ? PEER_COLOR.internal : PEER_COLOR.external,
       threat: peer.alerted,
-      href: entityHref(peer.ip, guessEntityType(peer.ip)),
+      // A peer that a machine holds opens its host page in one step. Each
+      // link opened the entity page and redirected (lab round 2026-11-22, WI4).
+      href: entityHref(peer.ip, guessEntityType(peer.ip), peer.machine_key),
       tooltip: [
         peer.hostname ? `${peer.hostname} · ${peer.ip}` : peer.ip,
         internal ? 'Internal address.' : 'External address.',
@@ -113,7 +133,7 @@ export function peerGraphView(ip: string, peers: HostPeer[]): GraphView {
     });
   }
 
-  const legend: LegendItem[] = [{ kind: 'node', label: 'this host', color: PEER_COLOR.self, shape: 'circle', ring: 'subject' }];
+  const legend: LegendItem[] = [{ kind: 'node', label: words.label, color: PEER_COLOR.self, shape: 'circle', ring: 'subject' }];
   if (others.some((p) => isPrivateIp(p.ip))) {
     legend.push({ kind: 'node', label: 'internal', color: PEER_COLOR.internal, shape: 'circle' });
   }

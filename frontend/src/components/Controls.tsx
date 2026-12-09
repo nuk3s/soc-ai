@@ -19,11 +19,12 @@ export function Toggle({ on, onChange, label, disabled }: ToggleProps) {
       aria-label={label}
       disabled={disabled}
       onClick={() => { if (!disabled) onChange(!on); }}
-      className="relative h-[22px] w-[38px] flex-none rounded-[11px] border transition-colors disabled:cursor-not-allowed disabled:opacity-60"
-      style={{
-        background: on ? '#1d6b3f' : '#1a212b',
-        borderColor: on ? '#2a8a52' : '#2a3645',
-      }}
+      // On is the accent of a selection. Green is for healthy or done, so no
+      // control is green (review 2026-12-05, B2). Off is the raised surface.
+      data-on={on}
+      className={`relative h-[22px] w-[38px] flex-none rounded-full border transition-colors duration-120 ease-out disabled:cursor-not-allowed disabled:opacity-60 ${
+        on ? 'border-accent bg-accent-deep' : 'border-border-strong bg-surface-3'
+      }`}
     >
       <span
         className="absolute top-[2px] h-4 w-4 rounded-full bg-white transition-[left]"
@@ -138,16 +139,16 @@ export function NumberField({ value, bounds, onChange, label }: NumberFieldProps
           aria-label={label}
           aria-invalid={error ? true : undefined}
           onChange={(e) => check(e.target.value)}
-          className="rounded-control border border-border-input bg-bg px-2.5 py-[7px] text-right font-mono text-[12.5px] text-text outline-none focus:border-accent"
+          className="h-8 rounded-control border border-border-input bg-bg px-2.5 text-right font-mono text-body text-text outline-none focus:border-accent"
           style={{
             width: `calc(${chars}ch + ${NUMBER_FIELD_PAD_PX}px)`,
-            ...(error ? { borderColor: '#f04438' } : {}),
+            ...(error ? { borderColor: 'rgb(var(--danger))' } : {}),
           }}
         />
-        {bounds && <span className="font-mono text-[11px] text-faint">{bounds}</span>}
+        {bounds && <span className="font-mono text-micro text-faint">{bounds}</span>}
       </div>
       {error && (
-        <span role="alert" className="max-w-[240px] text-right text-[11px] text-danger">
+        <span role="alert" className="max-w-[240px] text-right text-micro text-danger">
           {error}
         </span>
       )}
@@ -167,13 +168,16 @@ interface SelectProps {
    *  compact controls in a selection strip, where a caption costs more room
    *  than it earns. */
   label?: string;
+  /** Kept for the callers that set it. Every Select now has the 32 px
+   *  height of the shared filter controls (review 2026-12-07, shell-y4). */
+  filter?: boolean;
 }
 export function Select({ value, options, onChange, label }: SelectProps) {
   const opts = (options ?? []).map((o) => (typeof o === 'string' ? { value: o, label: o } : o));
   if (opts.length <= 1) {
     return (
-      <div className="flex cursor-default items-center gap-[9px] rounded-control border border-border-input bg-bg px-[11px] py-[7px]">
-        <span className="font-mono text-[12.5px] text-text">{value}</span>
+      <div className="flex h-8 cursor-default items-center gap-2 rounded-control border border-border-input bg-bg px-3">
+        <span className="text-body text-text">{value}</span>
         <span className="text-faint">
           <ChevronDown size={12} />
         </span>
@@ -181,12 +185,16 @@ export function Select({ value, options, onChange, label }: SelectProps) {
     );
   }
   return (
-    <div className="relative flex items-center rounded-control border border-border-input bg-bg pr-2">
+    // One height and one weight with the filter controls: 32 px at weight
+    // 500 (walk 4, 2026-12-07, shell-y4).
+    <div className="relative flex h-8 items-center rounded-control border border-border-input bg-bg pr-2">
       <select
         value={value}
         aria-label={label}
         onChange={(e) => onChange?.(e.target.value)}
-        className="cursor-pointer appearance-none bg-transparent py-[7px] pl-[11px] pr-5 font-mono text-[12.5px] text-text outline-none"
+        // Sans: a select names a choice in words. Mono is for data only
+        // (design system, 2026-12-05, finding system-12).
+        className="h-full cursor-pointer appearance-none bg-transparent pl-3 pr-5 text-body font-medium text-text outline-none"
       >
         {opts.map((o) => (
           <option key={o.value} value={o.value} className="bg-surface-1 text-text">
@@ -206,7 +214,7 @@ export function TextInput({ className, ...rest }: InputHTMLAttributes<HTMLInputE
   return (
     <input
       className={cn(
-        'w-full rounded-control border border-border-input bg-bg px-3 py-2.5 text-[13.5px] text-text outline-none focus:border-accent',
+        'w-full rounded-control border border-border-input bg-bg px-3 py-2.5 text-body text-text outline-none focus:border-accent',
         className
       )}
       {...rest}
@@ -242,10 +250,10 @@ export function Checkbox({ checked, onClick, onChange, title, indeterminate, dis
       aria-label={ariaLabel}
       title={title}
       onClick={handleClick}
-      className={`flex h-4 w-4 flex-none items-center justify-center rounded-[4px] border-[1.5px] p-0 ${disabled ? 'cursor-not-allowed opacity-40' : 'cursor-pointer'}`}
+      className={`flex h-4 w-4 flex-none items-center justify-center rounded-chip border-[1.5px] p-0 ${disabled ? 'cursor-not-allowed opacity-40' : 'cursor-pointer'}`}
       style={{
-        borderColor: active ? '#4b8bf5' : '#2a3645',
-        background: active ? '#4b8bf5' : 'transparent',
+        borderColor: active ? 'rgb(var(--accent))' : 'rgb(var(--border-strong))',
+        background: active ? 'rgb(var(--accent))' : 'transparent',
       }}
     >
       {indeterminate && !checked ? (

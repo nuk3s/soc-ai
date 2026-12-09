@@ -197,6 +197,76 @@ describe('the authorized activity cards', () => {
     expect(within(expired).getByTestId('authorized-expiry').getAttribute('title')).toContain(
       'New investigations get normal handling.',
     );
-    expect(within(expired).getByRole('button', { name: 'Revoke' })).toBeTruthy();
+    // The mark holds after the expiry: the control states what the revoke ends.
+    const control = within(expired).getByRole('button', { name: 'Revoke the mark of 6 investigations' });
+    expect(within(expired).queryByRole('button', { name: 'Revoke' })).toBeNull();
+    fireEvent.click(control);
+    expect(within(expired).getByTestId('authorized-revoke-note').textContent).toBe(
+      'The record expired on 2026-11-12 10:00 UTC, so it covers no new investigation. ' +
+        'A revoke ends the mark of 6 investigations. Each one gets normal handling again, and each case request waits for you.',
+    );
+    expect(forbiddenWords(expired)).toEqual([]);
+  });
+
+  it('offers no revoke on an expired record whose mark no investigation keeps', async () => {
+    // NEGATIVE CONTROL: the revoke of such a record ends nothing.
+    listMock.mockResolvedValue({
+      rows: [record({ id: 5, state: 'expired', expires_at: '2026-11-12T10:00:00+00:00', runs_since_decision: 0, earlier_runs: 0, runs_total: 0 })],
+      active: 0,
+    });
+    mount();
+    const expired = await screen.findByTestId('authorized-card-5');
+    expect(within(expired).queryByTestId('authorized-revoke')).toBeNull();
+    expect(within(expired).queryByRole('button', { name: /Revoke/ })).toBeNull();
+  });
+
+  it('states the machines of a campaign record, links to the campaign and lists no rule', async () => {
+    const campaign = record({
+      id: 9,
+      sources: [],
+      target: { address: '', name: null, machine_key: null, identity: 'address' },
+      rule_names: [],
+      rule_class: '',
+      campaign_id: 2,
+      parties: [
+        { machine_key: 'agent:a-1', role: 'actor', name: 'agent-a', addresses: ['10.20.30.5'] },
+        { machine_key: 'ip:10.40.50.7', role: 'target', name: null, addresses: ['10.40.50.7'] },
+      ],
+    });
+    listMock.mockResolvedValue({ rows: [campaign, record()], active: 2 });
+    mount();
+    const card = await screen.findByTestId('authorized-card-9');
+    const scope = within(card).getByTestId('authorized-scope');
+    expect(scope.textContent).toBe('agent-a to 10.40.50.7');
+    expect(scope.getAttribute('title')).toBe('Actors: agent-a at 10.20.30.5. Targets: 10.40.50.7.');
+    expect(within(card).getByTestId('authorized-campaign-link').getAttribute('href')).toBe('/campaigns/2');
+    // The card states no count of rules for a record that lists none.
+    expect(within(card).queryByRole('button', { name: /Show the \d+ rules?/ })).toBeNull();
+    fireEvent.click(within(card).getByRole('button', { name: 'Show the details' }));
+    expect(within(card).getByTestId('authorized-rules').textContent).toContain(
+      'This record lists the machines of a campaign and no rule.',
+    );
+    fireEvent.click(within(card).getByRole('button', { name: 'Revoke' }));
+    expect(within(card).getByTestId('authorized-revoke-note').textContent).toBe(
+      'A revoke ends the record now and clears the mark of each investigation inside. The campaign then waits on your decision as one item.',
+    );
+    expect(forbiddenWords(card)).toEqual([]);
+    // NEGATIVE CONTROL: the record with a rule list keeps its card.
+    const rules = screen.getByTestId('authorized-card-3');
+    expect(within(rules).getByTestId('authorized-scope').textContent).toBe('agent-a, 10.50.0.52 to 10.40.0.164');
+    expect(within(rules).queryByTestId('authorized-campaign-link')).toBeNull();
+    expect(within(rules).getByRole('button', { name: 'Show the 2 rules' })).toBeTruthy();
+  });
+
+  it('prints no scope line for a campaign record of an earlier server', async () => {
+    // NEGATIVE CONTROL: no party, no "to" with two empty sides.
+    listMock.mockResolvedValue({
+      rows: [record({ sources: [], target: { address: '', name: null, machine_key: null, identity: 'address' }, rule_names: [] })],
+      active: 1,
+    });
+    mount();
+    const card = await screen.findByTestId('authorized-card-3');
+    expect(within(card).queryByTestId('authorized-scope')).toBeNull();
+    expect(screen.getByTestId('authorized-row').textContent).not.toMatch(/ to /);
   });
 });

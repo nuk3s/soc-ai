@@ -235,7 +235,7 @@ describe('leadFlow', () => {
     ]);
     expect(step(steps, 'investigations').note).toBe('2 of 2 findings');
     expect(step(steps, 'verdicts').note).toBe(
-      '1 confirmed · 1 false positive · 0 not judged · of 2 threat findings',
+      '1 confirmed · 1 false positive · 0 need more info · of 2 threat findings',
     );
     expect(step(steps, 'actions')).toMatchObject({
       note: '1 wait for you',
@@ -271,10 +271,79 @@ describe('leadFlow', () => {
     expect(step(steps, 'verdicts')).toMatchObject({
       state: 'not_yet',
       tone: 'warn',
-      note: '3 confirmed · 1 not judged · of 4 threat findings',
+      // A failed investigation has no verdict yet (round 3, H1).
+      note: '3 confirmed · 1 with no verdict yet · of 4 threat findings',
     });
     expect(steps.filter((s) => s.state === 'done').map((s) => s.key)).not.toContain('investigations');
   });
+
+  // hunt-w1: lead 19 closed on two observation findings that the server
+  // planned and investigated. The strip read "Investigations 0 of 2 findings
+  // with a verdict" and "of 2 threat findings" in amber on a closed lead.
+  it('a hunt with no threat finding states no threat finding and no amber step', () => {
+    const steps = leadFlow(
+      { ...HUNTED_LEAD, status: 'promoted' },
+      hunt({
+        findingsInvestigated: 2,
+        findingsTotal: 2,
+        findingsConfirmed: 0,
+        threatFindingCount: 0,
+        findings: [
+          threat({ category: 'observation', investigationId: 'I-1', investigationStatus: 'complete', verdict: 'false_positive' }),
+          threat({ category: 'observation', investigationId: 'I-2', investigationStatus: 'complete', verdict: 'true_positive' }),
+        ],
+      }),
+    );
+    expect(step(steps, 'investigations')).toMatchObject({ note: 'no threat finding' });
+    expect(steps.some((s) => s.tone === 'warn')).toBe(false);
+    expect(step(steps, 'verdicts').note).toBeUndefined();
+  });
+
+  it('NEGATIVE CONTROL: a planned threat finding with no verdict keeps the amber step', () => {
+    const steps = leadFlow(
+      HUNTED_LEAD,
+      hunt({
+        findingsInvestigated: 2,
+        findingsTotal: 2,
+        findingsConfirmed: 0,
+        threatFindingCount: 1,
+        findings: [
+          threat({ investigationId: 'I-1', investigationStatus: 'failed' }),
+          threat({ category: 'observation', investigationId: 'I-2', investigationStatus: 'complete', verdict: 'true_positive' }),
+        ],
+      }),
+    );
+    expect(step(steps, 'investigations')).toMatchObject({ tone: 'warn', note: '0 of 1 finding with a verdict' });
+  });
+
+  // Skeptic round 4, hunt-w1: the observation investigation ended first.
+  // The server count of investigated findings held it, so "1 of 1" read as
+  // done while the threat investigation still ran. The strip read amber
+  // "0 of 1 finding with a verdict" and offered "Open an investigation".
+  for (const threatInv of [
+    { investigationId: 'I-1', investigationStatus: 'running' },
+    {},
+  ] as Record<string, unknown>[]) {
+    it(`waits on the threat investigation while an observation ended first (${threatInv.investigationId ? 'running' : 'not started'})`, () => {
+      const steps = leadFlow(
+        HUNTED_LEAD,
+        hunt({
+          findingsInvestigated: 1,
+          findingsTotal: 2,
+          findingsConfirmed: 0,
+          threatFindingCount: 1,
+          findings: [
+            threat(threatInv),
+            threat({ category: 'observation', investigationId: 'I-2', investigationStatus: 'complete', verdict: 'false_positive' }),
+          ],
+        }),
+      );
+      const investigations = step(steps, 'investigations');
+      expect(investigations).toMatchObject({ state: 'next', title: 'soc-ai investigates each threat finding.' });
+      expect(investigations.control).toBeUndefined();
+      expect(steps.some((s) => s.tone === 'warn')).toBe(false);
+    });
+  }
 
   it('a restated finding counts the verdict that answers for it', () => {
     // F2 restates an earlier finding. It has no run of its own, and the
@@ -300,7 +369,7 @@ describe('leadFlow', () => {
     expect(step(steps, 'investigations').state).toBe('done');
     expect(step(steps, 'verdicts')).toMatchObject({
       state: 'done',
-      note: '2 confirmed · 0 not judged · of 2 threat findings',
+      note: '2 confirmed · 0 need more info · of 2 threat findings',
     });
     expect(step(steps, 'verdicts').tone).toBeUndefined();
   });
@@ -322,7 +391,7 @@ describe('leadFlow', () => {
     expect(step(steps, 'verdicts')).toMatchObject({
       state: 'next',
       tone: 'warn',
-      note: '1 confirmed · 1 not judged · of 2 threat findings',
+      note: '1 confirmed · 1 needs more info · of 2 threat findings',
       control: 'View investigation',
     });
   });
@@ -344,29 +413,63 @@ describe('leadFlow', () => {
       to: '/investigation/I-9',
     });
     expect(step(steps, 'verdicts').note).toBe(
-      '0 confirmed · 1 false positive · 0 not judged · of 1 threat finding',
+      '0 confirmed · 1 false positive · 0 need more info · of 1 threat finding',
     );
     // The older server does not count the actions that wait.
     expect(step(steps, 'actions')).toMatchObject({ state: 'next', control: 'View investigation' });
   });
 
-  it('a lead closed as promoted links its investigation and asks to read the verdict', () => {
+  it('a lead closed as promoted links its investigation and names no next step', () => {
     const steps = leadFlow({ ...HUNTED_LEAD, status: 'promoted', investigation_id: 'INV-7' }, null);
-    expect(step(steps, 'lead')).toMatchObject({ state: 'current', note: 'closed' });
+    // An analyst promoted the lead: the step states the word of its pill,
+    // "Promoted" (review 2026-12-06, hunt-w2).
+    expect(step(steps, 'lead')).toMatchObject({ state: 'current', note: 'promoted' });
     expect(step(steps, 'hunt').state).toBe('done');
     expect(step(steps, 'investigations')).toMatchObject({ state: 'done', to: '/investigation/INV-7' });
-    expect(step(steps, 'verdicts')).toMatchObject({ state: 'next', control: 'View investigation' });
+    // The lead waits on nothing, so no step is the next one (hunt-x3).
+    expect(step(steps, 'verdicts')).toMatchObject({ state: 'not_yet' });
+    expect(step(steps, 'verdicts').control).toBeUndefined();
+    expect(steps.some((s) => s.state === 'next')).toBe(false);
     expect(step(steps, 'actions').state).toBe('not_yet');
   });
 
-  it('a dismissed lead names Reopen as the next control', () => {
+  // hunt-w10: the trail offered "View investigation" for an investigation
+  // that the API reports as gone.
+  it('a promoted lead whose investigation no longer exists links nowhere and asks nothing', () => {
+    const steps = leadFlow(
+      { ...HUNTED_LEAD, status: 'promoted', investigation_id: 'INV-7', investigation_exists: false },
+      null,
+    );
+    const inv = step(steps, 'investigations');
+    expect(inv).toMatchObject({ note: 'deleted' });
+    expect(inv.to).toBeUndefined();
+    expect(inv.control).toBeUndefined();
+    expect(step(steps, 'verdicts')).toMatchObject({ state: 'not_yet' });
+    expect(step(steps, 'verdicts').control).toBeUndefined();
+    expect(steps.some((s) => s.state === 'next')).toBe(false);
+    // NEGATIVE CONTROL: a flag of true keeps the link.
+    const kept = leadFlow(
+      { ...HUNTED_LEAD, status: 'promoted', investigation_id: 'INV-7', investigation_exists: true },
+      null,
+    );
+    expect(step(kept, 'investigations').to).toBe('/investigation/INV-7');
+  });
+
+  // Round 3, H9: the strip named "Investigations · Reopen" as the next step
+  // of a dismissed lead. A dismissed lead waits on nothing, and the receipt of
+  // the page holds Reopen the lead.
+  it('a dismissed lead names no next step', () => {
     const steps = leadFlow(
       { ...NEW_LEAD, status: 'dismissed', dismissed_reason: 'benign_repeat' },
       null,
     );
     expect(step(steps, 'lead').note).toBe('dismissed');
-    expect(step(steps, 'hunt')).toMatchObject({ state: 'next', control: 'Reopen' });
-    expect(steps.filter((s) => s.state === 'next')).toHaveLength(1);
+    expect(step(steps, 'hunt')).toMatchObject({ state: 'not_yet' });
+    expect(step(steps, 'hunt').control).toBeUndefined();
+    expect(steps.filter((s) => s.state === 'next')).toHaveLength(0);
+    // NEGATIVE CONTROL: the same lead, open, names its next step.
+    const open = leadFlow({ ...NEW_LEAD, status: 'open' }, null);
+    expect(open.filter((s) => s.state === 'next').length).toBeGreaterThan(0);
   });
 
   it('a lead a clean hunt closed ends at its hunt, with no findings to investigate', () => {
@@ -387,17 +490,30 @@ describe('leadFlow', () => {
       pendingActions: 2,
     };
     const steps = leadFlow(
-      { ...HUNTED_LEAD, status: 'promoted', investigation_id: 'I-9' },
+      { ...HUNTED_LEAD, status: 'promoted', investigation_id: 'I-9', closed_by_hunt_verdicts: true },
       hunt({ findings: [threat(inv), threat(inv)], findingsTotal: 2, findingsInvestigated: 2 }),
     );
     expect(step(steps, 'lead').note).toBe('closed');
+    // An older server sends no flag. The close decision of soc-ai answers.
+    const older = leadFlow(
+      {
+        ...HUNTED_LEAD,
+        status: 'promoted',
+        investigation_id: 'I-9',
+        decisions: [{ action: 'promoted', by: 'system:hunt', reason: 'finding_verdict' }],
+      },
+      null,
+    );
+    expect(step(older, 'lead').note).toBe('closed');
     expect(step(steps, 'investigations')).toMatchObject({ state: 'done', note: '2 of 2 findings' });
     expect(step(steps, 'verdicts').state).toBe('done');
     expect(step(steps, 'actions').state).toBe('next');
     // Control: the same lead with a hunt that investigated nothing keeps the
-    // manual path, where the verdict is behind "View investigation".
+    // manual path: the Investigations step links the investigation, and the
+    // closed lead names no next step (hunt-x3).
     const manual = leadFlow({ ...HUNTED_LEAD, status: 'promoted', investigation_id: 'I-9' }, hunt());
-    expect(step(manual, 'verdicts')).toMatchObject({ state: 'next', control: 'View investigation' });
+    expect(step(manual, 'investigations')).toMatchObject({ state: 'done', to: '/investigation/I-9' });
+    expect(step(manual, 'verdicts')).toMatchObject({ state: 'not_yet' });
   });
 
   it('a hunt whose findings name no threat says so, not "no findings"', () => {
@@ -477,11 +593,15 @@ describe('huntFlow', () => {
       hunt({ kind: 'triggered', starter: 'catalog', outcome: 'could_not_run', findings: [failed], findingsTotal: 0 }),
     );
     expect(step(steps, 'hunt').note).toBe('could not run');
-    expect(step(steps, 'investigations')).toMatchObject({ state: 'next', control: 'Hunt again' });
+    // The Hunt step names the stop. Investigations waits, with no control:
+    // the brief holds Hunt again (review 2026-12-06, hunt-x11).
+    expect(step(steps, 'investigations')).toMatchObject({ state: 'not_yet' });
+    expect(step(steps, 'investigations').control).toBeUndefined();
     expect(step(steps, 'investigations').note).toBeUndefined();
     // An older server sends no outcome. The findings answer.
     const legacy = huntFlow(hunt({ kind: 'triggered', starter: 'catalog', findings: [failed] }));
-    expect(step(legacy, 'investigations')).toMatchObject({ state: 'next', control: 'Hunt again' });
+    expect(step(legacy, 'hunt').note).toBe('could not run');
+    expect(step(legacy, 'investigations')).toMatchObject({ state: 'not_yet' });
   });
 
   it('two findings that share one investigation count its actions once', () => {
@@ -501,10 +621,11 @@ describe('huntFlow', () => {
   });
 
   // Negative control: a stopped hunt is never a hunt with findings.
-  it('a stopped hunt names Hunt again and no investigation', () => {
+  it('a stopped hunt names its stop on the Hunt step and no investigation', () => {
     const steps = huntFlow(hunt({ status: 'error', findings: [] }), 12);
     expect(step(steps, 'hunt').note).toBe('stopped');
-    expect(step(steps, 'investigations')).toMatchObject({ state: 'next', control: 'Hunt again' });
+    expect(step(steps, 'investigations')).toMatchObject({ state: 'not_yet' });
+    expect(steps.some((s) => s.control === 'Hunt again')).toBe(false);
     expect(step(steps, 'verdicts').state).toBe('not_yet');
   });
 });
@@ -620,8 +741,29 @@ describe('investigationFlow', () => {
     expect(step(steps, 'verdict')).toMatchObject({
       state: 'next',
       note: 'needs more info',
-      control: 'Request more info',
+      control: 'Investigate again with these questions',
     });
+  });
+
+  // Walk 2026-11-23, Q13: an analyst verdict with no open question offers
+  // no questions, so the strip names the Re-run.
+  it('an analyst verdict that needs more info and states no question names Re-run', () => {
+    const analyst = {
+      resolved_via: 'manual',
+      resolved_by: 'anonymous',
+      resolved_at: '2026-11-23T07:05:00Z',
+      original_verdict: 'false_positive',
+    } as const;
+    expect(step(investigationFlow(inv({ verdict: 'needs_more_info', resolution: analyst })), 'verdict').control).toBe(
+      'Re-run investigation',
+    );
+    // NEGATIVE CONTROL: a question on the analyst verdict keeps the control.
+    expect(
+      step(
+        investigationFlow(inv({ verdict: 'needs_more_info', resolution: analyst, openQuestions: ['Who logged in?'] })),
+        'verdict',
+      ).control,
+    ).toBe('Investigate again with these questions');
   });
 
   it('a replaced record that needs more info names no control (V1-A7)', () => {
@@ -634,6 +776,10 @@ describe('investigationFlow', () => {
     expect(verdict.control).toBeUndefined();
     expect(verdict.note).toBe('needs more info');
     expect(verdict.title).toBe('A newer investigation replaced this one. Its actions are off.');
+    // No step waits on a replaced record: the step is not the next step.
+    expect(verdict.state).toBe('not_yet');
+    // NEGATIVE CONTROL: the newest record that needs more info keeps it next.
+    expect(step(investigationFlow(inv({ verdict: 'needs_more_info' })), 'verdict').state).toBe('next');
     mount(steps);
     expect(screen.queryByTestId('flow-control-verdict')).toBeNull();
   });

@@ -1,5 +1,10 @@
-import { AlertTriangle, ChevronDown, ChevronRight, GitBranch, History, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, ChevronDown, ChevronRight, History, X } from 'lucide-react';
+import { Button, ButtonLink } from './ui/Button';
+import { NavArrow } from './ui/NavArrow';
+import { Receipt } from './ui/Receipt';
+import { Row } from './ui/Row';
+import { SectionHead } from './ui/SectionHead';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 
 import {
@@ -10,7 +15,7 @@ import {
   bulkReopenLeads,
   dismissLead,
   getLeadBulkHuntPlan,
-  getLeadCount,
+  getLeadCounts,
   getLeads,
   getNeedsYou,
   huntLead,
@@ -20,71 +25,135 @@ import {
   type LeadBulkHuntPlan,
   type LeadBulkPress,
   type LeadBulkResult,
+  type LeadQuery,
   type LeadStatusFilter,
 } from '../lib/api';
-import { LEAD_OF_CAMPAIGN_TITLE } from '../lib/campaignWords';
 import { demoBlocked, useDemo } from '../lib/demo';
-import { entityPath } from '../lib/entityPath';
-import { kindLabel, sourceLabel, sourceTitle } from '../lib/kinds';
-import { huntOutcome, outcomeLabel, outcomeMeta } from '../lib/labels';
+import { huntOutcome, outcomeLabel } from '../lib/labels';
 import { formedFromBacktest, holdSentence } from '../lib/leadDecisions';
 import {
-  HUNT_AGAIN_CLOSE,
-  LEAD_OUTCOME_WORDS,
   campaignLeadSentence,
+  huntAgainClose,
+  leadPrimary,
   leadHuntResult,
+  leadRowSentence,
   moreEntityWords,
   repeatsAfterCloseLine,
+  verdictToDecide,
   withStop,
+  CAMPAIGN_REASON_LABEL,
+  REASON_LABEL,
+  dismissReasonLabel,
+  leadClosedWords,
+  leadDismissedWords,
+  leadReopenedWords,
 } from '../lib/leadWords';
+import { useSession } from '../shell/Session';
+import { LeadVerdictAsk } from './LeadVerdictAsk';
 import { plural } from '../lib/plural';
-import { ago, timeTitle } from '../lib/timeRange';
+import { ago, timeTitle, type PageWindow } from '../lib/timeRange';
 import {
   ACTION_HUNT,
   ACTION_HUNT_NOW,
   ACTION_REOPEN,
-  CHIP_ANALYTIC_MATCH,
   CHIP_CLOSED_BY_HUNT,
   CHIP_CLOSED_ON_VERDICTS,
   CHIP_DISMISS_REASON,
   CHIP_LEFT_TO_YOU,
-  CHIP_NO_BENIGN_BASELINE,
   CHIP_ONE_SIGNAL_REPEATED,
   CHIP_RELATED,
-  CHIP_SWEEPS,
-  CLOSE_RULE,
   FLEET_CONDITION_LINE,
   INVESTIGATION_GONE,
-  PILL_CLOSED_BY_HUNT,
-  PILL_CLOSED_ON_VERDICTS,
+  LEAD_ACTION_EFFECT,
   LEAD_LEGEND,
-  PILL_DISMISSED,
   PILL_FLEET_CONDITION,
-  PILL_HUNTED,
-  PILL_HUNT_QUEUED,
-  PILL_IN_PROGRESS,
-  PILL_NEW,
-  PILL_PROMOTED,
   REPEATS_AFTER_CLOSE,
   TAB_ALL,
   TAB_CLOSED,
   TAB_FLEET_CONDITION,
   TAB_IN_PROGRESS,
   TAB_NEEDS_DECISION,
-  WEIGHT_AT_FORMATION,
   DISMISS_REASON_EFFECT,
-  dismissReasonEffect,
   leadsOfCampaignNote,
   leadsQueuedNote,
 } from '../lib/tooltips';
 import { useAsync } from '../lib/useAsync';
+import { useNeedsYouCount } from '../lib/needsYou';
 import { useListSelection } from '../lib/useListSelection';
+import { useModalSurface } from '../lib/useModalSurface';
+import { isEditableTarget, LEAD_ROW_KEY_HELP, nextFocusIndex, resolveLeadKey } from '../lib/triageKeys';
+import { useRowKeyHelp } from '../shell/pageKeys';
+import { useOptionalShell } from '../shell/ShellContext';
 import { CampaignChip } from './campaign/CampaignChip';
 import { Checkbox } from './Controls';
 import { HowLeadsWork, leadStatusLegend } from './HowLeadsWork';
-import { SelectionStrip } from './ListToolbar';
-import { CollapseChevron } from './Panel';
-import { LoadingInline } from './States';
+import { ToolText } from './ToolText';
+import { SelectionStrip, filterChipClass, filterChipCountClass } from './ListToolbar';
+import { EmptyState, ErrorState, SkeletonRows } from './States';
+import { DataToken } from './ui/Chip';
+import {
+  FLEET_CONDITION_STATUS,
+  DISMISS_REASONS,
+  heldByCampaign,
+  HUNT_CLEAN_REASON,
+  HUNT_CLOSED_LABEL,
+  HUNT_CLOSED_NO_ANSWER_LABEL,
+  closedByHunt,
+  closedOnVerdicts,
+  closedOnVerdictsLabel,
+  HUNT_RUNNING,
+  type LeadState,
+  leadState,
+  REOPENED_LABEL,
+  REOPENED_TITLE,
+  LEAD_STATE_LABEL,
+  huntQueued,
+  EARLIER_THREAT_LABEL,
+  earlierThreat,
+  EARLIER_THREAT_SHORT,
+  closedOutcomeShort,
+  LEAD_ACTION,
+  type DismissThreat,
+  dismissThreatText,
+  leadFoundThreat,
+  leadThreatIsEarlier,
+  REOPEN_UNDO_LABEL,
+} from '../lib/leadState';
+import { LeadStatePill } from './LeadStatePill';
+import { DismissReasonEffect, DismissLeadForm } from './DismissLeadForm';
+
+// The lead state, the pill and the dismiss form live in their own files
+// (seams Y11). The names stay exported here, so every older import works.
+export {
+  FLEET_CONDITION_STATUS,
+  DISMISS_REASONS,
+  heldByCampaign,
+  HUNT_CLEAN_REASON,
+  HUNT_CLOSED_LABEL,
+  HUNT_CLOSED_NO_ANSWER_LABEL,
+  closedByHunt,
+  closedOnVerdicts,
+  closedOnVerdictsLabel,
+  leadState,
+  REOPENED_LABEL,
+  REOPENED_TITLE,
+  LEAD_STATE_LABEL,
+  huntQueued,
+  EARLIER_THREAT_LABEL,
+  earlierThreat,
+  EARLIER_THREAT_SHORT,
+  closedOutcomeShort,
+  LeadStatePill,
+  LEAD_ACTION,
+  dismissThreatText,
+  leadFoundThreat,
+  leadThreatIsEarlier,
+  DismissReasonEffect,
+  DismissLeadForm,
+  REOPEN_UNDO_LABEL,
+};
+export type { LeadState, DismissThreat };
+
 
 // ---------------------------------------------------------------------------
 // Leads — several observations that together are worth looking at.
@@ -104,6 +173,10 @@ import { LoadingInline } from './States';
  *  link still reaches the header of a folded section. */
 const LEADS_BODY_ID = 'leads-body';
 
+/** The sentence under the shortcut sheet while the lead list has row keys. */
+const LEAD_KEY_NOTE =
+  'The row keys act on the highlighted lead. h opens a confirm and starts no hunt. The keys do not fire while you type in a field.';
+
 /** The live weight at which a lead forms (soc_ai/hunting/weight.py,
  *  DEFAULT_LEAD_THRESHOLD). The card states it beside the weight at formation,
  *  so the number has a scale (dogfood 2026-10-06). */
@@ -113,22 +186,8 @@ export const LEAD_FORMS_AT = 0.85;
  *  (soc_ai/hunting/leads.py, DEFAULT_SPAN_CAP). */
 export const LEAD_SPAN_CAP = 8;
 
-/** The stored status of a fleet condition lead. */
-export const FLEET_CONDITION_STATUS = 'fleet_condition';
-
 /** One label per dismissal reason. The lead page reads the same map, so one
  *  reason reads the same word wherever an analyst meets it. */
-export const REASON_LABEL: Record<string, string> = {
-  expected_for_role: 'Expected for this role',
-  known_change: 'A known change',
-  benign_repeat: 'A benign repeat',
-  bad_baseline: 'The baseline is wrong',
-  authorized_test: 'Authorized test or scan',
-  duplicate: 'Duplicate of another lead or investigation',
-  bad_analytic_logic: 'The analytic logic is wrong',
-  lab_host: 'Lab or test host',
-  other: 'Other',
-};
 
 /** What a dismissal by an analyst does to the observations, in one line.
  *
@@ -136,34 +195,21 @@ export const REASON_LABEL: Record<string, string> = {
  *  refreshes the same row, so the repeats stay on the closed lead. A new
  *  observation is a new row, and it can form a new lead at once. No time
  *  window applies. `entity` names the host or the account. */
-export function dismissEffect(entity: string | null): string {
+export function dismissEffect(entity: string | null, opts: { undo?: boolean } = {}): string {
   const on = entity ? ` on ${entity}` : '';
-  return (
-    'The observations on this lead and their repeats form no new lead. ' +
-    `A new observation${on} can form a new lead. Select Reopen to undo.`
-  );
+  const effect =
+    'The observations on this lead and their repeats form no new lead. ' + `A new observation${on} can form a new lead.`;
+  return opts.undo === false ? effect : `${effect} Select Reopen to undo.`;
 }
 
-/** The reasons the server accepts. The strip has no lead detail to read them
- *  from, so it carries the list the route validates against. */
-export const DISMISS_REASONS = Object.keys(REASON_LABEL);
+// The reason words live in lib/leadWords.ts. The names stay exported here, so
+// the imports of the older callers keep working.
+export { CAMPAIGN_REASON_LABEL, REASON_LABEL, dismissReasonLabel };
 
-/** The reasons soc-ai writes when a campaign closes its leads. No form offers
- *  them: the analyst closes the campaign, and its leads close with it. */
-export const CAMPAIGN_REASON_LABEL: Record<string, string> = {
-  campaign_closed: 'An analyst closed the campaign',
-  campaign_authorized: 'An admin authorized the campaign',
-};
 
-/** The words of one dismissal reason. An unknown reason reads as itself. */
-export function dismissReasonLabel(reason: string): string {
-  return REASON_LABEL[reason] ?? CAMPAIGN_REASON_LABEL[reason] ?? reason;
-}
-
-/** True when a campaign holds the lead and the lead is open. The analyst
- *  decides on the campaign, so the lead asks for no decision of its own. */
-export function heldByCampaign(lead: { status: string; campaign?: InvestigationCampaign | null }): boolean {
-  return Boolean(lead.campaign) && lead.status !== 'dismissed' && lead.status !== 'promoted';
+/** The toast after a dismiss on the Leads list (O6). */
+export function dismissedToastWords(id: number, reason: string): string {
+  return `Lead ${id} is dismissed. Reason: ${dismissReasonLabel(reason)}.`;
 }
 
 /** The reason the grid-gap review writes on each hit it marks benign. No form
@@ -185,54 +231,11 @@ export function benignLine(mark: {
       : (REASON_LABEL[mark.dismissed_reason ?? ''] ?? mark.dismissed_reason);
   return `Marked benign${by}: ${reason}. It counts toward no lead.`;
 }
-
-/** The reason the server writes when the settle rule closes a lead after a
- *  clean hunt. It is not in REASON_LABEL: the form never offers it, and the
- *  pill reads the sentence below instead of a reason. */
-export const HUNT_CLEAN_REASON = 'hunt_clean';
 /** The settle rule closes a lead on a clean hunt only, so the closure names
  *  that outcome in the words of lib/labels.ts. */
 export const HUNT_CLOSED_OUTCOME = `${outcomeLabel('no_threat')}.`;
-/** The pill names whose conclusion it states: the lead hunt. A pill read
- *  "Closed. No threat confirmed." above a true positive of another
- *  investigation on the card (dogfood 2026-11-17, F12). The words come from
- *  the one outcome map of a lead (lib/leadWords LEAD_OUTCOME_WORDS). */
-export const HUNT_CLOSED_LABEL = `Closed. The lead hunt ${LEAD_OUTCOME_WORDS.no_threat}.`;
 /** The hand the server signs that closure with reads as the product on screen. */
 export const HUNT_CLOSED_ACTOR = 'soc-ai';
-
-export function closedByHunt(lead: { status: string; dismissed_reason?: string | null }): boolean {
-  return lead.status === 'dismissed' && lead.dismissed_reason === HUNT_CLEAN_REASON;
-}
-
-/** True when soc-ai closed the lead because every finding of its hunt has a
- *  verdict (R3-D5). The server sends the flag. A lead page with the history
- *  reads it from the newest close when the flag is absent. */
-export function closedOnVerdicts(lead: {
-  status: string;
-  closed_by_hunt_verdicts?: boolean;
-  decisions?: { action: string; by?: string | null; reason?: string | null }[];
-}): boolean {
-  if (lead.status !== 'promoted') return false;
-  if (typeof lead.closed_by_hunt_verdicts === 'boolean') return lead.closed_by_hunt_verdicts;
-  const close = [...(lead.decisions ?? [])].reverse().find((d) => d.action === 'promoted');
-  return close?.by === SYSTEM_HUNT_ACTOR && close?.reason === 'finding_verdict';
-}
-
-/** The hand the server signs a close on the hunt's verdicts with. */
-const SYSTEM_HUNT_ACTOR = 'system:hunt';
-
-/** The pill words of a close on the hunt's verdicts: the verdict count when
- *  the server sends it. */
-export function closedOnVerdictsLabel(label: string | null | undefined): string {
-  const words = (label ?? '').trim().replace(/\.$/, '');
-  // A clean answer of the lead hunt names the lead hunt. A label with counts
-  // keeps its counts.
-  if (words === outcomeLabel('no_threat_confirmed')) {
-    return `Closed. The lead hunt ${LEAD_OUTCOME_WORDS.no_threat_confirmed}.`;
-  }
-  return words ? `Closed. ${words}.` : `Closed. ${CLOSE_RULE}`;
-}
 
 /** The word each lead status wears on screen. The API values do not change:
  *  they stay open, hunting, dismissed and promoted. */
@@ -247,99 +250,6 @@ export const LEAD_STATUS_LABEL: Record<string, string> = {
 /** The screen word for one lead status. An unknown status reads as itself. */
 export function leadStatusLabel(status: string): string {
   return LEAD_STATUS_LABEL[status] ?? status.replace(/_/g, ' ');
-}
-
-/** A hunt that is still going. Any other status is a hunt that has stopped,
- *  and the lead is no longer waiting on it. This is the server's rule for
- *  `needs_decision` too, so the pill and the tab agree: a set of finished
- *  statuses drifted from it, and a cancelled or interrupted hunt sat on the
- *  Needs decision tab while the pill read "In progress" and hid every act. */
-const HUNT_RUNNING = new Set(['running', 'queued']);
-
-/** The six states of a lead. The state is what the pill says and what the
- *  actions follow. */
-export type LeadState =
-  | 'new'
-  | 'in_progress'
-  | 'hunted'
-  | 'dismissed'
-  | 'promoted'
-  | 'fleet_condition';
-
-/** The state of one lead, from the record. A finished hunt reads Hunted:
- *  "Hunting" said the hunt was still running, so a lead that had already been
- *  answered sat in the strip and nobody read the answer. */
-export function leadState(lead: {
-  status: string;
-  hunt_status?: string | null;
-  hunt_id?: string | null;
-}): LeadState {
-  if (lead.status === 'dismissed') return 'dismissed';
-  if (lead.status === 'promoted') return 'promoted';
-  // A fleet condition is a status of its own. Every status this function did
-  // not name fell to "new", so 47 of 70 leads on production read "New" and
-  // sat in no tab (review 2026-11-12, F1). A hunt or a dismissal moves the
-  // lead to another stored status, so this state holds no hunt.
-  if (lead.status === FLEET_CONDITION_STATUS) return 'fleet_condition';
-  if (lead.hunt_status && !HUNT_RUNNING.has(lead.hunt_status)) return 'hunted';
-  if (lead.status === 'hunting' || lead.hunt_status) return 'in_progress';
-  return 'new';
-}
-
-/** The word on the pill. The outcome of a finished hunt rides beside Hunted,
- *  because "Hunted" alone left an analyst to open the hunt to learn whether it
- *  found anything. */
-export const LEAD_STATE_LABEL: Record<LeadState, string> = {
-  new: 'New',
-  in_progress: 'In progress',
-  hunted: 'Hunted',
-  dismissed: 'Dismissed',
-  promoted: 'Promoted',
-  fleet_condition: 'Fleet condition',
-};
-
-const LEAD_STATE_TITLE: Record<LeadState, string> = {
-  new: PILL_NEW,
-  in_progress: PILL_IN_PROGRESS,
-  hunted: PILL_HUNTED,
-  dismissed: PILL_DISMISSED,
-  promoted: PILL_PROMOTED,
-  fleet_condition: PILL_FLEET_CONDITION,
-};
-
-const LEAD_STATE_STYLE: Record<LeadState, { color: string; border: string; background: string }> = {
-  new: { color: '#4b8bf5', border: 'rgba(75,139,245,.45)', background: 'rgba(75,139,245,.10)' },
-  in_progress: {
-    color: '#4b8bf5',
-    border: 'rgba(75,139,245,.45)',
-    background: 'rgba(75,139,245,.10)',
-  },
-  // The colour of a lead whose hunt outcome is not on record. A known outcome
-  // reads its colour from lib/labels.ts, so a threat is never green.
-  hunted: { color: '#3fb950', border: 'rgba(63,185,80,.45)', background: 'rgba(63,185,80,.10)' },
-  dismissed: { color: '#8b949e', border: 'rgba(139,148,158,.45)', background: 'rgba(139,148,158,.10)' },
-  promoted: { color: '#a371f7', border: 'rgba(163,113,247,.45)', background: 'rgba(163,113,247,.10)' },
-  // Neutral. A fleet condition waits on no decision, so it wears no colour of
-  // work: the blue of New said somebody must start it.
-  fleet_condition: {
-    color: '#9aa4b2',
-    border: 'rgba(154,164,178,.45)',
-    background: 'rgba(154,164,178,.08)',
-  },
-};
-
-/** True when the loop owns this lead's next move. Auto-hunt is on, the lead
- *  has never been hunted, and the hunt starts within a minute. Nothing waits
- *  on the analyst, and a bare New pill said the opposite. */
-export function huntQueued(lead: {
-  status: string;
-  hunt_queued?: boolean;
-  hunt_status?: string | null;
-  hunt_id?: string | null;
-  campaign?: InvestigationCampaign | null;
-}): boolean {
-  // A lead of a campaign waits on no hunt: the hunts of the campaign cover it.
-  return lead.hunt_queued === true && leadState(lead) === 'new' && !heldByCampaign(lead);
 }
 
 /** The word beside the pill on a lead the loop leaves to the analyst. */
@@ -362,102 +272,6 @@ export function leftToYou(
   return autoHunt && lead.hunt_queued === false && lead.status === 'open' && !lead.hunt_id && !heldByCampaign(lead);
 }
 
-/** The words the pill states for a lead whose newest hunt found no threat
- *  while an earlier hunt on the same lead found one. */
-export const EARLIER_THREAT_LABEL = 'An earlier hunt found a threat';
-
-/** True when an earlier hunt on the lead found a threat and the newest did not.
- *  The pill read the newest hunt alone, so a lead that held a true-positive
- *  exploit read "No threat observed" in green. The worst outcome on record
- *  wins. */
-export function earlierThreat(lead: {
-  hunt_threat_count?: number;
-  hunt_outcome?: string | null;
-}): boolean {
-  return (
-    (lead.hunt_threat_count ?? 0) > 0 && huntOutcome({ outcome: lead.hunt_outcome }) !== 'threat_found'
-  );
-}
-
-/** The state pill of one lead. The strip and the lead page render this one
- *  component, so a lead never wears two different words. */
-export function LeadStatePill({
-  lead,
-}: {
-  lead: {
-    status: string;
-    hunt_status?: string | null;
-    hunt_id?: string | null;
-    hunt_outcome_label?: string | null;
-    hunt_outcome?: string | null;
-    hunt_threat_count?: number;
-    hunt_queued?: boolean;
-    dismissed_reason?: string | null;
-    closed_by_hunt_verdicts?: boolean;
-    decisions?: { action: string; by?: string | null; reason?: string | null }[];
-    campaign?: InvestigationCampaign | null;
-  };
-}) {
-  const state = leadState(lead);
-  // A lead of a campaign waits on the campaign. Its pill wears the neutral
-  // tone: the blue of New and In progress says that the lead needs somebody.
-  const held = heldByCampaign(lead);
-  const queued = huntQueued(lead);
-  const byHunt = closedByHunt(lead);
-  const onVerdicts = closedOnVerdicts(lead);
-  // The outcome of the attached hunt, in the words and the colour of the one
-  // label map. An earlier threat on record outranks a newer clean answer.
-  const key = huntOutcome({ status: lead.hunt_status, outcome: lead.hunt_outcome });
-  const worst = state === 'hunted' && earlierThreat(lead);
-  const toned =
-    (state === 'hunted' || onVerdicts) && (worst || key)
-      ? outcomeMeta(worst ? 'threat_found' : key)
-      : null;
-  const style = toned
-    ? { color: toned.color, border: toned.border, background: toned.bg }
-    : held
-      ? LEAD_STATE_STYLE.fleet_condition
-      : LEAD_STATE_STYLE[state];
-  // The tail of the pill names who holds the lead next. A finished hunt names
-  // the worst outcome on record. A queued hunt names the loop. A closure by
-  // the rule is one sentence, with no tail. An older server sends the label
-  // alone, and the pill then prints it.
-  const outcomeWords = worst
-    ? EARLIER_THREAT_LABEL
-    : key
-      ? outcomeLabel(key)
-      : lead.hunt_outcome_label;
-  const outcome = state === 'hunted' && outcomeWords ? ` · ${outcomeWords}` : '';
-  const tail = byHunt || onVerdicts ? '' : queued ? ' · hunt queued' : outcome;
-  const title = byHunt
-    ? PILL_CLOSED_BY_HUNT
-    : onVerdicts
-      ? PILL_CLOSED_ON_VERDICTS
-      : queued
-        ? PILL_HUNT_QUEUED
-        : held
-          ? LEAD_OF_CAMPAIGN_TITLE
-          : LEAD_STATE_TITLE[state];
-  return (
-    <span
-      data-testid="lead-status"
-      data-lead-state={state}
-      data-campaign={held || undefined}
-      title={title}
-      className="inline-flex flex-none items-center gap-1.5 rounded-chip border px-1.5 py-px text-[10.5px] font-medium"
-      style={{ color: style.color, borderColor: style.border, background: style.background }}
-    >
-      <span className="h-[5px] w-[5px] rounded-full" style={{ background: style.color }} />
-      {byHunt
-        ? HUNT_CLOSED_LABEL
-        : onVerdicts
-          ? closedOnVerdictsLabel(lead.hunt_outcome_label)
-          : LEAD_STATE_LABEL[state]}
-      {tail}
-    </span>
-  );
-}
-
 /** The hover of the backtest chip, in the words of the mark the server stores. */
 export const CHIP_FORMED_FROM_BACKTEST =
   'This lead formed from a backtest replay. A backtest replay is a measurement on an alert ' +
@@ -470,36 +284,24 @@ export function FormedFromBacktestChip({ testId }: { testId?: string }) {
     <span
       data-testid={testId ?? 'lead-backtest-chip'}
       title={CHIP_FORMED_FROM_BACKTEST}
-      className="inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-chip border border-border-strong bg-surface-2 px-1.5 py-px text-[10.5px] font-medium text-dim"
+      className="inline-flex flex-none items-center gap-1 whitespace-nowrap text-meta text-dim"
     >
-      <History size={10} strokeWidth={2.5} />
+      {/* A fact of the lead: plain dim text with no box (design system,
+          2026-12-05, finding system-3). */}
+      <History size={11} strokeWidth={2.25} aria-hidden />
       Formed from a backtest replay
     </span>
   );
 }
 
-/** The name of each action on a lead. The strip and the lead page read the
- *  same words: "Start a hunt" here and "Hunt this lead" there taught an analyst
- *  that the two screens did different things.
- *
- *  A lead offers no "Open an investigation". The hunt investigates what it
- *  finds, so the one manual control of that name sits on a finding with no
- *  investigation (owner, 2026-10-07). "Promote" beside "Hunt" read as two
- *  words for one act. */
-export const LEAD_ACTION = {
-  hunt: 'Hunt this lead',
-  /** The same act on a lead whose hunt the loop already owns. The word is
-   *  different because the act is: it does not wait for the loop. */
-  huntNow: 'Hunt now',
-  dismiss: 'Dismiss',
-  viewHunt: 'View hunt',
-  readHunt: 'Read hunt',
-  huntAgain: 'Hunt again',
-  reopen: 'Reopen',
-  /** A link to an investigation that exists. "Open investigation" sat one
-   *  article away from the control that starts one. */
-  viewInvestigation: 'View investigation',
-} as const;
+/** True when the lead counts in the Needs you count of leads: it waits on a
+ *  decision of the analyst. A lead that waits on auto-hunt, a lead of a
+ *  campaign and a fleet condition wait on no decision of the lead. */
+export function waitsOnDecision(lead: Lead): boolean {
+  const state = leadState(lead);
+  if (heldByCampaign(lead)) return false;
+  return state === 'hunted' || (state === 'new' && !huntQueued(lead));
+}
 
 /** What a promoted lead reads in place of the View investigation link when the
  *  investigation it names has gone. A label, not a sentence, so it sits with
@@ -617,6 +419,50 @@ export const TAB_SCOPE: Record<LeadTab, string> = {
   all: 'all time',
 };
 
+/** The tabs that hold history. On the Hunts page they read the window of the
+ *  page, on the newest observation of each lead. The two tabs of open work
+ *  read every age, because a lead that waits is work at any age (lab round
+ *  2026-11-22, WI1). The All tab reads every age too: in the window it read
+ *  "All 0" beside "Needs decision 5", and a lead closed a minute ago with
+ *  older observations was in no tab (browser walk 2026-11-23, O6). */
+export const WINDOWED_LEAD_TABS: ReadonlySet<LeadTab> = new Set<LeadTab>([
+  'closed',
+  'fleet_condition',
+]);
+
+/** The scope words of a tab. With no page window, the words of the host page. */
+export function tabScope(tab: LeadTab, windowLabel: string | null): string {
+  if (!windowLabel) return TAB_SCOPE[tab];
+  return WINDOWED_LEAD_TABS.has(tab) ? windowLabel : 'at any age';
+}
+
+/** The empty line of a tab that reads the page window. */
+const WINDOW_EMPTY: Partial<Record<LeadTab, string>> = {
+  closed: 'No lead closed in the',
+  fleet_condition: 'No fleet condition with an observation in the',
+};
+
+/** The rule of the window after the empty line of the Closed tab. The list
+ *  route reads the newest observation and the time of a dismissal, so a lead
+ *  that the analyst dismissed in the window is in the tab (O6, hunt-3). */
+// The rule of the window itself is in the hover of the time filter (review
+// 2026-12-06, N8). The empty line names the way to every age.
+const CLOSED_WINDOW_RULE = 'The All tab shows each lead at any age.';
+
+/** The empty line of a tab under a page window. */
+export function windowEmptyText(tab: LeadTab, label: string, closedAnyAge: number | null = null): string | null {
+  const head = WINDOW_EMPTY[tab];
+  if (!head) return null;
+  if (tab !== 'closed') return `${head} ${label}.`;
+  // The count at any age, so "Closed 0" does not read as no closed lead
+  // (review 2026-12-06, hunt-x2).
+  const anyAge =
+    closedAnyAge && closedAnyAge > 0
+      ? ` At any age, ${closedAnyAge} ${closedAnyAge === 1 ? 'lead is' : 'leads are'} closed.`
+      : '';
+  return `${head} ${label}.${anyAge} ${CLOSED_WINDOW_RULE}`;
+}
+
 /** The count beside the heading, in the tab's own word. */
 function countText(tab: LeadTab, n: number): string {
   if (tab === 'needs_decision') return `${n} ${n === 1 ? 'needs' : 'need'} a decision`;
@@ -630,39 +476,6 @@ const HEADING_TITLE =
   'A lead forms in three cases. Two or more types reach a live weight of 0.85. One finding ' +
   'has no benign baseline. One type repeats to a stacked weight of 1.5, and the lead is marked ' +
   'one signal, repeated.';
-
-/** The sentence for one observation kind that Frame 7 names. */
-const KIND_TITLE: Record<string, string> = {
-  catalog_match: CHIP_ANALYTIC_MATCH,
-  prior_no_baseline: CHIP_NO_BENIGN_BASELINE,
-};
-
-/**
- * The reason form for a dismissal, in place.
- *
- * The strip sent the analyst to the lead page for this. Clearing three benign
- * leads then meant leaving the strip three times and coming back to it three
- * times. The lead page mounts the same form.
- */
-/** A threat the lead's hunt found, for the Dismiss form. `titles` names the
- *  open threat findings when the page holds the hunt. The strip holds only
- *  the outcome, so its list is empty. */
-export interface DismissThreat {
-  huntId: string | null;
-  titles: string[];
-}
-
-/** The warning above a dismissal of a lead whose hunt found a threat
- *  (R3-I4). Dismiss does not close the finding. */
-export function dismissThreatText(threat: DismissThreat): string {
-  const [first, ...rest] = threat.titles;
-  const named = first
-    ? `The hunt of this lead found a threat: ${first.replace(/\.$/, '')}.${
-        rest.length ? ` It found ${plural(rest.length, 'more threat finding')}.` : ''
-      }`
-    : 'The hunt of this lead found a threat.';
-  return `${named} Dismiss closes the lead. The threat finding stays open on the hunt.`;
-}
 
 /** The titles of the open threat findings of a hunt: a threat finding whose
  *  investigation did not clear it as a false positive. */
@@ -680,138 +493,50 @@ export function openThreatTitles(
     .map((f) => f.title);
 }
 
-/** True when a hunt on the lead found a threat: the attached hunt, or an
- *  earlier one. */
-export function leadFoundThreat(lead: {
-  hunt_outcome?: string | null;
-  hunt_threat_count?: number;
-}): boolean {
-  if ((lead.hunt_threat_count ?? 0) > 0) return true;
-  const key = huntOutcome({ outcome: lead.hunt_outcome });
-  return key === 'threat_found' || key === 'threats_confirmed';
+/** The receipt of a decision on a lead row: the row stays in place after a
+ *  dismissal, with the reason and the way back (review 2026-12-05, hunt-3).
+ *  A close on the verdict and a reopen of a closed lead keep the row the
+ *  same way (review hunt-r5, review 2026-12-06 hunt-w6). */
+export interface LeadReceipt {
+  /** The dismiss reason of a dismissal. Empty for the other writes. */
+  reason: string;
+  at: string;
+  /** The write of the row. Absent means a dismissal. */
+  kind?: 'dismiss' | 'close' | 'reopen';
+  /** A reopen of a dismissed lead: the reason and the note that the undo
+   *  sends to the dismiss route again. Null when the close has no dismiss
+   *  reason to restore, such as a close by soc-ai. */
+  restore?: { reason: string; note: string | null } | null;
 }
 
-/** The effect of a dismissal reason, under the reason select. The single
- *  form and the bulk confirm render this one line. */
-export function DismissReasonEffect({ reason }: { reason: string }) {
-  return (
-    <div data-testid="dismiss-reason-effect" className="basis-full text-[11.5px] leading-[1.5] text-dim">
-      {dismissReasonEffect(reason)}
-    </div>
-  );
+/** The undo of a reopen on a lead row: the dismiss route, with the reason
+ *  and the note of the dismissal that the reopen undid. */
+export const DISMISS_AGAIN_LABEL = 'Dismiss again';
+
+/** The dismissal that a reopen of this lead undoes, or null. A close by
+ *  soc-ai, such as the clean-hunt rule or a close on the verdicts, has no
+ *  dismiss reason of an analyst to restore. */
+export function reopenRestore(lead: Pick<Lead, 'status' | 'dismissed_reason'> & { dismissed_note?: string | null }): {
+  reason: string;
+  note: string | null;
+} | null {
+  if (lead.status !== 'dismissed' || !lead.dismissed_reason || lead.dismissed_reason === 'hunt_clean') return null;
+  return { reason: lead.dismissed_reason, note: lead.dismissed_note ?? null };
 }
 
-export function DismissLeadForm({
-  leadId,
-  reasons,
-  onDone,
-  onCancel,
-  threat,
-}: {
-  leadId: number;
-  reasons: string[];
-  onDone: () => void;
-  /** Escape closes the form (R3-D14). */
-  onCancel?: () => void;
-  /** The threat the lead's hunt found. The form names it before the
-   *  analyst confirms. */
-  threat?: DismissThreat | null;
-}) {
-  // No reason is chosen when the form opens. The form chose "A benign repeat"
-  // after a clean hunt, and one click then dismissed a lead with a reason the
-  // analyst had not read.
-  const [reason, setReason] = useState('');
-  const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<string | null>(null);
-  const selectId = `dismiss-reason-${leadId}`;
-
-  const confirm = async () => {
-    setBusy(true);
-    setFailed(null);
-    try {
-      await dismissLead(leadId, reason, note || undefined);
-      onDone();
-    } catch (e) {
-      setFailed(e instanceof Error ? e.message : 'The lead was not dismissed.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div
-      className="flex flex-wrap items-center gap-2 text-[12.5px]"
-      onKeyDown={(e) => {
-        if (e.key === 'Escape' && onCancel) {
-          e.stopPropagation();
-          onCancel();
-        }
-      }}
-    >
-      {threat && (
-        <div data-testid="dismiss-threat-warning" className="basis-full text-[12px] text-warn">
-          {dismissThreatText(threat)}{' '}
-          {threat.huntId && (
-            <Link to={`/hunts/${encodeURIComponent(threat.huntId)}`} className="font-semibold text-accent hover:underline">
-              Open the hunt
-            </Link>
-          )}
-        </div>
-      )}
-      <label htmlFor={selectId}>Reason</label>
-      <select
-        id={selectId}
-        // The form opens on a click, and the keyboard lands in it, so Escape
-        // closes it at once.
-        autoFocus
-        value={reason}
-        onChange={(e) => setReason(e.target.value)}
-        className="rounded-control border border-border bg-surface-2 px-2 py-1"
-      >
-        <option value="">Choose a reason</option>
-        {/* A campaign writes its own reasons. No analyst picks one. */}
-        {reasons
-          .filter((r) => !(r in CAMPAIGN_REASON_LABEL))
-          .map((r) => (
-            <option key={r} value={r} title={DISMISS_REASON_EFFECT[r]}>
-              {REASON_LABEL[r] ?? r}
-            </option>
-          ))}
-      </select>
-      <input
-        value={note}
-        onChange={(e) => setNote(e.target.value)}
-        placeholder="Note, optional"
-        className="min-w-[200px] flex-1 rounded-control border border-border bg-surface-2 px-2 py-1"
-      />
-      <button
-        type="button"
-        disabled={!reason || busy}
-        onClick={confirm}
-        className="rounded-control bg-accent px-3 py-1 font-semibold text-white disabled:opacity-50"
-      >
-        Confirm dismiss
-      </button>
-      {onCancel && (
-        <button type="button" onClick={onCancel} className="text-dim hover:text-text">
-          Cancel
-        </button>
-      )}
-      {/* What the chosen reason records, and what every reason does. The
-          form listed nine reasons and stated the effect of none. */}
-      <DismissReasonEffect reason={reason} />
-      {failed && <span className="text-[11.5px] text-danger">{failed}</span>}
-    </div>
-  );
-}
-
-const ACTION_CLASS =
-  'rounded-control border border-border-strong px-2 py-1 text-[11.5px] font-semibold hover:bg-surface-2 disabled:opacity-50';
-const PRIMARY_CLASS =
-  'rounded-control bg-accent px-2 py-1 text-[11.5px] font-semibold text-white disabled:opacity-50';
-const LINK_CLASS = 'text-[11.5px] font-semibold text-accent underline hover:opacity-80';
-
+/**
+ * One lead on the list, on the shared row (components/ui/Row, design system
+ * of 2026-12-05, finding hunt-2).
+ *
+ * The state column holds the compact pill. The headline is the machine, and
+ * it links to the lead page. Line 2 holds the facts of the lead as dim words
+ * and one sentence: the answer of the hunt in two lines of 80 characters or
+ * less (lib/leadWords.ts leadRowSentence). The weight, the observations and
+ * the whole answer are on the lead page. Line 3 holds one primary: Read hunt
+ * for a hunted lead, Hunt this lead for a lead with no hunt. Dismiss and Hunt
+ * again are quiet. The confirm of Hunt again and the Dismiss form open in
+ * place of the buttons. A dismissal keeps the row in place with a receipt.
+ */
 function LeadRow({
   lead,
   autoHunt,
@@ -819,8 +544,25 @@ function LeadRow({
   selectable = false,
   selected = false,
   onToggleSelect,
+  receipt,
+  onDismissed,
+  onReopened,
+  onClosed,
+  onRowReopened,
+  onRedismissed,
+  active = false,
+  emphasis = true,
+  command = null,
 }: {
   lead: Lead;
+  /** The keyboard highlight of the list (hunt-17). */
+  active?: boolean;
+  /** The row holds its primary. Every row that waits on a decision does, on
+   *  the Hunts list and on Needs you alike (review 2026-12-06, hunt-w4). A
+   *  row that holds a receipt has no primary. */
+  emphasis?: boolean;
+  /** A row key of the list, for this row. `n` changes on each press. */
+  command?: { kind: 'open' | 'dismiss' | 'hunt-again'; n: number } | null;
   /** Whether the loop runs. A lead the loop leaves says so beside its pill,
    *  and only a deployment whose loop runs has such a lead. */
   autoHunt: boolean;
@@ -829,24 +571,67 @@ function LeadRow({
   selectable?: boolean;
   selected?: boolean;
   onToggleSelect?: () => void;
+  /** The dismissal of this lead on this page, while the row holds it. */
+  receipt?: LeadReceipt | null;
+  /** The analyst dismissed the lead on this row. */
+  onDismissed?: (reason: string) => void;
+  /** The analyst reopened the lead from the receipt. */
+  onReopened?: () => void;
+  /** The analyst closed the lead on the verdict of its investigation. */
+  onClosed?: () => void;
+  /** The analyst reopened the closed lead on this row. */
+  onRowReopened?: () => void;
+  /** The analyst dismissed the lead again from the receipt of a reopen. */
+  onRedismissed?: () => void;
 }) {
   const primary = lead.entities[0];
   const navigate = useNavigate();
+  // The receipt line names the user, as the receipts of Needs you do.
+  const who = useSession().me?.username;
   const [busy, setBusy] = useState(false);
   const [dismissing, setDismissing] = useState(false);
   const [confirmAgain, setConfirmAgain] = useState(false);
   // Escape closes the confirm, and the focus goes back to Hunt again
   // (V1-H4). The Dismiss form beside it closed on Escape already.
   const huntAgainRef = useRef<HTMLButtonElement>(null);
+  // The confirm opens in place of the buttons, so Hunt again is back in the
+  // page only after the render that closes the confirm.
+  const refocus = useRef(false);
   const closeConfirm = () => {
+    refocus.current = true;
     setConfirmAgain(false);
-    huntAgainRef.current?.focus();
   };
+  useEffect(() => {
+    if (confirmAgain || !refocus.current) return;
+    refocus.current = false;
+    huntAgainRef.current?.focus();
+  }, [confirmAgain]);
   const [failed, setFailed] = useState<string | null>(null);
   const state = leadState(lead);
   const queued = huntQueued(lead);
   const held = heldByCampaign(lead);
   const huntPath = lead.hunt_id ? `/hunts/${lead.hunt_id}` : `/leads/${lead.id}`;
+  // The row keys of the list. Enter reads the hunt. d opens the Dismiss
+  // form, and h opens the confirm of Hunt again: neither writes by itself.
+  useEffect(() => {
+    if (!command || receipt) return;
+    if (command.kind === 'open') {
+      navigate(state === 'hunted' || state === 'in_progress' ? huntPath : `/leads/${lead.id}`);
+    } else if (command.kind === 'dismiss' && (state === 'new' || state === 'hunted' || state === 'fleet_condition')) {
+      setConfirmAgain(false);
+      setDismissing(true);
+    } else if (command.kind === 'hunt-again' && state === 'hunted') {
+      setDismissing(false);
+      setConfirmAgain(true);
+    }
+    // The press is the trigger, so the effect reads the nonce alone.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [command?.n]);
+  useEffect(() => {
+    if (!active) return;
+    const row = document.querySelector(`[data-testid="lead-${lead.id}"]`);
+    if (row && typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'nearest' });
+  }, [active, lead.id]);
 
   const run = async (work: () => Promise<void>, message: string) => {
     setBusy(true);
@@ -871,422 +656,490 @@ function LeadRow({
       navigate(`/hunts/${r.hunt_id}`);
     }, 'The hunt did not start. Try again.');
 
+  // The row stays with a receipt and the undo (review 2026-12-06, hunt-w6).
   const reopen = () =>
     run(async () => {
       await reopenLead(lead.id);
+      onRowReopened?.();
       onChanged();
     }, 'The lead was not reopened. Try again.');
 
-  // The words the type chips on this card already say.
-  const typeChipWords = new Set(lead.kinds.map((k, i) => kindLabel(k, lead.kind_labels?.[i])));
+  // The undo of the receipt of a reopen: the dismiss route with the reason
+  // and the note of the dismissal that the reopen undid.
+  const dismissFromReceipt = async (restore: { reason: string; note: string | null }) => {
+    try {
+      await dismissLead(lead.id, restore.reason, restore.note ?? undefined);
+    } catch (e) {
+      throw new Error(
+        e instanceof ApiError && e.reason ? e.message : `Lead ${lead.id} was not dismissed. Open the lead page and try again.`,
+      );
+    }
+    onRedismissed?.();
+    onChanged();
+  };
+
+  // The undo of the receipt. A refusal shows in red under the receipt line.
+  const reopenFromReceipt = async () => {
+    try {
+      await reopenLead(lead.id);
+    } catch (e) {
+      throw new Error(
+        e instanceof ApiError && e.reason ? e.message : `Lead ${lead.id} did not reopen. Open the lead page and try again.`,
+      );
+    }
+    onReopened?.();
+    onChanged();
+  };
+
   // The hunt result, on every row. The pill states the outcome of a hunted
-  // lead only, and no row stated what the hunt said.
+  // lead only, and the sentence states what the hunt said.
   const huntResult = leadHuntResult(lead);
-  const notChecked = lead.hunt_not_checked ?? [];
   // Why the finished hunt did not settle the lead, and the repeats a closed
   // lead took after the close. The API sent both and the row printed neither.
   const hold = holdSentence(lead);
   const repeats = repeatsAfterCloseLine(lead);
+  const closedBySocAi = closedByHunt(lead) || closedOnVerdicts(lead);
+  const closedOutcome = closedOutcomeShort(lead);
+  // The verdict of an investigation that the open lead waits on (hunt-f2).
+  // A campaign that holds the lead owns the decision, so the row asks no
+  // close (review hunt-r7).
+  const verdictAsk = held ? null : verdictToDecide(lead);
+  // The one primary of the lead, from the function the lead page and the
+  // hunt page call (round 3, H5).
+  const primaryAct = leadPrimary({
+    state,
+    queued,
+    held,
+    verdictToDecide: Boolean(verdictAsk),
+    huntOutcome: huntOutcome({ status: lead.hunt_status, outcome: lead.hunt_outcome }),
+  });
 
-  return (
-    <li
-      className="flex flex-wrap items-center gap-x-3 gap-y-1 px-[15px] py-2.5 text-[13px]"
-      data-testid={`lead-${lead.id}`}
-    >
-      {/* The checkbox of the bulk press. A button with the checkbox role, as
-          on the other lists: Tab reaches it and space toggles it. */}
-      {selectable && (
-        <Checkbox
-          checked={selected}
-          onChange={() => onToggleSelect?.()}
-          aria-label={`Select lead ${lead.id}`}
-          title="Select this lead for a bulk action."
-        />
-      )}
-      {primary && (
-        <Link
-          to={entityPath(primary[0], primary[1])}
-          className="font-mono text-[12.5px] font-semibold text-accent hover:underline"
+  const quiet = (label: string, onClick: () => void, title?: string, ref?: React.Ref<HTMLButtonElement>) => (
+    <Button ref={ref} variant="quiet" size="sm" disabled={busy} onClick={onClick} title={title}>
+      {label}
+    </Button>
+  );
+  const openDismiss = () => {
+    setConfirmAgain(false);
+    setDismissing((v) => !v);
+  };
+
+  // The actions follow the state. A lead already under a hunt offered "Hunt
+  // this lead", which starts a second one. A closed lead offered actions the
+  // server answers 409 to. One primary for each row.
+  let buttons: React.ReactNode = null;
+  if (state === 'new' && queued) {
+    // A queued lead is one the loop has taken. The analyst closes it, and
+    // Hunt drops to a secondary act under its own word for the case where
+    // the loop is behind.
+    buttons = (
+      <>
+        {quiet(LEAD_ACTION.dismiss, openDismiss)}
+        {quiet(LEAD_ACTION.huntNow, () => void hunt(), ACTION_HUNT_NOW)}
+      </>
+    );
+  } else if (state === 'new') {
+    // A lead of a campaign asks for no act: the analyst decides on the
+    // campaign. The hunt stays on offer as a secondary act.
+    buttons = (
+      <>
+        <Button
+          variant={held ? 'quiet' : emphasis ? 'primary' : 'secondary'}
+          size="sm"
+          disabled={busy}
+          onClick={() => void hunt()}
+          title={ACTION_HUNT}
         >
-          {primary[1]}
-        </Link>
-      )}
-      <Link to={`/leads/${lead.id}`} className="text-[11.5px] text-accent hover:underline">
-        Lead {lead.id}
-      </Link>
-      {/* The pill is the state. The tab is a filter. */}
-      <LeadStatePill lead={lead} />
-      {/* The campaign that holds the lead. The analyst decides on it. */}
-      <CampaignChip campaign={lead.campaign} testId={`lead-campaign-chip-${lead.id}`} />
-      {/* A replay is a measurement on an alert an analyst already closed. A
-          lead it formed reads as live work without the mark. */}
-      {formedFromBacktest(lead) && <FormedFromBacktestChip testId={`lead-backtest-chip-${lead.id}`} />}
-      {/* The note above says the loop starts a hunt on every new lead but
-          three. This is the row that carries one of the three, and without it
-          the analyst waits for a hunt that never comes. */}
-      {leftToYou(lead, autoHunt) && (
-        <span
-          data-testid={`lead-left-to-you-${lead.id}`}
-          className="rounded-chip border border-border-faint px-1.5 py-px text-[10.5px] text-faint"
-          title={CHIP_LEFT_TO_YOU}
-        >
-          {LEFT_TO_YOU_LABEL}
-        </span>
-      )}
-      {closedByHunt(lead) || closedOnVerdicts(lead) ? (
-        <span
-          className="rounded-chip border border-border-faint px-1.5 py-px text-[10.5px] text-faint"
-          title={closedByHunt(lead) ? CHIP_CLOSED_BY_HUNT : CHIP_CLOSED_ON_VERDICTS}
-        >
-          closed by {HUNT_CLOSED_ACTOR}
-        </span>
-      ) : (
-        lead.status === 'dismissed' &&
-        lead.dismissed_reason && (
-          <span
-            className="rounded-chip border border-border-faint px-1.5 py-px text-[10.5px] text-faint"
-            title={CHIP_DISMISS_REASON}
-          >
-            reason: {dismissReasonLabel(lead.dismissed_reason)}
-          </span>
-        )
-      )}
-      {lead.entities.length > 1 && (
-        <span className="text-[11.5px] text-dim">
-          {/* K6: counted by what they are. "entity" is the data model. */}
-          and {moreEntityWords(lead.entities.slice(1))}
-        </span>
-      )}
-      {/* One entity is one lead, and a coordinated attack is several leads. The
-          chip is the only place on the strip that says so, and it links to the
-          page that names each one. */}
-      {(lead.related_count ?? 0) > 0 && (
-        <Link
-          data-testid={`lead-related-${lead.id}`}
-          to={`/leads/${lead.id}`}
-          title={CHIP_RELATED}
-          className="rounded-chip border border-border-strong bg-surface-2 px-1.5 py-px text-[10.5px] text-accent hover:underline"
-        >
-          +{lead.related_count} related
-        </Link>
-      )}
-      <span className="flex flex-wrap gap-1">
-        {lead.kinds.map((k, i) => (
-          <span
-            key={k}
-            title={KIND_TITLE[k]}
-            className="rounded-chip border border-border-strong bg-surface-2 px-1.5 py-px text-[10.5px] text-text-2"
-          >
-            {kindLabel(k, lead.kind_labels?.[i])}
-          </span>
-        ))}
-      </span>
-      {lead.single_signal && (
-        <span
-          className="rounded-chip border border-border-strong bg-surface-2 px-1.5 py-px text-[10.5px] text-dim"
-          title={CHIP_ONE_SIGNAL_REPEATED}
-        >
-          one signal, repeated
-        </span>
-      )}
-      <span className="font-mono text-[11px] text-dim" title={WEIGHT_AT_FORMATION}>
-        weight at formation {lead.weight_at_formation.toFixed(2)} · a lead forms at{' '}
-        {LEAD_FORMS_AT.toFixed(2)}
-      </span>
-      <span
-        className="text-[11.5px] text-dim"
-        title={lead.formed_at ? timeTitle(lead.formed_at) : undefined}
+          {LEAD_ACTION.hunt}
+        </Button>
+        {quiet(LEAD_ACTION.dismiss, openDismiss)}
+      </>
+    );
+  } else if (state === 'fleet_condition') {
+    // A fleet condition waits on no decision, so neither act is the primary
+    // one. Both stay: the server takes a hunt and a dismissal.
+    buttons = (
+      <>
+        {quiet(LEAD_ACTION.hunt, () => void hunt(), ACTION_HUNT)}
+        {quiet(LEAD_ACTION.dismiss, openDismiss)}
+      </>
+    );
+  } else if (state === 'in_progress') {
+    buttons = <NavArrow to={huntPath}>{LEAD_ACTION.viewHunt}</NavArrow>;
+  } else if (state === 'hunted' && verdictAsk) {
+    // The verdict of an investigation of a hunt finding waits on the
+    // analyst. The row asks the question of the lead page and the hunt page,
+    // with Close the lead as its primary (review 2026-12-05, hunt-f2). Read
+    // hunt is the link of the row, as on the lead page.
+    buttons = (
+      <LeadVerdictAsk
+        layout="row"
+        leadId={lead.id}
+        ask={verdictAsk}
+        emphasis={emphasis}
+        disabled={busy}
+        testId={`lead-verdict-ask-${lead.id}`}
+        effectsTestId={`lead-verdict-ask-effects-${lead.id}`}
+        onChanged={(write) => {
+          // A close keeps the row with a receipt and the undo, as a
+          // dismissal does (review hunt-r5).
+          if (write === 'close') onClosed?.();
+          onChanged();
+        }}
       >
-        formed {ago(lead.formed_at)}
-      </span>
-      {lead.shadow && (
-        <span
-          className="rounded-chip border px-1.5 py-px text-[10.5px] font-medium"
-          style={{
-            color: '#d29922',
-            borderColor: 'rgba(210,153,34,.35)',
-            background: 'rgba(210,153,34,.09)',
+        {quiet(LEAD_ACTION.dismiss, openDismiss)}
+        {/* The row names the way to the hunt, which the question is about.
+            Hunt again left the row: five acts on one row was the most of
+            any row, and the h key and the lead page keep Hunt again (review
+            2026-12-06, hunt-x6). */}
+        <NavArrow to={huntPath} data-testid={`lead-read-hunt-${lead.id}`} title={LEAD_ACTION_EFFECT.readHunt}>
+          {LEAD_ACTION.readHunt}
+        </NavArrow>
+      </LeadVerdictAsk>
+    );
+  } else if (state === 'hunted' && primaryAct === 'hunt-again') {
+    // The newest hunt answered nothing. The row asks for Hunt again first,
+    // as the lead page and the hunt page do (lib/leadWords.ts leadPrimary,
+    // round 3, H5). Read hunt is the link after the acts.
+    buttons = (
+      <>
+        <Button
+          ref={huntAgainRef}
+          variant={emphasis ? 'primary' : 'secondary'}
+          size="sm"
+          disabled={busy}
+          onClick={() => {
+            setDismissing(false);
+            setConfirmAgain(true);
           }}
-          title="Recorded in shadow. No hunt starts from this lead by itself."
         >
-          shadow
-        </span>
-      )}
-      {/* The number that made the lead a fleet condition: the hosts that held
-          the departure when the lead formed. */}
-      {state === 'fleet_condition' && lead.scope_count > LEAD_SPAN_CAP && (
-        <span
-          data-testid={`lead-fleet-span-${lead.id}`}
-          className="text-[11.5px] text-dim"
-          title={PILL_FLEET_CONDITION}
-        >
-          one departure on {plural(lead.scope_count, 'host')}
-        </span>
-      )}
-
-      {/* The actions follow the state. A lead already under a hunt offered
-          "Hunt this lead", which starts a second one. A closed lead offered
-          actions the server answers 409 to. */}
-      <span className="ml-auto flex items-center gap-2">
-        {/* A queued lead is one the loop has taken. The analyst closes it,
-            and Hunt drops to a secondary act under its own word for the case
-            where the loop is behind. */}
-        {state === 'new' && queued && (
-          <>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setDismissing((v) => !v)}
-              className={ACTION_CLASS}
-            >
-              {LEAD_ACTION.dismiss}
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={hunt}
-              title={ACTION_HUNT_NOW}
-              className={ACTION_CLASS}
-            >
-              {LEAD_ACTION.huntNow}
-            </button>
-          </>
+          {LEAD_ACTION.huntAgain}
+        </Button>
+        {quiet(LEAD_ACTION.dismiss, openDismiss)}
+        <NavArrow to={huntPath}>{LEAD_ACTION.readHunt}</NavArrow>
+      </>
+    );
+  } else if (state === 'hunted') {
+    buttons = (
+      <>
+        <ButtonLink to={huntPath} variant={emphasis ? 'primary' : 'secondary'} size="sm">
+          {LEAD_ACTION.readHunt}
+        </ButtonLink>
+        {quiet(LEAD_ACTION.dismiss, openDismiss)}
+        {quiet(
+          LEAD_ACTION.huntAgain,
+          () => {
+            setDismissing(false);
+            setConfirmAgain(true);
+          },
+          undefined,
+          huntAgainRef,
         )}
-        {state === 'new' && !queued && (
-          <>
-            {/* A lead of a campaign asks for no act: the analyst decides on
-                the campaign. The hunt stays on offer as a secondary act. */}
-            <button
-              type="button"
-              disabled={busy}
-              onClick={hunt}
-              title={ACTION_HUNT}
-              className={held ? ACTION_CLASS : PRIMARY_CLASS}
-            >
-              {LEAD_ACTION.hunt}
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setDismissing((v) => !v)}
-              className={ACTION_CLASS}
-            >
-              {LEAD_ACTION.dismiss}
-            </button>
-          </>
-        )}
-        {/* A fleet condition waits on no decision, so neither act is the
-            primary one. Both stay: the server takes a hunt and a dismissal. */}
-        {state === 'fleet_condition' && (
-          <>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={hunt}
-              title={ACTION_HUNT}
-              className={ACTION_CLASS}
-            >
-              {LEAD_ACTION.hunt}
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setDismissing((v) => !v)}
-              className={ACTION_CLASS}
-            >
-              {LEAD_ACTION.dismiss}
-            </button>
-          </>
-        )}
-        {state === 'in_progress' && (
-          <Link to={huntPath} className={LINK_CLASS}>
-            {LEAD_ACTION.viewHunt}
-          </Link>
-        )}
-        {state === 'hunted' && (
-          <>
-            <Link to={huntPath} className={LINK_CLASS}>
-              {LEAD_ACTION.readHunt}
-            </Link>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setDismissing((v) => !v)}
-              className={ACTION_CLASS}
-            >
-              {LEAD_ACTION.dismiss}
-            </button>
-            <button
-              ref={huntAgainRef}
-              type="button"
-              disabled={busy}
-              onClick={() => setConfirmAgain(true)}
-              className={ACTION_CLASS}
-            >
-              {LEAD_ACTION.huntAgain}
-            </button>
-          </>
-        )}
-        {(state === 'dismissed' || state === 'promoted') && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={reopen}
-            title={ACTION_REOPEN}
-            className={ACTION_CLASS}
-          >
-            {LEAD_ACTION.reopen}
-          </button>
-        )}
-        {/* A link goes to a page. This lead kept the id of an investigation the
-            store no longer holds, so the link promised a page and landed on
-            "No such investigation". Where there is no page there is no link. */}
+      </>
+    );
+  } else if (state === 'dismissed' || state === 'promoted') {
+    buttons = (
+      <>
+        {quiet(LEAD_ACTION.reopen, () => void reopen(), ACTION_REOPEN)}
+        {/* A link goes to a page. This lead kept the id of an investigation
+            the store no longer holds, so the link promised a page and landed
+            on "No such investigation". Where there is no page there is no
+            link. */}
         {state === 'promoted' &&
           lead.investigation_id &&
           (lead.investigation_exists === false ? (
-            <span className="text-[11.5px] text-dim" title={INVESTIGATION_GONE}>
+            <span className="text-meta text-dim" title={INVESTIGATION_GONE}>
               {INVESTIGATION_GONE_LABEL}
             </span>
           ) : (
-            <Link
-              to={`/investigation/${encodeURIComponent(lead.investigation_id)}`}
-              className={LINK_CLASS}
-            >
+            <NavArrow to={`/investigation/${encodeURIComponent(lead.investigation_id)}`}>
               {LEAD_ACTION.viewInvestigation}
-            </Link>
+            </NavArrow>
           ))}
-      </span>
-      {/* A lead of a campaign states the campaign that decides it. */}
-      {held && lead.campaign && (
-        <div data-testid={`lead-campaign-${lead.id}`} className="basis-full break-words text-[11.5px] text-text-2">
-          {campaignLeadSentence(lead.campaign.title)}
-        </div>
-      )}
-      {/* The result, then what the hunt said, then what it could not check.
-          The lead page states the same two sentences for each hunt. */}
-      <div
-        data-testid={`lead-hunt-result-${lead.id}`}
-        data-hunt-result={huntResult.key}
-        className="basis-full break-words text-[11.5px] text-dim"
-      >
-        {'Hunt result: '}
-        <span className="font-semibold text-text-2">{huntResult.words}</span>
-        {'.'}
-        {lead.hunt_answer ? ` Answer: ${withStop(lead.hunt_answer)}` : ''}
-        {notChecked.length > 0 ? ` Not checked: ${notChecked.map(withStop).join(' ')}` : ''}
-      </div>
-      {hold && (
+      </>
+    );
+  }
+
+  // The confirm of Hunt again and the Dismiss form open in place of the
+  // buttons, under the pointer (finding system-18).
+  const decision = (
+    <>
+      {confirmAgain ? (
+        // A second hunt on one lead is a real thing to want and a common
+        // mis-click. The confirm names the hunt that already exists.
+        // The sentence is dim, and the two controls of the one decision sit
+        // together on the line under it, as in the Dismiss form (review
+        // 2026-12-06, N9).
         <div
-          data-testid={`lead-hold-${lead.id}`}
-          className="basis-full break-words text-[11.5px] text-warn"
-        >
-          {withStop(hold)}
-        </div>
-      )}
-      {repeats && (
-        <div
-          data-testid={`lead-repeats-${lead.id}`}
-          className="basis-full text-[11.5px] text-dim"
-          title={REPEATS_AFTER_CLOSE}
-        >
-          {repeats}
-        </div>
-      )}
-      {failed && <span className="basis-full text-[11.5px] text-danger">{failed}</span>}
-      {/* A second hunt on one lead is a real thing to want and a common
-          mis-click. The confirm names the hunt that already exists. */}
-      {confirmAgain && (
-        <div
-          className="basis-full pt-1.5 text-[12.5px]"
+          className="flex basis-full flex-col gap-2"
           onKeyDown={(e) => {
             if (e.key !== 'Escape') return;
             e.stopPropagation();
             closeConfirm();
           }}
         >
-          <span className="mr-2" data-testid={`lead-hunt-again-confirm-${lead.id}`}>
+          <span className="max-w-[80ch] text-meta text-dim" data-testid={`lead-hunt-again-confirm-${lead.id}`}>
             This lead has a hunt. Read{' '}
             <Link to={huntPath} className="text-accent hover:underline">
               that hunt
             </Link>{' '}
-            first. {HUNT_AGAIN_CLOSE}
+            first. {huntAgainClose(lead)}
           </span>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => {
-              setConfirmAgain(false);
-              void hunt();
-            }}
-            className={PRIMARY_CLASS}
-          >
-            Start another hunt
-          </button>
-          {/* The keyboard lands on Cancel, so Enter starts nothing and
-              Escape closes the confirm. */}
-          <button type="button" autoFocus className="ml-2 text-dim" onClick={closeConfirm}>
-            Cancel
-          </button>
+          <span className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setConfirmAgain(false);
+                void hunt();
+              }}
+            >
+              Start another hunt
+            </Button>
+            {/* The keyboard lands on Cancel, so Enter starts nothing and Escape
+                closes the confirm. */}
+            <Button variant="quiet" size="sm" autoFocus onClick={closeConfirm}>
+              Cancel
+            </Button>
+          </span>
         </div>
-      )}
-      {dismissing && (
-        <div className="basis-full pt-1.5">
+      ) : dismissing ? (
+        <div className="basis-full">
           <DismissLeadForm
             leadId={lead.id}
             reasons={DISMISS_REASONS}
-            threat={leadFoundThreat(lead) ? { huntId: lead.hunt_id ?? null, titles: [] } : null}
+            threat={
+              leadFoundThreat(lead)
+                ? { huntId: lead.hunt_id ?? null, titles: [], earlier: leadThreatIsEarlier(lead) }
+                : null
+            }
             onCancel={() => setDismissing(false)}
-            onDone={() => {
+            onDone={(reason) => {
               setDismissing(false);
+              // The row stays in place with its receipt, and the receipt
+              // holds the way back (spec: Receipt). The list reads again
+              // under it, and the Closed tab counts the lead at once.
+              onDismissed?.(reason);
               onChanged();
             }}
           />
         </div>
+      ) : (
+        buttons
       )}
-      {lead.observations.length > 0 && (
-        <ul className="basis-full pl-1 text-[11.5px] leading-[1.6] text-dim">
-          {lead.observations.slice(0, 4).map((o, i) => (
-            <li
-              key={i}
-              className="break-words"
-              title={
-                o.occurrences > 1
-                  ? `${o.summary ?? ''} ${CHIP_SWEEPS}`.trim()
-                  : (o.summary ?? undefined)
+      {failed && (
+        <span role="alert" className="basis-full text-meta text-danger">
+          {failed}
+        </span>
+      )}
+    </>
+  );
+
+  // Facts of the lead that are no answer: dim words, no box.
+  const fact = 'text-meta text-faint';
+  const data = (
+    <>
+      {/* The campaign that holds the lead. The analyst decides on it. */}
+      <CampaignChip campaign={lead.campaign} testId={`lead-campaign-chip-${lead.id}`} />
+      {/* A replay is a measurement on an alert an analyst already closed. A
+          lead it formed reads as live work without the mark. */}
+      {formedFromBacktest(lead) && <FormedFromBacktestChip testId={`lead-backtest-chip-${lead.id}`} />}
+      {/* The loop starts a hunt on every new lead but three. This is the row
+          that carries one of the three, and without it the analyst waits for
+          a hunt that never comes. */}
+      {leftToYou(lead, autoHunt) && (
+        <span data-testid={`lead-left-to-you-${lead.id}`} className={fact} title={CHIP_LEFT_TO_YOU}>
+          {LEFT_TO_YOU_LABEL}
+        </span>
+      )}
+      {closedBySocAi ? (
+        // The pill of a closed row is one neutral word, so the outcome of the
+        // close reads here (review 2026-12-06, N3).
+        <span
+          data-testid={`lead-closed-by-${lead.id}`}
+          className={fact}
+          title={closedByHunt(lead) ? CHIP_CLOSED_BY_HUNT : CHIP_CLOSED_ON_VERDICTS}
+        >
+          closed by {HUNT_CLOSED_ACTOR}
+          {closedOutcome ? `: ${closedOutcome.toLowerCase()}` : ''}
+        </span>
+      ) : (
+        lead.status === 'dismissed' &&
+        lead.dismissed_reason && (
+          <span className={fact} title={CHIP_DISMISS_REASON}>
+            reason: {dismissReasonLabel(lead.dismissed_reason)}
+          </span>
+        )
+      )}
+      {lead.entities.length > 1 && (
+        // K6: counted by what they are. "entity" is the data model.
+        <span className={fact}>and {moreEntityWords(lead.entities.slice(1))}</span>
+      )}
+      {/* One entity is one lead, and a coordinated attack is several leads.
+          The link names them on the lead page. */}
+      {(lead.related_count ?? 0) > 0 && (
+        <Link
+          data-testid={`lead-related-${lead.id}`}
+          to={`/leads/${lead.id}`}
+          title={CHIP_RELATED}
+          className="text-meta text-accent hover:underline"
+        >
+          +{lead.related_count} related
+        </Link>
+      )}
+      {lead.single_signal && (
+        <span className={fact} title={CHIP_ONE_SIGNAL_REPEATED}>
+          one signal, repeated
+        </span>
+      )}
+      {lead.shadow && (
+        <span className={fact} title="Recorded in shadow. No hunt starts from this lead by itself.">
+          shadow
+        </span>
+      )}
+      {/* The number that made the lead a fleet condition: the hosts that held
+          the departure when the lead formed. */}
+      {state === 'fleet_condition' && lead.scope_count > LEAD_SPAN_CAP && (
+        <span data-testid={`lead-fleet-span-${lead.id}`} className={fact} title={PILL_FLEET_CONDITION}>
+          one departure on {plural(lead.scope_count, 'host')}
+        </span>
+      )}
+    </>
+  );
+
+  const hasFacts =
+    Boolean(lead.campaign) ||
+    formedFromBacktest(lead) ||
+    leftToYou(lead, autoHunt) ||
+    closedBySocAi ||
+    (lead.status === 'dismissed' && Boolean(lead.dismissed_reason)) ||
+    lead.entities.length > 1 ||
+    (lead.related_count ?? 0) > 0 ||
+    Boolean(lead.single_signal) ||
+    Boolean(lead.shadow) ||
+    (state === 'fleet_condition' && lead.scope_count > LEAD_SPAN_CAP);
+
+  // The sentences under the actions: the campaign that decides the lead, why
+  // the hunt did not settle it, the repeats after a close.
+  const consequence =
+    (held && lead.campaign) || hold || repeats ? (
+      <>
+        {held && lead.campaign && (
+          <span data-testid={`lead-campaign-${lead.id}`} className="text-text-2">
+            {campaignLeadSentence(lead.campaign.title)}
+          </span>
+        )}{' '}
+        {hold && <span data-testid={`lead-hold-${lead.id}`}>{withStop(hold)}</span>}{' '}
+        {repeats && (
+          <span data-testid={`lead-repeats-${lead.id}`} title={REPEATS_AFTER_CLOSE}>
+            {repeats}
+          </span>
+        )}
+      </>
+    ) : undefined;
+
+  const decided = Boolean(receipt);
+  return (
+    <Row
+      as="li"
+      data-testid={`lead-${lead.id}`}
+      data-active={active || undefined}
+      active={active}
+      decided={decided}
+      select={
+        selectable && decided ? (
+          // A decided row keeps the column, so its text stays in line.
+          <span aria-hidden className="block w-4" />
+        ) : selectable ? (
+          // The checkbox of the bulk press. A button with the checkbox role,
+          // as on the other lists: Tab reaches it and space toggles it.
+          <Checkbox
+            checked={selected}
+            onChange={() => onToggleSelect?.()}
+            aria-label={`Select lead ${lead.id}`}
+            title="Select this lead for a bulk action."
+          />
+        ) : undefined
+      }
+      selected={selected}
+      state={<LeadStatePill lead={lead} compact />}
+      // The wide column holds "Earlier threat" on one line. It wrapped to
+      // two lines in the 96 px column.
+      stateWidth="wide"
+      to={`/leads/${lead.id}`}
+      headlineTestId={`lead-headline-${lead.id}`}
+      // The link holds the words "Lead N" as its own text, dim, and the
+      // machine as a styled datum before them. A test or an analyst that
+      // finds "Lead N" finds the link (review 2026-12-06, N5).
+      headlineClassName={primary ? 'group text-meta font-normal text-faint' : undefined}
+      headline={
+        primary ? (
+          <>
+            <span
+              className={`mr-2 font-mono text-body font-medium group-hover:text-accent ${decided ? 'text-dim' : 'text-text'}`}
+            >
+              {primary[1]}
+            </span>
+            Lead {lead.id}
+          </>
+        ) : (
+          <span className="font-mono">{`Lead ${lead.id}`}</span>
+        )
+      }
+      // The sentence leads line 2, and the facts follow on their own line, so
+      // a chip never squeezes the sentence into a narrow column.
+      sentence={
+        decided ? undefined : (
+          <>
+            <span data-testid={`lead-hunt-result-${lead.id}`} data-hunt-result={huntResult.key}>
+              <ToolText text={leadRowSentence(lead, huntResult)} />
+            </span>
+            {hasFacts && <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">{data}</span>}
+          </>
+        )
+      }
+      decision={decision}
+      decisionLabel={`Actions for lead ${lead.id}`}
+      consequence={consequence}
+      right={
+        <span
+          className="whitespace-nowrap text-meta text-faint"
+          title={lead.formed_at ? timeTitle(lead.formed_at) : undefined}
+        >
+          formed {ago(lead.formed_at)}
+        </span>
+      }
+      receipt={
+        receipt ? (
+          receipt.kind === 'reopen' ? (
+            <Receipt
+              testId={`lead-receipt-${lead.id}`}
+              undo={
+                receipt.restore
+                  ? {
+                      label: DISMISS_AGAIN_LABEL,
+                      onUndo: () => dismissFromReceipt(receipt.restore as { reason: string; note: string | null }),
+                      testId: `lead-receipt-undo-${lead.id}`,
+                    }
+                  : undefined
               }
             >
-              ·{' '}
-              {/* The source chip, unless the card already wears the word as a
-                  type chip. "alert" read twice, one line apart (dogfood
-                  2026-10-06). */}
-              {!typeChipWords.has(sourceLabel(o.source, o.shadow)) && (
-                <span
-                  data-testid="lead-observation-source"
-                  className="mr-1 rounded-chip border border-border-faint px-1 text-[10px] text-faint"
-                  title={sourceTitle(o.source, o.shadow)}
-                >
-                  {sourceLabel(o.source, o.shadow)}
-                </span>
-              )}
-              {/* The summary ends in a stop. The sweep count follows it with a
-                  comma, so drop the stop and the line does not read "days., seen". */}
-              {o.occurrences > 1 && o.summary
-                ? o.summary.replace(/\.\s*$/, '')
-                : (o.summary ?? kindLabel(o.kind, o.kind_label))}
-              {o.occurrences > 1 &&
-                `, seen on ${plural(o.occurrences, 'sweep')}${
-                  o.first_seen_at ? `, first seen ${ago(o.first_seen_at)}` : ''
-                }`}
-            </li>
-          ))}
-          {lead.observations.length > 4 && (
-            <li className="text-faint">
-              · and {plural(lead.observations.length - 4, 'more observation')} on this lead
-            </li>
-          )}
-        </ul>
-      )}
-    </li>
+              {leadReopenedWords(lead.id, who, receipt.at)}
+            </Receipt>
+          ) : (
+            <Receipt
+              testId={`lead-receipt-${lead.id}`}
+              undo={{ label: REOPEN_UNDO_LABEL, onUndo: reopenFromReceipt, testId: `lead-receipt-undo-${lead.id}` }}
+            >
+              {receipt.kind === 'close'
+                ? leadClosedWords(lead.id, who, receipt.at)
+                : leadDismissedWords(lead.id, receipt.reason, who, receipt.at)}
+            </Receipt>
+          )
+        ) : undefined
+      }
+    />
   );
 }
 
@@ -1708,6 +1561,11 @@ function LeadBulkConfirm({
       alive = false;
     };
   }, [action]);
+  // The confirm keeps the modal contract: the row keys of the page under it
+  // stop, focus moves in and comes back, and Tab stays inside (review
+  // 2026-12-06, shell-r2). The capture handler below owns Escape.
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalSurface({ open: true, onClose: onCancel, containerRef: dialogRef });
   // Esc cancels. Capture phase, so a drawer behind the confirm stays open.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1745,12 +1603,13 @@ function LeadBulkConfirm({
         aria-modal="true"
         aria-label={CONFIRM_TITLE[action]}
         data-testid="lead-bulk-confirm"
-        className="relative w-[500px] max-w-[calc(100vw-32px)] rounded-panel-lg border p-6"
-        style={{ background: '#0e1117', borderColor: '#1c232e' }}
+        ref={dialogRef}
+        className="relative w-[500px] max-w-[calc(100vw-32px)] rounded-panel border p-6"
+        style={{ background: 'rgb(var(--surface-card))', borderColor: 'rgb(var(--border-2))' }}
       >
-        <div className="mb-4 text-[14px] font-semibold">{CONFIRM_TITLE[action]}</div>
+        <div className="mb-4 text-body font-semibold">{CONFIRM_TITLE[action]}</div>
         <div
-          className="mb-4 flex items-start gap-2 rounded-[7px] border px-3 py-2.5 text-[12.5px] leading-[1.5]"
+          className="mb-4 flex items-start gap-2 rounded-control border px-3 py-2.5 text-body leading-[1.5]"
           style={
             action === 'hunt'
               ? { borderColor: 'rgba(210,153,34,.4)', background: 'rgba(210,153,34,.08)', color: '#e3b341' }
@@ -1765,7 +1624,7 @@ function LeadBulkConfirm({
           </div>
         </div>
         {action === 'dismiss' && (
-          <div className="mb-5 flex flex-wrap items-center gap-2 text-[12.5px]">
+          <div className="mb-5 flex flex-wrap items-center gap-2 text-body">
             <label htmlFor={reasonId}>Reason</label>
             <select
               id={reasonId}
@@ -1800,7 +1659,7 @@ function LeadBulkConfirm({
             // so Enter starts nothing.
             autoFocus={action !== 'dismiss'}
             onClick={onCancel}
-            className="rounded-control border border-border-strong bg-surface-3 px-4 py-2 text-[13px] font-semibold text-text-2 hover:text-text"
+            className="rounded-control border border-border-strong bg-surface-3 px-4 py-2 text-body font-semibold text-text-2 hover:text-text"
           >
             Cancel
           </button>
@@ -1808,7 +1667,7 @@ function LeadBulkConfirm({
             type="button"
             disabled={!ready}
             onClick={() => onConfirm(reason || undefined, note.trim() || undefined)}
-            className="rounded-control border border-accent bg-accent/15 px-4 py-2 text-[13px] font-semibold text-[#cfe0ff] hover:bg-accent/25 disabled:opacity-50"
+            className="rounded-control border border-accent bg-accent/15 px-4 py-2 text-body font-semibold text-[#cfe0ff] hover:bg-accent/25 disabled:opacity-50"
           >
             {busy ? 'Working' : goLabel}
           </button>
@@ -1847,7 +1706,7 @@ function LeadBulkResultLine({
     <div
       data-testid="leads-bulk-result"
       role="status"
-      className="mb-2 rounded-card border border-accent-deep bg-[#0d1726] px-[11px] py-[7px] text-[12.5px] text-text-2"
+      className="mb-2 rounded-panel border border-accent-deep bg-surface-3 px-3 py-2 text-body text-text-2"
     >
       <div className="flex flex-wrap items-center gap-2">
         <span className="min-w-0 flex-1 break-words">{bulkResultText(entry)}</span>
@@ -1856,7 +1715,7 @@ function LeadBulkResultLine({
             type="button"
             onClick={() => setOpen((v) => !v)}
             aria-expanded={open}
-            className="flex items-center gap-1 text-[11.5px] font-semibold text-accent hover:underline"
+            className="flex items-center gap-1 text-meta font-semibold text-accent hover:underline"
           >
             {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
             {open ? 'Hide detail' : 'Show detail'}
@@ -1872,7 +1731,7 @@ function LeadBulkResultLine({
                 ? 'Reopen the leads this press dismissed. A lead that changed after the press stays dismissed.'
                 : 'Dismiss the reopened leads again with their last reason. A lead that changed after the press stays open.'
             }
-            className="flex items-center gap-1.5 rounded-[7px] border border-warn/40 px-[11px] py-1.5 text-[12.5px] font-semibold text-warn hover:bg-warn/10 disabled:opacity-60"
+            className="flex items-center gap-1.5 rounded-control border border-warn/40 px-3 py-1.5 text-body font-semibold text-warn hover:bg-warn/10 disabled:opacity-60"
           >
             {undoBusy ? 'Undoing' : `Undo (${undo.ids.length})`}
           </button>
@@ -1889,7 +1748,7 @@ function LeadBulkResultLine({
         </button>
       </div>
       {open && detail.length > 0 && (
-        <ul className="mt-1.5 space-y-0.5 text-[11.5px] text-dim">
+        <ul className="mt-1.5 space-y-0.5 text-meta text-dim">
           {detail.map((d) => (
             <li key={`${d.id}-${d.text}`}>
               <Link to={`/leads/${d.id}`} className="text-accent hover:underline">
@@ -1938,10 +1797,15 @@ export function LeadsStrip({
   status: firstTab = 'needs_decision',
   noun = 'host',
   paramBound = false,
+  window: pageWindow,
   onRows,
   collapsed = false,
   onToggleCollapsed,
+  rowKeys = false,
 }: {
+  /** The list takes the row keys of lib/triageKeys.ts (hunt-17). The Leads
+   *  tab of the Hunts page turns them on. */
+  rowKeys?: boolean;
   /** The entity the strip is mounted on. The server keeps the leads that name
    *  it, under every key of its machine: a lead on the host name belongs on
    *  the address's page too. */
@@ -1959,6 +1823,9 @@ export function LeadsStrip({
    *  the Needs-you strip can jump straight to it. On a host page the strip
    *  holds its own tab: the address there describes the host. */
   paramBound?: boolean;
+  /** The window of the page. The tabs that hold history read it, and the
+   *  tabs of open work read every age. With none, every tab reads every age. */
+  window?: PageWindow;
   /** The rows on screen, for a block below that has to say something about
    *  them. The hunt list uses it to name the leads that reach a hunt older
    *  than its window. One fetch, read twice. */
@@ -2000,6 +1867,26 @@ export function LeadsStrip({
   };
 
   const [reload, setReload] = useState(0);
+  // The leads the analyst dismissed on this list, with the place of the row.
+  // The row stays in place with its receipt after the list reads again, so
+  // nothing moves under the pointer and the way back stays on the page
+  // (review 2026-12-05, hunt-3). A new tab or a new host starts a new list.
+  // `leaves` is true when the write takes the lead off this tab: a dismissal
+  // or a close on a tab of open leads, a reopen on the Closed tab.
+  const [receipts, setReceipts] = useState<
+    Map<number, { lead: Lead; index: number; receipt: LeadReceipt; countAt?: number | null; leaves?: boolean }>
+  >(
+    () => new Map(),
+  );
+  // A host filter keeps every lead of the host. The host page link promises
+  // all the leads of the host, and the scope words say "all time".
+  const win = paramEntity ? undefined : pageWindow;
+  const queryOf = (t: LeadTab, inWindow = Boolean(win) && WINDOWED_LEAD_TABS.has(t)) => {
+    const q: LeadQuery = {};
+    if (entityKey) q.entity = entityKey;
+    if (win && inWindow) Object.assign(q, win.bounds());
+    return Object.keys(q).length ? q : undefined;
+  };
   // 60 s, the cadence the hits block runs at. A lead forms on the profile sweep
   // and on every triage verdict, so 5 minutes was long enough for the strip to
   // disagree with the block beside it.
@@ -2007,14 +1894,31 @@ export function LeadsStrip({
   // On a host page the server keeps the leads that touch this host. The strip
   // read the newest 50 leads of the estate and filtered them here, so a host
   // lead older than those 50 never showed (2026-10-14).
+  // The key of the read that the rows answer. After a press on a tab the
+  // rows of the old tab stay until the new read answers, and an empty old
+  // tab put its empty sentence under the head of a tab of 5 leads for up to
+  // 900 ms (review 2026-12-07, objects-y3). The list shows its skeleton rows
+  // until the read of the present key answers.
+  const readKey = `${tab}|${reload}|${entityKey ?? ''}|${win?.key ?? ''}`;
+  const answeredKeyRef = useRef<string | null>(null);
+  // The key on screen now. useAsync drops a slow answer of an older key, so
+  // that answer must not write its key either: it put the skeleton rows over
+  // the answered empty list of the newer tab until the next poll (review
+  // 2026-12-07, stale-key).
+  const presentKeyRef = useRef(readKey);
+  presentKeyRef.current = readKey;
   const leads = useAsync(
-    () =>
-      entityKey
-        ? getLeads(tab as LeadStatusFilter, { entity: entityKey })
-        : getLeads(tab as LeadStatusFilter),
-    [tab, reload, entityKey],
+    async () => {
+      const key = readKey;
+      const q = queryOf(tab);
+      const got = await (q ? getLeads(tab as LeadStatusFilter, q) : getLeads(tab as LeadStatusFilter));
+      if (key === presentKeyRef.current) answeredKeyRef.current = key;
+      return got;
+    },
+    [tab, reload, entityKey, win?.key],
     { refetchInterval: 60_000 },
   );
+  const readPending = leads.loading || answeredKeyRef.current !== readKey;
   // The true total of every tab. The rows stop at the server's limit, and the
   // heading counted the rows, so it never said more than 50. Each tab states
   // its count, so an analyst sees where every lead is without a click on each
@@ -2023,24 +1927,44 @@ export function LeadsStrip({
   // no number. `async` turns a throw into a rejection.
   // The leads of the All tab that an active campaign holds, from the same read.
   const inCampaignRef = useRef(0);
+  // The closed leads at any age, from the same read, for the empty line of
+  // the Closed tab under a page window.
+  const closedAnyAgeRef = useRef<number | null>(null);
+  // With a page window, the two tabs of open work and the All tab state every
+  // age, and the sum that finds the leads of no tab needs them in the window too.
+  const openInWindowRef = useRef<{
+    needs_decision: number | null;
+    in_progress: number | null;
+    all: number | null;
+  } | null>(null);
+  // One read answers every tab: one at any age, and with a page window one
+  // more in the window. A host page sent a count for each tab, and the server
+  // expanded the host to every key of its machine for each one (host page
+  // speed, 2026-11-24).
   const tabCounts = useAsync(
     async (): Promise<LeadTabCounts> => {
-      const totals = await Promise.all(
-        LEAD_TABS.map(async (t) => {
-          try {
-            const answer = entityKey
-              ? await getLeadCount(t.id as LeadStatusFilter, { entity: entityKey })
-              : await getLeadCount(t.id as LeadStatusFilter);
-            if (t.id === 'all') inCampaignRef.current = answer.in_campaign ?? 0;
-            return answer.total;
-          } catch {
-            return null;
-          }
-        }),
-      );
-      return Object.fromEntries(LEAD_TABS.map((t, i) => [t.id, totals[i]])) as LeadTabCounts;
+      const read = async (inWindow: boolean) => {
+        try {
+          const q = queryOf('all', inWindow);
+          return q ? await getLeadCounts(q) : await getLeadCounts();
+        } catch {
+          return null;
+        }
+      };
+      const [anyAge, inWin] = await Promise.all([read(false), win ? read(true) : null]);
+      const total = (answer: typeof anyAge, t: LeadTab) => answer?.counts?.[t as LeadStatusFilter]?.total ?? null;
+      // The campaign count joins the sum, so it reads the window of the sum.
+      const ofSum = win ? inWin : anyAge;
+      if (ofSum) inCampaignRef.current = ofSum.counts?.all?.in_campaign ?? 0;
+      closedAnyAgeRef.current = total(anyAge, 'closed');
+      openInWindowRef.current = win
+        ? { needs_decision: total(inWin, 'needs_decision'), in_progress: total(inWin, 'in_progress'), all: total(inWin, 'all') }
+        : null;
+      return Object.fromEntries(
+        LEAD_TABS.map((t) => [t.id, total(win && WINDOWED_LEAD_TABS.has(t.id) ? inWin : anyAge, t.id)]),
+      ) as LeadTabCounts;
     },
-    [reload, entityKey],
+    [reload, entityKey, win?.key],
     { refetchInterval: 60_000 },
   );
   // The caller's callback, held in a ref so an inline arrow function in the
@@ -2049,10 +1973,38 @@ export function LeadsStrip({
   onRowsRef.current = onRows;
   const rows = leads.data ?? [];
   const tabCount = tabCounts.data?.[tab] ?? null;
-  const totalCount = tabCount !== null ? Math.max(tabCount, rows.length) : rows.length;
+  // A lead dismissed here leaves every tab but Closed and All at the press.
+  // The count of the server comes with the next poll, up to 3 s later, and
+  // the header read "7 need a decision" while the tab, the sidebar and the
+  // bell read 6 (round 3, H6). Until the count of the server moves, the
+  // header takes each such lead off.
+  // A reopen on the Closed tab takes the lead off that tab the same way
+  // (review 2026-12-06, hunt-w6).
+  const leaves = tab !== 'closed' && tab !== 'all';
+  const leftHere = [...receipts.values()].filter((r) => r.leaves && r.countAt === tabCount).length;
+  const listed = rows.filter((r) => !receipts.get(r.id)?.leaves).length;
+  const totalCount = tabCount !== null ? Math.max(tabCount - leftHere, listed) : listed;
+  // A lead that leaves an open tab at a press lands on Closed. The Closed
+  // pill waited for the next count read, about 1 s after the other counts
+  // moved (review 2026-12-06, hunt-x2). Until the count of the server moves,
+  // the pill takes each such lead in.
+  const closedPending = leaves ? leftHere : 0;
+  const pillCount = (t: LeadTab, n: number): number => (t === 'closed' ? n + closedPending : n);
+  // The short word of the page window, as the time filter prints it: "7d".
+  const windowShort = win ? (/^\d+[mhd]$/.test(win.key) ? win.key : 'window') : '';
+  const pillTitle = (t: LeadTab, title: string): string => {
+    if (!win) return title;
+    return WINDOWED_LEAD_TABS.has(t)
+      ? `${title} The count reads the ${win.label}.`
+      : `${title} The count reads every age.`;
+  };
   // The leads no tab but All holds. They wait on auto-hunt.
   const inCampaign = tabCounts.data ? inCampaignRef.current : 0;
-  const outsideTabs = leadsOutsideTabs(tabCounts.data, inCampaign);
+  const openInWindow = tabCounts.data ? openInWindowRef.current : null;
+  const outsideTabs = leadsOutsideTabs(
+    tabCounts.data && openInWindow ? { ...tabCounts.data, ...openInWindow } : tabCounts.data,
+    inCampaign,
+  );
   // The rows, to the block that asked for them. The effect keys on the loaded
   // list, so a render the poll did not change does not re-announce it.
   const loaded = leads.data;
@@ -2076,7 +2028,11 @@ export function LeadsStrip({
   // filter, and the bulk press runs there.
   const selectable = paramBound;
   const demo = useDemo();
-  const sel = useListSelection(rows.map((r) => String(r.id)));
+  // A row that holds a receipt takes no part in a bulk press: its box shows
+  // clear, and select-all took it, so a bulk Reopen sent the lead that the
+  // analyst had dismissed a moment before (review parity-r6).
+  const pickable = rows.filter((r) => !receipts.has(r.id));
+  const sel = useListSelection(pickable.map((r) => String(r.id)));
   // The last row read for each lead. A selected lead that left the list after
   // a refresh keeps its row here, so the press still sends its change token
   // and the strip counts it as not on this page.
@@ -2090,7 +2046,109 @@ export function LeadsStrip({
   const clearSelection = sel.clear;
   useEffect(() => {
     clearSelection();
+    setReceipts(new Map());
   }, [tab, entityKey, clearSelection]);
+  // The rows on screen: the list as read, with each decided row in its place.
+  const shown: { lead: Lead; receipt: LeadReceipt | null }[] = rows.map((lead) => ({
+    lead,
+    receipt: receipts.get(lead.id)?.receipt ?? null,
+  }));
+  for (const [id, held] of [...receipts].sort((a, b) => a[1].index - b[1].index)) {
+    if (!rows.some((r) => r.id === id)) shown.splice(Math.min(held.index, shown.length), 0, { lead: held.lead, receipt: held.receipt });
+  }
+  // The keyboard highlight and the row key that waits on the highlighted row.
+  const shell = useOptionalShell();
+  const [focusedId, setFocusedId] = useState<number | null>(null);
+  const [command, setCommand] = useState<{ id: number; kind: 'open' | 'dismiss' | 'hunt-again'; n: number } | null>(null);
+  const focusedIndex = focusedId == null ? -1 : shown.findIndex((r) => r.lead.id === focusedId);
+  // The shell shortcut sheet lists the row keys while the key layer is on.
+  useRowKeyHelp(LEAD_ROW_KEY_HELP, LEAD_KEY_NOTE, rowKeys && !collapsed);
+  useEffect(() => {
+    if (!rowKeys || collapsed) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      // Enter on a focused control presses that control.
+      if (e.key === 'Enter' && target && /^(A|BUTTON|SUMMARY)$/.test(target.tagName)) return;
+      const row = focusedIndex >= 0 ? shown[focusedIndex] : undefined;
+      const action = resolveLeadKey(e, {
+        paletteOpen: shell?.paletteOpen ?? false,
+        modalOpen: shell?.modalOpen ?? false,
+        keyHelpOpen: shell?.shortcutsOpen ?? false,
+        targetIsEditable: isEditableTarget(target),
+        rowCount: shown.length,
+        hasFocusedRow: row !== undefined,
+      });
+      if (!action) return;
+      e.preventDefault();
+      if (action.kind === 'move') {
+        const next = nextFocusIndex(focusedIndex, action.delta, shown.length);
+        setFocusedId(shown[next]?.lead.id ?? null);
+        return;
+      }
+      if (!row) return;
+      if (action.kind === 'toggle-select') {
+        if (!row.receipt) sel.toggle(String(row.lead.id));
+        return;
+      }
+      setCommand((c) => ({ id: row.lead.id, kind: action.kind, n: (c?.n ?? 0) + 1 }));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+  // hunt-f13: the receipt showed at the press, and the sidebar, the Hunts tab
+  // and Needs you kept the old count until the next read. The strip marks the
+  // count as Needs you does (lib/needsYou.tsx). A read that holds the write
+  // ends the mark.
+  const { mark } = useNeedsYouCount();
+  // A decided lead leaves the bulk set: its row holds a receipt.
+  const dropSelected = (id: number) => {
+    if (sel.isSelected(String(id))) sel.toggle(String(id));
+  };
+  const holdReceipt = (lead: Lead, receipt: LeadReceipt, leavesTab: boolean) => {
+    dropSelected(lead.id);
+    // The values of this render, read at the call (the updater reads no ref).
+    const index = rows.findIndex((r) => r.id === lead.id);
+    const countAt = tabCount;
+    setReceipts((m) => {
+      const next = new Map(m);
+      next.set(lead.id, { lead, index, receipt, countAt, leaves: leavesTab });
+      return next;
+    });
+  };
+  const dismissedHere = (lead: Lead, reason: string) => {
+    if (waitsOnDecision(lead)) mark?.('leads_needing_decision', -1);
+    holdReceipt(lead, { reason, at: new Date().toISOString(), kind: 'dismiss' }, leaves);
+  };
+  // Close the lead on a row (review hunt-r5).
+  const closedHere = (lead: Lead) => {
+    if (waitsOnDecision(lead)) mark?.('leads_needing_decision', -1);
+    holdReceipt(lead, { reason: '', at: new Date().toISOString(), kind: 'close' }, leaves);
+  };
+  // Reopen on a closed row (review 2026-12-06, hunt-w6).
+  const rowReopenedHere = (lead: Lead) => {
+    holdReceipt(
+      lead,
+      { reason: '', at: new Date().toISOString(), kind: 'reopen', restore: reopenRestore(lead) },
+      tab === 'closed',
+    );
+  };
+  // The undo of a reopen ended the receipt.
+  const redismissedHere = (id: number) => {
+    setReceipts((m) => {
+      const next = new Map(m);
+      next.delete(id);
+      return next;
+    });
+  };
+  const reopenedHere = (id: number) => {
+    const held = receipts.get(id);
+    if (held && waitsOnDecision(held.lead)) mark?.('leads_needing_decision', 1);
+    setReceipts((m) => {
+      const next = new Map(m);
+      next.delete(id);
+      return next;
+    });
+  };
   const [confirm, setConfirm] = useState<{ action: LeadBulkAction; leads: Lead[]; offList: number } | null>(
     null,
   );
@@ -2198,150 +2256,47 @@ export function LeadsStrip({
   // The selected leads a press skips, with the reason, in the bar.
   const bulkExcluded = selecting ? bulkExcludedText(bulkActions, selectedLeads) : null;
 
-  if (onHost && leads.data && rows.length === 0) return null;
+  // A host page drops the panel only when the host holds no lead at all. It
+  // hid the panel when the tab on screen was empty, so a press on
+  // "Needs decision 0" took the panel and its tabs away until a reload
+  // (review 2026-12-06, objects-x1). An empty tab keeps the head and the
+  // tabs and states its empty sentence. With no count, the first tab (All on
+  // a host page) stands for the host. A row on screen always keeps the panel.
+  const allCount = tabCounts.data?.all ?? null;
+  const hostHasNoLead =
+    Boolean(leads.data) && rows.length === 0 && (allCount === 0 || (allCount === null && tab === firstTab));
+  if (onHost && hostHasNoLead) return null;
   return (
     <div
       id={paramBound ? 'leads' : undefined}
       className={`${className ?? 'mb-4'} rounded-panel border border-border bg-surface-1`}
       data-testid="leads-strip"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-faint px-[15px] py-2">
-        <span className="inline-flex items-center gap-2.5">
-          {onToggleCollapsed && (
-            <CollapseChevron
-              collapsed={collapsed}
-              onToggle={onToggleCollapsed}
-              section="Leads"
-              controls={LEADS_BODY_ID}
-            />
-          )}
-          <span
-            data-testid="leads-heading"
-            className="inline-flex items-center gap-1.5 whitespace-nowrap text-[10.5px] font-semibold uppercase tracking-[.06em] text-faint"
-            title={HEADING_TITLE}
+      {/* The head of the list: the select-all box, then the one section
+          head of the console (seams Y4): the name, the count with its
+          window in the note role, and the tabs and links at the right. The
+          strip kept its own recipe: a 13 px name with the count in the same
+          line of text. The count and its window show once on the page
+          (review 2026-12-05, hunt-7). */}
+      {/* The selection strip draws over this head row while leads are
+          selected, so a tick moves no row under the pointer. It sat in the
+          flow above the list and moved each row down 75 px (review
+          2026-12-06, hunt-x12). The head row sticks to the top while the
+          strip shows, so the strip stays in reach on a long list. */}
+      <div
+        className={`relative flex min-h-[54px] flex-wrap items-center gap-x-3 gap-y-2 border-b border-border-2 px-4 py-2.5${
+          selectable && selecting ? ' sticky top-0 z-20 rounded-t-panel bg-surface-1' : ''
+        }`}
+      >
+        {selectable && selecting && (
+          <div
+            data-testid="leads-bulk-bar"
+            className="absolute left-11 right-0 top-0 z-20 flex min-h-full flex-col justify-center gap-1 rounded-tr-panel bg-surface-1 py-1 pr-2"
           >
-            <GitBranch size={12} />
-            {onHost ? `Leads on this ${noun}` : 'Leads'}
-            {leads.data && (
-              <span className="font-mono normal-case tracking-normal">
-                · {countText(tab, totalCount)} ·{' '}
-                <span data-testid="leads-scope">{TAB_SCOPE[tab]}</span>
-              </span>
-            )}
-          </span>
-          {/* The strip showed open leads and nothing else. A lead an analyst
-              dismissed yesterday was unreachable from the screen that had
-              listed it, and a lead under a hunt left the strip the moment the
-              hunt started.
-
-              The tabs filter a list. A folded section has none, so they go with
-              it and the count in the heading keeps the tab's own word. */}
-          {!collapsed && (
-          <span className="inline-flex flex-wrap items-center gap-x-1 gap-y-0.5">
-            <span className="inline-flex items-center gap-1">
-              {LEAD_TABS.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  aria-pressed={tab === t.id}
-                  onClick={() => setTab(t.id)}
-                  title={t.title}
-                  className={`rounded-chip border px-1.5 py-px text-[10.5px] ${
-                    tab === t.id
-                      ? 'border-accent text-accent'
-                      : 'border-border-faint text-dim hover:text-text-2'
-                  }`}
-                >
-                  {t.label}
-                  {typeof tabCounts.data?.[t.id] === 'number' && (
-                    <span
-                      data-testid={`leads-tab-count-${t.id}`}
-                      className="ml-1 font-mono tabular-nums text-faint"
-                    >
-                      {tabCounts.data[t.id]}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </span>
-            {/* The four state tabs and this count sum to the All count. */}
-            {outsideTabs !== null && outsideTabs > 0 && (
-              <span
-                data-testid="leads-queued-note"
-                className="text-[10.5px] font-normal normal-case tracking-normal text-dim"
-              >
-                {leadsQueuedNote(outsideTabs)}
-              </span>
-            )}
-            {inCampaign > 0 && (
-              <span
-                data-testid="leads-campaign-note"
-                className="text-[10.5px] font-normal normal-case tracking-normal text-dim"
-              >
-                {leadsOfCampaignNote(inCampaign)}
-              </span>
-            )}
-          </span>
-          )}
-        </span>
-        <span className="flex items-center gap-2.5">
-          {paramEntity && (
-            <span
-              data-testid="leads-entity-filter"
-              className="flex items-center gap-1.5 rounded-chip border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] font-semibold text-accent"
-            >
-              Host: {paramEntityLabel}
-              <button
-                type="button"
-                aria-label="Clear the host filter"
-                onClick={clearEntity}
-                className="rounded px-0.5 text-accent hover:bg-accent/20"
-              >
-                ×
-              </button>
-            </span>
-          )}
-          {onHost && hostKey && (
-            <Link
-              data-testid="leads-host-link"
-              to={leadsHref(hostKey, entityLabel)}
-              className="whitespace-nowrap text-[11px] text-accent hover:underline"
-            >
-              open in Hunts
-            </Link>
-          )}
-        </span>
-      </div>
-      {/* What a lead is, the four states and who starts a hunt, behind one
-          closed disclosure (dogfood 2026-11-17, N8). The leads are the facts
-          of the section, and the policy repeated on three pages above them.
-          The disclosure stays while the section is folded. */}
-      <HowLeadsWork autoHunt={autoHunt} className="px-[15px] pt-2" />
-      {collapsed ? (
-        <div id={LEADS_BODY_ID} className="pb-2" />
-      ) : (
-        <div id={LEADS_BODY_ID}>
-          {/* What a fleet condition is, on the tab that lists them. The line
-              stays over an empty list. */}
-          {tab === 'fleet_condition' && (
-            <div
-              data-testid="leads-fleet-line"
-              className="border-b border-border-faint px-[15px] py-2 text-[12px] text-text-2"
-            >
-              {FLEET_CONDITION_LINE}
-            </div>
-          )}
-          {/* The selection strip and the result line of the last press, held
-              at the top of the strip while the analyst scrolls the list. The
-              strip is the one the other lists render. */}
-          {selectable && (selecting || bulk) && (
-            <div
-              data-testid="leads-bulk-bar"
-              className="sticky top-0 z-20 border-b border-border-faint bg-surface-1 px-[15px] pt-2 shadow-[0_1px_0_rgba(0,0,0,.4)]"
-            >
-              {selecting && (
+              {/* The select-all box stays in view at the left. */}
+              {
                 <SelectionStrip
-                  className="mb-2"
+                  className="!mb-0"
                   selection={{
                     count: sel.count,
                     noun: sel.count === 1 ? 'lead selected' : 'leads selected',
@@ -2350,7 +2305,7 @@ export function LeadsStrip({
                     onClear: sel.clear,
                     actions:
                       bulkActions.length === 0 ? (
-                        <span className="text-[12px] text-dim">
+                        <span className="text-meta text-dim">
                           A lead under a running hunt takes no bulk decision.
                         </span>
                       ) : (
@@ -2358,29 +2313,154 @@ export function LeadsStrip({
                           {bulkActions.map((action) => {
                             const n = leadBulkPlan(action, selectedLeads).act.length;
                             return (
-                              <button
+                              <Button
                                 key={action}
-                                type="button"
+                                variant="secondary"
                                 disabled={bulkBusy || n === 0}
                                 onClick={(e) => openConfirm(action, e.currentTarget)}
                                 title={n === 0 ? BULK_NONE_TITLE[action] : BULK_TITLE[action]}
-                                className="flex items-center gap-1.5 rounded-[7px] border px-[11px] py-1.5 text-[12.5px] font-semibold text-[#cfe0ff] disabled:opacity-50"
-                                style={{ background: 'rgba(75,139,245,.14)', borderColor: 'rgba(75,139,245,.4)' }}
                               >
                                 {`${LEAD_BULK_LABEL[action]} (${n})`}
-                              </button>
+                              </Button>
                             );
                           })}
                         </>
                       ),
                   }}
                 />
-              )}
+              }
               {bulkExcluded && (
-                <div data-testid="leads-bulk-excluded" className="mb-2 text-[12px] text-dim">
+                <div data-testid="leads-bulk-excluded" className="text-meta text-dim">
                   {bulkExcluded}
                 </div>
               )}
+              {bulk && (
+                <LeadBulkResultLine
+                  entry={bulk}
+                  undoBusy={undoBusy}
+                  onUndo={() => {
+                    void runUndo();
+                  }}
+                  onClose={() => setBulk(null)}
+                />
+              )}
+          </div>
+        )}
+        {/* The box selects every lead on the list. A bulk action takes the
+            selected leads. */}
+        {selectable && !collapsed && pickable.length > 0 && (
+          <span data-testid="leads-select-all" className="inline-flex items-center">
+            <Checkbox
+              checked={sel.allVisibleSelected}
+              indeterminate={!sel.allVisibleSelected && sel.someVisibleSelected}
+              onChange={sel.toggleAll}
+              aria-label={`Select the ${plural(pickable.length, 'lead')} on this list`}
+              title="Select every lead on this list. A bulk action takes the selected leads."
+            />
+          </span>
+        )}
+        <SectionHead
+          flush
+          className="min-w-0 flex-1"
+          testId="leads-heading"
+          titleTestId="leads-title"
+          title={
+            <span className="whitespace-nowrap" title={HEADING_TITLE}>
+              {onHost ? `Leads on this ${noun}` : 'Leads'}
+            </span>
+          }
+          note={
+            leads.data ? (
+              <>
+                {countText(tab, totalCount)} · <span data-testid="leads-scope">{tabScope(tab, win?.label ?? null)}</span>
+              </>
+            ) : undefined
+          }
+          open={onToggleCollapsed ? !collapsed : undefined}
+          onToggle={onToggleCollapsed}
+          controls={onToggleCollapsed ? LEADS_BODY_ID : undefined}
+          toggleLabel={onToggleCollapsed ? `${collapsed ? 'Expand' : 'Collapse'} Leads` : undefined}
+          actions={
+            <>
+              {/* The tabs filter a list. A folded section has none, so they go
+                  with it and the count in the heading keeps the tab's own word. */}
+              {!collapsed && (
+                <span className="inline-flex flex-wrap items-center gap-x-1 gap-y-0.5">
+                  {LEAD_TABS.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      aria-pressed={tab === t.id}
+                      onClick={() => setTab(t.id)}
+                      title={pillTitle(t.id, t.title)}
+                      // The one filter chip of the console (seams 2026-12-06, S8).
+                      className={filterChipClass(tab === t.id)}
+                    >
+                      {t.label}
+                      {typeof tabCounts.data?.[t.id] === 'number' && (
+                        // The heading states the count of the active tab in words,
+                        // so its chip keeps the number for a screen reader only
+                        // (review 2026-12-06, hunt-7: one count, once).
+                        <span
+                          data-testid={`leads-tab-count-${t.id}`}
+                          className={
+                            tab === t.id && leads.data ? 'sr-only' : filterChipCountClass(tab === t.id)
+                          }
+                        >
+                          {pillCount(t.id, tabCounts.data[t.id] as number)}
+                        </span>
+                      )}
+                      {/* A pill that reads the page window names it. The
+                          other pills count every age, and a row of bare
+                          numbers mixed the two (review 2026-12-06, hunt-x2). */}
+                      {typeof tabCounts.data?.[t.id] === 'number' && win && WINDOWED_LEAD_TABS.has(t.id) && (
+                        <span
+                          data-testid={`leads-tab-window-${t.id}`}
+                          className={tab === t.id && leads.data ? 'sr-only' : 'text-micro text-faint'}
+                        >
+                          {`· ${windowShort}`}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </span>
+              )}
+              {paramEntity && (
+                <span data-testid="leads-entity-filter" className="inline-flex items-center gap-1">
+                  <DataToken title={`The list shows the leads of ${paramEntityLabel}.`}>Host: {paramEntityLabel}</DataToken>
+                  <Button variant="quiet" size="sm" aria-label="Clear the host filter" onClick={clearEntity} icon={<X size={12} />} />
+                </span>
+              )}
+              {onHost && hostKey && (
+                <NavArrow data-testid="leads-host-link" to={leadsHref(hostKey, entityLabel)}>
+                  open in Hunts
+                </NavArrow>
+              )}
+            </>
+          }
+        />
+        {/* The four state tabs and these counts sum to the All count. */}
+        {!collapsed && ((outsideTabs !== null && outsideTabs > 0) || inCampaign > 0) && (
+          <span className="basis-full text-meta text-dim">
+            {outsideTabs !== null && outsideTabs > 0 && (
+              <span data-testid="leads-queued-note">{leadsQueuedNote(outsideTabs)}</span>
+            )}{' '}
+            {inCampaign > 0 && <span data-testid="leads-campaign-note">{leadsOfCampaignNote(inCampaign)}</span>}
+          </span>
+        )}
+      </div>
+      {collapsed ? (
+        <div id={LEADS_BODY_ID} className="pb-2" />
+      ) : (
+        <div id={LEADS_BODY_ID}>
+          {/* The result line of the last press, in the flow of the list. It
+              shows after a write. The selection strip draws over the head
+              row of the list (see there). */}
+          {selectable && bulk && !selecting && (
+            <div
+              data-testid="leads-bulk-bar"
+              className="sticky top-0 z-20 border-b border-border-faint bg-surface-1 px-4 pt-2"
+            >
               {bulk && (
                 <LeadBulkResultLine
                   entry={bulk}
@@ -2405,55 +2485,82 @@ export function LeadsStrip({
               }}
             />
           )}
-          {!leads.data ? (
-            <div className="px-[15px] py-2.5 text-[12.5px] text-dim">
-              {leads.error ? 'Could not read the leads.' : <LoadingInline>Reading the leads</LoadingInline>}
-            </div>
-          ) : rows.length === 0 ? (
-            // Absence is stated, with the reason it is not an all-clear.
-            <div className="px-[15px] py-2.5 text-[12.5px] text-dim">{EMPTY_STATE[tab]}</div>
+          {!leads.data || (shown.length === 0 && readPending && !leads.error) ? (
+            // The one failed state and the one loading state of every list:
+            // a Retry, and rows of fixed height that hold the place (review
+            // 2026-12-06, objects-x1, shell-x4, hunt-x15). A list with no
+            // row states no empty sentence while its read is pending
+            // (objects-y3).
+            leads.error ? (
+              <div className="p-4">
+                <ErrorState error={leads.error} label="the leads" onRetry={() => setReload((n) => n + 1)} />
+              </div>
+            ) : (
+              <SkeletonRows label="Reading the leads" rows={4} />
+            )
+          ) : shown.length === 0 ? (
+            // Absence is stated, with the reason it is not an all-clear, in
+            // the one empty state of every list (review 2026-12-05, shell-f11).
+            <EmptyState>
+              {(win && windowEmptyText(tab, win.label, tabCounts.data ? closedAnyAgeRef.current : null)) ||
+                EMPTY_STATE[tab]}
+            </EmptyState>
           ) : (
             <>
-              {selectable && (
-                <div
-                  data-testid="leads-select-all"
-                  className="flex items-center gap-2 border-b border-border-faint px-[15px] py-1.5 text-[11.5px] text-dim"
-                >
-                  <Checkbox
-                    checked={sel.allVisibleSelected}
-                    indeterminate={!sel.allVisibleSelected && sel.someVisibleSelected}
-                    onChange={sel.toggleAll}
-                    aria-label={`Select the ${plural(rows.length, 'lead')} on this list`}
-                    title="Select every lead on this list. A bulk action takes the selected leads."
-                  />
-                  <span aria-hidden="true">Select the {plural(rows.length, 'lead')} on this list</span>
-                </div>
-              )}
-              <ul className="divide-y divide-border-faint">
-                {rows.map((lead) => (
+              <ul>
+                {shown.map(({ lead, receipt }) => (
                   <LeadRow
                     key={lead.id}
                     lead={lead}
                     autoHunt={autoHunt}
                     onChanged={() => setReload((n) => n + 1)}
                     selectable={selectable}
-                    selected={sel.isSelected(String(lead.id))}
+                    selected={!receipt && sel.isSelected(String(lead.id))}
                     onToggleSelect={() => sel.toggle(String(lead.id))}
+                    receipt={receipt}
+                    onDismissed={(reason) => dismissedHere(lead, reason)}
+                    onReopened={() => reopenedHere(lead.id)}
+                    onClosed={() => closedHere(lead)}
+                    onRowReopened={() => rowReopenedHere(lead)}
+                    onRedismissed={() => redismissedHere(lead.id)}
+                    active={rowKeys && lead.id === focusedId}
+                    // Each row that waits on a decision holds its primary,
+                    // as on Needs you. The keyboard place is the accent rail
+                    // of the row, never the fill of a button (review
+                    // 2026-12-06, hunt-w4, shell-w8, LEAD RULING).
+                    emphasis={!receipt}
+                    command={command && command.id === lead.id ? command : null}
                   />
                 ))}
               </ul>
               {totalCount > rows.length && (
                 <div
                   data-testid="leads-capped"
-                  className="border-t border-border-faint px-[15px] py-2 text-[11.5px] text-faint"
+                  className="border-t border-border-faint px-4 py-2 text-meta text-faint"
                 >
                   The list shows the newest {rows.length} of {plural(totalCount, 'lead')}.
                 </div>
               )}
             </>
           )}
+          {/* What a fleet condition is, under the list of the tab: it stood
+              before the empty sentence (review 2026-12-06, hunt-x7). The line
+              stays over an empty list. */}
+          {tab === 'fleet_condition' && (
+            <div
+              data-testid="leads-fleet-line"
+              className="border-t border-border-faint px-4 py-2 text-meta text-text-2"
+            >
+              {FLEET_CONDITION_LINE}
+            </div>
+          )}
         </div>
       )}
+      {/* What a lead is, the four states and who starts a hunt, behind one
+          closed disclosure at the end of the list (dogfood 2026-11-17, N8).
+          No explainer comes before the first row (review 2026-12-05,
+          hunt-15). The disclosure stays while the section is folded. */}
+      <HowLeadsWork autoHunt={autoHunt} rowKeys={rowKeys} className="border-t border-border-2 px-4 py-2" />
     </div>
   );
 }

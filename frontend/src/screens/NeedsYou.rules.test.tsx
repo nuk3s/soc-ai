@@ -101,9 +101,9 @@ describe('Needs you: the rules with open false positives', () => {
     mount();
     const headings = await screen.findAllByTestId('needs-you-group-heading');
     expect(headings.map((h) => h.textContent)).toEqual([
-      'Other investigations · 1',
-      'Rules with open false positives · 1',
-      'Alert groups with no verdict · 9',
+      'Other investigations',
+      'Rules with open false positives',
+      'Alert groups with no verdict',
     ]);
     expect(screen.getByTestId('needs-you-scope')).toHaveTextContent(
       'other investigations, rules with open false positives, then alert groups.',
@@ -113,7 +113,9 @@ describe('Needs you: the rules with open false positives', () => {
   it('prepares the row of a rule with the facts of the decision', async () => {
     mount();
     const row = (await screen.findAllByTestId('needs-you-item')).find((r) => r.dataset.type === 'rule')!;
-    expect(within(row).getByTestId('needs-you-item-type')).toHaveTextContent('Rule');
+    // The group heading names the type (finding queue-6).
+    expect(within(row).queryByTestId('needs-you-item-type')).toBeNull();
+    expect(row.closest('section[data-group]')).toHaveAttribute('data-group', 'rule');
     expect(within(row).getByTestId('needs-you-item-title')).toHaveTextContent('ET POLICY Example TLS client');
     // The marks lead: the verdict with the median confidence, and the severity.
     const marks = within(row).getByTestId('needs-you-item-marks');
@@ -134,11 +136,17 @@ describe('Needs you: the rules with open false positives', () => {
     expect(within(row).getAllByTestId('needs-you-machine')).toHaveLength(2);
     expect(within(row).getByTestId('needs-you-machines-more')).toHaveTextContent('3 more machines');
     expect(within(row).getByTestId('needs-you-item-detail')).toHaveTextContent('The rule is high stakes.');
-    expect(within(row).getByTestId('needs-you-item-action')).toHaveTextContent(
-      'Decide on the rule. The rule page states what each decision writes before the press.',
-    );
+    // The step is the link to the rule page, and its hover text states the
+    // writes. The row names no button that it does not hold (finding queue-4).
+    const step = within(row).getByTestId('needs-you-item-action');
+    expect(step).toHaveTextContent('Decide on the rule');
+    expect(step).toHaveAttribute('title', 'The rule page states what each decision writes before the press.');
+    expect(step).toHaveAttribute('href', RULE.href);
+    // The step is the primary control of the row (decide-w9).
+    expect(step).toHaveAttribute('data-variant', 'primary');
     expect(within(row).getByTestId('needs-you-item-age')).toHaveTextContent('Waits for 44 days');
-    const link = within(row).getByRole('link', { name: /Open the rule/ });
+    // The headline is the link to the rule.
+    const link = within(row).getByRole('link', { name: 'ET POLICY Example TLS client' });
     expect(link).toHaveAttribute('href', RULE.href);
   });
 

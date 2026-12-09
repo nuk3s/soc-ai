@@ -98,7 +98,7 @@ FINDING_RERUN_HINT = "Use Re-run on the investigation of the finding."
 # The same refusal for the run of a promoted lead. The console has no re-run
 # of a lead run, and Resolve in chat is on the investigation page.
 LEAD_NO_RERUN_HINT = (
-    "Request more info does not apply to a promoted lead. "
+    '"Investigate again with these questions" does not apply to a promoted lead. '
     "Use Resolve in chat to settle the verdict."
 )
 

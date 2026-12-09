@@ -118,9 +118,14 @@ function mount() {
   );
 }
 
+const FINDING_CARD = '[id^="hunt-finding-"]';
+
+/** The card of a finding. The map of the hunt names each finding in a node
+ *  inside a panel too, and the map draws its nodes in a later render. The
+ *  card has the id of a finding card, so the map never answers. */
 function card(title: string): HTMLElement {
-  const heading = screen.getAllByText(title).find((el) => el.closest('.rounded-card'));
-  const el = heading?.closest('.rounded-card') as HTMLElement | null;
+  const heading = screen.getAllByText(title).find((el) => el.closest(FINDING_CARD));
+  const el = heading?.closest(FINDING_CARD) as HTMLElement | null;
   if (!el) throw new Error(`no card for ${title}`);
   return el;
 }
@@ -142,6 +147,10 @@ describe('HuntDetail findings, investigated by the hunt', () => {
     const tp = within(card(confirmed.title)).getByTestId('finding-investigation');
     expect(within(tp).getByTestId('finding-verdict').textContent).toContain('True positive');
     expect(within(tp).getByTestId('finding-verdict').textContent).toContain('0.86');
+    // The state chip of the console: a wash and no border (review
+    // 2026-12-06, hunt-x10).
+    expect(within(tp).getByTestId('finding-verdict').getAttribute('data-tone')).toBe('threat');
+    expect(within(tp).getByTestId('finding-verdict').className).not.toMatch(/\bborder\b/);
     expect(within(tp).getByTestId('finding-confidence').textContent).toBe('High confidence');
     expect(within(tp).getByTestId('finding-pending-actions').textContent).toBe('2 actions wait');
     expect(within(tp).getByTestId('finding-investigation-link').getAttribute('href')).toBe(

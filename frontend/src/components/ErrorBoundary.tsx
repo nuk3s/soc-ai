@@ -29,19 +29,19 @@ export class ErrorBoundary extends Component<Props, State> {
     if (!this.state.error) return this.props.children;
     return (
       <div className="flex min-h-[50vh] items-center justify-center px-4">
-        <div className="flex max-w-[440px] flex-col items-center gap-2 rounded-card border border-[rgba(240,68,56,.3)] bg-[rgba(240,68,56,.05)] px-6 py-8 text-center">
+        <div className="flex max-w-[440px] flex-col items-center gap-2 rounded-panel border border-[rgba(240,68,56,.3)] bg-[rgba(240,68,56,.05)] px-6 py-8 text-center">
           <span className="text-danger">
             <AlertTriangle size={20} />
           </span>
-          <div className="text-[13.5px] font-semibold text-text">
+          <div className="text-body font-semibold text-text">
             This page could not load
           </div>
-          <div className="break-words font-mono text-[11.5px] text-faint">
+          <div className="break-words font-mono text-meta text-faint">
             {this.state.error.message}
           </div>
           <button
             onClick={() => window.location.reload()}
-            className="mt-1 rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-[12px] font-semibold text-text hover:border-accent"
+            className="mt-1 rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-meta font-semibold text-text hover:border-accent"
           >
             Reload
           </button>

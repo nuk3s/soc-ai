@@ -9,6 +9,9 @@ follows [Semantic Versioning](https://semver.org/) from 1.0 onward.
 
 ## Highlights
 
+- **1.6.1**: The bugfix and polish release. The console has one design system. A decision leaves a
+  receipt with an undo in its row, a list returns to its place after Back, and each count states
+  its window. See the [1.6.1 release notes](../releases/1.6.1.md).
 - **1.6.0**: The operator workflow release. soc-ai records each grid gap and shows it on the
   Dashboard, Alerts, Hunts and host pages. The sweeps do not score the hours of a gap. The operator
   acts on waiting actions from the Investigations list and on many leads with one press. One rule

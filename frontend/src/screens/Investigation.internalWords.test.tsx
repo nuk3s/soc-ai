@@ -113,9 +113,9 @@ describe('the report page holds no internal word', () => {
     expect(screen.getByTestId('oracle-no-answer').textContent).toContain(
       'The Oracle gave no answer. The Oracle route hit a usage limit.',
     );
-    expect(screen.getByTestId('promoted-finding').textContent).toContain(
-      'Finding 1: Inbound TCP probe from a listed address',
-    );
+    // The brief title holds the title of the finding (system-5).
+    // The Why line names the finding, the hunt and its lead (review N3).
+    expect(screen.getByTestId('promoted-line').textContent).toContain('Finding 1 from the hunt of lead 53.');
   });
 
   it('control: a depth that is not the default keeps its chip', () => {

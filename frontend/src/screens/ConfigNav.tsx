@@ -7,6 +7,8 @@
 // copyable deep-link.
 // ---------------------------------------------------------------------------
 
+import { parentTitle } from '../lib/configLayout';
+
 interface ConfigNavChild {
   id: string;
   label: string;
@@ -36,7 +38,7 @@ export function ConfigNav({ groups, activeId, onNavigate }: ConfigNavProps) {
 
   return (
     <nav data-tour="settings-sections" className="sticky top-5 flex max-h-[calc(100vh-40px)] flex-col gap-0.5 overflow-y-auto pr-1">
-      <div className="px-2 pb-1.5 text-[10.5px] font-semibold uppercase tracking-[.07em] text-faint">
+      <div className="px-2 pb-1.5 text-meta font-semibold text-faint">
         Sections
       </div>
       {groups.map((g) => {
@@ -51,10 +53,13 @@ export function ConfigNav({ groups, activeId, onNavigate }: ConfigNavProps) {
                 e.preventDefault();
                 if (first) go(first.id);
               }}
-              className="mt-2.5 rounded-control px-[9px] py-[4px] text-[11px] font-bold uppercase tracking-[.06em] first:mt-0 hover:bg-surface-3"
-              style={{ color: parentActive ? '#c8cfda' : '#6b7484' }}
+              className="mt-2.5 rounded-control px-2 py-1 text-meta font-semibold first:mt-0 hover:bg-surface-3"
+              // A group head that is not active is `faint`, 5.4 to 1 on the
+              // panel. The verdict token held 4.1 to 1 at 12 px, and a verdict
+              // color has no job in the nav (review 2026-12-06, shell-r5).
+              style={{ color: parentActive ? 'rgb(var(--text-2))' : 'rgb(var(--faint))' }}
             >
-              {g.label}
+              {parentTitle(g.label)}
             </a>
             {g.children.map((s) => {
               const active = s.id === activeId;
@@ -66,10 +71,10 @@ export function ConfigNav({ groups, activeId, onNavigate }: ConfigNavProps) {
                     e.preventDefault();
                     go(s.id);
                   }}
-                  className="rounded-control py-[5px] pl-[18px] pr-[9px] text-[12.5px] font-medium hover:bg-surface-3"
+                  className="rounded-control py-1 pl-4 pr-2 text-body font-medium hover:bg-surface-3"
                   style={{
-                    background: active ? '#11161e' : 'transparent',
-                    color: active ? '#e6e9ef' : '#8b94a3',
+                    background: active ? 'rgb(var(--surface-3))' : 'transparent',
+                    color: active ? 'rgb(var(--text))' : 'rgb(var(--dim))',
                   }}
                 >
                   {s.label}
@@ -100,7 +105,7 @@ export function ConfigNavSelect({ groups, activeId, onNavigate }: ConfigNavProps
   return (
     <label
       id="config-jump-bar"
-      className="sticky top-0 z-10 mb-4 flex items-center gap-2 bg-bg/95 py-2 text-[11px] font-semibold uppercase tracking-[.06em] text-faint backdrop-blur lg:hidden"
+      className="sticky top-0 z-10 mb-4 flex items-center gap-2 bg-bg/95 py-2 text-meta font-semibold text-faint backdrop-blur lg:hidden"
     >
       Jump to section
       <select
@@ -108,7 +113,7 @@ export function ConfigNavSelect({ groups, activeId, onNavigate }: ConfigNavProps
         onChange={(e) => {
           if (e.target.value) goToSection(e.target.value, onNavigate);
         }}
-        className="min-w-0 flex-1 rounded-control border border-border-input bg-bg px-2.5 py-1.5 text-[12.5px] font-normal normal-case tracking-normal text-text outline-none focus:border-accent"
+        className="min-w-0 flex-1 rounded-control border border-border-input bg-bg px-2.5 py-1.5 text-body font-normal normal-case tracking-normal text-text outline-none focus:border-accent"
       >
         <option value="" disabled>
           Choose a section

@@ -42,7 +42,11 @@ const retired = (text: string) => RETIRED.test(text);
 const INVESTIGATION_FILES = [
   './screens/Investigation.tsx',
   './screens/Investigations.tsx',
-  './screens/Dashboard.tsx',
+  './screens/NeedsYou.tsx',
+  './components/status/OperatorPanels.tsx',
+  './components/queue/SituationStrip.tsx',
+  './components/queue/QueueTimeline.tsx',
+  './components/AlertOutcomes.tsx',
   './screens/Alerts.tsx',
   './screens/OracleShadowTally.tsx',
   './components/AuthorizedActivityDialog.tsx',
@@ -52,6 +56,7 @@ const INVESTIGATION_FILES = [
   './lib/runFailure.ts',
   './lib/citations.ts',
   './lib/flowSteps.ts',
+  './lib/huntBrief.ts',
   './lib/labels.ts',
   './lib/demo.tsx',
 ];

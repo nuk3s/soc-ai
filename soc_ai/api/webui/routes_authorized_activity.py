@@ -160,6 +160,19 @@ class AuthorizedRevokeIn(BaseModel):
     reason: str = Field(min_length=1, max_length=512)
 
 
+class AuthorizedPartyOut(BaseModel):
+    """One listed machine of a campaign record.
+
+    ``role`` is ``actor`` or ``target``. ``name`` and ``addresses`` are what
+    the Hosts data held at the decision.
+    """
+
+    machine_key: str
+    role: str
+    name: str | None = None
+    addresses: list[str] = Field(default_factory=list)
+
+
 class AuthorizedActivityOut(BaseModel):
     """One authorized activity record, as the card shows it.
 
@@ -168,6 +181,11 @@ class AuthorizedActivityOut(BaseModel):
     counts the earlier runs the analyst applied it to. Times are ISO UTC.
     ``runs_returned`` is set on the answer of a revoke: the count of the runs
     that went back to normal handling.
+
+    A campaign record states ``campaign_id`` and ``parties``, the listed
+    machines of the campaign. Its ``sources`` and ``rule_names`` are empty
+    and its ``target`` has an empty address. A record of the rule-list form
+    states a null ``campaign_id`` and no party.
     """
 
     id: int
@@ -194,6 +212,8 @@ class AuthorizedActivityOut(BaseModel):
     # window. The list opens on 24 hours without a window in the link.
     runs_href: str = ""
     runs_returned: int | None = None
+    campaign_id: int | None = None
+    parties: list[AuthorizedPartyOut] = Field(default_factory=list)
 
 
 class AuthorizedActivityListOut(BaseModel):
@@ -242,6 +262,16 @@ def _out(row: AuthorizedActivity, count: store.RunCount | None = None) -> Author
         runs_total=runs.total,
         last_match_at=_iso_utc(runs.last_at) if runs.last_at is not None else None,
         runs_href=f"/investigations?authorization={scope.id}&range=all",
+        campaign_id=scope.campaign_id,
+        parties=[
+            AuthorizedPartyOut(
+                machine_key=party.machine_key,
+                role=party.role,
+                name=party.name,
+                addresses=list(party.addresses),
+            )
+            for party in scope.parties
+        ],
     )
 
 

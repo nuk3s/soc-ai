@@ -5,7 +5,7 @@
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
-import { eventsFacts, gridReadWords } from '../../lib/campaignWords';
+import { eventsFactRows, factText, gridReadWords } from '../../lib/campaignWords';
 import { EVENTS, HOST_CAMPAIGNS, THREAT_CAMPAIGN } from '../../test/campaign';
 import { campaignCountWords } from '../ConfirmedThreats';
 import { HostCampaigns } from './HostCampaigns';
@@ -18,8 +18,8 @@ describe('the stored alert count of a campaign', () => {
     expect(campaignCountWords({ ...THREAT_CAMPAIGN, alerts: 1104, alertsBehind: true, alertsReadAt: READ })).toBe(
       '1,104 alerts at the grid read of 2026-11-18 12:40 UTC',
     );
-    expect(eventsFacts({ ...EVENTS, alerts: 1104, behind: true, readAt: READ })).toMatch(
-      /^1,104 alerts of 3 confirmed rules at the grid read of 2026-11-18 12:40 UTC\. /,
+    expect(factText(eventsFactRows({ ...EVENTS, alerts: 1104, behind: true, readAt: READ })[0])).toBe(
+      '1,104 alerts of 3 rules at the grid read of 2026-11-18 12:40 UTC',
     );
   });
 
@@ -29,7 +29,7 @@ describe('the stored alert count of a campaign', () => {
     expect(campaignCountWords({ ...THREAT_CAMPAIGN, alerts: 1118, alertsBehind: false, alertsReadAt: READ })).toBe(
       '1,118 alerts',
     );
-    expect(eventsFacts({ ...EVENTS, behind: false })).not.toContain('grid read');
+    expect(eventsFactRows({ ...EVENTS, behind: false }).map(factText).join(' ')).not.toContain('grid read');
   });
 
   it('states the read on the host page', () => {
@@ -38,6 +38,9 @@ describe('the stored alert count of a campaign', () => {
         <HostCampaigns campaigns={[{ ...HOST_CAMPAIGNS[0], alertsBehind: true, alertsReadAt: READ }]} />
       </MemoryRouter>,
     );
-    expect(screen.getByTestId('host-campaign-alerts')).toHaveTextContent('47 alerts at the grid read of 2026-11-18 12:40 UTC');
+    // The time of the read is in the hover, as on the list row (walk 3, objects-x4).
+    const count = screen.getByTestId('host-campaign-alerts');
+    expect(count.textContent).toBe('47 alerts');
+    expect(count.getAttribute('title')).toContain('The grid read is from 2026-11-18 12:40 UTC.');
   });
 });

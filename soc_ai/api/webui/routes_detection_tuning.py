@@ -354,9 +354,13 @@ async def create_detection_override(
     dependencies=[Depends(require_admin_api)],
 )
 async def remove_detection_override(request: Request, override_id: int) -> dict[str, bool]:
-    """Un-mute: deactivate an override (kept for audit). 404 if not active."""
+    """Un-mute: deactivate an override (kept for audit). 404 if not active.
+
+    The unmute is one line of the decisions of the rule, with the person.
+    """
+    by = await identify_caller(request)
     async with request.app.state.db_sessionmaker() as db:
-        ok = await override_svc.deactivate(db, override_id)
+        ok = await override_svc.deactivate(db, override_id, by=by)
     if not ok:
         raise HTTPException(
             status_code=404,

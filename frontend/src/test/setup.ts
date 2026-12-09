@@ -11,6 +11,20 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, configure } from '@testing-library/react';
 import { afterEach, beforeEach, vi } from 'vitest';
 
+// The console runs React Router 7 with `useTransitions={false}` (src/main.tsx),
+// so a location update is synchronous as it was in React Router 6. Every
+// MemoryRouter of the tests gets the same setting, so a test sees the router
+// that the console runs. A test file that mocks react-router-dom itself and
+// spreads importOriginal gets the plain MemoryRouter.
+vi.mock('react-router-dom', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react-router-dom')>();
+  const { createElement } = await import('react');
+  function MemoryRouter(props: Parameters<typeof actual.MemoryRouter>[0]) {
+    return createElement(actual.MemoryRouter, { useTransitions: false, ...props });
+  }
+  return { ...actual, MemoryRouter };
+});
+
 // findBy*/waitFor default to 1000ms, which a loaded run can miss on a single
 // state hop. 5s is the working bound; it MUST stay below vite.config.ts's
 // testTimeout (15s) with margin. When the two were equal the runner killed the
@@ -46,4 +60,13 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  // The receipts of Needs you last for the browser session
+  // (lib/sessionReceipts.ts). One test file is one session, so a receipt of
+  // one test showed in the fold of the next test. A test file that runs in
+  // node has no storage.
+  if (typeof sessionStorage === 'undefined') return;
+  for (let i = sessionStorage.length - 1; i >= 0; i--) {
+    const k = sessionStorage.key(i);
+    if (k?.startsWith('soc-ai.needsYou.decided.')) sessionStorage.removeItem(k);
+  }
 });

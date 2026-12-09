@@ -331,3 +331,20 @@ def test_a_basis_that_soc_ai_cannot_read_covers_nothing() -> None:
     # A negative control: the same campaign stays covered.
     assert decisions.reopen_cause(basis, now, "attempt", ["agent:a1", "ip:t1"]) is None
     assert decisions.reopen_cause(basis, now, "reconnaissance", ["ip:t1"]) is None
+
+
+def test_only_a_close_as_a_false_positive_gives_its_time() -> None:
+    at = utcnow()
+
+    def view(type_: str, reason: str | None) -> decisions.DecisionView:
+        return decisions.DecisionView(type=type_, reason=reason, note=None, by="admin", at=at)
+
+    assert decisions.REASONS[decisions.REASON_FALSE_POSITIVE] == "False positive"
+    assert decisions.false_positive_at(view("closed", "false_positive")) == at
+    # The negative controls: the three other reasons, the other decisions and
+    # no decision give no time, so their bottom line reads as before.
+    for reason in ("handled_outside", "accepted_risk", "test_over"):
+        assert decisions.false_positive_at(view("closed", reason)) is None
+    assert decisions.false_positive_at(view("authorized", None)) is None
+    assert decisions.false_positive_at(view("case", None)) is None
+    assert decisions.false_positive_at(None) is None

@@ -239,3 +239,60 @@ async def test_an_empty_window_states_no_hunt_finding_investigation(
         report = await usage_report(db, days=1)
     await engine.dispose()
     assert "hunt findings investigated: 0" in format_usage(report)
+
+
+async def test_a_hunt_that_cannot_determine_counts_as_no_answer(
+    settings_kratos: Settings,
+) -> None:
+    """The hunt page reads "No answer" for the hunt, and the usage table reads
+    the same outcome (owner decision 2026-11-23)."""
+    engine = make_engine(settings_kratos)
+    await run_migrations(engine)
+    maker = make_sessionmaker(engine)
+    now = utcnow()
+    observation = {"title": "DNS lookups", "category": "observation"}
+    threat = {"title": "Beacon to 203.0.113.9", "category": "threat"}
+    undecided = (
+        "I cannot determine whether any internal host reached a new external service, because "
+        "the grid holds no external traffic in the week."
+    )
+    cases: tuple[tuple[str, list[dict[str, str]], str, int, str | None], ...] = (
+        ("hna", [observation], undecided, 0, None),
+        # Negative controls: an answer with a later caveat, and a threat.
+        (
+            "hok",
+            [observation],
+            "No malicious indication. I cannot determine whether SMB ran.",
+            0,
+            None,
+        ),
+        ("hthreat", [threat], undecided, 1, None),
+        # The field of the report (design 2026-11-24).
+        ("hsus", [observation], "Suspicious. DNS lookups to a new domain.", 0, "suspicious"),
+        ("hcnd", [observation], "No malicious indication.", 0, "cannot_determine"),
+    )
+    async with maker() as db:
+        for hunt_id, findings, narrative, threats, assessment in cases:
+            report: dict[str, Any] = {"findings": findings, "narrative": narrative}
+            if assessment is not None:
+                report["assessment"] = assessment
+            db.add(
+                Hunt(
+                    id=hunt_id,
+                    objective="look",
+                    kind="chat",
+                    starter="analyst",
+                    status="complete",
+                    narrative=narrative,
+                    report=report,
+                    created_at=now - timedelta(hours=1),
+                    finished_at=now - timedelta(minutes=50),
+                    threat_findings_count=threats,
+                )
+            )
+        await db.commit()
+    async with maker() as db:
+        report = await usage_report(db, days=7)
+    await engine.dispose()
+    hunt = next(e for e in report.entries if e.entry == "Hunt, analyst")
+    assert hunt.outcomes == {"no answer": 2, "no threat": 1, "suspicious": 1, "threat": 1}

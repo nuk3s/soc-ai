@@ -130,7 +130,7 @@ describe('Operate escalation-ledger panel', () => {
     // total would report a ledger with two hundred stuck alerts as a pair.
     const chip = await screen.findByText(/214 unsettled/);
     expect(chip).toHaveTextContent(/2 oldest shown/);
-    expect(chip.getAttribute('title') ?? '').toMatch(/214 claims are open/i);
+    expect(chip.closest('[title]')?.getAttribute('title') ?? '').toMatch(/214 claims are open/i);
   });
 
   it('does not claim a cut list when the list is the whole ledger', async () => {

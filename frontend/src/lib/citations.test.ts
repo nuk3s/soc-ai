@@ -7,7 +7,7 @@ describe('fieldChipLabel', () => {
   it('names a field in words with a short value', () => {
     expect(fieldChipLabel('community_id_events.0.zeek_http_status', '200')).toBe('HTTP status 200');
     expect(fieldChipLabel('alert.rule_metadata.signature_severity', 'Informational')).toBe(
-      'Rule metadata severity Informational',
+      'Rule severity Informational',
     );
   });
 

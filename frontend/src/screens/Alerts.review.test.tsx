@@ -489,7 +489,7 @@ describe('F62 — sidebar highlights Investigations on its detail routes', () =>
     );
     expect(activeBg('Hosts')).not.toBe('transparent');
     expect(activeBg('Investigations')).toBe('transparent');
-    expect(activeBg('Dashboard')).toBe('transparent');
+    expect(activeBg('Needs you')).toBe('transparent');
   });
 
   it('lights "Investigations" on an /investigation/:id permalink', () => {

@@ -91,7 +91,7 @@ BASE="http://127.0.0.1:$APP_PORT" OUT="$SHOTS" MANIFEST="$WORK/manifest.json" \
 if [[ "${1:-}" == "--install" ]]; then
   echo "== installing into docs/img =="
   for f in screenshot-alerts screenshot-investigation screenshot-investigations \
-           screenshot-dashboard screenshot-hunt; do
+           screenshot-needs-you screenshot-hunt; do
     if [[ -f "$SHOTS/$f.png" ]]; then
       cp "$SHOTS/$f.png" "$REPO/docs/img/$f.png"
       echo "  installed docs/img/$f.png"

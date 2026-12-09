@@ -39,14 +39,15 @@ export function crumbFor(pathname: string, search = ''): Crumb {
   const [, first = '', second] = pathname.split('/');
   const record = second ? decodeURIComponent(second) : undefined;
   switch (first) {
-    case 'dashboard':
-      return { crumb: 'Dashboard' };
     case 'alerts':
       return { crumb: 'Alerts' };
     case 'investigations':
       return { crumb: 'Investigations' };
+    // The crumb names the list, as on every other object page. The
+    // investigation page names its record with `setCrumbName` (review
+    // 2026-12-05, shell-f4: the top bar read "Investigation / <ULID>").
     case 'investigation':
-      return { crumb: 'Investigation', crumb2: record };
+      return { crumb: 'Investigations', crumb2: record };
     case 'hunts':
       return record ? { crumb: 'Hunts', crumb2: record } : { crumb: 'Hunts' };
     // A lead lives on the Hunts page, so its breadcrumb starts there.
@@ -67,8 +68,10 @@ export function crumbFor(pathname: string, search = ''): Crumb {
     }
     case 'notifications':
       return { crumb: 'Notifications' };
+    // The rule page names its type, as each other object page names its
+    // object (walk 4, 2026-12-07, shell-y11).
     case 'needs-you':
-      return { crumb: 'Needs you' };
+      return second === 'rule' ? { crumb: 'Needs you', crumb2: 'Rule' } : { crumb: 'Needs you' };
     case 'operate':
       return { crumb: 'Status' };
     case 'backtest':
@@ -77,9 +80,31 @@ export function crumbFor(pathname: string, search = ''): Crumb {
       return { crumb: 'Runbooks' };
     case 'config':
       return { crumb: 'Settings' };
-    default:
+    // The root and the old Dashboard address lead to Needs you.
+    case '':
+    case 'dashboard':
       return { crumb: '' };
+    // An address that is no page. The top bar read nothing at its left, and
+    // every other page names itself there (review 2026-12-06, round 4).
+    default:
+      return { crumb: NO_PAGE_CRUMB };
   }
+}
+
+/** The breadcrumb of an address that is no page of the console. */
+export const NO_PAGE_CRUMB = 'No page';
+
+/**
+ * Whether the page of a path reports the name of its record to the top bar
+ * (`setCrumbName`): an investigation, a hunt, a campaign and a host. While
+ * such a page shows its skeleton, the top bar shows a dim bar in place of
+ * the raw id (review 2026-12-06, shell-w2). A lead and an entity page take
+ * the name from the route ("Lead 23", the address), so the top bar shows it
+ * at once.
+ */
+export function crumbNameFromPage(pathname: string): boolean {
+  const [, first = '', second] = pathname.split('/');
+  return !!second && ['investigation', 'hunts', 'campaigns', 'hosts'].includes(first);
 }
 
 /** The words a back link uses for a path: "Alerts", "Hunt", "Lead 18". */
@@ -88,9 +113,11 @@ export function pageLabel(path: string): string {
   const search = path.includes('?') ? path.slice(path.indexOf('?')).split('#', 1)[0] : '';
   const { crumb, crumb2 } = crumbFor(pathname, search);
   if (pathname.startsWith('/leads/') && crumb2) return crumb2;
+  if (pathname.startsWith('/investigation/')) return 'Investigation';
   if (pathname.startsWith('/hunts/')) return 'Hunt';
   if (pathname.startsWith('/campaigns/')) return 'Campaign';
   if (pathname.startsWith('/entity/') && entityHint(search)) return crumb;
   if (pathname.startsWith('/hosts/') || pathname.startsWith('/entity/')) return 'Host';
-  return crumb;
+  // An address that is no page is no place to return to.
+  return crumb === NO_PAGE_CRUMB ? '' : crumb;
 }

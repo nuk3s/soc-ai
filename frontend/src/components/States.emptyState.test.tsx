@@ -32,3 +32,32 @@ describe('EmptyState', () => {
     expect(container.querySelectorAll('div').length).toBeLessThanOrEqual(3);
   });
 });
+
+// One form and one place on every list (review 2026-12-05, shell-f11). The
+// lists showed four forms: a centred line in a box, a left row, a centred
+// line with an accent button, and a centred line in an empty table.
+describe('EmptyState: one form on every list', () => {
+  it('is the first row of the list body: at the left, with the row padding, in dim text', () => {
+    const { container } = render(<EmptyState>No investigation matches the search in the last 7 days.</EmptyState>);
+    const root = container.firstElementChild as HTMLElement;
+    const cls = root.className.split(/\s+/);
+    for (const c of ['px-4', 'py-3', 'text-body', 'text-dim', 'items-start']) expect(cls).toContain(c);
+    // NEGATIVE CONTROL: the centred forms.
+    expect(cls.some((c) => c === 'text-center' || c === 'items-center' || c.startsWith('py-10'))).toBe(false);
+    expect(root.querySelector('.mx-auto')).toBeNull();
+  });
+
+  const SOURCES = import.meta.glob<string>(
+    ['../screens/Campaigns.tsx', '../screens/Investigations.tsx', '../screens/Hunts.tsx', '../screens/Alerts.tsx', './LeadsStrip.tsx'],
+    { query: '?raw', import: 'default', eager: true },
+  );
+
+  it.each(Object.keys(SOURCES))('%s states an empty list with the shared EmptyState', (path) => {
+    const src = SOURCES[path];
+    expect(src).toContain('<EmptyState');
+    // NEGATIVE CONTROL: the hand-made centred empty line and the accent
+    // widen button of the lists before the fix.
+    expect(src).not.toContain('px-4 py-10 text-center');
+    expect(src).not.toContain('border border-accent bg-accent/10 px-3.5 py-1.5');
+  });
+});

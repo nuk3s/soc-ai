@@ -35,14 +35,16 @@ from soc_ai.agent.gates import (
     impact_change_from_audit,
     impact_change_line,
 )
+from soc_ai.agent.orchestrator import _first_line_fields
 from soc_ai.agent.triage import TriageReport
 from soc_ai.api.webui.routes_hunts import promoted_finding_out
 from soc_ai.config import Settings
 from soc_ai.main import create_app
 from soc_ai.oracle.client import ORACLE_SYSTEM_PROMPT, OracleVerdict, _verdict_to_report
-from soc_ai.so_client.models import SoAlert
+from soc_ai.so_client.models import RuleMetadata, SoAlert
 from soc_ai.store import first_line
 from soc_ai.store import investigations as inv_svc
+from soc_ai.store import relay as relay_rule
 from soc_ai.store.db import make_engine, make_sessionmaker, run_migrations
 from soc_ai.store.models import (
     HostDossier,
@@ -920,3 +922,185 @@ def test_the_verdict_order_puts_the_impact_first_inside_the_true_positives(
 
     res = client.get("/api/v1/investigations", params={"sort": "severity"})
     assert res.status_code == 422
+
+
+# ── The relay of a name lookup ─────────────────────────────────────────────
+#
+# Production built two campaigns against the internal DNS server. Each rested
+# on name lookups from a client to the server on port 53. The server relays a
+# lookup: the far end of the lookup is the queried name. The addresses here
+# are placeholders of the same shape.
+
+CLIENT, RESOLVER, GATEWAY = "10.40.60.129", "10.20.0.22", "10.20.0.1"
+PUBLIC_RESOLVER = "8.8.8.8"
+QUERIED = "html-load.cc"
+
+
+@pytest.mark.parametrize(
+    ("port", "address", "attack_class", "relay"),
+    [
+        (53, RESOLVER, "", True),
+        (53, RESOLVER, "post_compromise", True),
+        (53, RESOLVER, "finding", True),
+        (53, RESOLVER, "informational_visibility", True),
+        # The detection names the DNS service itself as the object.
+        (53, RESOLVER, "recon", False),
+        (53, RESOLVER, "exploit_attempt", False),
+        (445, RESOLVER, "", False),
+        (None, RESOLVER, "", False),
+        (53, PUBLIC_RESOLVER, "", False),
+        (53, None, "", False),
+    ],
+)
+def test_the_relay_rule_reads_the_port_the_address_and_the_class(
+    port: int | None, address: str | None, attack_class: str, relay: bool
+) -> None:
+    assert relay_rule.is_relay(port, address, attack_class) is relay
+
+
+def test_a_lookup_alert_has_the_client_as_its_source_and_no_target() -> None:
+    assert first_line.alert_ends(CLIENT, RESOLVER, None, port=53) == (CLIENT, None)
+    assert first_line.relay_via(CLIENT, RESOLVER, 53) == RESOLVER
+    trojan = first_line.alert_ends(GATEWAY, RESOLVER, None, port=53, attack_class="post_compromise")
+    assert trojan == (GATEWAY, None)
+
+
+@pytest.mark.parametrize("attack_class", ["exploit_attempt", "recon"])
+def test_an_attack_on_the_dns_service_keeps_the_server_as_the_target(attack_class: str) -> None:
+    ends = first_line.alert_ends(CLIENT, RESOLVER, None, port=53, attack_class=attack_class)
+    assert ends == (CLIENT, RESOLVER)
+    assert first_line.relay_via(CLIENT, RESOLVER, 53, attack_class=attack_class) is None
+
+
+def test_an_alert_on_another_port_or_to_an_external_resolver_is_unchanged() -> None:
+    assert first_line.alert_ends(CLIENT, RESOLVER, None, port=445) == (CLIENT, RESOLVER)
+    assert first_line.alert_ends(CLIENT, PUBLIC_RESOLVER, None, port=53) == (
+        CLIENT,
+        PUBLIC_RESOLVER,
+    )
+    assert first_line.relay_via(CLIENT, PUBLIC_RESOLVER, 53) is None
+
+
+def test_a_lookup_finding_on_the_client_has_the_client_as_its_source() -> None:
+    """Before the relay rule the server was the attacker of the client."""
+    assert first_line.finding_ends(CLIENT, RESOLVER, [CLIENT], port=53) == (CLIENT, None)
+    assert first_line.finding_ends(CLIENT, RESOLVER, [CLIENT, RESOLVER], port=53) == (
+        CLIENT,
+        None,
+    )
+    assert first_line.relay_via(CLIENT, RESOLVER, 53, hosts=[CLIENT]) == RESOLVER
+
+
+def test_a_finding_about_the_dns_server_keeps_its_ends() -> None:
+    assert first_line.finding_ends(CLIENT, RESOLVER, [RESOLVER], port=53) == (CLIENT, RESOLVER)
+    assert first_line.relay_via(CLIENT, RESOLVER, 53, hosts=[RESOLVER]) is None
+    # Negative control: the same finding on another port keeps the old rule.
+    assert first_line.finding_ends(CLIENT, RESOLVER, [CLIENT], port=445) == (RESOLVER, CLIENT)
+
+
+RELAY_LABELS = {
+    CLIENT: first_line.HostLabel(address=CLIENT, name="client-1", role="server", machine_key="a"),
+    RESOLVER: first_line.HostLabel(address=RESOLVER, role="server", machine_key="ip:r"),
+}
+
+
+def test_the_first_line_names_the_far_end_and_the_relay() -> None:
+    line = first_line.build(
+        "true_positive", "none", CLIENT, None, RELAY_LABELS, via=RESOLVER, name=QUERIED
+    )
+    assert line == (
+        f"True positive. Impact: none. client-1 (server) {CLIENT} to {QUERIED} "
+        f"through {RESOLVER} (server)."
+    )
+    bare = first_line.build("true_positive", "none", CLIENT, None, RELAY_LABELS, via=RESOLVER)
+    assert bare == (
+        f"True positive. Impact: none. client-1 (server) {CLIENT} through {RESOLVER} (server)."
+    )
+
+
+def test_a_stored_relay_reads_back_into_the_line_and_the_values() -> None:
+    ends = {"source": CLIENT, "target": None, "via": RESOLVER, "name": QUERIED}
+    row = _row(verdict="false_positive", src_ip=CLIENT, dest_ip=RESOLVER, report={"ends": ends})
+    assert first_line.run_ends(row) == (CLIENT, None)
+    assert first_line.run_relay(row) == (RESOLVER, QUERIED)
+    assert first_line.line_values(row) == [CLIENT, RESOLVER]
+    assert first_line.of_run(row, RELAY_LABELS) == (
+        f"False positive. client-1 (server) {CLIENT} to {QUERIED} through {RESOLVER} (server)."
+    )
+    # A row with no relay has none.
+    assert first_line.run_relay(_row()) == (None, None)
+
+
+def _lookup_enriched(**over: Any) -> EnrichedAlertContext:
+    alert = SoAlert(
+        id="alert-dns-0001",
+        rule_name="ET DNS Query for .cc TLD",
+        classtype="Potentially Bad Traffic",
+        rule_metadata=RuleMetadata(signature_severity="Informational"),
+        event_dataset="suricata.alert",
+        source_ip=CLIENT,
+        source_port=50123,
+        destination_ip=RESOLVER,
+        destination_port=53,
+        network_community_id="1:dnsflow",
+        # The sensor writes the content match of the rule here, not the name.
+        dns_query=".cc",
+        timestamp=datetime(2026, 11, 10, 9, 30, tzinfo=UTC),
+    )
+    zeek = SoAlert(
+        id="zeek-dns-0001",
+        event_dataset="zeek.dns",
+        source_ip=CLIENT,
+        destination_ip=RESOLVER,
+        destination_port=53,
+        network_community_id="1:dnsflow",
+        zeek_dns_query=QUERIED,
+    )
+    return EnrichedAlertContext(
+        alert=alert.model_copy(update=over),
+        community_id_events=[zeek],
+        pivot_summary={"community_id": 1},
+    )
+
+
+def _no_store() -> Any:
+    return SimpleNamespace(db_sessionmaker=None, settings=None)
+
+
+async def test_the_run_stores_the_client_the_relay_and_the_queried_name() -> None:
+    out = await _first_line_fields(_no_store(), _report(), "none", _lookup_enriched(), None)
+    assert out["ends"] == {"source": CLIENT, "target": None, "via": RESOLVER, "name": QUERIED}
+    assert out["first_line"] == (
+        f"True positive. Impact: none. {CLIENT} to {QUERIED} through {RESOLVER}."
+    )
+
+
+async def test_a_trojan_lookup_has_no_target_and_no_name_without_a_zeek_record() -> None:
+    enriched = _lookup_enriched(source_ip=GATEWAY, classtype="trojan-activity")
+    enriched.community_id_events = []
+    out = await _first_line_fields(_no_store(), _report(), "attempted", enriched, None)
+    # The content match ".cc" of the sensor is no host name.
+    assert out["ends"] == {"source": GATEWAY, "target": None, "via": RESOLVER}
+    assert out["first_line"] == f"True positive. Impact: attempted. {GATEWAY} through {RESOLVER}."
+
+
+async def test_an_exploit_on_the_dns_server_keeps_the_server_as_the_target() -> None:
+    enriched = _lookup_enriched(classtype="attempted-admin")
+    out = await _first_line_fields(_no_store(), _report(), "attempted", enriched, None)
+    assert out["ends"] == {"source": CLIENT, "target": RESOLVER}
+
+
+async def test_the_run_of_a_lookup_finding_has_the_client_as_its_source() -> None:
+    subject = hs._subject(
+        findings=[
+            hs.SubjectFinding(
+                ordinal=0,
+                title="Lookups of a parked domain",
+                hosts=[CLIENT],
+                citations=["alert-dns-0001"],
+                promoted=True,
+            )
+        ]
+    )
+    out = await _first_line_fields(_no_store(), _report(), "attempted", _lookup_enriched(), subject)
+    assert out["ends"] == {"source": CLIENT, "target": None, "via": RESOLVER, "name": QUERIED}

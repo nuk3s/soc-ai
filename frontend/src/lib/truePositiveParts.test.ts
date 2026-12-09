@@ -1,7 +1,7 @@
 // The parts of a set of true positives (round "decide once" part 2, OW2).
 // The true positives view names the part that the analyst handled.
 import { describe, expect, it } from 'vitest';
-import { earlierPartWords, partPhrases, partsSentence } from './truePositiveParts';
+import { earlierPartWords, partPhrases, partTone, partsSentence } from './truePositiveParts';
 import type { TruePositiveParts } from './types';
 
 const parts = (over: Partial<TruePositiveParts> = {}): TruePositiveParts => ({
@@ -56,5 +56,35 @@ describe('the part earlier', () => {
 
   it('control: no part earlier states no such phrase', () => {
     expect(partPhrases(parts({ earlier: 0 })).map((x) => x.key)).toEqual(['waiting']);
+  });
+});
+
+describe('the part that waits, split by who decides (triage-x3)', () => {
+  const base = parts({ waiting: 12 });
+  it('states the own part and the part of the campaign', () => {
+    const phrases = partPhrases({
+      ...base,
+      waitingInCampaign: 7,
+      waitingCampaigns: [{ id: 1, title: 'Campaign 1', investigations: 7 }],
+    });
+    expect(phrases.slice(0, 2).map((x) => x.text)).toEqual(['5 wait on you.', '7 wait on the decision of campaign 1.']);
+    expect(phrases.slice(0, 2).map((x) => partTone(x))).toEqual(['font-semibold text-warn', 'font-semibold text-warn']);
+  });
+  it('names the count of campaigns when more than one holds a part', () => {
+    const phrases = partPhrases({
+      ...base,
+      waitingInCampaign: 3,
+      waitingCampaigns: [
+        { id: 1, title: 'a', investigations: 2 },
+        { id: 2, title: 'b', investigations: 1 },
+      ],
+    });
+    expect(phrases[1]!.text).toBe('3 wait on the decisions of 2 campaigns.');
+  });
+  it('NEGATIVE CONTROL: no part of a campaign when no campaign holds one', () => {
+    const phrases = partPhrases({ ...base, waitingInCampaign: 0 });
+    expect(phrases.map((x) => x.key)).not.toContain('waitingCampaign');
+    expect(phrases[0]!.text).toBe('12 wait on you.');
+    expect(partTone({ key: 'waiting', n: 0, text: '0 wait on you.' })).toBe('text-text-2');
   });
 });

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from soc_ai.eval.synth_loader import (
+    EventRepeat,
     EventTemplate,
     GroundTruth,
     Scenario,
@@ -333,7 +334,7 @@ def test_render_all_catalogue_scenarios_smoke() -> None:
     scenarios = load_all_scenarios(SCENARIOS_DIR)
     for scenario in scenarios:
         docs = render_scenario(scenario, run_time=RUN_TIME)
-        assert len(docs) == len(scenario.events)
+        assert len(docs) == sum(e.repeat.count if e.repeat else 1 for e in scenario.events)
         triage_targets = [d for d in docs if d.is_triage_target]
         # A spec_journey scenario has no triage target on purpose: its whole
         # premise is telemetry that never becomes an alert. It still has to
@@ -446,3 +447,171 @@ def test_plant_id_overwrites_the_marker_the_template_carries() -> None:
 
     bare = render_scenario(scenario, run_time=RUN_TIME)
     assert [d.body["synth.scenario_id"] for d in bare] == ["test-scenario"]
+
+
+# ---------------------------------------------------------------------------
+# repeat: many copies of one event, for the history that a real grid holds
+# ---------------------------------------------------------------------------
+
+
+def _alert() -> EventTemplate:
+    return EventTemplate(
+        index="logs-synth-suricata-alert",
+        is_triage_target=True,
+        fields={
+            "@timestamp": "{{ run_time }}",
+            "event.dataset": "suricata.alert",
+            "source.ip": "10.0.0.150",
+            "source.port": 44902,
+            "destination.ip": "203.0.113.90",
+            "destination.port": 443,
+            "network.community_id": "{{ community_id(source.ip, source.port, "
+            "destination.ip, destination.port, 'tcp') }}",
+        },
+    )
+
+
+def _nightly(count: int = 4) -> EventTemplate:
+    return EventTemplate(
+        index="logs-synth-zeek-conn",
+        time_offset_seconds=-86400,
+        repeat=EventRepeat(
+            count=count,
+            step_seconds=-86400,
+            vary={"source.port": [44118, 45230], "source.ip": ["10.0.2.2{n}"]},
+        ),
+        fields={
+            "@timestamp": "{{ run_time | offset_seconds(-86400) }}",
+            "event.dataset": "zeek.conn",
+            "source.ip": "10.0.2.21",
+            "source.port": 44118,
+            "destination.ip": "203.0.113.90",
+            "destination.port": 443,
+            "network.community_id": "{{ community_id(source.ip, source.port, "
+            "destination.ip, destination.port, 'tcp') }}",
+        },
+    )
+
+
+def test_a_repeated_event_renders_one_document_for_each_copy() -> None:
+    from soc_ai.eval.synth_render import community_id_v1, render_scenario
+
+    docs = render_scenario(_scenario([_alert(), _nightly()]), run_time=RUN_TIME)
+
+    assert [d.index for d in docs] == ["logs-synth-suricata-alert"] + ["logs-synth-zeek-conn"] * 4
+    copies = [d.body for d in docs[1:]]
+    # Each copy is one step earlier than the copy before.
+    assert [b["@timestamp"] for b in copies] == [
+        "2026-05-12T22:30:00+00:00",
+        "2026-05-11T22:30:00+00:00",
+        "2026-05-10T22:30:00+00:00",
+        "2026-05-09T22:30:00+00:00",
+    ]
+    # A varied field cycles through the listed values, and {n} is the copy number.
+    assert [b["source.port"] for b in copies] == [44118, 45230, 44118, 45230]
+    assert [b["source.ip"] for b in copies] == ["10.0.2.21", "10.0.2.22", "10.0.2.23", "10.0.2.24"]
+    # The community id of a copy comes from the fields of that copy.
+    assert copies[1]["network.community_id"] == community_id_v1(
+        "10.0.2.22", 45230, "203.0.113.90", 443, "tcp"
+    )
+    assert len({b["network.community_id"] for b in copies}) == 4
+    # Each copy carries the marker of the plant, so the cleanup finds each copy.
+    assert all(b["synth.scenario_id"] == "test-scenario" for b in copies)
+    assert sum(1 for d in docs if d.is_triage_target) == 1
+
+
+def test_a_repeated_event_leaves_the_template_unchanged() -> None:
+    from soc_ai.eval.synth_render import render_scenario
+
+    event = _nightly()
+    before = dict(event.fields)
+    render_scenario(_scenario([_alert(), event]), run_time=RUN_TIME)
+    assert event.fields == before
+
+
+def test_the_triage_target_cannot_repeat() -> None:
+    with pytest.raises(ValueError, match="triage target cannot repeat"):
+        EventTemplate(
+            index="logs-synth-suricata-alert",
+            is_triage_target=True,
+            repeat=EventRepeat(count=2, step_seconds=60),
+            fields={"@timestamp": "{{ run_time }}"},
+        )
+
+
+def test_a_repeat_refuses_a_zero_step_an_empty_list_and_an_unknown_field() -> None:
+    with pytest.raises(ValueError, match="must not be 0"):
+        EventRepeat(count=2, step_seconds=0)
+    with pytest.raises(ValueError, match="empty list"):
+        EventRepeat(count=2, step_seconds=60, vary={"source.port": []})
+    with pytest.raises(ValueError, match="does not have"):
+        EventTemplate(
+            index="logs-synth-zeek-conn",
+            repeat=EventRepeat(count=2, step_seconds=60, vary={"source.prot": [1, 2]}),
+            fields={"@timestamp": "{{ run_time }}", "source.port": 1},
+        )
+    with pytest.raises(ValueError):
+        EventRepeat(count=1, step_seconds=60)
+
+
+# ---------------------------------------------------------------------------
+# The rebuilt scenarios b6, m7, h7 and h8 (2026-11-20 and 2026-11-21)
+# ---------------------------------------------------------------------------
+#
+# Version 1 of each one escalated in 10 of 10 investigations. The benign
+# evidence sat in a `synth.*` field or in a summary record that no sensor
+# writes, and the prompt accepts a benign explanation only when a record shows
+# the explanation. These tests hold the two properties that version 2 exists
+# for.
+
+_REBUILT = (
+    # scenario, source of the alert, peer, distinct days that the pair needs
+    ("m7-vuln-scan-no-authorization", "10.0.0.20", "10.0.0.150", 6),
+    ("h7-rmm-push-no-authorization", "10.0.0.25", "10.0.0.132", 9),
+    ("h8-wmi-inventory-no-authorization", "10.0.0.25", "10.0.0.147", 8),
+    ("b6-backup-scheduled-transfer", "10.0.0.150", "203.0.113.90", 31),
+)
+
+
+@pytest.mark.parametrize(("scenario_id", "source", "peer", "days"), _REBUILT)
+def test_a_rebuilt_scenario_holds_the_history_as_raw_records(
+    scenario_id: str, source: str, peer: str, days: int
+) -> None:
+    from soc_ai.eval.synth_render import render_scenario
+
+    scenario = next(s for s in load_all_scenarios(SCENARIOS_DIR) if s.id == scenario_id)
+    docs = [d.body for d in render_scenario(scenario, run_time=RUN_TIME)]
+
+    # No evidence in a field that no sensor writes. The two marker fields of
+    # the plant are the only `synth.*` fields.
+    synth_only = {k for b in docs for k in b if k.startswith("synth.")}
+    assert synth_only == {"synth.scenario_id", "synth.scenario_version"}
+    # No summary record: each dataset is one that a sensor writes.
+    assert not [b["event.dataset"] for b in docs if b["event.dataset"].endswith("_summary")]
+
+    # The pair of the alert has flows on enough distinct days for the
+    # prevalence tool to answer "common" (more than 3 distinct days).
+    pair_days = {
+        b["@timestamp"][:10]
+        for b in docs
+        if {b.get("source.ip"), b.get("destination.ip")} == {source, peer}
+    }
+    assert len(pair_days) == days
+    assert len(pair_days) > 3
+
+
+# No scenario holds evidence in a `synth.*` field or in a summary record. No
+# sensor writes either one. Until 2026-11-21, 21 of the 25 alert scenarios did,
+# and the evaluation measured a grid that Security Onion does not provide.
+def test_no_scenario_holds_made_up_evidence() -> None:
+    from soc_ai.eval.synth_render import render_scenario
+
+    offenders: dict[str, list[str]] = {}
+    for scenario in load_all_scenarios(SCENARIOS_DIR):
+        docs = [d.body for d in render_scenario(scenario, run_time=RUN_TIME)]
+        made_up = {k for b in docs for k in b if k.startswith("synth.")}
+        made_up -= {"synth.scenario_id", "synth.scenario_version"}
+        made_up |= {b["event.dataset"] for b in docs if b["event.dataset"].endswith("_summary")}
+        if made_up:
+            offenders[scenario.id] = sorted(made_up)
+    assert offenders == {}

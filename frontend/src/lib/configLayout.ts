@@ -15,6 +15,17 @@ export function slug(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
 }
 
+/** The display title of a parent header in sentence case: "Models &
+ *  reasoning". The label itself stays the key. A word in capitals, such as
+ *  an acronym, keeps its case. Caps are for a column head only (review
+ *  2026-12-05, B5). */
+export function parentTitle(label: string): string {
+  return label
+    .split(' ')
+    .map((w, i) => (i === 0 || (w.length > 1 && w === w.toUpperCase()) ? w : w.toLowerCase()))
+    .join(' ');
+}
+
 /** Top-level parent headers, in display order. A parent the frontend doesn't
  * know yet is appended after these. */
 export const PARENT_ORDER = [

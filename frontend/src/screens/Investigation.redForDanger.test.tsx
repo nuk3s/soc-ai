@@ -56,11 +56,15 @@ function paint(el: Element): string {
 }
 
 describe('red marks a confirmed threat or a failed write only', () => {
-  it('a failed run is grey with an amber icon', () => {
+  // Review N5: amber is for a wait on the analyst, and a failed run waits
+  // on nothing. The meta line and the timeline head state the elapsed time.
+  it('a failed run is grey with a grey icon and no second elapsed time', () => {
     mount(base({ status: 'error', verdict: 'untriaged', failure: { cause: 'x', permanent: false, kind: 'gateway' } }));
     const card = screen.getByTestId('failed-run-card');
     expect(paint(card)).not.toMatch(RED);
-    expect(card.querySelector('.text-warn')).not.toBeNull();
+    expect(card.querySelector('.text-warn')).toBeNull();
+    expect(screen.getByTestId('failed-run-icon').className).toContain('text-dim');
+    expect(card.textContent).not.toContain('elapsed');
   });
 
   it('a pipeline error panel is grey with an amber label', () => {
@@ -105,13 +109,14 @@ describe('red marks a confirmed threat or a failed write only', () => {
       }),
     );
     expect(paint(screen.getByTestId('promoted-finding'))).not.toMatch(RED);
-    expect(paint(screen.getByTestId('promoted-from-hunt'))).not.toMatch(RED);
+    expect(paint(screen.getByTestId('promoted-hunt-link'))).not.toMatch(RED);
   });
 
-  it('control: a true positive verdict card keeps red', () => {
-    const { container } = mount(base({ verdict: 'true_positive' }));
-    const card = container.querySelector('[data-tour="investigation-verdict"]');
-    expect(card).not.toBeNull();
-    expect(paint(card!)).toMatch(/240,\s*68,\s*56|f04438/i);
+  // The brief of a true positive wears the red rail of a threat.
+  it('control: a true positive brief keeps red', () => {
+    mount(base({ verdict: 'true_positive' }));
+    const brief = screen.getByTestId('investigation-brief');
+    expect(brief.getAttribute('data-tone')).toBe('threat');
+    expect(paint(brief)).toMatch(/danger/);
   });
 });

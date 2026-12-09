@@ -139,7 +139,9 @@ _STORE_TIMEOUT_S = 10.0
 _SO_TIMEOUT_S = 8.0
 _ES_TIMEOUT_S = 8.0
 _AUDIT_TIMEOUT_S = 8.0  # one _has_privileges call — same cost profile as the ES check
-_COVERAGE_TIMEOUT_S = 8.0  # 3 CONCURRENT searches — worst case is ~one 5s round trip, not 3x
+# 3 CONCURRENT searches, and one more attempt after a timeout: the worst case
+# is two 5 s round trips.
+_COVERAGE_TIMEOUT_S = 12.0
 _ALERT_FILTER_TIMEOUT_S = 8.0  # same shape: 4 CONCURRENT size=0 counts, one round trip
 _GATEWAY_TIMEOUT_S = 12.0  # list_gateway_models carries its own 10s HTTP timeout
 _ORACLE_ROUTE_TIMEOUT_S = 10.0  # one indexed read of the store, newest first
@@ -1003,8 +1005,9 @@ async def check_index_pattern_coverage(settings: Settings) -> CheckResult:
     pattern = settings.events_index_pattern
     hint_connectivity = "Fix the grid connection first. Then run the doctor again."
     elastic = _probe_client(settings)
-    try:
-        results = await asyncio.gather(
+
+    async def count_datasets() -> list[Any]:
+        return await asyncio.gather(
             *(
                 elastic.search(
                     pattern,
@@ -1016,6 +1019,16 @@ async def check_index_pattern_coverage(settings: Settings) -> CheckResult:
                 for dataset in _COVERAGE_DATASETS
             )
         )
+
+    try:
+        try:
+            results = await count_datasets()
+        except EsConnectionTimeout:
+            # One more attempt. On production the first count of a dataset
+            # took 7.3 s and the same count then took 0.03 s (2026-11-19). A
+            # warning on the first attempt was a false alarm on a grid that
+            # answers.
+            results = await count_datasets()
     except GridPartialResultsError as exc:
         return CheckResult(
             name,
@@ -1026,21 +1039,25 @@ async def check_index_pattern_coverage(settings: Settings) -> CheckResult:
             "above are undercounts. Do not narrow or widen the pattern on them.",
         )
     except EsConnectionTimeout:
-        # The reachability rows of the same run answered, so the grid is up.
-        # This row fires three counts at once with the probe budget and no
-        # retry, and a production grid of 361 backing indices answers in
-        # 5 to 6 s on a slow minute. That is latency, and the connectivity
-        # remedy sends the operator to the wrong system (2026-10-05).
+        # Two attempts passed the probe budget. This check runs beside the
+        # reachability rows and reads no result of those rows, so the text states
+        # only what this check measured. The text of 2026-10-05 said that the
+        # grid answered the reachability rows and that the connection works,
+        # and this check knew neither fact. The hint sends the operator to the
+        # row that holds the fact. A connectivity remedy here sent the operator
+        # to the wrong system on a grid that was slow (2026-10-05).
         from soc_ai.webui.probes import probe_budget_s  # noqa: PLC0415 - lazy
 
         return CheckResult(
             name,
             "WARN",
-            f"the count under {pattern!r} took longer than the probe budget of "
-            f"{probe_budget_s(settings):g} s. The grid answered the reachability rows "
-            "of this run. This is grid latency. The connection to the grid works.",
-            hint="Run the doctor again. If the warning repeats, read the Elasticsearch "
-            "node load: CPU, heap and the search thread pool queue.",
+            f"the count of the datasets under {pattern!r} did not end in "
+            f"{probe_budget_s(settings):g} s, in two attempts. The coverage of the "
+            "pattern is unknown.",
+            hint='Read the row "elasticsearch" of this doctor run. If that row passes, '
+            "the grid answers and the count is slow: read the Elasticsearch node load, "
+            "which is CPU, heap and the search thread pool queue. If that row fails, "
+            "correct that row first.",
         )
     except Exception as exc:
         return CheckResult(
@@ -1740,6 +1757,80 @@ async def check_admin_password(settings: Settings) -> list[CheckResult]:
     hint = "Sign in as admin. Open the account menu and select Change password."
     if not settings.api_auth_required:
         return [CheckResult(name, "INFO", detail, hint=hint)]
+    return [CheckResult(name, "WARN", detail, hint=hint)]
+
+
+# ── Check: live analytics that read no data (lab round 2026-11-22, AN2) ───────
+
+# The titles the line names. The count names the rest.
+_BLIND_TITLES_SHOWN = 3
+_LEVEL_ORDER = ("critical", "high", "medium", "low", "informational")
+
+
+async def check_blind_analytics(settings: Settings) -> list[CheckResult]:
+    """WARN while one or more live query analytics were blind on the last sweep.
+
+    Blind: the precondition query of the analytic found no document. The grid
+    holds no event of the type that the analytic reads, and the analytic
+    cannot fire. Status showed seven such analytics, four of them critical,
+    and no row of Setup health named the gap. A query that the grid refused
+    is a failed run and no blind run, so it does not count here.
+
+    The newest trail row of each analytic decides, the row Status reads. No
+    row when no live query analytic has a sweep on record. The check reads the
+    store only: no grid query.
+    """
+    from soc_ai.hunting.catalog_tiers import effective_catalog  # noqa: PLC0415 - lazy
+    from soc_ai.store import hunt_spec_sweeps as sweeps_svc  # noqa: PLC0415 - lazy
+
+    name = "blind analytics"
+    engine = make_engine(settings)
+    try:
+        async with make_sessionmaker(engine)() as db:
+            cat = await effective_catalog(db)
+            status = await sweeps_svc.catalog_status(db, now=datetime.now(UTC).replace(tzinfo=None))
+    except (OperationalError, ProgrammingError):
+        # A store with no schema yet. The store row names that, once.
+        return []
+    finally:
+        await engine.dispose()
+    swept = [
+        spec
+        for spec_id, spec in cat.listed.items()
+        if spec.evaluator == "match" and cat.status_of(spec_id)[1] == "live" and spec_id in status
+    ]
+    if not swept:
+        return []
+    blind = sorted(
+        (spec for spec in swept if status[spec.id].blind),
+        key=lambda spec: (
+            _LEVEL_ORDER.index(spec.level) if spec.level in _LEVEL_ORDER else len(_LEVEL_ORDER),
+            spec.title,
+        ),
+    )
+    if not blind:
+        return [
+            CheckResult(
+                name,
+                "PASS",
+                f"every live analytic read data on its last sweep. {len(swept)} "
+                f"analytic{'' if len(swept) == 1 else 's'} checked.",
+            )
+        ]
+    # In quotes: a title holds colons and commas of its own.
+    titles = ", ".join(f'"{spec.title}"' for spec in blind[:_BLIND_TITLES_SHOWN])
+    rest = len(blind) - _BLIND_TITLES_SHOWN
+    named = f"{titles} and {rest} more" if rest > 0 else titles
+    one = len(blind) == 1
+    detail = (
+        f"{len(blind)} live analytic{'' if one else 's'} "
+        f"{'was' if one else 'were'} blind on {'its' if one else 'their'} last sweep: {named}. "
+        f"The grid holds no event of the type that {'it reads' if one else 'they read'}."
+    )
+    hint = (
+        "Add the telemetry that each blind analytic reads, or retire the analytic. "
+        "Status lists the blind analytics."
+    )
     return [CheckResult(name, "WARN", detail, hint=hint)]
 
 
@@ -2680,6 +2771,7 @@ async def run_doctor(
         _isolated("oracle route", check_oracle_route(settings), _ORACLE_ROUTE_TIMEOUT_S),
         _isolated("network model", check_estate_model(settings), _STORE_TIMEOUT_S),
         _isolated("admin password", check_admin_password(settings), _STORE_TIMEOUT_S),
+        _isolated("blind analytics", check_blind_analytics(settings), _STORE_TIMEOUT_S),
     ]
     if include_fitness:
         checks.append(_isolated("model fitness", check_model_fitness(settings), _FITNESS_TIMEOUT_S))

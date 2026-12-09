@@ -133,6 +133,20 @@ const RAN = {
 
 // F2. Production had sweeps_enabled false and last_sweep_at null. The tab
 // showed sixteen green "live" dots, and the only sign was "last sweep never".
+// Review 2026-12-06, hunt-x15: a failed read of the analytics showed one dim
+// sentence with no Retry, while the hunt list showed the error state.
+describe('AnalyticsPanel when the read fails', () => {
+  it('shows the error state with a Retry that reads again', async () => {
+    const answer = await vi.mocked(getAnalytics)();
+    vi.mocked(getAnalytics).mockReset().mockRejectedValueOnce(new Error('HTTP 500')).mockResolvedValue(answer);
+    mount();
+    expect(await screen.findByText('Could not load the analytics')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText('Could not load the analytics')).toBeNull());
+    expect(getAnalytics).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('AnalyticsPanel when the sweeps do not run', () => {
   it('says sweeps are off and no analytic has run, with the setting', async () => {
     vi.mocked(getHuntCatalog).mockResolvedValue({
@@ -248,6 +262,14 @@ describe('AnalyticsPanel', () => {
       'Paused by soc-ai: soc-ai moved a live analytic to shadow. The analytic fired too often ' +
         'or was often wrong. Approve it or reject it.',
     );
+    // Lab round 2026-11-22, AN2: the two words of a run that read no
+    // document, each with one meaning.
+    expect(legend.textContent).toContain(
+      'blind on the last run: the grid holds no event of the type that this analytic reads.',
+    );
+    expect(legend.textContent).toContain(
+      'last run failed: the grid refused the query, or it did not answer.',
+    );
   });
 
   // Two analytics on one subject read the same from the title alone, and the
@@ -315,6 +337,28 @@ describe('AnalyticsPanel', () => {
     expect(within(shadow).getByText('shadow')).toBeTruthy();
     expect(within(shadow).getByText(/written here/)).toBeTruthy();
     expect(within(shadow).getByText(/3 shadow hits · 2 unread at any age/)).toBeTruthy();
+  });
+
+  // WI2: the row prints the three numbers of every surface. The column
+  // heading states the 7 days, and the unread line states its own window.
+  it('states new, seen again and unread at any age from the server counts', async () => {
+    const counts = { unit: 'hit', since: new Date().toISOString(), until: null };
+    vi.mocked(getAnalytics).mockResolvedValue({
+      analytics: [
+        { ...SHIPPED_LIVE, hit_counts: { ...counts, new: 12, seen_again: 30, unread_any_age: 0 } },
+        { ...LOCAL_SHADOW, hit_counts: { ...counts, new: 15, seen_again: 82, unread_any_age: 56 } },
+      ],
+      counts: { live: 1, shadow: 1 },
+    });
+    mount();
+    const live = await screen.findByTestId(`analytic-${SHIPPED_LIVE.id}`);
+    expect(within(live).getByText(/12 new · 30 seen again · 1 lead/)).toBeTruthy();
+    const shadow = screen.getByTestId(`analytic-${LOCAL_SHADOW.id}`);
+    expect(within(shadow).getByText(/15 new · 82 seen again/)).toBeTruthy();
+    expect(within(shadow).getByText('56 unread at any age')).toBeTruthy();
+    // The old count with no window of its own is gone.
+    expect(within(shadow).queryByText(/shadow hit/)).toBeNull();
+    expect(screen.getByText('Last 7 days')).toBeTruthy();
   });
 
   it('offers the actions the status allows and no others', async () => {
@@ -467,7 +511,9 @@ describe('AnalyticsPanel sweep', () => {
     vi.mocked(getHuntCatalog).mockResolvedValue(SWEPT as never);
     mount();
     const row = await screen.findByTestId(`analytic-${SHIPPED_LIVE.id}`);
-    expect(within(row).getByText('blind on the last sweep')).toBeTruthy();
+    // One cell states it: the status cell when it says "blind on the last
+    // run", the coverage cell otherwise (review 2026-12-06, hunt-14).
+    expect(row.textContent?.match(/blind on the last (run|sweep)/g) ?? []).toHaveLength(1);
     const quiet = screen.getByTestId(`analytic-${LOCAL_SHADOW.id}`);
     expect(within(quiet).queryByText('blind on the last sweep')).toBeNull();
   });
@@ -612,6 +658,27 @@ describe('AnalyticsPanel sweep', () => {
   });
 });
 
+// hunt-w11: the titles were bold accent blue, so the table had a heavy blue
+// column, and the dot before "no benign baseline" wrapped alone.
+describe('AnalyticsPanel row headline', () => {
+  it('sets the title in the text color, and the dot inside the tag it leads', async () => {
+    mount();
+    const title = await screen.findByTestId(`title-of-analytic-${SHIPPED_LIVE.id}`);
+    expect(title.className).toContain('text-text');
+    expect(title.className.split(' ')).not.toContain('text-accent');
+    expect(title.className).not.toContain('font-semibold');
+    const tag = screen.getByTestId(`no-baseline-${SHIPPED_LIVE.id}`);
+    expect(tag.textContent).toBe('·no benign baseline');
+    expect(tag.className).toContain('whitespace-nowrap');
+  });
+
+  it('NEGATIVE CONTROL: an analytic with a benign baseline has no tag and no dot', async () => {
+    mount();
+    await screen.findByTestId(`analytic-${LOCAL_SHADOW.id}`);
+    expect(screen.queryByTestId(`no-baseline-${LOCAL_SHADOW.id}`)).toBeNull();
+  });
+});
+
 // The owner asked for the list to filter on criteria. Each filter lives in
 // the address bar, so a link carries it and a reload keeps it.
 describe('AnalyticsPanel filters', () => {
@@ -628,6 +695,18 @@ describe('AnalyticsPanel filters', () => {
     expect(screen.getByTestId('analytics-counts').textContent).toContain(
       '1 of 3 analytics match',
     );
+  });
+
+  // hunt-f15: the labels read "Source: any" beside "level: any", and Retire
+  // moved left on a row with no Hunt with this.
+  it('writes each filter label with one capital and keeps Retire at the right edge', async () => {
+    mount();
+    const row = await screen.findByTestId(`analytic-${SHIPPED_LIVE.id}`);
+    expect(screen.getByRole('option', { name: 'Level: any' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Level: critical' })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: /^level:/ })).toBeNull();
+    const retire = within(row).getByRole('button', { name: 'Retire' });
+    expect(retire.closest('td')?.firstElementChild?.className).toContain('justify-end');
   });
 
   it('reads the filter from the address', async () => {
@@ -675,6 +754,22 @@ describe('AnalyticsPanel filters', () => {
     await screen.findByTestId(`analytic-${SHIPPED_LIVE.id}`);
     fireEvent.click(screen.getByRole('checkbox', { name: /active in 7 days/ }));
     await waitFor(() => expect(rowIds()).toEqual([SHIPPED_LIVE.id]));
+  });
+
+  // Review 2026-12-07, shell-y4: a 32px search stood beside four 36px selects
+  // and a native white check box of 13px.
+  it('gives the filter row one height and the check box of the tables', async () => {
+    mount();
+    await screen.findByTestId(`analytic-${SHIPPED_LIVE.id}`);
+    for (const name of ['Source', 'Level', 'Method', 'Applies to']) {
+      const select = screen.getByRole('combobox', { name });
+      expect(select.parentElement?.className).toMatch(/\bh-8\b/);
+      expect(select.className).not.toMatch(/\bpy-2\b/);
+    }
+    const box = screen.getByRole('checkbox', { name: /active in 7 days/ });
+    expect(box.tagName).toBe('BUTTON');
+    // NEGATIVE CONTROL: no native check box is left in the row.
+    expect(document.querySelector('input[type="checkbox"]')).toBeNull();
   });
 });
 
@@ -841,5 +936,18 @@ describe('AnalyticsPanel, the New analytic box', () => {
     expect(open.getAttribute('aria-expanded')).toBe('true');
     fireEvent.click(open);
     await waitFor(() => expect(screen.queryByTestId('new-analytic-box')).toBeNull());
+  });
+});
+
+// Review 2026-12-05, hunt-14: the Analytics tab opened on three explainers,
+// and each row held a stack of zero counts.
+describe('AnalyticsPanel first screen', () => {
+  it('puts the definition and the status words after the table, in a closed fold', async () => {
+    mount();
+    const row = await screen.findByTestId(`analytic-${SHIPPED_LIVE.id}`);
+    const legend = screen.getByTestId('analytics-legend');
+    expect(row.compareDocumentPosition(legend) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(row.compareDocumentPosition(screen.getByTestId('define-analytic')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect((legend.closest('details') as HTMLDetailsElement).open).toBe(false);
   });
 });

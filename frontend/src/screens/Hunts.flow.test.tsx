@@ -45,7 +45,7 @@ function LocationProbe() {
   return <div data-testid="loc">{l.pathname + l.search}</div>;
 }
 
-function renderHunts(path = '/hunts') {
+function renderHunts(path = '/hunts?tab=hunts') {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <DemoProvider demo={false}>
@@ -84,15 +84,34 @@ describe('How this flows', () => {
     const header = await screen.findByTestId('hunt-stats-line');
     fireEvent.click(within(header).getByRole('link', { name: 'How this flows' }));
     expect(await screen.findByTestId('hunting-flow-chart')).toBeTruthy();
-    expect(address()).toBe('/hunts?flow=1');
+    expect(address()).toBe('/hunts?tab=hunts&flow=1');
   });
 
   it('carries the link at the end of every definition line', async () => {
-    renderHunts();
-    for (const thing of ['hit', 'lead', 'hunt', 'schedule']) {
-      const line = await screen.findByTestId(`define-${thing}`);
-      expect(within(line).getByRole('link', { name: 'How this flows' })).toBeTruthy();
+    // Each tab states what its things are, and each line carries the link.
+    const tabs: [string, string[]][] = [
+      ['/hunts', ['lead']],
+      // The schedule line holds no link: the header holds it once on the
+      // tab (review 2026-12-06, hunt-x7).
+      ['/hunts?tab=hunts', ['hunt']],
+      ['/hunts?tab=analytics', ['hit', 'analytic']],
+    ];
+    for (const [path, things] of tabs) {
+      const view = renderHunts(path);
+      for (const thing of things) {
+        const line = await screen.findByTestId(`define-${thing}`);
+        expect(within(line).getByRole('link', { name: 'How this flows' })).toBeTruthy();
+      }
+      view.unmount();
     }
+  });
+
+  it('NEGATIVE CONTROL: the schedule line carries no second link', async () => {
+    renderHunts('/hunts?tab=hunts');
+    const line = await screen.findByTestId('define-schedule');
+    expect(within(line).queryByRole('link', { name: 'How this flows' })).toBeNull();
+    // The definition of a hunt sits in a closed fold.
+    expect((screen.getByTestId('hunts-what-is') as HTMLDetailsElement).open).toBe(false);
   });
 
   it('takes the parameter out when the drawer closes', async () => {
@@ -101,13 +120,14 @@ describe('How this flows', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(chart()).toBeNull());
     // The filter the address already carried stays. Only the drawer leaves.
-    expect(address()).toBe('/hunts?hits=unread');
+    // The address named no tab, so the page wrote the tab that it implied.
+    expect(address()).toBe('/hunts?hits=unread&tab=analytics');
   });
 
   it('clears the parameter on a tab change', async () => {
     renderHunts('/hunts?flow=1');
     await screen.findByTestId('hunting-flow-chart');
-    fireEvent.click(screen.getByRole('button', { name: /^Analytics/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Analytics/ }));
     await waitFor(() => expect(chart()).toBeNull());
     expect(address()).toBe('/hunts?tab=analytics');
   });

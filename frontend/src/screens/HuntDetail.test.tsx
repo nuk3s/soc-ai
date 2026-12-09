@@ -5,7 +5,7 @@
 // have. F1: the click drafts and stores nothing, and a confirm that names the
 // id stores it.
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AboutInfo, HuntDetailData } from '../lib/types';
 
@@ -135,7 +135,7 @@ describe('HuntDetail — draft an analytic from a finding', () => {
     const buttons = screen.getAllByRole('button', { name: /draft an analytic/i });
     expect(buttons).toHaveLength(1);
     // The gap badge says the gap is one type of telemetry on the grid or the host.
-    const badge = screen.getByText('visibility gap');
+    const badge = screen.getByText('Visibility gap');
     expect(badge.getAttribute('title')).toMatch(/this grid or this host does not ship/);
     expect(badge.getAttribute('title')).not.toMatch(/telemetry that this grid does not have/);
   });
@@ -346,7 +346,10 @@ describe('HuntDetail — why an errored hunt failed', () => {
     expect(screen.getByTestId('hunt-disposition').textContent).toBe('Could not run');
     expect(screen.queryByText(/No findings yet/)).toBeNull();
     expect(screen.queryByText(/failed/i)).toBeNull();
-    expect(screen.getByText('The hunt stopped before it recorded a finding.')).toBeInTheDocument();
+    // The brief states the empty result once, so a stopped hunt with no
+    // finding shows no Findings section (hunt-y8).
+    expect(screen.queryByText('The hunt stopped before it recorded a finding.')).toBeNull();
+    expect(screen.queryByTestId('hunt-findings-section')).toBeNull();
     expect(screen.getAllByText(/stopped this hunt/)).toHaveLength(1);
   });
 
@@ -355,6 +358,8 @@ describe('HuntDetail — why an errored hunt failed', () => {
     mount();
     await screen.findByText(threat.title);
     expect(screen.queryByTestId('hunt-failure-reason')).toBeNull();
+    // NEGATIVE CONTROL: a hunt that ended keeps its Findings section.
+    expect(screen.getByTestId('hunt-findings-section')).toBeInTheDocument();
   });
 });
 
@@ -421,7 +426,7 @@ describe('HuntDetail stops polling a hunt that does not exist', () => {
     try {
       vi.mocked(getHunt).mockRejectedValue(new ApiError('not found', 404, 'not_found'));
       mount();
-      await screen.findByText(/Back to Hunt Console/);
+      await screen.findByText(/Back to Hunts/);
       await vi.advanceTimersByTimeAsync(10_000);
       expect(getHunt).toHaveBeenCalledTimes(1);
     } finally {
@@ -440,5 +445,33 @@ describe('HuntDetail stops polling a hunt that does not exist', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+/** The page that a link opens: it states the path and the router state that
+ *  the link carried (triage-x4). */
+function BackProbe() {
+  const location = useLocation();
+  return <div data-testid="back-probe">{`${location.pathname}|${JSON.stringify(location.state ?? null)}`}</div>;
+}
+
+describe('the back link of the hunt page (triage-x4)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getAbout).mockResolvedValue(about);
+  });
+
+  it('carries the state of a Back, so the list opens at its place', async () => {
+    vi.mocked(getHunt).mockResolvedValue(huntFixture([threat]));
+    render(
+      <MemoryRouter initialEntries={[`/hunts/${HUNT_ID}`]}>
+        <Routes>
+          <Route path="/hunts/:id" element={<HuntDetail />} />
+          <Route path="/hunts" element={<BackProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByTestId('hunt-back'));
+    expect(await screen.findByTestId('back-probe')).toHaveTextContent('/hunts|{"back":true}');
   });
 });

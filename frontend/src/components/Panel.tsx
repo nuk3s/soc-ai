@@ -1,6 +1,7 @@
 import { ChevronRight } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { cn } from '../lib/cn';
+import { SectionHead } from './ui/SectionHead';
 import { COLLAPSE_SECTION, EXPAND_SECTION } from '../lib/tooltips';
 
 /**
@@ -73,28 +74,40 @@ export function Panel({ children, className, id }: PanelProps) {
 }
 
 interface PanelHeaderProps {
-  icon?: ReactNode;
   title: ReactNode;
+  /** The count of the panel, as a CountBadge after the title. */
+  count?: number | null;
+  /** The window or the scope of the panel, in dim meta text. */
+  note?: ReactNode;
   right?: ReactNode;
+  /** False when the block under the head draws its own top line. */
+  divider?: boolean;
   className?: string;
+  testId?: string;
 }
 
-export function PanelHeader({ icon, title, right, className }: PanelHeaderProps) {
+/** The title row of a Panel: the framed `SectionHead`, so a panel head and a
+ *  section head under a brief are one recipe (review 2026-12-06, round 4,
+ *  fC). The head carries no icon: the walk measured an icon on some heads
+ *  and none on others, in two colours. */
+export function PanelHeader({ title, count, note, right, divider, className, testId }: PanelHeaderProps) {
   return (
-    <div className={cn('flex items-center gap-[9px] border-b border-border px-[15px] py-3', className)}>
-      {icon && <span className="flex text-accent">{icon}</span>}
-      <div className="text-[13px] font-semibold">{title}</div>
-      {right != null && (
-        <>
-          <div className="flex-1" />
-          {right}
-        </>
-      )}
-    </div>
+    <SectionHead
+      framed
+      divider={divider}
+      title={title}
+      count={count}
+      note={note}
+      actions={right}
+      className={className}
+      testId={testId}
+    />
   );
 }
 
-/** Uppercase section title row with a hairline rule and optional right slot. */
+/** A section title row in sentence case (`text-lead`, weight 600), with a
+ *  hairline rule and an optional right slot. Caps are for a column head and
+ *  a brief section label only, through `.label-caps`. */
 export function SectionTitle({
   children,
   right,
@@ -103,8 +116,10 @@ export function SectionTitle({
   right?: ReactNode;
 }) {
   return (
-    <div className="mb-[11px] flex items-center gap-[9px]">
-      <div className="text-[14px] font-semibold">{children}</div>
+    // mb-2: the title line grew from 21 to 24 px, and the row keeps its old
+    // height of 32 px with the margin (review 2026-12-05, R6).
+    <div className="mb-2 flex items-center gap-2">
+      <div className="text-lead font-semibold">{children}</div>
       <div className="h-px flex-1 bg-border" />
       {right}
     </div>

@@ -3,11 +3,13 @@
 //
 // The chip read "Aug 25 00:00:00.000Z → Oct 19 12:00:00.000Z": an arrow, the
 // milliseconds and a bare "Z" for the zone. It now reads "Aug 25 00:00 UTC to
-// Oct 19 12:00 UTC", in the zone the picker means, which is the browser zone.
+// Oct 19 12:00 UTC". Walk 2026-11-23, Q11: the chip read "Aug 20 00:00 EDT to
+// Nov 23 07:00 EST" beside a panel in UTC. Every page shows UTC, so the chip
+// states its bounds in UTC. The picker fields keep the browser zone.
 // The picker opened empty while a custom window was active, so the analyst
 // typed the window again to move one edge. It now opens on the active window.
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { customBoundText, pickerValue, TimeRangeFilter } from './TimeRangeFilter';
 
 /** The two datetime-local inputs of the open picker: From, then To. */
@@ -39,11 +41,12 @@ describe('the custom window chip', () => {
     );
   });
 
-  it('reads a bound with no offset as a wall time in the browser zone', () => {
+  it('reads a bound with no offset as a wall time in the browser zone, and states it in UTC', () => {
     // The picker writes "2026-08-25T00:00", a wall time in the browser zone.
-    // The chip states that wall time and names the zone.
+    // The chip states that instant in UTC.
+    const iso = new Date('2026-08-25T00:00').toISOString();
     const text = customBoundText('2026-08-25T00:00');
-    expect(text).toMatch(/^Aug 25 00:00 \S+$/);
+    expect(text).toBe(`Aug ${Number(iso.slice(8, 10))} ${iso.slice(11, 16)} UTC`);
   });
 
   it('keeps an unreadable bound as it came', () => {
@@ -166,5 +169,66 @@ describe('pickerValue', () => {
   it('reads an unreadable value as empty', () => {
     expect(pickerValue('garbage')).toBe('');
     expect(pickerValue('')).toBe('');
+  });
+});
+
+describe('the custom window in a browser zone other than UTC (walk Q11)', () => {
+  const zone = process.env.TZ;
+  beforeAll(() => {
+    process.env.TZ = 'America/New_York';
+  });
+  afterAll(() => {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  });
+
+  it('states the bounds of the chip and its title in UTC, as the page does', () => {
+    // The picker wrote the walk window as wall times in New York.
+    render(
+      <TimeRangeFilter value="custom" custom={{ from: '2026-08-20T00:00', to: '2026-11-23T07:00' }} onChange={() => {}} />,
+    );
+    const chip = screen.getByLabelText('Custom date range');
+    expect(chip.textContent).toBe('Aug 20 04:00 UTC to Nov 23 12:00 UTC');
+    expect(chip.getAttribute('title')).toBe('The window starts 2026-08-20 04:00 UTC and ends 2026-11-23 12:00 UTC.');
+  });
+
+  // NEGATIVE CONTROL: the picker fields keep the wall time of the browser, the
+  // form the input takes, and the picker says so.
+  it('keeps the picker fields in the browser zone and names that zone', () => {
+    const onChange = vi.fn();
+    render(
+      <TimeRangeFilter value="custom" custom={{ from: '2026-08-20T00:00', to: '2026-11-23T07:00' }} onChange={onChange} />,
+    );
+    fireEvent.click(screen.getByLabelText('Custom date range'));
+    const [from, to] = pickerInputs();
+    expect(from.value).toBe('2026-08-20T00:00');
+    expect(to.value).toBe('2026-11-23T07:00');
+    expect(screen.getByTestId('custom-range-zone')).toHaveTextContent(
+      'The fields use the time zone of this browser. The chip states the window in UTC.',
+    );
+    fireEvent.click(screen.getByText('Apply'));
+    expect(onChange).toHaveBeenCalledWith('custom', { from: '2026-08-20T00:00', to: '2026-11-23T07:00' });
+  });
+});
+
+// triage-x13 (review 2026-12-06): Escape did not close the popover. Only the
+// backdrop and Cancel closed it.
+describe('Escape on the custom range popover', () => {
+  it('closes the popover, returns the focus to its button and stops the key', async () => {
+    const behind = vi.fn();
+    window.addEventListener('keydown', behind);
+    render(<TimeRangeFilter value="24h" utc onChange={() => {}} />);
+    const button = screen.getByLabelText('Custom date range');
+    fireEvent.click(button);
+    expect(screen.getByTestId('custom-range-from')).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByTestId('custom-range-from'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('custom-range-from')).toBeNull());
+    expect(document.activeElement).toBe(button);
+    // A drawer behind the popover reads no Escape.
+    expect(behind).not.toHaveBeenCalled();
+    // NEGATIVE CONTROL: with the popover closed, Escape reaches the page.
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(behind).toHaveBeenCalledTimes(1);
+    window.removeEventListener('keydown', behind);
   });
 });

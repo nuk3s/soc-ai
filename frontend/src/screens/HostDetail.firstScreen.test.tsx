@@ -29,6 +29,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getObservations: vi.fn(),
   getLeads: vi.fn(),
   getLeadCount: vi.fn(),
+  getLeadCounts: vi.fn(),
   getNeedsYou: vi.fn(),
   listInvestigations: vi.fn(),
   setDossierOverride: vi.fn(),
@@ -42,6 +43,7 @@ import {
   getHostActivity,
   getHostChat,
   getLeadCount,
+  getLeadCounts,
   getLeads,
   getMachine,
   getMe,
@@ -52,7 +54,8 @@ import {
   resolveMachine,
   setDossierOverride,
 } from '../lib/api';
-import { timeTitle } from '../lib/timeRange';
+import { leadCountsOf } from '../test/leadCounts';
+import { timeTitle, utcStamp } from '../lib/timeRange';
 import { HostDetail } from './HostDetail';
 
 const PRIMARY = '192.0.2.10';
@@ -183,6 +186,9 @@ beforeEach(() => {
   vi.mocked(getLeadCount)
     .mockReset()
     .mockImplementation(async (status = 'open', query) => ({ status, entity: query?.entity ?? null, total: 0 }));
+  vi.mocked(getLeadCounts)
+    .mockReset()
+    .mockImplementation(async (query) => leadCountsOf(() => 0, query));
   vi.mocked(getNeedsYou).mockReset().mockRejectedValue(new Error('offline'));
   vi.mocked(listInvestigations).mockReset().mockResolvedValue({
     rows: [],
@@ -289,25 +295,47 @@ describe('HostDetail: the first screen leads with leads and verdicts', () => {
     });
   });
 
-  it('opens on the open lead, then the verdicts, then the identity', async () => {
+  it('opens on the three rows of the header: identity, behavior and work', async () => {
     mount('/hosts/agent%3Aea2d?range=7d');
     const lines = await screen.findByTestId('host-situation');
     await waitFor(() =>
       expect(within(lines).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
-        'Lead 11 waits on a decision. Its hunt found threats. all open leads',
-        '5 true-positive alerts, 5 days ago. last 7 days',
+        // A threat line opens with its red chip (review 2026-12-06, objects-f5).
+        // Each line that opens an item ends in an arrow link that names it
+        // (walk 2026-12-06, objects-w12).
+        'Threat foundLead 11 waits on a decision. Its hunt found a threat. all open leads Open the lead',
+        'True positive5 true-positive alerts, 5 days ago. last 7 days',
         '1 alert needs more information, 2 days ago. last 7 days',
       ]),
     );
-    expect(within(lines).getByRole('link', { name: /Lead 11/ }).getAttribute('href')).toBe('/leads/11');
+    // The sentence stays in the text color. The arrow link is the one link
+    // of the line, and it names its target.
+    expect(within(lines).getByRole('link', { name: 'Open the lead' }).getAttribute('href')).toBe('/leads/11');
+    expect(within(lines).queryByRole('link', { name: /Lead 11/ })).toBeNull();
+    // NEGATIVE CONTROL: a verdict line opens nothing, so it has no arrow.
+    expect(within(lines).getAllByTestId('situation-open')).toHaveLength(1);
     // The identity follows, and it does not claim that nothing is known.
     const sentence = screen.getByTestId('host-sentence').textContent ?? '';
     expect(sentence).toBe('files01 has no known role or system yet.');
     expect(sentence).not.toMatch(/Nothing else is known/);
-    // The situation sits above the identity sentence.
-    expect(
-      lines.compareDocumentPosition(screen.getByTestId('host-sentence')) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    // The header states one labeled row for each question (design refresh
+    // 2026-11-22): which machine, how it behaves, what waits. The lead and the
+    // verdicts are in the row "Work" of the header, so the first screen holds
+    // them (dogfood 2026-10-06, hosts S3).
+    // The header is a Brief (design system, 2026-12-05): Identity and
+    // Behavior in the main column, Work in the aside with the amber wash.
+    const hero = screen.getByTestId('host-hero');
+    const rows = within(hero).getByTestId('host-rows');
+    expect([...rows.children].map((row) => row.getAttribute('data-testid'))).toEqual([
+      'host-row-identity',
+      'host-row-behavior',
+    ]);
+    expect(within(rows).getByTestId('host-row-identity')).toHaveTextContent(/^Identity/);
+    expect(within(rows).getByTestId('host-row-identity').contains(screen.getByTestId('host-sentence'))).toBe(true);
+    const work = within(hero).getByTestId('host-row-work');
+    expect(work).toHaveTextContent(/^Work/);
+    expect(work.contains(lines)).toBe(true);
+    expect(work).toHaveAttribute('data-waits', 'true');
   });
 
   it('asks the server for the open leads on this host', async () => {
@@ -317,21 +345,30 @@ describe('HostDetail: the first screen leads with leads and verdicts', () => {
     // leads of the estate and kept the ones on this host, so an older lead
     // on the host never reached the hero.
     expect(getLeads).toHaveBeenCalledWith('open_or_hunting', { entity: PRIMARY, limit: 200 });
-    expect(getLeadCount).toHaveBeenCalledWith('open_or_hunting', { entity: PRIMARY });
     expect(getLeads).not.toHaveBeenCalledWith('all');
+    // The list is not full, so it holds every open lead and the page sends
+    // no count (host page speed, 2026-11-24).
+    expect(getLeadCount).not.toHaveBeenCalled();
   });
 
   it('counts every open lead on the host, past the rows it read', async () => {
+    // A full list stops at the limit of the server, and the count reads on.
+    vi.mocked(getLeads).mockImplementation(async (status = 'open') =>
+      status === 'open_or_hunting'
+        ? (Array.from({ length: 200 }, (_, i) => huntedLead(100 + i)) as never)
+        : [],
+    );
     vi.mocked(getLeadCount).mockImplementation(async (status = 'open', query) => ({
       status,
       entity: query?.entity ?? null,
-      total: status === 'open_or_hunting' ? 5 : 2,
+      total: status === 'open_or_hunting' ? 205 : 2,
     }));
     mount('/hosts/agent%3Aea2d');
     const lines = await screen.findByTestId('host-situation');
     await waitFor(() =>
-      expect(within(lines).getByText('4 more open leads name this host.')).toBeTruthy(),
+      expect(within(lines).getByText('204 more open leads name this host.')).toBeTruthy(),
     );
+    expect(getLeadCount).toHaveBeenCalledWith('open_or_hunting', { entity: PRIMARY });
   });
 
   it('states the sweep window on the event counts', async () => {
@@ -350,7 +387,7 @@ describe('HostDetail: the first screen leads with leads and verdicts', () => {
     // card counts 7 days and says so beside a 24h toggle.
     mount('/hosts/agent%3Aea2d');
     const card = await screen.findByTestId('kpi-alerts');
-    expect(card.textContent).toMatch(/Alerts raised · 7d/);
+    expect(card.textContent).toMatch(/Alerts raised · Last 7d/);
     expect((await within(card).findByTestId('kpi-alert-verdicts')).textContent).toBe(
       '6 alert verdicts on this host',
     );
@@ -365,7 +402,7 @@ describe('HostDetail: the first screen leads with leads and verdicts', () => {
     vi.mocked(getHostActivity).mockResolvedValue(activity({ alerts_7d: 40, alerts: 3 }));
     mount('/hosts/agent%3Aea2d');
     const card = await screen.findByTestId('kpi-alerts');
-    await waitFor(() => expect(card.textContent).toMatch(/^Alerts raised · 24h3/));
+    await waitFor(() => expect(card.textContent).toMatch(/^Alerts raised · Last 24h3/));
     expect(within(card).queryByTestId('kpi-alerts-fixed')).toBeNull();
     expect(within(card).getByRole('link').getAttribute('href')).toMatch(/^\/alerts\?range=24h&/);
     await waitFor(() => expect(getObservations).toHaveBeenCalledWith(PRIMARY, 1));
@@ -376,12 +413,16 @@ describe('HostDetail: the first screen leads with leads and verdicts', () => {
     await waitFor(() =>
       expect(vi.mocked(listInvestigations).mock.calls.some(([q]) => typeof q?.since === 'string')).toBe(true),
     );
-    expect((await screen.findByTestId('host-investigations-title')).textContent).toMatch(
-      /^Investigations on this host · 24h/,
-    );
+    expect((await screen.findByTestId('host-investigations-title')).textContent).toBe('Investigations on this host');
+    // The empty window is one line: the sentence states the window, and the
+    // title holds no window of its own (shell-w10).
+    expect(screen.getByTestId('host-investigations-count').textContent).toContain('of the last 24 hours');
   });
 
-  it('puts the leads and the observations above the peer graph', async () => {
+  // The picture follows the header (design refresh 2026-11-22, owner rule: a
+  // graph leads a page). The open work is in the row "Work" of the header,
+  // above the graph, and the lists of the work follow the picture.
+  it('puts the work row above the peer graph, and the lists of the work under it', async () => {
     vi.mocked(getHostActivity).mockResolvedValue(
       activity({
         peers: [{ ip: '192.0.2.77', hostname: null, direction: 'out', ports: [443], events: 9, alerted: false }],
@@ -392,8 +433,10 @@ describe('HostDetail: the first screen leads with leads and verdicts', () => {
     const graph = await screen.findByTestId('host-peer-graph');
     const strip = await screen.findByTestId('leads-strip');
     const observations = screen.getByText(/Observations on this host/);
-    expect(strip.compareDocumentPosition(graph) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(observations.compareDocumentPosition(graph) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const work = screen.getByTestId('host-row-work');
+    expect(work.compareDocumentPosition(graph) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(graph.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(graph.compareDocumentPosition(observations) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // The Peers header carries no verdict chip.
     expect(screen.queryByText('latest')).toBeNull();
     expect(screen.queryByRole('link', { name: /latest/ })).toBeNull();
@@ -416,14 +459,26 @@ describe('HostDetail: nothing known is said only when nothing is known', () => {
 });
 
 describe('HostDetail: the profile panel reads the setting', () => {
-  it('says the host has too few events when profiles run', async () => {
+  it('says the host has too few events when profiles run and the host has none', async () => {
     vi.mocked(getMachine).mockResolvedValue(
-      machine({ dossier: dossier(PRIMARY, {}, { profile: [], profiles_enabled: true }) }),
+      machine({ events: 0, dossier: dossier(PRIMARY, {}, { profile: [], profiles_enabled: true }) }),
     );
     mount('/hosts/agent%3Aea2d');
     const empty = await screen.findByTestId('profile-empty');
     expect(empty.textContent).toMatch(/^This host has too few events for a profile\./);
     expect(empty.textContent).not.toMatch(/Turn/);
+  });
+
+  // Walk 3, objects-x11: sr-dc01 read "too few events for a profile" under a
+  // brief of 1,009,505 events. The sweep had not built the profile.
+  it('says the sweep has not built a profile for a host with events', async () => {
+    vi.mocked(getMachine).mockResolvedValue(
+      machine({ events: 1_009_505, dossier: dossier(PRIMARY, {}, { profile: [], profiles_enabled: true }) }),
+    );
+    mount('/hosts/agent%3Aea2d');
+    const empty = await screen.findByTestId('profile-empty');
+    expect(empty.textContent).toMatch(/^The profile sweep has not built a profile for this host\./);
+    expect(empty.textContent).not.toMatch(/too few events/);
   });
 
   it('says profiles are off when they are off', async () => {
@@ -448,23 +503,31 @@ describe('HostDetail: the agent banner agrees with the header', () => {
       }),
     );
     mount('/hosts/agent%3Aea2d');
-    const late = await screen.findByTestId('host-agent-late');
-    expect(late.textContent).toBe(
+    // The header states the late agent in the hover of its agent fact. The
+    // amber banner under the header repeated "last report 4d ago" (review
+    // 2026-12-06, objects-r3).
+    const fact = await screen.findByTestId('hero-agent');
+    expect(fact).toHaveAttribute('data-late', 'true');
+    expect(fact.getAttribute('title')).toBe(
       'The agent last reported 4 days ago. The facts from the agent are as old as that report.',
     );
+    expect(screen.queryByTestId('host-agent-late')).toBeNull();
     expect(screen.queryByTestId('host-no-agent')).toBeNull();
     expect(screen.queryByText(/No agent reports from this machine/)).toBeNull();
     // The header names the same agent.
     expect(screen.getByTestId('hero-agent').textContent).toMatch(/agent files01/);
   });
 
-  it('keeps the no-agent banner when no agent ever reported', async () => {
-    // NEGATIVE CONTROL: no agent on the machine and no field from one.
+  it('states no agent once, in the header chip, when no agent ever reported', async () => {
+    // NEGATIVE CONTROL: no agent on the machine and no field from one. The
+    // header chip states it, with the sentence in its hover. The strip held
+    // the same sentence a second time (review 2026-12-05, objects-14).
     vi.mocked(getMachine).mockResolvedValue(machine({ agent: null, dossier: dossier(PRIMARY, {}, { reporting: false }) }));
     mount('/hosts/agent%3Aea2d');
-    expect((await screen.findByTestId('host-no-agent')).textContent).toMatch(
-      /^No agent reports from this machine\./,
-    );
+    const chip = await screen.findByTestId('hero-agent');
+    expect(chip.textContent).toBe('No agent');
+    expect(chip.getAttribute('title')).toMatch(/^No agent reports from this machine\./);
+    expect(screen.queryByTestId('host-no-agent')).toBeNull();
     expect(screen.queryByTestId('host-agent-late')).toBeNull();
   });
 
@@ -488,7 +551,8 @@ describe('HostDetail: one last-seen time', () => {
     vi.mocked(getHostActivity).mockResolvedValue(activity({ volume: [{ ts: live, events: 40 }] }));
     mount('/hosts/agent%3Aea2d');
     const row = await screen.findByTestId(`address-row-${PRIMARY}`);
-    await waitFor(() => expect(screen.getByTestId('hero-last-seen').getAttribute('title')).toBe(timeTitle(live)));
+    // The header states the UTC time (walk 2026-12-06, objects-w9).
+    await waitFor(() => expect(screen.getByTestId('hero-last-seen')).toHaveTextContent(utcStamp(live)));
     const cells = within(row).getAllByRole('cell');
     // Address, type, first seen, last seen, events, facts.
     expect(cells[3].getAttribute('title')).toBe(timeTitle(live));
@@ -536,6 +600,9 @@ describe('HostDetail: every card names its window', () => {
         ),
       }),
     );
+    // One connection record in the window: a window with nothing in it is
+    // one line and shows no window cards (system-19).
+    vi.mocked(getHostActivity).mockResolvedValue(activity({ volume: [{ ts: new Date().toISOString(), events: 1 }] }));
     mount('/hosts/agent%3Aea2d');
     const card = await screen.findByTestId('kpi-services');
     // A fact of the machine: the label names its source, and the dashed card
@@ -544,8 +611,10 @@ describe('HostDetail: every card names its window', () => {
     expect(card.getAttribute('data-fact')).toBe('true');
     expect(card.getAttribute('title')).toMatch(/up to 30 days\. .*The 24h and 7d buttons do not change it\.$/);
     // The two live cards follow the buttons and say the window they show.
-    expect((await screen.findByTestId('kpi-users')).textContent).toMatch(/^Users · 24h/);
-    expect(screen.getByTestId('kpi-events').textContent).toMatch(/^Connections · 24h/);
+    // The Users panel states the users, so the strip has no Users card
+    // (review 2026-12-06, shell-f8).
+    expect((await screen.findByTestId('kpi-events')).textContent).toMatch(/^Connections · Last 24h/);
+    expect(screen.queryByTestId('kpi-users')).toBeNull();
   });
 });
 
@@ -623,11 +692,19 @@ describe('HostDetail: the investigations of the machine', () => {
   });
 
   it('adds no hero line when no investigation reached a true positive', async () => {
-    // NEGATIVE CONTROL: the block keeps the count, the hero stays quiet.
+    // NEGATIVE CONTROL: the block keeps the count, and the hero has no line
+    // of a true positive. The Work row states the count of the investigations
+    // and that none reached a true-positive verdict (review R5).
     vi.mocked(listInvestigations).mockResolvedValue(runs(2, 0));
     mount('/hosts/agent%3Aea2d');
     await screen.findByTestId('host-investigations-count');
-    expect(screen.getByTestId('host-hero').textContent).not.toContain('true-positive verdict');
+    expect(screen.queryByTestId('host-situation')).toBeNull();
+    expect(screen.getByTestId('host-hero').textContent).not.toMatch(/\d+ investigations? of this host reached/);
+    await waitFor(() =>
+      expect(screen.getByTestId('host-no-work')).toHaveTextContent(
+        '2 investigations of all time name this machine. None reached a true-positive verdict.',
+      ),
+    );
   });
 });
 
@@ -692,17 +769,20 @@ describe('HostDetail: a declaration on one host', () => {
   it('offers Undo, and Undo removes a new declaration', async () => {
     await declare();
     const note = await screen.findByTestId('declaration-undo');
-    expect(note.textContent).toContain('Role declared: domain controller.');
-    fireEvent.click(within(note).getByRole('button', { name: 'Undo' }));
+    // One receipt line: who, what and the UTC time, and an undo that names
+    // its write (review 2026-12-06, objects-r7).
+    expect(note.textContent).toMatch(/(declared the role|Role declared): domain controller\./);
+    fireEvent.click(within(note).getByRole('button', { name: 'Undo: remove the declared role' }));
     await waitFor(() => expect(clearDossierOverride).toHaveBeenCalledWith(PRIMARY, 'role'));
   });
 
-  it('closes the Undo note on request', async () => {
-    // NEGATIVE CONTROL: a closed note runs no write.
+  // Lead item L-O1: the receipt sat in a bordered box with a close button.
+  it('states the receipt in the plain shape, with no frame and no close button', async () => {
     await declare();
     const note = await screen.findByTestId('declaration-undo');
-    fireEvent.click(within(note).getByRole('button', { name: 'Close the Undo note' }));
-    expect(screen.queryByTestId('declaration-undo')).toBeNull();
+    expect(note.className).not.toMatch(/border|rounded-panel|bg-surface/);
+    expect(within(note).queryByRole('button', { name: 'Close the Undo note' })).toBeNull();
+    // NEGATIVE CONTROL: the receipt runs no write until the press.
     expect(clearDossierOverride).not.toHaveBeenCalled();
   });
 });
@@ -725,5 +805,178 @@ describe('HostDetail: the activity window lives in the URL', () => {
     // NEGATIVE CONTROL: an odd value is no window.
     mount('/hosts/agent%3Aea2d?range=90d');
     await waitFor(() => expect(getHostActivity).toHaveBeenCalledWith(PRIMARY, '24h'));
+  });
+});
+
+// C13 (usability study 2026-11-22): the host page had no line on usual
+// behavior. The row "Behavior" states the departures of the page window, and
+// the volume chart marks each one.
+describe('HostDetail: the behavior row', () => {
+  const departure = (id: number, bornMsAgo: number, summary: string) => ({
+    id,
+    kind: 'off_hours',
+    spec_id: 'profile-activity-outside-measured-hours',
+    source: 'profile',
+    shadow: false,
+    summary,
+    weight_now: 0.2,
+    lead_id: id === 1 ? 11 : null,
+    born_at: ago(bornMsAgo),
+    occurrences: 1,
+    read: false,
+  });
+
+  it('states each departure of the window and marks it on the volume chart', async () => {
+    vi.mocked(getObservations).mockResolvedValue({
+      entity: PRIMARY,
+      days: 1,
+      observations: [
+        departure(1, 2 * HOUR, 'files01 was active in an hour it has not used in 30 days.'),
+        departure(2, 5 * HOUR, 'files01 made 0 connections in an hour. Its baseline is 40.'),
+        // A shadow observation is a trial of the analytic and no departure.
+        { ...departure(3, 3 * HOUR, 'shadow trial'), shadow: true },
+      ] as never,
+    });
+    vi.mocked(getHostActivity).mockResolvedValue(
+      activity({
+        volume: Array.from({ length: 24 }, (_, i) => ({ ts: ago((24 - i) * HOUR), events: 10 + i })),
+      }),
+    );
+    mount('/hosts/agent%3Aea2d');
+    const behavior = await screen.findByTestId('host-behavior');
+    await waitFor(() => expect(behavior).toHaveAttribute('data-state', 'departed'));
+    expect(behavior).toHaveTextContent('2 departures from the baseline in the last 24 hours.');
+    const rows = screen.getAllByTestId('host-departure');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent('files01 was active in an hour it has not used in 30 days.');
+    expect(within(rows[0]).getByRole('link', { name: 'Lead 11' })).toHaveAttribute('href', '/leads/11');
+    expect(within(screen.getByTestId('host-row-behavior')).queryByText('shadow trial')).toBeNull();
+    // One mark for each departure on the volume chart, and a key for the mark.
+    await waitFor(() => expect(screen.getAllByTestId('volume-departure')).toHaveLength(2));
+    expect(screen.getByTestId('volume-departure-key')).toHaveTextContent('2 departures from the baseline');
+  });
+
+  it('lists three departures and offers the panel that holds each one', async () => {
+    vi.mocked(getObservations).mockResolvedValue({
+      entity: PRIMARY,
+      days: 1,
+      observations: [1, 2, 3, 4, 5].map((i) => departure(i, i * HOUR, `Departure ${i} of files01.`)) as never,
+    });
+    mount('/hosts/agent%3Aea2d');
+    const behavior = await screen.findByTestId('host-behavior');
+    await waitFor(() => expect(behavior).toHaveTextContent('5 departures from the baseline in the last 24 hours.'));
+    expect(screen.getAllByTestId('host-departure')).toHaveLength(3);
+    expect(screen.getByTestId('host-departures-all')).toHaveTextContent('Show each of the 5 departures');
+    // The control has a target on the page: the observations panel.
+    expect(document.getElementById('host-observations')).not.toBeNull();
+  });
+
+  // NEGATIVE CONTROL. With no departure the chart has no mark and no key, and
+  // a machine with no measured profile does not read "as usual".
+  it('draws no mark with no departure, and claims no usual behavior with no baseline', async () => {
+    vi.mocked(getHostActivity).mockResolvedValue(
+      activity({ volume: Array.from({ length: 24 }, (_, i) => ({ ts: ago((24 - i) * HOUR), events: 10 })) }),
+    );
+    mount('/hosts/agent%3Aea2d');
+    const behavior = await screen.findByTestId('host-behavior');
+    await waitFor(() => expect(behavior.getAttribute('data-state')).not.toBe('loading'));
+    expect(behavior.textContent).not.toMatch(/departure from the baseline in/);
+    await screen.findByTestId('host-volume');
+    expect(screen.queryByTestId('volume-departure')).toBeNull();
+    expect(screen.queryByTestId('volume-departure-key')).toBeNull();
+  });
+
+  // Walk O3: dc01 has a measured profile, sent no event in 51 days, and
+  // read "The machine behaves as usual." The window held no event to measure.
+  const measured = () =>
+    vi.mocked(getMachine).mockResolvedValue(
+      machine({
+        dossier: dossier(
+          PRIMARY,
+          {},
+          {
+            profile: [
+              {
+                dimension: 'active_hours',
+                shape: 'categorical',
+                coverage: 'measured',
+                support_days: 30,
+                window_days: 30,
+                summary: 'active 08:00 to 18:00',
+                top: [],
+              },
+            ],
+          },
+        ),
+      }),
+    );
+
+  it('states that a machine with no event in the window sent none, and claims no usual behavior', async () => {
+    measured();
+    vi.mocked(getHostActivity).mockResolvedValue(
+      activity({
+        volume: Array.from({ length: 25 }, (_, i) => ({ ts: ago((24 - i) * HOUR), events: 0 })),
+        alerts: 0,
+        newest_event: null,
+      }),
+    );
+    mount('/hosts/agent%3Aea2d');
+    const behavior = await screen.findByTestId('host-behavior');
+    await waitFor(() => expect(behavior).toHaveAttribute('data-state', 'silent'));
+    expect(behavior).toHaveTextContent(
+      'The machine sent no event to the grid in the last 24 hours. soc-ai cannot compare this window with the baseline.',
+    );
+    expect(behavior.textContent).not.toMatch(/usual/);
+  });
+
+  // NEGATIVE CONTROL: the same machine with events in the window behaves as
+  // usual, and the row makes no claim before the read of the events answers.
+  it('keeps "as usual" for a machine with events, after the read of the events', async () => {
+    measured();
+    let answer: (a: HostActivity) => void = () => {};
+    vi.mocked(getHostActivity).mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    mount('/hosts/agent%3Aea2d');
+    const behavior = await screen.findByTestId('host-behavior');
+    await waitFor(() => expect(behavior).toHaveTextContent('soc-ai reads the events of this machine.'));
+    expect(behavior).toHaveAttribute('data-state', 'loading');
+    answer(activity({ volume: [{ ts: ago(2 * HOUR), events: 12 }], alerts: 0, newest_event: ago(2 * HOUR) }));
+    await waitFor(() => expect(behavior).toHaveAttribute('data-state', 'usual'));
+    expect(behavior).toHaveTextContent('The machine behaves as usual.');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Walk 2026-12-06, objects-w13: a quiet machine showed three bordered strips
+// that each said "nothing" under a Work part that said it too.
+// ---------------------------------------------------------------------------
+
+describe('HostDetail: a quiet window with no investigation and no observation', () => {
+  it('states the window in one line and shows no empty strip', async () => {
+    mount('/hosts/agent%3Aea2d');
+    const quiet = await screen.findByTestId('host-quiet-window');
+    await waitFor(() => expect(quiet).toHaveAttribute('data-nothing-else', 'true'));
+    expect(screen.getByTestId('host-quiet-sentence')).toHaveTextContent(
+      'No connection, no logon, no alert, no investigation and no observation for this host in the last 24 hours.',
+    );
+    expect(screen.queryByTestId('host-investigations-title')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Observations on this host' })).toBeNull();
+  });
+
+  it('keeps the strips when the window holds an investigation', async () => {
+    // NEGATIVE CONTROL: one investigation in the window keeps both strips.
+    vi.mocked(listInvestigations).mockResolvedValue({
+      rows: [],
+      total: 1,
+      running: 0,
+      truePositives: 0,
+      totalAll: 1,
+      active: false,
+      limit: 3,
+      offset: 0,
+    });
+    mount('/hosts/agent%3Aea2d');
+    expect(await screen.findByTestId('host-investigations-title')).toBeInTheDocument();
+    expect(await screen.findByTestId('host-quiet-window')).not.toHaveAttribute('data-nothing-else');
+    expect(await screen.findByRole('heading', { name: 'Observations on this host' })).toBeInTheDocument();
   });
 });

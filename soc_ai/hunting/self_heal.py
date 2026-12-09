@@ -12,7 +12,8 @@ Two budgets, both declared on the spec and both off by default:
   is an observation the analytic wrote or refreshed live in the window, the
   unit the Analytic hits section counts. A hit whose event window lies inside
   a grid gap does not count: the grid held no data then, and the hit says
-  more about the grid than about the analytic.
+  more about the grid than about the analytic. An analyst can raise the
+  limit at an approval (:func:`soc_ai.store.analytics.analyst_limits`).
 - ``precision_floor``: the share of its hunted leads over 30 days that reached
   a promoted finding or an investigation. The other side of the share is the
   leads a hunt closed clean. A lead an analyst dismissed counts on neither
@@ -48,7 +49,7 @@ from soc_ai.hunting.catalog_tiers import Catalog, effective_catalog
 from soc_ai.hunting.spec import HuntSpec
 from soc_ai.store import analytics as analytics_store
 from soc_ai.store import grid_gaps as gap_store
-from soc_ai.store.leads import HUNT_CLEAN_REASON
+from soc_ai.store.leads import HUNT_CLEAN_REASON, hunt_gave_no_clean_answer
 from soc_ai.store.models import EntityObservation, Hunt, Investigation, Lead
 
 __all__ = [
@@ -249,7 +250,8 @@ async def lead_outcomes(
 
     ``reached``: the lead was promoted to an investigation, or a finding of a
     hunt on the lead was promoted to one. ``closed_clean``: a hunt closed the
-    lead with no threat, and nothing reached an investigation. A planted
+    lead with no threat, and nothing reached an investigation. A close on a
+    hunt that gave no answer counts on neither side. A planted
     synthetic investigation does not count: it is evidence of the eval and not
     of the analytic.
     """
@@ -302,6 +304,26 @@ async def lead_outcomes(
             if h
         }
 
+    # A lead that an older build closed on a hunt with no clean answer keeps
+    # the clean reason in the store. That hunt did not answer the lead, so the
+    # close counts on neither side (owner decisions 2026-11-23 and 2026-11-24).
+    closing = sorted(
+        {
+            str(lead.hunt_id)
+            for lead in leads
+            if lead.hunt_id
+            and lead.status == "dismissed"
+            and lead.dismissed_reason == HUNT_CLEAN_REASON
+        }
+    )
+    no_answer: set[str] = set()
+    if closing:
+        no_answer = {
+            str(hunt.id)
+            for hunt in (await db.scalars(select(Hunt).where(Hunt.id.in_(closing)))).all()
+            if hunt_gave_no_clean_answer(hunt)
+        }
+
     reached: list[int] = []
     clean: list[int] = []
     for lead in sorted(leads, key=lambda row: int(row.id)):
@@ -309,6 +331,8 @@ async def lead_outcomes(
         if lead.status == "promoted" or hunts_of.get(lead_id, set()) & promoted_hunts:
             reached.append(lead_id)
         elif lead.status == "dismissed" and lead.dismissed_reason == HUNT_CLEAN_REASON:
+            if lead.hunt_id and str(lead.hunt_id) in no_answer:
+                continue
             clean.append(lead_id)
     return LeadOutcomes(reached=tuple(reached), closed_clean=tuple(clean))
 
@@ -330,7 +354,8 @@ def _fire_breach(hits: int, budget: int, *, start: datetime, now: datetime) -> B
     if hits <= budget:
         return None
     hours = max(1, min(24, math.ceil((now - start).total_seconds() / 3600)))
-    span = "24 hours" if hours == 24 else f"{hours} hours since its approval to live"
+    unit = "hour" if hours == 1 else "hours"
+    span = "24 hours" if hours == 24 else f"{hours} {unit} since its approval to live"
     return Breach(
         rule=RULE_FIRE_BUDGET,
         # The console words: "daily hit limit" (frontend/src/lib/tooltips.ts).
@@ -418,6 +443,7 @@ async def find_breaches(
     gap_rows = await gap_store.overlapping(db, since=now - timedelta(days=3), until=now)
     gaps = gap_store.windows_of(gap_rows, settle=settle, now=now)
     live_since = await analytics_store.latest_live_at(db, ids)
+    raised = await analytics_store.analyst_limits(db, ids)
     demoted_at = {
         analytic_id: row.at
         for analytic_id, row in (await analytics_store.latest_system_demotion(db, ids)).items()
@@ -432,7 +458,10 @@ async def find_breaches(
         if spec.fire_budget_per_day is not None:
             start = _window_start(now, FIRE_WINDOW, since)
             hits = await count_hits(db, analytic_id, since=start, until=now, gaps=gaps)
-            found = _fire_breach(hits, spec.fire_budget_per_day, start=start, now=now)
+            budget = analytics_store.daily_limit_in_force(
+                spec.fire_budget_per_day, raised.get(analytic_id)
+            )
+            found = _fire_breach(hits, budget, start=start, now=now)
             if found is not None:
                 breaches.append(found)
                 starts.append(start)

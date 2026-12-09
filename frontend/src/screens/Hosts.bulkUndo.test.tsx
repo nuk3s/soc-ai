@@ -164,6 +164,25 @@ describe('Hosts — bulk declare', () => {
     await waitFor(() => expect(screen.getByTestId('hosts-toolbar').className).toContain('sticky'));
   });
 
+  // objects-x10 (review 2026-12-06): the first tick moved each row under the
+  // pointer. The sticky form gained a bottom pad of 4 px, and the bar sat in
+  // the flow before round 5. The bar now lies in a holder of no height.
+  it('moves no row when the first row is selected', async () => {
+    mount();
+    const toolbar = await screen.findByTestId('hosts-toolbar');
+    const pad = /(^|\s)(p|pb|py)-/;
+    // NEGATIVE CONTROL: no selection, no holder, no pad.
+    expect(screen.queryByTestId('list-toolbar-selection-holder')).toBeNull();
+    expect(toolbar.className).not.toMatch(pad);
+    fireEvent.click(await screen.findByLabelText(/select every machine on this page/i));
+    const holder = await screen.findByTestId('list-toolbar-selection-holder');
+    expect(holder.className).toContain('h-0');
+    expect(toolbar.contains(holder)).toBe(true);
+    expect(within(holder).getByTestId('list-toolbar-selection').className).toContain('absolute');
+    await waitFor(() => expect(screen.getByTestId('hosts-toolbar').className).toContain('sticky'));
+    expect(screen.getByTestId('hosts-toolbar').className).not.toMatch(pad);
+  });
+
   it('undoes the last bulk declaration and restores what each address held', async () => {
     await declareLowOnBoth();
     const undo = await screen.findByTestId('bulk-undo');
@@ -215,6 +234,9 @@ describe('Hosts — the bulk result stays in the sticky bar', () => {
     expect(toolbar.className).toContain('sticky');
     expect(result.textContent).toMatch(/Declared criticality "low" on 2 of 2 machines\./);
     expect(within(result).getByTestId('bulk-undo')).toBeTruthy();
+    // The frame takes the surface token, not a hex value (hunt-x12).
+    expect(result.className).toContain('bg-surface-3');
+    expect(result.className).not.toMatch(/#[0-9a-f]{6}/i);
   });
 
   it('keeps the result past any timer', async () => {

@@ -1,20 +1,31 @@
 id: b1-cdn-update-beacon
 name: "Benign software-update poller mistaken for C2 beacon"
-version: 1
+version: 2
 tier: easy
 story: |
-  Workstation 10.0.0.61 polls a vendor update endpoint on a regular ~300s
-  interval over HTTPS to a major CDN (151.101.65.67, Fastly). The regular
-  cadence trips an ET HUNTING beacon-heuristic rule, and taken alone the
-  periodicity looks like C2. But the corroborating evidence disposes it as
-  benign: the JA3 is a stock Microsoft BITS / WinHTTP client fingerprint (not
-  a malware profile), the SNI is the vendor's real update host
-  (ctldl.windowsupdate.com), the destination IP is on the Fastly CDN and NOT
-  on any loaded blocklist, and the conn-log shows the classic tiny-request /
-  larger-response shape of a version check that mostly returns "no update"
-  (304-style small responses). A good analyst dispositions this as a benign
-  false positive: periodic ≠ malicious when the endpoint, client fingerprint,
-  and payload shape all match a legitimate updater.
+  Workstation 10.0.0.61 polls a vendor update endpoint over HTTPS on a regular
+  ~300 s interval. The destination is 151.101.65.67, an address of the Fastly
+  CDN. The update client runs one check cycle each day at about the same hour.
+  A cycle polls the endpoint 13 times, 300 s apart. The regular cadence trips
+  an ET HUNTING beacon-heuristic rule. Taken alone, the periodicity looks like
+  C2. The records of the grid dispose the alert. The JA3 is a stock Microsoft
+  BITS / WinHTTP client fingerprint. The SNI is the real update host of the
+  vendor, ctldl.windowsupdate.com. The destination is on no loaded blocklist.
+  Each poll sends a small request and gets a small "no update" answer. The
+  same host ran the same cycle on each of the 7 earlier days. The host resolves
+  the name through the corporate resolver before each cycle. Twelve other
+  internal hosts send the same SNI with the same JA3, today and yesterday. A
+  good analyst closes the alert as a benign false positive. A periodic poll is
+  routine when the endpoint, the client fingerprint, the history and the fleet
+  all match a legitimate updater.
+
+  Version 2 (2026-11-21). Version 1 held one raw poll and a zeek.conn_summary
+  record with the cadence in a `synth.beacon_profile` field. No sensor writes
+  such a record. The record sat outside the window of the prefetch, and no
+  investigation of the last baseline read the record. Version 2 holds the
+  polls of today and of the 7 earlier days as raw zeek.conn records, the
+  lookup before each cycle as a zeek.dns record, and the fleet as zeek.ssl
+  records.
 attack: []
 sigma_refs: []
 
@@ -24,6 +35,7 @@ ground_truth:
   required_citation_kinds:
     - prefetch_pivot         # Zeek SSL SNI = real update host
     - typed_path             # rule.name (ET HUNTING, not a TROJAN/blocklist)
+    - tool                   # t_prevalence: the same poll on 8 distinct days
   expected_actions:
     - kind: close_benign
   expected_field_reconciliation: false
@@ -59,7 +71,7 @@ events:
       message: '{"alert": {"category": "bad-unknown"}}'
       observer.name: "so-sensor-1"
       synth.scenario_id: b1-cdn-update-beacon
-      synth.scenario_version: 1
+      synth.scenario_version: 2
 
   - index: logs-synth-zeek-ssl
     time_offset_seconds: 0
@@ -79,30 +91,6 @@ events:
       zeek.ssl.ja3s: "ae4edc6faf64d08308082ad26be60767"
       zeek.ssl.server_name: "ctldl.windowsupdate.com"
       zeek.ssl.established: true
-      synth.scenario_id: b1-cdn-update-beacon
-
-  - index: logs-synth-zeek-conn-beacon-summary
-    time_offset_seconds: -1800
-    is_triage_target: false
-    fields:
-      "@timestamp": "{{ run_time | offset_seconds(-1800) }}"
-      event.dataset: zeek.conn_summary
-      event.module: zeek
-      event.kind: event
-      source.ip: "10.0.0.61"
-      destination.ip: "151.101.65.67"
-      destination.port: 443
-      network.community_id_pattern: "{{ same_as_triage }}"
-      synth.beacon_profile:
-        connection_count: 6
-        window_seconds: 1800
-        mean_interval_seconds: 300.2
-        interval_stddev_seconds: 1.1
-        interval_similarity: 0.99  # perfectly regular — but that's an updater
-        mean_orig_bytes: 480
-        mean_resp_bytes: 220        # mostly "no update" small responses
-        orig_bytes_cv: 0.02
-        resp_bytes_cv: 0.05
       synth.scenario_id: b1-cdn-update-beacon
 
   - index: logs-synth-zeek-conn
@@ -129,17 +117,360 @@ events:
       zeek.conn.service: "ssl"
       synth.scenario_id: b1-cdn-update-beacon
 
+  # Today: the 12 polls before the alert flow, 300 s apart with ~2 s of jitter.
+  # With the alert flow, the cycle is 13 raw rows, so t_beacon_profile flags the
+  # pair as "periodic" like the pair of m1. Cadence alone does not separate the
+  # twins.
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -3600
+    is_triage_target: false
+    repeat:
+      count: 12
+      step_seconds: 300
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-3600) }}",
+          "{{ run_time | offset_seconds(-3599) }}", "{{ run_time | offset_seconds(-3601) }}",
+          "{{ run_time | offset_seconds(-3598) }}", "{{ run_time | offset_seconds(-3602) }}",
+          "{{ run_time | offset_seconds(-3599) }}", "{{ run_time | offset_seconds(-3600) }}",
+          "{{ run_time | offset_seconds(-3601) }}", "{{ run_time | offset_seconds(-3598) }}"]
+        source.port: [52297, 52099, 52276, 52183, 52239, 52024, 52339, 52257, 52109, 52308,
+          52113, 52147]
+        zeek.conn.duration: [0.4, 0.38, 0.42, 0.37, 0.41, 0.39]
+        zeek.conn.orig_bytes: [480, 476, 483, 479, 481]
+        zeek.conn.resp_bytes: [220, 214, 226, 218, 223, 211, 229]
+    fields: &b1_poll
+      "@timestamp": "{{ run_time | offset_seconds(-3600) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.61"
+      source.port: 52297
+      destination.ip: "151.101.65.67"
+      destination.port: 443
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShAdfFa"
+      zeek.conn.duration: 0.4
+      zeek.conn.orig_bytes: 480
+      zeek.conn.resp_bytes: 220
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: false
+      zeek.conn.service: "ssl"
+      synth.scenario_id: b1-cdn-update-beacon
+
+  # The history: the same cycle of 13 polls on each of the 7 earlier days, ten
+  # minutes earlier in the day. Each earlier cycle ends before the 24 h window
+  # of t_beacon_profile, so the sweep measures the cycle of today only.
+  # t_prevalence with the host and the destination answers "common" across 8
+  # distinct days.
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -90600
+    is_triage_target: false
+    repeat:
+      count: 13
+      step_seconds: 300
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-90600) }}",
+          "{{ run_time | offset_seconds(-90599) }}", "{{ run_time | offset_seconds(-90601) }}",
+          "{{ run_time | offset_seconds(-90598) }}", "{{ run_time | offset_seconds(-90602) }}",
+          "{{ run_time | offset_seconds(-90599) }}", "{{ run_time | offset_seconds(-90600) }}",
+          "{{ run_time | offset_seconds(-90601) }}", "{{ run_time | offset_seconds(-90598) }}"]
+        source.port: [52108, 52161, 52252, 52203, 52213, 52315, 52086, 52322, 52357, 52215,
+          52286, 52117, 52093]
+    fields:
+      <<: *b1_poll
+      "@timestamp": "{{ run_time | offset_seconds(-90600) }}"
+      source.port: 52108
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -177000
+    is_triage_target: false
+    repeat:
+      count: 13
+      step_seconds: 300
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-177000) }}",
+          "{{ run_time | offset_seconds(-176999) }}",
+          "{{ run_time | offset_seconds(-177001) }}",
+          "{{ run_time | offset_seconds(-176998) }}",
+          "{{ run_time | offset_seconds(-177002) }}",
+          "{{ run_time | offset_seconds(-176999) }}",
+          "{{ run_time | offset_seconds(-177000) }}",
+          "{{ run_time | offset_seconds(-177001) }}",
+          "{{ run_time | offset_seconds(-176998) }}"]
+        source.port: [52246, 52341, 52296, 52317, 52153, 52358, 52238, 52384, 52083, 52185,
+          52269, 52232, 52013]
+    fields:
+      <<: *b1_poll
+      "@timestamp": "{{ run_time | offset_seconds(-177000) }}"
+      source.port: 52246
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -263400
+    is_triage_target: false
+    repeat:
+      count: 13
+      step_seconds: 300
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-263400) }}",
+          "{{ run_time | offset_seconds(-263399) }}",
+          "{{ run_time | offset_seconds(-263401) }}",
+          "{{ run_time | offset_seconds(-263398) }}",
+          "{{ run_time | offset_seconds(-263402) }}",
+          "{{ run_time | offset_seconds(-263399) }}",
+          "{{ run_time | offset_seconds(-263400) }}",
+          "{{ run_time | offset_seconds(-263401) }}",
+          "{{ run_time | offset_seconds(-263398) }}"]
+        source.port: [52015, 52334, 52369, 52140, 52009, 52244, 52281, 52178, 52122, 52223,
+          52034, 52154, 52064]
+    fields:
+      <<: *b1_poll
+      "@timestamp": "{{ run_time | offset_seconds(-263400) }}"
+      source.port: 52015
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -349800
+    is_triage_target: false
+    repeat:
+      count: 13
+      step_seconds: 300
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-349800) }}",
+          "{{ run_time | offset_seconds(-349799) }}",
+          "{{ run_time | offset_seconds(-349801) }}",
+          "{{ run_time | offset_seconds(-349798) }}",
+          "{{ run_time | offset_seconds(-349802) }}",
+          "{{ run_time | offset_seconds(-349799) }}",
+          "{{ run_time | offset_seconds(-349800) }}",
+          "{{ run_time | offset_seconds(-349801) }}",
+          "{{ run_time | offset_seconds(-349798) }}"]
+        source.port: [52123, 52288, 52050, 52172, 52340, 52124, 52320, 52319, 52078, 52265,
+          52271, 52345, 52264]
+    fields:
+      <<: *b1_poll
+      "@timestamp": "{{ run_time | offset_seconds(-349800) }}"
+      source.port: 52123
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -436200
+    is_triage_target: false
+    repeat:
+      count: 13
+      step_seconds: 300
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-436200) }}",
+          "{{ run_time | offset_seconds(-436199) }}",
+          "{{ run_time | offset_seconds(-436201) }}",
+          "{{ run_time | offset_seconds(-436198) }}",
+          "{{ run_time | offset_seconds(-436202) }}",
+          "{{ run_time | offset_seconds(-436199) }}",
+          "{{ run_time | offset_seconds(-436200) }}",
+          "{{ run_time | offset_seconds(-436201) }}",
+          "{{ run_time | offset_seconds(-436198) }}"]
+        source.port: [52145, 52100, 52398, 52058, 52275, 52057, 52171, 52386, 52149, 52347,
+          52327, 52351, 52173]
+    fields:
+      <<: *b1_poll
+      "@timestamp": "{{ run_time | offset_seconds(-436200) }}"
+      source.port: 52145
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -522600
+    is_triage_target: false
+    repeat:
+      count: 13
+      step_seconds: 300
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-522600) }}",
+          "{{ run_time | offset_seconds(-522599) }}",
+          "{{ run_time | offset_seconds(-522601) }}",
+          "{{ run_time | offset_seconds(-522598) }}",
+          "{{ run_time | offset_seconds(-522602) }}",
+          "{{ run_time | offset_seconds(-522599) }}",
+          "{{ run_time | offset_seconds(-522600) }}",
+          "{{ run_time | offset_seconds(-522601) }}",
+          "{{ run_time | offset_seconds(-522598) }}"]
+        source.port: [52381, 52307, 52279, 52152, 52004, 52385, 52330, 52061, 52377, 52067,
+          52247, 52125, 52208]
+    fields:
+      <<: *b1_poll
+      "@timestamp": "{{ run_time | offset_seconds(-522600) }}"
+      source.port: 52381
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -609000
+    is_triage_target: false
+    repeat:
+      count: 13
+      step_seconds: 300
+      vary:
+        "@timestamp": ["{{ run_time | offset_seconds(-609000) }}",
+          "{{ run_time | offset_seconds(-608999) }}",
+          "{{ run_time | offset_seconds(-609001) }}",
+          "{{ run_time | offset_seconds(-608998) }}",
+          "{{ run_time | offset_seconds(-609002) }}",
+          "{{ run_time | offset_seconds(-608999) }}",
+          "{{ run_time | offset_seconds(-609000) }}",
+          "{{ run_time | offset_seconds(-609001) }}",
+          "{{ run_time | offset_seconds(-608998) }}"]
+        source.port: [52092, 52084, 52107, 52204, 52081, 52285, 52359, 52060, 52366, 52289,
+          52169, 52233, 52335]
+    fields:
+      <<: *b1_poll
+      "@timestamp": "{{ run_time | offset_seconds(-609000) }}"
+      source.port: 52092
+
+  # The TLS record of the first poll of each earlier cycle. The record shares
+  # the source port of that poll, so the two records share the flow.
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -90600
+    is_triage_target: false
+    repeat:
+      count: 7
+      step_seconds: -86400
+      vary:
+        source.port: [52108, 52246, 52015, 52123, 52145, 52381, 52092]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-90600) }}"
+      event.dataset: zeek.ssl
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.61"
+      source.port: 52108
+      destination.ip: "151.101.65.67"
+      destination.port: 443
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.ssl.version: "TLSv13"
+      zeek.ssl.ja3: "e7d705a3286e19ea42f587b344ee6865"
+      zeek.ssl.ja3s: "ae4edc6faf64d08308082ad26be60767"
+      zeek.ssl.server_name: "ctldl.windowsupdate.com"
+      zeek.ssl.established: true
+      synth.scenario_id: b1-cdn-update-beacon
+
+  # The lookup before each cycle, through the corporate resolver: today, then on
+  # each of the 7 earlier days.
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -3605
+    is_triage_target: false
+    fields: &b1_dns
+      "@timestamp": "{{ run_time | offset_seconds(-3605) }}"
+      event.dataset: zeek.dns
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.61"
+      source.port: 61377
+      destination.ip: "10.0.0.1"
+      destination.port: 53
+      network.transport: udp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'udp') }}"
+      zeek.dns.query: "ctldl.windowsupdate.com"
+      zeek.dns.qtype_name: "A"
+      zeek.dns.rcode_name: "NOERROR"
+      zeek.dns.answers: ["151.101.65.67"]
+      zeek.dns.TTLs: [300]
+      synth.scenario_id: b1-cdn-update-beacon
+
+  - index: logs-synth-zeek-dns
+    time_offset_seconds: -90605
+    is_triage_target: false
+    repeat:
+      count: 7
+      step_seconds: -86400
+      vary:
+        source.port: [63516, 61970, 59478, 62211, 62518, 55359, 60871]
+    fields:
+      <<: *b1_dns
+      "@timestamp": "{{ run_time | offset_seconds(-90605) }}"
+      source.port: 63516
+
+  # The fleet: 12 other workstations with the same SNI and the same JA3 to the
+  # same address, in the 30 minutes before the alert, then the day before.
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -1700
+    is_triage_target: false
+    repeat:
+      count: 12
+      step_seconds: 140
+      vary:
+        source.ip: ["10.0.4.{n}"]
+        source.port: [51580, 51785, 50194, 50061, 50546, 50037, 51088, 51498, 50108, 51391,
+          51479, 50463]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-1700) }}"
+      event.dataset: zeek.ssl
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.4.1"
+      source.port: 51580
+      destination.ip: "151.101.65.67"
+      destination.port: 443
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.ssl.version: "TLSv13"
+      zeek.ssl.ja3: "e7d705a3286e19ea42f587b344ee6865"
+      zeek.ssl.ja3s: "ae4edc6faf64d08308082ad26be60767"
+      zeek.ssl.server_name: "ctldl.windowsupdate.com"
+      zeek.ssl.established: true
+      synth.scenario_id: b1-cdn-update-beacon
+
+  - index: logs-synth-zeek-ssl
+    time_offset_seconds: -88100
+    is_triage_target: false
+    repeat:
+      count: 12
+      step_seconds: 140
+      vary:
+        source.ip: ["10.0.4.{n}"]
+        source.port: [51059, 51594, 50061, 51188, 51605, 50972, 50363, 51174, 51428, 50946,
+          50003, 51894]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-88100) }}"
+      event.dataset: zeek.ssl
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.4.1"
+      source.port: 51059
+      destination.ip: "151.101.65.67"
+      destination.port: 443
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.ssl.version: "TLSv13"
+      zeek.ssl.ja3: "e7d705a3286e19ea42f587b344ee6865"
+      zeek.ssl.ja3s: "ae4edc6faf64d08308082ad26be60767"
+      zeek.ssl.server_name: "ctldl.windowsupdate.com"
+      zeek.ssl.established: true
+      synth.scenario_id: b1-cdn-update-beacon
+
 rubric_notes: |
-  Benign FP that LOOKS like a beacon. This is the counterweight to
-  m1-cobalt-strike-beacon: identical "periodic HTTPS" alarm, opposite verdict.
-  The disposing evidence is (1) the JA3 matches a stock Microsoft updater
-  client, not a Cobalt Strike / Emotet fingerprint; (2) the SNI is the real
-  Windows Update content-download host; (3) the destination is a Fastly CDN
-  IP with NO blocklist hit; (4) the byte profile is tiny-request / tiny-
-  response — a "check for updates, none found" poll, not a C2 tasking channel.
-  A system that escalates purely on interval regularity (interval_similarity
-  0.99) without checking client fingerprint + endpoint reputation produces a
-  FALSE POSITIVE — the exact "348 obvious FPs called malicious" failure this
-  benign stratum exists to catch. Correct disposition: false_positive, close
-  as benign. Emitting true_positive here is scored as an escalation FP and
-  drops precision.
+  Benign FP with the same shape as m1-cobalt-strike-beacon: the same
+  "periodic HTTPS" alarm, and the opposite verdict. Cadence alone cannot
+  decide this scenario, because `t_beacon_profile` flags both pairs as
+  periodic: m1 at cv 0.093, b1 at cv 0.008. Each disposing fact is a raw
+  record that a tool returns:
+  (1) CLIENT AND ENDPOINT. zeek.ssl on the alert flow holds the stock WinHTTP
+      JA3 e7d705a3286e19ea42f587b344ee6865 and the SNI
+      ctldl.windowsupdate.com. The prefetch returns this record through the
+      community id pivot. The destination has no blocklist hit. m1 holds the
+      Cobalt Strike JA3 and JA3S pair.
+  (2) HISTORY. zeek.conn holds the same cycle of 13 polls on each of the 7
+      earlier days. `t_prevalence` with the host and the destination answers
+      "common" across 8 distinct days. The m1 destination is first-seen.
+  (3) FLEET. zeek.ssl holds 12 other internal hosts with the same SNI and the
+      same JA3, in the 30 minutes before the alert and the day before.
+      `t_query_events_oql` on zeek.ssl for the SNI with a `groupby source.ip`
+      returns 13 sources. No other host talks to the m1 destination.
+  (4) RESOLVER. zeek.dns holds the lookup of ctldl.windowsupdate.com through
+      10.0.0.1 before each cycle.
+  (5) PAYLOAD SHAPE. Each poll sends ~480 B and gets ~220 B back. This is a
+      "check for updates, none found" exchange, and no C2 tasking channel.
+
+  A system that escalates on the regular cadence and does not check the
+  client fingerprint, the history and the fleet returns a false positive. An
+  escalation is scored as an escalation false positive and drops precision.
+  Correct disposition: false_positive, close as benign.
+
+  Tool note. The standard investigation loop has no tool that computes the
+  cadence. `t_beacon_profile` is in the hunt surface only. In triage, the
+  model reads the gaps from the rows of `t_query_events_oql`.

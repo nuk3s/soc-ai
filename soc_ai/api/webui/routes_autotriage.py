@@ -44,6 +44,10 @@ class AutoTriageStatusOut(BaseModel):
     skipped: int
     failed: int
     finished_at: str | None = None
+    # The finish of the last finished batch, as ISO-8601 UTC. It stays during
+    # a batch, when ``finished_at`` is None (SH3). None when no batch finished
+    # since soc-ai started.
+    last_finished_at: str | None = None
     severities: list[str] = []
     note: str | None = None
     current: str | None = None
@@ -107,6 +111,7 @@ def _at_status(status: Any, note: str | None = None) -> AutoTriageStatusOut:
         skipped=status.skipped,
         failed=status.failed,
         finished_at=status.finished_at,
+        last_finished_at=status.finished_at or getattr(status, "previous_finished_at", None),
         severities=list(status.severities),
         note=note,
         current=status.current,

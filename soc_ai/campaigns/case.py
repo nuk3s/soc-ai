@@ -26,7 +26,7 @@ every word. The model writes none.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -186,6 +186,40 @@ async def state_of(db: AsyncSession, row: Campaign) -> CaseState:
     return state_from(row.case_id, await _case_changes(db, row.id))
 
 
+# The status of a campaign that holds its investigations
+# (``soc_ai.campaigns.service.STATUS_ACTIVE``, which imports this module).
+_ACTIVE = "active"
+
+
+async def cases_of(db: AsyncSession, campaign_ids: Iterable[int]) -> dict[int, CaseRecord]:
+    """The case that soc-ai opened for each active campaign of ``campaign_ids``.
+
+    The stored link behind a comment that an analyst adds from an
+    investigation of the campaign. The rule is the rule of the comments of
+    soc-ai (:func:`state_of`): the campaign row holds the case id, and a
+    ``case`` change of that campaign holds the same id. A campaign that is not
+    active, a row with no case id, and a case id that no ``case`` change holds
+    have no entry. The decision of the campaign does not count: the case
+    stays in Security Onion after "Reopen the decision".
+    """
+    out: dict[int, CaseRecord] = {}
+    for campaign_id in sorted({int(c) for c in campaign_ids}):
+        row = await db.get(Campaign, campaign_id, populate_existing=True)
+        if row is None or row.status != _ACTIVE or not row.case_id:
+            continue
+        record = (await state_of(db, row)).record
+        if record is not None:
+            out[campaign_id] = record
+    return out
+
+
+async def case_of(db: AsyncSession, campaign_id: int | None) -> CaseRecord | None:
+    """The case that soc-ai opened for one active campaign, or None (:func:`cases_of`)."""
+    if campaign_id is None:
+        return None
+    return (await cases_of(db, [campaign_id])).get(int(campaign_id))
+
+
 async def opened_at(db: AsyncSession, rows: Sequence[Campaign]) -> dict[int, datetime]:
     """The time of the press that opened the case of each row that holds a case id.
 
@@ -310,7 +344,9 @@ __all__ = [
     "MachineLine",
     "StageLine",
     "case_description",
+    "case_of",
     "case_title",
+    "cases_of",
     "failure_of",
     "opened_at",
     "session_id",

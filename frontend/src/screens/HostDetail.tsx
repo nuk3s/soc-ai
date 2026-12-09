@@ -1,7 +1,10 @@
-import { AlertTriangle, ChevronLeft, RotateCw, Server } from 'lucide-react';
+import { usePageScroll } from '../lib/pageScroll';
+import { AlertTriangle, ChevronLeft, RotateCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { Button } from '../components/ui/Button';
+import { NavArrow } from '../components/ui/NavArrow';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { GridGapStrip } from '../components/GridGapStrip';
+import { GridGapStrip, REFETCH_MS as GRID_GAPS_REFETCH_MS } from '../components/GridGapStrip';
 import { HostActivityRow } from '../components/HostActivityRow';
 import { HostAddresses } from '../components/HostAddresses';
 import { HostBriefing } from '../components/HostBriefing';
@@ -10,10 +13,11 @@ import {
   declarationChange,
   type DeclarationChange,
 } from '../components/DeclarationUndo';
-import { HostFacts, HostUnknowns } from '../components/HostFacts';
+import { HostFacts, HostUnknowns, RoleDeclare } from '../components/HostFacts';
 import { HostThreatStrip, threatsFor, useThreats } from '../components/ConfirmedThreats';
 import { HostCampaigns } from '../components/campaign/HostCampaigns';
 import { HostHero } from '../components/HostHero';
+import { WindowSegment } from '../components/ui/WindowSegment';
 import {
   HostInvestigations,
   investigationsHref,
@@ -25,7 +29,7 @@ import { Panel, PanelHeader } from '../components/Panel';
 import {
   EmptyState,
   ErrorState,
-  LoadingState,
+  ObjectSkeleton,
   NotFoundState,
   Spinner,
   StaleNotice,
@@ -47,15 +51,23 @@ import {
 } from '../lib/api';
 import { useChatScope } from '../lib/chatScope';
 import { cn } from '../lib/cn';
-import { activityState } from '../lib/hostActivity';
-import { isMachineKey, isResolved, portsView, relativeAge, roleVocabulary } from '../lib/hostDossier';
+import { activityState, quietWindow } from '../lib/hostActivity';
+import { HostQuietWindow } from '../components/HostQuietWindow';
+import { isMachineKey, isResolved, newerStamp, portsView, relativeAge, roleVocabulary } from '../lib/hostDossier';
 import {
+  LEADS_READ_FAILED_LINE,
   VERDICT_DAYS,
   alertVerdicts,
+  behaviorOf,
+  investigationCountLine,
   investigationLines,
   leadLines,
+  noWorkLine,
   verdictLines,
   verdictWindow,
+  windowEventsOf,
+  type ReadState,
+  type SituationLine,
 } from '../lib/hostSituation';
 import { listUrlToReturnTo, machineHref, type HostsLocationState } from '../lib/hostsList';
 import { isIpKey } from '../lib/ip';
@@ -70,11 +82,14 @@ import type {
   HostActivityRange,
   MachineDetail,
 } from '../lib/types';
+import { entityHref } from '../lib/entityPath';
 import { useAsync } from '../lib/useAsync';
+import { useTabTitle } from '../lib/useTabTitle';
 import { useOptionalShell } from '../shell/ShellContext';
 import { BehaviouralProfile } from '../components/BehaviouralProfile';
-import { HostObservations } from '../components/HostObservations';
+import { HostObservations, type ObservationsRead } from '../components/HostObservations';
 import { LeadsStrip } from '../components/LeadsStrip';
+import { pageFrame } from '../components/ui/PageFrame';
 
 /** What the route segment resolved to. Each carries the segment it answers
  *  for, because useAsync keeps the last answer while the next one loads. */
@@ -91,6 +106,9 @@ interface HostRead {
   /** A machine key from before a merge, and the key that holds it now. */
   moved?: string;
 }
+
+/** The row limit of the open leads read. It is the ceiling of the server. */
+const HOST_LEAD_LIMIT = 200;
 
 // ---------------------------------------------------------------------------
 // Sweep health for a NON-admin: GET /api/v1/dossiers/sweep-health.
@@ -396,11 +414,15 @@ export function HostDetail() {
   const shown = activity.data?.payload ?? null;
   const shownRange = activity.data?.range ?? range;
   const state = activityState(shown, activity.error);
+
   // The recorded grid gaps of the window. The Connections rate leaves out
   // their hours (dogfood round 2, V2-1). A failed read leaves the rate as is.
+  // The gap strip of the page shows the same read, and it polls at the pace
+  // of the strip (host page speed, 2026-11-24).
   const windowGaps = useAsync(
-    () => getGridGaps(rangeToSinceUntil(shownRange)).then((ledger) => ledger.gaps),
+    () => getGridGaps(rangeToSinceUntil(shownRange)),
     [shownRange],
+    { refetchInterval: GRID_GAPS_REFETCH_MS },
   );
 
   // The last mutation response, which supersedes the fetched copy until a
@@ -416,6 +438,8 @@ export function HostDetail() {
   // undoable until the next change or a close (R4-I4).
   const [undo, setUndo] = useState<DeclarationChange | null>(null);
   useEffect(() => setUndo(null), [param]);
+  // The declare form of the role under the header (objects-15).
+  const [declaringRole, setDeclaringRole] = useState(false);
   const applyDeclaration = (next: Dossier) => {
     setUndo(declarationChange(dossier, next));
     setApplied(next);
@@ -443,7 +467,7 @@ export function HostDetail() {
   const leadsRead = useAsync(
     () =>
       situationKey
-        ? getLeads('open_or_hunting', { entity: situationKey, limit: 200 }).then((rows) => ({
+        ? getLeads('open_or_hunting', { entity: situationKey, limit: HOST_LEAD_LIMIT }).then((rows) => ({
             key: situationKey,
             rows,
           }))
@@ -451,15 +475,21 @@ export function HostDetail() {
     [situationKey],
     { refetchInterval: 60_000 },
   );
+  // A list under its row limit holds every open lead, so the rows are the
+  // count. The page reads the count only for a full list: the count was one
+  // of the twelve reads that a host page sent at once, and each one expanded
+  // the host on the server (host page speed, 2026-11-24).
+  const leadsFull =
+    leadsRead.data?.key === situationKey && leadsRead.data.rows.length >= HOST_LEAD_LIMIT;
   const leadTotal = useAsync(
     async () =>
-      situationKey
+      situationKey && leadsFull
         ? getLeadCount('open_or_hunting', { entity: situationKey }).then((res) => ({
             key: situationKey,
             total: res.total,
           }))
         : null,
-    [situationKey],
+    [situationKey, leadsFull],
     { refetchInterval: 60_000 },
   );
   // The verdict lines and the Alerts card read the observations of the page
@@ -479,13 +509,39 @@ export function HostDetail() {
     { refetchInterval: 300_000 },
   );
   const hostLeads = leadsRead.data && leadsRead.data.key === situationKey ? leadsRead.data.rows : [];
+  // With no total the lead lines count the rows, and a list that is not full
+  // holds them all.
   const hostLeadTotal =
-    leadTotal.data && leadTotal.data.key === situationKey ? leadTotal.data.total : null;
+    leadsFull && leadTotal.data && leadTotal.data.key === situationKey ? leadTotal.data.total : null;
   const hostObservations =
     observationsRead.data && observationsRead.data.key === situationKey ? observationsRead.data.rows : [];
+  // The observations panel below shows the same rows. It sent the same read a
+  // second time (host page speed, 2026-11-24).
+  const observationsShared: ObservationsRead = {
+    data:
+      observationsRead.data && observationsRead.data.key === situationKey
+        ? { days: observationsRead.data.days, observations: observationsRead.data.rows }
+        : null,
+    error: observationsRead.error,
+  };
   const hostObservationsScope =
     observationsRead.data?.days === VERDICT_DAYS ? verdictWindow('7d').scope : verdictWindow('24h').scope;
   const verdictCount = alertVerdicts(hostObservations).length;
+  // A window with an alert verdict on this host is not empty, even when the
+  // grid read holds nothing (system-19).
+  const quiet = quietWindow(shown, state) && verdictCount === 0;
+  // Whether the machine behaves as usual in the window of the page. The line
+  // states no result while the read of the observations is in work. The live
+  // read of another window does not count (walk O3).
+  const windowActivity = activity.data && activity.data.range === range ? activity.data.payload : null;
+  const behavior = behaviorOf(
+    hostObservations,
+    dossier?.profile,
+    verdictScope.scope,
+    observationsRead.data?.key === situationKey && observationsRead.data.days === verdictScope.days,
+    observationsRead.error !== null,
+    windowEventsOf(windowActivity, activity.error === null),
+  );
 
   // The chat panel's scope line prefers the name a human uses: the SAME
   // derivation HostHero applies, so the header and the panel cannot disagree
@@ -501,12 +557,33 @@ export function HostDetail() {
   // machine. The page of a domain controller with 6 true positives showed
   // no investigation at all (dogfood 2026-10-19, R4-D3). The machine key
   // reads every address and name. An address page reads its address.
+  // The browser tab names the machine: its name, else its address.
+  useTabTitle(hostname ?? (ip || null));
+
   const investigationKey = machine ? machine.key : situationKey;
   const investigations = useHostInvestigations(investigationKey);
   // The Investigations block counts and lists the investigations whose event
   // falls in the page window (dogfood 2026-11-17, AB1). The hero line above
   // keeps the read of all time and says so.
   const windowInvestigations = useHostInvestigations(investigationKey, shownRange);
+  // A quiet window with no investigation and no observation is one line.
+  // Three bordered strips each said "nothing" under a Work part that said it
+  // too (walk 2026-12-06, objects-w13). Each read must have answered for the
+  // window of the page, so a strip never shows and then folds away while a
+  // read is in work.
+  const windowList =
+    windowInvestigations.data &&
+    windowInvestigations.data.key === investigationKey &&
+    windowInvestigations.data.range === shownRange
+      ? windowInvestigations.data.list
+      : null;
+  const nothingElse =
+    quiet &&
+    windowList !== null &&
+    windowList.total === 0 &&
+    observationsShared.data !== null &&
+    observationsShared.data.days === verdictScope.days &&
+    observationsShared.data.observations.length === 0;
   // The confirmed threats of this host in the page window: the same route
   // and the same row the Dashboard panel lists for it. The strip under the
   // header shows nothing when the host has no row. It read 30 days under a
@@ -519,18 +596,54 @@ export function HostDetail() {
   );
   const investigationList =
     investigations.data && investigations.data.key === investigationKey ? investigations.data.list : null;
-  const situation = [
+  const investigationsTo = investigationsHref(investigationKey, hostname ?? ip);
+  const situation: SituationLine[] = [
     ...leadLines(hostLeads, hostLeadTotal),
     ...verdictLines(hostObservations, Date.now(), hostObservationsScope),
     ...(investigationList
       ? investigationLines(
           investigationList.total,
           investigationList.truePositives,
-          investigationsHref(investigationKey, hostname ?? ip),
+          investigationsTo,
           investigationList.truePositiveParts,
+          machine ? new Set((machine.campaigns ?? []).map((c) => c.id)) : null,
         )
       : []),
   ];
+  // A row of lines states the investigations of all time when no true
+  // positive waits. The row with no line states them in noWorkLine, and a
+  // lead line hid them (walk O17).
+  const countLine =
+    situation.length > 0 && investigationList
+      ? investigationCountLine(
+          investigationList.total,
+          investigationList.truePositives,
+          investigationsTo,
+          investigationList.truePositiveParts,
+        )
+      : null;
+  if (countLine) situation.push(countLine);
+  // A failed lead read gave no lead line, and the row of the other lines
+  // read as if no lead waited (walk 3, objects-x1). The row with no line
+  // states the failed read in noWorkLine.
+  const leadsFailed = leadsRead.error !== null && leadsRead.data?.key !== situationKey;
+  if (leadsFailed && situation.length > 0) situation.unshift(LEADS_READ_FAILED_LINE);
+  // The Work row with no line states each read in its scope (review of the
+  // design refresh, R5). An empty list also stood for a read in work and a
+  // failed read, and the row then claimed that nothing was on record.
+  const readState = (settled: boolean, error: Error | null): ReadState =>
+    settled ? 'read' : error ? 'failed' : 'loading';
+  const observationsSettled =
+    observationsRead.data?.key === situationKey && observationsRead.data.days === verdictScope.days;
+  const noWork = noWorkLine({
+    leads: readState(leadsRead.data?.key === situationKey, leadsRead.error),
+    investigations: readState(investigationList !== null, investigations.error),
+    verdicts: readState(observationsSettled, observationsRead.error),
+    investigationCount: investigationList?.total ?? 0,
+    truePositives: investigationList?.truePositives ?? 0,
+    verdictCount: observationsSettled ? verdictCount : 0,
+    verdictScope: verdictScope.scope,
+  });
   // A field named in the URL describes the primary address unless the link
   // also named another address. That address opens in the Addresses section
   // with the field marked there.
@@ -676,15 +789,26 @@ export function HostDetail() {
   const sweepNow = async () => {
     setSweeping(true);
     try {
+      // The run the click is measured against, read at the click and before the
+      // POST. A click can land before the page's first status read (CI pipeline
+      // 4233, a slow runner). The page then knew no `last_run`, took null, and
+      // the next read of the same finished run retired the receipt the click
+      // had just posted. So ask the server for the baseline the page lacks.
+      const startedFrom = sweepHealth.data
+        ? sweepHealth.data.last_run
+        : await getDossierRefreshStatus().then(
+            (s) => s.last_run ?? null,
+            () => null,
+          );
       const status = await startDossierRefresh();
       if (status.note === 'dossier disabled') {
         // Nothing was started, so there is no run to follow.
         setSweepNote('No sweep started. The host dossier is off in Settings.');
       } else if (status.note === 'already running') {
-        startedSweep.current = sweepHealth.data?.last_run ?? null;
+        startedSweep.current = startedFrom;
         setSweepNote('A sweep is already running. This page updates after the sweep finishes.');
       } else {
-        startedSweep.current = sweepHealth.data?.last_run ?? null;
+        startedSweep.current = startedFrom;
         setSweepNote('The sweep runs in the background. This page updates after the sweep finishes.');
       }
       // Arm the poll now rather than waiting out an interval: the POST claims
@@ -731,7 +855,9 @@ export function HostDetail() {
   // Otherwise open the list URL the screen last held.
   const fromList = (location.state as HostsLocationState | null)?.fromList ?? null;
   const backTo = fromList ?? listUrlToReturnTo();
-  const crumb = machine ? (machine.name ?? machine.primary_ip) : param;
+  // A host page opened from a campaign names the campaign in the crumb, and
+  // the crumb goes back to it (review 2026-12-05, objects-5).
+  const fromCampaign = (location.state as HostsLocationState | null)?.fromCampaign ?? null;
   // The top bar names the machine too. It read the raw key.
   const setCrumbName = useOptionalShell()?.setCrumbName;
   const crumbName = machine ? (machine.name ?? machine.primary_ip) : null;
@@ -747,44 +873,58 @@ export function HostDetail() {
   // about (not an address, or the dossier read failed).
   useChatScope(dossier && ip ? { scope: { kind: 'host', id: ip, name: hostname ?? ip } } : null);
 
+  // The place of the page on Back (lib/pageScroll.ts). The panels below
+  // the Brief read after it, and the restore tries again as they land.
+  const pageScrollRef = usePageScroll(!!dossier);
   return (
-    <div className="px-[22px] pt-[18px] font-sans text-text">
-      <div className="mb-3.5 flex flex-wrap items-center gap-3">
-        <Link
-          to={backTo}
-          data-testid="hosts-crumb"
-          onClick={(e) => {
-            if (!fromList) return;
-            e.preventDefault();
-            navigate(-1);
-          }}
-          className="flex items-center gap-1.5 text-[12.5px] text-dim hover:text-text"
-        >
-          <ChevronLeft size={13} /> Hosts
-        </Link>
-        <span className="text-ghost">/</span>
-        <div data-testid="host-crumb-name" className="font-mono text-[15px] font-semibold">
-          {crumb}
-        </div>
+    <div ref={pageScrollRef} className={pageFrame('object', 'font-sans text-text')}>
+      {/* The back row is one line of text tall, 12 px above the Brief, as on
+          the campaign page: the h1 of every object page starts at one height.
+          The window toggle and Refresh are 28 px tall, so they overhang the
+          row by 4 px above and below and do not set its height. The h1 sat
+          at 139 px here and at 125 px on the campaign page (review
+          2026-12-06, round 3, O9). */}
+      <div data-testid="host-back-row" className="mb-3 flex min-h-5 flex-wrap items-center gap-3">
+        {fromCampaign ? (
+          <Link
+            to={fromCampaign.to}
+            // The link means Back: the list opens at the place that the
+            // analyst left (lib/pageScroll.ts, triage-x4).
+            state={{ back: true }}
+            data-testid="campaign-crumb"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate(-1);
+            }}
+            className="flex items-center gap-1.5 text-body text-dim hover:text-text"
+          >
+            <ChevronLeft size={13} /> {fromCampaign.label}
+          </Link>
+        ) : (
+          <Link
+            to={backTo}
+            // The link means Back: the list opens at the place that the
+            // analyst left (lib/pageScroll.ts, triage-x4).
+            state={{ back: true }}
+            data-testid="hosts-crumb"
+            onClick={(e) => {
+              if (!fromList) return;
+              e.preventDefault();
+              navigate(-1);
+            }}
+            className="flex items-center gap-1.5 text-body text-dim hover:text-text"
+          >
+            <ChevronLeft size={13} /> Hosts
+          </Link>
+        )}
+        {/* One back control. The top bar holds the crumb "Hosts / name" and
+            the Brief holds the one heading, so the page named the machine a
+            third time in a second crumb (review 2026-12-06, objects-18). */}
         <div className="flex-1" />
         {showActivityControls && (
-          <>
-            <div className="flex items-center gap-1 rounded-control border border-border-input bg-surface-2 p-0.5">
-              {(['24h', '7d'] as HostActivityRange[]).map((r) => (
-                <button
-                  key={r}
-                  onClick={() => setRange(r)}
-                  aria-pressed={range === r}
-                  className={cn(
-                    'rounded-[6px] px-2.5 py-1 font-mono text-[11.5px] font-semibold transition-colors',
-                    range === r ? 'bg-accent/15 text-accent' : 'text-faint hover:text-text-2',
-                  )}
-                >
-                  {r}
-                </button>
-              ))}
-            </div>
-            <button
+          <div data-testid="host-back-row-controls" className="-my-1.5 flex items-center gap-3">
+            <WindowSegment range={range} onChange={setRange} />
+            <Button
               onClick={() => {
                 // BOTH halves of the page. This re-read the activity charts
                 // alone, which left the identity — the half a sweep changes,
@@ -796,15 +936,16 @@ export function HostDetail() {
                 refetch();
                 activity.refetch();
               }}
-              disabled={loading || activity.loading}
+              // 32 px, as the time segment beside it (walk 4, shell-y4).
+              size="md"
+              loading={loading || activity.loading}
+              icon={<RotateCw size={12} />}
               title="Re-read this host and its activity"
               aria-label="Refresh host"
-              className="flex items-center gap-1.5 rounded-control border border-border-strong bg-surface-3 px-2.5 py-1.5 text-[11.5px] font-semibold text-text-2 hover:border-accent hover:text-text disabled:opacity-60"
             >
-              {loading || activity.loading ? <Spinner size={11} /> : <RotateCw size={11} />}
               Refresh
-            </button>
-          </>
+            </Button>
+          </div>
         )}
       </div>
 
@@ -816,25 +957,21 @@ export function HostDetail() {
           <div
             data-testid="host-resolve-failed"
             role="status"
-            className="mb-3 flex flex-wrap items-start gap-x-3 gap-y-2 rounded-card border border-warn/30 bg-warn/[0.06] px-3.5 py-2.5 text-[12.5px] leading-[1.5] text-text-2"
+            className="mb-3 flex flex-wrap items-start gap-x-3 gap-y-2 rounded-panel border border-warn/30 bg-warn/[0.06] px-3.5 py-2.5 text-body leading-[1.5] text-text-2"
           >
             <div className="min-w-0 flex-1">
               This page could not find the machine that holds this address. The page shows the
               address alone.
-              <span className="mt-0.5 block text-[11.5px] text-dim">{resolution.error?.message}</span>
+              <span className="mt-0.5 block text-meta text-dim">{resolution.error?.message}</span>
             </div>
-            <button
-              type="button"
-              onClick={resolution.refetch}
-              className="flex flex-none items-center gap-1.5 rounded-control border border-warn/40 px-2.5 py-1 text-[11.5px] font-semibold text-warn hover:bg-warn/15"
-            >
-              <RotateCw size={11} /> Retry
-            </button>
+            <Button onClick={resolution.refetch} icon={<RotateCw size={11} aria-hidden />}>
+              Retry
+            </Button>
           </div>
         )}
         {unknownName ? (
           <Panel>
-            <PanelHeader icon={<Server size={15} />} title="No machine has this name" />
+            <PanelHeader title="No machine has this name" />
             <EmptyState>
               <div data-testid="host-unknown-name">
                 No machine answers to <span className="font-mono text-dim">{param}</span>. The
@@ -853,12 +990,24 @@ export function HostDetail() {
         ) : nameResolveFailed ? (
           <ErrorState error={resolution.error!} onRetry={resolution.refetch} label="this host" />
         ) : settling || (loading && !dossier) ? (
-          <LoadingState label="Loading host" />
+          <ObjectSkeleton label="Loading host" back={false} />
         ) : error && !dossier && isNotFound(error) ? (
           // The route itself 404'd. That is a different answer from "the sweep
           // has never seen this address" (200 + found:false, below), and from
           // a real outage, which keeps the alarm card and its Retry.
-          <NotFoundState what="host" id={param} backTo="/hosts" backLabel="Back to Hosts" />
+          <>
+            <NotFoundState what="host" id={param} backTo="/hosts" backLabel="Back to Hosts" />
+            {/* A host id of an address that no machine holds: the address
+                page exists, and the page offered only "Back to Hosts" (walk
+                3, objects-x15). */}
+            {/^ip:/.test(param) && (
+              <div className="mt-3 flex justify-center">
+                <NavArrow data-testid="host-not-found-address" to={entityHref(param.slice(3))}>
+                  Open the address page
+                </NavArrow>
+              </div>
+            )}
+          </>
         ) : error && !dossier ? (
           <ErrorState error={error} onRetry={refetch} label="this host" />
         ) : !dossier ? null : !dossier.found ? (
@@ -873,7 +1022,7 @@ export function HostDetail() {
           // investigation. So the reassuring half is spoken only when the sweep
           // record supports it, and the database fact is spoken either way.
           <Panel>
-            <PanelHeader icon={<Server size={15} />} title={ip} />
+            <PanelHeader title={ip} />
             <EmptyState>
               <div
                 data-testid="host-never-seen"
@@ -884,16 +1033,16 @@ export function HostDetail() {
                   <>
                     <div
                       data-testid="host-never-seen-lead"
-                      className="mb-2 text-[13px] leading-[1.6] text-dim"
+                      className="mb-2 text-body leading-[1.6] text-dim"
                     >
                       The network sweep has no record of this address. The last sweep could not
                       read the network. The address may still be on your network.
                     </div>
                     <div
                       data-testid="host-sweep-blind"
-                      className="rounded-card border border-warn/30 bg-warn/[0.06] px-3.5 py-2.5"
+                      className="rounded-panel border border-warn/30 bg-warn/[0.06] px-3.5 py-2.5"
                     >
-                      <div className="text-[12.5px] leading-[1.6] text-text-2">
+                      <div className="text-body leading-[1.6] text-text-2">
                         The last sweep hit {plural(sweepErrorCount, 'error')}. The sweep could not
                         read the whole network. The sweep may never have looked at{' '}
                         <span className="font-mono">{ip}</span>. This page cannot say if the address
@@ -911,7 +1060,7 @@ export function HostDetail() {
                           projection a non-admin reads never carries them — for
                           that reader the verdict and the count stand alone. */}
                       {sweepErrors.length > 0 && (
-                        <ul className="mt-1.5 space-y-0.5 text-[11.5px] text-dim">
+                        <ul className="mt-1.5 space-y-0.5 text-meta text-dim">
                           {sweepErrors.slice(0, SHOWN_ERRORS).map((e, i) => (
                             <li key={i} className="break-words" title={e}>
                               {sweepFailureSentence(e)}
@@ -935,19 +1084,19 @@ export function HostDetail() {
                         failed to establish. */}
                     <div
                       data-testid="host-never-seen-lead"
-                      className="mb-2 text-[13px] leading-[1.6] text-dim"
+                      className="mb-2 text-body leading-[1.6] text-dim"
                     >
                       The network sweep has no record of this address. This page has nothing to
                       report about the address. That is different from "nothing notable".
                     </div>
                     <div
                       data-testid="host-sweep-unreadable"
-                      className="text-[12.5px] leading-[1.6] text-faint"
+                      className="text-body leading-[1.6] text-faint"
                     >
                       This page could not check the last sweep. The address{' '}
                       <span className="font-mono">{ip}</span> may be outside the ranges Security
                       Onion monitors. The last sweep may also have missed the address.
-                      <span className="mt-0.5 block font-mono text-[11.5px] text-dim">
+                      <span className="mt-0.5 block font-mono text-meta text-dim">
                         {sweepHealth.error?.message}
                       </span>
                     </div>
@@ -956,12 +1105,12 @@ export function HostDetail() {
                   <>
                     <div
                       data-testid="host-never-seen-lead"
-                      className="mb-2 text-[13px] leading-[1.6] text-dim"
+                      className="mb-2 text-body leading-[1.6] text-dim"
                     >
                       The network sweep has never seen this address. This page has nothing to
                       report about the address. That is different from "nothing notable".
                     </div>
-                    <div className="text-[12.5px] leading-[1.6] text-faint">
+                    <div className="text-body leading-[1.6] text-faint">
                       The next sweep records <span className="font-mono">{ip}</span> if the address
                       is inside the ranges Security Onion monitors. The address must also show
                       enough traffic. The address never appears here if it is outside those ranges.
@@ -971,7 +1120,7 @@ export function HostDetail() {
                 {/* The investigations, leads and observations that name an
                     address live on the entity page, census or no census
                     (dogfood 2026-10-06, S2). */}
-                <div data-testid="host-never-seen-entity" className="mt-2 text-[12.5px] leading-[1.6]">
+                <div data-testid="host-never-seen-entity" className="mt-2 text-body leading-[1.6]">
                   <Link
                     to={`/entity/${encodeURIComponent(ip)}?view=entity`}
                     className="font-semibold text-accent hover:underline"
@@ -1000,28 +1149,24 @@ export function HostDetail() {
                   <div
                     data-testid="host-activity-unread"
                     role="status"
-                    className="mt-3 flex flex-wrap items-start gap-x-3 gap-y-2 rounded-card border border-warn/30 bg-warn/[0.06] px-3.5 py-2.5"
+                    className="mt-3 flex flex-wrap items-start gap-x-3 gap-y-2 rounded-panel border border-border-2 px-3.5 py-2.5"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="text-[12.5px] leading-[1.6] text-text-2">
+                      <div className="text-body leading-[1.6] text-text-2">
                         This page could not read the live activity for{' '}
                         <span className="font-mono">{ip}</span>. This page cannot say if the address
                         carries traffic now.
                       </div>
-                      <div className="mt-0.5 text-[11.5px] leading-[1.5] text-dim">
+                      <div className="mt-0.5 text-meta leading-[1.5] text-dim">
                         {activity.error?.message}
                       </div>
                     </div>
                     {/* The page toolbar's Refresh is hidden on a host with no
                         body, so without this the failed read has no retry
                         anywhere on the screen. */}
-                    <button
-                      onClick={activity.refetch}
-                      disabled={activity.loading}
-                      className="flex flex-none items-center gap-1.5 rounded-control border border-warn/40 px-2.5 py-1 text-[11.5px] font-semibold text-warn hover:bg-warn/15 disabled:opacity-60"
-                    >
-                      <RotateCw size={11} /> Retry
-                    </button>
+                    <Button onClick={activity.refetch} loading={activity.loading} icon={<RotateCw size={11} aria-hidden />}>
+                      Retry
+                    </Button>
                   </div>
                 )}
                 {/* A running sweep outranks the click's receipt: it comes off
@@ -1031,39 +1176,42 @@ export function HostDetail() {
                 {sweepRunning ? (
                   <div
                     data-testid="host-sweep-running"
-                    className="mt-3 flex items-center gap-1.5 text-[12.5px] text-text-2"
+                    className="mt-3 flex items-center gap-1.5 text-body text-text-2"
                   >
                     <Spinner size={12} />A sweep is running now. This page updates after the sweep
                     finishes.
                   </div>
                 ) : sweepNote ? (
-                  <div className="mt-3 text-[12.5px] text-text-2">{sweepNote}</div>
+                  <div className="mt-3 text-body text-text-2">{sweepNote}</div>
                 ) : (
                   canDeclare && (
-                    <button
+                    <Button
+                      className="mt-3"
                       onClick={() => {
                         void sweepNow();
                       }}
-                      disabled={sweeping}
-                      className="mt-3 flex items-center gap-1.5 rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-[12px] font-semibold text-text-2 hover:border-accent hover:text-text disabled:opacity-60"
+                      loading={sweeping}
+                      icon={<RotateCw size={12} aria-hidden />}
                     >
-                      {sweeping ? <Spinner size={12} /> : <RotateCw size={12} />}
                       Sweep the network now
-                    </button>
+                    </Button>
                   )
                 )}
               </div>
             </EmptyState>
           </Panel>
         ) : (
-          <>
+          // One gap of 24 px between the blocks of the page, as on the
+          // campaign page. The blocks kept their own margins of 12 and 16 px
+          // (walk 3, shell-x10). The gap replaces each outer margin.
+          <div data-testid="host-blocks" className="flex flex-col gap-6 [&>*]:!m-0">
             {/* The rebound warning outranks everything on the page: "this may
                 not be the machine you think" has to be read BEFORE the line
                 asserting which machine it is. */}
             {dossier.identity_rebound_at && (
               <div
                 role="alert"
-                className="mb-3 flex items-start gap-2 rounded-card border border-warn/40 bg-warn/[0.08] px-3.5 py-2.5 text-[12.5px] leading-[1.5] text-warn"
+                className="mb-3 flex items-start gap-2 rounded-panel border border-warn/40 bg-warn/[0.08] px-3.5 py-2.5 text-body leading-[1.5] text-warn"
               >
                 <AlertTriangle size={14} className="mt-0.5 flex-none" />
                 <span>
@@ -1071,46 +1219,6 @@ export function HostDetail() {
                   <UtcTime iso={dossier.identity_rebound_at} />. The declarations below may describe a host
                   that no longer holds this address.
                 </span>
-              </div>
-            )}
-
-            {/* A failed build, in red, with the stored error and the retry.
-                "Never looked" and "looked and it broke" demand different
-                operator actions, and the old page made them the same screen. */}
-            {dossier.build_error && (
-              <div
-                role="alert"
-                className="mb-3 flex items-start gap-2 rounded-card border border-danger/40 bg-danger/[0.06] px-3.5 py-2.5 text-[12.5px] leading-[1.5]"
-              >
-                <AlertTriangle size={14} className="mt-0.5 flex-none text-danger" />
-                <div className="min-w-0 flex-1">
-                  <div className="font-semibold text-danger">
-                    The last sweep failed on this host. The facts below may be out of date.
-                  </div>
-                  {/* A sentence, with the stored string in the tooltip. The
-                      banner printed "<address>: TimeoutError:" (dogfood
-                      2026-10-06). */}
-                  <div
-                    data-testid="host-build-error"
-                    className="mt-0.5 break-words text-[12.5px] text-text-2"
-                    title={dossier.build_error}
-                  >
-                    {sweepFailureSentence(dossier.build_error)}
-                  </div>
-                  {sweepNote && <div className="mt-1 text-[12px] text-dim">{sweepNote}</div>}
-                </div>
-                {canDeclare && !sweepNote && (
-                  <button
-                    onClick={() => {
-                      void sweepNow();
-                    }}
-                    disabled={sweeping}
-                    className="flex flex-none items-center gap-1.5 rounded-control border border-danger/40 px-2.5 py-1 text-[11.5px] font-semibold text-danger hover:bg-danger/10 disabled:opacity-60"
-                  >
-                    {sweeping ? <Spinner size={11} color="#f04438" /> : <RotateCw size={11} />}
-                    Sweep again
-                  </button>
-                )}
               </div>
             )}
 
@@ -1132,12 +1240,12 @@ export function HostDetail() {
 
             {/* The address page says why it is not the machine page. */}
             {mode === 'address' && !addressOnly && resolved?.kind === 'none' && (
-              <div data-testid="host-no-machine" className="mb-3 text-[12px] text-faint">
+              <div data-testid="host-no-machine" className="mb-3 text-meta text-faint">
                 No machine holds this address. This page shows the address alone.
               </div>
             )}
             {addressOnly && (
-              <div data-testid="host-address-only" className="mb-3 text-[12px] text-faint">
+              <div data-testid="host-address-only" className="mb-3 text-meta text-faint">
                 This page shows one address and its record.{' '}
                 {resolved?.kind === 'machine' && (
                   <Link
@@ -1156,7 +1264,71 @@ export function HostDetail() {
               adminBlocked={adminBlocked}
               lastActivity={lastSeenOf(shown)}
               situation={situation}
+              behavior={behavior}
+              noWork={noWork}
+              campaigns={machine?.campaigns}
+              onDeclareRole={canDeclare ? () => setDeclaringRole(true) : undefined}
+              // A failed build, with the stored error and the retry. "Never
+              // looked" and "looked and it broke" demand different operator
+              // actions. A failed sweep is a fault, not a threat, so the line
+              // is neutral (review 2026-12-06, shell-f8). The notice stood
+              // framed above the brief, and an object page opens with one
+              // framed block. It is now one line of the brief, and Sweep
+              // again is an action of its head (walk 2026-12-06, shell-w10).
+              notice={
+                dossier.build_error ? (
+                  <div
+                    role="alert"
+                    data-testid="host-build-failed"
+                    className="-mt-2 flex items-start gap-2 text-body leading-[1.5]"
+                  >
+                    <AlertTriangle size={14} aria-hidden className="mt-0.5 flex-none text-dim" />
+                    <div className="min-w-0 flex-1">
+                      <span className="font-medium text-text">The last sweep failed. The facts may be out of date.</span>{' '}
+                      {/* A sentence, with the stored string in the tooltip.
+                          The banner printed "<address>: TimeoutError:"
+                          (dogfood 2026-10-06). */}
+                      <span
+                        data-testid="host-build-error"
+                        className="break-words text-text-2"
+                        title={dossier.build_error}
+                      >
+                        {sweepFailureSentence(dossier.build_error)}
+                      </span>
+                      {sweepNote && <div className="mt-1 text-meta text-dim">{sweepNote}</div>}
+                    </div>
+                  </div>
+                ) : undefined
+              }
+              toolbar={
+                dossier.build_error && canDeclare && !sweepNote ? (
+                  <Button
+                    onClick={() => {
+                      void sweepNow();
+                    }}
+                    loading={sweeping}
+                    icon={<RotateCw size={11} aria-hidden />}
+                  >
+                    Sweep again
+                  </Button>
+                ) : undefined
+              }
             />
+            {/* The receipt of a declaration sits under the header, where the
+                declare form of the role opens (review 2026-12-06,
+                objects-r7). It stood under the Campaigns panel. */}
+            {undo && !declaringRole && (
+              <DeclarationUndo change={undo} onUndone={applyUndo} />
+            )}
+            {declaringRole && (
+              <RoleDeclare
+                dossier={dossier}
+                onApplied={applyDeclaration}
+                onClose={() => setDeclaringRole(false)}
+                roleVocabulary={roleVocab}
+                hostLabel={hostname ?? ip}
+              />
+            )}
             {/* The campaigns of the machine lead: the campaign is the unit
                 of work (owner, 2026-11-14). The threats of the host add the
                 decisions that wait to each campaign. */}
@@ -1171,10 +1343,50 @@ export function HostDetail() {
               readKey={threatsKey}
               windowLabel={`last ${windowWords(shownRange)}`}
             />
-            <GridGapStrip range={shownRange} className="mb-3" />
+            <GridGapStrip range={shownRange} className="mb-3" read={windowGaps} />
 
-            {undo && (
-              <DeclarationUndo change={undo} onUndone={applyUndo} onClose={() => setUndo(null)} />
+            {/* The picture follows the header (design refresh 2026-11-22): the
+                peers of the machine and its volume, with a mark for each
+                departure from the baseline. The row sat under the addresses,
+                two screens down. */}
+            {/* A window that holds nothing is one line with the last
+                activity of the machine, not three empty panels and four zero
+                tiles (review 2026-12-05, system-19). */}
+            {quiet ? (
+              <div className={cn('mb-3 grid grid-cols-1 gap-3', servicesView(dossier).services != null && 'lg:grid-cols-4')}>
+                <HostQuietWindow
+                  ip={dossier.ip}
+                  range={shownRange}
+                  lastSeen={newerStamp(machine?.last_seen, dossier.last_seen)}
+                  onShowWeek={() => setRange('7d')}
+                  beside={servicesView(dossier).services != null}
+                  nothingElse={nothingElse}
+                />
+                {/* The Services card is a fact of the machine, not of the
+                    window, so it stays beside the line. A card with no
+                    service data says nothing, so it does not show. */}
+                {servicesView(dossier).services != null && <HostKpis
+                  only="services"
+                  ip={dossier.ip}
+                  {...servicesView(dossier)}
+                  servicesWindowDays={dossier.profile?.[0]?.window_days}
+                  activity={shown}
+                  state={state}
+                  range={shownRange}
+                />}
+              </div>
+            ) : (
+              <HostActivityRow
+                ip={dossier.ip}
+                activity={shown}
+                state={state}
+                error={activity.error}
+                loading={activity.loading}
+                range={shownRange}
+                onRetry={activity.refetch}
+                departures={behavior.departures}
+                noAgent={machine ? !machine.agent : false}
+              />
             )}
 
             {/* The cards lead (the owner's ask: KPIs and charts at the top),
@@ -1183,7 +1395,8 @@ export function HostDetail() {
                 graph. */}
             {/* The profile's own served-ports set where it has one, so the
                 card and the profile panel below it count the same ports. */}
-            <HostKpis
+            {!quiet && <HostKpis
+              besidePanels
               ip={dossier.ip}
               {...servicesView(dossier)}
               servicesWindowDays={dossier.profile?.[0]?.window_days}
@@ -1191,8 +1404,8 @@ export function HostDetail() {
               state={state}
               range={shownRange}
               alertVerdicts={verdictCount}
-              gaps={windowGaps.data ?? undefined}
-            />
+              gaps={windowGaps.data?.gaps ?? undefined}
+            />}
 
             <HostBriefing
               dossier={dossier}
@@ -1211,7 +1424,7 @@ export function HostDetail() {
             {/* One block for the page tour. A plain block in block flow: the
                 panels keep their margins and the layout does not change. */}
             <div data-tour="host-work">
-              {investigationKey && (
+              {investigationKey && !nothingElse && (
                 <HostInvestigations
                   entityKey={investigationKey}
                   label={hostname ?? ip}
@@ -1219,7 +1432,17 @@ export function HostDetail() {
                 />
               )}
               <LeadsStrip entityKey={ip} entityLabel={hostname ?? ip} status="all" className="mb-3" />
-              <HostObservations entityKey={ip} className="mb-3" days={verdictScope.days} />
+              {/* The row "Behavior" of the header scrolls to this panel. */}
+              <div id="host-observations" tabIndex={-1} className="outline-none">
+                {!nothingElse && (
+                  <HostObservations
+                    entityKey={ip}
+                    className="mb-3"
+                    days={verdictScope.days}
+                    read={observationsShared}
+                  />
+                )}
+              </div>
             </div>
 
             {/* Every address of the machine, and its containers. */}
@@ -1233,16 +1456,6 @@ export function HostDetail() {
                 builtAt={dossier.last_built_at}
               />
             )}
-
-            <HostActivityRow
-              ip={dossier.ip}
-              activity={shown}
-              state={state}
-              error={activity.error}
-              loading={activity.loading}
-              range={shownRange}
-              onRetry={activity.refetch}
-            />
 
             <HostFacts
               dossier={dossier}
@@ -1261,6 +1474,7 @@ export function HostDetail() {
               <BehaviouralProfile
                 profile={dossier.profile ?? []}
                 profilesEnabled={dossier.profiles_enabled}
+                events={machine?.events ?? null}
               />
             </div>
 
@@ -1271,7 +1485,7 @@ export function HostDetail() {
               focusField={primaryFocusField}
               roleVocabulary={roleVocab}
             />
-          </>
+          </div>
         )}
       </div>
 

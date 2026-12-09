@@ -1,3 +1,4 @@
+import { pageScrollKey, usePageScroll } from '../lib/pageScroll';
 import {
   AlertTriangle,
   CalendarClock,
@@ -12,7 +13,11 @@ import {
   RotateCw,
   Trash2,
   X,
+  Info,
 } from 'lucide-react';
+import { Button } from '../components/ui/Button';
+import { CountBadge, StateChip, stateTone } from '../components/ui/Chip';
+import { PageHeader } from '../components/ui/PageHeader';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Checkbox } from '../components/Controls';
@@ -26,11 +31,11 @@ import { useTabTitle } from '../lib/useTabTitle';
 import { useListSelection } from '../lib/useListSelection';
 import { useSavedViews } from '../lib/useSavedViews';
 import { CollapseChevron, Panel } from '../components/Panel';
-import { RowTags, TAGS_COLUMN, TagsHeader } from '../components/RowTags';
-import { EmptyState, ErrorState, Freshness, LoadingState, StaleNotice } from '../components/States';
+import { RowTags, TagsHeader } from '../components/RowTags';
+import { EmptyState, ErrorState, Freshness, LoadingState, PendingCount, SkeletonRows, StaleNotice } from '../components/States';
 import { TimeRangeFilter, type CustomRange } from '../components/TimeRangeFilter';
 import { demoBlocked, useDemo } from '../lib/demo';
-import { rangeToSinceUntil } from '../lib/timeRange';
+import { pageWindow, rangeToSinceUntil } from '../lib/timeRange';
 import { RelTime } from '../components/RelTime';
 import { UtcTime } from '../components/UtcTime';
 import {
@@ -44,11 +49,12 @@ import {
   getHuntStats,
   getHuntTotals,
   HUNTS_PAGE_CAP,
+  huntLead,
   rehuntHunts,
   startHuntConsole,
   updateHuntSchedule,
 } from '../lib/api';
-import type { HuntKindTotals, HuntSchedule, HuntScheduleList, Lead } from '../lib/api';
+import type { HuntKindTotals, HuntSchedule, HuntScheduleList } from '../lib/api';
 import { huntOutcome, huntOutcomeText, huntStopLabel, outcomeLabel, outcomeMeta, statusDetail, statusMeta } from '../lib/labels';
 import { HUNT_KIND } from '../lib/tokens';
 import {
@@ -63,25 +69,51 @@ import {
   TYPE_SCHEDULE,
 } from '../lib/tooltips';
 import { useAsync } from '../lib/useAsync';
+import { ASSESSMENT_LABEL, briefTitle, outcomeChipLabel, stripHuntVerb } from '../lib/huntBrief';
+import { answerSetsTone, opposesVerdicts } from '../lib/leadWords';
 import { useSectionCollapse } from '../lib/useSectionCollapse';
 import type { HuntKind, HuntRehuntResult, HuntRow, HuntStatus, SavedViewQuery } from '../lib/types';
-import { LeadsStrip } from '../components/LeadsStrip';
+import { LEAD_ENTITY_PARAM, LEAD_TABS, LeadsStrip, WINDOWED_LEAD_TABS } from '../components/LeadsStrip';
 import { ANALYTIC_FILTER_PARAMS, AnalyticsPanel } from '../components/AnalyticsPanel';
 import { AnalyticHits } from '../components/AnalyticHits';
-import { AuthorizedActivityCards } from '../components/AuthorizedActivityCards';
-import { NeedsYouStrip } from '../components/NeedsYouStrip';
-import { RecentConfirmedThreats } from '../components/ConfirmedThreats';
+import { needsYouPart, useNeedsYouCount } from '../lib/needsYou';
 import { NewHuntDrawer } from '../components/NewHuntDrawer';
 import { getAnalytics, getHuntCatalog, type AnalyticsList, type HuntCatalog } from '../lib/api';
 import { liveCoverage, liveCoverageWords } from '../lib/analyticRuns';
 
-// The two tabs of this screen. Hunts is what an analyst started. Analytics is
-// the detection logic those hunts and the sweeps run.
-type HuntsTab = 'hunts' | 'analytics';
+// The three tabs of this screen, one for each job (design refresh
+// 2026-11-22). Leads: decide on what the analytics put together. Hunts: start
+// a hunt and read what a hunt found. Analytics: review what each analytic
+// wrote, and approve, reject or change the analytic. The page was one column
+// of six blocks, and the leads started two screens down (usability study
+// 2026-11-22, D5).
+export type HuntsTab = 'leads' | 'hunts' | 'analytics';
+
+/** The parameters that describe one tab. A change of tab takes the
+ *  parameters of the other tabs out of the address. */
+const TAB_PARAMS: Record<HuntsTab, readonly string[]> = {
+  leads: ['leads', 'lead_entity', 'lead_entity_label'],
+  hunts: ['kind', 'new', 'objective'],
+  analytics: ['hits', 'open'],
+};
+
+/**
+ * The tab an address names. `?tab=` names it. An address with no `tab` is
+ * the Leads tab, with two exceptions for the links that older surfaces and
+ * bookmarks hold: a hunt list filter or the composer opens the Hunts tab,
+ * and a hit filter or a hit anchor opens the Analytics tab.
+ */
+export function huntsTabOf(params: URLSearchParams, hash = ''): HuntsTab {
+  const named = params.get('tab');
+  if (named === 'leads' || named === 'hunts' || named === 'analytics') return named;
+  if (params.has('hits') || hash === '#analytic-hits' || hash === '#shadow-hits') return 'analytics';
+  if (params.has('kind') || params.get('new') === '1') return 'hunts';
+  return 'leads';
+}
 
 function tabClass(active: boolean): string {
   return [
-    'relative -mb-px border-b-2 px-3 py-1.5 text-[12.5px] font-semibold',
+    'relative -mb-px inline-flex items-center whitespace-nowrap border-b-2 px-3 py-1.5 text-left text-body font-medium',
     active ? 'border-accent text-text' : 'border-transparent text-dim hover:text-text-2',
   ].join(' ');
 }
@@ -105,6 +137,41 @@ export function analyticsCountLine(
       : `${list.counts[w]} ${w}`,
   );
   return [String(list.analytics.length), ...parts].join(' · ');
+}
+
+/** What the time filter scopes on each tab, in words beside the filter. The
+ *  Leads tab states the tab of the strip on screen (leadsWindowNote). */
+const WINDOW_NOTE: Record<HuntsTab, string> = {
+  leads:
+    'The leads that need a decision or are in progress show at any age. ' +
+    'The filter sets the window of the tabs Closed and Fleet condition.',
+  hunts: 'The filter sets the window of the hunt list and of the counts above.',
+  analytics:
+    'The filter sets the window of the hits. An unread shadow hit shows at any age. The table of the analytics states its own windows.',
+};
+
+/**
+ * What the time filter scopes on the Leads tab. The note read "The filter
+ * sets the window of the closed leads." on each tab of the strip (review
+ * R19). The tab Fleet condition reads the window too, and a host filter
+ * reads no window. The All tab reads every age (O6). The rule is the rule of LeadsStrip: a host filter
+ * sets no window, and WINDOWED_LEAD_TABS read the window.
+ */
+export function leadsWindowNote(params: URLSearchParams): string {
+  if ((params.get(LEAD_ENTITY_PARAM) ?? '').trim()) {
+    return 'The filter does not change the leads of one host. Each tab shows the leads of the host at any age.';
+  }
+  const wanted = LEAD_TABS.find((t) => t.id === params.get('leads'))?.id ?? 'needs_decision';
+  if (!WINDOWED_LEAD_TABS.has(wanted)) return WINDOW_NOTE.leads;
+  return (
+    'The filter sets the window of this tab. A lead shows when its newest observation or its dismissal is in the window. ' +
+    'The tabs Needs decision, In progress and All show each lead at any age.'
+  );
+}
+
+/** The count of the leads that wait on a decision, with its window. */
+export function leadsWaitingWords(n: number): string {
+  return `${n === 1 ? '1 lead needs' : `${n} leads need`} a decision, at any age.`;
 }
 
 /** The block the Scheduled hunts chevron folds. */
@@ -136,15 +203,55 @@ const MIN_INTERVAL_MINUTES = 60;
 // K7: the status column fits the longest outcome, "No threat found, visibility
 // gap", on one line. At 100 px an outcome wrapped onto two lines in every row
 // that held it. In a narrow window the words wrap under the dot.
-export const STATUS_COLUMN = '220px';
+// Review 2026-12-05, hunt-13: the fixed 220 px stood mostly empty. The track
+// now has a floor and a share of the free width.
+// Review 2026-12-06, hunt-w12: the floor is 120 px, so the objective takes
+// the width. The long outcome wraps under the dot at 1100 px.
+// Walk 5, 2026-12-06, hunt-objects-z2: at 100 px "No threat found" wrapped
+// to two lines at 1100 and 1280 px. It needs 112 px with its dot and its
+// padding, so the floor is 120 px.
+export const STATUS_COLUMN = 'minmax(120px,1fr)';
 // The chips of a hunt sit in the tags column before the actions: the hunt
 // kind, the synthetic mark and the chat count. The objective cell holds the
 // objective and nothing else, so every objective starts at the same x
 // (owner, 2026-10-07). The objective wraps whole, so its floor is lower than
 // when it held the chips. The table fits a 1280px window and scrolls
 // sideways under the sum of the floors.
-const GRID = `28px minmax(170px, 1fr) 88px minmax(52px, 100px) minmax(48px, 90px) ${STATUS_COLUMN} 72px ${TAGS_COLUMN} 56px`;
-const GRID_MIN_WIDTH = 1006;
+// The objective is the widest track: it held about 250 px and wrapped to
+// seven lines while the status and tags columns stood empty (review
+// 2026-12-05, hunt-13). The status and tags tracks share the rest in the
+// ratio 1 to 0.6 above their floors. The status words wrap under the dot.
+// Review 2026-12-06, hunt-13: at 1100 px the table scrolled sideways and cut
+// the tags column. The floors now sum to 830 px with the gaps and the padding,
+// which the card holds at 1100 px. The objective shows its first sentence, so
+// it needs less floor, and the starter and the age are short words.
+// Review 2026-12-06, hunt-w12: at 1100 px the objective held about 150 px,
+// and one manual objective wrapped to 12 lines. Its floor is now 224 px. The
+// status, age and tags floors give the width, and the starter floor holds
+// its head "Started by" on one line. The sum of the floors stays
+// at 830 px and the card holds the table at 1100 px with no sideways scroll.
+// Review 2026-12-06, hunt-x14: at 1100 px the Findings track held 55 px for
+// a wider head, and the heads Findings and Hosts touched. The Findings floor
+// is now 64 px, and the 12 px come from the tags floor, so the sum stays.
+// The tags track grows to its content when the width allows, so a campaign
+// chip does not reach under the row actions at 1440 px.
+// Review 2026-12-06, hunt-x7 and hunt-x14: at 1100 px the tags track held
+// 54 px, and a campaign chip of 133 px reached under the row actions. The
+// chip now puts its state on a second line, and its name needs 89 px. The
+// tags floor is 96 px, so a campaign number of two digits fits. The 44 px
+// come from the objective floor and the status floor, so the sum stays.
+// Review 2026-12-07, hunt-y2: each row is its own grid, so a track of
+// max-content took the width of the chips of that row. A tagged row was 61 px
+// off its heads at 1440 px. The tags track has no content size now. It grows
+// with the viewport from the 96 px floor to 10.5vw, 134 px at 1280 px, and it
+// is the same for the head and every row.
+// Walk 5, 2026-12-06, hunt-objects-z2: Findings and Hosts grew to 100 and
+// 90 px for one digit before the status track had its share. Each now holds
+// 64 px at most, which holds the numbers and the heads. The status floor
+// grows by 20 px, and the objective floor gives the 18 px, so the sum of the
+// floors stays at 830 px.
+const GRID = `28px minmax(182px,3fr) minmax(72px,88px) 64px minmax(48px,64px) ${STATUS_COLUMN} 52px minmax(96px,10.5vw) 56px`;
+const GRID_MIN_WIDTH = 830;
 
 // The window this screen lands on, and the one a saved view that names no
 // window restores. Named so the two cannot drift apart.
@@ -217,7 +324,7 @@ const starterText = (h: HuntRow): ReactNode => {
     case 'schedule':
       return 'schedule';
     case 'catalog':
-      return 'catalog run';
+      return 'catalog';
     case 'campaign':
       return 'campaign';
     default:
@@ -229,7 +336,27 @@ const starterText = (h: HuntRow): ReactNode => {
  *  hunt page and the bell: a catalog run reads "<analytic>, last 24 h" and a
  *  lead hunt "Lead 6 hunt: domainadmin on SR-DC01". An older server sends no
  *  title, and the row then reads the objective. */
-const rowTitle = (h: Pick<HuntRow, 'objective' | 'title'>): string => h.title || h.objective;
+const rowTitle = (h: Pick<HuntRow, 'objective' | 'title'>): string =>
+  // The first sentence of the objective, as the hunt page heading reads it.
+  // A manual objective of three sentences read as a bold headline of five
+  // lines, and the list and the page named one hunt two ways (review
+  // 2026-12-06, hunt-12). The cell shows the rest below the name (rowRest).
+  briefTitle(stripHuntVerb(h.title || h.objective));
+
+/** The sentences of the objective after the name of the row. The cell shows
+ *  them whole in the dim tone: the owner rule keeps the whole objective in
+ *  the cell (2026-10-07), so the name does not hide the rest. */
+const rowRest = (h: Pick<HuntRow, 'objective' | 'title'>): string => {
+  const whole = stripHuntVerb(h.title || h.objective).trim();
+  const name = rowTitle(h);
+  return whole.startsWith(name) ? whole.slice(name.length).replace(/^[.!?]+\s*/, '').trim() : '';
+};
+
+/** True when the Started by cell already names the type of the hunt, so the
+ *  tags column shows no type chip: "lead 2" beside a LEAD chip said one fact
+ *  twice (review 2026-12-05, hunt-13). */
+const starterNamesKind = (h: Pick<HuntRow, 'starter'>): boolean =>
+  h.starter === 'lead' || h.starter === 'catalog' || h.starter === 'schedule' || h.starter === 'campaign';
 
 // Raw rehunt skip-reason codes (routes_hunts.py::bulk_rehunt) → friendly text.
 // Unknown codes fall through to the raw code so a new backend reason is never
@@ -254,9 +381,16 @@ const statNoun = (s: { label: string; value: string | number }): string => {
   return label.toLowerCase();
 };
 
-/** The outcomes that did not test the objective. A count of their findings
- *  counts gaps and failed queries, so the cell states none. */
-const NO_COUNT_OUTCOMES = new Set(['could_not_run', 'no_answer', 'no_threat_gap']);
+/** The outcome of a hunt that could not run or stopped. Its findings are
+ *  failed-query records, so the cell states no count. A hunt with no answer
+ *  ran: the cell states its findings, as its page does. The cell read a dash
+ *  beside a page that read "5 findings: 3 visibility gaps, 2 observations"
+ *  (review 2026-12-05, hunt-f6). */
+const NO_COUNT_OUTCOMES = new Set(['could_not_run']);
+
+/** The outcomes that did not test the objective. The hover of the cell names
+ *  the outcome and its reason. */
+const UNTESTED_OUTCOMES = new Set(['could_not_run', 'no_answer', 'no_threat_gap']);
 
 /** F4: the cell and the header counted threat findings under the word
  *  Findings, so a hunt with one finding read 0 and one with six read 1. The
@@ -272,7 +406,9 @@ function findingsCellCounts(h: HuntRow): boolean {
 }
 
 function findingsCellText(h: HuntRow): string {
-  if (!findingsCellCounts(h)) return '—';
+  // Dim words, no dash: the hover states the reason (review 2026-12-06,
+  // hunt-x7).
+  if (!findingsCellCounts(h)) return 'not counted';
   return String(h.findingCount ?? 0);
 }
 
@@ -284,7 +420,7 @@ function lastHuntOf(s: HuntSchedule): string | null {
 
 function findingsCellTitle(h: HuntRow): string | undefined {
   const outcome = huntOutcome(h);
-  if (outcome && NO_COUNT_OUTCOMES.has(outcome)) {
+  if (outcome && UNTESTED_OUTCOMES.has(outcome)) {
     // The outcome in the words of lib/labels.ts, then the reason the server
     // wrote, then where the findings are.
     const reason = h.outcome_headline ? ` ${h.outcome_headline}` : '';
@@ -295,6 +431,23 @@ function findingsCellTitle(h: HuntRow): string | undefined {
   const threats = h.threatFindingCount ?? h.findingCount;
   const other = h.findingCount - threats;
   return other > 0 ? `${threats} threat finding${threats === 1 ? '' : 's'} · ${other} other finding${other === 1 ? '' : 's'}: visibility gaps and observations` : undefined;
+}
+
+/** The verdicts of a hunt whose answer they oppose, in two or three words for
+ *  the status cell: "1 threat confirmed". The server label holds the count. */
+export function splitVerdictsShort(key: string | null, serverLabel?: string): string {
+  if (key === 'threats_confirmed') {
+    const n = Number((serverLabel ?? '').match(/^(\d+) confirmed/)?.[1] ?? 0);
+    return n > 0 ? `${n} ${n === 1 ? 'threat' : 'threats'} confirmed` : 'Threat confirmed';
+  }
+  if (key === 'no_threat_confirmed') return 'Verdicts: no threat';
+  return 'Verdicts differ';
+}
+
+function splitVerdictsTitle(key: string | null): string {
+  return key === 'threats_confirmed'
+    ? 'An investigation of a hunt finding confirmed a threat. The hunt page names the finding.'
+    : 'The investigations of the hunt findings found no threat. The hunt page names each verdict.';
 }
 
 function StatusDot({
@@ -339,20 +492,54 @@ function StatusDot({
     status === 'complete' || status === 'investigating'
       ? serverLabel || (row ? huntOutcomeText({ ...row, outcome_label: null }) : null) || m.label
       : (huntStopLabel({ status, steps: row?.steps }) ?? m.label);
-  return (
-    <span
-      className="flex items-start gap-1.5 text-[12px] leading-[1.35]"
-      style={{ color: m.color }}
-      title={title}
-      data-testid="hunt-status"
-      data-tone={m.tone}
-    >
+  // The answer split of the hunt page (lib/huntBrief.ts answerSplit): the
+  // verdicts claim one assessment and the hunt states the opposite. The hunt
+  // page chip states the answer in the neutral tone, and the row says the
+  // same, with the verdicts on a dim second line. A red "1 confirmed" over
+  // a page that reads "No malicious indication" said two things (review
+  // 2026-12-06, N2).
+  const stated = row?.stated_assessment ?? row?.assessment ?? null;
+  // A confirmed threat under an answer of no threat reads as the hunt page
+  // chip reads it: "1 threat finding confirmed", in the threat tone. The
+  // hover names the answer of the hunt. The row read a grey "No malicious
+  // indication" over a confirmed threat (round 3, H8).
+  if (status === 'complete' && stated && key === 'threats_confirmed' && opposesVerdicts(key, stated)) {
+    const confirmed = row?.findingsConfirmed ?? Number((serverLabel ?? '').match(/^(\d+) confirmed/)?.[1] ?? 0);
+    const chip = outcomeChipLabel(key, serverLabel, null, confirmed);
+    return (
+      <StateChip
+        tone={stateTone(m.tone)}
+        title={`${chip}. ${label}${label.endsWith('.') ? '' : '.'} Hunt answer: ${ASSESSMENT_LABEL[stated]}.`}
+        testId="hunt-status"
+        data-split="verdicts"
+      >
+        {chip}
+      </StateChip>
+    );
+  }
+  if (status === 'complete' && stated && answerSetsTone(key, stated)) {
+    return (
       <span
-        className={`mt-[5px] h-1.5 w-1.5 flex-none rounded-full${status === 'running' ? ' animate-pulse' : ''}`}
-        style={{ background: m.color }}
-      />
+        className="flex flex-col items-start gap-0.5 text-meta"
+        title={`${ASSESSMENT_LABEL[stated]}. ${label}${label.endsWith('.') ? '' : '.'} ${splitVerdictsTitle(key)}`}
+        data-testid="hunt-status"
+        data-tone="neutral"
+        data-split="true"
+      >
+        <StateChip tone="neutral">{ASSESSMENT_LABEL[stated]}</StateChip>
+        <span data-testid="hunt-status-verdicts" className="text-faint">
+          {splitVerdictsShort(key, serverLabel)}
+        </span>
+      </span>
+    );
+  }
+  // The state chip of the console, as on the Leads tab: the status was
+  // coloured text with no wash, a second style for one fact (review
+  // 2026-12-06, hunt-x7).
+  return (
+    <StateChip tone={stateTone(m.tone)} title={title} testId="hunt-status" pulse={status === 'running'}>
       {label}
-    </span>
+    </StateChip>
   );
 }
 
@@ -468,7 +655,7 @@ function ScheduledHunts() {
 
   return (
     <Panel className="mt-5">
-      <div className="flex items-center gap-1.5 border-b border-border px-4 py-3 text-[13px] font-semibold">
+      <div className="flex items-center gap-1.5 border-b border-border px-4 py-3 text-body font-semibold">
         <CollapseChevron
           collapsed={fold.collapsed}
           onToggle={fold.toggle}
@@ -477,7 +664,7 @@ function ScheduledHunts() {
         />
         <CalendarClock size={15} className="text-accent" /> Scheduled hunts
         {schedules && (
-          <span className="font-mono text-[11.5px] font-normal text-faint">
+          <span className="font-mono text-meta font-normal text-faint">
             · {schedules.length}
           </span>
         )}
@@ -485,14 +672,16 @@ function ScheduledHunts() {
 
       {/* What a schedule is, before the schedules. The definition stays while
           the section is folded: a folded block still says what it holds. */}
-      <Definition of="schedule" className="px-4 pt-2.5" />
+      {/* The header of the page holds the link to the chart. The line held a
+          third one in the first screen (review 2026-12-06, hunt-x7). */}
+      <Definition of="schedule" className="px-4 pt-2.5" link={false} />
 
       {/* The banner's CTA deep-links to a Config toggle that is itself demo-
           guarded — a dead-end in the read-only demo — so suppress it in demo mode
           ONLY. The "on (paused)" pills below still render (that IS the 1.2.4
           feature); only this banner is hidden. Live behavior is unchanged. */}
       {data && !masterSwitchOn && !demo && (
-        <div className="flex items-center gap-2 border-b border-warn/25 bg-warn/5 px-4 py-2.5 text-[12px] text-warn">
+        <div className="flex items-center gap-2 border-b border-warn/25 bg-warn/5 px-4 py-2.5 text-meta text-warn">
           <AlertTriangle size={14} className="flex-none" />
           <span>
             Scheduled hunts are paused globally.{' '}
@@ -537,7 +726,7 @@ function ScheduledHunts() {
                         ? 'The schedule is on. Select to pause it.'
                         : 'The schedule is on. The global switch in Settings is off. This schedule does not fire.'
                   }
-                  className={`flex-none rounded-badge border px-[8px] py-[2px] text-[10.5px] font-semibold uppercase tracking-[.04em] ${
+                  className={`flex-none rounded-chip border px-2 py-0.5 text-micro font-semibold uppercase tracking-caps ${
                     s.enabled && masterSwitchOn
                       ? 'border-accent/40 bg-accent/10 text-accent'
                       : 'border-border-strong bg-surface-2 text-faint'
@@ -548,12 +737,12 @@ function ScheduledHunts() {
                 <div className="min-w-0 flex-1">
                   <div
                     data-testid={`schedule-objective-${s.id}`}
-                    className="break-words text-[13px] leading-[1.4] text-text"
+                    className="break-words text-body leading-[1.4] text-text"
                     title={s.objective}
                   >
                     {s.objective}
                   </div>
-                  <div className="mt-0.5 text-[11.5px] text-faint">
+                  <div className="mt-0.5 text-meta text-faint">
                     every {intervalLabel(s.intervalMinutes)}
                     {/* F17: "last ran" was plain text. It links the hunt the
                         schedule started when the store still holds it. */}
@@ -578,38 +767,42 @@ function ScheduledHunts() {
                   </div>
                 </div>
                 <div className="flex flex-none items-center gap-2">
-                  <button
+                  <Button
+                    variant="quiet"
                     onClick={() => startEdit(s)}
                     title="Edit schedule"
-                    className="flex text-faint hover:text-accent"
-                  >
-                    <Pencil size={14} />
-                  </button>
+                    aria-label="Edit schedule"
+                    icon={<Pencil size={14} />}
+                    className="px-1.5"
+                  />
                   {pendingDelete === s.id ? (
                     <div className="flex items-center gap-1.5">
-                      <button
+                      <Button
+                        variant="danger"
                         onClick={() => { void removeOne(s.id); }}
                         title="Confirm delete"
-                        className="flex text-danger hover:opacity-80"
-                      >
-                        <Check size={14} />
-                      </button>
-                      <button
+                        aria-label="Confirm delete"
+                        icon={<Check size={14} />}
+                        className="px-1.5"
+                      />
+                      <Button
+                        variant="quiet"
                         onClick={() => setPendingDelete(null)}
                         title="Cancel"
-                        className="flex text-faint hover:text-text"
-                      >
-                        <X size={14} />
-                      </button>
+                        aria-label="Cancel"
+                        icon={<X size={14} />}
+                        className="px-1.5"
+                      />
                     </div>
                   ) : (
-                    <button
+                    <Button
+                      variant="quiet"
                       onClick={() => setPendingDelete(s.id)}
                       title="Delete schedule"
-                      className="flex text-faint hover:text-danger"
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                      aria-label="Delete schedule"
+                      icon={<Trash2 size={13} />}
+                      className="px-1.5"
+                    />
                   )}
                 </div>
               </div>
@@ -627,9 +820,9 @@ function ScheduledHunts() {
               placeholder={
                 editing !== null ? 'Edit the hunt objective' : 'New recurring hunt objective'
               }
-              className="min-w-[240px] flex-1 rounded-control border border-border-input bg-bg px-3 py-2 text-[13px] text-text outline-none focus:border-accent"
+              className="min-w-[240px] flex-1 rounded-control border border-border-input bg-bg px-3 py-2 text-body text-text outline-none focus:border-accent"
             />
-            <label className="flex items-center gap-1.5 text-[12px] text-dim">
+            <label className="flex items-center gap-1.5 text-meta text-dim">
               every
               <input
                 type="number"
@@ -637,28 +830,26 @@ function ScheduledHunts() {
                 step={30}
                 value={interval}
                 onChange={(e) => setIntervalMin(Number(e.target.value))}
-                className="w-[80px] rounded-control border border-border-input bg-bg px-2 py-2 text-[13px] tabular-nums text-text outline-none focus:border-accent"
+                className="w-[80px] rounded-control border border-border-input bg-bg px-2 py-2 text-body tabular-nums text-text outline-none focus:border-accent"
               />
               min
             </label>
-            <button
+            <Button
+              variant="primary"
+              size="md"
               onClick={() => { void save(); }}
               disabled={!objective.trim() || busy}
-              className="flex items-center gap-1.5 rounded-control bg-accent px-[13px] py-2 text-[13px] font-semibold text-white hover:bg-accent-deep disabled:cursor-not-allowed disabled:opacity-50"
             >
               {busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
               {editing !== null ? 'Save' : 'Add'}
-            </button>
+            </Button>
             {editing !== null && (
-              <button
-                onClick={resetForm}
-                className="rounded-control border border-border-strong bg-surface-2 px-[13px] py-2 text-[13px] font-semibold text-dim hover:text-text"
-              >
+              <Button variant="quiet" size="md" onClick={resetForm}>
                 Cancel
-              </button>
+              </Button>
             )}
           </div>
-          {formErr && <div className="px-4 pb-3 text-[12px] text-danger">{formErr}</div>}
+          {formErr && <div className="px-4 pb-3 text-meta text-danger">{formErr}</div>}
         </>
       )}
         </div>
@@ -749,24 +940,42 @@ export function Hunts() {
   // reload keeps it, a bookmark holds it, and the Operate panel links straight
   // to the Analytics tab. Hunts is the absence of the parameter, so the plain
   // address stays the plain console.
-  const tabParam = searchParams.get('tab');
-  const tab: HuntsTab = tabParam === 'analytics' ? 'analytics' : 'hunts';
+  const tab: HuntsTab = huntsTabOf(searchParams, location.hash);
   const setTab = (next: HuntsTab) => {
     const params = new URLSearchParams(searchParams);
-    if (next === 'hunts') params.delete('tab');
+    // Leads is the absence of the parameter, so the plain address is the
+    // plain console.
+    if (next === 'leads') params.delete('tab');
     else params.set('tab', next);
-    params.delete('open');
-    // The analytics filters describe the Analytics table. They leave with it.
-    for (const key of ANALYTIC_FILTER_PARAMS) params.delete(key);
-    // So do the filters of the Hunts tab: the hit filter, the lead tab and the
-    // composer. A parameter that describes a block the analyst cannot see is a
-    // filter waiting to surprise them on the way back. The flow drawer goes
-    // with them: a tab change is a move, and a drawer does not follow a move.
-    for (const key of ['hits', 'leads', 'lead_entity', 'lead_entity_label', 'new', 'objective', FLOW_PARAM]) {
-      params.delete(key);
+    // The parameters of a tab leave with it. A parameter that describes a
+    // block the analyst cannot see is a filter that waits to surprise them on
+    // the way back. The flow drawer goes too: a tab change is a move, and a
+    // drawer does not follow a move.
+    for (const [owner, keys] of Object.entries(TAB_PARAMS)) {
+      if (owner !== next) for (const key of keys) params.delete(key);
     }
-    setSearchParams(params, { replace: true });
+    if (next !== 'analytics') for (const key of ANALYTIC_FILTER_PARAMS) params.delete(key);
+    params.delete(FLOW_PARAM);
+    // A fragment names a block of one tab. It leaves with the tab.
+    navigate({ search: params.toString() ? `?${params.toString()}` : '', hash: '' }, { replace: true });
   };
+  // An older link names no tab, and huntsTabOf reads the tab from a hit
+  // filter, a type, the composer or a hit anchor. The page writes that tab
+  // into the address, so the press that clears the parameter (the All chip of
+  // the hits, the All type chip, the close of the composer, any write that
+  // drops the fragment) keeps the analyst on the tab. Without it the address
+  // fell back to the plain console and the Leads tab replaced the list. The
+  // fragment stays, so the jump to the block still holds. This effect sits
+  // after the range effect and before the #shadow-hits effect: in one commit
+  // the last navigate wins, and it re-runs on the address the other one wrote.
+  const tabNamed = searchParams.has('tab');
+  useEffect(() => {
+    if (tabNamed || tab === 'leads') return;
+    const params = new URLSearchParams(searchParams);
+    params.set('tab', tab);
+    navigate({ search: `?${params.toString()}`, hash: location.hash }, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabNamed, tab, searchParams, location.hash]);
 
   // `?flow=1` opens the chart of the pipeline. Every definition line and the
   // header link write it, so a reload keeps the drawer open and closing it
@@ -782,16 +991,24 @@ export function Hunts() {
 
   // `?new=1` opens the composer. The New hunt button writes it, so a reload
   // keeps the drawer open and closing it takes the parameter out again.
-  const newHunt = searchParams.get('new') === '1' && tab === 'hunts';
+  const newHunt = searchParams.get('new') === '1';
   // `?objective=` fills the composer. The "Hunt with this query" link of an
   // observation writes it beside `new=1`. Closing the drawer takes both out.
   const newObjective = searchParams.get('objective') ?? '';
   const setNewHunt = (open: boolean) => {
     const params = new URLSearchParams(searchParams);
-    if (open) params.set('new', '1');
-    else {
+    if (open) {
+      params.set('new', '1');
+      // An address with no tab and `new=1` names the Hunts tab (an older
+      // link). On the Leads tab the page names its tab, so the analyst stays
+      // on Leads under the composer and after its close (review 2026-12-06,
+      // hunt-x12).
+      if (tab === 'leads') params.set('tab', 'leads');
+    } else {
       params.delete('new');
       params.delete('objective');
+      // Leads is the absence of the parameter.
+      if (params.get('tab') === 'leads') params.delete('tab');
     }
     setSearchParams(params, { replace: true });
   };
@@ -816,15 +1033,12 @@ export function Hunts() {
   // a link can jump to, so a Needs-you link opens the block before it scrolls
   // there. A jump to a folded block lands on a header and reads as a dead link.
   const hitsFold = useSectionCollapse('hits');
-  const leadsFold = useSectionCollapse('leads');
-  const huntsFold = useSectionCollapse('hunts');
 
   // A fragment brings its block into view. The Needs-you links carry one, and
   // the bell and the Dashboard card still name #shadow-hits, which is now a
   // filter on the hits block rather than a band of its own.
   const hash = location.hash;
   const expandHits = hitsFold.expand;
-  const expandLeads = leadsFold.expand;
   useEffect(() => {
     const target =
       hash === '#shadow-hits' || hash === '#analytic-hits'
@@ -833,13 +1047,11 @@ export function Hunts() {
           ? 'leads'
           : null;
     if (!target) return;
-    // Open it, then scroll to it. The leads above the hits render later and
-    // push the block down, so the scroll follows the block while the page
+    // Open it, then scroll to it. The scroll follows the block while the page
     // settles (R1-D12).
     if (target === 'analytic-hits') expandHits();
-    else expandLeads();
     return scrollIntoViewSettled(target);
-  }, [tab, hash, expandHits, expandLeads]);
+  }, [tab, hash, expandHits]);
 
   // `#shadow-hits` is the bell's anchor, and a shadow-hit notice is about one
   // unread hit. The anchor scrolled the block into view with the filter on All,
@@ -847,7 +1059,7 @@ export function Hunts() {
   // Dashboard card link already sets the filter; this makes the two agree. A
   // filter the address already names wins: it is the more specific request.
   useEffect(() => {
-    if (hash !== '#shadow-hits' || tab !== 'hunts') return;
+    if (hash !== '#shadow-hits' || tab !== 'analytics') return;
     if (searchParams.get('hits')) return;
     const params = new URLSearchParams(searchParams);
     params.set('hits', 'unread');
@@ -878,6 +1090,10 @@ export function Hunts() {
   // window of 140 hunts read "100 hunts". The key tags each answer with its
   // window, so a count of the old window never sits over the new one.
   const huntWindowKey = [range, custom?.from ?? '', custom?.to ?? ''].join('|');
+  // The time filter scopes each block of each tab: the leads that hold
+  // history, the hunt list and the analytic hits. Each block states the
+  // window in its heading (lab round 2026-11-22, WI1).
+  const blockWindow = useMemo(() => pageWindow(range, custom), [range, custom]);
   const totalsRead = useAsync(
     async () => ({
       totals: await getHuntTotals(rangeToSinceUntil(range, custom)),
@@ -900,11 +1116,22 @@ export function Hunts() {
   // polled for the cards) is the signal. Stats not loaded yet → onboarding text.
   const huntsExist = (stats.data?.find((s) => s.label === 'Hunts')?.value ?? '0') !== '0';
 
-  // The leads the block above is showing. A lead that already holds a hunt is
-  // the shortest route to a hunt older than this window, so the empty state
-  // names it instead of sending the analyst to the range chips alone.
-  const [leadRows, setLeadRows] = useState<Lead[]>([]);
-  const leadsHoldHunts = leadRows.some((l) => Boolean(l.hunt_id));
+  // The counts of the tab labels: the leads that wait on a decision and the
+  // unread shadow hits. The sidebar states the same two numbers from the
+  // same read, so the label and the badge agree.
+  const needsYou = useNeedsYouCount();
+  const leadsWaiting = needsYouPart(needsYou.data, 'leads_needing_decision');
+  // The note beside the time filter states what the filter scopes. On the
+  // Leads tab the head of the list states the window of its count, so the
+  // note shows only for a host filter and a tab that reads the window.
+  const windowNote =
+    tab === 'leads'
+      ? (searchParams.get(LEAD_ENTITY_PARAM) ?? '').trim() ||
+        WINDOWED_LEAD_TABS.has((LEAD_TABS.find((t) => t.id === searchParams.get('leads'))?.id ?? 'needs_decision'))
+        ? leadsWindowNote(searchParams)
+        : null
+      : WINDOW_NOTE[tab];
+  const unreadHits = needsYouPart(needsYou.data, 'unread_shadow_hits');
 
   // `visible` is the server's answer to the window AND the kind chip together;
   // the header, the selection, the active chip's count and the table all read
@@ -912,6 +1139,25 @@ export function Hunts() {
   const visible = useMemo(
     () => (kind === 'campaign' ? (data ?? []).filter((h) => h.starter === 'campaign') : (data ?? [])),
     [data, kind],
+  );
+  // The catalog hunts that could not run, such as an analytic whose data
+  // source the grid lacks. They fold under one line at the end of the table
+  // while other hunts are on screen (review 2026-12-06, hunt-13).
+  const [showIdle, setShowIdle] = useState(false);
+  const idleCatalog = useMemo(
+    () =>
+      visible.filter(
+        (h) =>
+          (h.starter === 'catalog' || h.kind === 'triggered') &&
+          h.status === 'complete' &&
+          huntOutcome(h) === 'could_not_run',
+      ),
+    [visible],
+  );
+  const idleFolded = idleCatalog.length > 0 && idleCatalog.length < visible.length;
+  const tableRows = useMemo(
+    () => (idleFolded && !showIdle ? visible.filter((h) => !idleCatalog.includes(h)) : visible),
+    [visible, idleCatalog, idleFolded, showIdle],
   );
 
   // The header describes the window and the kind chip, as the server
@@ -968,8 +1214,8 @@ export function Hunts() {
             .map((c) => `${mark(c.n)} ${c.label}`)
             .join(', ')
         : '';
-    // The header counts what the cells state. A row that could not run or
-    // found no answer states no count, so its findings are not counted.
+    // The header counts what the cells state. A row that could not run
+    // states no count, so its findings are not counted.
     const findings = scopedTotals
       ? scopedTotals.findings
       : rows.reduce((n, h) => n + (findingsCellCounts(h) ? (h.findingCount ?? 0) : 0), 0);
@@ -987,10 +1233,15 @@ export function Hunts() {
         sub: 'in window',
         // The count follows the window chips far below it, so the header
         // states the window (dogfood 2026-11-17, N15).
-        detail: `in ${windowWords(range)}${kinds ? ` (${kinds})` : ''}`,
+        detail: `in ${windowWords(range)}`,
+        // The count by type reads in the hover of the count and for a
+        // screen reader. On the line it made the sentence longer than 80
+        // characters at 30 days, so the line wrapped and the time filter and
+        // the tabs moved down under the pointer (review 2026-12-06, hunt-w8).
+        byType: kinds,
       },
-      { label: 'Findings', value: mark(findings), sub: `${mark(threats)} threat`, detail: '' },
-      { label: 'In progress', value: mark(running), sub: 'running or investigating', detail: '' },
+      { label: 'Findings', value: mark(findings), sub: `${mark(threats)} threat`, detail: '', byType: '' },
+      { label: 'In progress', value: mark(running), sub: 'running or investigating', detail: '', byType: '' },
     ];
   }, [visible, kind, windowTotals, byKind, scopedTotals, pageFloor, range]);
 
@@ -1042,11 +1293,24 @@ export function Hunts() {
   // prior-narrative seeding), then navigate to the new hunt's live view — same
   // optimistic navigation the "Start hunt" box does. objective_hash matches, so
   // the fresh run automatically gets the "vs last run" diff.
+  // A row of a lead hunt starts the hunt of the lead, so the new answer
+  // reaches the lead. A console hunt of the objective had no link to the
+  // lead, and the lead stayed in Needs you with its old outcome (skeptic
+  // round 4, the defect class of hunt-r2). The server refuses a closed lead,
+  // and the row then starts the console hunt of the objective.
   const rehuntOne = (h: HuntRow) => {
     if (rehuntingId) return;
     setRehuntingId(h.id);
     setBulkMsg(null);
-    startHuntConsole(h.objective)
+    const console_ = () => startHuntConsole(h.objective);
+    const start =
+      h.leadId != null
+        ? huntLead(h.leadId).catch((e: unknown) => {
+            if (e instanceof ApiError && e.reason === 'lead_is_closed') return console_();
+            throw e;
+          })
+        : console_();
+    start
       .then((r) => navigate(`/hunts/${r.hunt_id}`))
       .catch((e: unknown) => {
         setBulkMsg(`Hunt again failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -1056,8 +1320,11 @@ export function Hunts() {
 
   // Selection: the shared hook over the rows on screen. A selection that
   // outlives a chip change is kept and surfaced as off-page, the same way the
-  // other lists handle a filter change under a selection.
-  const sel = useListSelection(visible.map((h) => h.id));
+  // other lists handle a filter change under a selection. The rows on screen
+  // are `tableRows`: the folded catalog hunts that could not run are not on
+  // screen, so select-all must not take them, and a folded hunt that stays
+  // selected counts as off page (review hunt-r3).
+  const sel = useListSelection(tableRows.map((h) => h.id));
   const selCount = sel.count;
 
   // Saved views for the hunt list: the window and the kind chip — "the window
@@ -1117,129 +1384,225 @@ export function Hunts() {
     setReloadKey((k) => k + 1);
   };
 
+  // The place of the page on Back (lib/pageScroll.ts). Each tab keeps a
+  // place, and a drawer over the tab keeps it. The leads tab reads its rows
+  // in its strip: the restore tries again as the tab grows.
+  const pageScrollRef = usePageScroll(
+    tab === 'hunts' ? !!data : tab === 'analytics' ? !!analytics.data : true,
+    pageScrollKey(location.pathname, location.search, ['open', 'new']),
+  );
   return (
-    <div className="px-[22px] pb-[60px] pt-5">
-      {/* Page header — the same two lines Alerts, Investigations and Hosts wear:
-          title + freshness, then ONE line of counts. Those counts used to be a
-          three-card KPI band; the figures (and their sub-labels, now hover
-          context) are unchanged, the 112px of chrome around them is not. */}
-      <div className="mb-4" data-tour="hunts-header">
-        <div className="flex items-baseline gap-3">
-          <div className="text-title">Hunt Console</div>
-          <Freshness at={lastUpdated} />
-        </div>
-        <div data-testid="hunt-stats-line" className="mt-0.5 text-[13px] text-dim">
-          {windowStats.map((s, i) => (
-            <span key={s.label} title={s.sub}>
-              {i > 0 && ' · '}
-              <span className="tabular-nums">{s.value}</span> {statNoun(s)}
-              {s.detail && ` ${s.detail}`}
+    <div ref={pageScrollRef} className="px-6 pb-12 pt-5">
+      {/* The page header (components/ui/PageHeader): the title with the one
+          primary at the right, New hunt on every tab (review 2026-12-05,
+          hunt-6), then ONE line of counts with the freshness note. The time
+          filter and the three tabs sit under it, inside the header band:
+          Hunts.anatomy pins the count of page bands above the list. */}
+      <PageHeader
+        tour="hunts-header"
+        className="mb-4"
+        title="Hunts"
+        actions={
+          <Button
+            variant="primary"
+            size="md"
+            icon={<Plus size={14} />}
+            onClick={() => setNewHunt(true)}
+            title="Write a hunt of your own. The composer opens on the right."
+          >
+            New hunt
+          </Button>
+        }
+        note={<Freshness at={lastUpdated} />}
+        sentence={
+          <span data-testid="hunt-stats-line">
+            {/* No count while the first read is in flight: a dim bar of
+                fixed width holds its place (review 2026-12-06, triage-w5). */}
+            {loading && !data && !scopedTotals && <PendingCount />}
+            {/* A failed first read states no zero as a fact (review
+                2026-12-06, shell-x4). The totals of the window still count
+                when their own read answered. */}
+            {!loading && !data && !scopedTotals && error && (
+              <span data-testid="hunt-stats-unknown">soc-ai could not read the count.</span>
+            )}
+            {(data || scopedTotals) && windowStats.map((s, i) => (
+              <span
+                key={s.label}
+                data-testid={s.byType ? 'hunt-stats-by-type' : undefined}
+                title={s.byType ? `By type: ${s.byType}.` : s.sub}
+              >
+                {i > 0 && ' · '}
+                <span className="tabular-nums">{s.value}</span> {statNoun(s)}
+                {s.detail && ` ${s.detail}`}
+                {s.byType && <span className="sr-only">{` (${s.byType})`}</span>}
+              </span>
+            ))}
+            {/* The chart of the pipeline, beside the line that counts it. */}
+            <span className="ml-2 whitespace-nowrap">
+              <FlowLink />
             </span>
-          ))}
-          {/* The chart of the pipeline, beside the line that counts it. */}
-          <span className="ml-2 text-[12.5px]">
-            <FlowLink />
           </span>
+        }
+      >
+        {/* The time filter sits in the header. It scoped the hunt list alone
+            from the fifth block down, and the blocks above it read 7 days and
+            every age (study 2026-11-22, D5). Each tab reads it. */}
+        <div data-testid="hunts-window" className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          {/* The custom fields are in UTC, as on Alerts and Investigations.
+              The page showed the 12-hour clock of the browser zone (review
+              2026-12-06, hunt-x9). */}
+          <TimeRangeFilter
+            utc
+            value={range}
+            custom={custom}
+            onChange={(v, r) => {
+              setRange(v);
+              if (r) setCustom(r);
+              views.clearActive();
+            }}
+          />
+          {/* What the filter scopes on this tab, in the hover of a dim mark.
+              A sentence beside the filter came before the first row and moved
+              the tabs down on some tabs and not others (review 2026-12-06,
+              N8). A screen reader reads the sentence. */}
+          {windowNote && (
+            <>
+              <span data-testid="hunts-window-note" className="sr-only">
+                {windowNote}
+              </span>
+              <span
+                aria-hidden
+                data-testid="hunts-window-mark"
+                title={windowNote}
+                className="inline-flex h-7 items-center text-faint hover:text-dim"
+              >
+                <Info size={14} />
+              </span>
+            </>
+          )}
         </div>
-        {/* Two tabs, and they live INSIDE the header band. Hunts.anatomy pins
-            the count of page bands above the list toolbar at exactly two, the
-            header and the composer, because the pixels this screen was fixed
-            for were spent by a third band. A tab strip is part of the header,
-            so it rides there. */}
-        <div className="mt-3 flex gap-1 border-b border-border" data-tour="hunts-tabs">
+        {/* Three tabs, one for each job. Each label is the name and one
+            count in sans. The hover states the window of the count, and the
+            body states each count with its window once (review 2026-12-05,
+            hunt-7). */}
+        <div
+          role="tablist"
+          aria-label="Parts of the Hunts page"
+          className="mt-3 flex flex-wrap gap-1 border-b border-border-2"
+          data-tour="hunts-tabs"
+        >
           <button
             type="button"
-            onClick={() => setTab('hunts')}
-            className={tabClass(tab === 'hunts')}
+            role="tab"
+            aria-selected={tab === 'leads'}
+            data-testid="hunts-tab-leads"
+            onClick={() => setTab('leads')}
+            className={tabClass(tab === 'leads')}
+            title={
+              'A lead is a set of observations on one entity. Open this tab to hunt a lead or to dismiss it.' +
+              (leadsWaiting !== null ? ` ${leadsWaitingWords(leadsWaiting)}` : '')
+            }
           >
-            Hunts
+            Leads
+            {/* The count of the needs-you read takes no window. Its hover
+                states the window (review R43). */}
+            {leadsWaiting !== null && (
+              <CountBadge
+                testId="hunts-tab-leads-count"
+                className="ml-1.5"
+                count={leadsWaiting}
+                tone={leadsWaiting > 0 ? 'waits' : 'neutral'}
+                title={leadsWaitingWords(leadsWaiting)}
+              />
+            )}
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={tab === 'hunts'}
+            data-testid="hunts-tab-hunts"
+            onClick={() => setTab('hunts')}
+            className={tabClass(tab === 'hunts')}
+            title="A hunt answers one question about the network. Open this tab to start a hunt and to read what each hunt found."
+          >
+            Hunts
+            {/* The count can read "50+", so it is no CountBadge. It shows
+                only once a read answered: the tab read "Hunts 0" before the
+                read ended and after it failed (review 2026-12-06, shell-x4,
+                hunt-x15). */}
+            {(data || scopedTotals) && (
+              <span
+                data-testid="hunts-tab-hunts-count"
+                className="ml-1.5 font-mono text-micro tabular-nums text-faint"
+                title={`The hunts in ${windowWords(range)}, of the type on screen.`}
+              >
+                {huntCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'analytics'}
+            data-testid="hunts-tab-analytics"
             onClick={() => setTab('analytics')}
             className={tabClass(tab === 'analytics')}
-            title="An analytic is one written detection. Open this tab to read what each analytic found and to change it."
+            title="An analytic is one written detection. Open this tab to read what each analytic found, and to approve, reject or change it."
           >
             Analytics
             {analyticsCount && (
-              <span className="ml-1.5 font-mono text-[11px] text-faint">{analyticsCount}</span>
+              <CountBadge
+                testId="hunts-tab-analytics-count"
+                className="ml-1.5"
+                count={analytics.data?.analytics.length ?? null}
+                title={analyticsCount}
+              />
+            )}
+            {unreadHits !== null && unreadHits > 0 && (
+              <span data-testid="hunts-tab-unread" className="ml-1.5 text-meta font-normal text-warn">
+                {`${unreadHits} unread`}
+              </span>
             )}
           </button>
         </div>
-      </div>
+      </PageHeader>
 
       {tab === 'analytics' ? (
-        // The panel owns `?open=` and mounts the drawer itself, so one
-        // parameter opens one drawer whichever surface asked for it.
-        <AnalyticsPanel shared={analytics} sharedCatalog={huntCatalog} onChanged={analyticsChanged} />
+        <div role="tabpanel" aria-label="Analytics" data-testid="hunts-panel-analytics">
+          {/* What the analytics wrote comes first: the hits to review, each
+              under the analytic that wrote it, with the buttons that approve
+              or reject that analytic. A shadow hit sat among the leads and
+              the hunts, two tabs from its analytic (study 2026-11-22, D5).
+              The catalog of the analytics follows. */}
+          <div data-tour="hunts-hits">
+            <AnalyticHits
+              window={blockWindow}
+              onAnalyticChanged={analyticsChanged}
+              collapsed={hitsFold.collapsed}
+              onToggleCollapsed={hitsFold.toggle}
+              sharedCatalog={huntCatalog}
+            />
+          </div>
+          {/* The panel owns `?open=` and mounts the drawer itself, so one
+              parameter opens one drawer whichever surface asked for it. */}
+          <AnalyticsPanel shared={analytics} sharedCatalog={huntCatalog} onChanged={analyticsChanged} />
+        </div>
+      ) : tab === 'leads' ? (
+        <div role="tabpanel" aria-label="Leads" data-testid="hunts-panel-leads" data-tour="hunts-leads">
+          {/* The leads are the first rows of the console. The threats that
+              wait, the queue strip and the authorized activity cards left
+              this page: the Needs you page holds the first two, and the
+              Investigations page holds the cards. */}
+          <LeadsStrip paramBound rowKeys window={blockWindow} />
+        </div>
       ) : (
-        <>
-      {/* The page reads by the work, top to bottom: what needs the analyst,
-          the leads that wait on a decision, what the analytics found, what
-          was pursued. Each item appears once. W1: the leads started 1,977 px
-          down a 900 px screen, under 12 hits that waited on nobody. */}
-      {/* The confirmed threats come first. The review of 2026-11-12 found
-          the one result that needed a response 10,900 px down this page
-          (ui-hunt 1). The block states its own window. */}
-      <RecentConfirmedThreats days={7} className="mb-4" />
-      <NeedsYouStrip />
-      {/* One card for each authorized activity record. A hunt reads the same
-          records as context, and it reports activity outside them. */}
-      <AuthorizedActivityCards className="mb-4" />
-      {/* The two tour anchors wrap shared blocks. A plain block with no
-          border or padding lets the bottom margin of the block pass through,
-          so the page lays out the same. */}
-      <div data-tour="hunts-leads">
-        <LeadsStrip
-          paramBound
-          onRows={setLeadRows}
-          collapsed={leadsFold.collapsed}
-          onToggleCollapsed={leadsFold.toggle}
-        />
-      </div>
-      <div data-tour="hunts-hits">
-        <AnalyticHits
-          onAnalyticChanged={analyticsChanged}
-          collapsed={hitsFold.collapsed}
-          onToggleCollapsed={hitsFold.toggle}
-        />
-      </div>
-
-      {/* The hunt section: agent runs only. The catalog sweep writes an
-          observation now, and its hit is a card in the block above. */}
-      <div className="mb-1.5 flex flex-wrap items-center gap-2.5">
-        <CollapseChevron
-          collapsed={huntsFold.collapsed}
-          onToggle={huntsFold.toggle}
-          section="Hunts"
-          controls="hunts-body"
-        />
-        <span className="text-[13px] font-semibold">Hunts</span>
-        <span
-          className="rounded-chip border border-border-strong bg-surface-2 px-1.5 py-px font-mono text-[11px] tabular-nums text-dim"
-          title="The hunts in the window and the type on screen."
-        >
-          {huntCount}
-        </span>
-        <span className="ml-auto">
-          <button
-            type="button"
-            onClick={() => setNewHunt(true)}
-            title="Write a hunt of your own. The composer opens on the right."
-            className="flex items-center gap-1.5 rounded-control bg-accent px-[13px] py-1.5 text-[13px] font-semibold text-white hover:bg-accent-deep"
-          >
-            <Plus size={14} /> New hunt
-          </button>
-        </span>
-      </div>
-      {/* What a hunt is, before the hunts. The definition stays while the
-          section is folded: a folded block still says what it holds. */}
-      <Definition of="hunt" className="mb-2.5" />
-      {huntsFold.collapsed ? (
-        <div id="hunts-body" />
-      ) : (
-        <div id="hunts-body">
-      {deleteMsg && <div className="mb-2 text-[12px] text-danger">{deleteMsg}</div>}
+        <div role="tabpanel" aria-label="Hunts" data-testid="hunts-panel-hunts">
+      {/* The tab names the hunts and counts them, so the section has no head
+          and no fold of its own (review 2026-12-06, N7: "Hunts 2" read three
+          times). The catalog sweep writes an observation, and its hit is on
+          the Analytics tab. */}
+      <div id="hunts-body">
+      {deleteMsg && <div className="mb-2 text-meta text-danger">{deleteMsg}</div>}
 
       {/* The shared list toolbar — same placement as the other lists: directly
           above the table. The kind chips are its presets; the header line
@@ -1252,7 +1615,10 @@ export function Hunts() {
           id: c.id,
           label: c.label,
           title: c.title,
-          count: kind === c.id ? huntCount : undefined,
+          // No number until a read answered, as on the tab: a failed first
+          // read put "All 0" beside "soc-ai could not read the count"
+          // (review 2026-12-07, hunt-y11).
+          count: kind === c.id && (data || scopedTotals) ? huntCount : undefined,
           active: kind === c.id,
         }))}
         onPreset={(id) => {
@@ -1267,6 +1633,12 @@ export function Hunts() {
         onSaveView={views.onSaveView}
         viewError={views.error}
         saveViewUnavailable={views.unavailable}
+        // The reason is in the hover of the disabled control. A sentence
+        // before the table pushed it down (review 2026-12-06, N7, system-10).
+        saveViewNoteInHover
+        // The Hunts tab has no search and no facet: an empty row of 37 px
+        // stood between the type chips and the table (review 2026-12-06, N7).
+        collapseEmptyFacets
         note={bulkMsg}
         selection={{
           count: selCount,
@@ -1275,56 +1647,46 @@ export function Hunts() {
           onClear: sel.clear,
           actions: (
             <>
-              <button
-                disabled={rehunting}
+              {/* The bulk buttons of the two lists share one recipe: a
+                  secondary Button with the count (review 2026-12-06,
+                  hunt-x12). The strip states the selected count. */}
+              <Button
+                variant="secondary"
+                loading={rehunting}
                 onClick={() => { void handleBulkRehunt(); }}
                 title="Re-run the selected objectives as fresh hunts. The batch is throttled. A few hunts start and the rest queue."
-                className="flex items-center gap-1.5 rounded-[7px] border px-[11px] py-1.5 text-[12.5px] font-semibold text-[#cfe0ff] disabled:opacity-50"
-                style={{ background: 'rgba(75,139,245,.14)', borderColor: 'rgba(75,139,245,.4)' }}
+                icon={<RefreshCw size={12} />}
               >
-                <RefreshCw size={12} className={rehunting ? 'animate-spin' : ''} />
-                {rehunting ? 'Starting' : `Hunt again (${selCount} selected)`}
-              </button>
+                {rehunting ? 'Starting' : `Hunt again (${selCount})`}
+              </Button>
               {confirmDelete ? (
                 <>
-                  <button
-                    disabled={bulkDeleting}
+                  <Button
+                    variant="danger"
+                    loading={bulkDeleting}
                     onClick={() => { void handleBulkDelete(); }}
-                    className="flex items-center gap-1.5 rounded-[7px] border border-danger px-[11px] py-1.5 text-[12.5px] font-semibold text-danger disabled:opacity-50"
+                    icon={<Trash2 size={12} />}
                   >
-                    <Trash2 size={12} />
                     {bulkDeleting ? 'Deleting' : `Confirm delete (${selCount})`}
-                  </button>
-                  <button
-                    onClick={() => setConfirmDelete(false)}
-                    className="rounded-[7px] border border-border-strong bg-transparent px-[11px] py-1.5 text-[12.5px] font-semibold text-dim hover:text-text"
-                  >
+                  </Button>
+                  <Button variant="quiet" onClick={() => setConfirmDelete(false)}>
                     Cancel
-                  </button>
+                  </Button>
                 </>
               ) : (
-                <button
+                <Button
+                  variant="quiet"
                   onClick={() => setConfirmDelete(true)}
                   title="Delete the selected hunts. This action needs the admin role."
-                  className="flex items-center gap-1.5 rounded-[7px] border border-border-strong bg-transparent px-[11px] py-1.5 text-[12.5px] font-semibold text-dim hover:border-danger hover:text-danger"
+                  icon={<Trash2 size={12} />}
                 >
-                  <Trash2 size={12} /> Delete selected ({selCount})
-                </button>
+                  Delete selected ({selCount})
+                </Button>
               )}
             </>
           ),
         }}
-      >
-        <TimeRangeFilter
-          value={range}
-          custom={custom}
-          onChange={(v, r) => {
-            setRange(v);
-            if (r) setCustom(r);
-            views.clearActive();
-          }}
-        />
-      </ListToolbar>
+      />
 
       {/* Bulk re-hunt result: a collapsed "Started N · M skipped" header expands
           to the per-id detail the API returns — WHICH objectives re-ran and WHY
@@ -1336,10 +1698,10 @@ export function Hunts() {
         const total = started.length + skipped.length;
         return (
           <div
-            className="mb-3.5 overflow-hidden rounded-card border"
+            className="mb-3.5 overflow-hidden rounded-panel border"
             style={{ borderColor: 'rgba(75,139,245,.30)', background: 'rgba(75,139,245,.06)' }}
           >
-            <div className="flex items-center gap-2.5 px-3.5 py-2.5 text-[13px]">
+            <div className="flex items-center gap-2.5 px-3.5 py-2.5 text-body">
               <RefreshCw size={13} className="flex-none text-accent" />
               <button
                 onClick={() => total > 0 && setRehuntExpanded((v) => !v)}
@@ -1351,7 +1713,7 @@ export function Hunts() {
                   {skipped.length > 0 ? ` · ${skipped.length} skipped` : ''}
                 </span>
                 {total > 0 && (
-                  <span className="flex flex-none items-center gap-1 text-[11.5px] text-dim">
+                  <span className="flex flex-none items-center gap-1 text-meta text-dim">
                     {rehuntExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                     {rehuntExpanded ? 'Hide detail' : 'Show detail'}
                   </span>
@@ -1366,9 +1728,9 @@ export function Hunts() {
               </button>
             </div>
             {rehuntExpanded && total > 0 && (
-              <div className="border-t border-border-faint px-3.5 py-2 text-[12.5px]">
+              <div className="border-t border-border-faint px-3.5 py-2 text-body">
                 {started.map((s) => (
-                  <div key={s.old_id} className="flex items-center gap-2 py-[3px]">
+                  <div key={s.old_id} className="flex items-center gap-2 py-1">
                     <Check size={12} className="flex-none text-success" />
                     <span
                       data-testid={`rehunt-objective-${s.new_id}`}
@@ -1381,7 +1743,7 @@ export function Hunts() {
                   </div>
                 ))}
                 {skipped.map((s) => (
-                  <div key={s.id} className="flex items-center gap-2 py-[3px]">
+                  <div key={s.id} className="flex items-center gap-2 py-1">
                     <X size={12} className="flex-none text-faint" />
                     <span className="min-w-0 break-words text-dim">{s.id}</span>
                     <span className="flex-none text-faint">{rehuntSkipReason(s.reason)}</span>
@@ -1405,7 +1767,8 @@ export function Hunts() {
       <Panel>
         <div className="overflow-x-auto" data-tour="hunts-list">
         <div
-          className="grid items-center gap-2.5 border-b border-border px-4 py-2.5 text-[11px] font-semibold uppercase tracking-[.04em] text-dim"
+          className="grid items-center gap-2.5 border-b border-border px-4 py-2.5 text-micro font-semibold uppercase tracking-caps text-dim"
+          data-testid="hunts-table-head"
           style={{ gridTemplateColumns: GRID, minWidth: GRID_MIN_WIDTH }}
         >
           <div className="flex items-center" onClick={(e) => e.stopPropagation()}>
@@ -1427,9 +1790,9 @@ export function Hunts() {
         </div>
 
         {loading && !data ? (
-          <LoadingState label="Loading hunts" />
+          <SkeletonRows label="Loading hunts" />
         ) : error ? (
-          <ErrorState error={error} onRetry={() => setReloadKey((k) => k + 1)} />
+          <ErrorState error={error} onRetry={() => setReloadKey((k) => k + 1)} label="the hunts" />
         ) : !data || visible.length === 0 ? (
           kind !== 'all' ? (
             // The server answered the kind chip with nothing, so this is true
@@ -1448,23 +1811,17 @@ export function Hunts() {
             // A lead that holds a hunt is the route to a hunt this window does
             // not reach. The page read "0 hunts" under three leads that each
             // offered Read hunt, and the empty state named neither of them.
-            leadsHoldHunts ? (
-              <EmptyState>
-                No hunts in {windowWords(range)}. The leads above link to older hunts.
-              </EmptyState>
-            ) : (
-              <EmptyState>No hunts in this window. Widen the time range above.</EmptyState>
-            )
+            <EmptyState>
+              No hunts in {windowWords(range)}. Widen the time range above. A lead on the Leads tab
+              links to its hunt at any age.
+            </EmptyState>
           ) : (
             <EmptyState
               title="No hunts yet"
               action={
-                <button
-                  onClick={() => setNewHunt(true)}
-                  className="flex items-center gap-1.5 rounded-control border border-accent bg-accent/10 px-3.5 py-1.5 text-[12.5px] font-semibold text-accent hover:bg-accent/20"
-                >
-                  <Plus size={12} /> Describe a hunt
-                </button>
+                <Button onClick={() => setNewHunt(true)} icon={<Plus size={12} />}>
+                  Describe a hunt
+                </Button>
               }
             >
               A hunt answers a question about the whole network. Select New hunt and describe it.
@@ -1472,13 +1829,18 @@ export function Hunts() {
             </EmptyState>
           )
         ) : (
-          visible.map((h) => (
+          tableRows.map((h) => (
             <div
               key={h.id}
-              className="group grid w-full items-center gap-2.5 border-b border-border px-4 py-3 text-left last:border-0 hover:bg-surface-2"
+              // Each cell reads from the first line of the row. The
+              // objective read from the top while the box and the data
+              // cells sat in the middle of a tall row (review 2026-12-06,
+              // hunt-w12). The box and the actions center on the first line.
+              data-testid="hunt-row"
+              className="group grid w-full items-start gap-2.5 border-b border-border px-4 py-3 text-left last:border-0 hover:bg-surface-2"
               style={{ gridTemplateColumns: GRID, minWidth: GRID_MIN_WIDTH }}
             >
-              <div className="flex items-center" onClick={() => sel.toggle(h.id)}>
+              <div className="flex h-5 items-center" onClick={() => sel.toggle(h.id)}>
                 <Checkbox checked={sel.isSelected(h.id)} title="Select" />
               </div>
               {/* The objective is the link, and it is the only link to the
@@ -1486,29 +1848,41 @@ export function Hunts() {
                   row navigated, so the word that names the hunt was the one
                   word an analyst could not copy or open in a tab. The lead a
                   hunt came from is reached from the Started by cell.
-                  The whole objective shows and wraps in its cell. One
-                  truncated line read "Hunt for hosts b" and hid the hunt,
-                  and a two-line clamp hid the rest (owner, 2026-10-07). The
+                  The whole objective shows and wraps in its cell: the
+                  first sentence is the link, and the rest follows in the
+                  dim tone. One truncated line read "Hunt for hosts b" and
+                  hid the hunt, and a two-line clamp hid the rest (owner,
+                  2026-10-07). The
                   chips sit in the tags column, so every objective starts at
                   the same x. */}
               <div data-testid="hunt-title-cell" className="flex min-w-0 items-start gap-2">
-                <Crosshair size={14} className="mt-[2px] flex-none text-accent" />
-                <Link
-                  to={`/hunts/${h.id}`}
-                  data-testid="hunt-row-objective"
-                  className="min-w-0 whitespace-normal break-words text-[13px] leading-[1.4] text-accent hover:underline"
-                  title={h.objective}
-                >
-                  {rowTitle(h)}
-                </Link>
+                <Crosshair size={14} className="mt-0.5 flex-none text-faint" />
+                <div className="min-w-0">
+                  <Link
+                    to={`/hunts/${h.id}`}
+                    data-testid="hunt-row-objective"
+                    className="min-w-0 whitespace-normal break-words text-body font-medium leading-[1.4] text-text hover:text-accent hover:underline"
+                    title={h.objective}
+                  >
+                    {rowTitle(h)}
+                  </Link>
+                  {rowRest(h) && (
+                    <p data-testid="hunt-row-objective-rest" className="mt-0.5 whitespace-normal break-words text-meta text-dim">
+                      {rowRest(h)}
+                    </p>
+                  )}
+                </div>
               </div>
-              <div className="min-w-0 break-words text-[12px] text-dim" title="Who or what started this hunt.">
+              <div className="min-w-0 break-words text-meta text-dim" title="Who or what started this hunt.">
                 {starterText(h)}
               </div>
-              <div className="text-[13px] tabular-nums text-text-2" title={findingsCellTitle(h)}>
+              <div
+                className={findingsCellCounts(h) ? 'text-body tabular-nums text-text-2' : 'text-meta text-faint'}
+                title={findingsCellTitle(h)}
+              >
                 {findingsCellText(h)}
               </div>
-              <div className="text-[13px] tabular-nums text-text-2">{h.affectedHosts}</div>
+              <div className="text-body tabular-nums text-text-2">{h.affectedHosts}</div>
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <StatusDot status={h.status} outcome={h.outcome} outcomeLabel={h.outcome_label} row={h} />
                 {/* A hunt that completed in a degraded state: its model
@@ -1518,7 +1892,7 @@ export function Hunts() {
                   <HuntDegradedChip note={h.degradedNote} testId={`hunt-degraded-${h.id}`} />
                 )}
               </div>
-              <div className="text-[12px] text-dim">
+              <div className="text-meta text-dim">
                 <RelTime testId={`hunt-when-${h.id}`} iso={h.ts} text={h.when} />
               </div>
               {/* The tags, in the one order of every list. Scheduled and
@@ -1529,87 +1903,124 @@ export function Hunts() {
                 testId={`hunt-tags-${h.id}`}
                 campaign={h.campaign}
                 campaignTestId={`hunt-campaign-${h.id}`}
-                huntKind={h.kind}
+                huntKind={starterNamesKind(h) ? undefined : h.kind}
                 synthetic={h.isSynthEval}
                 chatCount={h.chatCount}
               />
-              <div className="flex items-center justify-end gap-2">
+              <div className="-my-1.5 flex items-center justify-end gap-2">
                 {/* Re-hunt: a clean re-run of this objective as a fresh hunt.
                     Nothing to re-run while still running. Prominent (always
                     visible, accent) on error/interrupted rows — the ones that
                     need it; a quiet hover-reveal on a completed row. */}
                 {h.status !== 'running' && (
-                  <button
+                  <Button
+                    variant="quiet"
                     onClick={() => rehuntOne(h)}
-                    disabled={rehuntingId === h.id}
+                    loading={rehuntingId === h.id}
                     title="Hunt again: start a new hunt with this objective."
+                    aria-label="Hunt again"
+                    icon={<RotateCw size={13} />}
+                    // Visible on each row from the xl width: an act that shows
+                    // only on hover is found by chance (review 2026-12-06,
+                    // hunt-x7). Under xl the tags column is too narrow for a
+                    // campaign chip, which reaches under the button, so the
+                    // button shows on hover and on focus there. An error row
+                    // always shows it.
                     className={
                       h.status === 'error' || h.status === 'interrupted'
-                        ? 'flex text-accent transition-opacity hover:opacity-80 disabled:opacity-50'
-                        : 'flex text-faint opacity-0 transition-opacity hover:text-accent group-hover:opacity-100 disabled:opacity-50'
+                        ? 'px-1.5'
+                        : 'px-1.5 opacity-0 focus-visible:opacity-100 group-hover:opacity-100 xl:opacity-100'
                     }
-                  >
-                    {rehuntingId === h.id ? (
-                      <Loader2 size={13} className="animate-spin" />
-                    ) : (
-                      <RotateCw size={13} />
-                    )}
-                  </button>
+                  />
                 )}
                 {pendingDelete === h.id ? (
                   <div className="flex items-center gap-1.5">
-                    <button
+                    <Button
+                      variant="danger"
                       onClick={() => { void deleteOne(h.id); }}
                       title="Confirm delete"
-                      className="flex text-danger hover:opacity-80"
-                    >
-                      <Check size={14} />
-                    </button>
-                    <button
+                      aria-label="Confirm delete"
+                      icon={<Check size={14} />}
+                      className="px-1.5"
+                    />
+                    <Button
+                      variant="quiet"
                       onClick={() => setPendingDelete(null)}
                       title="Cancel"
-                      className="flex text-faint hover:text-text"
-                    >
-                      <X size={14} />
-                    </button>
+                      aria-label="Cancel"
+                      icon={<X size={14} />}
+                      className="px-1.5"
+                    />
                   </div>
                 ) : (
-                  <button
+                  <Button
+                    variant="quiet"
                     onClick={() => { setPendingDelete(h.id); setDeleteMsg(null); }}
                     title="Delete hunt"
-                    className="flex text-faint opacity-0 transition-opacity hover:text-danger group-hover:opacity-100"
-                  >
-                    <Trash2 size={13} />
-                  </button>
+                    aria-label="Delete hunt"
+                    icon={<Trash2 size={13} />}
+                    className="px-1.5 opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
+                  />
                 )}
               </div>
             </div>
           ))
+        )}
+        {/* The catalog hunts that could not run sit under one line at the
+            end of the table. Sixteen grey rows mixed with the results hid
+            the hunts that answered (review 2026-12-06, hunt-13). */}
+        {idleFolded && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border-2 px-4 py-2.5 text-meta text-dim">
+            <span data-testid="hunts-idle-catalog">
+              {`${idleCatalog.length} catalog ${idleCatalog.length === 1 ? 'hunt' : 'hunts'} could not run in this window.`}
+            </span>
+            <Button
+              variant="quiet"
+              aria-expanded={showIdle}
+              onClick={() => setShowIdle((v) => !v)}
+              title={STATUS_COULD_NOT_RUN}
+            >
+              {showIdle ? 'Hide them' : 'Show them'}
+            </Button>
+          </div>
         )}
         </div>
       </Panel>
       {/* The counts above state the window. The table holds the newest page
           of it, so the line says how much of the window the table shows. */}
       {scopedTotals && data && scopedTotals.hunts > visible.length && (
-        <div data-testid="hunts-page-note" className="mt-1.5 text-[12px] text-dim">
+        <div data-testid="hunts-page-note" className="mt-1.5 text-meta text-dim">
           The table shows the {visible.length} newest of {scopedTotals.hunts} hunts in this window.
         </div>
       )}
-        </div>
-      )}
+      </div>
+      {/* What a hunt is, after the hunts, in a closed fold as on the hunt
+          page: no explainer comes before the first row (review 2026-12-05,
+          hunt-15), and the open paragraph stood in the first screen of a
+          short list (review 2026-12-06, hunt-x7). */}
+      <details data-testid="hunts-what-is" className="mt-2.5 text-meta leading-[1.6] text-dim">
+        <summary className="cursor-pointer select-none font-semibold text-text-2 hover:text-text">
+          What a hunt is
+        </summary>
+        <Definition of="hunt" className="mt-1 max-w-[80ch]" />
+      </details>
 
       {/* recurring/scheduled hunts */}
       <ScheduledHunts />
 
+        </div>
+      )}
+
       {/* Mounted only while it is open. `Drawer` registers with the modal
-          stack before it renders. */}
+          stack before it renders. The composer sits outside the tabs: New
+          hunt is the primary of the page header on every tab, and inside
+          the Hunts tab it opened nothing on Leads or Analytics (review
+          2026-12-06, shell-x1). */}
       {newHunt && (
         <NewHuntDrawer onClose={() => setNewHunt(false)} initialObjective={newObjective} />
       )}
-        </>
-      )}
 
-      {/* The chart sits outside the tabs: both tabs carry the link. */}
+      {/* The chart sits outside the tabs: each tab carries the link. */}
       {flow && <HowThisFlowsDrawer open onClose={() => setFlow(false)} />}
     </div>
   );

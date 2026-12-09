@@ -317,6 +317,8 @@ POSTGRES_MODULES = frozenset(
         # Migration 0076: the fill reads the JSON of the stored grid read, and
         # the end rule of a campaign is two plain comparisons in SQL.
         "test_campaign_end_store.py",
+        # Migration 0077: the actor of the Dismiss of a failed investigation.
+        "test_error_dismissal_store.py",
     }
 )
 

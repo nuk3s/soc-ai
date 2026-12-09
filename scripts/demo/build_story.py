@@ -855,7 +855,9 @@ def alert_documents(
     by_id = {inv["id"]: inv for inv in investigations}
     escalated_alerts = {str((_alert_of(by_id[BZAR_INV]) or {}).get("id"))}
     for inv in investigations:
-        if inv.get("started_by") == "backtest":
+        # A hunt finding investigation anchors on a telemetry document, not on
+        # an alert (story_states.py writes that document).
+        if inv.get("started_by") == "backtest" or inv.get("kind") == "hunt":
             continue
         flat = _alert_of(inv)
         if flat is None:
@@ -2469,13 +2471,14 @@ def _report(
     mitre: list[str] | None = None,
     confidence: float = 0.8,
     actions: list[dict[str, str]] | None = None,
+    assessment: str | None = None,
 ) -> dict[str, Any]:
     hosts: list[str] = []
     for f in findings:
         for h in f.get("hosts") or []:
             if h not in hosts:
                 hosts.append(h)
-    return {
+    report: dict[str, Any] = {
         "findings": findings,
         "narrative": narrative,
         "affected_hosts": hosts,
@@ -2484,6 +2487,11 @@ def _report(
         "confidence": confidence,
         "charts": [],
     }
+    # The answer of the model to the objective (soc_ai.hunting.assessment).
+    # A report from before the field holds no key.
+    if assessment is not None:
+        report["assessment"] = assessment
+    return report
 
 
 def _finding(
@@ -3424,15 +3432,22 @@ def build(recorded_path: Path = RECORDED) -> dict[str, Any]:
     all_runs = investigations + authored
     alert_ids = {inv["id"]: str(inv["alert_es_id"]) for inv in all_runs if inv.get("alert_es_id")}
 
+    tables: dict[str, list[dict[str, Any]]] = estate_tables()
+    observations = observation_rows(alert_ids)
+    # The states of the usability study of 2026-11-22 (story_states.py).
+    from scripts.demo import story_states
+
+    states = story_states.build_states(by_id=by_id, tables=tables, observations=observations)
+    all_runs += states.investigations
+
     backtests, bt_replays = backtest_rows(rec.get("backtests") or [])
     alerts = alert_documents(all_runs, replays)
     known = {d["_id"] for d in alerts}
     documents = cited_documents(all_runs, known) + windows_documents() + network_documents()
+    documents += states.documents
     flows = traffic()
 
-    tables: dict[str, list[dict[str, Any]]] = estate_tables()
     tables["entity_profiles"] = profile_rows(tables, flows["hosts"])
-    observations = observation_rows(alert_ids)
     leads = lead_rows(alert_ids[EMOTET_INV])
     tables["leads"] = leads
     tables["entity_observations"] = observations
@@ -3443,10 +3458,13 @@ def build(recorded_path: Path = RECORDED) -> dict[str, Any]:
     tables["alert_assignments"] = assignment_rows()
     tables["runbook"] = runbook_rows()
     tables["rule_decisions"] = rule_decision_rows()
+    for name, rows in states.tables.items():
+        tables[name] = tables.get(name, []) + rows
 
     schedules = schedule_rows()
     hunts = [place_hunt(h) for h in rec.get("hunts") or []]
     hunts += hunt_rows(leads, observations, alert_ids, schedules)
+    hunts += states.hunts
 
     fixtures: dict[str, Any] = {
         "version": FIXTURES_VERSION,

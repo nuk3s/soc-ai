@@ -158,6 +158,10 @@ def test_the_investigation_api_carries_the_promoted_finding(client: TestClient) 
         "citations": [],
         # The finding names no known machine outside its hosts (AA2).
         "nameNote": None,
+        # The direction of the anchor flow, the rule of the Investigations
+        # list (lab round 2026-11-22, QU4). The block shows this pair.
+        "source": "10.99.0.30",
+        "target": "10.99.0.40",
     }
 
 

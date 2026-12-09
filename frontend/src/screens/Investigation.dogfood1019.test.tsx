@@ -276,7 +276,7 @@ const onEarlierRun = (): Partial<Inv> => ({
 const nmi = (over: Partial<Inv> = {}): Inv =>
   inv({ verdict: 'needs_more_info', conf: 0.5, openQuestions: ['Who logged in?'], ...over });
 
-const requestInfoButton = () => screen.getByRole('button', { name: 'Request more info' });
+const requestInfoButton = () => screen.getByRole('button', { name: 'Investigate again with these questions' });
 
 describe('V1-A3: the analyst verdict on an earlier run stands and is named', () => {
   it('the page names the analyst verdict and links its run', () => {
@@ -285,7 +285,7 @@ describe('V1-A3: the analyst verdict on an earlier run stands and is named', () 
     expect(note.textContent).toContain(
       'alice set the verdict of this alert to true positive on another investigation. That verdict stands.',
     );
-    expect(within(note).getByRole('link', { name: 'Open that investigation.' }).getAttribute('href')).toBe(
+    expect(within(note).getByRole('link', { name: 'Open that investigation' }).getAttribute('href')).toBe(
       '/investigation/INV-0',
     );
     // This run's own verdict is the model's.
@@ -307,9 +307,9 @@ describe('V1-A3: the analyst verdict on an earlier run stands and is named', () 
     mount(nmi(onEarlierRun()), onReHunt);
     fireEvent.click(requestInfoButton());
     expect(requestMoreInfo).not.toHaveBeenCalled();
-    const dialog = screen.getByRole('dialog', { name: 'Request more info' });
+    const dialog = screen.getByRole('dialog', { name: 'Investigate again with these questions' });
     expect(dialog.textContent).toContain(
-      'Request more info starts a new investigation. The new investigation can reach another verdict, and the alert then shows that verdict.',
+      '"Investigate again with these questions" starts a new investigation. The new investigation can reach another verdict, and the alert then shows that verdict.',
     );
     fireEvent.click(within(dialog).getByRole('button', { name: 'Replace the analyst verdict' }));
     await waitFor(() => expect(onReHunt).toHaveBeenCalledWith('INV-ANSWER'));
@@ -363,12 +363,12 @@ describe('V1-A2: a new run from a replay names the live verdict it replaces', ()
     const onReHunt = vi.fn();
     mount(replay(), onReHunt);
     fireEvent.click(requestInfoButton());
-    const dialog = screen.getByRole('dialog', { name: 'Request more info' });
+    const dialog = screen.getByRole('dialog', { name: 'Investigate again with these questions' });
     const text = dialog.textContent ?? '';
     expect(text).toContain('This investigation is a backtest replay.');
     expect(text).toContain('The live verdict of the alert is true positive at 0.65.');
     expect(text).toContain(
-      'Request more info starts a live investigation. The verdict of the new investigation becomes the live verdict of the alert.',
+      '"Investigate again with these questions" starts a live investigation. The verdict of the new investigation becomes the live verdict of the alert.',
     );
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(requestMoreInfo).not.toHaveBeenCalled();
@@ -397,7 +397,7 @@ describe('V1-A2: a new run from a replay names the live verdict it replaces', ()
   it('an analyst verdict on the alert keeps the analyst buttons on a replay', () => {
     mount(replay(onEarlierRun()));
     fireEvent.click(requestInfoButton());
-    const dialog = screen.getByRole('dialog', { name: 'Request more info' });
+    const dialog = screen.getByRole('dialog', { name: 'Investigate again with these questions' });
     expect(dialog.textContent).toContain('alice set the verdict of this alert to true positive.');
     expect(dialog.textContent).toContain('This investigation is a backtest replay.');
     expect(within(dialog).getByRole('button', { name: 'Replace the analyst verdict' })).toBeTruthy();

@@ -54,7 +54,7 @@ describe('the same-flow block of a report', () => {
     expect(rows[0].textContent).toContain(NTLM);
     expect(rows[0].textContent).toContain('False positive');
     expect(rows[0].textContent).toContain('Same two hosts within 5 minutes');
-    const link = within(rows[0]).getByRole('link', { name: `Open the report of ${NTLM}` });
+    const link = within(rows[0]).getByRole('link', { name: `Open the investigation of ${NTLM}` });
     expect(link.getAttribute('href')).toBe('/investigation/inv-ntlm');
     expect(rows[1].textContent).toContain('Untriaged');
     expect(rows[1].textContent).toContain('Same community ID within 1 hour');

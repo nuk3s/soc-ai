@@ -164,11 +164,13 @@ export type HuntOutcomeKey =
   | 'no_threat'
   | 'no_threat_gap'
   | 'no_answer'
+  | 'suspicious'
   | 'could_not_run'
   | 'running'
   | 'investigating'
   | 'threats_confirmed'
-  | 'no_threat_confirmed';
+  | 'no_threat_confirmed'
+  | 'not_confirmed';
 
 export const OUTCOME_LABELS: Record<HuntOutcomeKey, LabelMeta> = {
   threat_found: meta('Threat found', 'danger'),
@@ -179,14 +181,21 @@ export const OUTCOME_LABELS: Record<HuntOutcomeKey, LabelMeta> = {
   // The hunt ran and did not test its objective. Amber, because the analyst
   // has to act.
   no_answer: meta('No answer', 'warn'),
+  // The hunt states a suspicion and holds no threat finding. Amber, because
+  // the analyst decides (design 2026-11-24).
+  suspicious: meta('Suspicious', 'warn'),
   could_not_run: meta('Could not run', 'muted'),
   running: meta('Running', 'info'),
-  // A hunt investigates its subject findings as part of the hunt. These three
+  // A hunt investigates its subject findings as part of the hunt. These four
   // come from that phase. `outcomeLabel` writes the counts when it has them:
-  // "Investigating 2 of 3 findings", "3 confirmed · 1 not judged · of 4 threat findings".
+  // "Investigating 2 of 3 findings", "3 confirmed · 1 needs more info · of 4 threat findings".
   investigating: meta('Investigating findings', 'info'),
   threats_confirmed: meta('Threats confirmed', 'danger'),
+  // Each threat finding is a false positive.
   no_threat_confirmed: meta('No threat confirmed', 'ok'),
+  // No true positive, and a threat finding needs more info. Amber, because
+  // the analyst has to act (soc_ai/hunting/outcome.py, LE1 of 2026-11-22).
+  not_confirmed: meta('Did not confirm a threat', 'warn'),
 };
 
 /** The counts of the investigation phase, as the hunt row and page carry them.
@@ -209,25 +218,54 @@ export interface ThreatCounts {
   falsePositives?: number;
   /** Every threat finding of the hunt. */
   threatFindings: number;
+  /** Threat findings with no verdict yet: no investigation, or one that has
+   *  not ended with a verdict. "Needs more info" is the name of a verdict, so
+   *  these do not count as need more info (round 3, H1). Absent when the
+   *  caller cannot tell. */
+  noVerdict?: number;
 }
 
 /** The threat findings with no true positive and no false positive verdict:
- *  a failed run, a needs more info verdict, a finding with no run. */
+ *  a failed run, a needs more info or inconclusive verdict, a finding with no
+ *  run. The analyst text calls them the findings that need more info. */
 export function notJudgedCount(c: ThreatCounts): number {
   return Math.max(0, c.threatFindings - c.confirmed - (c.falsePositives ?? 0));
 }
 
+/** "1 needs more info", "2 need more info": the count part of the threat
+ *  count sentence (soc_ai/hunting/outcome.py needs_more_info_words). */
+export function needsMoreInfoWords(n: number): string {
+  return `${n} ${n === 1 ? 'needs' : 'need'} more info`;
+}
+
 /** The one threat count format of the console (soc_ai/hunting/outcome.py
- *  threat_count_sentence): "3 confirmed · 1 not judged · of 4 threat
+ *  threat_count_sentence): "3 confirmed · 1 needs more info · of 4 threat
  *  findings". A false positive count joins when there is one, so the parts add
  *  up. A hunt row read "7 · 4 threat" beside "3 of 7 findings are threats"
- *  before this (review 2026-11-12). */
+ *  before this (review 2026-11-12). The part read "not judged" before the
+ *  study of 2026-11-22. */
 export function threatCountSentence(c: ThreatCounts): string {
   const fp = c.falsePositives ?? 0;
+  const open = notJudgedCount(c);
+  const noVerdict = Math.min(open, Math.max(0, c.noVerdict ?? 0));
   const parts = [`${c.confirmed} confirmed`];
   if (fp > 0) parts.push(`${fp} false positive${fp === 1 ? '' : 's'}`);
-  parts.push(`${notJudgedCount(c)} not judged`);
+  // A finding with no verdict yet is no "need more info" (round 3, H1).
+  if (noVerdict === 0 || open > noVerdict) parts.push(needsMoreInfoWords(open - noVerdict));
+  if (noVerdict > 0) parts.push(`${noVerdict} with no verdict yet`);
   parts.push(`of ${c.threatFindings} threat finding${c.threatFindings === 1 ? '' : 's'}`);
+  return parts.join(' · ');
+}
+
+/** The label of a hunt that did not confirm a threat, with its counts
+ *  (soc_ai/hunting/outcome.py not_confirmed_label): "Did not confirm a threat
+ *  · 1 false positive · 1 finding needs more info". */
+export function notConfirmedLabel(c: ThreatCounts): string {
+  const fp = c.falsePositives ?? 0;
+  const n = notJudgedCount(c);
+  const parts = [OUTCOME_LABELS.not_confirmed.label];
+  if (fp > 0) parts.push(`${fp} false positive${fp === 1 ? '' : 's'}`);
+  parts.push(`${findingsWord(n)} ${n === 1 ? 'needs' : 'need'} more info`);
   return parts.join(' · ');
 }
 
@@ -311,8 +349,10 @@ export function outcomeLabel(outcome: string | null | undefined, counts?: Outcom
       threatFindings: Math.max(counts.threatFindings ?? 0, total),
     };
     if (outcome === 'threats_confirmed') return threatCountSentence(sentence);
-    if (outcome === 'no_threat_confirmed' && notJudgedCount(sentence) > 0) {
-      return threatCountSentence(sentence);
+    // An open threat finding never reads as a clean answer, whichever of the
+    // two codes the row carries.
+    if ((outcome === 'not_confirmed' || outcome === 'no_threat_confirmed') && notJudgedCount(sentence) > 0) {
+      return notConfirmedLabel(sentence);
     }
   }
   return outcomeMeta(outcome).label;
@@ -394,6 +434,28 @@ export function isFailedStatus(status: string | null | undefined): boolean {
   return status != null && STOPPED.has(status);
 }
 
+/** What the verdict cell of an investigation says when the row has no
+ *  verdict. A dash read as "no data" on a run that failed, and as nothing on
+ *  a run still going. The Investigations list and the host page read it.
+ *
+ *  A failed run that is not its alert's primary run has a sibling: a later
+ *  run, or an earlier complete one. The row says which. */
+export function noVerdictText(r: {
+  id: string;
+  status: string;
+  isPrimary?: boolean;
+  latestRunId?: string;
+}): string {
+  if (r.status === 'running') return 'Running';
+  const latest = r.latestRunId;
+  if (r.isPrimary === false) {
+    return latest && latest !== r.id
+      ? 'Failed. A later investigation replaced it.'
+      : 'Failed. An earlier investigation holds the verdict.';
+  }
+  return 'Failed. No investigation reached a verdict.';
+}
+
 // ---- Chips -------------------------------------------------------------------
 
 /** The props of one chip in a tone. Spread them on a span:
@@ -405,10 +467,10 @@ export function chipProps(
 ): { className: string; 'data-tone': Tone; title?: string } {
   const size =
     opts.size === 'lg'
-      ? 'px-3 py-[5px] text-[12.5px] uppercase tracking-[.01em]'
-      : 'px-[9px] py-[2.5px] text-[11.5px]';
+      ? 'px-3 py-1 text-body uppercase tracking-caps'
+      : 'px-2 py-0.5 text-meta';
   const cls = [
-    'inline-flex items-center gap-1.5 whitespace-nowrap rounded-pill border font-semibold',
+    'inline-flex items-center gap-1.5 whitespace-nowrap rounded-chip border font-semibold',
     size,
     m.chipClass,
     opts.className ?? '',

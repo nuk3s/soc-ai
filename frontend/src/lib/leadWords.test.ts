@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  leadClosedWords,
+  leadDismissedWords,
+  leadReopenedWords,
+  verdictAskSentence,
+  verdictToDecide,
   HUNT_AGAIN_CLOSE,
+  HUNT_AGAIN_WAITS,
   LEAD_OUTCOME_WORDS,
   agoWords,
   entityCountWords,
+  huntAgainClose,
   huntAgainWords,
   huntRecordSentence,
   moreEntityWords,
@@ -12,6 +19,7 @@ import {
   leadHuntLabel,
   leadHuntResult,
   leadHuntSentence,
+  leadPrimary,
   leadSeenSentence,
   leadStateSentence,
   leadWaitSentence,
@@ -134,9 +142,38 @@ describe('agoWords', () => {
   });
 });
 
+// Round 3, H4: Lead 2 read "no answer" in the pill, in the found line and
+// in the record. The lead page states the count alone.
+describe('huntRecordSentence on a page that states the newest hunt', () => {
+  it('states the count alone', () => {
+    const h = (outcome: string) => ({ status: 'complete', outcome });
+    expect(huntRecordSentence([h('no_answer'), h('clean'), h('no_answer')], { newest: false })).toBe(
+      '0 of 3 hunts found a threat.',
+    );
+    // NEGATIVE CONTROL: the default keeps the sentence of the newest hunt.
+    expect(huntRecordSentence([h('no_answer'), h('clean')])).toMatch(/^0 of 2 hunts found a threat\. The newest lead hunt /);
+    expect(huntRecordSentence([h('no_answer')], { newest: false })).toBeNull();
+  });
+});
+
 describe('huntRecordSentence', () => {
   const clean = { status: 'complete', outcome: 'clean' };
   const threat = { status: 'complete', outcome: 'threats' };
+
+  // hunt-f9: Lead 2 read "The newest lead hunt found none." over a newest
+  // hunt that gave no answer.
+  it('names a newest hunt with no answer or with a gap', () => {
+    const noAnswer = { status: 'complete', outcome: 'no_answer' };
+    const gap = { status: 'complete', outcome: 'no_threat_gap' };
+    expect(huntRecordSentence([noAnswer, clean, noAnswer])).toBe(
+      '0 of 3 hunts found a threat. The newest lead hunt gave no answer.',
+    );
+    expect(huntRecordSentence([gap, clean])).toBe(
+      '0 of 2 hunts found a threat. The newest lead hunt found no threat and reported a visibility gap.',
+    );
+    // Negative control: a clean newest hunt keeps "found none".
+    expect(huntRecordSentence([clean, noAnswer])).toBe('0 of 2 hunts found a threat. The newest lead hunt found none.');
+  });
 
   it('states the threat count and the newest answer', () => {
     expect(huntRecordSentence([clean, threat, threat, threat])).toBe(
@@ -301,6 +338,19 @@ describe('huntAgainWords', () => {
         'of the hunt that names an entity has a verdict.',
     );
   });
+
+  // Walk of the range 2026-11-23, F3: the settle rule closes no lead that an
+  // analyst reopened, and the confirm said that soc-ai closes it.
+  it('states that a lead an analyst reopened waits on the analyst after the hunt', () => {
+    expect(huntAgainClose({ analyst_decides: true })).toBe(HUNT_AGAIN_WAITS);
+    expect(HUNT_AGAIN_WAITS).toBe(
+      'After the new hunt, the lead waits on your decision. soc-ai does not close a lead that an ' +
+        'analyst reopened.',
+    );
+    // Negative control: any other lead, and an older server, keep the close.
+    expect(huntAgainClose({ analyst_decides: false })).toBe(HUNT_AGAIN_CLOSE);
+    expect(huntAgainClose({})).toBe(HUNT_AGAIN_CLOSE);
+  });
 });
 
 describe('moreEntityWords (R3 STE 7)', () => {
@@ -376,6 +426,45 @@ describe('leadHuntSentence', () => {
   });
 });
 
+// Round 3, H5: the lead page made Read hunt the primary of a lead whose hunt
+// gave no answer, and the hunt page made Hunt again the primary. One function
+// decides the primary of a lead from its state.
+describe('leadPrimary', () => {
+  it('asks for Hunt again when the newest hunt answered nothing', () => {
+    for (const huntOutcome of ['no_answer', 'no_threat_gap', 'could_not_run']) {
+      expect(leadPrimary({ state: 'hunted', huntOutcome })).toBe('hunt-again');
+    }
+  });
+
+  it('NEGATIVE CONTROL: a hunt that answered makes Read hunt the primary', () => {
+    for (const huntOutcome of ['threat_found', 'no_threat', 'suspicious', 'threats_confirmed', null]) {
+      expect(leadPrimary({ state: 'hunted', huntOutcome })).toBe('read-hunt');
+    }
+  });
+
+  it('puts the verdict question first, then a new lead, and nothing on a closed lead', () => {
+    expect(leadPrimary({ state: 'hunted', verdictToDecide: true, huntOutcome: 'no_answer' })).toBe('close');
+    expect(leadPrimary({ state: 'new' })).toBe('hunt');
+    expect(leadPrimary({ state: 'new', queued: true })).toBeNull();
+    expect(leadPrimary({ state: 'new', held: true })).toBeNull();
+    // A campaign holds the lead: the analyst decides on the campaign, and
+    // reads the hunt.
+    expect(leadPrimary({ state: 'hunted', held: true, huntOutcome: 'no_answer' })).toBe('read-hunt');
+    for (const state of ['in_progress', 'dismissed', 'promoted', 'fleet_condition']) {
+      expect(leadPrimary({ state })).toBeNull();
+    }
+  });
+
+  it('names the acts of a hunted lead in the order of its buttons', () => {
+    expect(leadWaitSentence({ state: 'hunted', primary: 'hunt-again' })).toBe(
+      'The lead waits on your decision: hunt again or dismiss it.',
+    );
+    expect(leadWaitSentence({ state: 'hunted', primary: 'read-hunt' })).toBe(
+      'The lead waits on your decision. Read the hunt, then dismiss the lead or hunt again.',
+    );
+  });
+});
+
 describe('leadWaitSentence', () => {
   it('names who holds the next move in each state', () => {
     expect(leadWaitSentence({ state: 'new' })).toBe(
@@ -444,5 +533,52 @@ describe('leadStateSentence', () => {
         'The newest lead hunt ran 39 days ago and found no threat. ' +
         'The lead waits on your decision: dismiss it or hunt again.',
     );
+  });
+});
+
+// hunt-f2: the list route sends the verdict that an open lead waits on, and
+// the detail route sends the findings and the decisions. One rule reads both.
+describe('verdictToDecide on a list row', () => {
+  const ask = {
+    investigation_id: 'inv-f2',
+    finding_ordinal: 1,
+    promoted_by: 'avery',
+    status: 'complete',
+    verdict: 'true_positive',
+    confidence: 0.75,
+  };
+  it('reads the verdict of the list route when the row has no findings', () => {
+    expect(verdictToDecide({ status: 'hunting', verdict_to_decide: ask })).toBe(ask);
+    expect(verdictAskSentence(ask)).toBe(
+      "An investigation holds this lead's evidence. Verdict: true positive 0.75. Close the lead on this investigation?",
+    );
+  });
+  it('NEGATIVE CONTROL: the findings of the detail route win, and a closed lead asks nothing', () => {
+    expect(verdictToDecide({ status: 'hunting', promoted_findings: [], verdict_to_decide: ask })).toBeNull();
+    expect(verdictToDecide({ status: 'promoted', verdict_to_decide: ask })).toBeNull();
+    expect(verdictToDecide({ status: 'hunting', verdict_to_decide: null })).toBeNull();
+  });
+});
+
+// Seams Y2: one helper states the receipt line of a lead decision, so the
+// Leads tab, the lead page and Needs you use one sentence form.
+describe('the receipt lines of a lead decision', () => {
+  const AT = '2026-12-06T13:14:00Z';
+  it('state who, what, and when in UTC', () => {
+    expect(leadDismissedWords(23, 'benign_repeat', 'casey', AT)).toBe(
+      'casey dismissed lead 23 at 2026-12-06 13:14 UTC. Reason: A benign repeat.',
+    );
+    expect(leadClosedWords(23, 'casey', AT)).toBe(
+      'casey closed lead 23 on the verdict of its investigation at 2026-12-06 13:14 UTC.',
+    );
+    expect(leadReopenedWords(23, 'casey', AT)).toBe('casey reopened lead 23 at 2026-12-06 13:14 UTC.');
+  });
+
+  it('NEGATIVE CONTROL: a record with no user, no time or no reason states none', () => {
+    expect(leadDismissedWords(23, null, null, null)).toBe('You dismissed lead 23.');
+    expect(leadDismissedWords(23, 'other', 'An analyst', AT)).toBe(
+      'An analyst dismissed lead 23 at 2026-12-06 13:14 UTC. Reason: Other.',
+    );
+    expect(leadReopenedWords(23, undefined, undefined)).toBe('You reopened lead 23.');
   });
 });

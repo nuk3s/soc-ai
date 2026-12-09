@@ -380,6 +380,8 @@ export interface AlertQuery {
    *  flow and the cases its alerts are on. One more grid search per page.
    *  Only the Alerts screen asks. The event and write routes ignore it. */
   links?: boolean;
+  /** Show the groups of the muted rules too, each flagged `muted`. */
+  includeMuted?: boolean;
 }
 
 function alertQueryParams(query: AlertQuery, base: Record<string, string> = {}): string {
@@ -400,6 +402,7 @@ function alertQueryParams(query: AlertQuery, base: Record<string, string> = {}):
   if (query.hideAcked) p.set('hide_acked', 'true');
   if (query.q) p.set('q', query.q);
   if (query.links) p.set('links', 'true');
+  if (query.includeMuted) p.set('include_muted', 'true');
   return p.toString();
 }
 
@@ -422,6 +425,13 @@ export interface AlertQueue {
    *  merge re-cut drops rows that WERE returned, and their documents are
    *  already inside the queue's totals. */
   other_docs: number;
+  /** The rules of the window whose groups the feed hides because an
+   *  operator muted them. 0 with `includeMuted`. Absent on an older server. */
+  mutedHidden?: number;
+  /** The rows of those rules. The page counts the hidden rules through its
+   *  facets and its tab, as it counts the rows of the list. Empty with
+   *  `includeMuted`. */
+  mutedGroups?: AlertGroup[];
 }
 
 export function getAlerts(query: AlertQuery = {}): Promise<AlertQueue> {
@@ -587,6 +597,12 @@ export interface ThreatList {
    *  covered (W2). `decision` and `decidedAt` name that decision when one
    *  campaign holds them all. An older server sends none. */
   earlier?: TruePositivesEarlier;
+  /** The true positives of Needs you whose event is before the window, and
+   *  the time of the newest such event (SH1). Needs you leaves out a true
+   *  positive that a campaign holds, so this count does too. Null with the
+   *  host filter. An older server sends none. */
+  olderWaiting?: number | null;
+  olderNewestEventAt?: string | null;
 }
 
 export interface ThreatQuery {
@@ -664,9 +680,15 @@ export interface CampaignRow {
   /** The alert events of the stored events of the campaign. Null when the
    *  campaign holds no stored events. An earlier server sends none. */
   alerts?: number | null;
+  /** The part of `alerts` on the pairs whose two ends are parties. The rest
+   *  goes to a machine that is no party. An earlier server sends none. */
+  partyAlerts?: number | null;
   /** The decision on the campaign, or null when it waits on one. An earlier
    *  server sends none. */
   decision?: CampaignDecisionType | null;
+  /** The decision in force with its analyst, its time and the reason of a
+   *  close, or null. An earlier server sends none (walk 3, objects-x8). */
+  decided?: Pick<CampaignDecision, 'type' | 'reason' | 'by' | 'at'> | null;
   /** Since when the campaign waits on a decision: its first event, or the
    *  time it opened again. Null when it holds a decision. */
   waitsSince?: string | null;
@@ -689,6 +711,10 @@ export interface CampaignRow {
    *  span of the campaign. An earlier server sends neither. */
   lastAlertAt?: string | null;
   lastActivity?: string | null;
+  /** One horizon after `lastActivity`: an open campaign ends after it with no
+   *  new activity, and an ended campaign ended at it. A decision does not
+   *  change it. An earlier server sends none. */
+  endsAt?: string | null;
 }
 
 /** One machine of the investigations that are new since the earlier decision. */
@@ -782,7 +808,7 @@ export interface CampaignSinceHunt {
 export type CampaignDecisionType = 'closed' | 'authorized' | 'case';
 
 /** Why the analyst closed a campaign. */
-export type CampaignCloseReason = 'handled_outside' | 'accepted_risk' | 'test_over';
+export type CampaignCloseReason = 'handled_outside' | 'accepted_risk' | 'test_over' | 'false_positive';
 
 /** The decision on a campaign, on `GET /campaigns/{id}`. */
 export interface CampaignDecision {
@@ -881,6 +907,21 @@ export interface CampaignAuthorizationRecord {
   outside: number;
 }
 
+/** The machine behind the reason of an investigation beyond the
+ *  authorization. `place` is where soc-ai read `found`: an end of the
+ *  investigation, a host of the finding or the text of the report. `found` is
+ *  the address or the name as read. `key`, `name` and `address` state the one
+ *  machine of the Hosts data that carries it today, and each is null when
+ *  soc-ai does not know it. `carriers` counts the machines that carry it. */
+export interface CampaignBeyondMachine {
+  place: 'source' | 'target' | 'finding' | 'report';
+  found: string;
+  key: string | null;
+  name: string | null;
+  address: string | null;
+  carriers: number;
+}
+
 /** One investigation of an authorized campaign that is outside the
  *  authorization. It keeps normal handling. */
 export interface CampaignBeyondRun {
@@ -890,6 +931,15 @@ export interface CampaignBeyondRun {
   sourceKey: string | null;
   targetKey: string | null;
   why: CampaignBeyondWhy;
+  /** The machine behind the reason, or null when the reason names none. An
+   *  earlier server sends none. */
+  machine?: CampaignBeyondMachine | null;
+  /** True when the investigation waits on the analyst by the rule of Needs
+   *  you. `actions` counts its waiting actions. `action` is the action that
+   *  its Needs you row states, or null. An earlier server sends none. */
+  waits?: boolean;
+  actions?: number;
+  action?: NeedsYouAction | null;
 }
 
 /** One investigation that an analyst excluded from the campaign. */
@@ -949,6 +999,14 @@ export interface CampaignHuntAnswer {
   outcome: HuntAnswerOutcome;
   findingOrdinal: number | null;
   findingTitle: string | null;
+  /** For new activity: the investigation of the finding as the hunt page
+   *  shows it, its verdict and confidence once it completed, and true for a
+   *  true positive that waits on the analyst. The server reads them at
+   *  request time. An earlier server sends none. */
+  findingRunId?: string | null;
+  findingVerdict?: string | null;
+  findingConfidence?: number | null;
+  findingWaits?: boolean;
 }
 
 /** One machine of the draft of an authorization. `listed` is the default of
@@ -995,6 +1053,8 @@ export interface CampaignChangeDetail {
   by?: string | null;
   /** `case` and `case_comment`: the id of the case in Security Onion. */
   caseId?: string | null;
+  /** `case`: the address of the case in Security Onion. */
+  url?: string | null;
   /** `case_comment`: the change the comment is for, a higher stage or a new machine. */
   for?: 'stage' | 'party';
   /** `decided`: true when the close asked soc-ai to acknowledge the alerts. */
@@ -1038,6 +1098,18 @@ export interface CampaignCloseScope {
   capped: boolean;
 }
 
+/** `GET /campaigns/{id}/exclude-scope?runId=`: what an exclusion of one
+ *  investigation does to the campaign (lab round, EX1). `withdraws` is true
+ *  when the campaign is then withdrawn. `only` is true when the
+ *  investigation is the only one that the campaign holds. `decided` is true
+ *  when the campaign holds a decision. A scope with no `decided` reads as a
+ *  campaign with no decision. */
+export interface CampaignExcludeScope {
+  withdraws: boolean;
+  only: boolean;
+  decided?: boolean;
+}
+
 /** The campaign of one investigation: on a row of `GET /investigations`, on
  *  the investigation payload, on an alert group and on the investigation of a
  *  hunt finding. The field is `campaign`, null when the investigation is in no
@@ -1064,6 +1136,12 @@ export interface InvestigationCampaign {
   /** When the analyst made the decision in force, ISO-8601 UTC. Null with no
    *  decision. An earlier server sends none. */
   decidedAt?: string | null;
+  /** True when the campaign page lists the investigation as activity beyond
+   *  the authorization. Only the investigation payload sends it, with the
+   *  reason and the machine behind the reason. */
+  beyondAuthorization?: boolean;
+  beyondWhy?: CampaignBeyondWhy | null;
+  beyondMachine?: CampaignBeyondMachine | null;
 }
 
 /** The part a machine plays in a campaign. */
@@ -1083,6 +1161,9 @@ export interface HostCampaign extends InvestigationCampaign {
   alertsBehind?: boolean;
   /** The end of the span of the campaign, as in a list row. */
   lastActivity?: string | null;
+  /** The part of `alerts` between the parties, as in a list row. An earlier
+   *  server sends none (walk 3, objects-x4). */
+  partyAlerts?: number | null;
 }
 
 export interface CampaignList {
@@ -1395,6 +1476,13 @@ export interface CampaignDetail {
   /** The later of `lastEvent` and `events.lastAlertAt`: the end of the span
    *  of the campaign. An earlier server sends none. */
   lastActivity?: string | null;
+  /** One horizon after `lastActivity` for an open or an ended campaign, else
+   *  null. An earlier server sends none. */
+  endsAt?: string | null;
+  /** True when soc-ai starts a hunt on the campaign at the next wake of the
+   *  campaign hunt loop (lab round 2026-11-22, EX3b). The answer of a decision
+   *  states the hunt that it starts. An earlier server sends none. */
+  huntDue?: boolean;
 }
 
 /** The active campaigns. */
@@ -1410,6 +1498,12 @@ export function getCampaign(id: number): Promise<CampaignDetail> {
 /** The alert events that a close of the campaign would acknowledge. */
 export function getCampaignCloseScope(id: number): Promise<CampaignCloseScope> {
   return request<CampaignCloseScope>(`/campaigns/${id}/close-scope`);
+}
+
+/** What an exclusion of one investigation does to the campaign. A dry run
+ *  of the server: it writes nothing. */
+export function getCampaignExcludeScope(id: number, runId: string): Promise<CampaignExcludeScope> {
+  return request<CampaignExcludeScope>(`/campaigns/${id}/exclude-scope?runId=${encodeURIComponent(runId)}`);
 }
 
 /** Close a campaign with a reason. The answer is the campaign after the
@@ -1612,6 +1706,9 @@ export interface InvestigationListQuery {
   /** Only the runs that matched one authorized activity, by its id. The card
    *  of the authorization links here. */
   authorization?: number;
+  /** Only the investigations that one campaign holds, by its id. The
+   *  campaign page links here. */
+  campaign?: number;
   /** Only the runs that wait on the analyst: a verdict that needs more info,
    *  or a recommended action that waits. The Investigations badge counts
    *  these runs with the same query (GET /needs-you, investigations_waiting). */
@@ -1629,6 +1726,9 @@ export interface InvestigationListQuery {
   /** Ask for `truePositiveParts`: the parts of the true positives of the
    *  filter set. */
   tpParts?: boolean;
+  /** The order of the server, across every page. `impact` puts the true
+   *  positives by impact, then the newest first. The default is newest. */
+  sort?: 'newest' | 'verdict' | 'impact';
 }
 
 /** One filtered, counted, paged slice of the investigations list. */
@@ -1644,12 +1744,14 @@ export function listInvestigations(q: InvestigationListQuery = {}): Promise<Inve
   if (q.pendingAction) p.set('pending_action', 'true');
   if (q.entity?.trim()) p.set('entity', q.entity.trim());
   if (q.authorization != null) p.set('authorization', String(q.authorization));
+  if (q.campaign != null) p.set('campaign', String(q.campaign));
   if (q.needsYou) p.set('needs_you', 'true');
   if (q.clock === 'investigated') p.set('clock', 'investigated');
   if (q.limit != null) p.set('limit', String(q.limit));
   if (q.offset != null) p.set('offset', String(q.offset));
   if (q.waits) p.set('waits', 'true');
   if (q.tpParts) p.set('tp_parts', 'true');
+  if (q.sort) p.set('sort', q.sort);
   const qs = p.toString();
   return request<InvestigationList>(`/investigations${qs ? `?${qs}` : ''}`);
 }
@@ -3049,10 +3151,93 @@ export function requestMoreInfo(invId: string): Promise<string> {
  * Acknowledge a pipeline-error run so the Dashboard KPI stops counting it.
  * The run stays a fallback historically (Pipeline-error filter still shows it);
  * only the dashboard nag is silenced. Idempotent; 409 if the run isn't a
- * pipeline fallback.
+ * pipeline fallback. The bell drops the failed row, so the press announces the
+ * change and the bell reads again at once.
  */
-export function dismissInvestigationError(invId: string): Promise<{ ok: boolean }> {
-  return post<{ ok: boolean }>(`/investigations/${encodeURIComponent(invId)}/dismiss-error`, {});
+/** The answer of a Dismiss and of its Undo: the state after the press, with
+ *  the time (ISO, UTC) and the actor of the dismissal that stands. A repeat
+ *  Dismiss answers the first time and the first actor. An Undo answers
+ *  `errorDismissed: false` and two nulls. An older server answers `ok` only. */
+export interface ErrorDismissalResult {
+  ok: boolean;
+  errorDismissed?: boolean;
+  errorDismissedAt?: string | null;
+  errorDismissedBy?: string | null;
+}
+
+export function dismissInvestigationError(invId: string): Promise<ErrorDismissalResult> {
+  return post<ErrorDismissalResult>(`/investigations/${encodeURIComponent(invId)}/dismiss-error`, {}).then((answer) => {
+    emitNeedsYouChanged();
+    return answer;
+  });
+}
+
+/** Take back the Dismiss of a failed investigation. Status, the bell and the
+ *  Needs retry view count it again. Idempotent; 409 if the investigation
+ *  reached a verdict. A refused request announces nothing. */
+export function undoInvestigationErrorDismissal(invId: string): Promise<ErrorDismissalResult> {
+  return post<ErrorDismissalResult>(`/investigations/${encodeURIComponent(invId)}/dismiss-error/undo`, {}).then(
+    (answer) => {
+      emitNeedsYouChanged();
+      return answer;
+    },
+  );
+}
+
+/** The answer of a close with no verdict and of a put back (lab round,
+ *  EX4): the line of the investigation page, null after a put back. */
+export interface CloseNoVerdictResult {
+  needsYouCleared: string | null;
+}
+
+/** Close one investigation with no settled verdict, with a reason. It
+ *  leaves Needs you. soc-ai writes nothing to Security Onion and changes no
+ *  verdict. An investigation that does not wait in Needs you by its verdict
+ *  answers 409. */
+export function closeWithNoVerdict(invId: string, reason: string): Promise<CloseNoVerdictResult> {
+  return post<CloseNoVerdictResult>(`/investigations/${encodeURIComponent(invId)}/close-no-verdict`, {
+    reason,
+  }).then((answer) => {
+    emitNeedsYouChanged();
+    return answer;
+  });
+}
+
+/** Remove the mark of a close with no verdict: the investigation waits again. */
+export function putBackInNeedsYou(invId: string): Promise<CloseNoVerdictResult> {
+  return post<CloseNoVerdictResult>(`/investigations/${encodeURIComponent(invId)}/close-no-verdict/undo`, {}).then(
+    (answer) => {
+      emitNeedsYouChanged();
+      return answer;
+    },
+  );
+}
+
+/** The answer of "Mark as handled" and of its put back (owner decision
+ *  2026-11-23): the line of the investigation page, null after a put back,
+ *  and whether the page then offers "Put back in Needs you". */
+export interface HandledResult {
+  needsYouHandled: string | null;
+  canUndoHandled: boolean;
+}
+
+/** Mark one true positive with no action that soc-ai can execute as handled.
+ *  It leaves Needs you. soc-ai stores the name and the time, writes nothing
+ *  to Security Onion and changes no verdict. Any other investigation answers
+ *  409. */
+export function markHandled(invId: string): Promise<HandledResult> {
+  return post<HandledResult>(`/investigations/${encodeURIComponent(invId)}/handled`, {}).then((answer) => {
+    emitNeedsYouChanged();
+    return answer;
+  });
+}
+
+/** End the mark of "Mark as handled": the investigation waits again. */
+export function undoHandled(invId: string): Promise<HandledResult> {
+  return post<HandledResult>(`/investigations/${encodeURIComponent(invId)}/handled/undo`, {}).then((answer) => {
+    emitNeedsYouChanged();
+    return answer;
+  });
 }
 
 /** Delete an investigation and its events + chat (admin only). */
@@ -3211,6 +3396,14 @@ export interface AuthorizedDraft {
   max_rules: number;
 }
 
+/** One listed machine of a campaign record. `role` is `actor` or `target`. */
+export interface AuthorizedParty {
+  machine_key: string;
+  role: 'actor' | 'target' | string;
+  name: string | null;
+  addresses: string[];
+}
+
 /** One authorized activity record, as its card shows it. Times are ISO UTC. */
 export interface AuthorizedActivity {
   id: number;
@@ -3237,6 +3430,11 @@ export interface AuthorizedActivity {
   runs_href: string;
   /** Set on the answer of a revoke: the runs that went back to normal handling. */
   runs_returned?: number | null;
+  /** A campaign record: the campaign and its listed machines. Its `sources`
+   *  and `rule_names` are empty. A record with a rule list has a null
+   *  campaign and no party. An earlier server sends neither field. */
+  campaign_id?: number | null;
+  parties?: AuthorizedParty[];
 }
 
 export interface AuthorizedActivityList {
@@ -3322,6 +3520,10 @@ export interface ExecuteActionResult {
   error: string | null;
   /** How many alerts the write reached, when it wrote to alerts. */
   count?: number | null;
+  /** What an executed ack covered: 'group' for the alerts of the rule,
+   *  'alert' for the one alert. A press of the group scope can fall back to
+   *  the one alert. Null for every other result. */
+  covered?: 'group' | 'alert' | null;
 }
 
 /** Execute one advisory (report-recommended) write action against Security Onion.
@@ -3335,10 +3537,15 @@ export function executeAction(
   scope?: 'group' | 'alert',
   /** "Try again" on the case of a finding whose earlier press has no result. */
   retry = false,
+  /** A comment only: the case that the card named. The server binds the case
+   *  from its own records, and refuses a press when the two differ. */
+  caseId?: string | null,
 ): Promise<ExecuteActionResult> {
   return post<ExecuteActionResult>(
     `/investigations/${encodeURIComponent(invId)}/actions/${index}/execute`,
-    scope || retry ? { ...(scope ? { scope } : {}), ...(retry ? { retry: true } : {}) } : undefined,
+    scope || retry || caseId
+      ? { ...(scope ? { scope } : {}), ...(retry ? { retry: true } : {}), ...(caseId ? { caseId } : {}) }
+      : undefined,
     SO_WRITE_OPTS,
   ).then((answer) => {
     // An executed action leaves the pending-action part of the needs-you count.
@@ -3352,7 +3559,8 @@ export interface ActionScope {
   tool: string;
   /** 'group' for a rule-wide ack, 'alert' for this alert, 'finding' for the
    *  case of a promoted finding, 'case' for a comment. For 'finding', `count`
-   *  is the alerts the case attaches and `held` is the cited alerts it skips. */
+   *  is the alerts the case attaches and `held` is the cited alerts it skips.
+   *  For 'group', `count` and `hosts` are null when the grid did not answer. */
   scope: 'group' | 'alert' | 'finding' | 'case';
   count: number | null;
   hosts: number | null;
@@ -3402,6 +3610,49 @@ export function restoreAction(invId: string, index: number): Promise<ActionDismi
     emitNeedsYouChanged();
     return answer;
   });
+}
+
+/** One recommended action: the investigation and the position in its report. */
+export interface DismissTarget {
+  id: string;
+  index: number;
+}
+
+/** `GET /needs-you/dismiss-scope`: what one Dismiss press does to Needs you
+ *  (lab round 2026-11-22, EX3a). `leaves` holds the ids of the investigations
+ *  that the press takes out of Needs you. */
+export interface DismissScope {
+  leaves: string[];
+}
+
+/** The most actions that one request of the Dismiss scope names. */
+export const DISMISS_SCOPE_MAX = 100;
+
+/** What a Dismiss of `actions` does to Needs you. A dry read of the server:
+ *  it writes nothing. The confirm of a Dismiss reads it when it opens, so the
+ *  answer is the answer at the press. A long selection goes in more than one
+ *  request. The actions of one investigation stay in one request, because
+ *  the server decides on all of them together. */
+export async function getDismissScope(actions: readonly DismissTarget[]): Promise<DismissScope> {
+  const byRun = new Map<string, DismissTarget[]>();
+  for (const a of actions) byRun.set(a.id, [...(byRun.get(a.id) ?? []), a]);
+  const parts: DismissTarget[][] = [];
+  let part: DismissTarget[] = [];
+  for (const group of byRun.values()) {
+    if (part.length > 0 && part.length + group.length > DISMISS_SCOPE_MAX) {
+      parts.push(part);
+      part = [];
+    }
+    part = [...part, ...group];
+  }
+  if (part.length > 0) parts.push(part);
+  const leaves: string[] = [];
+  for (const one of parts) {
+    const query = one.map((a) => `action=${encodeURIComponent(`${a.id}:${a.index}`)}`).join('&');
+    const answer = await request<DismissScope>(`/needs-you/dismiss-scope?${query}`);
+    leaves.push(...answer.leaves);
+  }
+  return { leaves };
 }
 
 export function setSetting(
@@ -3577,6 +3828,9 @@ export interface AutoTriageStatus {
   skipped: number;
   failed: number;
   finished_at: string | null;
+  /** The finish of the last finished batch (ISO). It stays during a batch,
+   *  when `finished_at` is null (SH3). An older server sends none. */
+  last_finished_at?: string | null;
   severities: string[];
   note: string | null;
   current: string | null;
@@ -4559,8 +4813,9 @@ export interface Lead {
    *  The pill read the newest hunt alone. Absent on an older server. */
   hunt_count?: number;
   hunt_threat_count?: number;
-  /** The outcome code of the attached hunt: threats, clean, gap or failed.
-   *  `hunt_outcome_label` is the words for it. */
+  /** The outcome code of the attached hunt: threats, clean, gap or failed,
+   *  no_answer or suspicious, or a verdict outcome. `hunt_outcome_label` is
+   *  the words for it. */
   hunt_outcome?: string | null;
   /** What the attached hunt said: the first sentence of its narrative. Empty
    *  for a hunt that did not finish. Absent on an older server. */
@@ -4583,6 +4838,23 @@ export interface Lead {
   /** True when soc-ai closed the lead because every finding of its hunt has a
    *  verdict. Absent from an older server. */
   closed_by_hunt_verdicts?: boolean;
+  /** The newest hunt of the lead with its outcome, also after a reopen
+   *  cleared `hunt_id`. Null for a lead with no hunt on record. Absent from
+   *  an older server. */
+  newest_hunt?: LeadHunt | null;
+  /** True when the lead is open after a close and no hunt is attached since
+   *  the reopen. The pill reads "Reopened". Absent from an older server. */
+  reopened?: boolean;
+  /** True when an analyst dismissed or reopened the lead before. soc-ai then
+   *  closes the lead after no hunt: the lead waits on the analyst. The Hunt
+   *  again confirm reads it. Absent from an older server. */
+  analyst_decides?: boolean;
+  /** The investigation of a hunt finding whose verdict the open lead waits
+   *  on. The lead page asks "Close the lead on this investigation?", and the
+   *  list row asks the same (review 2026-12-05, hunt-f2). The list route
+   *  sends it. The detail route sends the findings and the decisions, and
+   *  lib/leadWords.ts verdictToDecide reads them. Absent on an older server. */
+  verdict_to_decide?: LeadPromotedFinding | null;
   /** The campaign of a lead whose every observation is an alert of an
    *  investigation that the campaign holds. The analyst decides on the
    *  campaign. Null for any other lead. Absent on an older server. */
@@ -4792,12 +5064,18 @@ export interface LeadQuery {
   entity?: string;
   /** The row limit. The server default is 50 and its ceiling is 200. */
   limit?: number;
+  /** The window on the newest observation of each lead. Leave both out for
+   *  every age. */
+  since?: string;
+  until?: string;
 }
 
 function leadQueryString(status: LeadStatusFilter, query?: LeadQuery): string {
   const p = new URLSearchParams({ status });
   if (query?.entity) p.set('entity', query.entity);
   if (query?.limit) p.set('limit', String(query.limit));
+  if (query?.since) p.set('since', query.since);
+  if (query?.until) p.set('until', query.until);
   return p.toString();
 }
 
@@ -4813,15 +5091,38 @@ export interface LeadCount {
   /** The open and hunting leads among them that an active campaign holds.
    *  Such a lead waits on its campaign. An older server sends none. */
   in_campaign?: number;
+  /** The window of the count. Null for a count at any age. */
+  since?: string | null;
+  until?: string | null;
 }
 
 /** The true total for a filter of GET /leads. The list stops at its row
  *  limit, and a heading that counted the rows could never pass 50. */
 export function getLeadCount(
   status: LeadStatusFilter = 'open',
-  query?: Pick<LeadQuery, 'entity'>,
+  query?: Pick<LeadQuery, 'entity' | 'since' | 'until'>,
 ): Promise<LeadCount> {
   return request<LeadCount>(`/leads/count?${leadQueryString(status, query)}`);
+}
+
+/** What GET /leads/counts answers: the answer of GET /leads/count for each
+ *  status, with the same entity and window, from one read. */
+export interface LeadCounts {
+  entity: string | null;
+  since?: string | null;
+  until?: string | null;
+  counts: Partial<Record<LeadStatusFilter, LeadCount>>;
+}
+
+/** The count of every status in one read. The lead tabs sent one count for
+ *  each tab, and the server expanded the entity again for each one. */
+export function getLeadCounts(query?: Pick<LeadQuery, 'entity' | 'since' | 'until'>): Promise<LeadCounts> {
+  const p = new URLSearchParams();
+  if (query?.entity) p.set('entity', query.entity);
+  if (query?.since) p.set('since', query.since);
+  if (query?.until) p.set('until', query.until);
+  const qs = p.toString();
+  return request<LeadCounts>(qs ? `/leads/counts?${qs}` : '/leads/counts');
 }
 
 /** One lead with its timeline and its live weight. */
@@ -5189,6 +5490,10 @@ export interface AnalyticHit {
   read_at?: string | null;
   lead_id: number | null;
   lead_status: string | null;
+  /** The end state of the lead that holds the hit, in the words of the lead
+   *  list: "Closed. The lead hunt found no threat." Null for an open lead.
+   *  Absent from an older server. */
+  lead_label?: string | null;
   document_count: number;
   /** False when the catalog no longer lists the analytic. The hit stays on
    *  the list, and its title opens no drawer. Absent from an older server,
@@ -5244,6 +5549,18 @@ export interface AnalyticHitsWindow {
   days: number;
   in_window: number;
   older_unread: number;
+  /** The start and the end of the window the counts read. `until` is null
+   *  when the window ends now. Absent from an older server. */
+  since?: string | null;
+  until?: string | null;
+  /** The three numbers of every surface (lab round 2026-11-22, WI2): the
+   *  hits first seen in the window, the hits first seen before it and seen
+   *  again in it, and the unread shadow hits at any age. `unit` is "hit".
+   *  Absent from an older server. */
+  unit?: string;
+  new?: number;
+  seen_again?: number;
+  unread_any_age?: number;
 }
 
 /** The hits of one analytic under the filter, counted over the whole list
@@ -5258,10 +5575,17 @@ export interface AnalyticHitGroup {
   tier: string;
   analytic_exists: boolean;
   hits: number;
+  /** The hits of the group that are new in the window of the list, and the
+   *  ones seen again in it. Absent from an older server. */
+  new?: number;
+  seen_again?: number;
   unread: number;
   machines: number;
   accounts: number;
   newest_at: string | null;
+  /** The reason soc-ai moved the analytic from live to shadow, while that
+   *  hold lasts. null on any other analytic. Absent from an older server. */
+  held_by_system?: string | null;
 }
 
 export interface AnalyticHits {
@@ -5317,6 +5641,43 @@ export interface AnalyticRow {
   /** The reason soc-ai moved this analytic from live to shadow, while that
    *  demotion holds it there. null or absent for every other analytic. */
   held_by_system?: string | null;
+  /** The daily hit limit and its counts. null when the file of the analytic
+   *  declares no limit. Absent from an older server. */
+  daily_limit?: AnalyticDailyLimit | null;
+  /** The newest move from live to shadow by soc-ai, on any status. null when
+   *  soc-ai never moved the analytic. Absent from an older server. */
+  system_move_at?: string | null;
+  system_move_why?: string | null;
+  /** The three hit counts with their window and their unit. The list reads
+   *  7 days and the detail reads 30 days. Absent from an older server. */
+  hit_counts?: HitCounts | null;
+}
+
+/** The three hit counts of one analytic, by the one rule of every surface.
+ *  `new`: first seen in the window. `seen_again`: first seen before the window
+ *  and seen again in it. `unread_any_age`: the shadow hits nobody read. */
+export interface HitCounts {
+  unit: string;
+  since: string;
+  until: string | null;
+  new: number;
+  seen_again: number;
+  unread_any_age: number;
+}
+
+/** The daily hit limit of one analytic. `limit` is the limit in force and
+ *  `file_limit` the limit of the YAML file. `set_by` names the analyst who
+ *  raised the limit at an approval, while it is in force. `count_24h` counts
+ *  the observations the analytic wrote or refreshed in the last 24 hours, by
+ *  the rule of the hold. `largest_day_7d` is the largest such count of one
+ *  day in the last 7 days. */
+export interface AnalyticDailyLimit {
+  limit: number;
+  file_limit: number;
+  set_by: string | null;
+  set_at: string | null;
+  count_24h: number;
+  largest_day_7d: number;
 }
 
 export interface AnalyticsList {
@@ -5338,6 +5699,9 @@ export interface AnalyticVersion {
   system?: boolean;
   /** The numbers a system demotion was taken on. null on every other row. */
   evidence?: AnalyticDemotionEvidence | null;
+  /** The daily hit limit an approval set. null on every other row. Absent
+   *  from an older server. */
+  daily_limit?: number | null;
 }
 
 /** One budget or floor that a live analytic breached. `rule` names which.
@@ -5370,8 +5734,13 @@ export interface AnalyticDemotionEvidence {
 export interface AnalyticLedger {
   analytic_id: string;
   since: string;
+  /** The hits first seen in the window. */
   observations: number;
   entities: number;
+  /** The hits first seen before the window and seen again in it. Absent
+   *  from an older server. */
+  seen_again?: number;
+  unit?: string;
   shadow_hits: number;
   unread_shadow_hits: number;
   leads: number;
@@ -5471,10 +5840,20 @@ export function getShadowHits(limit = 50): Promise<ShadowHits> {
  *  page through that one order. A parameter the caller leaves out is the
  *  server's default. */
 export function getAnalyticHits(
-  opts: { days?: number; filter?: AnalyticHitFilter; limit?: number; offset?: number } = {},
+  opts: {
+    days?: number;
+    /** The window of the page. It replaces `days`. */
+    since?: string;
+    until?: string;
+    filter?: AnalyticHitFilter;
+    limit?: number;
+    offset?: number;
+  } = {},
 ): Promise<AnalyticHits> {
   const query = new URLSearchParams();
   if (opts.days !== undefined) query.set('days', String(opts.days));
+  if (opts.since !== undefined) query.set('since', opts.since);
+  if (opts.until !== undefined) query.set('until', opts.until);
   if (opts.filter !== undefined) query.set('filter', opts.filter);
   if (opts.limit !== undefined) query.set('limit', String(opts.limit));
   if (opts.offset !== undefined) query.set('offset', String(opts.offset));
@@ -5546,6 +5925,10 @@ export interface NeedsYouItem {
   href: string;
   /** The stage of a campaign. Null for the other types. */
   stage?: CampaignStage | null;
+  /** The activity status of a campaign: open or ended. A campaign on Needs
+   *  you has no decision in force, so its state chip reads "Waits". Absent
+   *  on an older server and on the other types. */
+  campaignStatus?: CampaignStatus | null;
   // The facts of the prepared row. A value that soc-ai does not hold is
   // null. Absent on an older server.
   verdict?: string | null;
@@ -5581,6 +5964,52 @@ export interface NeedsYouMachine {
 export interface NeedsYouAction {
   label: string;
   writes: string;
+}
+
+/** One recommended action that a Needs you row can execute (QU1). The press
+ *  goes to `POST /investigations/{investigationId}/actions/{index}/execute`.
+ *  `alertCount` is null when the grid decides the count: `alertCountFromScope`
+ *  is then true, and the scope route states the count before the press. */
+export interface NeedsYouRowAction {
+  investigationId: string;
+  index: number;
+  actionId: string;
+  type: 'ack' | 'escalate' | 'comment' | string;
+  label: string;
+  writes: string;
+  target: string | null;
+  targetType: string | null;
+  alertCount: number | null;
+  alertCountFromScope: boolean;
+  executable: boolean;
+  reason: string | null;
+}
+
+export interface NeedsYouItem {
+  /** The bottom line of the verdict of an investigation, as its page states
+   *  it. Null for the other types. Absent on an older server. */
+  headline?: string | null;
+  /** The actions that the row can execute. Absent on an older server. */
+  actions?: NeedsYouRowAction[];
+  /** The part of the queue (QU2): `threat` for a campaign, an investigation
+   *  and a lead, `housekeeping` for a rule and the alert groups. */
+  part?: 'threat' | 'housekeeping';
+  /** `week` when the newest event is at most 7 days old, else `older`. */
+  ageGroup?: 'week' | 'older';
+  /** True for an investigation that waits by its verdict, with no settled
+   *  verdict. The row then offers "Close with no verdict". Absent on an
+   *  older server. */
+  canCloseNoVerdict?: boolean;
+  /** True for a true positive that waits with no step that the console can
+   *  write. The row then offers "Mark as handled". Absent on an older
+   *  server. */
+  canMarkHandled?: boolean;
+}
+
+export interface NeedsYouCount {
+  /** The two parts of `decisions` (QU2). Absent on an older server. */
+  threat_decisions?: number;
+  housekeeping_decisions?: number;
 }
 
 /** `GET /needs-you/items`: the most important first, at most 200. `total` is the count
@@ -5657,11 +6086,19 @@ export function createAnalytic(specText: string): Promise<AnalyticRow> {
 }
 
 /** Move one analytic to a new status. A retirement needs a reason. An analytic
- *  that leaves shadow takes its unread hits with it, so the count changes. */
-export function setAnalyticStatus(id: string, to: string, why?: string): Promise<AnalyticRow> {
+ *  that leaves shadow takes its unread hits with it, so the count changes.
+ *  `dailyLimit` sets a new daily hit limit with an approval to live. The
+ *  server refuses a limit under the limit of the file. */
+export function setAnalyticStatus(
+  id: string,
+  to: string,
+  why?: string,
+  dailyLimit?: number,
+): Promise<AnalyticRow> {
   return post<AnalyticRow>(`/analytics/${encodeURIComponent(id)}/status`, {
     to,
     why: why ?? null,
+    ...(dailyLimit !== undefined ? { daily_limit: dailyLimit } : {}),
   }).then((answer) => {
     emitNeedsYouChanged();
     return answer;
@@ -5820,14 +6257,17 @@ export interface NeedsYouItem {
  *  passed, `weak` when soc-ai is not sure of the verdict. */
 export type RuleDecisionGroupName = 'confident' | 'weak';
 
-/** The two decisions of a rule. `standing` also acknowledges each later
- *  false positive of the rule for a period. */
-export type RuleDecisionChoice = 'acknowledge' | 'standing';
+/** The decisions of a rule. `standing` also acknowledges each later false
+ *  positive of the rule for a period. `leave_open` writes nothing to Security
+ *  Onion and takes the rule out of Needs you for the same period. */
+export type RuleDecisionChoice = 'acknowledge' | 'standing' | 'leave_open';
 
-/** One rule decision as the server records it. */
+/** One rule decision as the server records it. `mute` and `unmute` are
+ *  lines of the record of a mute (lab round 2026-11-22, EX2): the history
+ *  of a rule lists them, and no decision in force is one. */
 export interface RuleDecisionRecord {
   id: string | number;
-  decision: RuleDecisionChoice;
+  decision: RuleDecisionChoice | 'mute' | 'unmute';
   by: string;
   at: string;
   note: string | null;
@@ -5852,10 +6292,11 @@ export interface RuleDecisionListEntry extends Partial<RuleDecisionRecord> {
 }
 
 /** `GET /rule-decisions`: each standing decision in force, and the newest 20
- *  that ended. */
+ *  that ended. `leftOpen` lists the rules that an analyst left open. */
 export interface RuleDecisionList {
   standing: RuleDecisionListEntry[];
   ended: RuleDecisionListEntry[];
+  leftOpen?: RuleDecisionListEntry[];
 }
 
 export function getRuleDecisions(): Promise<RuleDecisionList> {
@@ -5980,7 +6421,20 @@ export interface RuleDecisionDetail {
   history: RuleDecisionRecord[];
   canStanding: boolean;
   canStandingWhy: string | null;
+  /** The decision `leave_open` in force: the rule is out of Needs you until
+   *  `endsAt`. It writes nothing to Security Onion. */
+  leftOpen?: { id: string | number; by: string; at: string; endsAt: string } | null;
+  /** False when the server refuses `leave_open`, with the reason. */
+  canLeaveOpen?: boolean;
+  canLeaveOpenWhy?: string | null;
+  /** The active mute of the rule. A mute hides the alerts of the rule in
+   *  soc-ai and writes nothing to Security Onion. `id` is the override that
+   *  `unmuteRule` takes. */
+  mute?: { id: number; by: string; at: string | null; reason: string | null } | null;
   investigationsHref: string;
+  /** The term of a standing decision in days: the setting
+   *  `rule_decision_days`. */
+  standingDays?: number;
   /** soc-ai acknowledges the false positives of the rule by itself, from
    *  stored facts. Null when the guard still holds the rule. */
   selfAcknowledging?: RuleDecisionSelfAck | null;
@@ -6011,6 +6465,9 @@ export interface RuleDecisionPlan {
   capped: boolean;
   /** The choice also takes the false positives on the machines of a true positive. */
   includeTruePositivePairs?: boolean;
+  /** The alerts of `alerts` whose event is older than the window of
+   *  `openAlerts`. The write exceeds the count of the grid by this number. */
+  older?: number;
 }
 
 /** soc-ai acknowledges the false positives of a rule by itself since a date. */
@@ -6041,9 +6498,14 @@ export function postRuleDecision(
   });
 }
 
-/** End the standing decision on a rule. */
-export function endRuleDecision(ruleKey: string): Promise<RuleDecisionRecord> {
-  return post<RuleDecisionRecord>(`/rule-decisions/${encodeURIComponent(ruleKey)}/end`, {}).then((answer) => {
+/** End the standing decision on a rule. With `leave_open` it ends that
+ *  decision and no other: the rule waits in Needs you again. */
+export function endRuleDecision(
+  ruleKey: string,
+  decision: 'standing' | 'leave_open' = 'standing',
+): Promise<RuleDecisionRecord> {
+  const body = decision === 'leave_open' ? { decision } : {};
+  return post<RuleDecisionRecord>(`/rule-decisions/${encodeURIComponent(ruleKey)}/end`, body).then((answer) => {
     emitNeedsYouChanged();
     return answer;
   });
@@ -6069,4 +6531,47 @@ export interface RuleDecisionReceipt {
   at: string | null;
   /** The page of the rule decision. */
   href: string | null;
+}
+
+/** One object of the activity of an investigation, a lead or a hunt
+ *  (lab round 2026-11-22, W1). `relation` is the code of an exact link, and
+ *  `sentence` states it. `verdict` and `confidence` belong to an
+ *  investigation, `outcome` to a lead or a hunt. `superseded` is true for an
+ *  investigation that a newer investigation of the same alert or finding
+ *  replaces. */
+export interface RelatedObject {
+  type: 'investigation' | 'lead' | 'hunt';
+  id: string;
+  href: string;
+  title: string;
+  verdict: string | null;
+  confidence: number | null;
+  outcome: string | null;
+  eventAt: string | null;
+  relation: string;
+  sentence: string;
+  superseded: boolean;
+}
+
+/** The related objects of one object, the worst verdict first, at most 25.
+ *  `more` counts the rest. `verdicts` holds the distinct current verdicts of
+ *  the set, the object itself included, worst first. */
+export interface RelatedActivity {
+  items: RelatedObject[];
+  more: number;
+  verdicts: string[];
+  worstVerdict: string | null;
+  verdictsDiffer: boolean;
+}
+
+/** The related facts of an investigation item of the Needs you list. Null on
+ *  the other items and when the server could not read them. Absent on an
+ *  older server. */
+export interface NeedsYouItem {
+  relatedCount?: number | null;
+  verdictsDiffer?: boolean | null;
+  /** The related verdicts that differ from the verdict of the item. */
+  differingVerdicts?: number | null;
+  /** Equal for the items of one related set. */
+  relatedGroupId?: string | null;
 }

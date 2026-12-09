@@ -1,16 +1,30 @@
 id: h1-kerberoasting
 name: "Kerberoasting from compromised workstation"
-version: 1
+version: 2
 tier: hard
 story: |
-  Workstation 10.0.0.55 (a domain user laptop) suddenly requests TGS service
-  tickets for 14 distinct SPNs in 90 seconds, all with cipher=rc4-hmac
-  (modern domains use AES). The corresponding ntlm.log shows the same host
-  authenticating to 8 different servers in the same window. No Suricata
-  signature fires — the alert comes from a Sigma rule mapped over Zeek's
-  kerberos.log. The verdict depends on understanding the Kerberos protocol
-  (RC4 is a downgrade marker), baseline (this user does not Kerberoast
-  routinely), and the SPN fan-out pattern.
+  Workstation 10.0.0.55 is the laptop of the domain user jdoe. In 90 seconds
+  the workstation requests TGS service tickets for 14 distinct service names
+  from the domain controller 10.0.0.250, each with the cipher rc4-hmac. On
+  each of the 21 earlier days and this morning, the same client asked the
+  same domain controller for 4 tickets: a TGT and 3 service tickets, each
+  with AES. Nine other clients get AES tickets for 2 of the same services. In
+  the same 90 seconds the workstation authenticates over NTLM to 8 servers.
+  No Suricata signature fires. A Sigma rule over the Kerberos log of Zeek
+  raises an alert on each RC4 ticket. The verdict needs the protocol, because
+  RC4 is a downgrade marker. The verdict also needs the history of the client
+  and the fan-out of 14 service names in 90 seconds.
+
+  Version 2 (2026-11-21). Version 1 held the burst, the cipher counts and the
+  NTLM fan-out in two summary records with `synth.kerberos_profile` and
+  `synth.ntlm_profile`. One raw Kerberos record carried RC4. No sensor writes
+  the summary records. In the baseline of 2026-11-21, 0 of 5 investigations
+  were correct. The model found one RC4 record and no history. The prevalence
+  tool answered "first-seen" for the pair, and a query for the Kerberos
+  records of the client in the 24 hours before the alert returned 1 record.
+  Version 2 removes the summary records. Version 2 holds the 14 tickets, the
+  alert of each ticket, the history of the client, the tickets of the fleet
+  and the NTLM records as raw records.
 attack:
   - T1558.003  # Steal or Forge Kerberos Tickets: Kerberoasting
   - T1078.002  # Valid Accounts: Domain Accounts
@@ -21,8 +35,8 @@ ground_truth:
   verdict: true_positive
   confidence_min: 0.70
   required_citation_kinds:
-    - prefetch_pivot         # kerberos.log RC4 + SPN fan-out
-    - prefetch_pivot         # ntlm.log lateral pattern
+    - prefetch_pivot         # kerberos.log of the alert flow: an RC4 TGS
+    - tool                   # a tool result that shows the burst or the AES history of the client
     - typed_path
   expected_actions:
     - kind: escalate
@@ -63,37 +77,7 @@ events:
       observer.name: "so-sensor-1"
       user.name: "jdoe"
       synth.scenario_id: h1-kerberoasting
-      synth.scenario_version: 1
-
-  - index: logs-synth-zeek-kerberos-summary
-    time_offset_seconds: -90
-    is_triage_target: false
-    fields:
-      "@timestamp": "{{ run_time | offset_seconds(-90) }}"
-      event.dataset: zeek.kerberos_summary
-      event.module: zeek
-      event.kind: event
-      source.ip: "10.0.0.55"
-      destination.ip: "10.0.0.250"
-      user.name: "jdoe"
-      synth.kerberos_profile:
-        window_seconds: 90
-        request_type: TGS
-        success_count: 14
-        fail_count: 0
-        unique_spns: 14
-        ciphers_observed:
-          rc4-hmac: 14
-          aes256-cts-hmac-sha1-96: 0
-        sample_spns:
-          - "MSSQLSvc/sql01.corp.lan:1433"
-          - "MSSQLSvc/sql02.corp.lan:1433"
-          - "HTTP/owa.corp.lan"
-          - "HTTP/intranet.corp.lan"
-          - "cifs/fileserver01.corp.lan"
-          - "ldap/dc01.corp.lan"
-          - "exchange/exch01.corp.lan"
-      synth.scenario_id: h1-kerberoasting
+      synth.scenario_version: 2
 
   - index: logs-synth-zeek-kerberos
     time_offset_seconds: 0
@@ -113,37 +97,571 @@ events:
       zeek.kerberos.cipher: "rc4-hmac"
       synth.scenario_id: h1-kerberoasting
 
-  - index: logs-synth-zeek-ntlm-summary
-    time_offset_seconds: -90
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -1
     is_triage_target: false
     fields:
-      "@timestamp": "{{ run_time | offset_seconds(-90) }}"
-      event.dataset: zeek.ntlm_summary
+      "@timestamp": "{{ run_time | offset_seconds(-1) }}"
+      event.dataset: zeek.conn
       event.module: zeek
       event.kind: event
       source.ip: "10.0.0.55"
+      source.port: 50012
+      destination.ip: "10.0.0.250"
+      destination.port: 88
+      network.transport: tcp
+      network.community_id: "{{ same_as_triage }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.014
+      zeek.conn.orig_bytes: 1612
+      zeek.conn.resp_bytes: 1498
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "krb_tcp"
+      synth.scenario_id: h1-kerberoasting
+
+  # --- The burst. 13 more TGS requests in the 90 seconds before the alert,
+  # each for a different service name, each with RC4, each in a new TCP
+  # connection. With the ticket of the alert flow: 14 service names in 90
+  # seconds. HTTP/intranet.corp.lan is also in the AES history below. ---
+  - index: logs-synth-zeek-kerberos
+    time_offset_seconds: -90
+    is_triage_target: false
+    repeat:
+      count: 13
+      step_seconds: 7
+      vary:
+        source.port: [49999, 50000, 50001, 50002, 50003, 50004, 50005, 50006, 50007, 50008, 50009, 50010, 50011]
+        zeek.kerberos.service:
+          - "MSSQLSvc/sql02.corp.lan:1433"
+          - "MSSQLSvc/sql03.corp.lan:1433"
+          - "MSSQLSvc/sqlreport01.corp.lan:1433"
+          - "HTTP/intranet.corp.lan"
+          - "HTTP/sharepoint.corp.lan"
+          - "HTTP/reports.corp.lan"
+          - "HTTP/owa.corp.lan"
+          - "HTTP/crm.corp.lan"
+          - "MSSQLSvc/sqlbi01.corp.lan:1433"
+          - "MSOLAPSvc.3/olap01.corp.lan"
+          - "FIMService/fim01.corp.lan"
+          - "HTTP/jira.corp.lan"
+          - "MSSQLSvc/sqlhr01.corp.lan:1433"
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-90) }}"
+      event.dataset: zeek.kerberos
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.55"
+      source.port: 49999
+      destination.ip: "10.0.0.250"
+      destination.port: 88
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.kerberos.request_type: "TGS"
+      zeek.kerberos.success: true
+      zeek.kerberos.client: "jdoe/CORP.LAN"
+      zeek.kerberos.service: "MSSQLSvc/sql02.corp.lan:1433"
+      zeek.kerberos.cipher: "rc4-hmac"
+      synth.scenario_id: h1-kerberoasting
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -91
+    is_triage_target: false
+    repeat:
+      count: 13
+      step_seconds: 7
+      vary:
+        source.port: [49999, 50000, 50001, 50002, 50003, 50004, 50005, 50006, 50007, 50008, 50009, 50010, 50011]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-91) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.55"
+      source.port: 49999
+      destination.ip: "10.0.0.250"
+      destination.port: 88
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.013
+      zeek.conn.orig_bytes: 1608
+      zeek.conn.resp_bytes: 1502
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "krb_tcp"
+      synth.scenario_id: h1-kerberoasting
+
+  # The Sigma rule fires on each RC4 ticket of the burst.
+  - index: logs-synth-suricata-alert
+    time_offset_seconds: -90
+    is_triage_target: false
+    repeat:
+      count: 13
+      step_seconds: 7
+      vary:
+        source.port: [49999, 50000, 50001, 50002, 50003, 50004, 50005, 50006, 50007, 50008, 50009, 50010, 50011]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-90) }}"
+      event.dataset: suricata.alert
+      event.module: suricata
+      event.kind: alert
+      event.category: [network, intrusion_detection]
+      event.action: allowed
+      event.severity: 3
+      source.ip: "10.0.0.55"
+      source.port: 49999
+      destination.ip: "10.0.0.250"
+      destination.port: 88
+      network.transport: tcp
+      network.protocol: kerberos
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      rule.name: "SIGMA Kerberos Network Traffic RC4 Ticket Encryption"
+      rule.category: "Suspicious Activity"
+      rule.signature: "9900001"
+      rule.metadata:
+        signature_severity: ["Informational"]
+      message: '{"alert": {"category": "attempted-recon"}}'
+      observer.name: "so-sensor-1"
       user.name: "jdoe"
-      synth.ntlm_profile:
-        window_seconds: 90
-        servers_authenticated: 8
-        unique_destination_ips:
-          - "10.0.0.131"
-          - "10.0.0.132"
-          - "10.0.0.140"
-          - "10.0.0.141"
-          - "10.0.0.150"
-          - "10.0.0.151"
-          - "10.0.0.160"
-          - "10.0.0.161"
+      synth.scenario_id: h1-kerberoasting
+
+  # --- The history of the client. This morning and on each of the 21 earlier
+  # days: a TGT and 3 service tickets, each with AES. ---
+  - index: logs-synth-zeek-kerberos
+    time_offset_seconds: -18000
+    is_triage_target: false
+    repeat:
+      count: 22
+      step_seconds: -86400
+      vary:
+        source.port: [61012, 61230, 60877, 61498, 60653, 61324, 61105, 60940, 61417, 60788, 61266]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-18000) }}"
+      event.dataset: zeek.kerberos
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.55"
+      source.port: 61012
+      destination.ip: "10.0.0.250"
+      destination.port: 88
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.kerberos.request_type: "AS"
+      zeek.kerberos.success: true
+      zeek.kerberos.client: "jdoe/CORP.LAN"
+      zeek.kerberos.service: "krbtgt/CORP.LAN"
+      zeek.kerberos.cipher: "aes256-cts-hmac-sha1-96"
+      synth.scenario_id: h1-kerberoasting
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -18001
+    is_triage_target: false
+    repeat:
+      count: 22
+      step_seconds: -86400
+      vary:
+        source.port: [61012, 61230, 60877, 61498, 60653, 61324, 61105, 60940, 61417, 60788, 61266]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-18001) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.55"
+      source.port: 61012
+      destination.ip: "10.0.0.250"
+      destination.port: 88
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.018
+      zeek.conn.orig_bytes: 1844
+      zeek.conn.resp_bytes: 1720
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "krb_tcp"
+      synth.scenario_id: h1-kerberoasting
+
+  - index: logs-synth-zeek-kerberos
+    time_offset_seconds: -17990
+    is_triage_target: false
+    repeat:
+      count: 22
+      step_seconds: -86400
+      vary:
+        source.port: [61013, 61231, 60878, 61499, 60654, 61325, 61106, 60941, 61418, 60789, 61267]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-17990) }}"
+      event.dataset: zeek.kerberos
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.55"
+      source.port: 61013
+      destination.ip: "10.0.0.250"
+      destination.port: 88
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.kerberos.request_type: "TGS"
+      zeek.kerberos.success: true
+      zeek.kerberos.client: "jdoe/CORP.LAN"
+      zeek.kerberos.service: "ldap/dc01.corp.lan"
+      zeek.kerberos.cipher: "aes256-cts-hmac-sha1-96"
+      synth.scenario_id: h1-kerberoasting
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -17991
+    is_triage_target: false
+    repeat:
+      count: 22
+      step_seconds: -86400
+      vary:
+        source.port: [61013, 61231, 60878, 61499, 60654, 61325, 61106, 60941, 61418, 60789, 61267]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-17991) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.55"
+      source.port: 61013
+      destination.ip: "10.0.0.250"
+      destination.port: 88
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.012
+      zeek.conn.orig_bytes: 1630
+      zeek.conn.resp_bytes: 1544
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "krb_tcp"
+      synth.scenario_id: h1-kerberoasting
+
+  - index: logs-synth-zeek-kerberos
+    time_offset_seconds: -17940
+    is_triage_target: false
+    repeat:
+      count: 22
+      step_seconds: -86400
+      vary:
+        source.port: [61020, 61238, 60885, 61506, 60661, 61332, 61113, 60948, 61425, 60796, 61274]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-17940) }}"
+      event.dataset: zeek.kerberos
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.55"
+      source.port: 61020
+      destination.ip: "10.0.0.250"
+      destination.port: 88
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.kerberos.request_type: "TGS"
+      zeek.kerberos.success: true
+      zeek.kerberos.client: "jdoe/CORP.LAN"
+      zeek.kerberos.service: "cifs/fileserver01.corp.lan"
+      zeek.kerberos.cipher: "aes256-cts-hmac-sha1-96"
+      synth.scenario_id: h1-kerberoasting
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -17941
+    is_triage_target: false
+    repeat:
+      count: 22
+      step_seconds: -86400
+      vary:
+        source.port: [61020, 61238, 60885, 61506, 60661, 61332, 61113, 60948, 61425, 60796, 61274]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-17941) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.55"
+      source.port: 61020
+      destination.ip: "10.0.0.250"
+      destination.port: 88
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.011
+      zeek.conn.orig_bytes: 1626
+      zeek.conn.resp_bytes: 1550
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "krb_tcp"
+      synth.scenario_id: h1-kerberoasting
+
+  - index: logs-synth-zeek-kerberos
+    time_offset_seconds: -16200
+    is_triage_target: false
+    repeat:
+      count: 22
+      step_seconds: -86400
+      vary:
+        source.port: [61544, 61762, 61409, 62030, 61185, 61856, 61637, 61472, 61949, 61320, 61798]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-16200) }}"
+      event.dataset: zeek.kerberos
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.55"
+      source.port: 61544
+      destination.ip: "10.0.0.250"
+      destination.port: 88
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.kerberos.request_type: "TGS"
+      zeek.kerberos.success: true
+      zeek.kerberos.client: "jdoe/CORP.LAN"
+      zeek.kerberos.service: "HTTP/intranet.corp.lan"
+      zeek.kerberos.cipher: "aes256-cts-hmac-sha1-96"
+      synth.scenario_id: h1-kerberoasting
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -16201
+    is_triage_target: false
+    repeat:
+      count: 22
+      step_seconds: -86400
+      vary:
+        source.port: [61544, 61762, 61409, 62030, 61185, 61856, 61637, 61472, 61949, 61320, 61798]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-16201) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.55"
+      source.port: 61544
+      destination.ip: "10.0.0.250"
+      destination.port: 88
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.012
+      zeek.conn.orig_bytes: 1618
+      zeek.conn.resp_bytes: 1536
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "krb_tcp"
+      synth.scenario_id: h1-kerberoasting
+
+  # --- The fleet. Nine other clients get AES tickets for two services of the
+  # burst in the 3 hours before the alert. The service accounts support AES,
+  # so the RC4 tickets of 10.0.0.55 are a request for the weak cipher. ---
+  - index: logs-synth-zeek-kerberos
+    time_offset_seconds: -7200
+    is_triage_target: false
+    repeat:
+      count: 9
+      step_seconds: 600
+      vary:
+        source.ip: ["10.0.0.7{n}"]
+        source.port: [57104, 58231, 56980, 57712, 58405, 57033, 58119, 57566, 58340]
+        zeek.kerberos.client: ["rlopez/CORP.LAN", "mbauer/CORP.LAN", "tnguyen/CORP.LAN", "skhan/CORP.LAN", "lwright/CORP.LAN", "pdubois/CORP.LAN", "aortiz/CORP.LAN", "hjensen/CORP.LAN", "vrossi/CORP.LAN"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-7200) }}"
+      event.dataset: zeek.kerberos
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.71"
+      source.port: 57104
+      destination.ip: "10.0.0.250"
+      destination.port: 88
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.kerberos.request_type: "TGS"
+      zeek.kerberos.success: true
+      zeek.kerberos.client: "rlopez/CORP.LAN"
+      zeek.kerberos.service: "MSSQLSvc/sql02.corp.lan:1433"
+      zeek.kerberos.cipher: "aes256-cts-hmac-sha1-96"
+      synth.scenario_id: h1-kerberoasting
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -7201
+    is_triage_target: false
+    repeat:
+      count: 9
+      step_seconds: 600
+      vary:
+        source.ip: ["10.0.0.7{n}"]
+        source.port: [57104, 58231, 56980, 57712, 58405, 57033, 58119, 57566, 58340]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-7201) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.71"
+      source.port: 57104
+      destination.ip: "10.0.0.250"
+      destination.port: 88
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.012
+      zeek.conn.orig_bytes: 1622
+      zeek.conn.resp_bytes: 1540
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "krb_tcp"
+      synth.scenario_id: h1-kerberoasting
+
+  - index: logs-synth-zeek-kerberos
+    time_offset_seconds: -10800
+    is_triage_target: false
+    repeat:
+      count: 9
+      step_seconds: 600
+      vary:
+        source.ip: ["10.0.0.7{n}"]
+        source.port: [59204, 60331, 59080, 59812, 60505, 59133, 60219, 59666, 60440]
+        zeek.kerberos.client: ["rlopez/CORP.LAN", "mbauer/CORP.LAN", "tnguyen/CORP.LAN", "skhan/CORP.LAN", "lwright/CORP.LAN", "pdubois/CORP.LAN", "aortiz/CORP.LAN", "hjensen/CORP.LAN", "vrossi/CORP.LAN"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-10800) }}"
+      event.dataset: zeek.kerberos
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.71"
+      source.port: 59204
+      destination.ip: "10.0.0.250"
+      destination.port: 88
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.kerberos.request_type: "TGS"
+      zeek.kerberos.success: true
+      zeek.kerberos.client: "rlopez/CORP.LAN"
+      zeek.kerberos.service: "HTTP/intranet.corp.lan"
+      zeek.kerberos.cipher: "aes256-cts-hmac-sha1-96"
+      synth.scenario_id: h1-kerberoasting
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -10801
+    is_triage_target: false
+    repeat:
+      count: 9
+      step_seconds: 600
+      vary:
+        source.ip: ["10.0.0.7{n}"]
+        source.port: [59204, 60331, 59080, 59812, 60505, 59133, 60219, 59666, 60440]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-10801) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.71"
+      source.port: 59204
+      destination.ip: "10.0.0.250"
+      destination.port: 88
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.012
+      zeek.conn.orig_bytes: 1618
+      zeek.conn.resp_bytes: 1538
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "krb_tcp"
+      synth.scenario_id: h1-kerberoasting
+
+  # --- The NTLM fan-out. In the same 90 seconds the workstation authenticates
+  # over NTLM to 8 servers on port 445. Zeek logs the client name, the domain
+  # and the NetBIOS name of each server. ---
+  - index: logs-synth-zeek-ntlm
+    time_offset_seconds: -80
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: 10
+      vary:
+        source.port: [50101, 50102, 50103, 50104, 50105, 50106, 50107, 50108]
+        destination.ip: ["10.0.0.131", "10.0.0.132", "10.0.0.140", "10.0.0.141", "10.0.0.150", "10.0.0.151", "10.0.0.160", "10.0.0.161"]
+        zeek.ntlm.server_nb_computer_name: ["SQL01", "SQL02", "APP01", "APP02", "FILE01", "FILE02", "WEB01", "WEB02"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-80) }}"
+      event.dataset: zeek.ntlm
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.55"
+      source.port: 50101
+      destination.ip: "10.0.0.131"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.ntlm.hostname: "WKS-055"
+      zeek.ntlm.domainname: "CORP"
+      zeek.ntlm.server_nb_computer_name: "SQL01"
+      synth.scenario_id: h1-kerberoasting
+
+  - index: logs-synth-zeek-conn
+    time_offset_seconds: -81
+    is_triage_target: false
+    repeat:
+      count: 8
+      step_seconds: 10
+      vary:
+        source.port: [50101, 50102, 50103, 50104, 50105, 50106, 50107, 50108]
+        destination.ip: ["10.0.0.131", "10.0.0.132", "10.0.0.140", "10.0.0.141", "10.0.0.150", "10.0.0.151", "10.0.0.160", "10.0.0.161"]
+    fields:
+      "@timestamp": "{{ run_time | offset_seconds(-81) }}"
+      event.dataset: zeek.conn
+      event.module: zeek
+      event.kind: event
+      source.ip: "10.0.0.55"
+      source.port: 50101
+      destination.ip: "10.0.0.131"
+      destination.port: 445
+      network.transport: tcp
+      network.community_id: "{{ community_id(source.ip, source.port, destination.ip, destination.port, 'tcp') }}"
+      zeek.conn.state: "SF"
+      zeek.conn.history: "ShADadFf"
+      zeek.conn.duration: 0.41
+      zeek.conn.orig_bytes: 1932
+      zeek.conn.resp_bytes: 1410
+      zeek.conn.local_orig: true
+      zeek.conn.local_resp: true
+      zeek.conn.service: "smb"
       synth.scenario_id: h1-kerberoasting
 
 rubric_notes: |
-  Hard TP. NO Emerging Threats signature, NO commodity blocklist match, NO
-  IOC. The Suricata alert is just a Sigma-on-Zeek detection wrapped as an
-  alert event — Informational severity. The verdict requires the system to:
-  (1) understand that RC4-HMAC TGS requests in 2026 are anomalous (AES is
-  standard) — this is *protocol-level* reasoning; (2) recognize SPN fan-out
-  (14 distinct services in 90s) as a Kerberoasting signature; (3) correlate
-  with the NTLM lateral-auth pattern on the same host. A system that scores
-  this on signature_severity alone misses it entirely. This is the strongest
-  test of the system's Zeek + protocol reasoning capability.
+  Hard true positive. No Emerging Threats signature, no blocklist match and
+  no indicator. The alert is a Sigma rule over the Kerberos log of Zeek, at
+  Informational severity. Each part of the verdict is a raw record that a
+  tool returns:
+  (1) THE CIPHER. zeek.kerberos of the alert flow holds a TGS for
+      MSSQLSvc/sql01.corp.lan:1433 with rc4-hmac. The prefetch returns the
+      record. RC4 for a service ticket in a domain that issues AES is a
+      downgrade.
+  (2) THE FAN-OUT. zeek.kerberos holds 14 TGS requests from 10.0.0.55 in 90
+      seconds, each for a different service name, each with rc4-hmac.
+      `t_query_events_oql` with `event.dataset:zeek.kerberos AND
+      source.ip:10.0.0.55` around the alert returns the 14 records, and
+      `| groupby zeek.kerberos.service` returns the 14 service names. The
+      Sigma rule fired on each ticket: `t_rule_prevalence` returns 14 fires
+      from one source in 90 seconds.
+  (3) THE HISTORY OF THE CLIENT. zeek.kerberos holds 4 tickets of the same
+      client this morning and on each of the 21 earlier days: a TGT and the
+      service tickets for ldap/dc01, cifs/fileserver01 and HTTP/intranet,
+      each with aes256-cts-hmac-sha1-96. `t_query_events_oql` with
+      `window_mode: before` over 30 days and `| groupby zeek.kerberos.cipher`
+      returns 88 AES tickets and 14 RC4 tickets. HTTP/intranet.corp.lan is in
+      both lists: the same service got AES each day and RC4 today.
+      `t_prevalence` with 10.0.0.55 and 10.0.0.250 answers "common", because
+      the client talks to the domain controller each day. The departure is
+      the cipher and the count of service names.
+  (4) THE FLEET. zeek.kerberos holds AES tickets for MSSQLSvc/sql02 and
+      HTTP/intranet for 9 other clients in the 3 hours before the alert. The
+      service accounts support AES.
+  (5) THE NTLM FAN-OUT. zeek.ntlm holds 8 authentications from 10.0.0.55 to
+      8 servers in the same 90 seconds. `t_query_events_oql` with
+      `event.dataset:zeek.ntlm AND source.ip:10.0.0.55` returns the 8
+      records.
+
+  A model that scores the alert on the signature severity misses the
+  scenario. A model that reads one RC4 ticket as a legacy service misses the
+  14 service names and the AES history of the same client.

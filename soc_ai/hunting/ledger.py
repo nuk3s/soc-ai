@@ -17,16 +17,54 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.store.models import EntityObservation, HuntSpecSweep, Lead, PriorSpecRun
 
-__all__ = ["HIT_SOURCES", "Ledger", "analytic_ledger", "analytic_ledgers"]
+__all__ = [
+    "HIT_COUNT_UNIT",
+    "HIT_SOURCES",
+    "Ledger",
+    "analytic_ledger",
+    "analytic_ledgers",
+    "new_in_window",
+    "seen_again_in_window",
+]
 
 # The observation sources an analytic writes a hit from. "candidate" is the
 # source the catalog sweep wrote before 1.5.0.
 HIT_SOURCES: tuple[str, ...] = ("catalog", "candidate", "profile", "model")
+
+# The three numbers an analyst reads about the hits of an analytic, with one
+# definition on every surface (lab round 2026-11-22, WI2). One analytic read
+# "97 hits", "15 observations", "15 shadow hits" and "83 hits" on one day:
+# the surfaces counted on two time columns and some added unread rows of any
+# age.
+#
+# - New in the window: the hit was first seen in the window (``first_seen_at``).
+# - Seen again in the window: the hit was first seen before the window, and its
+#   newest sighting (``born_at``) is in the window.
+# - Unread at any age: a shadow hit that nobody read, whatever its age.
+#
+# A hit is in one of the first two or in neither, never in both. The store
+# keeps the newest sighting only, so a window that ends before now misses a
+# hit seen in it and seen again after it. The self-healing hold counts by its
+# own rule (soc_ai.hunting.self_heal.count_hits), and this rule leaves it.
+HIT_COUNT_UNIT = "hit"
+
+
+def new_in_window(since: datetime, until: datetime | None = None) -> ColumnElement[bool]:
+    """The hits first seen in the window. ``until`` None means now."""
+    first = EntityObservation.first_seen_at
+    return first >= since if until is None else and_(first >= since, first <= until)
+
+
+def seen_again_in_window(since: datetime, until: datetime | None = None) -> ColumnElement[bool]:
+    """The hits first seen before the window whose newest sighting is in it."""
+    born = EntityObservation.born_at
+    in_window = born >= since if until is None else and_(born >= since, born <= until)
+    return and_(EntityObservation.first_seen_at < since, in_window)
 
 
 @dataclass(frozen=True)
@@ -35,8 +73,11 @@ class Ledger:
 
     analytic_id: str
     since: datetime
+    # The hits first seen in the window: the "new" number of every surface.
     observations: int = 0
     entities: int = 0
+    # The hits first seen before the window and seen again in it.
+    seen_again: int = 0
     shadow_hits: int = 0
     unread_shadow_hits: int = 0
     leads: int = 0
@@ -61,8 +102,10 @@ class Ledger:
         return {
             "analytic_id": self.analytic_id,
             "since": self.since.isoformat(),
+            "unit": HIT_COUNT_UNIT,
             "observations": self.observations,
             "entities": self.entities,
+            "seen_again": self.seen_again,
             "shadow_hits": self.shadow_hits,
             "unread_shadow_hits": self.unread_shadow_hits,
             "leads": self.leads,
@@ -114,7 +157,8 @@ async def analytic_ledgers(
         await db.scalars(
             select(EntityObservation).where(
                 EntityObservation.spec_id.in_(wanted),
-                EntityObservation.first_seen_at >= since_naive,
+                EntityObservation.source.in_(HIT_SOURCES),
+                new_in_window(since_naive),
             )
         )
     ).all()
@@ -181,6 +225,19 @@ async def analytic_ledgers(
     ).all()
     by_unread = {str(spec): int(n) for spec, n in unread}
 
+    again = (
+        await db.execute(
+            select(EntityObservation.spec_id, func.count(EntityObservation.id))
+            .where(
+                EntityObservation.spec_id.in_(wanted),
+                EntityObservation.source.in_(HIT_SOURCES),
+                seen_again_in_window(since_naive),
+            )
+            .group_by(EntityObservation.spec_id)
+        )
+    ).all()
+    by_again = {str(spec): int(n) for spec, n in again}
+
     # Coverage is the NEWEST prior run, not a sum over the window. The question
     # is how much of the estate this analytic can score now; a sum would keep
     # the number of a fortnight ago on a spec that has since gone blind.
@@ -230,6 +287,7 @@ async def analytic_ledgers(
             since=since_naive,
             observations=len(observations),
             entities=len({(o.entity_kind, o.entity_key) for o in observations}),
+            seen_again=by_again.get(spec, 0),
             shadow_hits=sum(1 for o in observations if o.shadow),
             unread_shadow_hits=by_unread.get(spec, 0),
             leads=len([i for i in attached if i in leads]),
