@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 _ROOT = Path(__file__).resolve().parents[1]
 _SRC = _ROOT / "frontend" / "src"
 _DOGFOOD = _ROOT / "scripts" / "dogfood_degraded.mjs"
@@ -113,6 +115,14 @@ def test_the_harness_shoots_the_auto_investigate_panel_after_the_sweep() -> None
 
 _WALKTHROUGH = _ROOT / "scripts" / "ui-walkthrough.mjs"
 
+# The public mirror leaves the walkthrough script out
+# (scripts/public-mirror-exclude.txt). These tests read the script, so they
+# failed in a clone of the public repository. The CI of release 1.6.1 found it.
+_needs_walkthrough = pytest.mark.skipif(
+    not _WALKTHROUGH.exists(),
+    reason="scripts/ui-walkthrough.mjs is not in this tree (public clone)",
+)
+
 
 def _steps() -> dict[str, str]:
     """The body of each step of the walkthrough, by its name."""
@@ -128,12 +138,14 @@ def _open_investigation_label() -> str:
     return label
 
 
+@_needs_walkthrough
 def test_the_walkthrough_opens_an_investigation_by_the_link_of_a_queue_row() -> None:
     body = _steps()["05-investigation-detail"]
     assert "/app/needs-you" in body
     assert f"getByRole('link', {{ name: /^{_open_investigation_label()}/ }})" in body
 
 
+@_needs_walkthrough
 def test_the_walkthrough_presses_no_button_on_the_home_page() -> None:
     """Negative control: the script points at a live deploy by default. A
     button of a queue row is a write, so the way in is a link only."""
@@ -142,6 +154,7 @@ def test_the_walkthrough_presses_no_button_on_the_home_page() -> None:
     assert "False positive|True positive" not in body
 
 
+@_needs_walkthrough
 def test_the_walkthrough_probes_auto_investigate_on_status() -> None:
     steps = _steps()
     probes = [name for name, body in steps.items() if "hasAutoInvestigate:" in body]

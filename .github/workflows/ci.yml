@@ -26,7 +26,10 @@ jobs:
     # tmp_path) and the app-boot fixture copies a migrated template instead
     # of migrating from scratch; measure a few green runs at that shape before
     # bringing this back down.
-    timeout-minutes: 30
+    # 45 since release 1.6.1: the suite holds about 13,700 tests, and the pytest
+    # step alone took 26 minutes on the runner. The tag run of 1.6.1 reached the
+    # limit of 30 minutes, so the image build and the release did not start.
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v7
