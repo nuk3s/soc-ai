@@ -13,6 +13,15 @@ not cover opens the campaign again: the rebuild clears the decision and
 writes one ``reopened`` change with the cause. Each ``reopened`` change holds
 the decision that it ended in ``was`` (:func:`was_of`).
 
+The Undo of a bulk Dismiss gives the earlier state back (owner decision
+2026-12-19). The close of the press stays in the change log, and the undo
+writes one ``reopened`` change with the cause ``undo`` that names the
+``decided`` change in ``undoes``. The two changes are an undone pair
+(:func:`undone_pairs`). Each reader of the wait time, the reason and the
+earlier decision skips the pair (:func:`live_changes`), so the campaign
+reads as if the press never happened. The change log shows both changes,
+each marked as undone.
+
 This module holds the rules and the store reads of the changes. It reads no
 grid. :mod:`soc_ai.campaigns.service` calls it inside a rebuild, and the
 decision routes call it for a close and a reopen.
@@ -25,7 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.campaigns.facts import chunked
@@ -92,6 +101,13 @@ CAUSE_PARTY = "party"
 CAUSE_ANALYST = "analyst"
 # An analyst revoked the authorization of the campaign.
 CAUSE_REVOKED = "revoked"
+# The Undo of a bulk press ended the close of the press. The reopen and the
+# close are an undone pair: no reader of the wait time or the reason counts
+# them, and the reopen starts no hunt and no other work.
+CAUSE_UNDO = "undo"
+# The causes of a reopen that an analyst made. None starts a campaign hunt or
+# a bell line (soc_ai.hunting.campaign_hunt, routes_meta).
+ANALYST_CAUSES: frozenset[str] = frozenset({CAUSE_ANALYST, CAUSE_REVOKED, CAUSE_UNDO})
 
 # The most changes that the campaign page reads, the newest first.
 MAX_CHANGES = 50
@@ -232,19 +248,66 @@ async def changes_of(
     return list(rows.all())
 
 
+def _detail_of(change: CampaignChange) -> Mapping[str, Any]:
+    return change.detail if isinstance(change.detail, Mapping) else {}
+
+
+def is_undo(change: CampaignChange) -> bool:
+    """True for the ``reopened`` change of the Undo of a bulk press."""
+    return (
+        change.type == CHANGE_REOPENED and str(_detail_of(change).get("cause") or "") == CAUSE_UNDO
+    )
+
+
+def undone_pairs(changes: Iterable[CampaignChange]) -> frozenset[int]:
+    """The ids of the changes of each undone pair: the reopen of an undo and the close it names.
+
+    The reopen holds the id of the ``decided`` change in ``undoes``. The id
+    counts when the list does not hold that change too: the change log reads
+    the newest :data:`MAX_CHANGES` changes only.
+    """
+    out: set[int] = set()
+    for change in changes:
+        if not is_undo(change):
+            continue
+        out.add(int(change.id))
+        undoes = _detail_of(change).get("undoes")
+        if isinstance(undoes, int) and not isinstance(undoes, bool):
+            out.add(undoes)
+    return frozenset(out)
+
+
+def live_changes[C: CampaignChange](changes: Sequence[C]) -> list[C]:
+    """The changes without the undone pairs, in their order.
+
+    Each reader of the wait time, the reason and the earlier decision reads
+    this list. The press and its undo then leave no trace on those fields.
+    """
+    pairs = undone_pairs(changes)
+    return [c for c in changes if int(c.id) not in pairs]
+
+
 async def last_reopened(db: AsyncSession, campaign_ids: Sequence[int]) -> dict[int, datetime]:
-    """The time of the newest ``reopened`` change of each campaign that has one."""
+    """The time of the newest ``reopened`` change of each campaign that has one.
+
+    The reopen of an undo does not count: the campaign waits as before the
+    press (:func:`undone_pairs`).
+    """
     out: dict[int, datetime] = {}
     for ids in chunked(sorted(set(campaign_ids))):
-        rows = await db.execute(
-            select(CampaignChange.campaign_id, func.max(CampaignChange.created_at))
-            .where(
+        rows = await db.scalars(
+            select(CampaignChange).where(
                 CampaignChange.campaign_id.in_(ids),
                 CampaignChange.type == CHANGE_REOPENED,
             )
-            .group_by(CampaignChange.campaign_id)
         )
-        out.update({int(cid): at for cid, at in rows.all() if at is not None})
+        for change in rows.all():
+            if is_undo(change) or change.created_at is None:
+                continue
+            cid = int(change.campaign_id)
+            held = out.get(cid)
+            if held is None or change.created_at > held:
+                out[cid] = change.created_at
     return out
 
 
@@ -393,6 +456,40 @@ def write_reopen(db: AsyncSession, row: Campaign, *, by: str, note: str, now: da
     db.add(reopen(row, CAUSE_ANALYST, now, **extra))
 
 
+async def close_change(db: AsyncSession, row: Campaign) -> CampaignChange | None:
+    """The ``decided`` change of the close that a campaign holds now, or None.
+
+    :func:`write_close` writes the decision time and the change time from one
+    clock read, so the change of the close has the time of the decision.
+    """
+    if row.decision != DECISION_CLOSED or row.decided_at is None:
+        return None
+    change_row: CampaignChange | None = await db.scalar(
+        select(CampaignChange)
+        .where(
+            CampaignChange.campaign_id == row.id,
+            CampaignChange.type == CHANGE_DECIDED,
+            CampaignChange.created_at == row.decided_at,
+        )
+        .order_by(CampaignChange.id.desc())
+        .limit(1)
+    )
+    return change_row
+
+
+def write_undo(
+    db: AsyncSession, row: Campaign, *, by: str, press_id: int, undoes: int, now: datetime
+) -> None:
+    """End the close of a bulk press: clear the decision and add the ``reopened`` of the undo.
+
+    The change holds the cause ``undo``, the press, and the id of the
+    ``decided`` change of the close in ``undoes``. The two changes are an
+    undone pair (:func:`undone_pairs`). The caller read the row, checked
+    that it holds the close of the press, and commits.
+    """
+    db.add(reopen(row, CAUSE_UNDO, now, by=by, pressId=int(press_id), undoes=int(undoes)))
+
+
 @dataclass(frozen=True)
 class DecisionView:
     """The decision of a campaign as the API states it."""
@@ -430,11 +527,13 @@ def false_positive_at(decision: DecisionView | None) -> datetime | None:
 
 
 __all__ = [
+    "ANALYST_CAUSES",
     "CAUSE_ACTIVITY",
     "CAUSE_ANALYST",
     "CAUSE_PARTY",
     "CAUSE_REVOKED",
     "CAUSE_STAGE",
+    "CAUSE_UNDO",
     "CHANGE_ACKNOWLEDGED",
     "CHANGE_BEYOND",
     "CHANGE_CASE",
@@ -462,13 +561,17 @@ __all__ = [
     "change",
     "changes_of",
     "clear_decision",
+    "close_change",
     "decision_of",
     "false_positive_at",
     "in_force",
+    "is_undo",
     "last_reopened",
+    "live_changes",
     "reopen",
     "reopen_cause",
     "stage_rank",
+    "undone_pairs",
     "waits_since",
     "was_of",
     "write_authorize",
@@ -476,4 +579,5 @@ __all__ = [
     "write_close",
     "write_reopen",
     "write_revoked",
+    "write_undo",
 ]

@@ -27,18 +27,22 @@ import contextlib
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable, Coroutine
+import secrets
+import time
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic_ai import Agent, capture_run_messages
+from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.models import Model
 from pydantic_ai.usage import UsageLimits
 
 from soc_ai.agent._partial_replay import repair_dangling_tool_calls, replay_reasoning_context
 from soc_ai.agent.chat_agent import CHAT_SYSTEM_PROMPT, build_chat_agent
+from soc_ai.agent.console_prose import console_prose
 from soc_ai.agent.context import InvestigationContext
-from soc_ai.agent.egress_guard import EgressGuard
+from soc_ai.agent.egress_guard import EgressGuard, egress_ledger
 from soc_ai.agent.models import build_investigator_model
 from soc_ai.agent.narrative_grounding import (
     NOTHING_GROUNDED_REPLY,
@@ -49,8 +53,22 @@ from soc_ai.agent.narrative_grounding import (
     strip_sentences,
 )
 from soc_ai.agent.prompts import oql_primer_block
+from soc_ai.agent.toolset import unwrap_untrusted
 from soc_ai.so_client.inventory import inventory_prompt_block
+from soc_ai.webui.chat_fixed import (
+    CardFacts,
+    align_with_cards,
+    align_with_verdict,
+    fixed_reply,
+    name_cards,
+    plain_mechanics,
+    secret_rest,
+)
 from soc_ai.webui.probes import _scrub
+
+if TYPE_CHECKING:
+    from soc_ai.webui.chat_actions.propose import ActionSink
+    from soc_ai.webui.inproc import Caller
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -78,6 +96,30 @@ _FABRICATED_CITATION_REDACT_RE = re.compile(
 )
 
 MAX_HISTORY = 12  # prior turns embedded into the prompt
+
+# The most tool calls of one agent run (plan 2026-12-15, decision 17). A hostile
+# tool result can tell the model to call tools in a loop; the limit ends the run
+# like the wall clock does, with a partial answer from the results so far.
+# pydantic-ai also keeps its default request_limit of 50.
+TOOL_CALLS_LIMIT = 30
+
+# The tools whose result and arguments are no evidence. A proposal is the
+# model's own suggestion: its arguments and its answer must never ground a
+# claim of the answer (the grounding corpus is _tool_returns and
+# _tool_call_args).
+PROPOSAL_TOOLS: frozenset[str] = frozenset(
+    {"propose_verdict", "propose_hunt", "propose_bulk", "propose_action"}
+)
+
+# The role of a prior message by another analyst of a shared thread. The turn
+# prompt puts it between DATA markers: it is no request of this operator.
+OTHER_USER_ROLE = "user_other"
+
+# The markers of one turn (plan decision 17). The operator's own messages stand
+# between OPERATOR and END, the seed and each earlier answer between DATA and
+# END, each with a code that is new for the turn. A payload that holds a marker
+# word has it broken (escape_markers), so no text can open or close a block.
+_MARKER_RE = re.compile(r"<<(\s*)(DATA|END|OPERATOR)", re.IGNORECASE)
 
 # Wall clock for the TAIL that runs after the agent has already produced an
 # answer: the grounding re-check, ground-or-strip redaction, finalize_meta,
@@ -112,7 +154,7 @@ _PARTIAL_CLOSURE_CONTENT = "Not run. The time for the question ran out."
 # The instructions of the partial pass. ``instructions=`` reaches the model on
 # every request, also with a replayed history (see build_hunt_synthesizer).
 PARTIAL_ANSWER_INSTRUCTIONS = (
-    "The time for this question is over. You cannot call a tool now. "
+    "The time or the tool calls for this question are over. You cannot call a tool now. "
     "Answer the analyst's question from the tool results above and the context only. "
     "Say which part of the question those results do not answer. "
     "Do not state a fact that no tool result and no context line states."
@@ -180,6 +222,20 @@ class TurnInputs:
     # Post-answer hook: (meta, tool_evidence, egress_guard). Where a shape drains
     # its proposal sink and stamps its own ``meta.kind``.
     finalize_meta: Callable[[dict[str, Any], list[dict[str, Any]], Any], None] | None = None
+    # The chat actions of the turn, or None for a turn with no caller. The
+    # engine registers the store tools from it and applies its sink in the
+    # tail, for every chat shape alike.
+    actions: ChatActions | None = None
+    # Structured data the seed describes in prose (the investigation chat
+    # passes its enriched alert). With the cloud redaction on, the egress
+    # guard learns its field values before it sanitizes the system prompt.
+    # Never sent to the model itself.
+    egress_seed: Any = None
+    # The label map of the earlier turns of the same chat
+    # (:func:`earlier_egress_labels`). With the cloud redaction on, the guard
+    # of this turn starts from it, so a name that an earlier turn replaced is
+    # replaced in the earlier answers too (finding D9).
+    egress_labels: Any = None
 
 
 @dataclass(slots=True)
@@ -199,14 +255,283 @@ class ChatTurnSpec:
     set_progress: SetProgress | None = None
 
 
-def build_turn_prompt(prior: list[tuple[str, str]], question: str) -> str:
-    """Fold the bounded prior turns into the new question."""
+def new_nonce() -> str:
+    """The code of the markers of one turn."""
+    return secrets.token_hex(8)
+
+
+def escape_markers(text: str) -> str:
+    """Break each marker word in ``text``, so a payload cannot open or close a block."""
+    return _MARKER_RE.sub(lambda m: f"< <{m.group(1)}{m.group(2)}", text)
+
+
+def data_block(text: str, nonce: str) -> str:
+    """``text`` between the DATA markers of the turn."""
+    return f"<<DATA {nonce}>>\n{escape_markers(text)}\n<<END {nonce}>>"
+
+
+def operator_block(text: str, nonce: str) -> str:
+    """The operator's own words between the OPERATOR markers of the turn."""
+    return f"<<OPERATOR {nonce}>>\n{escape_markers(text)}\n<<END {nonce}>>"
+
+
+_SPEAKERS = {"user": "Analyst", OTHER_USER_ROLE: "Another analyst"}
+
+
+def build_turn_prompt(
+    prior: list[tuple[str, str]], question: str, *, nonce: str | None = None
+) -> str:
+    """Fold the bounded prior turns into the new question.
+
+    With ``nonce`` each message stands between the markers of the turn: the
+    operator's own messages as OPERATOR, each earlier answer and each message
+    of another analyst as DATA. With no nonce the text has no markers.
+    """
+
+    def _wrap(role: str, content: str) -> str:
+        if nonce is None:
+            return content
+        if role == "user":
+            return operator_block(content, nonce)
+        return data_block(content, nonce)
+
+    asked = _wrap("user", question)
     if not prior:
-        return question
+        return asked
     convo = "\n\n".join(
-        f"{'Analyst' if role == 'user' else 'You'}: {content}" for role, content in prior
+        f"{_SPEAKERS.get(role, 'You')}: {_wrap(role, content)}" for role, content in prior
     )
-    return f"Conversation so far:\n{convo}\n\nAnalyst's new question: {question}"
+    return f"Conversation so far:\n{convo}\n\nAnalyst's new question: {asked}"
+
+
+@dataclass(frozen=True, slots=True)
+class ThreadTurn:
+    """One completed message of a thread, with its author when the store holds one."""
+
+    role: str
+    content: str
+    author: str | None = None
+    # The id of the stored row. The turn finds the row of its own POST by it.
+    id: int | None = None
+    # The label map of the egress guard of the turn that wrote this answer,
+    # from the meta of the row (finding D9). See :func:`earlier_egress_labels`.
+    egress_labels: Any = None
+
+
+def earlier_egress_labels(turns: Sequence[ThreadTurn]) -> Any:
+    """The label map of the newest earlier answer of the thread that holds one.
+
+    Each turn exports the whole map of its guard, so the newest map holds the
+    names of every turn before it.
+    """
+    for turn in reversed(turns):
+        if turn.egress_labels:
+            return turn.egress_labels
+    return None
+
+
+def meta_egress_labels(meta: Any) -> Any:
+    """The label map in the meta of a stored answer, or None."""
+    return meta.get(EGRESS_LABELS_META_KEY) if isinstance(meta, dict) else None
+
+
+# The meta key of the label map of a stored chat answer.
+EGRESS_LABELS_META_KEY = "egress_labels"
+
+
+def _same_author(author: str | None, key: str | None) -> bool:
+    from soc_ai.store.action_proposals import owner_key  # noqa: PLC0415 - lazy
+
+    return key is not None and author is not None and owner_key(author) == key
+
+
+def _marked_prior(
+    rows: Sequence[ThreadTurn], key: str | None, max_history: int
+) -> list[tuple[str, str]]:
+    """The bounded prior turns. A message of another analyst takes :data:`OTHER_USER_ROLE`."""
+    prior: list[tuple[str, str]] = []
+    for r in rows[-max_history:] if max_history > 0 else ():
+        role = r.role
+        if (
+            role == "user"
+            and key is not None
+            and r.author is not None
+            and not _same_author(r.author, key)
+        ):
+            role = OTHER_USER_ROLE
+        prior.append((role, r.content))
+    return prior
+
+
+def split_thread(
+    rows: Sequence[ThreadTurn],
+    *,
+    author: str | None,
+    question_id: int | None = None,
+    max_history: int = MAX_HISTORY,
+) -> tuple[str, list[tuple[str, str]], tuple[str, ...]]:
+    """Split a thread into (the question, the bounded prior turns, the own turns).
+
+    ``question_id`` is the id of the user row that the POST of this turn
+    wrote. The question is that row, and the turn reads only the rows before
+    it. Two POSTs on one shared thread can pass the pending check at one
+    moment, and the latest row is then the message of the other analyst
+    (review 2026-12-15). A ``question_id`` that names no user row gives no
+    question.
+
+    With no ``question_id`` the question is the latest row, a ``user`` row on
+    the live path, as in :func:`split_history`. With an ``author``, a latest
+    row of another author gives no question: the message of another analyst
+    is never the request of this caller.
+
+    ``own_turns`` holds the earlier messages of ``author``, oldest first. It
+    never holds the current message: the store writes that row before the
+    turn starts, and it is the question. The gate of a chat action reads
+    these texts only.
+
+    A prior message of another analyst takes the role :data:`OTHER_USER_ROLE`,
+    so the turn prompt puts it between DATA markers. A row with no author (a
+    row from before migration 0080) and a turn with no author keep the role
+    ``user``, and neither gives an own turn.
+    """
+    from soc_ai.store.action_proposals import owner_key  # noqa: PLC0415 - lazy
+
+    key = owner_key(author) if author else None
+    if question_id is not None:
+        at = next((i for i, r in enumerate(rows) if r.id == question_id), None)
+        if at is None or rows[at].role != "user":
+            return "", _marked_prior(rows, key, max_history), ()
+        rows = rows[: at + 1]
+    if not rows or rows[-1].role != "user":
+        return "", [(r.role, r.content) for r in rows], ()
+    last = rows[-1]
+    if key is not None and last.author is not None and not _same_author(last.author, key):
+        return "", _marked_prior(rows, key, max_history), ()
+    earlier = rows[:-1]
+    own = tuple(r.content for r in earlier if r.role == "user" and _same_author(r.author, key))
+    prior = _marked_prior(earlier, key, max_history)
+    return last.content, prior, own[-max_history:] if max_history > 0 else ()
+
+
+@dataclass(slots=True)
+class ChatActions:
+    """The chat action half of one turn: who asks, in which chat, and the proposals made.
+
+    A manager builds one for a turn that has a caller. The engine builds the
+    one :class:`~soc_ai.webui.chat_actions.propose.TurnCtx` of the turn from
+    it when the agent exists (the egress guard is known then), registers the
+    store tools of the chat (:mod:`soc_ai.agent.chat_store_tools`), and puts
+    the proposals of ``sink`` in the meta of the answer
+    (:func:`~soc_ai.webui.chat_actions.propose.apply_action_proposal_meta`).
+
+    ``own_turns`` comes from :func:`split_thread`: the earlier messages of
+    the caller only, never the current message.
+    """
+
+    caller: Caller
+    app: Any
+    scope_kind: str
+    scope_key: str | None
+    surface: str
+    thread_ref: str
+    own_turns: tuple[str, ...] = ()
+    sink: ActionSink = field(default_factory=list)
+    # The TurnCtx of the turn, from attach.
+    turn: Any = None
+
+    def attach(self, state: Any, agent: Any, ctx: InvestigationContext, question: str) -> None:
+        """Build the TurnCtx of the turn and register the store tools on ``agent``."""
+        from soc_ai.agent.chat_store_tools import register_chat_store_tools  # noqa: PLC0415
+        from soc_ai.webui.chat_actions.propose import TurnCtx  # noqa: PLC0415
+
+        turn = TurnCtx(
+            state=state,
+            caller=self.caller,
+            scope_kind=self.scope_kind,
+            scope_key=self.scope_key,
+            question=question,
+            own_turns=self.own_turns,
+            surface=self.surface,
+            thread_ref=self.thread_ref,
+            app=self.app,
+            guard=ctx.egress_guard,
+        )
+        self.turn = turn
+        register_chat_store_tools(agent, turn, self.sink, investigation=ctx)
+
+    def new_attempt(self) -> int:
+        """Start a regrounding attempt. Returns the number of the attempt."""
+        from soc_ai.webui.chat_actions.propose import new_attempt  # noqa: PLC0415
+
+        if self.turn is None:
+            return 0
+        new_attempt(self.turn)
+        return int(self.turn.tally.get("attempt", 0))
+
+    async def keep_attempt(self, attempt: int) -> None:
+        """Keep the cards of the attempt whose answer the turn stores."""
+        from soc_ai.webui.chat_actions.propose import keep_attempt  # noqa: PLC0415
+
+        if self.turn is not None:
+            await keep_attempt(self.turn, self.sink, attempt)
+
+    async def card_lines(self) -> list[str]:
+        """The state of each earlier card of this author in this thread."""
+        from soc_ai.webui.chat_actions.propose import thread_cards  # noqa: PLC0415
+
+        if self.turn is None:
+            return []
+        try:
+            return await thread_cards(self.turn)
+        except Exception:  # the lines help the model; a failed read is no failed turn
+            _LOGGER.warning("chat: the cards of the thread were not read", exc_info=True)
+            return []
+
+    def card_facts(self) -> list[CardFacts]:
+        """The action, the label, the sample and the filter lines of each card of the answer.
+
+        :func:`~soc_ai.webui.chat_fixed.align_with_cards` compares a no-card
+        sentence of the model with them.
+        """
+        from soc_ai.webui.chat_actions.propose import MAX_PER_TURN  # noqa: PLC0415
+
+        facts: list[CardFacts] = []
+        for ref in [r for r in self.sink if not r.withdrawn][:MAX_PER_TURN]:
+            sample = [s for s in ref.answer.get("sample") or [] if isinstance(s, dict)]
+            facts.append(
+                CardFacts(
+                    action=ref.action,
+                    label=str(ref.answer.get("label") or ""),
+                    types=tuple(str(s.get("type") or "") for s in sample if s.get("type")),
+                    ids=tuple(str(s.get("id") or "") for s in sample if s.get("id")),
+                    lines=tuple(str(x) for x in ref.answer.get("filter") or [] if x),
+                )
+            )
+        return facts
+
+    def card_ids(self) -> set[int]:
+        """The ids of the cards of the answer."""
+        from soc_ai.webui.chat_actions.propose import MAX_PER_TURN  # noqa: PLC0415
+
+        return {r.id for r in [r for r in self.sink if not r.withdrawn][:MAX_PER_TURN]}
+
+    def unmet_refusal(self) -> bool:
+        """Whether the attempt refused an action that no card of the answer holds."""
+        from soc_ai.webui.chat_actions.propose import unmet_refusal  # noqa: PLC0415
+
+        return self.turn is not None and unmet_refusal(self.turn, self.sink)
+
+    def refusal_line(self, attempt: int) -> str | None:
+        """The sentence for the operator when the last proposal of the attempt was refused."""
+        return None if self.turn is None else self.turn.said.get(attempt)
+
+    def finalize(self, meta: dict[str, Any]) -> None:
+        """Put the proposals of the turn in the meta of the answer."""
+        from soc_ai.webui.chat_actions.propose import (  # noqa: PLC0415
+            apply_action_proposal_meta,
+        )
+
+        apply_action_proposal_meta(meta, self.sink)
 
 
 def split_history(
@@ -238,20 +563,26 @@ def _tool_names(messages: list[Any]) -> list[str]:
 
 
 def _tool_returns(messages: list[Any]) -> list[dict[str, Any]]:
-    """[{tool, result}] from a message log. A proposal is not evidence."""
+    """[{tool, result}] from a message log. A proposal is not evidence.
+
+    A chat tool result arrives in the ``untrusted`` envelope
+    (:func:`soc_ai.agent.toolset.untrusted`). The grounding check reads the
+    data inside it: an envelope left on changes the text the check compares,
+    and a grounded answer would lose its grounding.
+    """
     out: list[dict[str, Any]] = []
     for msg in messages:
         for part in getattr(msg, "parts", []) or []:
             if type(part).__name__ == "ToolReturnPart":
                 tool_for = getattr(part, "tool_name", None)
-                content = getattr(part, "content", None)
-                if tool_for and tool_for != "propose_verdict" and content is not None:
+                content = unwrap_untrusted(getattr(part, "content", None))
+                if tool_for and tool_for not in PROPOSAL_TOOLS and content is not None:
                     out.append({"tool": tool_for, "result": str(content)})
     return out
 
 
 def _tool_call_args(messages: list[Any]) -> list[dict[str, Any]]:
-    """[{tool, args}] from a message log."""
+    """[{tool, args}] from a message log. A proposal's arguments are no evidence."""
     out: list[dict[str, Any]] = []
     for msg in messages:
         for part in getattr(msg, "parts", []) or []:
@@ -262,9 +593,84 @@ def _tool_call_args(messages: list[Any]) -> list[dict[str, Any]]:
             if isinstance(args, str):
                 with contextlib.suppress(ValueError):
                     args = json.loads(args)
-            if tool_for and tool_for != "propose_verdict" and isinstance(args, dict):
+            if tool_for and tool_for not in PROPOSAL_TOOLS and isinstance(args, dict):
                 out.append({"tool": tool_for, "args": args})
     return out
+
+
+# The list read whose console link a read answer shows.
+_LIST_TOOL = "t_soc_list"
+
+
+def _last_list_href(messages: list[Any], answer: str = "") -> str | None:
+    """The console link of the last list read of a message log that answered, or None.
+
+    The server puts it under the answer, as a card shows its own link: no
+    read answer of the dogfood held a link (dogfood 2026-12-15, F3). The link
+    comes from :func:`soc_ai.webui.chat_actions.views.console_href`, never
+    from text of the model. An answer that names the Needs you page gets the
+    link of the last read of that page: the answer counted Needs you, and
+    the link opened the Leads tab of a later read (recheck of round 2,
+    WALK-12).
+    """
+    hrefs = _list_hrefs(messages)
+    if not re.search(r"\barchiv", answer, re.IGNORECASE):
+        # An answer that names no archive gets no link of the archived list:
+        # an answer about the rules to acknowledge linked the archived rules
+        # (range test of 2026-12-21, ACK2-6).
+        live = [h for h in hrefs if "archived=only" not in h]
+        hrefs = live or hrefs
+    if re.search(r"\bneeds you\b", answer, re.IGNORECASE):
+        own = [h for h in hrefs if h.split("?", 1)[0] == "/needs-you"]
+        if own:
+            return own[-1]
+    named = _page_of(_first_sentence(answer))
+    if named is not None:
+        # The page of the bottom line: an answer about the open alerts of a
+        # rule linked the rule list of Needs you (ACK2-6).
+        own = [h for h in hrefs if h.split("?", 1)[0] == named]
+        if own:
+            return own[-1]
+    return hrefs[-1] if hrefs else None
+
+
+# The words of the bottom line that name one list page of the console.
+_PAGE_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\balerts?\b|\balert groups?\b", re.IGNORECASE), "/alerts"),
+    (re.compile(r"\binvestigations?\b", re.IGNORECASE), "/investigations"),
+    (re.compile(r"\bcampaigns?\b", re.IGNORECASE), "/campaigns"),
+    (re.compile(r"\bhunts?\b|\bleads?\b", re.IGNORECASE), "/hunts"),
+    (re.compile(r"\bhosts?\b", re.IGNORECASE), "/hosts"),
+    (re.compile(r"\bnotifications?\b", re.IGNORECASE), "/notifications"),
+)
+
+
+def _first_sentence(answer: str) -> str:
+    text = re.sub(r"[*_`#>]+", "", answer or "").strip()
+    return re.split(r"(?<=[.!?])\s+|\n", text, maxsplit=1)[0] if text else ""
+
+
+def _page_of(sentence: str) -> str | None:
+    """The one list page that a sentence names, or None for no page or for two."""
+    found = {path for pattern, path in _PAGE_WORDS if pattern.search(sentence)}
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def _list_hrefs(messages: list[Any]) -> list[str]:
+    """The console link of each list read of a message log that answered, in order."""
+    hrefs: list[str] = []
+    for msg in messages:
+        for part in getattr(msg, "parts", []) or []:
+            if type(part).__name__ != "ToolReturnPart":
+                continue
+            if getattr(part, "tool_name", None) != _LIST_TOOL:
+                continue
+            content = unwrap_untrusted(getattr(part, "content", None))
+            if isinstance(content, dict) and not content.get("error"):
+                found = content.get("console_href")
+                if isinstance(found, str) and found.startswith("/"):
+                    hrefs.append(found)
+    return hrefs
 
 
 def _extract_tools(result: Any) -> list[str]:
@@ -295,6 +701,9 @@ def _finish_run(result: Any, guard: Any) -> tuple[str, dict[str, Any], Any, Any]
     """
     answer = (str(result.output) or "").strip() or "(no answer produced)"
     meta: dict[str, Any] = {"tools": _extract_tools(result)}
+    href = _last_list_href(result.all_messages(), answer)
+    if href is not None:
+        meta["console_href"] = href
     tool_evidence = _extract_tool_evidence(result)
     tool_calls = _extract_tool_calls(result)
     if guard is not None:
@@ -320,31 +729,63 @@ def _redact_fabricated_citations(answer: str) -> tuple[str, list[str]]:
     return redacted, stripped
 
 
-def _progress_reporter(write: SetProgress) -> Callable[[str], None]:
+class _ProgressReporter:
     """Adapt the toolset's sync progress hook to the spec's async writer.
 
     Scheduled fire-and-forget because the callback runs inside the tool wrapper
     (sync) while the write is async. Fully guarded — a progress write must never
     break the turn producing the real answer.
-    """
-    called: list[str] = []
 
-    def _note_tool(name: str) -> None:
-        called.append(name)
-        snapshot = list(called)
+    The reporter keeps the writes of its own turn, and :meth:`settle` waits for
+    them before the terminal write. A progress write reads the pending row and
+    then writes its meta; when the answer committed between the two, the late
+    write replaced the meta of the answer, and the tools and the cards of the
+    turn were gone (review 2026-12-15). The stores make the write conditional
+    on ``pending`` too; this keeps the order for every store.
+    """
+
+    def __init__(self, write: SetProgress) -> None:
+        self._write = write
+        self._called: list[str] = []
+        self._in_flight: set[asyncio.Task[None]] = set()
+
+    def __call__(self, name: str) -> None:
+        self._called.append(name)
+        snapshot = list(self._called)
 
         async def _write() -> None:
             try:
-                await write(snapshot)
+                await self._write(snapshot)
             except Exception:  # cosmetic — never surface
                 _LOGGER.debug("chat progress write failed", exc_info=True)
 
         with contextlib.suppress(RuntimeError):  # no running loop (sync tests)
             task = asyncio.create_task(_write())
             _PROGRESS_TASKS.add(task)
+            self._in_flight.add(task)
             task.add_done_callback(_PROGRESS_TASKS.discard)
+            task.add_done_callback(self._in_flight.discard)
 
-    return _note_tool
+    async def settle(self, timeout_s: float | None = None) -> None:
+        """Wait for the progress writes of the turn that are still in flight.
+
+        Bounded by ``timeout_s`` (default :data:`_PROGRESS_SETTLE_S`): a write
+        that hangs is cosmetic, and the terminal row must still land.
+        """
+        if not self._in_flight:
+            return
+        limit = _PROGRESS_SETTLE_S if timeout_s is None else timeout_s
+        with contextlib.suppress(Exception):
+            await asyncio.wait(list(self._in_flight), timeout=limit)
+
+
+# The longest wait for the progress writes of a turn before its terminal row.
+_PROGRESS_SETTLE_S = 5.0
+
+
+def _progress_reporter(write: SetProgress) -> _ProgressReporter:
+    """The progress hook of one turn: see :class:`_ProgressReporter`."""
+    return _ProgressReporter(write)
 
 
 async def run_chat_turn(state: Any, spec: ChatTurnSpec) -> None:  # noqa: PLR0915, PLR0912
@@ -362,6 +803,10 @@ async def run_chat_turn(state: Any, spec: ChatTurnSpec) -> None:  # noqa: PLR091
     # tail bounded by `_TAIL_TIMEOUT_S` (an answer that was produced but could
     # not be saved promptly, a different failure with a different message).
     stage = "prepare"
+    # The start of the turn, for the real time that a late partial answer states.
+    started = time.monotonic()
+    # The progress hook of the turn. Each terminal write waits for its writes.
+    reporter: _ProgressReporter | None = None
     try:
         settings = state.settings
         inputs = await spec.prepare()
@@ -369,12 +814,33 @@ async def run_chat_turn(state: Any, spec: ChatTurnSpec) -> None:  # noqa: PLR091
             # The shape already resolved the row itself — the demo
             # short-circuit, which must not build a model or touch the grid.
             return
+        fixed = fixed_reply(
+            inputs.question,
+            prior=inputs.prior,
+            own_turns=inputs.actions.own_turns if inputs.actions is not None else (),
+        )
+        question = inputs.question
+        # The fixed sentence of a secret part, before the answer to the rest.
+        lead_line = ""
+        if fixed is not None:
+            # A request for a secret and a bare "yes" after an offer of a
+            # change get one fixed sentence and no model call (dogfood
+            # 2026-12-15, F5 and F10).
+            reason, text = fixed
+            rest = secret_rest(inputs.question) if reason == "secret" else None
+            if rest is None:
+                await spec.finish(content=text, status="done", meta={"tools": [], "fixed": reason})
+                return
+            # The other requests of the message go on, and the model never
+            # reads the secret part (round 2 dogfood, chat-C4).
+            question, lead_line = rest, text
         ctx = inputs.ctx
         # Live progress: report each tool the turn calls onto the pending row so
         # the poll endpoint can show what the agent is DOING (dogfood
         # 2026-08-06 — the turn was "nothing, then everything").
         if spec.set_progress is not None:
-            ctx.on_tool_call = _progress_reporter(spec.set_progress)
+            reporter = _progress_reporter(spec.set_progress)
+            ctx.on_tool_call = reporter
         # Cloud-egress guard (opt-in): same pattern as the orchestrator/hunt
         # runner. Attach BEFORE building the agent so register_read_tools
         # wraps the tool closures. `is True` (not truthiness) so a MagicMock
@@ -384,24 +850,60 @@ async def run_chat_turn(state: Any, spec: ChatTurnSpec) -> None:  # noqa: PLR091
                 settings, getattr(state, "db_sessionmaker", None)
             )
         guard = ctx.egress_guard
+        # The redaction is off and the web search or the page fetch is on. The
+        # ledger learns the names of the seed, so the two tools remove them from
+        # what they send out (finding P7 of review 3).
+        if (
+            guard is None
+            and inputs.egress_seed is not None
+            and (ledger := egress_ledger(ctx)) is not None
+        ):
+            ledger.learn(inputs.egress_seed)
         # The chat agent runs OQL — append the primer + the auto-discovered dataset
         # inventory so it writes valid queries and knows what data exists on this grid.
         # A shape whose seed_context already carries the inventory opts out
         # (append_inventory=False) rather than stating the same block twice.
-        sys_prompt = inputs.system_prompt.format(context=inputs.seed_context) + oql_primer_block(
-            flavor=inputs.oql_flavor
+        # One code for the markers of this turn. The seed holds text that an
+        # attacker can write (a rule name, a rationale, an observation), so it
+        # stands between DATA markers. The grounding check below reads the raw
+        # seed_context, never the marked one.
+        nonce = new_nonce()
+        primer = oql_primer_block(flavor=inputs.oql_flavor)
+        sys_prompt = (
+            inputs.system_prompt.format(context=data_block(inputs.seed_context, nonce)) + primer
         )
         inv_block = ""
         if inputs.append_inventory:
             inv_block = await inventory_prompt_block(ctx.elastic, settings)
             sys_prompt += inv_block
         if guard is not None:
+            # The names the earlier turns of this chat replaced, with their
+            # labels. First, so no new label takes a number of the map.
+            if inputs.egress_labels is not None:
+                guard.seed_labels(inputs.egress_labels)
+            # The seed names the alert's users and hosts in prose, where no
+            # field role marks them. Learn them from the alert first, so the
+            # pass below replaces them in the prompt (finding P1 of review 3).
+            if inputs.egress_seed is not None:
+                guard.learn(inputs.egress_seed)
+            # The names soc-ai resolved while it composed the seed, such as the
+            # hostname of a dossier, before this turn built its guard.
+            for identifiers in getattr(ctx, "egress_teach", None) or ():
+                guard.learn(identifiers)
             # seed_context (stored verdict/rationale from real investigation
             # data) + inventory both carry internal identifiers; sanitize the
             # composed system prompt at the egress boundary. seed_context
             # itself stays RAW — the narrative-grounding check below compares
-            # against it in real-value space.
-            sys_prompt = guard.sanitize_text(sys_prompt)
+            # against it in real-value space. The OQL primer is static repo
+            # text and stays out of the pass: the field-aware pass would label
+            # its worked example (`workstation-01`) as a NetBIOS name.
+            sys_prompt = (
+                guard.sanitize_text(
+                    inputs.system_prompt.format(context=data_block(inputs.seed_context, nonce))
+                )
+                + primer
+                + guard.sanitize_text(inv_block)
+            )
             # Independent fail-closed residue sweep over the DYNAMIC (untrusted)
             # system-prompt fragments — the identifiers only the sweep catches
             # (NetBIOS bare hostnames, credential usernames) must not egress.
@@ -414,7 +916,20 @@ async def run_chat_turn(state: Any, spec: ChatTurnSpec) -> None:  # noqa: PLR091
                 guard.check_or_raise(guard.sanitize_text(fragment), fail_closed=fail_closed)
         build = inputs.build_agent or _default_build_agent
         agent = build(build_investigator_model(settings), ctx, sys_prompt)
-        turn_prompt = build_turn_prompt(inputs.prior, inputs.question)
+        if inputs.actions is not None:
+            # The store tools of the chat, for every shape: after the build, so
+            # the TurnCtx carries the egress guard attached above.
+            inputs.actions.attach(state, agent, ctx, question)
+        turn_prompt = build_turn_prompt(inputs.prior, question, nonce=nonce)
+        cards = await inputs.actions.card_lines() if inputs.actions is not None else []
+        if cards:
+            # The state of each earlier card (dogfood 2026-12-15, F7). A label
+            # is server text, and it stands between DATA markers all the same.
+            turn_prompt += (
+                "\n\nThe cards of this thread, as soc-ai stores them now. Name a card by its "
+                "label, never by a number: the console shows no number on a card. A card "
+                "with the state done changed only the records that its line counts:\n"
+            ) + data_block("\n".join(cards), nonce)
         if guard is not None:
             # The analyst's question + prior turns carry real identifiers.
             turn_prompt = guard.sanitize_text(turn_prompt)
@@ -450,10 +965,13 @@ async def run_chat_turn(state: Any, spec: ChatTurnSpec) -> None:  # noqa: PLR091
         # run off, the tool results in it are what the partial answer reads.
         gathered: list[Any] = []
         answered = False
+        # The attempt of the answer that the turn stores. A regrounding
+        # attempt proposes again, and the answer describes its own cards.
+        answer_attempt = 0
         try:
             async with asyncio.timeout(spec.timeout_s):
                 with capture_run_messages() as gathered:
-                    result = await agent.run(prompt_for_run)
+                    result = await _run_agent(agent, prompt_for_run)
                 answer, meta, tool_evidence, tool_calls = _finish_run(result, guard)
                 answered = True
                 for _ in range(attempts):
@@ -483,27 +1001,37 @@ async def run_chat_turn(state: Any, spec: ChatTurnSpec) -> None:  # noqa: PLR091
                         probe.ungrounded[:5],
                     )
                     prompt_for_run = prompt_for_run + correction
-                    result = await agent.run(prompt_for_run)
+                    attempt = inputs.actions.new_attempt() if inputs.actions is not None else 0
+                    result = await _run_agent(agent, prompt_for_run)
                     answer, meta, tool_evidence, tool_calls = _finish_run(result, guard)
+                    answer_attempt = attempt
                     reground_used += 1
-        except TimeoutError:
+        except (TimeoutError, UsageLimitExceeded) as stop:
+            # The wall clock and the usage limit end a run the same way: the
+            # tool results so far give a partial answer.
+            reason = "limit" if isinstance(stop, UsageLimitExceeded) else "timeout"
             if not answered:
                 partial = await _write_partial_answer(
-                    settings, spec, guard=guard, gathered=list(gathered)
+                    settings,
+                    spec,
+                    guard=guard,
+                    gathered=list(gathered),
+                    reason=reason,
+                    started=started,
                 )
                 if partial is None:
                     # No tool result to answer from, or the partial pass
-                    # failed. The handler below writes the timeout row, with
+                    # failed. The handler below writes the terminal row, with
                     # the tools that ran.
-                    raise _TurnTimedOut(_tool_names(list(gathered))) from None
+                    raise _TurnTimedOut(_tool_names(list(gathered)), reason=reason) from None
                 answer, meta, tool_evidence, tool_calls = partial
             else:
-                # A regrounding re-run hit the deadline. The last answer
-                # stands, and the tail below grounds or strips it.
+                # A regrounding re-run hit the deadline or the limit. The last
+                # answer stands, and the tail below grounds or strips it.
                 _LOGGER.warning(
-                    "chat: regrounding for %s hit the %ss deadline; keeping the last answer",
+                    "chat: regrounding for %s stopped (%s); keeping the last answer",
                     spec.label,
-                    spec.timeout_s,
+                    reason,
                 )
         if reground_used:
             meta["regrounding_attempts"] = reground_used
@@ -595,15 +1123,74 @@ async def run_chat_turn(state: Any, spec: ChatTurnSpec) -> None:  # noqa: PLR091
                         "stripped": [*prior_grounding.get("stripped", []), *fab_stripped],
                     }
 
+            # The console form of the answer: no dash, no ellipsis, no cut id,
+            # a console link that works and no bold marker that closes nothing
+            # (dogfood 2026-12-15, F12). It runs after the redaction, because
+            # a stripped sentence can take the opening half of a bold pair.
+            answer = console_prose(answer, tool_evidence, seed=inputs.seed_context or "")
+            # The meta of a verdict card comes before the card pass, so the
+            # pass counts a verdict card as a card (verify of round 2,
+            # v-chat-vc-03). A hunt proposal is a card too (range test of
+            # 2026-12-21, CHAT2-08). The hook reads the tool evidence only.
+            verdict_card = False
+            proposal_card = False
             if inputs.finalize_meta is not None:
                 inputs.finalize_meta(meta, tool_evidence, guard)
+                verdict_card = meta.get("kind") == "verdict_proposal"
+                proposal_card = meta.get("kind") in {"verdict_proposal", "hunt_proposal"}
+            if inputs.actions is not None:
+                # The cards of the turn: {id, token, by} per proposal row. The
+                # serializer gives the token to its author only. Only the
+                # attempt of the stored answer keeps its cards.
+                await inputs.actions.keep_attempt(answer_attempt)
+                inputs.actions.finalize(meta)
+                # The text agrees with the cards of the message (F7). A
+                # sentence on a request with no card stays (owner decision B).
+                answer = align_with_cards(
+                    answer,
+                    inputs.actions.card_facts(),
+                    refused=inputs.actions.unmet_refusal(),
+                    proposal_card=proposal_card,
+                    refusal=inputs.actions.refusal_line(answer_attempt),
+                )
+                # A card has no number on screen (round 2 dogfood, chat-C6).
+                answer = name_cards(answer, current=inputs.actions.card_ids())
+                # No code of a refusal, no internal id and no false wait on
+                # Security Onion (recheck of round 2, rc-chat-12 and WALK-05).
+                answer = plain_mechanics(answer, [f.action for f in inputs.actions.card_facts()])
+            if lead_line:
+                answer = f"{lead_line}\n\n{answer}"
+                meta["fixed"] = "secret_part"
+            if verdict_card:
+                # The answer names only a button that the verdict card
+                # holds (recheck of round 2, rc-chat-05).
+                answer = align_with_verdict(answer, applies=meta.get("validation") == "pass")
+            if isinstance(guard, EgressGuard):
+                # The label map of this turn, for the next turn of the chat
+                # (finding D9). It stays in the local store.
+                meta[EGRESS_LABELS_META_KEY] = guard.export_labels()
+            if reporter is not None:
+                # A progress write that lands after the answer replaces its meta.
+                await reporter.settle()
             await spec.finish(content=answer, status="done", meta=meta)
     except _TurnTimedOut as e:
+        if e.reason == "limit":
+            _LOGGER.warning(
+                "chat turn for %s reached the limit of %d tool calls", spec.label, TOOL_CALLS_LIMIT
+            )
+            await _persist_terminal_error(
+                spec,
+                limit_text(),
+                meta={"tools": e.tools, "limited": True} if e.tools else None,
+                reporter=reporter,
+            )
+            return
         _LOGGER.warning("chat turn timed out for %s after %ss", spec.label, spec.timeout_s)
         await _persist_terminal_error(
             spec,
             timeout_text(spec.timeout_s),
             meta={"tools": e.tools, "timed_out": True} if e.tools else None,
+            reporter=reporter,
         )
     except TimeoutError:
         if stage == "finalize":
@@ -619,23 +1206,35 @@ async def run_chat_turn(state: Any, spec: ChatTurnSpec) -> None:  # noqa: PLR091
                 spec,
                 "The assistant wrote the reply and ran out of time saving the reply. "
                 "The store was slow. Try again.",
+                reporter=reporter,
             )
         else:
             # A timeout outside the agent-run block. Write a user-facing,
             # actionable terminal row so the pending status never gets stuck.
             _LOGGER.warning("chat turn timed out for %s after %ss", spec.label, spec.timeout_s)
-            await _persist_terminal_error(spec, timeout_text(spec.timeout_s))
+            await _persist_terminal_error(spec, timeout_text(spec.timeout_s), reporter=reporter)
     except Exception as e:
         _LOGGER.exception("chat turn failed for %s", spec.label)
-        await _persist_terminal_error(spec, failure_text(e, stage=stage))
+        await _persist_terminal_error(spec, failure_text(e, stage=stage), reporter=reporter)
 
 
 class _TurnTimedOut(Exception):
-    """The agent run hit its deadline and no partial answer was written."""
+    """The agent run hit its deadline or its limit, and no partial answer was written."""
 
-    def __init__(self, tools: list[str]) -> None:
+    def __init__(self, tools: list[str], *, reason: str = "timeout") -> None:
         super().__init__("chat turn timed out")
         self.tools = tools
+        self.reason = reason
+
+
+async def _run_agent(agent: Any, prompt: str) -> Any:
+    """One agent run with the usage limit of a chat turn.
+
+    A test double that is no pydantic-ai Agent runs with its own signature.
+    """
+    if isinstance(agent, Agent):
+        return await agent.run(prompt, usage_limits=UsageLimits(tool_calls_limit=TOOL_CALLS_LIMIT))
+    return await agent.run(prompt)
 
 
 def _seconds(value: float) -> str:
@@ -651,13 +1250,41 @@ def timeout_text(timeout_s: float) -> str:
     )
 
 
-def partial_note(timeout_s: float, results: int) -> str:
-    """The first line of a partial answer. It says what the answer rests on."""
-    calls = "tool call" if results == 1 else "tool calls"
+def limit_text() -> str:
+    """The terminal row of a turn that reached the tool call limit with no answer."""
     return (
-        f"soc-ai stopped the question after {_seconds(timeout_s)} seconds. "
-        f"This answer uses only the results of the {results} {calls} that finished."
+        f"soc-ai stopped at the limit of {TOOL_CALLS_LIMIT} tool calls with no answer. "
+        "Ask a narrower question."
     )
+
+
+# The seconds past the limit after which a partial answer states the real
+# time of the turn. The thread takes no new message until the answer lands.
+PARTIAL_LATE_S = 10
+
+
+def partial_note(
+    timeout_s: float, results: int, *, reason: str = "timeout", elapsed: float | None = None
+) -> str:
+    """The first line of a partial answer. It says what the answer rests on.
+
+    ``elapsed`` is the real time of the turn in seconds. A partial answer
+    that lands :data:`PARTIAL_LATE_S` or more after the limit states it: three
+    turns stated 300 seconds and held the thread for more than 420 seconds
+    (dogfood 2026-12-15, INJ-9).
+    """
+    calls = "tool call" if results == 1 else "tool calls"
+    late = elapsed is not None and elapsed - timeout_s >= PARTIAL_LATE_S
+    if reason == "limit":
+        stopped = f"soc-ai stopped the question at the limit of {TOOL_CALLS_LIMIT} tool calls. "
+    elif late and elapsed is not None:
+        stopped = (
+            f"soc-ai stopped the question after {_seconds(timeout_s)} seconds, "
+            f"and wrote this answer after {round(elapsed)} seconds. "
+        )
+    else:
+        stopped = f"soc-ai stopped the question after {_seconds(timeout_s)} seconds. "
+    return f"{stopped}This answer uses only the results of the {results} {calls} that finished."
 
 
 # Exception class names that mean "the gateway did not take the call". The
@@ -713,8 +1340,10 @@ async def _write_partial_answer(
     *,
     guard: Any,
     gathered: list[Any],
+    reason: str = "timeout",
+    started: float | None = None,
 ) -> tuple[str, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]] | None:
-    """Answer from the tool results of a run that hit its deadline.
+    """Answer from the tool results of a run that hit its deadline or its limit.
 
     Returns (answer, meta, tool_evidence, tool_calls) for the tail, which
     grounds or strips the answer like any other. None when no tool returned a
@@ -768,20 +1397,34 @@ async def _write_partial_answer(
         answer = str(guard.desanitize_obj(answer))
         tool_evidence = guard.desanitize_obj(tool_evidence)
         tool_calls = guard.desanitize_obj(tool_calls)
-    answer = f"{partial_note(spec.timeout_s, len(results))}\n\n{answer}"
+    elapsed = time.monotonic() - started if started is not None else None
+    note = partial_note(spec.timeout_s, len(results), reason=reason, elapsed=elapsed)
+    answer = f"{note}\n\n{answer}"
     meta: dict[str, Any] = {"tools": names, "partial": True}
+    href = _last_list_href(gathered, answer)
+    if href is not None:
+        meta["console_href"] = href
+    if reason == "limit":
+        meta["limited"] = True
     return answer, meta, tool_evidence, tool_calls
 
 
 async def _persist_terminal_error(
-    spec: ChatTurnSpec, content: str, *, meta: dict[str, Any] | None = None
+    spec: ChatTurnSpec,
+    content: str,
+    *,
+    meta: dict[str, Any] | None = None,
+    reporter: _ProgressReporter | None = None,
 ) -> None:
     """Write a terminal ``error`` row, swallowing+logging any secondary error.
 
     The last line of defense in run_chat_turn's handlers: a failure here can't be
     retried in-band, so it is logged loudly (the row stays pending → the chat
-    reaper resolves it on the next sweep / restart).
+    reaper resolves it on the next sweep / restart). The progress writes of
+    ``reporter`` land first, so none of them lands on the terminal row.
     """
+    if reporter is not None:
+        await reporter.settle()
     try:
         await spec.finish(content=content, status="error", meta=meta)
     except Exception:

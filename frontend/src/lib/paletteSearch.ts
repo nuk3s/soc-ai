@@ -212,10 +212,19 @@ const LEAD_STATUS_WORD: Record<string, string> = {
   fleet_condition: 'Fleet condition',
 };
 
+/** "jump01 at 10.20.0.50", or the first entity as stored, or the number. */
+function leadLabel(l: Lead): string {
+  const value = l.entities[0]?.[1];
+  if (!value) return `Lead ${l.id}`;
+  const name = l.machine_names?.[value];
+  return name && name !== value ? `${name} at ${value}` : value;
+}
+
 /**
  * The leads that a query names: by number ("lead 11"), by an entity of the
- * lead ("10.99"), or by the type of an observation. The label is the first
- * entity of the lead, as on the Hunts page. The second line holds the
+ * lead ("10.99"), by the host name of an entity ("jump01"), or by the type of
+ * an observation. The label is the first entity of the lead, with its host
+ * name first when the Hosts data names it, as on the Hunts page. The second line holds the
  * number and the hunt result or the state.
  */
 export function searchLeads(q: string, leads: Lead[]): RecordHit[] {
@@ -223,7 +232,7 @@ export function searchLeads(q: string, leads: Lead[]): RecordHit[] {
   if (q.trim().length < MIN_QUERY || words.length === 0) return [];
   const hits = leads.filter((l) =>
     namesRecord(words, 'lead', l.id, [
-      ...l.entities.map((e) => e[1] ?? ''),
+      ...l.entities.flatMap((e) => [e[1] ?? '', l.machine_names?.[e[1] ?? ''] ?? '']),
       ...(l.kind_labels ?? l.kinds),
     ]),
   );
@@ -231,7 +240,7 @@ export function searchLeads(q: string, leads: Lead[]): RecordHit[] {
     .slice(0, RECORD_CAP)
     .map((l) => ({
       group: 'Leads',
-      label: l.entities[0]?.[1] || `Lead ${l.id}`,
+      label: leadLabel(l),
       detail: [`Lead ${l.id}`, l.hunt_outcome_label || LEAD_STATUS_WORD[l.status] || l.status].join(' · '),
       to: `/leads/${l.id}`,
     }));

@@ -4,7 +4,7 @@ The campaign payload and each row of ``GET /campaigns`` carry
 ``sinceDecision``. The Needs you item of a reopened campaign states the reopen
 and the earlier decision in ``why`` and the new facts in ``newFacts``, with
 the machines of the new investigations first. A campaign that never had a
-decision keeps "The campaign has no decision." The words of the server are
+decision states the story line of its page. The words of the server are
 the words of the console
 (``frontend/src/components/campaign/SinceDecision.test.tsx`` holds the same lines).
 
@@ -251,12 +251,19 @@ def _item(client: TestClient, campaign_id: int) -> dict[str, Any] | None:
     return found[0] if found else None
 
 
-def test_a_campaign_that_never_had_a_decision_keeps_its_words(client: TestClient) -> None:
+def test_a_campaign_that_never_had_a_decision_states_its_story(client: TestClient) -> None:
+    """The row states the story line of the campaign page (wave 2b detail lane, E2).
+
+    It read ny_facts.CAMPAIGN_WHY before. A campaign with no reached stage
+    keeps that sentence (tests/test_campaign_story_line.py).
+    """
     campaign_id = _campaign(client)
     assert client.get(f"/api/v1/campaigns/{campaign_id}").json()["sinceDecision"] is None
     item = _item(client, campaign_id)
     assert item is not None
-    assert (item["why"], item["newFacts"]) == (ny_facts.CAMPAIGN_WHY, None)
+    assert item["why"] != ny_facts.CAMPAIGN_WHY
+    assert item["why"].endswith(" UTC: Attempt, from actor-a to web-1."), item["why"]
+    assert item["newFacts"] is None
 
 
 def test_a_closed_campaign_states_no_since_and_is_no_item(client: TestClient) -> None:

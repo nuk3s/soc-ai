@@ -63,7 +63,7 @@ describe('QualityLastRun', () => {
     vi.mocked(getQualityTrend).mockResolvedValue(trend([point({ id: 6, n_ok: 1 }), point()]));
     render(<QualityLastRun />);
     expect((await screen.findByTestId('quality-last-run-text')).textContent).toBe(
-      'The last evaluation ran 5h ago. 18 of 20 runs completed. ' +
+      'The last evaluation ran 5h ago. 18 of 20 investigations completed. ' +
         'The model and the Oracle stated the same verdict on 14 of 17 alerts. ' +
         'The model found the synthetic true positive.',
     );
@@ -93,11 +93,11 @@ describe('QualityLastRun', () => {
     );
   });
 
-  it('states the alarm, the runs that did not finish and a stale result', () => {
+  it('states the alarm, the investigations that did not finish and a stale result', () => {
     const sentences = lastRunSentences(
       trend([point({ n_unfinished: 2, alarmed: true, alarm_reasons: ['5 of 20 eval runs errored'] })], { stale: true }),
     );
-    expect(sentences).toContain('18 of 20 runs completed. 2 runs did not finish.');
+    expect(sentences).toContain('18 of 20 investigations completed. 2 investigations did not finish.');
     expect(sentences).toContain('An alarm is on. 5 of 20 eval runs errored.');
     expect(sentences).toContain('This result is older than two scheduled runs.');
   });

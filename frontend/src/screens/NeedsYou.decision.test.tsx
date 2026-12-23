@@ -424,18 +424,21 @@ describe('the situation strip', () => {
     const strip = await screen.findByTestId('situation-strip');
     await waitFor(() => expect(within(strip).getByTestId('situation-groups')).toHaveTextContent('3'));
     // The strip has a fixed window and states it in each cell.
-    expect(within(strip).getByTestId('situation-alerts')).toHaveTextContent('Alerts · last 24 hours');
+    expect(within(strip).getByTestId('situation-alerts')).toHaveTextContent('Alerts · last 24 hours · acknowledged hidden');
     expect(within(strip).getByTestId('situation-alerts')).toHaveTextContent('3 alert groups from 50 alert events');
-    expect(vi.mocked(getAlerts).mock.calls[0][0]).toEqual({ range: '24h' });
+    // Review N1: the strip counts as Alerts does, acknowledged and escalated
+    // alerts hidden. It read 18 groups beside 16 on Alerts.
+    expect(vi.mocked(getAlerts).mock.calls[0][0]).toEqual({ range: '24h', hideAcked: true });
     expect(within(strip).getByTestId('situation-verdict-true_positive')).toHaveTextContent('1 true positive');
     expect(within(strip).getByTestId('situation-verdict-false_positive')).toHaveTextContent('1 false positive');
     expect(within(strip).getByTestId('situation-verdict-untriaged')).toHaveTextContent('1 no verdict');
-    // Each count opens the Alerts list with the window and with acknowledged
-    // alerts shown, so the list holds the number.
+    // Each count opens the Alerts list with the window and its default
+    // filter, so the list holds the number.
     expect(within(strip).getByTestId('situation-verdict-true_positive')).toHaveAttribute(
       'href',
-      '/alerts?range=24h&hide_acked=false&verdict=true_positive',
+      '/alerts?range=24h&verdict=true_positive',
     );
+    expect(within(strip).getByRole('link', { name: /alert groups?/ })).toHaveAttribute('href', '/alerts?range=24h');
     await waitFor(() =>
       expect(within(strip).getByTestId('situation-system-sentence')).toHaveTextContent(
         'Each dependency answers. Each setup check passes.',
@@ -445,8 +448,10 @@ describe('the situation strip', () => {
   });
 
   // A1 and B2: the landing screen said that nothing waited. A failed read is
-  // not a zero, and a failure of the system is not green.
-  it('states a dependency that is down and a check that warns, with no red', async () => {
+  // not a zero, and a failure of the system is not green. A dependency that
+  // is down is a fault, so the mark is red, as the health pill is (walk
+  // 2026-12-12).
+  it('states a dependency that is down and a check that warns, with a red mark', async () => {
     vi.mocked(getHealth).mockResolvedValue({
       es: { ok: false, detail: 'connection refused' },
       llm: UP,
@@ -463,7 +468,7 @@ describe('the situation strip', () => {
     const sentence = await screen.findByTestId('situation-system-sentence');
     await waitFor(() => expect(sentence).toHaveTextContent('The grid is not reachable. 1 setup check warns.'));
     expect(sentence).toHaveAttribute('data-state', 'down');
-    expect(screen.getByTestId('situation-system').innerHTML).not.toContain('text-danger');
+    expect(screen.getByTestId('situation-system-mark').getAttribute('class')).toContain('text-danger');
   });
 
   it('shows no zero for alert counts that the console could not read', async () => {
@@ -796,12 +801,14 @@ describe('a row of the queue', () => {
     cases: [],
   };
 
-  /** Press "Acknowledge 0 alerts" on the line of the ack, and wait for the write. */
+  /** Press "Acknowledge this alert" on the line of the ack, and wait for the
+   *  write. The rule has no alert to acknowledge, so the rule button is off
+   *  and the write of the one alert writes nothing. */
   async function ackNothing() {
     const line = await screen.findByTestId('waiting-action-run-tp-0');
-    fireEvent.click(within(line).getByRole('button', { name: /^Acknowledge$/ }));
-    fireEvent.click(await within(line).findByRole('button', { name: 'Acknowledge 0 alerts' }));
-    await waitFor(() => expect(executeAction).toHaveBeenCalledWith('run-tp', 0, 'group'));
+    await waitFor(() => expect(within(line).getByRole('button', { name: 'Acknowledge rule · 0 alerts' })).toBeDisabled());
+    fireEvent.click(within(line).getByRole('button', { name: 'Acknowledge this alert' }));
+    await waitFor(() => expect(executeAction).toHaveBeenCalledWith('run-tp', 0, 'alert'));
     // M1: the line leaves until the list reads again.
     await waitFor(() => expect(screen.queryByTestId('waiting-action-run-tp-0')).toBeNull());
   }
@@ -823,7 +830,7 @@ describe('a row of the queue', () => {
     const back = await screen.findByTestId('waiting-action-run-tp-0');
     const row = screen.getAllByTestId('needs-you-item')[0];
     expect(within(row).getByTestId('needs-you-item-actions')).toContainElement(back);
-    expect(within(back).getByRole('button', { name: /^Acknowledge$/ })).toBeEnabled();
+    expect(within(back).getByRole('button', { name: 'Acknowledge this alert' })).toBeEnabled();
     expect(within(back).getByRole('button', { name: /Dismiss/ })).toBeEnabled();
   });
 
@@ -839,7 +846,7 @@ describe('a row of the queue', () => {
     await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getAllByTestId('needs-you-item')).toHaveLength(3));
     expect(screen.queryByTestId('waiting-action-run-tp-0')).toBeNull();
-    expect(screen.queryAllByRole('button', { name: /^Acknowledge$/ })).toHaveLength(0);
+    expect(screen.queryAllByRole('button', { name: /^Acknowledge (this alert|rule)/ })).toHaveLength(0);
     expect(executeAction).toHaveBeenCalledTimes(1);
   });
 
@@ -854,8 +861,7 @@ describe('a row of the queue', () => {
     vi.mocked(executeAction).mockReturnValue(new Promise((resolve) => (wrote = resolve)) as never);
     mount();
     const line = await screen.findByTestId('waiting-action-run-tp-0');
-    fireEvent.click(within(line).getByRole('button', { name: /^Acknowledge$/ }));
-    fireEvent.click(await within(line).findByRole('button', { name: 'Acknowledge 0 alerts' }));
+    fireEvent.click(within(line).getByRole('button', { name: 'Acknowledge this alert' }));
     await waitFor(() => expect(executeAction).toHaveBeenCalledTimes(1));
     // Another write of the console moves the count while the ack waits: a
     // list read starts before the answer of the ack.
@@ -871,7 +877,7 @@ describe('a row of the queue', () => {
     await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(3));
     expect(screen.getAllByTestId('needs-you-item')).toHaveLength(3);
     expect(screen.queryByTestId('waiting-action-run-tp-0')).toBeNull();
-    expect(screen.queryAllByRole('button', { name: /^Acknowledge$/ })).toHaveLength(0);
+    expect(screen.queryAllByRole('button', { name: /^Acknowledge (this alert|rule)/ })).toHaveLength(0);
   });
 
   it('takes the line of an executed action off the row, and the row names no step for it', async () => {

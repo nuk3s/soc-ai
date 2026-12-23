@@ -51,7 +51,7 @@ RUN uv sync --frozen --no-install-project --no-dev --extra postgres --extra ml
 # ── Stage 2: frontend build (React SPA → /fe/dist) ────────────────────────────
 # Built here and copied into the runtime image at /opt/soc-ai/frontend/dist —
 # where main.py's FRONTEND_DIST resolves, so FastAPI serves the SPA at /app.
-FROM node:22-bookworm-slim@sha256:6c74791e557ce11fc957704f6d4fe134a7bc8d6f5ca4403205b2966bd488f6b3 AS frontend
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS frontend
 # ^ digest-pinned (see the builder stage's FROM comment above); tag: 22-bookworm-slim.
 
 WORKDIR /fe
@@ -66,7 +66,7 @@ RUN npm run build
 
 
 # ── Stage 3: runtime ─────────────────────────────────────────────────────────
-FROM python:3.12-slim@sha256:a0f57064cbdcd6285fa45f51237ab0b35ea8ebaed06a1f5973e89e19dfb86704 AS runtime
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS runtime
 # ^ digest-pinned (see the builder stage's FROM comment above); tag: 3.12-slim.
 
 # ── OS-level deps ─────────────────────────────────────────────────────────────

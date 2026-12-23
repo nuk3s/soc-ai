@@ -1,5 +1,6 @@
 import { useConsoleTimeZone } from '../lib/clock';
 import { absTime, absoluteTime, ago, localTitle, utcStamp, utcWindow } from '../lib/timeRange';
+import { UtcWords } from './UtcWords';
 
 /** An absolute time as a page shows it: UTC with the zone named, in the form
  *  of the investigation page. The tooltip states the local time with its
@@ -51,7 +52,7 @@ export function UtcTime({
       data-testid={testId}
       data-time={dated ? 'utc' : 'absolute'}
     >
-      {text}
+      <UtcWords text={text} />
     </time>
   );
 }

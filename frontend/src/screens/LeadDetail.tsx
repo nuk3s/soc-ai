@@ -63,7 +63,7 @@ import { type FlowHunt, leadFlow } from '../lib/flowSteps';
 import { isIpKey } from '../lib/ip';
 import { campaignCloseReasonWords } from '../lib/campaignWords';
 import { kindLabel } from '../lib/kinds';
-import { formedFromBacktest, holdSentence, type LeadDecisionFields } from '../lib/leadDecisions';
+import { formedFromBacktest, holdSentence, liveDecisions, type LeadDecisionFields } from '../lib/leadDecisions';
 import {
   entityCountWords,
   huntRecordSentence,
@@ -110,10 +110,14 @@ import {
   huntStatusTitle,
 } from '../lib/tooltips';
 import { useAsync } from '../lib/useAsync';
+import { useChatActionRefresh } from '../lib/chatActions';
 import { useChatScope } from '../lib/chatScope';
 import { RelTime, UtcTime } from '../components/RelTime';
 import { ToolText } from '../components/ToolText';
 import { pageFrame } from '../components/ui/PageFrame';
+import { TimeText } from '../components/TimeText';
+import { PressError } from '../components/PressError';
+import { useDemo } from '../lib/demo';
 
 // ---------------------------------------------------------------------------
 // Lead detail — one lead, its timeline and its actions.
@@ -212,6 +216,7 @@ export function LeadDetail() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirmAgain, setConfirmAgain] = useState(false);
+  const demo = useDemo();
   // Escape closes the Hunt again confirm, and the focus goes back to its
   // button (V1-H4).
   const huntAgainRef = useRef<HTMLButtonElement>(null);
@@ -238,6 +243,9 @@ export function LeadDetail() {
     () => (validId ? getLead(leadId) : Promise.reject(new ApiError(`Lead ${id} not found`, 404))),
     [leadId],
   );
+  // A press, an undo or a discard of a chat card changes this record. The
+  // page reads it again, as the lists do (dogfood 2026-12-15, F11).
+  useChatActionRefresh(lead.refetch);
   // The server states whether the loop runs. The legend is a taxonomy of the
   // deployment, not of this one lead, and the page read the lead's own queued
   // hunt: every hunted, promoted and reopened lead then read the legend
@@ -274,7 +282,7 @@ export function LeadDetail() {
   );
   // The Ask soc-ai panel's lead scope, once the lead is read.
   const leadRead = lead.data ? lead.data.id : null;
-  // The tab names the lead. Every tab read "soc·ai: SOC alert triage".
+  // The tab names the lead. Every tab read the one title of index.html.
   useTabTitle(leadRead != null ? `Lead ${leadRead}` : validId ? `Lead ${leadId}` : null);
   useChatScope(
     leadRead != null ? { scope: { kind: 'lead', id: String(leadRead), name: `Lead ${leadRead}` } } : null,
@@ -339,7 +347,7 @@ export function LeadDetail() {
   // 2026-12-06, L-H2). The time is the newest close decision on record.
   const socAiClose = closed && !analystDismissed && (closedByHunt(d) || closedOnVerdicts(d));
   const closeAt = socAiClose
-    ? ([...(d.decisions ?? [])].reverse().find((x) => x.action === 'promoted' || x.action === 'dismissed')?.at ??
+    ? ([...liveDecisions(d.decisions)].reverse().find((x) => x.action === 'promoted' || x.action === 'dismissed')?.at ??
       (state === 'dismissed' ? d.dismissed_at : null) ??
       null)
     : null;
@@ -350,7 +358,7 @@ export function LeadDetail() {
   // (review 2026-12-06, hunt-x3).
   const otherClose = closed && !analystDismissed && !socAiClose;
   const otherCloseDecision = otherClose
-    ? [...(d.decisions ?? [])].reverse().find((x) => x.action === 'promoted' || x.action === 'dismissed')
+    ? [...liveDecisions(d.decisions)].reverse().find((x) => x.action === 'promoted' || x.action === 'dismissed')
     : undefined;
   const otherCloseBy = otherCloseDecision?.by && !otherCloseDecision.by.startsWith('system:') ? otherCloseDecision.by : null;
   const otherCloseAt = otherCloseDecision?.at ?? (state === 'dismissed' ? d.dismissed_at : null) ?? null;
@@ -427,7 +435,7 @@ export function LeadDetail() {
   // Under the question of a verdict, the question holds the one primary and
   // the aside holds Read hunt. The strip keeps the note of each step and
   // names no second next step (review 2026-12-06, hunt-x6).
-  const flow = leadFlow(d, flowHunt.data ?? null).map((s) => {
+  const flow = leadFlow(d, flowHunt.data ?? null, demo).map((s) => {
     if (ask && s.state === 'next') {
       const { control: _control, ...rest } = s;
       void _control;
@@ -665,6 +673,7 @@ export function LeadDetail() {
   const waitLine = leadWaitSentence({
     state,
     queued,
+    demo,
     verdictToDecide: Boolean(ask),
     closedBySocAi: closedByHunt(d) || closedOnVerdicts(d),
     campaignTitle: held ? d.campaign?.title : null,
@@ -913,9 +922,9 @@ export function LeadDetail() {
                 >
                   {/* The Leads tab and Needs you state a dismissal in the
                       same form: who, what, and when in UTC (seams Y2). */}
-                  {`${leadDismissedWords(d.id, d.dismissed_reason, d.dismissed_by || 'An analyst', d.dismissed_at)}${
+                  <TimeText text={`${leadDismissedWords(d.id, d.dismissed_reason, d.dismissed_by || 'An analyst', d.dismissed_at)}${
                     d.dismissed_note ? ` ${withStop(d.dismissed_note)}` : ''
-                  }`}
+                  }`} />
                 </Receipt>
                 </div>
               )}
@@ -967,9 +976,7 @@ export function LeadDetail() {
                 </p>
               )}
               {error && (
-                <p role="alert" className="text-meta text-danger">
-                  {error}
-                </p>
+                <PressError as="p" alert text={error} className="text-meta text-danger" />
               )}
             </div>
           }
@@ -977,7 +984,7 @@ export function LeadDetail() {
         >
           <BriefSection label="Why this lead formed" testId="lead-why">
             <p data-testid="lead-why-sentence" className="text-body text-text">
-              {whyLine}
+              <TimeText text={whyLine} />
             </p>
           </BriefSection>
           <BriefSection label="What the hunt found" testId="lead-found">
@@ -1167,6 +1174,8 @@ function RelatedLeadsPanel({ related }: { related?: RelatedLeadT[] }) {
         <ul data-testid="lead-related" className="divide-y divide-border-faint">
           {related.map((r) => {
             const primary = r.entities[0];
+            // The host name comes before the address, as on the Leads tab.
+            const machine = primary ? r.machine_names?.[primary[1]] : undefined;
             return (
               <li
                 key={r.lead_id}
@@ -1178,7 +1187,13 @@ function RelatedLeadsPanel({ related }: { related?: RelatedLeadT[] }) {
                     to={entityPath(primary[0], primary[1])}
                     className="font-mono text-accent hover:underline"
                   >
-                    {primary[1]}
+                    {machine ? (
+                      <>
+                        {machine} <span className="text-dim">{primary[1]}</span>
+                      </>
+                    ) : (
+                      primary[1]
+                    )}
                   </Link>
                 )}
                 <Link to={`/leads/${r.lead_id}`} className="text-accent hover:underline">

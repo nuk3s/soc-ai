@@ -48,6 +48,7 @@ import { LEAD_STATE_LABEL, LEAD_STATUS_LABEL, leadStatusLabel } from '../LeadsSt
 import { HoverTip } from './HoverTip';
 import { huntAnswerTone } from './HuntAnswerLine';
 import { UtcTime } from '../UtcTime';
+import { TipTime } from '../TimeText';
 
 /** The status words of a hunt of the campaign. A hunt that stopped reads the
  *  words of the hunt page and the lead page: "Stopped with an error after 14
@@ -436,7 +437,7 @@ function HuntsTip({ hunts }: { hunts: CampaignHunt[] }) {
     <>
       {hunts.slice(0, MAX_IN_TIP).map((h, i) => (
         <div key={h.id} className={i > 0 ? 'mt-1.5' : undefined}>
-          <div className="font-mono text-micro text-faint">{utcStamp(h.startedAt)}</div>
+          <TipTime text={utcStamp(h.startedAt)} />
           <div className="text-text-2">
             <span className="font-semibold text-text">{huntStarterLabel(h.starter)}</span>
             {`. ${huntStatusWords(h)}.`}
@@ -457,7 +458,7 @@ function ChangesTip({ changes, starts }: { changes: CampaignChange[]; starts: Re
     <>
       {changes.slice(0, MAX_IN_TIP).map((c, i) => (
         <div key={c.id} className={i > 0 ? 'mt-1.5' : undefined}>
-          <div className="font-mono text-micro text-faint">{utcStamp(c.at)}</div>
+          <TipTime text={utcStamp(c.at)} />
           <div className="break-words text-text-2">{changeSentence(c)}</div>
           {!starts.has(c.id) && <div className="text-faint">{CHANGE_STARTS_NO_HUNT}</div>}
         </div>

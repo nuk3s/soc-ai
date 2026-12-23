@@ -29,6 +29,7 @@ vi.mock('react-router-dom', async (importOriginal) => ({
 import {
   ApiError,
   RequestTimeoutError,
+  emitHealthChanged,
   emitNeedsYouChanged,
   getHealth,
   getNeedsYouCount,
@@ -39,6 +40,7 @@ import {
 import { SECOND_CLOCK_OFF, reloadSecondClock, setSecondClock } from '../lib/clock';
 import { ShellProvider, useShell } from './ShellContext';
 import { BELL_READ_FAILED, HEALTH_FAILED_LABEL, HEALTH_RETRY_MS, HUNT_CRUMB_CHARS, Topbar, healthFailure, notificationSummary } from './Topbar';
+import { ago, localTitle } from '../lib/timeRange';
 
 const NOTIF_MS = 15_000;
 
@@ -182,6 +184,50 @@ describe('Topbar health pill covers every upstream it claims', () => {
     });
     expect(getByText('Grid: Security Onion API')).toBeTruthy();
     expect(getByText(/answered HTTP 403/)).toBeTruthy();
+  });
+
+  // Review 2026-12-12, round 3, state F: with the documented grant, soc-ai
+  // cannot read the shard count, and before the first write it does not know
+  // whether the grid takes an audit record. The pill read green "connected".
+  it('does not say connected while the audit trail is unknown', async () => {
+    vi.mocked(getHealth).mockResolvedValue({
+      es: { ok: true, detail: 'ok' },
+      llm: { ok: true, detail: 'ok' },
+      so: { ok: true, detail: 'ok' },
+      pcap: null,
+      audit: { ok: false, detail: 'soc-ai has written no audit record since it started.', kind: 'unknown' },
+    });
+    const { getByTitle, getByText } = mount();
+    await flush();
+    const pill = getByTitle('Upstream health');
+    expect(pill.textContent).not.toContain('connected');
+    expect(pill.textContent).not.toContain('down');
+    expect(pill.textContent).toContain('1 unknown');
+    act(() => {
+      pill.click();
+    });
+    const row = getByText('Audit trail').closest('div') as HTMLElement;
+    expect(row.textContent).toContain('unknown');
+    expect(row.textContent).not.toContain('ok');
+  });
+
+  // Walk 2026-12-13, state 4b: after a manual acknowledge that Security Onion
+  // refused, the pill on the same page read green "connected" beside the red
+  // card for up to 60 s. A write answer asks for a new read at once.
+  it('reads health again when a write answers, before its next poll', async () => {
+    const { getByTitle } = mount();
+    await flush();
+    expect(getByTitle('Upstream health').textContent).toContain('connected');
+    vi.mocked(getHealth).mockResolvedValue({
+      es: { ok: true, detail: 'ok' },
+      llm: { ok: true, detail: 'ok' },
+      so: { ok: false, state: 'degraded', kind: 'writes_refused', detail: 'Security Onion did not accept an acknowledge.' },
+      pcap: null,
+    } as never);
+    act(() => emitHealthChanged());
+    await flush();
+    expect(getHealth).toHaveBeenCalledTimes(2);
+    expect(getByTitle('Upstream health').textContent).toContain('1 degraded');
   });
 
   it('still says connected when every upstream is healthy', async () => {
@@ -900,7 +946,7 @@ describe('Topbar clock', () => {
 // Notifications page stated the same items in UTC. Every time of the console
 // is in UTC (owner decision). The age stays in the hover text.
 describe('the time of a bell row', () => {
-  it('states the UTC time in mono, with the age in the hover', async () => {
+  it('states the UTC time in mono, with the age and the local time in the hover', async () => {
     vi.mocked(getNeedsYouCount).mockResolvedValue(needsYou(0));
     vi.mocked(getNotifications).mockResolvedValue([
       { id: 'inv:1', tone: 'accent', title: 'Verdict false_positive: ET INFO X', when: '9h', at: '2026-12-06T00:20:00Z', href: null },
@@ -912,7 +958,7 @@ describe('the time of a bell row', () => {
     const at = screen.getByTestId('notification-at');
     expect(at).toHaveTextContent('2026-12-06 00:20 UTC');
     expect(at.className).toContain('font-mono');
-    expect(at).toHaveAttribute('title', '9h ago');
+    expect(at.getAttribute('title')).toBe(`${ago('2026-12-06T00:20:00Z')}. ${localTitle('2026-12-06T00:20:00Z')}`);
     // NEGATIVE CONTROL: a row with no time keeps its relative age in sans.
     expect(screen.getAllByTestId('notification-at')).toHaveLength(1);
     expect(screen.getByText('2m ago').className).not.toContain('font-mono');

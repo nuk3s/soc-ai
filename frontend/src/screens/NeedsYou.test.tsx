@@ -36,6 +36,7 @@ import {
 } from '../lib/api';
 import { forbiddenWords } from '../test/analystWords';
 import { leadHuntResult, leadRowSentence } from '../lib/leadWords';
+import { withLocalTime } from '../lib/timeRange';
 
 const NOW = new Date('2026-11-14T12:00:00Z');
 
@@ -166,6 +167,33 @@ describe('NeedsYou', () => {
     mount();
     expect(await screen.findByTestId('needs-you-total')).toHaveTextContent('14 decisions wait on you.');
     expect(screen.getByTestId('needs-you-scope')).toHaveTextContent('at any age');
+  });
+
+  // Dogfood 2026-12-16: the plan asks for a header sentence with both
+  // numbers. The header stated the sum only.
+  it('states the threat decisions and the housekeeping decisions in one sentence', async () => {
+    vi.mocked(getNeedsYouItems).mockResolvedValue({
+      ...ITEMS,
+      total: 14,
+      matching: 14,
+      counts_by_type: { campaign: 2, investigation: 2, lead: 1, rule: 0, alert_group: 9 },
+    });
+    mount();
+    expect(await screen.findByTestId('needs-you-total')).toHaveTextContent(
+      '5 threat decisions and 9 housekeeping decisions wait on you.',
+    );
+  });
+
+  it('NEGATIVE CONTROL: a list of one part states the total', async () => {
+    vi.mocked(getNeedsYouItems).mockResolvedValue({
+      ...ITEMS,
+      items: ITEMS.items.filter((i) => i.type !== 'alerts'),
+      total: 5,
+      matching: 5,
+      counts_by_type: { campaign: 2, investigation: 2, lead: 1, rule: 0, alert_group: 0 },
+    });
+    mount();
+    expect(await screen.findByTestId('needs-you-total')).toHaveTextContent(/^5 decisions wait on you\.$/);
   });
 
   it('gives each row its type, a graphic, why it waits, its age and one link', async () => {
@@ -540,7 +568,7 @@ describe('NeedsYou', () => {
     const [row, unknown] = await screen.findAllByTestId('needs-you-item');
     // The time is data, in mono. The hover text names it.
     expect(within(row).getByTestId('needs-you-item-event')).toHaveTextContent('2026-11-14 09:00 UTC');
-    expect(within(row).getByTestId('needs-you-item-event')).toHaveAttribute('title', 'Event 2026-11-14 09:00 UTC');
+    expect(within(row).getByTestId('needs-you-item-event')).toHaveAttribute('title', withLocalTime('Event 2026-11-14 09:00 UTC'));
     expect(within(unknown).getByTestId('needs-you-item-event')).toHaveTextContent('Event time unknown');
   });
 
@@ -563,12 +591,38 @@ describe('NeedsYou', () => {
     const [row, other] = await screen.findAllByTestId('needs-you-item');
     const time = within(row).getByTestId('needs-you-item-event');
     expect(time).toHaveTextContent(/^Last activity2026-11-14 13:19 UTC$/);
-    expect(time).toHaveAttribute('title', 'Last activity 2026-11-14 13:19 UTC');
+    expect(time).toHaveAttribute('title', withLocalTime('Last activity 2026-11-14 13:19 UTC'));
     // The sentence states that nothing is new: normal weight.
     expect(within(row).getByTestId('needs-you-item-new')).not.toHaveClass('font-medium');
     // NEGATIVE CONTROL: an investigation row names its time "Event".
-    expect(within(other).getByTestId('needs-you-item-event')).toHaveAttribute('title', 'Event 2026-11-14 09:00 UTC');
+    expect(within(other).getByTestId('needs-you-item-event')).toHaveAttribute('title', withLocalTime('Event 2026-11-14 09:00 UTC'));
     expect(within(other).getByTestId('needs-you-item-event')).not.toHaveTextContent('Last activity');
+  });
+
+  // Dogfood 2026-12-16: a lead passes the window of the page on its newest
+  // observation, and its row showed the wait from a reopen with no word for
+  // the other time. The row now names the time that the filter reads.
+  it('names the time of a lead row as its newest observation', async () => {
+    const lead: NeedsYouItem = {
+      type: 'lead',
+      id: '9',
+      title: 'Lead 9 on 10.99.0.40',
+      detail: 'Observations: beacon.',
+      since: '2026-12-16T01:00:00Z',
+      eventAt: '2026-10-01T11:58:00Z',
+      href: '/leads/9',
+      stage: null,
+    };
+    vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [lead, PREPARED], total: 2 });
+    mount();
+    const rows = await screen.findAllByTestId('needs-you-item');
+    const row = rows.find((r) => r.textContent?.includes('Lead 9 on 10.99.0.40'))!;
+    const other = rows.find((r) => r !== row)!;
+    const time = within(row).getByTestId('needs-you-item-event');
+    expect(time).toHaveTextContent(/^Newest observation2026-10-01 11:58 UTC$/);
+    expect(time).toHaveAttribute('title', withLocalTime('Newest observation 2026-10-01 11:58 UTC'));
+    // NEGATIVE CONTROL: an investigation row names its time "Event".
+    expect(within(other).getByTestId('needs-you-item-event')).not.toHaveTextContent('Newest observation');
   });
 
   it('shows a direction only when the record holds a source and a target', async () => {
@@ -608,8 +662,9 @@ describe('NeedsYou', () => {
     expect(await within(chip).findByText('2')).toBeInTheDocument();
     expect(screen.getByTestId('needs-you-filter-alerts')).toHaveTextContent('Alert groups9');
     expect(screen.getByTestId('needs-you-filter-lead')).toHaveAttribute('href', '/needs-you?type=lead');
-    // The heading keeps the number of the top bar.
-    expect(screen.getByTestId('needs-you-total')).toHaveTextContent('14 decisions wait on you.');
+    // Review 2 E4: the heading counts the list of the type filter, out of
+    // the number of the top bar. It read the whole queue over a list of 2.
+    expect(screen.getByTestId('needs-you-total').textContent).toBe('2 of 14 items, of the type campaign.');
   });
 
   it('states an empty type in words', async () => {
@@ -808,5 +863,57 @@ describe('the age of a part with one age group', () => {
     ]);
     // NEGATIVE CONTROL: the region keeps the age word as its name.
     expect(screen.getByRole('region', { name: 'Older' })).toBeInTheDocument();
+  });
+});
+
+// Review 2 B4: the row of a true positive beyond its authorization showed no
+// tag. The server sent the fact in the detail, and the row hid it. The row
+// now shows a tag from the authorization of the item.
+describe('the authorization tag of a Needs you row', () => {
+  const TP = {
+    type: 'investigation' as const,
+    id: 'run-jsp',
+    title: 'ET WEB_SERVER JSP Webshell Command Execution',
+    detail: 'Beyond the authorization of the campaign host-a against app-1. 1 recommended action waits.',
+    since: '2026-11-12T09:00:00Z',
+    href: '/investigation/run-jsp',
+    stage: null,
+    verdict: 'true_positive',
+  };
+
+  it('tags a row beyond its authorization and names the authorization in the hover', async () => {
+    vi.mocked(getNeedsYouItems).mockResolvedValue({
+      items: [{ ...TP, authorization: { beyond: true, label: 'the campaign host-a against app-1' } }],
+      total: 1,
+    });
+    mount();
+    const row = (await screen.findAllByTestId('needs-you-item')).find((r) => r.dataset.type === 'investigation')!;
+    const tag = within(row).getByTestId('needs-you-item-beyond');
+    expect(tag).toHaveTextContent('Beyond the authorization');
+    expect(tag).toHaveAttribute(
+      'title',
+      'This investigation is beyond the authorization of the campaign host-a against app-1. The authorization does not cover it.',
+    );
+  });
+
+  it('NEGATIVE CONTROL: a row with no authorization has no tag', async () => {
+    vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [TP], total: 1 });
+    mount();
+    const row = (await screen.findAllByTestId('needs-you-item')).find((r) => r.dataset.type === 'investigation')!;
+    expect(within(row).queryByTestId('needs-you-item-beyond')).toBeNull();
+    expect(within(row).queryByTestId('needs-you-item-authorized')).toBeNull();
+  });
+
+  it('tags a row inside its authorization with the neutral tag Authorized', async () => {
+    vi.mocked(getNeedsYouItems).mockResolvedValue({
+      items: [{ ...TP, authorization: { beyond: false, label: 'Test of app-1' } }],
+      total: 1,
+    });
+    mount();
+    const row = (await screen.findAllByTestId('needs-you-item')).find((r) => r.dataset.type === 'investigation')!;
+    const tag = within(row).getByTestId('needs-you-item-authorized');
+    expect(tag).toHaveTextContent('Authorized');
+    expect(tag).toHaveAttribute('title', 'The authorization of Test of app-1 covers this investigation.');
+    expect(within(row).queryByTestId('needs-you-item-beyond')).toBeNull();
   });
 });

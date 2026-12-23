@@ -24,6 +24,10 @@ Counters / gauges exposed:
   the independent residue gate flagged the sanitized payload. A nonzero
   and climbing value means the cloud second opinion is effectively off
   (the sanitizer and the gate disagree on some recurring shape).
+- ``socai_ack_narrow_misses_total`` — acknowledge writes whose narrow
+  date range matched no alert while the wide range then matched it. A
+  value that climbs means the narrow range of ``ack_alert`` misses on this
+  grid, and each acknowledge pays a search of 365 days.
 - ``socai_tool_calls_total`` (labeled by ``tool``) — per-tool call
   counts, for spotting which read tools are hot or broken.
 - ``socai_llm_tokens_total`` (labeled by ``phase``, ``direction``) —
@@ -55,6 +59,7 @@ class _Metrics:
         self.investigation_fallback_verdicts_total = 0
         self.investigation_zero_tool_verdicts_total = 0
         self.oracle_refusals_total = 0
+        self.ack_narrow_misses_total = 0
         self.tool_calls_total: dict[str, int] = defaultdict(int)
         # (phase, direction) -> tokens
         self.llm_tokens_total: dict[tuple[str, str], int] = defaultdict(int)
@@ -92,6 +97,17 @@ class _Metrics:
         """
         async with self.lock:
             self.oracle_refusals_total += 1
+
+    async def record_ack_narrow_miss(self) -> None:
+        """Increment when the narrow range of an acknowledge missed and the wide range matched.
+
+        Called from :func:`soc_ai.tools.ack_alert.ack_alert`. A fault of the
+        narrow range gives a 400 and a wide write that lands, so no test and no
+        error shows it. The count makes it show on a live grid (Fable review
+        of round 2, lane 2).
+        """
+        async with self.lock:
+            self.ack_narrow_misses_total += 1
 
 
 _GLOBAL = _Metrics()
@@ -160,6 +176,13 @@ def render(version: str) -> str:
     )
     lines.append("# TYPE socai_oracle_refusals_total counter")
     lines.append(f"socai_oracle_refusals_total {m.oracle_refusals_total}")
+
+    lines.append(
+        "# HELP socai_ack_narrow_misses_total "
+        "Acknowledge writes whose narrow date range missed while the wide range matched."
+    )
+    lines.append("# TYPE socai_ack_narrow_misses_total counter")
+    lines.append(f"socai_ack_narrow_misses_total {m.ack_narrow_misses_total}")
 
     lines.append("# HELP socai_tool_calls_total Per-tool call counts.")
     lines.append("# TYPE socai_tool_calls_total counter")

@@ -1,0 +1,4 @@
+{
+  "about": "The state-changing routes that are neither a registered chat action nor an exclusion. Each entry is {\"route\": \"METHOD /path\", \"reason\": \"...\"}. The list can only get shorter: tests/test_chat_action_coverage.py fails on a new entry that the list does not hold and on an entry whose route is covered now. The list must be empty at the production deploy unless the owner accepts a named list.",
+  "deferred": []
+}

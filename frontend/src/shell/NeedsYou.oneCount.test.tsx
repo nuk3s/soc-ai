@@ -102,20 +102,24 @@ describe('One needs-you count on the home page, the badges and the bell', () => 
     const housekeeping = Number(screen.getByTestId('needs-you-count-housekeeping').textContent!.match(/^\d+/)![0]);
     expect(threat + housekeeping).toBe(4);
 
-    // The badges: the total on Needs you, Alerts 1, Investigations 2, Hunts
-    // 1 lead, and the hit on its own grey badge.
-    expect(badge('sidebar-needs-you-total')).toBe(4);
+    // The badges: the threat decisions on Needs you (bulk plan, decision
+    // 41), Alerts 1, Investigations 2 and Hunts 1 lead. The hit shows no
+    // badge: its words are in the hover text of Hunts (review N2).
+    expect(badge('sidebar-needs-you-total')).toBe(3);
+    expect(screen.queryByTestId('sidebar-needs-you-rules')).toBeNull();
     expect(badge('sidebar-needs-you-alerts')).toBe(1);
     expect(badge('sidebar-needs-you-investigations')).toBe(2);
     expect(badge('sidebar-needs-you')).toBe(1);
-    expect(badge('sidebar-review-hits')).toBe(1);
+    expect(screen.queryByTestId('sidebar-review-hits')).toBeNull();
+    expect(screen.getByText('Hunts').closest('a')!.getAttribute('title')).toBe('Hunts. 1 shadow hit to review.');
 
-    // The bell: the badge and the panel state the same decision count. The
-    // panel states it once, in the block of the parts. The header states
-    // the other rows (walk 2 2026-12-06, shell-w7).
-    await waitFor(() => expect(screen.getByTestId('notif-badge').textContent).toBe('4'));
+    // The bell: the badge states the threat decisions, as the sidebar does.
+    // The heading of the panel states the same number. The block of the
+    // parts names each part, the housekeeping too. The header states the
+    // other rows (walk 2 2026-12-06, shell-w7; integration 2026-12-15).
+    await waitFor(() => expect(screen.getByTestId('notif-badge').textContent).toBe('3'));
     act(() => screen.getByRole('button', { name: /^Notifications/ }).click());
-    expect(screen.getByTestId('needs-you-page-link').textContent).toBe('Needs you4');
+    expect(screen.getByTestId('needs-you-page-link').textContent).toBe('Needs you3');
     expect(screen.getByTestId('notif-summary').textContent).toBe('1 notification');
     expect(screen.getByTestId('needs-you-review').textContent).toBe('1 shadow hit to review, all unread');
 
@@ -180,7 +184,8 @@ describe('One needs-you count on the home page, the badges and the bell', () => 
     await waitFor(() => expect(screen.getByTestId('needs-you-total').textContent).toBe('0 decisions wait on you.'));
     expect(screen.queryByTestId('notif-badge')).toBeNull();
     expect(screen.queryByTestId('sidebar-needs-you')).toBeNull();
-    expect(badge('sidebar-review-hits')).toBe(236);
+    expect(screen.queryByTestId('sidebar-review-hits')).toBeNull();
+    expect(screen.getByText('Hunts').closest('a')!.getAttribute('title')).toBe('Hunts. 236 shadow hits to review.');
     expect(screen.getByRole('button', { name: /^Notifications/ }).getAttribute('aria-label')).toBe(
       'Notifications. 236 shadow hits to review',
     );

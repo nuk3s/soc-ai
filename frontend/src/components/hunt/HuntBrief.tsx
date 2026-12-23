@@ -33,6 +33,7 @@ import {
   objectiveHasMore,
   outcomeChipLabel,
   runningLine,
+  showObservationsLabel,
   splitSupportLine,
   supportLine,
   whyContent,
@@ -41,6 +42,7 @@ import {
 } from '../../lib/huntBrief';
 import { type HuntOutcomeKey, outcomeLabel, outcomeMeta } from '../../lib/labels';
 import { leadWaitSentence, verdictToDecide } from '../../lib/leadWords';
+import { useDemo } from '../../lib/demo';
 import { CHIP_LEAD, DISPOSITION_TITLE } from '../../lib/tooltips';
 import type { HuntDetailData } from '../../lib/types';
 import { ConfidenceRing } from '../ConfidenceRing';
@@ -52,6 +54,7 @@ import { Button } from '../ui/Button';
 import { StateChip, stateTone } from '../ui/Chip';
 import { ToolText } from '../ToolText';
 import { NavArrow } from '../ui/NavArrow';
+import { TimeText } from '../TimeText';
 
 /** A long title steps down to the lead role, so a paragraph-length objective
  *  reads as text and not as a wall of headline type. Brief holds the rule. */
@@ -59,10 +62,11 @@ export { LONG_TITLE_CHARS } from '../ui/Brief';
 
 /** The sentence of the state of a lead that waits on no decision of this
  *  page: the words of the lead page (lib/leadWords.ts leadWaitSentence). */
-export function leadStateLine(lead: LeadDetail): string {
+export function leadStateLine(lead: LeadDetail, demo = false): string {
   return leadWaitSentence({
     state: leadState(lead),
     queued: huntQueued(lead),
+    demo,
     verdictToDecide: Boolean(verdictToDecide(lead)),
     closedBySocAi: closedByHunt(lead) || closedOnVerdicts(lead),
     campaignTitle: heldByCampaign(lead) ? lead.campaign?.title : null,
@@ -267,7 +271,6 @@ function Why({ data, why }: { data: HuntDetailData; why: WhyContent }) {
   // behind a closed fold, so the answer of the hunt is in the first screen
   // (review 2026-12-05, hunt-10).
   const obs = why.type === 'lead' && why.observations.length > 0 ? why : null;
-  const obsCount = obs ? obs.observations.length : 0;
   return (
     <BriefSection label="Why soc-ai hunted" testId="hunt-why">
       <WhyBody why={why} campaign={data.campaign} />
@@ -280,11 +283,7 @@ function Why({ data, why }: { data: HuntDetailData; why: WhyContent }) {
               testId="hunt-observations-toggle"
               icon={<ChevronRight size={13} className={`flex-none text-faint transition-transform duration-120 ${obsOpen ? 'rotate-90' : ''}`} />}
             >
-              {obsOpen
-                ? 'Hide the observations'
-                : obsCount === 1
-                  ? 'Show the observation'
-                  : `Show the ${obsCount} observations`}
+              {obsOpen ? 'Hide the observations' : showObservationsLabel(obs.observations.length, obs.total)}
             </FoldToggle>
           )}
           {more && (
@@ -577,12 +576,14 @@ function briefLines({
   lead,
   outcome,
   hasLeadDecision,
+  demo = false,
 }: {
   data: HuntDetailData;
   flow: FlowStep[];
   lead: LeadDetail | null;
   outcome: HuntOutcomeKey | null;
   hasLeadDecision: boolean;
+  demo?: boolean;
 }) {
   const running = data.status === 'running';
   const terminal = !running && data.status !== 'investigating';
@@ -591,7 +592,7 @@ function briefLines({
     findings: data.findings as FlowFinding[],
     flow,
     leadDecision: hasLeadDecision,
-    leadState: terminal && lead && !hasLeadDecision ? leadStateLine(lead) : null,
+    leadState: terminal && lead && !hasLeadDecision ? leadStateLine(lead, demo) : null,
     outcome,
     leadClosed: terminal && !hasLeadDecision && leadIsClosed(lead),
   });
@@ -617,10 +618,11 @@ export function HuntBrief({
   leadDecision,
   huntAgain,
 }: HuntBriefProps) {
+  const demo = useDemo();
   const running = data.status === 'running';
   const why = whyContent(data, leadId, lead, title);
   const meta = huntMetaParts({ ...data, leadId: leadId ?? data.leadId });
-  const lines = briefLines({ data, flow, lead, outcome, hasLeadDecision: leadDecision != null });
+  const lines = briefLines({ data, flow, lead, outcome, hasLeadDecision: leadDecision != null, demo });
   const waits = lines.some(lineWaits);
   // The rail follows the chip: a hunt whose answer sets the chip has no red
   // rail (finding hunt-1). A confirmed threat keeps the red rail (H8).
@@ -640,7 +642,7 @@ export function HuntBrief({
         <Fragment key={i}>
           {i > 0 && <span className="text-ghost">{' · '}</span>}
           {p.label && `${p.label} `}
-          <span className={p.mono ? 'whitespace-nowrap font-mono text-text-2' : 'text-text-2'}>{p.value}</span>
+          <span className={p.mono ? 'whitespace-nowrap font-mono text-text-2' : 'text-text-2'}><TimeText text={p.value} /></span>
         </Fragment>
       ))}
       chips={chips}

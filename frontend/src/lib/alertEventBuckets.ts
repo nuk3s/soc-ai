@@ -22,6 +22,8 @@ const keyOf = (ev: AlertEvent): string =>
     ev.src, ev.dst, ev.port ?? '', ev.sev ?? '', ev.host, ev.hostIp ?? '',
     ev.investigated ? 'direct' : ev.inheritedReason ? 'inherited' : 'none',
     ev.invId ?? '',
+    // The line of a held alert is a part of the row.
+    ev.holdNote ?? '',
   ].join('|');
 
 /**

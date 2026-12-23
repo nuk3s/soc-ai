@@ -172,9 +172,10 @@ beforeEach(() => {
     blocklists_refreshed: null,
     blocklist_files: 0,
   });
-  // The operator panels. A session that is no admin, with each check green:
-  // the admin detail read never fires.
-  vi.mocked(getMe).mockReset().mockResolvedValue({ username: 'ana', role: 'analyst', status: '' });
+  // The operator panels. An admin, with each check green: the admin detail
+  // read never fires. The console sends the other admin reads for an admin
+  // only (cloud review 1, D2), so the count of each read needs this role.
+  vi.mocked(getMe).mockReset().mockResolvedValue({ username: 'ana', role: 'admin', status: '' });
   vi.mocked(getPreflight)
     .mockReset()
     .mockResolvedValue({ status: 'green', failing: 0, warned: 0, checked_at: '2026-11-22T00:00:00+00:00' });

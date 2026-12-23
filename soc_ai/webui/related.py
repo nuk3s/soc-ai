@@ -1054,15 +1054,8 @@ def _iso(value: datetime | None) -> str | None:
     return iso(value)
 
 
-def _lead_title(lead: Lead) -> str:
-    entities = [
-        str(e[1]) for e in (lead.entities_json or []) if isinstance(e, list | tuple) and len(e) == 2
-    ]
-    return f"Lead {lead.id} on {', '.join(entities) or 'an entity'}"
-
-
 async def _hunt_labels(
-    db: AsyncSession, hunt_ids: Sequence[str]
+    db: AsyncSession, hunt_ids: Sequence[str], settings: Any = None
 ) -> dict[str, tuple[str, str | None]]:
     """The title and the outcome label of each hunt, in the words of the hunt list."""
     from soc_ai.api.webui import routes_hunts  # noqa: PLC0415 - cycle
@@ -1073,6 +1066,11 @@ async def _hunt_labels(
     for part in _chunks(sorted(set(hunt_ids))):
         rows += list((await db.scalars(select(Hunt).where(Hunt.id.in_(part)))).all())
     verdicts = await hunt_svc.finding_verdicts(db, [h.id for h in rows]) if rows else {}
+    names = await routes_hunts.host_names_for(
+        db,
+        [hunt.objective or "" for hunt in rows],
+        min_confidence=routes_hunts.title_confidence(settings),
+    )
     out: dict[str, tuple[str, str | None]] = {}
     for hunt in rows:
         counts = verdicts.get(hunt.id)
@@ -1082,20 +1080,26 @@ async def _hunt_labels(
         except Exception:  # a malformed stored report costs the words, not the row
             _LOGGER.warning("related: the outcome of hunt %s did not read", hunt.id, exc_info=True)
             words = ""
-        title = routes_hunts.objective_headline(hunt.objective or "") or str(hunt.id)
+        title = routes_hunts.objective_headline(hunt.objective or "", names) or str(hunt.id)
         out[str(hunt.id)] = (title, words or None)
     return out
 
 
 async def _lead_labels(
-    db: AsyncSession, reader: _Reader, lead_ids: Sequence[int]
+    db: AsyncSession, reader: _Reader, lead_ids: Sequence[int], settings: Any = None
 ) -> dict[int, tuple[str, str | None, datetime | None]]:
-    """The title, the outcome label and the newest document time of each lead."""
+    """The title, the outcome label and the newest document time of each lead.
+
+    The title is the one of the lead page (:func:`soc_ai.store.leads.lead_titles`).
+    The list named the address alone while the lead page named the machine.
+    """
     from soc_ai.api.webui import routes_hunts  # noqa: PLC0415 - cycle
+    from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
 
     await reader.load_leads(lead_ids)
     held = [reader.leads[i] for i in sorted(set(lead_ids)) if i in reader.leads]
     ends = await routes_hunts.lead_end_labels(db, held) if held else {}
+    titles = await leads_store.lead_titles(db, held, settings) if held else {}
     newest: dict[int, datetime] = {}
     for part in _chunks([int(lead.id) for lead in held]):
         rows = await db.execute(
@@ -1106,7 +1110,7 @@ async def _lead_labels(
         newest.update({int(i): at for i, at in rows.all() if at is not None})
     return {
         int(lead.id): (
-            _lead_title(lead),
+            titles[int(lead.id)],
             ends.get(int(lead.id)) or _LEAD_OPEN_WORDS.get(str(lead.status or "")),
             newest.get(int(lead.id)),
         )
@@ -1184,12 +1188,16 @@ def _verdicts(reader: _Reader, found: _Found, subject: _Run | None) -> list[str]
 
 
 async def _outputs(
-    db: AsyncSession, reader: _Reader, found: Mapping[str, _Found], own: Mapping[str, _Run]
+    db: AsyncSession,
+    reader: _Reader,
+    found: Mapping[str, _Found],
+    own: Mapping[str, _Run],
+    settings: Any = None,
 ) -> dict[str, RelatedOut]:
     links = [link for f in found.values() for link in f.links.values()]
-    hunts = await _hunt_labels(db, [link.id for link in links if link.type == TYPE_HUNT])
+    hunts = await _hunt_labels(db, [link.id for link in links if link.type == TYPE_HUNT], settings)
     leads = await _lead_labels(
-        db, reader, [int(link.id) for link in links if link.type == TYPE_LEAD]
+        db, reader, [int(link.id) for link in links if link.type == TYPE_LEAD], settings
     )
     out: dict[str, RelatedOut] = {}
     for key, f in found.items():
@@ -1213,15 +1221,20 @@ async def _outputs(
 # ── The entry points ──────────────────────────────────────────────────────
 
 
-async def related_for_runs(db: AsyncSession, run_ids: Sequence[str]) -> dict[str, RelatedOut]:
-    """The related objects of each investigation, in one batch read."""
+async def related_for_runs(
+    db: AsyncSession, run_ids: Sequence[str], settings: Any = None
+) -> dict[str, RelatedOut]:
+    """The related objects of each investigation, in one batch read.
+
+    ``settings`` holds the confidence floor of the host names in the titles.
+    """
     subjects = await _runs_by_id(db, run_ids, real=False)
     walk = _Walk(db, list(subjects.values()))
     await walk.run()
-    return await _outputs(db, walk.reader, walk.found, subjects)
+    return await _outputs(db, walk.reader, walk.found, subjects, settings)
 
 
-async def related_for_lead(db: AsyncSession, lead_id: int) -> RelatedOut:
+async def related_for_lead(db: AsyncSession, lead_id: int, settings: Any = None) -> RelatedOut:
     """The related objects of one lead: its hunts, their findings, its investigations."""
     reader = _Reader(db)
     await reader.build_stars([lead_id], observations=True)
@@ -1239,10 +1252,10 @@ async def related_for_lead(db: AsyncSession, lead_id: int) -> RelatedOut:
         for run_id, what in star.observations.items():
             sentence = f"The lead holds an observation of the {what}."
             found.add(TYPE_INVESTIGATION, run_id, OBSERVATION_OF_LEAD, sentence)
-    return (await _outputs(db, reader, {"lead": found}, {}))["lead"]
+    return (await _outputs(db, reader, {"lead": found}, {}, settings))["lead"]
 
 
-async def related_for_hunt(db: AsyncSession, hunt_id: str) -> RelatedOut:
+async def related_for_hunt(db: AsyncSession, hunt_id: str, settings: Any = None) -> RelatedOut:
     """The related objects of one hunt.
 
     A lead hunt answers one lead: the lead, its other hunts, the findings and
@@ -1276,7 +1289,7 @@ async def related_for_hunt(db: AsyncSession, hunt_id: str) -> RelatedOut:
             reader.runs[run.id] = run
             sentence = f"Finding {_finding_label(ordinal)} of this hunt cites the alert."
             found.add(TYPE_INVESTIGATION, run.id, CITED_ALERT, sentence)
-    return (await _outputs(db, reader, {"hunt": found}, {}))["hunt"]
+    return (await _outputs(db, reader, {"hunt": found}, {}, settings))["hunt"]
 
 
 async def _guarded[T](what: str, read: Callable[[], Awaitable[T]]) -> T | None:
@@ -1288,32 +1301,38 @@ async def _guarded[T](what: str, read: Callable[[], Awaitable[T]]) -> T | None:
         return None
 
 
-async def for_investigation(sessionmaker: SessionMaker, run_id: str) -> RelatedOut | None:
+async def for_investigation(
+    sessionmaker: SessionMaker, run_id: str, settings: Any = None
+) -> RelatedOut | None:
     """The related objects of one investigation, on a session of its own. None on a failure."""
 
     async def read() -> RelatedOut:
         async with sessionmaker() as db:
-            return (await related_for_runs(db, [run_id])).get(run_id, RelatedOut())
+            return (await related_for_runs(db, [run_id], settings)).get(run_id, RelatedOut())
 
     return await _guarded(f"investigation {run_id}", read)
 
 
-async def for_lead(sessionmaker: SessionMaker, lead_id: int) -> RelatedOut | None:
+async def for_lead(
+    sessionmaker: SessionMaker, lead_id: int, settings: Any = None
+) -> RelatedOut | None:
     """The related objects of one lead, on a session of its own. None on a failure."""
 
     async def read() -> RelatedOut:
         async with sessionmaker() as db:
-            return await related_for_lead(db, lead_id)
+            return await related_for_lead(db, lead_id, settings)
 
     return await _guarded(f"lead {lead_id}", read)
 
 
-async def for_hunt(sessionmaker: SessionMaker, hunt_id: str) -> RelatedOut | None:
+async def for_hunt(
+    sessionmaker: SessionMaker, hunt_id: str, settings: Any = None
+) -> RelatedOut | None:
     """The related objects of one hunt, on a session of its own. None on a failure."""
 
     async def read() -> RelatedOut:
         async with sessionmaker() as db:
-            return await related_for_hunt(db, hunt_id)
+            return await related_for_hunt(db, hunt_id, settings)
 
     return await _guarded(f"hunt {hunt_id}", read)
 

@@ -1,30 +1,82 @@
-import { Suspense, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react';
 import { RefreshCw, X } from 'lucide-react';
 import { Outlet, useLocation } from 'react-router-dom';
-import { AskPanel } from '../components/AskPanel';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { ShellFlowDrawer } from '../components/HowThisFlows';
+import {
+  SelectionBarProvider,
+  SelectionBarReserve,
+  SelectionBarSlot,
+  useSelectionBarHeight,
+} from '../components/SelectionBar';
 import { RouteFallback } from '../components/States';
 import { ChatProvider, useChat } from '../lib/chatScope';
-import { DEMO_BANNER_H, DemoBanner, DemoProvider, useDemoStatus } from '../lib/demo';
+import { DemoBanner, DemoProvider, useDemoStatus } from '../lib/demo';
 import { NeedsYouProvider } from '../lib/needsYou';
 import { SystemStateProvider } from '../lib/systemState';
-import { ToastProvider } from '../lib/toast';
+import { ToastProvider, ToastReserve } from '../lib/toast';
 import { isMachineKey } from '../lib/hostDossier';
 import { useTabTitle } from '../lib/useTabTitle';
 import { useUpdateCheck } from '../lib/useUpdateCheck';
 import { TourProvider } from '../tours/TourProvider';
-import { CommandPalette } from './CommandPalette';
 import { GeneratedPasswordBanner } from './GeneratedPasswordBanner';
 import { crumbFor } from './pages';
 import { useGoKeys } from './pageKeys';
 import { PreviousPageTracker } from './PreviousPageTracker';
 import { ShortcutSheet } from './ShortcutSheet';
 import { SessionProvider, useSession } from './Session';
-import { useOptionalShell } from './ShellContext';
+import { useOptionalShell, useShell } from './ShellContext';
 import { Sidebar } from './Sidebar';
 import { Topbar } from './Topbar';
 import { Button } from '../components/ui/Button';
+
+// The command palette and the Ask soc-ai panel load on first use, so their
+// code stays out of the entry chunk (review 1, C4, src/lib/entryBudget.ts).
+const CommandPalette = lazy(() => import('./CommandPalette').then((m) => ({ default: m.CommandPalette })));
+const AskPanel = lazy(() => import('../components/AskPanel').then((m) => ({ default: m.AskPanel })));
+
+/** The keys that open the command palette before its code is loaded: Ctrl K,
+ *  Cmd K and "/" outside a text field. The first open loads the palette, and
+ *  the palette then keeps its own keys. */
+export function LazyCommandPalette() {
+  const { paletteOpen, openPalette } = useShell();
+  const [wanted, setWanted] = useState(false);
+  useEffect(() => {
+    if (paletteOpen) setWanted(true);
+  }, [paletteOpen]);
+  useEffect(() => {
+    if (wanted) return;
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      const tag = (e.target as HTMLElement | null)?.tagName ?? '';
+      const onLogin = window.location.hash.includes('login') || window.location.pathname.includes('login');
+      if ((mod && (e.key === 'k' || e.key === 'K')) || (e.key === '/' && !/INPUT|TEXTAREA/.test(tag) && !onLogin)) {
+        e.preventDefault();
+        openPalette();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [wanted, openPalette]);
+  if (!wanted) return null;
+  return (
+    <Suspense fallback={null}>
+      <CommandPalette />
+    </Suspense>
+  );
+}
+
+/** The Ask soc-ai panel, loaded on its first open. A closed panel loads no
+ *  code and sends no request. */
+function LazyAskPanel() {
+  const open = useChat()?.open ?? false;
+  if (!open) return null;
+  return (
+    <Suspense fallback={null}>
+      <AskPanel />
+    </Suspense>
+  );
+}
 
 /** The routed screen, held back until /me answers. A screen's own reads are
  *  protected endpoints too, so an unauthenticated visit must not mount it. */
@@ -139,6 +191,43 @@ function SkipToPage() {
   );
 }
 
+/** Deploy-under-open-tab notice (useUpdateCheck): persistent but
+ *  non-blocking, styled after the Dashboard connection banner. It sits
+ *  under the Ask soc-ai panel (z-45), which would otherwise lose its Send
+ *  button under the notice. It sits above the bulk bar at the bottom of the
+ *  window, so it covers no control of the bar. */
+function UpdateNotice({ onDismiss }: { onDismiss: () => void }) {
+  const bar = useSelectionBarHeight();
+  return (
+    <div
+      role="status"
+      style={{ bottom: `calc(1rem + ${bar}px)` }}
+      className="fixed right-4 z-[44] flex max-w-[360px] items-start gap-2.5 rounded-panel border border-border-strong bg-surface-card px-4 py-3 text-body shadow-drawer"
+    >
+      <span className="mt-px flex flex-shrink-0 text-accent">
+        <RefreshCw size={15} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="font-semibold text-text-2">soc-ai was updated</div>
+        <div className="mt-0.5 text-meta leading-[1.5] text-dim">
+          Reload for the latest version.
+        </div>
+        <Button variant="primary" size="sm" onClick={() => window.location.reload()} className="mt-2">
+          Reload
+        </Button>
+      </div>
+      <Button
+        variant="quiet"
+        size="sm"
+        onClick={onDismiss}
+        aria-label="Dismiss"
+        icon={<X size={14} />}
+        className="-mr-1.5 -mt-1 px-1.5"
+      />
+    </div>
+  );
+}
+
 /** The global authenticated shell: sidebar + topbar + scrolling content. */
 export function AppShell() {
   const update = useUpdateCheck();
@@ -153,13 +242,18 @@ export function AppShell() {
       {/* The tours: the welcome tour, the page tours and the "?" menu that
           opens them. Inside the session, so the state read waits for /me. */}
       <TourProvider>
+      {/* The window is a column: the demo banner, then the row of the
+          shell. The banner grows with its text on a narrow window, and the
+          row takes the rest. A fixed 36 px cut the second line of the banner
+          under 900 px (review G3). */}
+      <div data-testid="shell-frame" className="flex h-screen flex-col overflow-hidden">
       {/* Demo honesty banner: pinned above the shell on EVERY screen, never
           dismissible. Absent (and the DOM untouched) outside demo mode. */}
       {demo && <DemoBanner />}
-      <div
-        className="flex h-screen overflow-hidden"
-        style={demo ? { height: `calc(100vh - ${DEMO_BANNER_H}px)` } : undefined}
-      >
+      {/* The slot of the one bulk bar, at the end of the column of the page.
+          The toast and the notice of an update read its height. */}
+      <SelectionBarProvider>
+      <div className="flex min-h-0 flex-1 overflow-hidden">
         <ShellTabTitle />
         <ShellGoKeys />
         <SkipToPage />
@@ -187,46 +281,29 @@ export function AppShell() {
                 <GatedOutlet />
               </ErrorBoundary>
             </Suspense>
+            {/* The space that keeps each row in place when the bulk bar
+                closes at the end of a list (SelectionBar). */}
+            <SelectionBarReserve />
           </main>
+          {/* The band of a toast that does not close by itself, such as a
+              failed write. The page ends above it, so the toast covers no
+              row action (walk 2026-12-13, 1d). */}
+          <ToastReserve />
+          {/* The one bulk bar of a list with a selection, at the bottom of
+              the window. It is in the flow of the column, so the page ends
+              above it and a tick moves no row (bulk-chat round 2). */}
+          <SelectionBarSlot />
         </ShellColumn>
         {/* The one chat. Every page opens it from the top bar. */}
-        <AskPanel />
-        <CommandPalette />
+        <LazyAskPanel />
+        <LazyCommandPalette />
         <ShortcutSheet />
         {/* How this flows, over the page that holds the link. */}
         <ShellFlowDrawer />
         <PreviousPageTracker />
-        {/* Deploy-under-open-tab notice (useUpdateCheck): persistent but
-            non-blocking, styled after the Dashboard connection banner. It
-            sits under the Ask soc-ai panel (z-45), which would otherwise
-            lose its Send button under the notice. */}
-        {update.stale && (
-          <div
-            role="status"
-            className="fixed bottom-4 right-4 z-[44] flex max-w-[360px] items-start gap-2.5 rounded-panel border border-border-strong bg-surface-card px-4 py-3 text-body shadow-drawer"
-          >
-            <span className="mt-px flex flex-shrink-0 text-accent">
-              <RefreshCw size={15} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="font-semibold text-text-2">soc-ai was updated</div>
-              <div className="mt-0.5 text-meta leading-[1.5] text-dim">
-                Reload for the latest version.
-              </div>
-              <Button variant="primary" size="sm" onClick={() => window.location.reload()} className="mt-2">
-                Reload
-              </Button>
-            </div>
-            <Button
-              variant="quiet"
-              size="sm"
-              onClick={update.dismiss}
-              aria-label="Dismiss"
-              icon={<X size={14} />}
-              className="-mr-1.5 -mt-1 px-1.5"
-            />
-          </div>
-        )}
+        {update.stale && <UpdateNotice onDismiss={update.dismiss} />}
+      </div>
+      </SelectionBarProvider>
       </div>
       </TourProvider>
       </SessionChat>

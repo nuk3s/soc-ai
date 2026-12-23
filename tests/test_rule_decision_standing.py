@@ -14,6 +14,7 @@ reach. The Security Onion write is a fake, and the data is synthetic.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -92,6 +93,7 @@ async def auto_ack(
     citations: list[str] | None = None,
     investigated: bool = True,
     oracle_dissent: bool = False,
+    ioc_indicators: Sequence[str] | None = (),
 ) -> tuple[Any, AsyncMock]:
     target = alert or exploit_alert()
     report = TriageReport(
@@ -113,6 +115,7 @@ async def auto_ack(
             audit_ev=audit,
             investigated=investigated,
             oracle_dissent=oracle_dissent,
+            ioc_indicators=ioc_indicators,
         )
     return result, write
 
@@ -164,6 +167,8 @@ async def test_the_decision_of_another_rule_lifts_nothing(settings_kratos: Setti
         ({"investigated": False}, "no_investigation"),
         ({"citations": []}, "uncited"),
         ({"oracle_dissent": True}, "oracle_dissent"),
+        # The feed hold is its own check, outside the high-stakes guard.
+        ({"ioc_indicators": None}, "ioc_unread"),
     ],
 )
 @pytest.mark.asyncio
@@ -179,6 +184,39 @@ async def test_every_other_guard_still_holds_under_a_standing_decision(
     write.assert_not_awaited()
     assert result.kind == "auto_ack_skipped"
     assert result.payload["reason"] == reason
+
+
+@pytest.mark.parametrize("listed", [True, False])
+@pytest.mark.asyncio
+async def test_a_listed_destination_address_holds_under_a_standing_decision(
+    settings_kratos: Settings, listed: bool
+) -> None:
+    """The enrichment of the alert finds the hit. An address on no blocklist is
+    the control: the decision lifts high_stakes, and the write goes out."""
+    from soc_ai.agent.orchestrator import _ioc_indicators
+    from soc_ai.tools.enrichment import enrich_ip
+    from soc_ai.tools.get_alert_context import EnrichedAlertContext
+
+    maker = await maker_for(settings_kratos)
+    await standing(maker)
+    alert = exploit_alert()
+    alert.destination_ip = DEST
+    record = await enrich_ip(
+        DEST, settings=settings_kratos, blocklist=_listed_destination() if listed else None
+    )
+    context = EnrichedAlertContext(alert=alert, enrichments={DEST: record})
+
+    result, write = await auto_ack(
+        ctx_for(settings_kratos, maker), alert=alert, ioc_indicators=_ioc_indicators(context)
+    )
+
+    if not listed:
+        write.assert_awaited_once()
+        assert result.kind == "auto_ack"
+        return
+    write.assert_not_awaited()
+    assert result.payload["reason"] == "ioc_hit"
+    assert result.payload["indicators"] == [DEST]
 
 
 @pytest.mark.asyncio
@@ -384,3 +422,96 @@ def test_the_fan_out_keeps_the_hold_with_no_decision_for_the_rule(
 
     write.assert_not_awaited()
     assert status.inherited_refused == {"high_stakes": 1}
+
+
+DEST = "203.0.113.5"  # the destination address of _hit
+
+
+def _listed_destination() -> Any:
+    from soc_ai.enrichment.blocklists import BlocklistDB, BlocklistHit
+
+    hit = BlocklistHit(indicator=DEST, indicator_type="ip", source="test", tags=())
+    return BlocklistDB(ips={DEST: [hit]}, loaded_sources=["test"])
+
+
+@pytest.mark.parametrize("trigger", ["scheduler", "analyst_press"])
+@pytest.mark.parametrize(
+    ("record", "listed", "reason"),
+    [
+        # The investigation that the alert inherits from recorded the hit.
+        ({"blocklist_hits": [{"indicator": DEST, "source": "test"}]}, False, "ioc_hit"),
+        # That investigation did not read the address, and a local feed lists it.
+        (None, True, "ioc_hit"),
+        # That investigation read the address with no hit, and a feed listed it later.
+        ({"blocklist_hits": [], "misp_hits": []}, True, "ioc_hit"),
+        # The lookup of that investigation failed.
+        ({"errors": ["misp lookup failed: timeout"]}, False, "ioc_unread"),
+        # Control: a clean record. The decision lifts high_stakes and the write goes out.
+        ({"blocklist_hits": [], "misp_hits": []}, False, None),
+    ],
+)
+def test_a_standing_decision_does_not_lift_the_feed_hold_in_a_sweep(
+    at_settings: Settings,  # noqa: F811
+    trigger: str,
+    record: dict[str, Any] | None,
+    listed: bool,
+    reason: str | None,
+) -> None:
+    """The scheduled sweep and the press of an analyst use one worker."""
+    from soc_ai.webui import autotriage as at
+
+    es = AsyncMock()
+    es.search.return_value = {
+        "took": 1,
+        "hits": {"total": {"value": 1, "relation": "eq"}, "hits": [_hit("ev-sib")]},
+    }
+    state = _FakeState(at_settings, es)
+    source = _seed_investigation(at_settings, rule_name=RULE, alert_es_id="src-ev")
+    autotriage_tests.TestInheritedFpAutoAck._grounded_source(at_settings, source)
+
+    async def _record() -> None:
+        async with state.db_sessionmaker() as db:
+            enrichments = {} if record is None else {DEST: record}
+            await inv_svc.add_event(
+                db, source, "enriched_alert_context", {"enrichments": enrichments}
+            )
+            await db.commit()
+
+    asyncio.run(_record())
+    asyncio.run(standing(state.db_sessionmaker))
+    ctx = SimpleNamespace(
+        auth=AsyncMock(),
+        settings=at_settings,
+        audit=Audit(),
+        blocklist=_listed_destination() if listed else None,
+        misp=None,
+    )
+    write = AsyncMock(return_value=({"ok": True}, None))
+    with (
+        patch("soc_ai.tools.write_exec.execute_write_tool", write),
+        patch.object(at, "ctx_from_state", return_value=ctx),
+    ):
+        asyncio.run(
+            at.run_auto_triage(
+                state,
+                targets=[],
+                started_by="auto-triage:analyst1" if trigger == "analyst_press" else "scheduler",
+                inherited_acks=[
+                    at.InheritedAck(
+                        alert_es_id="ev-sib",
+                        rule_name=RULE,
+                        inherited_from=source,
+                        confidence=0.9,
+                    )
+                ],
+                ends_write_pause=trigger == "scheduler",
+            )
+        )
+
+    status = at.get_status(state)
+    if reason is None:
+        write.assert_awaited_once()
+        assert status.inherited_refused == {}
+    else:
+        write.assert_not_awaited()
+        assert status.inherited_refused == {reason: 1}

@@ -123,8 +123,12 @@ describe('campaign rows of the notifications', () => {
     expect(action).toHaveAttribute('data-stage', 'action');
     expect(action.style.borderColor).toBe(ACTION_COLOR);
     expect(action.getAttribute('title')).toBe('Stage reached: Action on the target');
+    // Two neighbour stages differ by 1.4 to 1 on the orange ramp, so the mark
+    // states the stage in words too (review 2, G4).
+    expect(action).toHaveTextContent('Campaign · Action on the target');
     // A campaign with no proven stage wears the color of no stage.
     expect(none).toHaveAttribute('data-stage', 'none');
+    expect(none.querySelector('[data-testid="notification-campaign-stage"]')).toBeNull();
     expect(none.getAttribute('title')).toBe('No proven stage');
     // NEGATIVE CONTROL. An older server sends no stage: the mark stays neutral.
     expect(older.hasAttribute('data-stage')).toBe(false);

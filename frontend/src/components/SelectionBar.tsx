@@ -1,0 +1,349 @@
+// The one bulk bar at the bottom of the window (bulk-chat round 2, lane 4).
+//
+// A list with a selection showed a strip and a bulk bar above its rows. On
+// Investigations and Alerts the strip took its own row, so the first tick
+// moved each row down about 115 px and the next check box was no longer
+// under the pointer. On Hunts the strip lay over the head row, and under
+// 1024 px it wrapped over the first row and its check box (recheck
+// 2026-12-16, finding 15). Each fix of one fault made the other.
+//
+// The shell now holds one slot at the end of the column of the page, under
+// the scrolling content (AppShell). The bar of a page goes to that slot
+// through a portal. The slot is in the flow of the column, so the page ends
+// above the bar: a tick adds no row to the page, the last row scrolls clear
+// of the bar, and the bar covers no row. A Tab after the last control of the
+// page reaches the bar. The toast reads the height of the slot and sits
+// above the bar.
+//
+// A page outside the shell, such as a component in a unit test, has no slot.
+// The bar then renders in place.
+
+import {
+  Component,
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type ReactNode,
+  type RefObject,
+} from 'react';
+import { createPortal } from 'react-dom';
+import { useLocation } from 'react-router-dom';
+import { useChat } from '../lib/chatScope';
+import { useToast } from '../lib/toast';
+import { useOptionalShell } from '../shell/ShellContext';
+
+/** The id of the scrolling content of the shell (AppShell MAIN_CONTENT_ID).
+ *  The focus goes there when the bar closes under it. */
+const PAGE_ID = 'main-content';
+
+interface SlotState {
+  slot: HTMLElement | null;
+  height: number;
+  setSlot: (el: HTMLElement | null) => void;
+  setHeight: (px: number) => void;
+  /** The space at the end of the page (SelectionBarReserve). */
+  reserve: MutableRefObject<HTMLDivElement | null>;
+}
+
+const SlotCtx = createContext<SlotState | null>(null);
+
+/** Holds the slot of the bar and its height. The shell wraps the column of
+ *  the page with it, inside the toast provider. */
+export function SelectionBarProvider({ children }: { children: ReactNode }) {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const [height, setHeight] = useState(0);
+  const reserve = useRef<HTMLDivElement | null>(null);
+  const { reserveBottom } = useToast();
+  useEffect(() => {
+    reserveBottom(height);
+  }, [height, reserveBottom]);
+  const value = useMemo(() => ({ slot, height, setSlot, setHeight, reserve }), [slot, height]);
+  return <SlotCtx.Provider value={value}>{children}</SlotCtx.Provider>;
+}
+
+/** The slot at the end of the column of the page. It has no height while
+ *  no bar is open. While the Ask soc-ai panel is open and lies over the
+ *  page, the slot ends at the left edge of the panel (the rules
+ *  .selection-bar-slot[data-beside-ask] of index.css), so each control of
+ *  the bar takes a click. */
+export function SelectionBarSlot() {
+  const ctx = useContext(SlotCtx);
+  const askOpen = useChat()?.open ?? false;
+  const navCollapsed = useOptionalShell()?.collapsed ?? false;
+  const [el, setEl] = useState<HTMLDivElement | null>(null);
+  const setSlot = ctx?.setSlot;
+  const setHeight = ctx?.setHeight;
+  useEffect(() => {
+    setSlot?.(el);
+    return () => setSlot?.(null);
+  }, [el, setSlot]);
+  // The height follows the bar: a bar that opens, a wrap at another width,
+  // a line that comes or goes.
+  useLayoutEffect(() => {
+    if (!el || !setHeight) return;
+    const read = () => setHeight(el.offsetHeight);
+    read();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(read);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      setHeight(0);
+    };
+  }, [el, setHeight]);
+  return (
+    <div
+      ref={setEl}
+      data-testid="selection-bar-slot"
+      data-beside-ask={askOpen ? '' : undefined}
+      data-nav-collapsed={navCollapsed ? '' : undefined}
+      // The slot lies over the full-window layer of an open filter menu
+      // (z 39), so the first click on the bar acts. That click only closed
+      // the menu (dogfood round 2, R2-BAR-05). A drawer and its dim (z 40)
+      // and the Ask panel (z 45) still lie over the bar.
+      className="selection-bar-slot relative z-[39] flex-none"
+    />
+  );
+}
+
+/**
+ * The space at the end of the scrolling page that keeps each row in place
+ * when the bar closes or shrinks.
+ *
+ * The page ends above the bar, so with the bar open the page scrolls further
+ * by the height of the bar. At the end of a list the bar closed, the page
+ * grew by that height, the browser lowered the scroll position, and each
+ * row moved down by the height of the bar (review of the bar 2026-12-19,
+ * finding 5). The bar now grows this space by the height that the scroll
+ * position needs, in the same layout as its own change. The space shrinks
+ * as the page scrolls up, so it never adds room under the last row. A new
+ * page starts with none.
+ */
+export function SelectionBarReserve() {
+  const ctx = useContext(SlotCtx);
+  const ref = useRef<HTMLDivElement>(null);
+  const { pathname } = useLocation();
+  useLayoutEffect(() => {
+    if (!ctx) return;
+    ctx.reserve.current = ref.current;
+    return () => {
+      ctx.reserve.current = null;
+    };
+  }, [ctx]);
+  useLayoutEffect(() => {
+    if (ref.current) ref.current.style.height = '0px';
+  }, [pathname]);
+  useEffect(() => {
+    const main = document.getElementById(PAGE_ID);
+    const el = ref.current;
+    if (!main || !el) return;
+    const onScroll = () => {
+      const have = el.offsetHeight;
+      if (have === 0) return;
+      const need = Math.max(0, Math.ceil(main.scrollTop + main.clientHeight - (main.scrollHeight - have)));
+      if (need < have) el.style.height = `${need}px`;
+    };
+    main.addEventListener('scroll', onScroll, { passive: true });
+    return () => main.removeEventListener('scroll', onScroll);
+  }, []);
+  return <div ref={ref} data-testid="selection-bar-reserve" aria-hidden="true" />;
+}
+
+/** The scroll position of the page, read before the bar changes. */
+function pageTop(): number | null {
+  const main = document.getElementById(PAGE_ID);
+  return main ? main.scrollTop : null;
+}
+
+/** Grow the reserve by `px`. */
+function growReserve(reserve: HTMLDivElement, px: number): void {
+  reserve.style.height = `${reserve.offsetHeight + Math.ceil(px)}px`;
+}
+
+interface KeepPlaceProps {
+  frame: RefObject<HTMLElement>;
+  reserve: MutableRefObject<HTMLDivElement | null> | null;
+  children: ReactNode;
+}
+
+/**
+ * Keeps the scroll position of the page while the bar changes. A class,
+ * because only a class reads the page before React changes the DOM
+ * (getSnapshotBeforeUpdate). When the bar closes, it grows the reserve
+ * before React removes the bar. When the bar shrinks, it gives back the
+ * scroll position that the browser took, before the browser paints.
+ */
+class KeepRowsInPlace extends Component<KeepPlaceProps> {
+  getSnapshotBeforeUpdate(): number | null {
+    return pageTop();
+  }
+
+  componentDidUpdate(_props: KeepPlaceProps, _state: unknown, top: number | null): void {
+    const main = document.getElementById(PAGE_ID);
+    const reserve = this.props.reserve?.current;
+    if (top === null || !main || !reserve) return;
+    const lost = top - main.scrollTop;
+    if (lost <= 0.5) return;
+    growReserve(reserve, lost);
+    main.scrollTop = top;
+  }
+
+  componentWillUnmount(): void {
+    const main = document.getElementById(PAGE_ID);
+    const reserve = this.props.reserve?.current;
+    const frame = this.props.frame.current;
+    if (!main || !reserve || !frame) return;
+    // The page grows by the height of the bar. The room under the view must
+    // hold that height, or the browser lowers the scroll position.
+    const room = main.scrollHeight - main.clientHeight - main.scrollTop;
+    const need = frame.offsetHeight - room;
+    if (need > 0) growReserve(reserve, need);
+  }
+
+  render(): ReactNode {
+    return this.props.children;
+  }
+}
+
+/** The height of the open bar in px, or 0. A control that floats at the
+ *  bottom of the window, such as the notice of an update, sits above it. */
+export function useSelectionBarHeight(): number {
+  return useContext(SlotCtx)?.height ?? 0;
+}
+
+/** True for a control that uses Escape itself: a text field, a select, an
+ *  editable region. A check box does not use it. */
+function takesEscape(el: Element | null): boolean {
+  if (!el) return false;
+  if (el instanceof HTMLElement && el.isContentEditable) return true;
+  if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
+  if (el.tagName !== 'INPUT') return false;
+  const type = (el as HTMLInputElement).type;
+  return !['checkbox', 'radio', 'button', 'submit', 'reset'].includes(type);
+}
+
+/** The key that moves the focus to the first control of the open bar. The
+ *  bar follows the list in the tab order, and a keyboard operator pressed Tab
+ *  153 times from a ticked row on Investigations (dogfood round 2,
+ *  R2-BAR-07). The shortcut sheet lists it (components/KeyHelpOverlay). */
+export const BAR_KEY = 'b';
+
+/** The first control of the bar that takes the focus. */
+function firstControl(bar: HTMLElement | null): HTMLElement | null {
+  if (!bar) return null;
+  const all = bar.querySelectorAll<HTMLElement>('button, select, input, textarea, a[href], [tabindex]');
+  for (const el of all) {
+    if ((el as HTMLButtonElement).disabled || el.tabIndex < 0) continue;
+    return el;
+  }
+  return null;
+}
+
+/** Move the focus to the page when it is in the bar, before the bar closes.
+ *  The focus then stays in the page, and the next Tab starts there. */
+export function focusPageFromBar(): void {
+  const active = document.activeElement;
+  if (active instanceof Element && active.closest('[data-selection-bar]')) {
+    document.getElementById(PAGE_ID)?.focus({ preventScroll: true });
+  }
+}
+
+/**
+ * The frame of the bar: a band at the bottom of the window, in the slot of
+ * the shell. With `onEscape`, the key Escape from the page, from the bar or
+ * from no control calls it. A field, a dialog, a menu, the shortcut sheet
+ * and a control that took the key keep it. A layer takes the key with
+ * `preventDefault`, before or after this listener.
+ */
+export function SelectionBarFrame({
+  testId,
+  onEscape,
+  children,
+}: {
+  testId: string;
+  onEscape?: () => void;
+  children: ReactNode;
+}) {
+  const ctx = useContext(SlotCtx);
+  const ref = useRef<HTMLElement>(null);
+  const shell = useOptionalShell();
+  const blocked = (shell?.modalOpen ?? false) || (shell?.paletteOpen ?? false) || (shell?.shortcutsOpen ?? false);
+  const state = useRef({ onEscape, blocked });
+  state.current = { onEscape, blocked };
+  const listening = !!onEscape;
+  const onKey = useCallback((e: KeyboardEvent) => {
+    const { onEscape: clear, blocked: off } = state.current;
+    if (e.key !== 'Escape' || e.defaultPrevented || off || !clear) return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (takesEscape(target)) return;
+    if (target?.closest('[role="dialog"], [role="menu"], [role="listbox"], [aria-modal="true"]')) return;
+    const nowhere = !target || target === document.body || target === document.documentElement;
+    const inBar = !!target && !!ref.current?.contains(target);
+    const inPage = !!target && !!document.getElementById(PAGE_ID)?.contains(target);
+    if (!nowhere && !inBar && !inPage) return;
+    // A listener of the page on the window can run after this one, such as
+    // the shortcut sheet of Alerts: the page adds it again when the sheet
+    // opens. One Escape closed the sheet and cleared the selection too
+    // (review of the bar 2026-12-19, finding 4). The bar acts after the
+    // whole dispatch, and only when no listener took the key.
+    setTimeout(() => {
+      if (e.defaultPrevented) return;
+      focusPageFromBar();
+      clear();
+    }, 0);
+  }, []);
+  // The window hears a key after each listener of the page and of the
+  // document, so a confirm that closes on Escape takes the key first.
+  useEffect(() => {
+    if (!listening) return;
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [listening, onKey]);
+  // The key b moves the focus from the page to the first control of the bar.
+  // A field keeps the letter, and a modifier, a dialog, a menu or a layer of
+  // the shell keeps the key.
+  useEffect(() => {
+    if (!listening) return;
+    const onBarKey = (e: KeyboardEvent) => {
+      if (e.key !== BAR_KEY || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (state.current.blocked) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (takesEscape(target)) return;
+      if (target?.closest('[role="dialog"], [role="menu"], [role="listbox"], [aria-modal="true"]')) return;
+      const first = firstControl(ref.current);
+      if (!first) return;
+      e.preventDefault();
+      first.focus();
+    };
+    window.addEventListener('keydown', onBarKey);
+    return () => window.removeEventListener('keydown', onBarKey);
+  }, [listening]);
+
+  const frame = (
+    <section
+      ref={ref}
+      aria-label="The selection"
+      data-testid={testId}
+      data-selection-bar=""
+      // The bar takes at most 40 percent of the height of the window, and
+      // scrolls inside that height. On a window of 390 x 664 it took 547 px,
+      // and its last line lay under the window (dogfood round 2, R2-BAR-01).
+      // The padding of the scroll keeps a control with the focus clear of the
+      // fixed row of Clear (recheck of round 2, RC-CON-04).
+      className="max-h-[40vh] scroll-pb-12 overflow-y-auto border-t border-accent-deep bg-surface-3 px-6 py-2"
+    >
+      {children}
+    </section>
+  );
+  return (
+    <KeepRowsInPlace frame={ref} reserve={ctx?.reserve ?? null}>
+      {ctx?.slot ? createPortal(frame, ctx.slot) : frame}
+    </KeepRowsInPlace>
+  );
+}

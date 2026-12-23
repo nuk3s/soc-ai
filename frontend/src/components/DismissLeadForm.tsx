@@ -6,6 +6,7 @@ import { dismissLead } from "../lib/api";
 import { Link } from "react-router-dom";
 import { CAMPAIGN_REASON_LABEL, REASON_LABEL } from "../lib/leadWords";
 import { Button } from "./ui/Button";
+import { PressError } from "./PressError";
 
 // ---------------------------------------------------------------------------
 // The reason form of one dismissal.
@@ -153,7 +154,7 @@ export function DismissLeadForm({
       {/* What the chosen reason records, and what every reason does. The
           form listed nine reasons and stated the effect of none. */}
       <DismissReasonEffect reason={reason} />
-      {failed && <span className="text-meta text-danger">{failed}</span>}
+      {failed && <PressError as="span" text={failed} className="text-meta text-danger" />}
     </div>
   );
 }

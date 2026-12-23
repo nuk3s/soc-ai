@@ -42,6 +42,9 @@ class _Grid:
         # answer is incomplete.
         self.partial_cases = False
         self.calls: list[str] = []
+        # Runs before each read of the alert index, as a press that comes in
+        # during the check does.
+        self.on_alert_read: Any = None
 
     async def search(self, *, index: str, body: dict[str, Any], **_kw: Any) -> dict[str, Any]:
         self.calls.append(index)
@@ -66,6 +69,8 @@ class _Grid:
             if self.partial_cases:
                 out["_shards"] = {"total": 2, "failed": 1}
             return out
+        if self.on_alert_read is not None:
+            await self.on_alert_read()
         wanted_ids = body["query"]["ids"]["values"]
         hits = [
             {"_id": alert_id, "_source": source}
@@ -231,6 +236,37 @@ class TestStillWaiting:
             "case link."
         )
         assert _ledger(client) == {_ALERT: None}
+
+    def test_a_press_that_takes_the_claim_during_the_check_keeps_it(
+        self, client: TestClient, grid: _Grid
+    ) -> None:
+        """The check reads an old claim, then reads Security Onion. An analyst
+        presses Escalate in that time and takes the claim over, so the claim
+        is in flight again. The check must not delete it: a third press then
+        claimed the alert and opened a second case (cloud review 3, Q6)."""
+        from datetime import UTC, datetime
+
+        _claim(client)
+        app = client.app
+
+        async def a_press_takes_the_claim() -> None:
+            now = datetime.now(UTC).replace(tzinfo=None)
+            async with app.state.db_sessionmaker() as db:  # type: ignore[attr-defined]
+                claims = await esc_svc.open_claims(db, [_ALERT], now=now)
+                await esc_svc.retake_settled(db, claims, actor="bob", now=now)
+
+        grid.on_alert_read = a_press_takes_the_claim
+
+        body = _check(client).json()
+
+        assert body["result"] == "waiting"
+        assert body["settled"] is False
+        assert body["message"] == (
+            "The claim stays open. An escalate of the alert took the claim during the check."
+        )
+        assert _ledger(client) == {_ALERT: None}
+        row = _db(client, lambda db: esc_svc.get_claim(db, _ALERT))
+        assert row.escalated_by == "bob"
 
 
 class TestSecurityOnionDown:

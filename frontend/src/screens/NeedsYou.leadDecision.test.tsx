@@ -188,6 +188,31 @@ afterEach(() => {
   }
 });
 
+describe('the machine of a lead row on Needs you', () => {
+  const address = lead({}).entities[0][1];
+  const seen = { status: 'open' as const, hunt_id: null, machine_names: { [address]: 'jump01' } };
+
+  it('names the host with the address after it, once, in the title and in the sentence', async () => {
+    vi.mocked(getLeads).mockResolvedValue([lead(seen)]);
+    vi.mocked(getNeedsYouItems).mockResolvedValue({
+      items: [{ ...ITEM, machines: [{ name: 'jump01', address }] }],
+      total: 1,
+    });
+    mountQueue();
+    await waitFor(() => expect(screen.getByTestId('needs-you-item-title').textContent).toBe(`jump01 ${address}Lead 16`));
+    expect(screen.getByTestId('needs-you-item-detail').textContent).toContain(` on jump01 at ${address}`);
+    // The machine chip repeated the title.
+    expect(screen.getAllByText(address, { exact: false }).filter((el) => el.children.length === 0)).toHaveLength(2);
+  });
+
+  it('NEGATIVE CONTROL: keeps the address of a machine with no host name', async () => {
+    vi.mocked(getLeads).mockResolvedValue([lead({ ...seen, machine_names: {} })]);
+    mountQueue();
+    await waitFor(() => expect(screen.getByTestId('needs-you-item-title').textContent).toBe(`${address}Lead 16`));
+    expect(screen.getByTestId('needs-you-item-detail').textContent).toContain(` on ${address}`);
+  });
+});
+
 describe('a lead row on Needs you holds the decision line of the Leads tab', () => {
   it.each(STATES)('shows the primary of the Leads tab for $name', async ({ record, primary }) => {
     vi.mocked(getLeads).mockResolvedValue([record]);

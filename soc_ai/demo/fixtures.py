@@ -123,11 +123,16 @@ def load_fixtures(path: Path = DEFAULT_FIXTURES) -> dict[str, Any]:
     return data
 
 
+# The chat surfaces of the demo. Each page has a recorded sample answer for
+# each suggested question (cloud review 1, D3).
+_CHAT_TARGETS = frozenset({"investigation", "hunt", "general", "host", "lead"})
+
+
 def _validate_chats(chats: list[Any]) -> None:
     """Fail loud on a malformed ``chats[]`` entry.
 
     This is a loader-side guard, not a schema framework: each entry must name
-    a ``target`` (``"investigation"`` or ``"hunt"``), a non-empty ``id``, and
+    a ``target`` (one of :data:`_CHAT_TARGETS`), a non-empty ``id``, and
     a ``messages`` list — the exact shape :func:`soc_ai.demo.chat.canned_reply`
     indexes by. A bad entry would otherwise surface only as a silent fallback
     reply at chat time, with no clue which fixture row was wrong.
@@ -136,9 +141,9 @@ def _validate_chats(chats: list[Any]) -> None:
         if not isinstance(entry, dict):
             raise ValueError(f"chats[{i}]: expected an object, got {type(entry).__name__}")
         target = entry.get("target")
-        if target not in ("investigation", "hunt"):
+        if target not in _CHAT_TARGETS:
             raise ValueError(
-                f"chats[{i}]: target must be 'investigation' or 'hunt', got {target!r}"
+                f"chats[{i}]: target must be one of {sorted(_CHAT_TARGETS)}, got {target!r}"
             )
         entry_id = entry.get("id")
         if not isinstance(entry_id, str) or not entry_id:

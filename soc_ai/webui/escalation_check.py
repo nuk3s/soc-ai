@@ -13,15 +13,21 @@ the group escalate already applies in ``_reserve``
 * a case link on the grid settles the claim with that case
   (:func:`soc_ai.store.escalations.record_case`);
 * a complete read with no link releases the claim
-  (:func:`soc_ai.store.escalations.release`), so the alert can be escalated
-  again;
+  (:func:`soc_ai.store.escalations.release_settled`), so the alert can be
+  escalated again. The release names the row that the check read, so a
+  claim that a press took over during the check stays;
 * a read that fails, or a read that is not complete, changes nothing.
 
-Two cases keep the claim open where ``_reserve`` would release it, because
-this check runs with no escalate of its own behind it. A claim inside the
-settling window can belong to an escalate still in flight, and a release would
-let a second press open a second case. An alert that Security Onion marks
-escalated is on a case that the link read does not show.
+A claim inside the settling window can belong to an escalate still in flight,
+and a release would let a second press open a second case, so neither this
+check nor ``_reserve`` releases it (cloud review 3, Q6). A claim whose create
+got no answer has no case link, because no attach went out. This check looks
+for its case by the title, or by the case number when only the attach got no
+answer. ``_reserve`` does the same, and a found case keeps the claim open
+(:func:`soc_ai.webui.no_answer.lost_cases`). One more case keeps the claim open
+where ``_reserve`` would release it, because this check runs with no escalate
+of its own behind it. An alert that Security Onion marks escalated is on a case
+that the link read does not show.
 
 The check writes nothing to Security Onion. It reads the case index and the
 alert, and it writes only to soc-ai's own ledger.
@@ -35,10 +41,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from soc_ai.config import Settings
+from soc_ai.so_client import id_lookup
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.so_client.fields import get_dotted
 from soc_ai.store import escalations as esc_svc
+from soc_ai.store import investigations as inv_svc
 from soc_ai.webui.case_links import case_ids_for_alerts
+from soc_ai.webui.no_answer import lost_cases
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -79,17 +88,21 @@ def checks_running(state: Any) -> set[str]:
 
 
 async def _alert_marked_escalated(
-    elastic: ElasticClient, settings: Settings, alert_id: str
+    elastic: ElasticClient, settings: Settings, alert_id: str, *, at: datetime | None = None
 ) -> bool:
     """Whether the alert document carries ``event.escalated``.
 
     False when the alert is no longer on the grid. That alert cannot be on a
     case the link read misses, and it is the claim this check exists for.
+
+    ``at`` is the event time that the store holds for the alert. The lookup
+    searches a window around it (:mod:`soc_ai.so_client.id_lookup`).
     """
-    lookup = await elastic.search(
+    lookup = await id_lookup.find_ids(
+        elastic,
         settings.events_index_pattern,
-        {"ids": {"values": [alert_id]}},
-        size=1,
+        [alert_id],
+        times=at,
         source=["event.escalated"],
     )
     if not lookup.hits:
@@ -149,7 +162,8 @@ async def check_claim(
             settled=False,
             message=f"The claim stays open. The escalation is less than {minutes} minutes old.",
         )
-    if await _alert_marked_escalated(elastic, settings, alert_id):
+    known = await inv_svc.lookup_times(db_sessionmaker, [alert_id])
+    if await _alert_marked_escalated(elastic, settings, alert_id, at=known.get(alert_id)):
         return ClaimCheck(
             alert_id=alert_id,
             result=RESULT_WAITING,
@@ -160,8 +174,45 @@ async def check_claim(
             ),
         )
 
+    held = esc_svc.OpenClaim(
+        row_id=claim.id,
+        in_flight=False,
+        no_answer_title=claim.no_answer_title,
+        no_answer_case_id=claim.no_answer_case_id,
+        claimed_at=claimed_at,
+    )
+    lost = await lost_cases(db_sessionmaker, elastic, settings, {alert_id: held})
+    if alert_id in lost:
+        found = lost[alert_id]
+        named = (
+            f"case {found} open"
+            if claim.no_answer_case_id
+            else f'case {found} with the title "{claim.no_answer_title}"'
+        )
+        return ClaimCheck(
+            alert_id=alert_id,
+            result=RESULT_WAITING,
+            settled=False,
+            message=(
+                f"The claim stays open. Security Onion has {named}, and the case does not hold "
+                "the alert. Attach the alert to the case, or close the case. Then check again."
+            ),
+        )
+
+    # The claim was read before the grid reads. A press can take it over in
+    # that time, so the delete names the row that was read and repeats the
+    # age test (cloud review 3, Q6).
     async with db_sessionmaker() as db:
-        await esc_svc.release(db, [alert_id])
+        released = await esc_svc.release_settled(db, claim.id, now=current)
+    if not released:
+        return ClaimCheck(
+            alert_id=alert_id,
+            result=RESULT_WAITING,
+            settled=False,
+            message=(
+                "The claim stays open. An escalate of the alert took the claim during the check."
+            ),
+        )
     _LOGGER.info("escalation check released the claim on alert %s: no case link", alert_id)
     return ClaimCheck(
         alert_id=alert_id,

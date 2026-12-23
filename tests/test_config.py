@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from ipaddress import IPv4Network
 from pathlib import Path
@@ -159,6 +160,32 @@ def test_es_hosts_csv_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(s.es_hosts) == 2
     assert any("a.example.com" in str(h) for h in s.es_hosts)
     assert any("b.example.com" in str(h) for h in s.es_hosts)
+
+
+@pytest.mark.parametrize(
+    ("key", "items"),
+    [
+        ("ES_HOSTS", ["https://a.example.com:9200/", "https://[2001:db8::1]:9200/"]),
+        ("INTERNAL_CIDRS", ["10.0.0.0/8", "2001:db8::/32"]),
+        ("BLOCKLIST_SOURCES", ["urlhaus", "tor"]),
+        ("PROXY_TRUSTED_IPS", ["192.0.2.1", "192.0.2.2"]),
+    ],
+)
+def test_a_json_list_loads_for_each_list_setting(
+    monkeypatch: pytest.MonkeyPatch, key: str, items: list[str]
+) -> None:
+    """The validator gave the JSON text back as a string, and Settings refused it.
+    An install with the JSON form in .env did not start."""
+    _setenv_required(monkeypatch)
+    monkeypatch.setenv(key, f" {json.dumps(items)} ")
+    assert [str(item) for item in getattr(Settings(), key.lower())] == items
+
+
+def test_a_broken_json_list_names_the_expected_form(monkeypatch: pytest.MonkeyPatch) -> None:
+    _setenv_required(monkeypatch)
+    monkeypatch.setenv("ES_HOSTS", "[https://a.example.com:9200]")
+    with pytest.raises(ValidationError, match="must be a JSON list of quoted strings"):
+        Settings()
 
 
 def test_internal_cidrs_csv_parsing(monkeypatch: pytest.MonkeyPatch) -> None:

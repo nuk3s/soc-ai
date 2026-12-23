@@ -962,6 +962,92 @@ def test_validate_batch_local_skips_the_oracle_grade(
     assert runner.keywords == {"grade": not local}
 
 
+@pytest.mark.parametrize("local", [True, False])
+def test_validate_batch_local_sends_no_report_data_to_the_oracle_model(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    settings_kratos: Settings,
+    local: bool,
+) -> None:
+    """The report step of a --local batch once sent the alert ids and the verdicts
+    to CLAUDE_ORACLE_MODEL. The batch without --local is the control: its
+    meta-analysis still calls the model."""
+    import functools
+    import json
+
+    import soc_ai.eval.batch as batch_mod
+    import soc_ai.eval.meta_analysis as meta_mod
+    import soc_ai.so_client.elastic as elastic_mod
+    from soc_ai.eval.batch import BatchConfig, BatchSummary
+    from soc_ai.eval.oracle_client import OracleResponse
+
+    prompts: list[str] = []
+
+    async def fake_run_batch(cfg: BatchConfig, **_kw: Any) -> BatchSummary:
+        batch_dir = tmp_path / "batch-1"
+        bundle = batch_dir / "alert-1"
+        bundle.mkdir(parents=True)
+        # An ungraded bundle holds an empty critique.
+        (bundle / "response.md").write_text("", encoding="utf-8")
+        (bundle / "response.sanitized.md").write_text("", encoding="utf-8")
+        row = {"alert_id": "alert-1", "bundle_path": str(bundle), "verdict": "false_positive"}
+        (batch_dir / "index.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+        return BatchSummary(
+            batch_dir=batch_dir,
+            n_planned=1,
+            n_attempted=1,
+            n_ok=1,
+            n_error=0,
+            aborted_reason=None,
+            elapsed_s=1,
+        )
+
+    def oracle_stub(**kwargs: Any) -> OracleResponse:
+        prompts.append(kwargs["user_message"])
+        return OracleResponse(text="[]", model="m", usage={}, elapsed_ms=0)
+
+    class _FakeElastic:
+        def __init__(self, _settings: Settings) -> None:
+            pass
+
+        async def aclose(self) -> None:
+            pass
+
+    settings = settings_kratos.model_copy(update={"litellm_api_key": SecretStr("test-value")})
+    monkeypatch.setattr(batch_mod, "run_batch", fake_run_batch)
+    monkeypatch.setattr(elastic_mod, "ElasticClient", _FakeElastic)
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        meta_mod,
+        "run_meta_analysis",
+        functools.partial(meta_mod.run_meta_analysis, oracle_caller=oracle_stub),
+    )
+
+    args = argparse.Namespace(
+        oql="q",
+        n=1,
+        concurrency=1,
+        diversity_keys="rule.name",
+        time_range_minutes=60,
+        out_dir=str(tmp_path),
+        resume=False,
+        per_run_timeout_s=10,
+        max_consecutive_failures=3,
+        synth_set=None,
+        repeats=1,
+        no_aggregate=False,
+        no_meta=False,
+        local=local,
+    )
+    assert cli._validate_batch(args) == 0
+    assert (tmp_path / "batch-1" / "aggregates.json").is_file()
+    if local:
+        assert prompts == []
+    else:
+        assert len(prompts) == 1
+        assert "alert-1" in prompts[0]
+
+
 def test_spec_sweep_runs_the_command_the_console_prints(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1520,6 +1606,43 @@ def test_audit_verify_duplicates_only_exits_3_and_says_no_record_was_altered(
     assert rc == 1
     assert "TAMPER DETECTED" in err
     assert "no record was altered" not in err
+
+
+def test_top_level_help_opens_with_plain_help_text(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`soc-ai --help` printed the module docstring as one reflowed paragraph.
+
+    The RST backticks printed literally, and the examples ran into one line.
+    """
+    monkeypatch.setattr("sys.argv", ["soc-ai", "--help"])
+    with pytest.raises(SystemExit):
+        cli.main()
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert "``" not in out
+    # argparse prints "..." in the usage line. The text of soc-ai has none.
+    assert "..." not in cli._HELP_DESCRIPTION + cli._HELP_EPILOG
+    assert not any("dispatches to these subcommands" in line for line in lines)
+    # Each example keeps its own line.
+    assert "  uv run soc-ai serve" in lines
+    assert "  soc-ai doctor" in lines
+
+
+def test_eval_nightly_help_claims_no_zero_egress(capsys: pytest.CaptureFixture[str]) -> None:
+    """The local mode still sends the alert data to the analyst model on the gateway."""
+    parser = argparse.ArgumentParser(prog="soc-ai")
+    sub = parser.add_subparsers(dest="cmd")
+    cli._register_eval_nightly(sub)
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert "Otherwise the mode is local, with no Oracle grade" in text
+    with pytest.raises(SystemExit):
+        parser.parse_args(["eval-nightly", "--help"])
+    text += " ".join(capsys.readouterr().out.split())
+    assert "Force the local mode. It calls no Oracle." in text
+    assert "zero-egress" not in text
 
 
 def test_audit_verify_help_documents_exit_3(capsys: pytest.CaptureFixture[str]) -> None:

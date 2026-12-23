@@ -176,7 +176,7 @@ export function TopbarClock() {
   );
 
   return (
-    <div ref={wrapRef} data-testid="topbar-clock" className="relative flex flex-none items-center" onBlur={onBlur}>
+    <div ref={wrapRef} data-testid="topbar-clock" className="topbar-clock relative flex flex-none items-center" onBlur={onBlur}>
       <button
         ref={btnRef}
         type="button"

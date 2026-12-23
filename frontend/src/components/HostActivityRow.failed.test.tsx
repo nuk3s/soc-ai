@@ -5,6 +5,7 @@ import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import { HostActivityRow } from './HostActivityRow';
+import { hostWindowOf } from '../lib/hostWindow';
 
 describe('HostActivityRow: a failed read', () => {
   it('states the failure in the neutral tone with a Retry', () => {
@@ -16,7 +17,7 @@ describe('HostActivityRow: a failed read', () => {
           state="down"
           error={new Error('The grid timed out.')}
           loading={false}
-          range="24h"
+          win={hostWindowOf('24h')}
           onRetry={() => {}}
         />
       </MemoryRouter>,

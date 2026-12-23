@@ -57,6 +57,9 @@ CODE_NO_CASE = "no_case_for_comment"
 CODE_NO_CAMPAIGN_CASE = "no_campaign_case"
 CODE_AUTHORIZED = "authorized_activity"
 CODE_DEMO = "demo_mode"
+# The grid no longer holds the alert of the run (range, 2026-12-21, ACK2-1).
+CODE_ALERT_GONE = "alert_gone"
+ALERT_GONE = "The grid no longer holds this alert. soc-ai cannot acknowledge it."
 # An investigation that a campaign holds. Its Escalate is blocked: the
 # campaign opens the one case (soc_ai/api/webui/routes_campaign_case.py). Its
 # other actions stay executable and carry the note of the same code.
@@ -231,6 +234,10 @@ class ActionFacts:
     # row still stands: the rebuild failed or did not finish. The campaign
     # then gives the run no case. Set only with ``campaign_id``.
     campaign_excluded: bool = False
+    # True when a complete read of the grid found no such alert near its
+    # known time (``_timeline.ALERT_GONE_STATE``). An acknowledge then has
+    # nothing to write. Only a caller that read the grid sets it (ACK2-1).
+    alert_gone: bool = False
 
 
 def with_campaign(
@@ -385,6 +392,8 @@ def action_block(facts: ActionFacts, tool_name: str | None) -> ActionBlock | Non
         needs_alert = tool_name in ("ack_alert", "escalate_to_case") and not finding_case
         if needs_alert and not facts.alert_id:
             return ActionBlock(CODE_NO_ALERT, NO_ALERT)
+        if tool_name == "ack_alert" and facts.alert_gone:
+            return ActionBlock(CODE_ALERT_GONE, ALERT_GONE)
         against = analyst_verdict_block(
             _ACTION_TAG.get(tool_name, "comment"),
             facts.run_verdict,

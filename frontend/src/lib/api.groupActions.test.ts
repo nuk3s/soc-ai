@@ -6,7 +6,7 @@
 // the window, on every host. The backend already accepts and honours `q` on
 // both bodies; these tests pin that the client actually sends it.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ackGroup, escalateGroup } from './api';
+import { ackEvents, ackGroup, escalateGroup } from './api';
 
 let fetchMock: ReturnType<typeof vi.fn>;
 
@@ -89,5 +89,26 @@ describe('escalateGroup', () => {
     await escalateGroup(GROUP, { range: '24h', hideAcked: true, q: 'x:1' });
     expect('hideAcked' in body()).toBe(false);
     expect('hide_acked' in body()).toBe(false);
+  });
+});
+
+// The Ack of a row of the Alerts page and the Acknowledge of selected events
+// name alerts that no investigation judged. The server knew no time of them,
+// so each write searched 365 days (Fable review of round 2, lane 2). The body
+// now holds the time of each event.
+describe('ackEvents', () => {
+  it('sends the time of each event with its id', async () => {
+    await ackEvents(['ev-1', 'ev-2'], { 'ev-1': '2026-12-18T10:00:00.123Z', 'ev-2': '2026-12-18T11:00:00Z' });
+    expect(url()).toBe('/api/v1/alerts/ack-events');
+    expect(init().method).toBe('POST');
+    expect(body()).toEqual({
+      es_ids: ['ev-1', 'ev-2'],
+      times: { 'ev-1': '2026-12-18T10:00:00.123Z', 'ev-2': '2026-12-18T11:00:00Z' },
+    });
+  });
+
+  it('omits the times when it knows none', async () => {
+    await ackEvents(['ev-1']);
+    expect(body()).toEqual({ es_ids: ['ev-1'] });
   });
 });

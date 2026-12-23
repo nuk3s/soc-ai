@@ -20,6 +20,7 @@ import { FactRow } from './HostFacts';
 import { HostHero } from './HostHero';
 import { HostKpis } from './HostKpis';
 import { HostObservations } from './HostObservations';
+import { hostWindowOf } from '../lib/hostWindow';
 
 const IP = '192.0.2.10';
 const DAY = 86_400_000;
@@ -138,7 +139,7 @@ describe('the connections card names its unit', () => {
     };
     render(
       <MemoryRouter>
-        <HostKpis ip={IP} services={[]} activity={activity} state="ok" range="24h" />
+        <HostKpis ip={IP} services={[]} activity={activity} state="ok" win={hostWindowOf('24h')} />
       </MemoryRouter>,
     );
     // One hour of the window holds data, and the rate says so (dogfood

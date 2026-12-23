@@ -395,6 +395,61 @@ AuditKind = Literal[
     "rule_decision_result",
     "rule_decision_ended",
     "rule_decision_failed",
+    # Account actions and setting changes (soc_ai/api/webui/_admin_audit.py,
+    # finding 6 of 2026-12-12). Each route writes one record after its store
+    # write. The record names the actor, the target and, for a setting that
+    # is not secret, the old and the new value. No record holds a password, a
+    # token value or a hash. The records fail open: the operator must be able
+    # to change audit_fail_closed while the audit trail is down. Each must be
+    # a valid audit kind or _audit drops it.
+    "user_created",
+    "user_role_changed",
+    "user_disabled",
+    "user_enabled",
+    "user_password_reset",
+    "user_password_changed",
+    "api_token_created",
+    "api_token_revoked",
+    "setting_changed",
+    "setting_cleared",
+    # A credential check reached its lock: the sign-in form for a username or
+    # for an address, or the password change form for an account. One record
+    # for each lock, never one for each refused try.
+    "sign_in_locked",
+    "password_change_locked",
+    # A bulk press of the console or of a chat card (soc_ai/webui/bulk_verbs.py,
+    # migration 0080). ``bulk_press_made`` is the intent record: it comes
+    # before the first write, it holds the ids in chunks of 500 for each
+    # record, and it fails closed. A failed intent record stops the press with
+    # zero writes. ``bulk_press_result`` states what the press did, and
+    # ``bulk_press_failed`` states a press that stopped on an error after its
+    # intent record. Each must be a valid audit kind or _audit drops it.
+    "bulk_press_made",
+    "bulk_press_result",
+    "bulk_press_failed",
+    # A chat action (soc_ai/webui/chat_actions/). ``chat_action_proposed``
+    # states a proposal row, and ``chat_action_refused`` states a proposal
+    # that the grounding gate refused. ``chat_action_confirmed`` is the intent
+    # record of the press of a card: it comes before the first write and
+    # fails closed. ``chat_action_result`` states what the press did. Each
+    # must be a valid audit kind or _audit drops it.
+    "chat_action_proposed",
+    "chat_action_refused",
+    "chat_action_confirmed",
+    "chat_action_result",
+    # The Undo of an applied chat verdict card
+    # (soc_ai/api/webui/routes_actions.py, POST
+    # /investigations/{id}/resolve/undo). ``chat_verdict_undo`` is the intent
+    # record: it comes before the restore and fails closed.
+    # ``chat_verdict_undo_result`` states the restore. Each must be a valid
+    # audit kind or _audit drops it.
+    "chat_verdict_undo",
+    "chat_verdict_undo_result",
+    # The delete of an investigation or of a hunt (admin only). The record
+    # comes before the store delete and fails closed. Each must be a valid
+    # audit kind or _audit drops it.
+    "investigation_deleted",
+    "hunt_deleted",
     "done",
     "error",
 ]

@@ -7,8 +7,18 @@ The full changelog lives in the repository, and GitHub renders it:
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and the project
 follows [Semantic Versioning](https://semver.org/) from 1.0 onward.
 
+CHANGELOG.md holds the Unreleased work and the last 3 releases. The sections of 1.5.3 and of
+each earlier release are in the [changelog archive](changelog-archive.md).
+
 ## Highlights
 
+- **1.6.2**: The do more release. The bulk bar acknowledges, dismisses, archives and restores many
+  records with one press. A chat can propose a change as a card, and one press of the operator makes
+  the change. Each list page has a time filter. A threat feed hit or a failed lookup holds the
+  automatic acknowledge, and two Escalate presses open one case. The upgrade runs migrations 0078 to
+  0082. The installer checks each address before it writes `.env`, and it offers no cloud route in
+  this release. The demo answers each suggested question of the chat. See the
+  [1.6.2 release notes](../releases/1.6.2.md).
 - **1.6.1**: The bugfix and polish release. The console has one design system. A decision leaves a
   receipt with an undo in its row, a list returns to its place after Back, and each count states
   its window. See the [1.6.1 release notes](../releases/1.6.1.md).
@@ -49,10 +59,10 @@ follows [Semantic Versioning](https://semver.org/) from 1.0 onward.
 - **1.3.0**: Three hunting capabilities that build on each other. A confirmed hunt finding becomes
   a full investigation. Behavioral-analytics tools show the findings to confirm. A
   confirmed finding becomes a drafted detection that you review and export.
-- **1.2.9**: The first-run release. The installer asks how you will reach a model. It redacts
-  the cloud route by default. The doctor names each known install problem and its fix. Config opens on a
-  few day-one decisions. The full set is 109. An Operate hub gives the trust instruments one
-  page that says what each proves.
+- **1.2.9**: The first-run release. The installer asked how the operator reaches a model. It
+  redacted the cloud route by default. The installer now offers no cloud route. The doctor names
+  each known install problem and its fix. Config opens on a few day-one decisions. The full set is
+  109. An Operate hub gives the trust instruments one page that says what each proves.
 - **1.2.8**: The degraded-grid release. It defines what soc-ai says when Security Onion is down,
   saturated, stalled or answering with half its shards. A blind sensor never reads as a calm
   network. The upgrade applies seven migrations.

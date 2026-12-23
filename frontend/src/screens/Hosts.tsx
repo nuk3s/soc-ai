@@ -40,6 +40,7 @@ import {
   getHostLastEvents,
   getMachineSummary,
   getMe,
+  getSweepHealth,
   listMachines,
   setDossierOverride,
   startDossierRefresh,
@@ -73,9 +74,11 @@ import {
 } from '../lib/hostsList';
 import { plural } from '../lib/plural';
 import { SHOWN_ERRORS, sweepErrorList, sweepFailureSentence } from '../lib/sweepErrors';
-import { absTime, ago, timeTitle, utcStamp } from '../lib/timeRange';
+import { absTime, ago, timeTitle, utcStamp, withLocalTime } from '../lib/timeRange';
 import { UtcTime } from '../components/UtcTime';
 import { useListSelection } from '../lib/useListSelection';
+import { usePageWindow } from '../lib/usePageWindow';
+import { TimeRangeFilter } from '../components/TimeRangeFilter';
 import { useSavedViews } from '../lib/useSavedViews';
 import type {
   DossierConflictKind,
@@ -87,8 +90,10 @@ import type {
   MachineSummary,
   Me,
   SavedViewQuery,
+  SweepHealth,
 } from '../lib/types';
 import { useAsync } from '../lib/useAsync';
+import { useConsoleTimeZone } from '../lib/clock';
 
 // ---------------------------------------------------------------------------
 // Sweep health for a NON-admin: GET /api/v1/dossiers/sweep-health.
@@ -98,30 +103,11 @@ import { useAsync } from '../lib/useAsync';
 // (running / degraded / last_run / error count) the backend serves to any
 // authenticated caller, so the empty states below work for every role. Before
 // it existed, an analyst on a fresh install read "the sweep hasn't run yet"
-// over a sweep that ran and died. HostDetail carries the same copy for the
-// same reason. No login redirect on a failure either: a failed read leaves the
-// sweep unreadable, and the empty lead says "could not check".
+// over a sweep that ran and died. HostDetail reads it for the same reason. The
+// read is getSweepHealth in lib/api.ts. No login redirect on a failure either:
+// a failed read leaves the sweep unreadable, and the empty lead says "could
+// not check".
 // ---------------------------------------------------------------------------
-
-interface SweepHealth {
-  running: boolean;
-  degraded: boolean;
-  last_run: string | null;
-  error_count: number;
-}
-
-async function getSweepHealth(): Promise<SweepHealth> {
-  const token = import.meta.env.VITE_API_TOKEN as string | undefined;
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch('/api/v1/dossiers/sweep-health', {
-    credentials: 'include',
-    signal: AbortSignal.timeout(20_000),
-    headers,
-  });
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-  return (await res.json()) as SweepHealth;
-}
 
 /** One shape for BOTH status reads, so everything below keys off what is known
  *  rather than which route the caller was allowed to ask. `errors` and
@@ -411,9 +397,23 @@ interface Column {
   scopeBelow?: boolean;
 }
 
-/** The hover of the Findings header: what each count counts, and its window. */
-export const FINDINGS_HEADER_TITLE =
-  'The work on this machine. Wait on you: the true positives of this machine that wait on a decision, at any age. Open leads: the leads that name this machine and are open or hunting now, at any age. Departures: the departures from the baseline in the last 7 days.';
+/** The window of the page in words, as `pageWindow(...).label` states it. */
+const DEFAULT_WINDOW_WORDS = 'last 7 days';
+
+/** The hover of the Findings header: what each count counts, and its window.
+ *  `windowWords` is the window of the page: "last 30 days". The hover said 7
+ *  days under each window (review of lane D, finding 4). */
+export function findingsHeaderTitle(windowWords: string = DEFAULT_WINDOW_WORDS): string {
+  return `The work on this machine. Wait on you: the true positives of this machine that wait on a decision, at any age. Open leads: the leads that name this machine and are open or hunting now, at any age. Departures: the departures from the baseline in the ${windowWords}.`;
+}
+
+/** The machines first seen in the window of the request (`new_in_window`).
+ *  An older server sends `new_7d` only, which counted 7 days. */
+function newInWindow(summary: MachineSummary | null | undefined): number | undefined {
+  if (!summary) return undefined;
+  const windowed = summary.new_in_window;
+  return typeof windowed === 'number' ? windowed : summary.new_7d;
+}
 
 /** The window of one count in words: "in 7 days", or "at any age". */
 export function countWindowWords(days: number | null | undefined): string {
@@ -425,8 +425,9 @@ export function countWindowWords(days: number | null | undefined): string {
 export const SWEEP_ORDER_NOTE =
   'The order follows the last sweep. Each cell shows the newest grid event of its machine.';
 
-export const ATTENTION_ORDER_TITLE =
-  'Sort the machines by the work on them: true positives that wait, then open leads, then departures in 7 days, then a campaign.';
+export function attentionOrderTitle(windowWords: string = DEFAULT_WINDOW_WORDS): string {
+  return `Sort the machines by the work on them: true positives that wait, then open leads, then departures in the ${windowWords}, then a campaign.`;
+}
 
 /** The one look and the one text of the two show-all controls. The head
  *  read a bold "Show all." in the panel title and the foot a plain "show all
@@ -458,7 +459,7 @@ const COLUMNS: Column[] = [
   // own window and the header states none (study 2026-11-22, C15).
   // The column sorts on the attention order, so the arrow of the header and
   // the values of the cell agree (study 2026-11-22, C14).
-  { key: 'attention', label: 'Work', width: 'w-[15%]', title: FINDINGS_HEADER_TITLE },
+  { key: 'attention', label: 'Work', width: 'w-[15%]', title: findingsHeaderTitle() },
   // First seen takes 1% from Events, so its head holds one line with its
   // sort and filter marks (walk 3, objects-x9).
   { key: 'events', label: 'Events', right: true, width: 'w-[10%]' },
@@ -471,11 +472,17 @@ const COLUMNS: Column[] = [
  *  (review 2026-12-05, objects-12). The column read "0" beside a campaign of
  *  903 alerts and stated no window. An older server sends no window, and the
  *  header then names the sweep. */
-export function hostColumns(lookbackDays: number | null | undefined, lastSweepAt: string | null | undefined): Column[] {
+export function hostColumns(
+  lookbackDays: number | null | undefined,
+  lastSweepAt: string | null | undefined,
+  windowWords: string = DEFAULT_WINDOW_WORDS,
+): Column[] {
   const days = typeof lookbackDays === 'number' && lookbackDays > 0 ? lookbackDays : null;
   const when = lastSweepAt ? ` of ${utcStamp(lastSweepAt)}` : '';
   return COLUMNS.map((col) =>
-    col.key === 'events'
+    col.key === 'attention'
+      ? { ...col, title: findingsHeaderTitle(windowWords) }
+      : col.key === 'events'
       ? {
           ...col,
           scope: days ? `${days} days` : 'sweep window',
@@ -499,7 +506,8 @@ export function hostColumns(lookbackDays: number | null | undefined, lastSweepAt
  *  row sorted among the rows that read "none". A server that sends `waiting`
  *  sorts on the attention order, and the cell leaves that count out. An
  *  older server sends no `waiting`, and its cell keeps the count. */
-function FindingsCell({ row }: { row: MachineRow }) {
+function FindingsCell({ row, windowWords = DEFAULT_WINDOW_WORDS }: { row: MachineRow; windowWords?: string }) {
+  const headerTitle = findingsHeaderTitle(windowWords);
   const f = row.findings;
   if (!f) {
     return (
@@ -531,13 +539,13 @@ function FindingsCell({ row }: { row: MachineRow }) {
   const campaignWaits = row.campaign && row.campaign.decision === null ? row.campaign : null;
   if (tps.count === 0 && leads.count === 0 && leadsWaiting === 0 && waiting === 0 && departures.count === 0 && !campaignWaits) {
     return (
-      <span className="text-meta text-faint" title={FINDINGS_HEADER_TITLE}>
+      <span className="text-meta text-faint" title={headerTitle}>
         none
       </span>
     );
   }
   return (
-    <div data-testid={`machine-findings-${row.key}`} className="text-meta leading-[1.4]" title={FINDINGS_HEADER_TITLE}>
+    <div data-testid={`machine-findings-${row.key}`} className="text-meta leading-[1.4]" title={headerTitle}>
       {/* Both lines state a wait on the analyst, so both are amber. Red is
           for a threat only, and a wait is no verdict chip (review
           2026-12-06, round 3, O2). */}
@@ -600,6 +608,7 @@ function SortHeader({
   onSort: (key: MachineSortKey) => void;
   filter?: ReactNode;
 }) {
+  const timeZone = useConsoleTimeZone();
   const active = state.sort === col.key;
   const ariaSort = active ? (state.dir === 'asc' ? 'ascending' : 'descending') : 'none';
   const nextDir = nextSortDir(state, col.key);
@@ -607,7 +616,7 @@ function SortHeader({
     <th
       scope="col"
       aria-sort={ariaSort}
-      title={col.title}
+      title={col.title ? withLocalTime(col.title, { timeZone }) : undefined}
       className={cn('py-2 font-semibold', col.width, col.right ? 'pl-1.5 pr-2.5 text-right' : 'px-2.5 text-left')}
     >
       {/* The label, the sort mark and the filter sit 2 px apart: the filter
@@ -658,7 +667,7 @@ function hasFlags(row: MachineRow): boolean {
   return (f.broken && !row.build_error) || f.conflict || f.rebound || f.new || f.declared;
 }
 
-function RowFlags({ row }: { row: MachineRow }) {
+function RowFlags({ row, windowWords = DEFAULT_WINDOW_WORDS }: { row: MachineRow; windowWords?: string }) {
   const f = row.flags;
   if (!hasFlags(row)) return null;
   return (
@@ -703,7 +712,7 @@ function RowFlags({ row }: { row: MachineRow }) {
         </span>
       )}
       {f.new && (
-        <span title="First seen in the last 7 days." className="text-micro font-medium text-text-2">
+        <span title={`First seen in the ${windowWords}.`} className="text-micro font-medium text-text-2">
           new
         </span>
       )}
@@ -878,8 +887,11 @@ function MachineTableRow({
   tourAnchor,
   lastEvent,
   sortedOnShown = false,
+  windowWords = DEFAULT_WINDOW_WORDS,
 }: {
   row: MachineRow;
+  /** The window of the page in words, for the hovers of the row: "last 7 days". */
+  windowWords?: string;
   /** The newest grid event of the row, read live for the page. Null when
    *  the read failed or found none in its window. */
   lastEvent?: string | null;
@@ -964,7 +976,7 @@ function MachineTableRow({
             )}
             {!row.name && <span className="text-micro text-faint">no name</span>}
             <span className="relative z-[1] empty:hidden">
-              <RowFlags row={row} />
+              <RowFlags row={row} windowWords={windowWords} />
             </span>
           </div>
         )}
@@ -1086,7 +1098,7 @@ function MachineTableRow({
       </td>
       <td className="min-w-0 px-2.5 py-2 align-middle">
         <span className="relative z-[1]">
-          <FindingsCell row={row} />
+          <FindingsCell row={row} windowWords={windowWords} />
         </span>
       </td>
       <td className="px-2.5 py-2 text-right align-middle font-mono text-meta text-dim">
@@ -1345,8 +1357,12 @@ export function Hosts() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qInput]);
 
+  // The time filter of the page: 7 days by default (bulk plan, decision 45).
+  // It bounds the findings, the departures and "new" of each row and of the
+  // cards. The waits and the open leads count at any age, and say so.
+  const page = usePageWindow('7d');
   const queryKey = JSON.stringify(machineQuery(state));
-  const list = useAsync(() => listMachines(machineQuery(state)), [queryKey]);
+  const list = useAsync(() => listMachines(machineQuery(state), page.query()), [queryKey, page.window.key]);
   // The newest grid event of each row, in one read for the page. The list
   // reads the store and keeps working with the grid down. A failed read
   // leaves the time the last sweep saw.
@@ -1369,15 +1385,24 @@ export function Hosts() {
     [pageIpsKey],
   );
 
-  // The cards: counts over the whole census, never the page.
-  const kpis = useAsync(() => getMachineSummary(), []);
+  // The cards: counts over the whole census, never the page. Each answer
+  // keeps the label of the window that it read. The read keeps the last
+  // answer while the next read is in work, and the card of the new machines
+  // stated the old count under the words of the new window (review of lane H
+  // 2026-12-15).
+  const kpisRead = useAsync(() => {
+    const label = page.window.label;
+    return getMachineSummary(undefined, page.query()).then((summary) => ({ label, summary }));
+  }, [page.window.key]);
+  const kpis = { ...kpisRead, data: kpisRead.data?.summary ?? null };
+  const kpisWindowLabel = kpisRead.data?.label ?? page.window.label;
   // The header menus: counts under the activity the list shows, so a menu
   // count is the number of rows its choice lists. A search ignores the
   // activity, and so do its menus.
   const menuActivity = state.activity === 'active' && !state.q ? 'active' : 'all';
   const activeCounts = useAsync(
-    () => (menuActivity === 'active' ? getMachineSummary('active') : Promise.resolve(null)),
-    [menuActivity],
+    () => (menuActivity === 'active' ? getMachineSummary('active', page.query()) : Promise.resolve(null)),
+    [menuActivity, page.window.key],
   );
   const menuCounts = menuActivity === 'active' ? activeCounts.data : kpis.data;
   // The address census. It says whether any sweep has built anything (the
@@ -1735,7 +1760,7 @@ export function Hosts() {
   const activeChips: Array<{ key: keyof HostsListState; label: string }> = [];
   if (state.role) activeChips.push({ key: 'role', label: `Role: ${roleFilterLabel(state.role)}` });
   if (state.agent) activeChips.push({ key: 'agent', label: state.agent === 'yes' ? 'With an agent' : 'Without an agent' });
-  if (state.seen) activeChips.push({ key: 'seen', label: 'New in 7 days' });
+  if (state.seen) activeChips.push({ key: 'seen', label: `New in the ${page.window.label}` });
   if (state.declared) {
     activeChips.push({ key: 'declared', label: state.declared === 'yes' ? 'Declared by an operator' : 'Not declared' });
   }
@@ -1743,7 +1768,19 @@ export function Hosts() {
   if (state.conflict) activeChips.push({ key: 'conflict', label: 'A declaration and the sweep disagree' });
 
   const machines = kpis.data?.machines;
-  const columns = hostColumns(kpis.data?.lookback_days, kpis.data?.last_sweep_at);
+  const columns = hostColumns(kpis.data?.lookback_days, kpis.data?.last_sweep_at, page.window.label);
+  // A link of a census card keeps the window of the page. The card of the
+  // new machines counts the window, and its list must read the same window.
+  const censusLinkFor = (patch: Record<string, string | null>): string => {
+    const href = listHref({ sort: state.sort, dir: state.dir, ...patch });
+    const keep = new URLSearchParams(href.split('?')[1] ?? '');
+    for (const k of ['range', 'from', 'to']) {
+      const v = searchParams.get(k);
+      if (v) keep.set(k, v);
+    }
+    const qs = keep.toString();
+    return qs ? `/hosts?${qs}` : '/hosts';
+  };
   const lastSweepAt = kpis.data?.last_sweep_at ?? null;
   const sweepAsOf =
     lastSweepAt &&
@@ -1797,6 +1834,14 @@ export function Hosts() {
         }
       />
 
+      {/* The time filter. It states its window, and each count of a row
+          states its own: "in 7 days" or "at any age". */}
+      <div data-testid="hosts-window" className="mb-3 flex flex-wrap items-center gap-2">
+        <TimeRangeFilter {...page.filterProps} />
+        <span className="text-meta text-faint">
+          {`Findings, departures and new machines: ${page.window.label}. Waits and open leads: at any age.`}
+        </span>
+      </div>
       {list.failCount >= 2 && (
         <StaleNotice since={list.lastUpdated} onRefresh={list.refetch} className="mb-3" />
       )}
@@ -1825,7 +1870,7 @@ export function Hosts() {
               {
                 id: 'attention',
                 label: 'Attention order',
-                title: ATTENTION_ORDER_TITLE,
+                title: attentionOrderTitle(page.window.label),
                 active: state.sort === 'attention',
               },
             ]}
@@ -2086,9 +2131,10 @@ export function Hosts() {
             <HostsSummary
               summary={kpis.data}
               failed={kpis.error != null}
-              linkFor={(patch) => listHref({ sort: state.sort, dir: state.dir, ...patch })}
+              linkFor={censusLinkFor}
               scheduleEnabled={census.data ? census.data.schedule_enabled : null}
               searchActive={!!state.q}
+              windowLabel={kpisWindowLabel}
             />
           </div>
         </details>
@@ -2322,7 +2368,14 @@ export function Hosts() {
                                 value: state.seen,
                                 options: [
                                   { value: '', label: 'any time' },
-                                  { value: 'new', label: 'in the last 7 days', count: menuCounts?.new_7d },
+                                  {
+                                    value: 'new',
+                                    label: `in the ${page.window.label}`,
+                                    // The machines first seen in the window of the page.
+                                    // `new_7d` counts the 7 days to now for the census
+                                    // card, and an older server sends only it.
+                                    count: newInWindow(menuCounts),
+                                  },
                                 ],
                                 onChange: (v) => setFilter({ seen: v || null }),
                               },
@@ -2371,6 +2424,7 @@ export function Hosts() {
                       sweep={listSweep}
                       lastEvent={liveLastEvent(row, lastEvents.data?.events)}
                       sortedOnShown={sortedOnShown}
+                      windowWords={page.window.label}
                     />
                   ))
                 )}

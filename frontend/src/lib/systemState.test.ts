@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Health } from './api';
 import { downDeps, systemStateSentence, systemWarningCount, type SystemState } from './systemState';
+import { AUDIT_FAILING, AUDIT_LOSES, AUDIT_RECOVERED, AUDIT_STOPS } from './writeWords';
 
 const UP = { ok: true, detail: 'ok' };
 const health = (o: Partial<Health> = {}): Health => ({ es: UP, llm: UP, so: UP, pcap: null, ...o }) as Health;
@@ -28,8 +29,72 @@ describe('downDeps', () => {
     expect(deps.map((d) => [d.key, d.headline, d.tone])).toEqual([
       ['es', 'The grid is slow. Counts can be late.', 'warn'],
       ['llm', 'The model gateway is not reachable.', 'danger'],
-      ['so', 'The Security Onion API is overloaded. Retry later.', 'danger'],
+      // Overloaded is degraded on the health pill: amber (walk 2026-12-12).
+      ['so', 'The Security Onion API is overloaded. Retry later.', 'warn'],
     ]);
+  });
+
+  // Production 2026-12-12: the grid refused every audit write for five days,
+  // and the system state named no failure.
+  it('names failing audit writes as a failure, and the fallback as a warning', () => {
+    const failing = downDeps(health({ audit: { ok: false, detail: '412 failed', kind: 'failing' } as never }));
+    expect(failing.map((d) => [d.key, d.headline, d.tone])).toEqual([
+      // One fact, one sentence: the bell states the same second sentence
+      // (walk 2026-12-12).
+      [
+        'audit',
+        'soc-ai cannot write the audit trail. Each acknowledge, escalation and comment stops until an audit write succeeds.',
+        'danger',
+      ],
+    ]);
+    const fallback = downDeps(health({ audit: { ok: false, detail: 'older index', kind: 'fallback' } as never }));
+    expect(fallback.map((d) => [d.key, d.tone])).toEqual([['audit', 'warn']]);
+    // The words of the health leg and the doctor (merge 2026-12-12). The strip
+    // said "The audit records go to an older index."
+    expect(fallback[0].headline).toBe(
+      'soc-ai writes the audit records to an older index. The grid has no free shard to create the audit index.',
+    );
+    expect(downDeps(health({ audit: { ok: true, detail: 'ok' } }))).toEqual([]);
+  });
+
+  // Review 2026-12-12, round 3, state G: the strip said only "6 setup checks
+  // warn." while Security Onion refused each acknowledge.
+  // The server states each type of write in the detail (F13), so the
+  // headline names no single type.
+  it('names a failed write to Security Onion, in amber', () => {
+    const deps = downDeps(health({ so: { ok: false, detail: 'x', kind: 'writes_refused' } as never }));
+    expect(deps.map((d) => [d.key, d.headline, d.tone])).toEqual([
+      ['so', 'A write to the Security Onion API failed.', 'warn'],
+    ]);
+  });
+
+  // Review 2026-12-12, round 3, state F: an audit trail that soc-ai does not
+  // know yet is no failure and no warning. The setup check states the unread
+  // fact, and the count holds it once.
+  it('counts no unknown audit trail as a down dependency', () => {
+    expect(downDeps(health({ audit: { ok: false, detail: 'x', kind: 'unknown' } as never }))).toEqual([]);
+  });
+
+  // Review 2026-12-12, round 3: the Dependencies row said "The audit writes
+  // succeed again." and the strip said "An audit write failed in the last
+  // hour." for one recovered state.
+  it('states the recovered state in the sentence of the Dependencies row', () => {
+    const recovered = downDeps(health({ audit: { ok: false, detail: 'x', kind: 'recovered' } as never }));
+    expect(recovered[0].headline).toBe(AUDIT_RECOVERED);
+  });
+
+  // Review 2026-12-12, round 3: with audit_fail_closed off no write stops, and
+  // the bell says that soc-ai loses each audit record. The strip said that
+  // each write stops.
+  it('states the effect of the bell under fail-open', () => {
+    const open = downDeps(
+      health({ audit: { ok: false, detail: 'x', kind: 'failing', fail_closed: false } as never }),
+    );
+    expect(open[0].headline).toBe(`${AUDIT_FAILING} ${AUDIT_LOSES}`);
+    const closed = downDeps(
+      health({ audit: { ok: false, detail: 'x', kind: 'failing', fail_closed: true } as never }),
+    );
+    expect(closed[0].headline).toBe(`${AUDIT_FAILING} ${AUDIT_STOPS}`);
   });
 
   // NEGATIVE CONTROL. PCAP is optional, and an absent field is no failure.

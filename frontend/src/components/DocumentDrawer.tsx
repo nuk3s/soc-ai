@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 
-import { ApiError, getEvent, type EventDocument } from '../lib/api';
+import {
+  ApiError,
+  getEvent,
+  isRequestTimeout,
+  type EventDocument,
+  type EventScope,
+} from '../lib/api';
 import { citationWords } from '../lib/toolLabels';
 import { useAsync } from '../lib/useAsync';
 import { Drawer } from './Drawer';
@@ -21,13 +27,72 @@ import { Button } from './ui/Button';
 // "what is in this document" only for the person who already knows the schema.
 // ---------------------------------------------------------------------------
 
-const NOT_FOUND = 'The grid holds no document with this id. It may have aged out.';
+// One sentence for the aged-out note on each state of the drawer. It read
+// "It may have aged out." here and "The document may have aged out." below
+// (review 2026-12-12, round 3).
+const NOT_FOUND = 'The grid holds no document with this id. The document may have aged out.';
+
+/** The reason of a 404 when both windows around the event time answered with
+ *  no hit, and the last search with no window did not answer in its short
+ *  bound. The hint of the server names the window in days. On the range the
+ *  chip of a document that aged out waited 12 s and said "Could not read the
+ *  document." (round 3 of review 2026-12-12). */
+const NOT_NEAR_REASON = 'not_found_near_event_time';
+const NOT_NEAR =
+  'The grid holds no document with this id near the event time. The document may have aged out.';
 
 /** An empty id is not a document that aged out. A finding that cites nothing
  *  opened the drawer on an empty id, and the drawer blamed the grid. */
 const NO_ID = 'No document id was given.';
 
 const READ_FAILED = 'Could not read the document.';
+
+/** The grid did not answer in the bound of the server, or the console stopped
+ *  waiting. On the range 3 of 21 first reads answered 503 at the 12 s bound,
+ *  and each loaded on a later press (round 3 of review 2026-12-12). */
+const GRID_SLOW = 'The grid did not answer in time. The first read of a document can be slow.';
+
+/** The reason of a 504 when soc-ai knew no time of the document, and the
+ *  search with no window did not finish in the bound of the server. On the
+ *  range the read waited 12 s and said "The grid did not answer in time." for
+ *  a recent document and for a missing one (review 2026-12-13). The hint of
+ *  the server states the bound and the next step. The step named the page of
+ *  an investigation or a hunt, and showed for a chip on such a page (walk
+ *  2026-12-13). It now names the Retry button below it. The server holds the
+ *  same sentence with the bound (routes_events.unfinished_hint, held by
+ *  tests/test_events_api.py). */
+const SEARCH_UNFINISHED_REASON = 'document_search_unfinished';
+const SEARCH_UNFINISHED =
+  'The grid did not finish the search for this document. soc-ai does not know the time of the document, so the search had no time window. Press Retry. A second search can be faster.';
+
+function gridWasSlow(error: Error | null): boolean {
+  if (isRequestTimeout(error)) return true;
+  return (
+    error instanceof ApiError &&
+    (error.reason === 'grid_unavailable' || error.status === 503 || error.status === 504)
+  );
+}
+
+/** The state of a read that the grid did not answer, with a way to read again. */
+function GridSlow({ onRetry }: { onRetry: () => void }) {
+  return (
+    <span data-testid="document-grid-slow" className="flex flex-col items-start gap-2">
+      <span>{GRID_SLOW}</span>
+      <Button onClick={onRetry}>Retry</Button>
+    </span>
+  );
+}
+
+/** The state of a search with no known time that did not finish. The text is
+ *  the hint of the server. A later read can finish on a warm grid. */
+function SearchUnfinished({ text, onRetry }: { text: string; onRetry: () => void }) {
+  return (
+    <span data-testid="document-search-unfinished" className="flex flex-col items-start gap-2">
+      <span>{text || SEARCH_UNFINISHED}</span>
+      <Button onClick={onRetry}>Retry</Button>
+    </span>
+  );
+}
 
 export const DOCUMENT_TITLE =
   'This is an Elasticsearch document id. Open it to read the document.';
@@ -211,11 +276,27 @@ function SlowRead() {
   }, []);
   return slow ? (
     <span data-testid="document-slow" className="flex items-center gap-2">
-      <Spinner size={13} /> Fetching the raw event from Security Onion
+      {/* The read goes to the grid, and the error of the drawer calls it the
+          grid. The line said "from Security Onion" (walk 2026-12-13). */}
+      <Spinner size={13} /> soc-ai reads the document from the grid.
     </span>
   ) : (
     <LoadingInline size={13}>Reading the document</LoadingInline>
   );
+}
+
+/** The scope of a read, with no empty key. A chip with no record reads with
+ *  the id and the time alone, as before. */
+function scopeOf(observationId?: number | null, huntId?: string | null): EventScope | null {
+  const scope: EventScope = {};
+  if (observationId != null) scope.observation = observationId;
+  if (huntId) scope.hunt = huntId;
+  return Object.keys(scope).length ? scope : null;
+}
+
+function readEvent(id: string, at: string | null | undefined, scope: EventScope | null) {
+  if (scope) return getEvent(id, at ?? null, scope);
+  return at ? getEvent(id, at) : getEvent(id);
 }
 
 /** The drawer for one document id. `documentId` null keeps it closed and reads
@@ -224,18 +305,30 @@ export function DocumentDrawer({
   documentId,
   onClose,
   cited,
+  at,
+  observationId,
+  huntId,
 }: {
   documentId: string | null;
   onClose: () => void;
   /** The field a report cites. The drawer shows it first and marks its row. */
   cited?: CitedField;
+  /** A time near the time of the document (lib/api.ts getEvent). */
+  at?: string | null;
+  /** The observation that cites the document. The server searches its span. */
+  observationId?: number | null;
+  /** The hunt that cites the document. The server searches its span. */
+  huntId?: string | null;
 }) {
   // An empty id reads nothing. GET /events/ is a route that answers 404 for a
   // reason that has nothing to do with this document.
   const blank = documentId !== null && documentId.trim() === '';
   const doc = useAsync(
-    () => (documentId && documentId.trim() ? getEvent(documentId) : Promise.resolve(null)),
-    [documentId],
+    () =>
+      documentId && documentId.trim()
+        ? readEvent(documentId, at, scopeOf(observationId, huntId))
+        : Promise.resolve(null),
+    [documentId, at, observationId, huntId],
   );
   const data = doc.data;
   // A 404 on this route is an answer and not a fault. The grid ages documents
@@ -243,6 +336,9 @@ export function DocumentDrawer({
   const gone =
     doc.error instanceof ApiError &&
     (doc.error.reason === 'event_not_found' || doc.error.status === 404);
+  const notNear = doc.error instanceof ApiError && doc.error.reason === NOT_NEAR_REASON;
+  const unfinished = doc.error instanceof ApiError && doc.error.reason === SEARCH_UNFINISHED_REASON;
+  const slow = !gone && !unfinished && gridWasSlow(doc.error);
   return (
     <Drawer
       open={documentId !== null}
@@ -274,13 +370,39 @@ export function DocumentDrawer({
       )}
       {!data ? (
         <div className="p-4 text-body text-dim">
-          {blank ? NO_ID : doc.error ? (gone ? NOT_FOUND : READ_FAILED) : <SlowRead key={documentId} />}
+          {blank ? (
+            NO_ID
+          ) : notNear ? (
+            <span data-testid="document-not-near">{doc.error?.message || NOT_NEAR}</span>
+          ) : unfinished ? (
+            <SearchUnfinished text={doc.error?.message ?? ''} onRetry={doc.refetch} />
+          ) : slow ? (
+            <GridSlow onRetry={doc.refetch} />
+          ) : doc.error ? (
+            gone ? NOT_FOUND : READ_FAILED
+          ) : (
+            <SlowRead key={documentId} />
+          )}
         </div>
       ) : (
         <Body doc={data} cited={cited} />
       )}
     </Drawer>
   );
+}
+
+/** A field name and a colon at the start of a text: "event.dataset:" or
+ *  "source.ip:". It is the syntax of a query, not of an id. */
+const FIELD_SYNTAX = /^[A-Za-z_@][\w@-]*(?:\.[\w@-]+)+:/;
+
+/** True when a citation can be a document id. A document id holds no space
+ *  and no field syntax. A model can cite the query that it ran,
+ *  "event.dataset:zeek.conn groupby destination.ip": that text is no id, and
+ *  a press asked the grid for a document with it as its id, waited 12 s and
+ *  failed (range walk 2026-12-12). */
+export function isDocumentId(text: string): boolean {
+  const t = text.trim();
+  return t !== '' && !/\s/.test(t) && !FIELD_SYNTAX.test(t);
 }
 
 /** One evidence id, as a control that opens the document. Every surface that
@@ -291,8 +413,22 @@ export function DocumentChip({
   label,
   cited,
   title,
+  at,
+  observationId,
+  huntId,
+  struck = false,
 }: {
   id: string;
+  /** The record cites the document and the check did not resolve it. */
+  struck?: boolean;
+  /** A time near the time of the document: the time of the observation or
+   *  of the hunt. The read searches a window around it (lib/api.ts getEvent). */
+  at?: string | null;
+  /** The observation that cites the document. The server searches the span
+   *  of time that its documents can come from. */
+  observationId?: number | null;
+  /** The hunt that cites the document. The server searches its span. */
+  huntId?: string | null;
   className?: string;
   /** The words of the control in place of the id, such as the name of a
    *  cited field. The id stays in the drawer. */
@@ -314,7 +450,7 @@ export function DocumentChip({
       <span
         data-testid="citation-words"
         title={`The record cites a tool result: ${id}`}
-        className="font-sans text-meta text-dim"
+        className={`font-sans text-meta ${struck ? 'text-faint line-through' : 'text-dim'}`}
       >
         {at > 0 ? (
           <>
@@ -323,6 +459,22 @@ export function DocumentChip({
         ) : (
           words
         )}
+      </span>
+    );
+  }
+  // A citation that is a query text, and no id, is plain data: no chip and
+  // no press. Each query text takes a line of its own: two of them sat on one
+  // line with a gap of 6 px and read as one string (range walk 2026-12-12,
+  // round 4). `block` gives the line in running text, and `w-full` in a flex
+  // row that wraps, such as the evidence row of a hunt finding.
+  if (!isDocumentId(id)) {
+    return (
+      <span
+        data-testid="citation-text"
+        title="The record cites a query text. It is no document."
+        className={`block w-full break-words font-mono text-meta ${struck ? 'text-faint line-through' : 'text-dim'}`}
+      >
+        {id}
       </span>
     );
   }
@@ -335,7 +487,9 @@ export function DocumentChip({
         className={
           className ??
           // The look of a DataToken that is a link (design system, 2026-12-05).
-          'rounded-chip bg-surface-3 px-1.5 font-mono text-meta text-text-2 transition-colors duration-120 ease-out hover:text-text hover:underline'
+          `rounded-chip bg-surface-3 px-1.5 font-mono text-meta transition-colors duration-120 ease-out hover:text-text ${
+            struck ? 'text-faint line-through' : 'text-text-2 hover:underline'
+          }`
         }
       >
         {label ?? id}
@@ -343,7 +497,16 @@ export function DocumentChip({
       {/* Mounted only while it is open. `Drawer` registers with the modal stack
           before it renders, so a closed drawer left mounted would put every
           screen that cites a document inside the shell context. */}
-      {open && <DocumentDrawer documentId={id} cited={cited} onClose={() => setOpen(false)} />}
+      {open && (
+        <DocumentDrawer
+          documentId={id}
+          cited={cited}
+          at={at}
+          observationId={observationId}
+          huntId={huntId}
+          onClose={() => setOpen(false)}
+        />
+      )}
     </>
   );
 }

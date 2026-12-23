@@ -97,7 +97,9 @@ export function useModalSurface({
         const first = items[0];
         const last = items[items.length - 1];
         const active = document.activeElement;
-        if (e.shiftKey && (active === first || !node.contains(active))) {
+        // The dialog element itself can hold the focus on open. It is before
+        // the first item, so Shift+Tab from it would leave the dialog.
+        if (e.shiftKey && (active === first || active === node || !node.contains(active))) {
           e.preventDefault();
           last.focus();
         } else if (!e.shiftKey && (active === last || !node.contains(active))) {

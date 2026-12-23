@@ -10,6 +10,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../lib/toast';
+import { utcStamp } from '../lib/timeRange';
 import type { AlertEvent, AlertGroup } from '../lib/types';
 
 vi.mock('../lib/api', async (importOriginal) => {
@@ -38,7 +39,6 @@ import {
   RequestTimeoutError,
   SO_WRITE_TIMEOUT_MS,
   WRITE_TIMEOUT_NOTE,
-  ackGroup,
   assignAlert,
   escalateGroup,
   getAlertGroupEvents,
@@ -212,7 +212,7 @@ describe('the escalate toast names its cases (RL7)', () => {
     renderAlerts();
     await pressEscalateKey();
 
-    const text = await screen.findByText(/Opened 2 cases for NTLM Session Setup: case-a1, case-b2/);
+    const text = await screen.findByText(/soc-ai opened 2 cases for NTLM Session Setup: case-a1, case-b2\./);
     expect(text).toBeTruthy();
     const link = screen.getByRole('link', { name: 'Open case case-a1' });
     expect(link.getAttribute('href')).toBe('https://so.example.test/#/case/case-a1');
@@ -234,6 +234,71 @@ describe('the escalate toast names its cases (RL7)', () => {
     );
     await waitFor(() => expect(escalateGroup).toHaveBeenCalledTimes(1));
     expect(vi.mocked(escalateGroup).mock.calls[0][0].name).toBe('NTLM Session Setup');
+  });
+});
+
+describe('a bulk escalate of more than one group', () => {
+  const THREE = ['Rule one', 'Rule two', 'Rule three'];
+  const one = (id: string, url: string | null = `https://so.example.test/#/case/${id}`) => ({
+    escalated: 1,
+    failed: 0,
+    total: 1,
+    capped: false,
+    cases: [{ id, url }],
+  });
+
+  async function escalateThree() {
+    vi.mocked(getAlerts).mockResolvedValue(
+      queueOf(THREE.map((name, i) => mkGroup({ id: `es-${i}`, name, count: 1 }))),
+    );
+    renderAlerts();
+    for (const name of THREE) fireEvent.click(await screen.findByRole('checkbox', { name: `Select ${name}` }));
+    const strip = await screen.findByTestId('list-toolbar-selection');
+    fireEvent.click(within(strip).getByRole('button', { name: 'Escalate to cases' }));
+    fireEvent.click(
+      within(await screen.findByTestId('escalate-confirm')).getByRole('button', { name: /^Open/ }),
+    );
+    await waitFor(() => expect(escalateGroup).toHaveBeenCalledTimes(3));
+  }
+
+  it('states the total, the detection with no case and a link for each case', async () => {
+    // Walk 2026-12-22: each group sent its own toast, and the last one hid
+    // the case ids of the others.
+    vi.mocked(escalateGroup).mockImplementation((g) =>
+      Promise.resolve(
+        g.name === 'Rule two'
+          ? { escalated: 0, failed: 1, total: 1, capped: false, failed_cause: 'grid' as const }
+          : one(g.name === 'Rule one' ? 'case-1' : 'case-3'),
+      ),
+    );
+    await escalateThree();
+    const text = await screen.findByText(/soc-ai opened 2 cases for 2 detections\./);
+    expect(text.textContent).toContain(
+      'soc-ai opened 2 cases for 2 detections. soc-ai opened no case for Rule two. ' +
+        'The escalation of 1 alert failed. Security Onion did not accept the escalation. ' +
+        'Open Status to see the state of Security Onion.',
+    );
+    expect(screen.getByRole('link', { name: 'Open case case-1' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open case case-3' })).toBeTruthy();
+  });
+
+  it('names a request that failed, and a case with no link', async () => {
+    vi.mocked(escalateGroup).mockImplementation((g) =>
+      g.name === 'Rule two' ? Promise.reject(new Error('The request failed.')) : Promise.resolve(one(`c-${g.name.slice(5)}`, null)),
+    );
+    await escalateThree();
+    const text = await screen.findByText(/soc-ai opened 2 cases for 2 detections\./);
+    expect(text.textContent).toBe(
+      'soc-ai opened 2 cases for 2 detections. Security Onion holds cases c-one, c-three. ' +
+        'Could not escalate Rule two. The request failed.',
+    );
+  });
+
+  it('states three clean cases in one sentence', async () => {
+    vi.mocked(escalateGroup).mockImplementation((g) => Promise.resolve(one(`c-${g.name.slice(5)}`)));
+    await escalateThree();
+    expect(await screen.findByText('soc-ai opened 3 cases for 3 detections.')).toBeTruthy();
+    expect(screen.getAllByRole('link', { name: /^Open case c-/ })).toHaveLength(3);
   });
 });
 
@@ -279,71 +344,39 @@ describe('a group write clears the event boxes the group ticked (RL1)', () => {
   });
 });
 
-// Walk 2026-11-23, Q3: the analyst pressed "Acknowledge 1 group · 7 alerts".
-// For 6 s the row stayed checked and the bar offered the same press. The only
-// line of the write sat above the panel, out of view.
-describe('the bulk acknowledge states its write in the bar and on the row (walk Q3)', () => {
-  const PRESS = 'Acknowledge 1 group · 7 alerts';
+// The acknowledge of the selected groups moved to the bulk bar (bulk plan,
+// lane C). Alerts.bulk.test.tsx holds its tests.
+describe('the Alerts page states an open pause of automatic acknowledge', () => {
+  const MIN = 60_000;
+  const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
 
-  /** The newest 10 s poll. The read after the answer starts a new one. */
-  async function pollNow() {
-    const calls = intervalSpy.mock.calls.filter((c) => c[1] === 10000);
-    expect(calls.length).toBeGreaterThan(0);
-    await act(async () => {
-      (calls[calls.length - 1][0] as () => void)();
-    });
-  }
+  it('shows one line with the words of the jobs row and a link to Status', async () => {
+    const since = iso(10 * MIN);
+    vi.mocked(getAutoTriageStatus).mockResolvedValue({
+      active: false,
+      total: 0,
+      hunted: 0,
+      skipped: 0,
+      failed: 0,
+      inherited_refused: { ack_paused: 10 },
+      ack_paused_since: since,
+      ack_paused_until: iso(MIN),
+      ack_pause_cause: 'grid',
+    } as never);
+    renderAlerts();
+    const line = await screen.findByTestId('alerts-ack-paused');
+    expect(line.textContent).toContain(
+      `soc-ai paused automatic acknowledge at ${utcStamp(since)}. Security Onion did not accept an acknowledge. ` +
+        '10 alerts wait for automatic acknowledge.',
+    );
+    expect(within(line).getByRole('link', { name: /Open Status/ }).getAttribute('href')).toBe('/operate');
+  });
 
-  async function pressAck() {
-    vi.mocked(getAlerts).mockResolvedValue(queueOf([mkGroup({ count: 7 })]));
+  it('NEGATIVE CONTROL: no open pause, no line', async () => {
     renderAlerts();
     await screen.findByText('NTLM Session Setup');
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Select NTLM Session Setup' }));
-    const strip = await screen.findByTestId('list-toolbar-selection');
-    fireEvent.click(within(strip).getByRole('button', { name: PRESS }));
-  }
-
-  it('holds the press and marks the row while Security Onion has not answered', async () => {
-    let finish: (v: unknown) => void = () => {};
-    vi.mocked(ackGroup).mockReturnValue(new Promise((r) => { finish = r; }) as never);
-    await pressAck();
-
-    const strip = screen.getByTestId('list-toolbar-selection');
-    expect(within(strip).getByRole('button', { name: /^Acknowledging 1 group/ })).toBeDisabled();
-    expect(within(strip).queryByRole('button', { name: PRESS })).toBeNull();
-    expect(screen.getByTestId('group-ack-mark')).toHaveTextContent('Acknowledging');
-
-    await act(async () => {
-      finish({ acked: 7, failed: 0, total: 7, capped: false });
-    });
-    // The answer clears the selection, states the result and marks the row.
-    await waitFor(() => expect(screen.queryByTestId('list-toolbar-selection')).toBeNull());
-    expect(screen.getByTestId('group-ack-mark')).toHaveTextContent('Acknowledged');
-    expect(screen.getByText(/Acknowledged 7 alerts/)).toBeTruthy();
-    expect(ackGroup).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps the mark until a list read hides the group', async () => {
-    vi.mocked(ackGroup).mockResolvedValue({ acked: 7, failed: 0, total: 7, capped: false });
-    await pressAck();
-    await waitFor(() => expect(screen.getByTestId('group-ack-mark')).toHaveTextContent('Acknowledged'));
-
-    // NEGATIVE CONTROL: the grid still lists the group with no change.
-    await pollNow();
-    expect(screen.getByTestId('group-ack-mark')).toHaveTextContent('Acknowledged');
-
-    vi.mocked(getAlerts).mockResolvedValue(queueOf([]));
-    await pollNow();
-    await waitFor(() => expect(screen.queryByTestId('group-ack-mark')).toBeNull());
-  });
-
-  it('NEGATIVE CONTROL: a refused acknowledge leaves no mark and offers the press again', async () => {
-    vi.mocked(ackGroup).mockRejectedValue(new Error('Security Onion refused the write.'));
-    await pressAck();
-    await screen.findByText(/failed/);
-    const strip = screen.getByTestId('list-toolbar-selection');
-    expect(within(strip).getByRole('button', { name: PRESS })).toBeEnabled();
-    expect(screen.queryByTestId('group-ack-mark')).toBeNull();
+    await waitFor(() => expect(getAutoTriageStatus).toHaveBeenCalled());
+    expect(screen.queryByTestId('alerts-ack-paused')).toBeNull();
   });
 });
 

@@ -64,7 +64,7 @@ describe('the span of a campaign', () => {
     expect(screen.getByTestId('threat-campaign-meta')).toHaveTextContent(/to 2026-10-29 15:08 UTC$/);
     row.unmount();
     view(<HostCampaigns campaigns={[{ ...HOST_CAMPAIGNS[0], lastActivity: LATER }]} />);
-    expect(screen.getByText(/to 2026-10-29 15:08 UTC/)).toBeInTheDocument();
+    expect(document.body).toHaveTextContent(/to 2026-10-29 15:08 UTC/);
   });
 });
 

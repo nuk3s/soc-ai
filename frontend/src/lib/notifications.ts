@@ -1,10 +1,27 @@
-// Client-side dismissal for notifications. Notifications are derived fresh from
-// live state on every fetch (no per-notification row to persist a "read" flag),
-// so we remember dismissed ids locally and filter them out. Ids are stable
-// (`inv:<id>` / `approval:<token>`), so a dismissed item stays dismissed and new
-// ones still surface.
+// The dismissal of notifications. Notifications are derived fresh from live
+// state on every fetch, and each row has a stable id (`inv:<id>`,
+// `dep-down:<name>:<time>`). A dismissal is server state for each operator
+// (table notification_states, migration 0080): it goes through the bulk press
+// (`previewBulk` then `executeBulk`, the verb `dismiss`), so it follows the
+// operator to each browser and hides the row from no other operator.
+//
+// The browser kept the dismissals in local storage before. On the first load
+// of a page this module sends those ids to the server once and then drops the
+// two keys. The module also hides a dismissed row at once, for the life of
+// the page: GET /notifications leaves out the dismissed rows from the next
+// read.
 
-import { emitNeedsYouChanged, markAllShadowHitsRead, type NeedsYouCount } from './api';
+import { ApiError, emitNeedsYouChanged, markAllShadowHitsRead, type NeedsYouCount } from './api';
+import { sendUnlessDemo } from './adminRead';
+import {
+  executeBulk,
+  previewBulk,
+  undoBulkPress,
+  type BulkFilter,
+  type BulkPress,
+  type BulkPreview,
+} from './bulkApi';
+import type { PageWindow } from './timeRange';
 import { OUTCOME_LABELS, TONE, humanize, outcomeMeta } from './labels';
 import { VERDICT } from './tokens';
 import type { Notification, Verdict } from './types';
@@ -21,36 +38,294 @@ const CLEARED_AT_KEY = 'soc-ai:notifications-cleared-at';
  * on the bell for up to 15s. */
 export const NOTIFICATIONS_DISMISSED_EVENT = 'soc-ai:notifications-dismissed';
 
-export function getDismissed(): Set<string> {
+// ── The hide of this page ──────────────────────────────────────────────────
+//
+// The ids that this page dismissed, the moment of its last Dismiss all and
+// the presses that it made. The server holds the dismissals. This memory
+// hides a row at once, before the next read of the list leaves it out.
+interface HiddenWindow {
+  since: number;
+  until: number;
+}
+
+/** What one press of "Dismiss all in this window" hid on this page: the
+ *  window, and the ids on screen that were not hidden before. Its Undo takes
+ *  them back. */
+interface PressHide {
+  window: HiddenWindow;
+  ids: string[];
+}
+
+const memory = {
+  hidden: new Set<string>(),
+  clearedAt: null as string | null,
+  windows: [] as HiddenWindow[],
+  presses: [] as number[],
+  pressHides: new Map<number, PressHide>(),
+  migrated: false,
+};
+
+// The mark of the memory above in the local storage of the browser. A clear
+// of the site data drops the mark, and the memory then starts again with it.
+// The mark holds a random token and no dismissal.
+const PAGE_MARK_KEY = 'soc-ai:notifications-page-mark';
+let pageMark: string | null = null;
+
+/** The hide of this page, after the check of its mark. */
+function pageHide(): typeof memory {
+  let mark: string | null = null;
   try {
-    return new Set(JSON.parse(localStorage.getItem(KEY) || '[]') as string[]);
+    mark = localStorage.getItem(PAGE_MARK_KEY);
   } catch {
-    return new Set();
+    return memory;
+  }
+  if (pageMark !== null && mark === pageMark) return memory;
+  if (pageMark !== null) resetNotificationSession();
+  pageMark = Math.random().toString(36).slice(2);
+  try {
+    localStorage.setItem(PAGE_MARK_KEY, pageMark);
+  } catch {
+    // Storage can be blocked. The memory then lives for the page.
+  }
+  return memory;
+}
+
+/** Forget the hide of this page. Tests call it between cases. */
+export function resetNotificationSession(): void {
+  memory.hidden.clear();
+  memory.clearedAt = null;
+  memory.windows = [];
+  memory.presses = [];
+  memory.pressHides.clear();
+  memory.migrated = false;
+}
+
+/** The ids that local storage still holds, before the move to the server. */
+function legacyIds(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY) || '[]') as unknown;
+    return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
   }
 }
 
+function legacyClearedAt(): string | null {
+  try {
+    const raw = localStorage.getItem(CLEARED_AT_KEY);
+    return raw && !Number.isNaN(Date.parse(raw)) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function announce(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(NOTIFICATIONS_DISMISSED_EVENT));
+}
+
+/** The ids that this page hides: the dismissals of this page, and the ids that
+ *  local storage holds until their move to the server. */
+export function getDismissed(): Set<string> {
+  return new Set([...legacyIds(), ...pageHide().hidden]);
+}
+
+/**
+ * Dismiss the notifications of `ids` for the operator, on the server.
+ *
+ * The press is one bulk press: a preview freezes the ids, and the execute
+ * dismisses them with the count of the preview. The server skips an id that
+ * the operator dismissed before. The rows hide at once on this page.
+ * Resolves with the press, or null when no id applies.
+ */
+export async function dismissNotifications(ids: string[]): Promise<BulkPress | null> {
+  const wanted = Array.from(new Set(ids.filter(Boolean)));
+  if (wanted.length === 0) return null;
+  // The demo refuses the POST. The demo role sends none (cloud review 1, D2).
+  const preview = await sendUnlessDemo(() =>
+    previewBulk({
+      scope: 'notifications',
+      ids: wanted.map((id) => ({ type: 'notification' as const, id })),
+    }),
+  );
+  const press = await pressDismiss(preview);
+  for (const id of wanted) pageHide().hidden.add(id);
+  announce();
+  emitNeedsYouChanged();
+  return press;
+}
+
+/** The preview of "Dismiss all in this window": the frozen rows of the
+ *  window on the server, and the bounds that the preview froze. */
+export interface WindowDismissPreview {
+  preview: BulkPreview;
+  since: string;
+  until: string | null;
+  /** The moment of the preview, as epoch milliseconds. */
+  at: number;
+}
+
+/** The rows of the window that a press dismisses: `applies` of the plan, or 0. */
+export function windowDismissCount(frozen: WindowDismissPreview | null): number {
+  // An answer with no plans counts 0: the button then goes, and the page stays up.
+  const plans: unknown = frozen?.preview?.plans;
+  if (!Array.isArray(plans)) return 0;
+  return (plans as BulkPreview['plans']).find((p) => p.verb === 'dismiss')?.applies ?? 0;
+}
+
+/**
+ * Freeze the notifications of a page window on the server.
+ *
+ * The control of "Dismiss all N in this window" reads N from this preview,
+ * and the press takes its token. The label then states the count of the
+ * press: the rows of the window that the list did not load count, and the
+ * rows that the operator dismissed before do not.
+ */
+export async function previewWindowDismiss(win: PageWindow): Promise<WindowDismissPreview> {
+  const at = Date.now();
+  const bounds = win.bounds();
+  const until = bounds.until ?? null;
+  const filter: BulkFilter = { types: ['notification'], since: bounds.since, until };
+  // The demo refuses the POST. The demo role sends none (cloud review 1, D2).
+  const preview = await sendUnlessDemo(() => previewBulk({ scope: 'notifications', filter }));
+  return { preview, since: bounds.since, until, at };
+}
+
+/** A token that lives for less than this is not pressed: the press previews again. */
+const TOKEN_MARGIN_MS = 10_000;
+
+function tokenLive(frozen: WindowDismissPreview): boolean {
+  const ends = Date.parse(frozen.preview.expires_at);
+  return Number.isNaN(ends) || ends - Date.now() > TOKEN_MARGIN_MS;
+}
+
+/**
+ * Dismiss every notification of a page window for the operator, on the server.
+ *
+ * `shown` names the dismissible rows on screen: they hide at once by id.
+ * `frozen` is the preview whose count the button states. The press takes its
+ * token, so it dismisses the rows that the label counted. With no preview, or
+ * with a token near its end, the press previews the window again. The rows of
+ * the window hide at once on this page, and the Undo of the press
+ * (`undoDismissPress`) takes the hide back. Resolves with the press, or null
+ * when no row of the window applies.
+ */
+export async function dismissAllInWindow(
+  win: PageWindow,
+  shown: ReadonlyArray<string> = [],
+  frozen?: WindowDismissPreview | null,
+): Promise<BulkPress | null> {
+  const use = frozen && tokenLive(frozen) ? frozen : await previewWindowDismiss(win);
+  const press = await pressDismiss(use.preview);
+  const window: HiddenWindow = {
+    since: Date.parse(use.since),
+    until: use.until ? Date.parse(use.until) : use.at,
+  };
+  pageHide().windows.push(window);
+  // A row with no moment states a condition now. The press took the rows of
+  // the list on screen, so they hide by id.
+  const ids: string[] = [];
+  for (const id of shown) {
+    if (pageHide().hidden.has(id)) continue;
+    pageHide().hidden.add(id);
+    ids.push(id);
+  }
+  if (press) pageHide().pressHides.set(press.press_id, { window, ids });
+  announce();
+  emitNeedsYouChanged();
+  return press;
+}
+
+/**
+ * Undo a press of "Dismiss all in this window".
+ *
+ * The server restores the dismissals of the press. This page then takes back
+ * the hide of the press, the window and the ids, so the rows show on the next
+ * read. The Undo restored the rows on the server, and the page and the bell
+ * kept them hidden until a reload (review of lane D, finding 1). A failed undo
+ * keeps the hide and rejects.
+ */
+export async function undoDismissPress(pressId: number): Promise<BulkPress> {
+  const undo = await undoBulkPress(pressId);
+  const own = pageHide().pressHides.get(pressId);
+  if (own) {
+    pageHide().windows = pageHide().windows.filter((w) => w !== own.window);
+    for (const id of own.ids) pageHide().hidden.delete(id);
+    pageHide().pressHides.delete(pressId);
+  }
+  pageHide().presses = pageHide().presses.filter((p) => p !== pressId);
+  announce();
+  emitNeedsYouChanged();
+  return undo;
+}
+
+async function pressDismiss(preview: Awaited<ReturnType<typeof previewBulk>>): Promise<BulkPress | null> {
+  const plan = preview.plans.find((p) => p.verb === 'dismiss');
+  if (!plan || plan.applies === 0) return null;
+  const press = await executeBulk({ token: preview.token, verb: 'dismiss', expected: plan.applies });
+  pageHide().presses.push(press.press_id);
+  return press;
+}
+
+/**
+ * Send the dismissals that local storage holds to the server, once, and drop
+ * the two keys. The rows stay hidden on this page meanwhile. A refusal of the
+ * server drops the keys too: a demo refuses each press, and the keys would
+ * ask on each load. A failed call keeps them for the next load.
+ */
+export async function migrateLocalDismissals(): Promise<void> {
+  if (pageHide().migrated) return;
+  pageHide().migrated = true;
+  const ids = legacyIds();
+  const clearedAt = legacyClearedAt();
+  if (ids.length === 0 && !clearedAt) return;
+  for (const id of ids) pageHide().hidden.add(id);
+  if (clearedAt) pageHide().clearedAt = maxMoment(pageHide().clearedAt, clearedAt);
+  try {
+    if (ids.length > 0) await dismissNotifications(ids);
+    if (clearedAt) {
+      const preview = await previewBulk({
+        scope: 'notifications',
+        filter: { types: ['notification'], until: clearedAt },
+      });
+      await pressDismiss(preview);
+    }
+  } catch (e) {
+    if (!(e instanceof ApiError) || e.status >= 500) {
+      pageHide().migrated = false;
+      return;
+    }
+  }
+  try {
+    localStorage.removeItem(KEY);
+    localStorage.removeItem(CLEARED_AT_KEY);
+  } catch {
+    // Storage can be blocked. The keys then stay, and the next load sends them again.
+  }
+}
+
+function maxMoment(a: string | null, b: string): string {
+  return a && Date.parse(a) >= Date.parse(b) ? a : b;
+}
+
+/** Hide one notification now, and dismiss it on the server. */
 export function dismissNotification(id: string): void {
   dismissMany([id]);
 }
 
-/** Dismiss several notifications in a single write — backs the "Clear all" action. */
+/**
+ * Hide several notifications now, and dismiss them on the server.
+ *
+ * The rows hide at once on every surface of this page. A failed server write
+ * leaves the rows hidden on this page only: the next load shows them again.
+ */
 export function dismissMany(ids: string[]): void {
   if (ids.length === 0) return;
-  const set = getDismissed();
-  for (const id of ids) set.add(id);
-  // Bound the set so a long-lived browser can't grow it without limit.
-  const arr = Array.from(set).slice(-200);
-  try {
-    localStorage.setItem(KEY, JSON.stringify(arr));
-  } catch {
-    // Writes can be blocked (site data disabled, private-mode quota) — the
-    // caller's in-memory state update still proceeds; best-effort persistence.
-  }
-  // Notify other mounted views (bell badge, pane) to re-read the dismissed set
-  // now, so a per-item dismiss or "Clear all" reflects everywhere immediately.
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(NOTIFICATIONS_DISMISSED_EVENT));
-  }
+  for (const id of ids) pageHide().hidden.add(id);
+  announce();
+  void dismissNotifications(ids).catch(() => {
+    // The write failed. The rows stay hidden on this page, and the next load
+    // shows them again.
+  });
 }
 
 /** Notification titles arrive from the API with the raw verdict enum baked in
@@ -162,21 +437,22 @@ export function nextNotificationLimit(limit: number): number {
 }
 
 /** Whether more rows can exist past the ones loaded. The API cuts the list at
- *  the limit, so a full answer can have more behind it and a short one cannot. */
-export function hasMoreNotifications(received: number, limit: number): boolean {
-  return received >= limit && limit < NOTIFICATIONS_MAX;
+ *  the limit, so a full answer can have more behind it. `cut` is the flag of
+ *  the server that a cap of one source cut a row (`X-Notifications-More`). A
+ *  cap counts records before the fold of a sweep, so a short answer can have
+ *  more behind it too: the page read "7 notifications" over a Dismiss of 8
+ *  (range 2026-12-21, R2C-01). */
+export function hasMoreNotifications(received: number, limit: number, cut = false): boolean {
+  return (received >= limit || cut) && limit < NOTIFICATIONS_MAX;
 }
 
 // ── Dismiss all ────────────────────────────────────────────────────────────
 
-/** The moment of the last Dismiss all, or null when there was none. */
+/** The moment of the last Dismiss all of this page, or null when there was none. */
 export function getClearedAt(): string | null {
-  try {
-    const raw = localStorage.getItem(CLEARED_AT_KEY);
-    return raw && !Number.isNaN(Date.parse(raw)) ? raw : null;
-  } catch {
-    return null;
-  }
+  const legacy = legacyClearedAt();
+  if (!legacy) return pageHide().clearedAt;
+  return maxMoment(pageHide().clearedAt, legacy);
 }
 
 type Hideable = { id: string; dismissible?: boolean; at?: string | null };
@@ -195,9 +471,12 @@ export function isHiddenNotification(
   clearedAt: string | null,
 ): boolean {
   if (dismissed.has(n.id)) return true;
-  if (n.dismissible === false || !n.at || !clearedAt) return false;
+  if (n.dismissible === false || !n.at) return false;
   const at = Date.parse(n.at);
-  return !Number.isNaN(at) && at <= Date.parse(clearedAt);
+  if (Number.isNaN(at)) return false;
+  // A window that this page dismissed hides the rows of the window.
+  if (pageHide().windows.some((w) => at >= w.since && at <= w.until)) return true;
+  return !!clearedAt && at <= Date.parse(clearedAt);
 }
 
 /** The rows the console shows: every row the analyst has not hidden. */
@@ -288,29 +567,40 @@ export function dismissAllUndoNote(p: { events: number; shadowHits: number | nul
   return parts.join(' ');
 }
 
-/** The local hide before a Dismiss all, for its Undo. */
+/** The hide before a Dismiss all, for its Undo. `presses` counts the presses
+ *  of this page at the snapshot. */
 export interface DismissalSnapshot {
   dismissed: string[];
   clearedAt: string | null;
+  presses?: number;
+  windows?: number;
 }
 
-/** Read the local hide: the dismissed ids and the stored moment. */
+/** Read the hide: the dismissed ids, the moment and the presses of this page. */
 export function snapshotDismissals(): DismissalSnapshot {
-  return { dismissed: Array.from(getDismissed()), clearedAt: getClearedAt() };
+  return {
+    dismissed: Array.from(getDismissed()),
+    clearedAt: getClearedAt(),
+    presses: pageHide().presses.length,
+    windows: pageHide().windows.length,
+  };
 }
 
-/** Put the local hide back the way a snapshot read it, and tell every
- *  surface to read the list again. The shadow hits the server marked read
- *  stay read. */
+/** Put the hide back the way a snapshot read it, undo on the server each
+ *  press of this page since the snapshot, and tell every surface to read the
+ *  list again. The shadow hits the server marked read stay read. */
 export function restoreDismissals(snapshot: DismissalSnapshot): void {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(snapshot.dismissed));
-    if (snapshot.clearedAt) localStorage.setItem(CLEARED_AT_KEY, snapshot.clearedAt);
-    else localStorage.removeItem(CLEARED_AT_KEY);
-  } catch {
-    // Writes can be blocked. The rows then stay hidden.
+  pageHide().hidden = new Set(snapshot.dismissed);
+  pageHide().clearedAt = snapshot.clearedAt;
+  pageHide().windows = pageHide().windows.slice(0, snapshot.windows ?? pageHide().windows.length);
+  const undo = pageHide().presses.slice(snapshot.presses ?? pageHide().presses.length);
+  pageHide().presses = pageHide().presses.slice(0, snapshot.presses ?? pageHide().presses.length);
+  for (const pressId of undo) {
+    void undoBulkPress(pressId).catch(() => {
+      // The undo failed. The next read of the list shows what the server holds.
+    });
   }
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(NOTIFICATIONS_DISMISSED_EVENT));
+  announce();
   emitNeedsYouChanged();
 }
 
@@ -341,17 +631,17 @@ export async function dismissAll(p: {
 }): Promise<number | null> {
   const before = new Date(p.loadedAt).toISOString();
   const previous = getClearedAt();
-  if (!previous || Date.parse(previous) < p.loadedAt) {
+  if (!previous || Date.parse(previous) < p.loadedAt) pageHide().clearedAt = before;
+  const ids = p.rows.filter((n) => n.dismissible !== false).map((n) => n.id);
+  for (const id of ids) pageHide().hidden.add(id);
+  announce();
+  if (ids.length > 0) {
     try {
-      localStorage.setItem(CLEARED_AT_KEY, before);
+      await dismissNotifications(ids);
     } catch {
-      // Writes can be blocked. The per-id dismissal below still holds for the
-      // rows on screen.
+      // The rows stay hidden on this page. The next load shows them again.
     }
   }
-  const ids = p.rows.filter((n) => n.dismissible !== false).map((n) => n.id);
-  if (ids.length > 0) dismissMany(ids);
-  else if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(NOTIFICATIONS_DISMISSED_EVENT));
   try {
     if (p.shadowHits === 0) return null;
     const answer = await markAllShadowHitsRead(before, p.shadowHits ?? undefined);
@@ -444,11 +734,19 @@ const SYSTEM_NOUN: [string, string] = ['system notice', 'system notices'];
  * decides it, whenever it formed, so the window is said once, after the list,
  * and only when the list holds a finished run.
  */
-export function describeNotifications(rows: ReadonlyArray<{ id: string }>, more: boolean): string {
+export function describeNotifications(
+  rows: ReadonlyArray<{ id: string }>,
+  more: boolean,
+  windowWords = 'the last 24 hours',
+): string {
   // An empty list states its window once. "0 notifications.", the chip "All
   // 0" and the panel line stated zero three times (walk 4 2026-12-07,
   // decide-y8).
-  if (rows.length === 0) return NO_NOTIFICATION_SENTENCE;
+  if (rows.length === 0) {
+    return windowWords === 'the last 24 hours'
+      ? NO_NOTIFICATION_SENTENCE
+      : `No notification. Finished investigations and hunts cover ${windowWords}.`;
+  }
   const order: string[] = [];
   const counts = new Map<string, number>();
   for (const r of rows) {
@@ -464,7 +762,7 @@ export function describeNotifications(rows: ReadonlyArray<{ id: string }>, more:
   });
   const list = joinWords(parts);
   const finished = rows.some((r) => FINISHED_RUNS.has(r.id.split(':', 1)[0]));
-  const window = finished ? ' Finished investigations and hunts cover the last 24 hours.' : '';
+  const window = finished ? ` Finished investigations and hunts cover ${windowWords}.` : '';
   // One row has one name on every surface: a notification. The header said
   // "items" and the bell said "events" (dogfood 2026-10-19, V1-S7).
   const count = `${rows.length} notification${rows.length === 1 ? '' : 's'}`;

@@ -13,8 +13,9 @@ index and writes nothing, including the slot itself: it reads the slot with
 ``getattr`` so a page view cannot create it.
 
 ``last_outcome`` says what the last run found: "intact", "broken", or
-"not_checked" when it could not read the audit index. A process that has not
-run the check yet has none.
+"not_checked" when it could not read the audit index. A window with no record
+is "writes_failing" when the audit writes failed, else "empty". A process that
+has not run the check yet has none.
 """
 
 from __future__ import annotations
@@ -56,8 +57,8 @@ class AuditVerifyScheduleOut(BaseModel):
     # shows. Both null with no alarm.
     broken_since: str | None = None
     detail: str | None = None
-    # What the last run found: "intact", "broken" or "not_checked". Null
-    # before the first run of this process.
+    # What the last run found: "intact", "broken", "not_checked",
+    # "writes_failing" or "empty". Null before the first run of this process.
     last_outcome: str | None = None
 
 

@@ -7,11 +7,11 @@ import type { Tour, TourStep } from './types';
 import { Button } from '../components/ui/Button';
 
 /**
- * How a tour ended. The provider marks the tour seen on `done`, `skipped`,
- * `closed` and `off`. It marks nothing on `interrupted` (a route change) and
+ * How a tour ended. The provider marks the tour seen on `done`, `skipped`
+ * and `closed`. It marks nothing on `interrupted` (a route change) and
  * on `empty` (no step could show).
  */
-export type TourEnd = 'done' | 'skipped' | 'closed' | 'off' | 'interrupted' | 'empty';
+export type TourEnd = 'done' | 'skipped' | 'closed' | 'interrupted' | 'empty';
 
 interface Props {
   tour: Tour;
@@ -68,7 +68,6 @@ function sameList(a: number[], b: number[]): boolean {
 export function TourOverlay({ tour, onEnd, onStep, returnFocus }: Props) {
   const [present, setPresent] = useState<number[]>(() => presentSteps(tour.steps));
   const [index, setIndex] = useState<number | null>(() => presentSteps(tour.steps)[0] ?? null);
-  const [phase, setPhase] = useState<'step' | 'skip'>('step');
   const [rect, setRect] = useState<Box | null>(null);
   const [view, setView] = useState(viewport);
   const [cardSize, setCardSize] = useState(CARD_FALLBACK);
@@ -209,8 +208,6 @@ export function TourOverlay({ tour, onEnd, onStep, returnFocus }: Props) {
   // Refs for the window listener, so it does not rebind on each step.
   const goRef = useRef(go);
   goRef.current = go;
-  const phaseRef = useRef(phase);
-  phaseRef.current = phase;
 
   // Keys. One capture listener on the window, ahead of every page layer.
   useEffect(() => {
@@ -220,7 +217,7 @@ export function TourOverlay({ tour, onEnd, onStep, returnFocus }: Props) {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        end(phaseRef.current === 'skip' ? 'skipped' : 'closed');
+        end('closed');
         return;
       }
       if (e.key === 'Tab' && card) {
@@ -238,7 +235,6 @@ export function TourOverlay({ tour, onEnd, onStep, returnFocus }: Props) {
       }
       if (
         (e.key === 'ArrowRight' || e.key === 'ArrowLeft') &&
-        phaseRef.current === 'step' &&
         !e.altKey &&
         !e.ctrlKey &&
         !e.metaKey &&
@@ -264,7 +260,7 @@ export function TourOverlay({ tour, onEnd, onStep, returnFocus }: Props) {
       if (card && !card.contains(document.activeElement)) card.focus({ preventScroll: true });
     }, 0);
     return () => window.clearTimeout(t);
-  }, [index, phase]);
+  }, [index]);
 
   useEffect(
     () => () => {
@@ -289,14 +285,14 @@ export function TourOverlay({ tour, onEnd, onStep, returnFocus }: Props) {
   const m = shown.length;
   const hasPrev = shown.some((i) => i < index);
   const isLast = !shown.some((i) => i > index);
-  const announce = phase === 'skip' ? 'Tour skipped.' : `Step ${n} of ${m}. ${step.title}.`;
+  const announce = `Step ${n} of ${m}. ${step.title}.`;
   const motion = 'motion-safe:transition-[top,left,width,height] motion-safe:duration-150';
 
   return createPortal(
     <div data-tour-overlay={tour.id} className="pointer-events-none fixed inset-0 z-[80]">
       {/* The page takes no click during a step. A "Try it" step leaves a hole
           over the spotlit element. */}
-      {step.tryIt && spot && phase === 'step' ? (
+      {step.tryIt && spot ? (
         <>
           <div className="pointer-events-auto fixed" style={{ top: 0, left: 0, width: view.width, height: spot.top }} />
           <div
@@ -341,77 +337,50 @@ export function TourOverlay({ tour, onEnd, onStep, returnFocus }: Props) {
         className={`pointer-events-auto fixed w-[320px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-panel border border-border-input bg-surface-card p-4 shadow-dropdown outline-none focus-visible:ring-2 focus-visible:ring-accent ${motion}`}
         style={{ top: place.top, left: place.left, maxHeight: 'calc(100vh - 24px)' }}
       >
-        {phase === 'step' ? (
-          <>
-            <div className="flex items-start gap-2">
-              <div className="min-w-0 flex-1">
-                <div className="text-meta text-faint">{tour.name} tour</div>
-                <h2 id={titleId} className="mt-1 text-body font-semibold text-text">
-                  {step.title}
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => end('closed')}
-                aria-label="Close the tour"
-                title="Close the tour"
-                className="flex flex-none rounded-control p-1 text-faint hover:text-text"
-              >
-                <X size={14} />
-              </button>
-            </div>
-            <p id={bodyId} className="mt-2 text-body leading-[1.6] text-text-2">
-              {step.body}
-            </p>
-            {step.tryIt && (
-              <p className="mt-2 text-meta leading-[1.5] text-accent">
-                The highlighted control works during the tour. Try it.
-              </p>
-            )}
-            <div className="mt-4 flex items-center gap-2">
-              <span data-testid="tour-progress" className="text-meta tabular-nums text-faint">
-                {n} of {m}
-              </span>
-              <Button variant="quiet" onClick={() => setPhase('skip')}>
-                Skip
-              </Button>
-              <div className="flex-1" />
-              <Button
-                aria-disabled={!hasPrev}
-                onClick={() => hasPrev && go(-1)}
-                className="aria-disabled:cursor-default aria-disabled:opacity-40"
-              >
-                Back
-              </Button>
-              <Button variant="primary" onClick={() => go(1)}>
-                {isLast ? 'Done' : 'Next'}
-              </Button>
-            </div>
-            {isLast && (
-              <div className="mt-3 border-t border-border-2 pt-2.5">
-                <Button variant="quiet" onClick={() => end('off')}>
-                  Turn off tours
-                </Button>
-              </div>
-            )}
-          </>
-        ) : (
-          <>
-            <h2 id={titleId} className="text-body font-semibold text-text">
-              Tours
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="text-meta text-faint">{tour.name} tour</div>
+            <h2 id={titleId} className="mt-1 text-body font-semibold text-text">
+              {step.title}
             </h2>
-            <p id={bodyId} className="mt-2 text-body leading-[1.6] text-text-2">
-              Each page shows its tour one time, on the first visit. The ? menu in the top bar opens a
-              tour at any time.
-            </p>
-            <div className="mt-4 flex items-center justify-end gap-2">
-              <Button onClick={() => end('off')}>Turn off tours</Button>
-              <Button variant="primary" onClick={() => end('skipped')}>
-                Keep tours on
-              </Button>
-            </div>
-          </>
+          </div>
+          <button
+            type="button"
+            onClick={() => end('closed')}
+            aria-label="Close the tour"
+            title="Close the tour"
+            className="flex flex-none rounded-control p-1 text-faint hover:text-text"
+          >
+            <X size={14} />
+          </button>
+        </div>
+        <p id={bodyId} className="mt-2 text-body leading-[1.6] text-text-2">
+          {step.body}
+        </p>
+        {step.tryIt && (
+          <p className="mt-2 text-meta leading-[1.5] text-accent">
+            The highlighted control works during the tour. Try it.
+          </p>
         )}
+        <div className="mt-4 flex items-center gap-2">
+          <span data-testid="tour-progress" className="text-meta tabular-nums text-faint">
+            {n} of {m}
+          </span>
+          <Button variant="quiet" onClick={() => end('skipped')}>
+            Skip
+          </Button>
+          <div className="flex-1" />
+          <Button
+            aria-disabled={!hasPrev}
+            onClick={() => hasPrev && go(-1)}
+            className="aria-disabled:cursor-default aria-disabled:opacity-40"
+          >
+            Back
+          </Button>
+          <Button variant="primary" onClick={() => go(1)}>
+            {isLast ? 'Done' : 'Next'}
+          </Button>
+        </div>
       </div>
 
       <div className="sr-only" aria-live="polite" data-testid="tour-announce">

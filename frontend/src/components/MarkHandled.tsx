@@ -5,6 +5,7 @@ import type { RecommendedAction } from '../lib/types';
 import { PUT_BACK_ACTION, PUT_BACK_FAILED, PUT_BACK_TITLE } from './CloseNoVerdict';
 import { Button } from './ui/Button';
 import { Receipt } from './ui/Receipt';
+import { PressError } from './PressError';
 
 // "Mark as handled" and its put back (owner decision 2026-11-23). A true
 // positive with no action that soc-ai can execute waited in Needs you, and
@@ -114,9 +115,7 @@ export function MarkHandled({
         {MARK_HANDLED_ACTION}
       </Button>
       {error && (
-        <span role="alert" className="break-words text-body text-danger">
-          {error}
-        </span>
+        <PressError as="span" alert text={error} className="break-words text-body text-danger" />
       )}
     </span>
   );
@@ -162,9 +161,7 @@ export function UndoHandled({
         {PUT_BACK_ACTION}
       </Button>
       {error && (
-        <span role="alert" className="break-words text-body text-danger">
-          {error}
-        </span>
+        <PressError as="span" alert text={error} className="break-words text-body text-danger" />
       )}
     </span>
   );

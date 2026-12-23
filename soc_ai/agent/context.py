@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
@@ -30,10 +30,12 @@ from soc_ai.config import Settings
 from soc_ai.enrichment.blocklists import BlocklistDB
 from soc_ai.enrichment.cloud_tags import CloudPrefixDB
 from soc_ai.enrichment.maxmind import MaxmindReader
+from soc_ai.so_client import id_lookup
 from soc_ai.so_client.auth import SoAuthClient
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.so_client.models import SoAlert
 from soc_ai.tools.enrichment import MispClient
+from soc_ai.tools.write_exec import GridWriteRecord
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -139,6 +141,17 @@ class InvestigationContext:
     # only sees sanitized results, and the entrypoints sanitize prompts /
     # desanitize outputs against the same per-run label mapping.
     egress_guard: EgressGuard | None = None
+    # Identifiers soc-ai itself resolved for this run, such as the host names
+    # of a dossier, kept so a guard built later still learns them before it
+    # reads a prompt (finding D3). Filled by
+    # :func:`soc_ai.agent.egress_guard.teach_egress_guard`; a chat turn learns
+    # them when it builds its guard.
+    egress_teach: list[Any] = field(default_factory=list)
+    # A guard that only learns, for the web search and the page fetch when the
+    # cloud redaction is off (finding P7 of review 3). The model reads the raw
+    # data, and the two tools remove each name this ledger learned from what
+    # they send out. See :func:`soc_ai.agent.egress_guard.egress_ledger`.
+    egress_ledger: EgressGuard | None = None
     # Effective internal-identifier sets (env-config union active DB rows, minus
     # muted) for the ONLINE egress tool guards (web_search / crawl_page). These
     # tools previously read env-only settings, so a deployment that configured its
@@ -158,6 +171,12 @@ class InvestigationContext:
     # scheduler's request: the rungs of the ladder decide. Per run, set by the
     # caller that builds this context.
     requested_run_class: str | None = None
+    # The @timestamp of the anchor alert, when the caller read it from the
+    # grid before the run. The sweep planner reads it for each target. The
+    # prefetch looks the alert up in a window around it
+    # (soc_ai.agent.orchestrator._prefetch_time). Per run, set by the caller
+    # that builds this context. None: the prefetch asks the store.
+    alert_time_hint: datetime | str | None = None
     # The read tools the investigator loop sees this run (the standard class,
     # soc_ai.agent.budget.standard_visible_tools). Every other investigator
     # tool registers with deferred loading: it stays callable through one
@@ -172,6 +191,11 @@ class InvestigationContext:
     # not even with deferred loading. None, the default, registers every tool
     # of the role. The swarm sets it on the worker's own copy of the context.
     tool_allowlist: frozenset[str] | None = None
+    # The record of the writes that Security Onion did not accept, on app.state
+    # (soc_ai.tools.write_exec.GridWriteRecord). The automatic acknowledge of
+    # an investigation passes it to the write, so the Security Onion row of
+    # the Status page states a refused write. None outside the server.
+    grid_record: GridWriteRecord | None = None
 
 
 class StepEvent(BaseModel):
@@ -284,6 +308,14 @@ class HuntSubject(BaseModel):
     started_at: datetime | None = None
     finished_at: datetime | None = None
     is_synth_eval: bool = False
+    # The known time of each cited document, the ids whose time is a hint, and
+    # the span of the hunt (soc_ai.store.document_spans.cited_spans). The
+    # anchor rule reads the citations again with them when the subject gives
+    # no anchor. Empty on a subject built by hand, and the rule then reads
+    # around ``started_at``.
+    cited_times: dict[str, tuple[datetime, datetime]] = Field(default_factory=dict)
+    cited_hints: list[str] = Field(default_factory=list)
+    hunt_span: tuple[datetime, datetime] | None = None
 
     @property
     def promoted_finding(self) -> SubjectFinding | None:
@@ -570,6 +602,14 @@ def _observation_document_ids(evidence: Any) -> list[str]:
     return _id_shaped(ids)
 
 
+def _newest_first(hit: dict[str, Any]) -> tuple[bool, float]:
+    """The sort key of a hit: the newest first, a hit with no time last."""
+    source = hit.get("_source")
+    raw = source.get("@timestamp") if isinstance(source, dict) else None
+    at = id_lookup.as_utc(raw if isinstance(raw, (str, datetime)) else None)
+    return (at is None, -at.timestamp() if at is not None else 0.0)
+
+
 async def _fetch_subject_documents(
     ids: Sequence[str],
     first: Sequence[str],
@@ -577,27 +617,38 @@ async def _fetch_subject_documents(
     elastic: ElasticClient,
     settings: Settings,
     cap: int,
+    at: id_lookup.Times = None,
+    hint: bool | Collection[str] = True,
 ) -> tuple[list[SoAlert], int]:
     """Fetch the cited documents by id, newest first, the promoted finding's
     documents ahead of the rest, capped at *cap*. Also returns how many
     documents the cap left out.
 
-    One grid read. An id that resolves to nothing is dropped: the subject says
-    which documents exist, and a finding that cites a document the grid no
-    longer holds is itself a fact the investigator can read from the gap.
+    One grid read, two when the near window misses an id, and three when
+    the far window misses it too. ``at`` is the time of the hunt, or a time
+    for each id. ``hint`` names the ids whose time is only near the
+    document, and True names every id. The lookup searches a window around
+    a hint first and then searches with no window
+    (:mod:`soc_ai.so_client.id_lookup`).
+    The hits of the reads are sorted again, newest first. An id that
+    resolves to nothing is dropped: the subject says which documents exist,
+    and a finding that cites a document the grid no longer holds is itself a
+    fact the investigator can read from the gap.
     """
     wanted = list(ids)[:MAX_SUBJECT_CITED_IDS]
     if not wanted:
         return [], 0
-    result = await elastic.search(
+    result = await id_lookup.find_ids(
+        elastic,
         settings.events_index_pattern,
-        {"ids": {"values": wanted}},
-        size=len(wanted),
+        wanted,
+        times=at,
+        hint=hint,
         sort=[{"@timestamp": {"order": "desc", "unmapped_type": "date"}}],
     )
     by_id: dict[str, dict[str, Any]] = {}
     newest_first: list[str] = []
-    for hit in result.hits or []:
+    for hit in sorted(result.hits or [], key=_newest_first):
         hit_id = hit.get("_id")
         if isinstance(hit_id, str) and hit_id not in by_id:
             by_id[hit_id] = hit
@@ -669,6 +720,16 @@ async def build_hunt_subject(
     for o in observations:
         other_ids.extend(o.document_ids)
     ordered_ids = _id_shaped(promoted_ids + other_ids)
+    # The store time of a cited id comes first: it is the time of the document
+    # itself. An observation document is searched in the span of its row, and
+    # any other citation in the span of the hunt. Both spans are hints. A spec
+    # sweep with --since can cite a document older than its hunt by more than
+    # 30 days, so an id that the windows of a hint miss is searched with no
+    # window (round 3 of review 2026-12-12).
+    from soc_ai.store import document_spans  # noqa: PLC0415 - lazy, as the model above
+
+    cited = await document_spans.cited_spans(db, ordered_ids, hunt=hunt, lead_id=lead_id)
+    times, hints = cited.of(ordered_ids)
 
     documents, omitted = await _fetch_subject_documents(
         ordered_ids,
@@ -676,6 +737,8 @@ async def build_hunt_subject(
         elastic=elastic,
         settings=settings,
         cap=max_documents,
+        at=times,
+        hint=hints,
     )
     return HuntSubject(
         hunt_id=hunt_id,
@@ -696,6 +759,9 @@ async def build_hunt_subject(
         ],
         documents=documents,
         documents_omitted=omitted,
+        cited_times={doc_id: (span.start, span.end) for doc_id, span in cited.times.items()},
+        cited_hints=sorted(cited.hints),
+        hunt_span=None if cited.hunt is None else (cited.hunt.start, cited.hunt.end),
         started_at=hunt.created_at,
         finished_at=hunt.finished_at,
         is_synth_eval=bool(hunt.is_synth_eval),

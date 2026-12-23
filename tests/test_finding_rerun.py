@@ -528,7 +528,12 @@ def test_the_old_run_of_a_finding_names_the_run_that_replaced_it(client: TestCli
 
     # NEGATIVE CONTROL: the new run stands, and it takes the override.
     assert client.get(f"/api/v1/investigations/{new}").json()["supersededBy"] is None
-    ok = client.post(f"/api/v1/investigations/{new}/override", json={"verdict": "false_positive"})
+    # A true positive that turns into a false positive states a rationale
+    # (review 2 B5).
+    ok = client.post(
+        f"/api/v1/investigations/{new}/override",
+        json={"verdict": "false_positive", "rationale": "A test of the override."},
+    )
     assert ok.status_code == 200, ok.text
 
 
@@ -620,3 +625,33 @@ def test_two_reruns_at_once_start_one_run(client: TestClient) -> None:
     assert sorted("existing" in r.json() for r in responses) == [False, True]
     link = asyncio.run(_link(maker, hunt_id))
     assert link.investigation_id == new
+
+
+def test_a_true_positive_turns_into_a_false_positive_only_with_a_rationale(
+    client: TestClient,
+) -> None:
+    """Review 2 B5: the override of a true positive to a false positive took no reason."""
+    import asyncio
+
+    from soc_ai.store import investigations as inv_svc
+
+    async def seed() -> str:
+        async with client.app.state.db_sessionmaker() as db:
+            inv = await inv_svc.create(
+                db, alert_es_id="alert-b5", started_by="casey", rule_name="ET TEST Rule"
+            )
+            await inv_svc.finalize(
+                db, inv.id, status="complete", verdict="true_positive", confidence=0.9, report={}
+            )
+            return str(inv.id)
+
+    run = asyncio.run(seed())
+    url = f"/api/v1/investigations/{run}/override"
+    for body in ({"verdict": "false_positive"}, {"verdict": "false_positive", "rationale": "  "}):
+        res = client.post(url, json=body)
+        assert res.status_code == 422, res.text
+        assert res.json()["detail"]["reason"] == "rationale_required"
+    # NEGATIVE CONTROL: another verdict takes no rationale.
+    assert client.post(url, json={"verdict": "needs_more_info"}).status_code == 200
+    ok = client.post(url, json={"verdict": "false_positive"})
+    assert ok.status_code == 200, "the verdict is no true positive now"

@@ -3,9 +3,10 @@
 One command an installer/operator runs right after setup — or when something is
 wrong — that probes every external dependency the app needs (config, the local
 store + migration head, the Security Onion API, Elasticsearch, the audit write
-grant, index-pattern dataset coverage, the LiteLLM gateway, and the analyst
-model's actual fitness) and returns structured pass/fail results. Pure logic
-lives here; ``soc_ai.cli`` owns argparse and the table/JSON printing.
+grant, the read of the audit chain head, whether an audit record can land,
+index-pattern dataset coverage, the LiteLLM gateway, and the analyst model's
+actual fitness) and returns structured pass/fail results. Pure logic lives
+here; ``soc_ai.cli`` owns argparse and the table/JSON printing.
 
 One check looks inward instead of upstream: ``check_prompt_assets`` grades the
 files this deployment's own system prompts are built from. It is here because
@@ -39,16 +40,17 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ipaddress
+import os
 import shutil
 import socket
 import ssl
 import struct
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlparse
 
 from alembic.script import ScriptDirectory
@@ -59,7 +61,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from soc_ai.config import DEFAULT_ALERTS_QUERY, Settings
+from soc_ai.audit.write_health import AUDIT_LOSES, AUDIT_STOPS
+from soc_ai.config import DEFAULT_ALERTS_QUERY, Settings, url_without_credentials
 from soc_ai.enrichment.blocklists import FEED_PROFILES
 from soc_ai.errors import OqlValidationError, SoAuthError
 from soc_ai.so_client.auth import make_auth
@@ -82,6 +85,9 @@ from soc_ai.webui.probes import (
     probe_model_fitness,
     unmeasured_failed_legs,
 )
+
+if TYPE_CHECKING:
+    from soc_ai.audit.write_health import Outlook
 
 CheckStatus = Literal["PASS", "WARN", "FAIL", "INFO"]
 
@@ -139,6 +145,9 @@ _STORE_TIMEOUT_S = 10.0
 _SO_TIMEOUT_S = 8.0
 _ES_TIMEOUT_S = 8.0
 _AUDIT_TIMEOUT_S = 8.0  # one _has_privileges call — same cost profile as the ES check
+# One existence read, then a health report and an index listing at the same
+# time: two round trips of the probe budget, and headroom.
+_AUDIT_WRITES_TIMEOUT_S = 2 * PROBE_BUDGET_S + 2.0
 # 3 CONCURRENT searches, and one more attempt after a timeout: the worst case
 # is two 5 s round trips.
 _COVERAGE_TIMEOUT_S = 12.0
@@ -855,9 +864,9 @@ async def check_audit_write_privileges(settings: Settings) -> CheckResult:
 
     Requests all six privileges the setup script grants and grades them in two
     tiers: missing ``write``/``index``/``create_index``/``auto_configure`` is a
-    FAIL (fail-closed: every ack/escalate/comment aborts with no UI error — or,
-    with ``audit_fail_closed=false``, the forensic trail silently drops
-    instead). Missing only ``read``/``view_index_metadata`` is a WARN (writes
+    FAIL (fail-closed: soc-ai stops every ack/escalate/comment, and the card of
+    the action shows the reason. With ``audit_fail_closed=false``, the forensic
+    trail silently drops instead). Missing only ``read``/``view_index_metadata`` is a WARN (writes
     still land, but chain verification and the startup chain-head-recovery
     read both fail).
 
@@ -877,7 +886,10 @@ async def check_audit_write_privileges(settings: Settings) -> CheckResult:
         "ssh <admin>@<so-manager> 'sudo bash -s' < scripts/setup-audit-index.sh . "
         "See docs/SECURITY-ONION-SETUP.md, section 3."
     )
-    index_name = f"{settings.audit_index_alias}-{datetime.now(tz=UTC).strftime('%Y.%m.%d')}"
+    # The index the logger writes to now: one per UTC month.
+    from soc_ai.audit.logger import audit_index_name  # noqa: PLC0415 - lazy
+
+    index_name = audit_index_name(settings.audit_index_alias, datetime.now(tz=UTC))
     elastic = _probe_client(settings)
     try:
         resp = await elastic._client.security.has_privileges(
@@ -890,8 +902,8 @@ async def check_audit_write_privileges(settings: Settings) -> CheckResult:
             f"soc-ai could not query _has_privileges: {_safe_reason(exc)}",
             hint=(
                 "Fix the grid connection first. Then run the doctor again. "
-                "An ack, an escalation or a comment can still fail with no error after "
-                f"the grid answers. Then the audit grant is missing. {fix}"
+                "Without the audit grant, soc-ai stops each acknowledge, escalation and "
+                f"comment while the audit is fail-closed. {fix}"
             ),
         )
     finally:
@@ -914,9 +926,9 @@ async def check_audit_write_privileges(settings: Settings) -> CheckResult:
             "WARN",
             "the _has_privileges response has an unexpected shape. soc-ai cannot tell "
             "whether the audit grant is present.",
-            hint="This is not a confirmed problem. An ack, an escalation or a comment can "
-            "fail with no error. Then check the grant by hand. See "
-            "docs/SECURITY-ONION-SETUP.md, section 3.",
+            hint="This is not a confirmed problem. Without the audit grant, soc-ai stops each "
+            "acknowledge, escalation and comment while the audit is fail-closed. Check the "
+            "grant by hand. See docs/SECURITY-ONION-SETUP.md, section 3.",
         )
     if bool(body["has_all_requested"]):
         return CheckResult(
@@ -934,12 +946,13 @@ async def check_audit_write_privileges(settings: Settings) -> CheckResult:
     read_missing = [p for p in missing if p in _AUDIT_READ_ONLY]
 
     if write_missing:
+        # The effect in the sentence of the bell and the console. The row
+        # said "The UI shows no error.", and the card of the action now
+        # shows why the write stopped (merge of 2026-12-12).
         consequence = (
-            "Every ack, escalate and comment aborts. The audit is fail-closed. The UI "
-            "shows no error."
+            f"{AUDIT_STOPS} The audit is fail-closed."
             if settings.audit_fail_closed
-            else "soc-ai drops the forensic audit trail. audit_fail_closed is false, so "
-            "the actions still succeed."
+            else f"{AUDIT_LOSES} audit_fail_closed is false, so the actions still succeed."
         )
         return CheckResult(
             name,
@@ -962,6 +975,605 @@ async def check_audit_write_privileges(settings: Settings) -> CheckResult:
         "missing privilege. The response shape is unexpected.",
         hint=fix,
     )
+
+
+# ── Check 3c1: the read of the audit chain head (review 3, R16b) ─────────────
+
+# The fix of an identity that cannot read the audit index. The grant script
+# gives "read" on the index pattern.
+_AUDIT_READ_FIX = (
+    "Give the ES identity the read privilege on {pattern}. Run this on the SO manager: "
+    "ssh <admin>@<so-manager> 'sudo bash -s' < scripts/setup-audit-index.sh . "
+    "See docs/SECURITY-ONION-SETUP.md, section 3."
+)
+
+
+def _no_read_row(name: str, pattern: str, cause: str, consequence: str) -> CheckResult:
+    return CheckResult(
+        name,
+        "FAIL",
+        f"the ES identity has no read privilege on {pattern}. {cause} {consequence}",
+        hint=_AUDIT_READ_FIX.format(pattern=pattern),
+    )
+
+
+async def _read_granted(elastic: ElasticClient, index_name: str) -> bool | None:
+    """Whether the ES identity holds ``read`` on ``index_name``, or None when unknown."""
+    try:
+        resp = await elastic._client.security.has_privileges(
+            index=[{"names": [index_name], "privileges": ["read"]}]
+        )
+    except Exception:  # the audit write grant row states this failure
+        return None
+    index_block = _body_of(resp).get("index")
+    granted = index_block.get(index_name) if isinstance(index_block, dict) else None
+    if not isinstance(granted, dict) or "read" not in granted:
+        return None
+    return bool(granted["read"])
+
+
+async def check_audit_chain_head(settings: Settings) -> CheckResult:
+    """Read the audit chain head with the call of the logger, and grade the answer.
+
+    Before the first audit record after a start, the logger reads the head of
+    the chain (:func:`soc_ai.audit.logger.read_chain_head`). Since review 3,
+    R16b, a failed read with no head held is no empty log: only a 404 starts
+    the chain at genesis. Any other error defers the record, so a 403 for an
+    identity with no read privilege on the audit index stops each action
+    under ``audit_fail_closed``. Before, the logger started at genesis.
+
+    FAIL on a 403, with the missing privilege and the fix. A search on an
+    index pattern can also leave out each index that the identity cannot
+    read and answer no hit. So an answer with no record asks
+    ``_has_privileges`` for ``read`` too, and a refused ``read`` is the same
+    FAIL. PASS on a head or a 404. WARN on any other error: a grid that does
+    not answer is the fact of the elasticsearch row.
+    """
+    from soc_ai.audit.logger import (  # noqa: PLC0415 - lazy
+        _no_audit_index,
+        audit_index_name,
+        read_chain_head,
+    )
+
+    name = "audit chain head"
+    pattern = f"{settings.audit_index_alias}-*"
+    elastic = _probe_client(settings)
+    try:
+        try:
+            src = await read_chain_head(elastic._client, settings.audit_index_alias)
+        except GridPartialResultsError:
+            return CheckResult(
+                name,
+                "WARN",
+                f"the grid read only part of {pattern}. soc-ai writes no audit record until "
+                "the grid reads each shard of the audit index.",
+                hint="Run the doctor again when the grid reads each shard of the audit index.",
+            )
+        except Exception as exc:
+            if _no_audit_index(exc):
+                return CheckResult(
+                    name,
+                    "PASS",
+                    f"no index matches {pattern} yet. The first audit record starts the chain.",
+                )
+            if _api_status(exc) == 403:
+                stops = (
+                    f"{AUDIT_STOPS} The audit is fail-closed."
+                    if settings.audit_fail_closed
+                    else f"{AUDIT_LOSES} audit_fail_closed is false, so the actions still succeed."
+                )
+                return _no_read_row(
+                    name,
+                    pattern,
+                    "The grid refused the read of the audit chain head with 403.",
+                    stops,
+                )
+            return CheckResult(
+                name,
+                "WARN",
+                f"soc-ai could not read the audit chain head: {_safe_reason(exc)}. "
+                "soc-ai writes no audit record until the grid answers this read.",
+                hint="Fix the grid connection first. Then run the doctor again.",
+            )
+        seq = src.get("seq")
+        if isinstance(seq, int):
+            return CheckResult(
+                name, "PASS", f"the ES identity can read the audit chain head: seq {seq}."
+            )
+        index_name = audit_index_name(settings.audit_index_alias, datetime.now(tz=UTC))
+        if await _read_granted(elastic, index_name) is False:
+            return _no_read_row(
+                name,
+                pattern,
+                "The read of the audit chain head found no record.",
+                "After each start, soc-ai starts the chain again at genesis, with no link to "
+                "the records before it.",
+            )
+        return CheckResult(
+            name,
+            "PASS",
+            f"the ES identity can read {pattern}. No audit record exists yet, so the first "
+            "record starts the chain.",
+        )
+    finally:
+        with contextlib.suppress(Exception):  # best-effort cleanup on a probe path
+            await elastic.aclose()
+
+
+# ── Check 3c2: audit writes (can a record land? read-only, no canary) ────────
+#
+# The grant above passed on production while every audit write failed: the
+# grid stood at 1000 of 1000 shards and refused to create the audit index, and
+# a privilege says nothing about that (2026-12-12). This row reads the facts a
+# write depends on, with no write: a canary record would enter the hash chain
+# from a second writer. Inside the server it also reads the server's own write
+# record (soc_ai.audit.write_health), which no read of the grid can replace.
+
+_SHARD_DOC = "See docs/SECURITY-ONION-SETUP.md, section Shard limit."
+# The CLI doctor runs in another process and cannot read the write record of
+# the server. A row that cannot tell whether the audit writes fail names the
+# surface that can. State C of the review of 2026-12-12, round 3: the CLI
+# doctor had no failing audit row while each acknowledge stopped.
+_STATUS_ROW = (
+    "Read the Audit trail row on the Status page. It states whether the audit writes fail."
+)
+# An audit index stays: the chain check reads each one, and a missing index
+# breaks the chain (docs/SECURITY-ONION-SETUP.md, section Shard limit).
+_FREE_SHARDS = (
+    "Delete or close the indices that you no longer need, or raise "
+    "cluster.max_shards_per_node. Keep each audit index."
+)
+
+
+def _shard_fix(daily: int | None) -> str:
+    """The fix of a grid with no free shard, by the daily audit indices that exist.
+
+    The merge script frees one shard for each daily audit index. With no
+    daily index it frees none, so the fix then names the steps that do
+    (review 2026-12-12: the row said that no audit index exists, and the
+    fix said to run the merge script). ``daily`` is None when soc-ai could
+    not list the audit indices.
+    """
+    if daily is None:
+        return (
+            "Free shards on the grid. When daily audit indices exist, run "
+            f"scripts/consolidate-audit-indices.sh on the SO manager. {_FREE_SHARDS} "
+            f"{_SHARD_DOC}"
+        )
+    if daily == 0:
+        return f"Free shards on the grid. {_FREE_SHARDS} {_SHARD_DOC}"
+    # The merge frees a shard only when the index of the month exists, or
+    # when it merges more daily indices than the month indices it creates.
+    # With 1 daily index and no month index, the script prints "The merge
+    # frees 0 shards" (review 2026-12-12, round 3, state B).
+    moved = (
+        "the 1 daily audit index into the index of its month"
+        if daily == 1
+        else f"each of the {daily} daily audit indices into the index of its month"
+    )
+    # The script refuses --raise-limit with no number and with no --apply.
+    # Its dry run prints no value for N. The run with --apply prints N when it
+    # stops on a full grid (review 2026-12-12, round 4).
+    return (
+        f"Run scripts/consolidate-audit-indices.sh on the SO manager. It moves {moved}. "
+        "Each merged daily index frees one shard. Each month index that the merge creates "
+        "takes one shard. On a full grid, the script with --apply stops and prints a value "
+        f"for N. Then run the script with --apply --raise-limit N. {_SHARD_DOC}"
+    )
+
+
+def _body_of(resp: Any) -> dict[str, Any]:
+    """The JSON body of an elasticsearch-py answer, or {} for any other shape."""
+    if isinstance(resp, dict):
+        return resp
+    body = getattr(resp, "body", None)
+    return body if isinstance(body, dict) else {}
+
+
+def _api_status(exc: BaseException) -> int | None:
+    status = getattr(getattr(exc, "meta", None), "status", None)
+    if isinstance(status, int):
+        return status
+    status = getattr(exc, "status_code", None)
+    return status if isinstance(status, int) else None
+
+
+async def _shard_room(elastic: ElasticClient) -> tuple[int | None, int] | str:
+    """``(used, limit)`` of the normal shards of the cluster, or why it is unknown.
+
+    Reads the ``shards_capacity`` indicator of the health report. It counts
+    the same thing as the refusal "maximum normal shards open": the shards of
+    the open indices against ``cluster.max_shards_per_node`` times the data
+    nodes. The call needs the ``monitor`` cluster privilege. The audit grant
+    does not give it, so a 403 is a normal answer here.
+
+    ``used`` is None when the report names no used count. Elasticsearch 8.17
+    names ``current_used_shards`` only for a yellow or red indicator, that is
+    below 20 free shards. A green indicator holds the limit alone (review
+    2026-12-12, measured on a scratch 8.17.4).
+    """
+    try:
+        resp = await elastic._client.health_report(feature="shards_capacity")
+    except Exception as exc:
+        if _api_status(exc) == 403:
+            return (
+                "the ES identity holds no right to read the cluster health report. The "
+                "report needs the monitor cluster privilege."
+            )
+        return f"soc-ai could not read the cluster health report: {_safe_reason(exc)}"
+    indicators = _body_of(resp).get("indicators")
+    indicator = indicators.get("shards_capacity") if isinstance(indicators, dict) else None
+    details = indicator.get("details") if isinstance(indicator, dict) else None
+    data = details.get("data") if isinstance(details, dict) else None
+    if not isinstance(data, dict) or not isinstance(data.get("max_shards_in_cluster"), int):
+        return "the cluster health report holds no shard count."
+    used = data.get("current_used_shards")
+    return (used if isinstance(used, int) else None), int(data["max_shards_in_cluster"])
+
+
+async def _audit_trail(elastic: ElasticClient, alias: str) -> tuple[str | None, int | None]:
+    """The newest audit index of this trail, and the count of its open daily indices.
+
+    ``(None, None)`` when the listing fails. A closed index holds no open
+    shard, and the merge script leaves it alone, so it does not count.
+    """
+    from soc_ai.audit.logger import (  # noqa: PLC0415 - lazy
+        _audit_index_key,
+        _newest_audit_index,
+        _resolved_indices,
+    )
+
+    try:
+        resp = await elastic._client.indices.resolve_index(name=f"{alias}-*")
+    except Exception:
+        return None, None
+    entries = _resolved_indices(resp)
+    daily = 0
+    for entry in entries:
+        if not isinstance(entry, dict) or "open" not in (entry.get("attributes") or []):
+            continue
+        key = _audit_index_key(alias, str(entry.get("name") or ""))
+        if key is not None and key[2] != 32:  # day 32 is the monthly name
+            daily += 1
+    return _newest_audit_index(alias, entries), daily
+
+
+@dataclass(frozen=True)
+class AuditWriteFacts:
+    """What the grid says of the next audit write. Read with no write.
+
+    ``exists`` is None when soc-ai could not read whether the monthly index
+    exists, and ``exists_error`` says why. ``limit`` is None when the shard
+    count is unread, and ``room_unread`` says why. ``used`` is None for a
+    green indicator, which names the limit alone (20 or more shards free).
+    ``older`` is the newest older audit index, the fallback of the logger.
+    ``daily`` counts the open daily audit indices, which the merge script
+    can merge. It is None when soc-ai did not list the audit indices.
+    """
+
+    monthly: str
+    exists: bool | None = None
+    exists_error: str = ""
+    used: int | None = None
+    limit: int | None = None
+    room_unread: str = ""
+    older: str | None = None
+    daily: int | None = None
+
+    @property
+    def full(self) -> bool:
+        return self.used is not None and self.limit is not None and self.used >= self.limit
+
+    def shard_count(self) -> str:
+        """The sentence of the shard count, or '' when it is unknown."""
+        if self.used is None or self.limit is None:
+            return ""
+        return f"The cluster holds {self.used} of {self.limit} shards."
+
+    def room_sentence(self) -> str:
+        """Whether the grid has a free shard for the monthly index, in one sentence."""
+        if self.limit is None:
+            return (
+                f"soc-ai cannot read the shard count of the grid, because {self.room_unread}"
+                if self.room_unread
+                else ""
+            )
+        if self.used is None:
+            return "The grid has free shards."
+        if self.used < self.limit:
+            free = self.limit - self.used
+            return f"The grid has {free} free {'shard' if free == 1 else 'shards'}."
+        return f"The grid has no free shard to create the audit index {self.monthly}."
+
+    def outlook(self) -> tuple[Outlook, str]:
+        """What these facts say of the next audit write, and the sentences that say it.
+
+        For the state of the audit leg before the first write of the server
+        (:meth:`~soc_ai.audit.write_health.AuditWriteHealth.note_outlook`).
+        "blocked" only when the facts show that no index can take the next
+        record, and "unknown" when soc-ai cannot tell.
+        """
+        from soc_ai.audit.write_health import fallback_sentence  # noqa: PLC0415 - lazy
+
+        monthly = self.monthly
+        if self.exists is None:
+            return "unknown", f"soc-ai could not read whether the audit index {monthly} exists."
+        if self.exists:
+            return "lands", f"The audit index {monthly} exists, so the next record goes there."
+        absent = f"The audit index {monthly} does not exist yet."
+        if self.limit is None:
+            if self.older is not None:
+                return "lands", (
+                    f"{absent} The next record goes to it, or to the older index "
+                    f"{self.older} when the grid has no free shard."
+                )
+            return "unknown", f"{absent} {_sentences(self.room_sentence())}"
+        if not self.full:
+            return "lands", f"{absent} {self.room_sentence()[:-1]}, so the next write creates it."
+        if self.older is not None:
+            return "fallback", fallback_sentence(monthly, self.older)
+        return "blocked", (
+            f"The grid has no free shard to create the audit index {monthly}. No older audit "
+            "index exists, so the next audit write fails."
+        )
+
+
+async def read_audit_write_facts(settings: Settings) -> AuditWriteFacts:
+    """Read whether the monthly audit index exists, and when it does not, the room for it.
+
+    Read-only. The doctor row and the server at its start (see
+    :func:`soc_ai.main._read_audit_outlook`) read the same facts.
+    """
+    from soc_ai.audit.logger import audit_index_name  # noqa: PLC0415 - lazy
+
+    alias = settings.audit_index_alias
+    monthly = audit_index_name(alias, datetime.now(tz=UTC))
+    elastic = _probe_client(settings)
+    try:
+        try:
+            exists = bool(await elastic._client.indices.exists(index=monthly))
+        except Exception as exc:
+            return AuditWriteFacts(monthly, exists_error=_safe_reason(exc))
+        if exists:
+            return AuditWriteFacts(monthly, exists=True)
+        room, (older, daily) = await asyncio.gather(
+            _shard_room(elastic), _audit_trail(elastic, alias)
+        )
+    finally:
+        with contextlib.suppress(Exception):  # best-effort cleanup on a probe path
+            await elastic.aclose()
+    if isinstance(room, str):
+        return AuditWriteFacts(monthly, exists=False, room_unread=room, older=older, daily=daily)
+    used, limit = room
+    return AuditWriteFacts(monthly, exists=False, used=used, limit=limit, older=older, daily=daily)
+
+
+def _sentences(*parts: str) -> str:
+    """Whole sentences from parts: each part after the first starts upper case.
+
+    A doctor row begins with a lower-case word after the name of the row.
+    A part that follows another part starts a new sentence, so its first
+    letter is upper case. The name soc-ai stays lower case. Review of
+    2026-12-12: a merged row read "... failed. the grid has ...".
+    """
+    out: list[str] = []
+    for raw in parts:
+        part = raw.strip()
+        if not part:
+            continue
+        if out and part[0].islower() and not part.startswith("soc-ai"):
+            part = part[0].upper() + part[1:]
+        if part[-1] not in ".!?":
+            part += "."
+        out.append(part)
+    return " ".join(out)
+
+
+def _grid_row(facts: AuditWriteFacts, settings: Settings) -> CheckResult:
+    """The row from the grid facts alone: the row of the CLI doctor."""
+    name = "audit writes"
+    monthly = facts.monthly
+    if facts.exists is None:
+        return CheckResult(
+            name,
+            "WARN",
+            f"soc-ai could not read whether the audit index {monthly} exists: {facts.exists_error}",
+            hint="The grant script gives view_index_metadata on the audit indices. "
+            "Run the audit write grant check above.",
+        )
+    if facts.exists:
+        return CheckResult(
+            name, "PASS", f"the audit index {monthly} exists. The next record goes there."
+        )
+    if facts.limit is None:
+        return CheckResult(
+            name,
+            "WARN",
+            f"the audit index {monthly} does not exist yet. soc-ai cannot tell whether the "
+            f"grid has a free shard to create it, because {facts.room_unread}",
+            hint=f"{_STATUS_ROW} On the SO manager, run sudo so-elasticsearch-query "
+            "_health_report/shards_capacity to read the shard count. If the count is at "
+            f"the limit, free shards. {_SHARD_DOC}",
+        )
+    if not facts.full:
+        return CheckResult(
+            name,
+            "PASS",
+            f"the audit index {monthly} does not exist yet. "
+            f"{facts.room_sentence()[:-1]}, so the next audit write creates it.",
+        )
+    if facts.older is not None:
+        # The next record lands in the older index (soc_ai.audit.logger,
+        # _enter_fallback). A WARN with the words of the health leg, as in
+        # the server (review 2026-12-12): FAIL is for a write that cannot land.
+        from soc_ai.audit.write_health import fallback_sentence  # noqa: PLC0415 - lazy
+
+        detail = _sentences(
+            fallback_sentence(monthly, facts.older),
+            facts.shard_count(),
+            "The grid also refuses each other new index.",
+        )
+        return CheckResult(
+            name, "WARN", detail[0].lower() + detail[1:], hint=_shard_fix(facts.daily)
+        )
+    # The effect in the sentence of the bell and the console, then the reason.
+    effect = "No older audit index exists, so each audit write fails. " + (
+        f"{AUDIT_STOPS} The audit is fail-closed."
+        if settings.audit_fail_closed
+        else f"{AUDIT_LOSES} audit_fail_closed is false."
+    )
+    return CheckResult(
+        name,
+        "FAIL",
+        f"the grid has no free shard to create the audit index {monthly}. "
+        f"{facts.shard_count()} {effect}",
+        hint=_shard_fix(facts.daily),
+    )
+
+
+# The fix of a failing record, by its failure class. The hint of the grid
+# row is about the grid read, and the record knows more: the walk of
+# 2026-12-12 saw a grant hint beside "soc-ai cannot connect to the grid".
+_FAILURE_HINT = {
+    "unreachable": "Fix the connection from soc-ai to the grid. Then run the doctor again.",
+    "timeout": "Read the load of the grid and the soc-ai log. Then run the doctor again.",
+    "auth": "Check the ES identity of soc-ai and the audit grant. See "
+    "docs/SECURITY-ONION-SETUP.md, section 3.",
+}
+
+
+def _failing_facts(facts: AuditWriteFacts, failure: str) -> list[str]:
+    """The grid facts that add to a failing record, and none that it contradicts.
+
+    The record of the server knows more than the grid read: a write failed,
+    and its class names the cause. So the row gives the grid facts that tell
+    the operator more, and never "soc-ai cannot tell whether a shard is
+    free" beside a record that says none is free (review 2026-12-12).
+    """
+    if facts.exists is None:
+        return []
+    if facts.exists:
+        return [f"The audit index {facts.monthly} exists."]
+    shard_limit = failure == "shard_limit"
+    out: list[str] = []
+    if facts.full:
+        if not shard_limit:
+            out.append(facts.room_sentence())
+        out.append(facts.shard_count())
+    elif facts.limit is not None or not shard_limit:
+        # Free shards, so the shard limit is not the cause. Or an unread
+        # count beside a record that names another cause: the count can
+        # still matter. An unread count beside a shard-limit record adds
+        # nothing, because the record knows more.
+        out += [f"The audit index {facts.monthly} does not exist yet.", facts.room_sentence()]
+    if facts.older is None:
+        out.append("No older audit index exists, so soc-ai has no index to write to.")
+    return out
+
+
+def _audit_writes_row(
+    facts: AuditWriteFacts, settings: Settings, write_health: Any = None
+) -> CheckResult:
+    """The row from the grid facts and, in the server, its own write record.
+
+    One fact in whole sentences, and one severity for one state:
+
+    - No write since the start: the grid row, and the record says so.
+    - The latest write failed: FAIL. The record comes first, then the grid
+      facts that add to it (:func:`_failing_facts`).
+    - The writes land in the fallback index: WARN with the words of the
+      health leg, whatever the privilege of the ES identity, then the shard
+      count when the grid gives it.
+    - A recent failure with a landed write after it: WARN, or FAIL when the
+      grid says that the next write cannot land.
+    - Else the grid row, and the record after it.
+    """
+    from soc_ai.audit.write_health import NO_WRITE_YET, AuditWriteHealth  # noqa: PLC0415
+
+    row = _grid_row(facts, settings)
+    if not isinstance(write_health, AuditWriteHealth):
+        return row
+    if not write_health.tried():
+        # The record holds the grid facts of the start, and this row reads
+        # newer ones. So it adds only that no write was tried.
+        return CheckResult(
+            row.name, row.status, _sentences(row.detail, NO_WRITE_YET), hint=row.hint
+        )
+    record = write_health.describe()
+    state = write_health.state()
+    if state == "failing":
+        failure = write_health.last_failure
+        # The record states the cause of the last write, in the past. The
+        # grid read of now can show room for the next record: the index
+        # exists, or the grid has a free shard. The row then says so, and its
+        # fix does not ask to free shards (review 2026-12-12, round 3).
+        can_land = facts.exists is True or (
+            facts.exists is False and facts.limit is not None and not facts.full
+        )
+        if failure == "shard_limit" and can_land:
+            # The next write creates the monthly index or writes to it, so no
+            # older index is needed.
+            now_facts = [
+                p for p in _failing_facts(facts, failure) if not p.startswith("No older audit")
+            ]
+            return CheckResult(
+                row.name,
+                "FAIL",
+                _sentences(record, *now_facts, "The next audit write can land."),
+                hint="The grid has room for the next audit record now. The next audit write "
+                "shows whether the grid takes it. Then run the doctor again.",
+            )
+        hint = (
+            _shard_fix(facts.daily)
+            if failure == "shard_limit" or facts.full
+            else _FAILURE_HINT.get(
+                failure,
+                "Read the soc-ai log for the audit write errors. Then fix the cause that "
+                "this row names.",
+            )
+        )
+        return CheckResult(
+            row.name, "FAIL", _sentences(record, *_failing_facts(facts, failure)), hint=hint
+        )
+    if state == "degraded" and write_health.fallback_index is not None:
+        unread = facts.room_sentence() if facts.limit is None else ""
+        return CheckResult(
+            row.name,
+            "WARN",
+            _sentences(
+                record,
+                facts.shard_count(),
+                unread,
+                "The grid also refuses each other new index.",
+            ),
+            hint=_shard_fix(facts.daily),
+        )
+    if state == "degraded":
+        status: CheckStatus = "FAIL" if row.status == "FAIL" else "WARN"
+        return CheckResult(row.name, status, _sentences(record, row.detail), hint=row.hint)
+    return CheckResult(row.name, row.status, _sentences(row.detail, record), hint=row.hint)
+
+
+async def check_audit_writes(settings: Settings, *, write_health: Any = None) -> CheckResult:
+    """Can the next audit record land? FAIL when it cannot.
+
+    Read-only. Three facts, in order (:func:`read_audit_write_facts`):
+
+    1. Does the index of this month, ``{alias}-YYYY.MM``, exist? Then the
+       next record goes there, and PASS.
+    2. If it does not exist, does the cluster have a free shard to create it?
+       With none free the grid refuses the index, and also every other new
+       index. soc-ai then writes to the newest older audit index, and the row
+       is WARN. With no such index every audit write fails, and the row is
+       FAIL.
+    3. When the identity cannot read the shard count, a WARN says so.
+
+    ``write_health`` is the server's own record. It is passed by the in-app
+    preflight only: the CLI doctor runs in another process. See
+    :func:`_audit_writes_row` for how the record joins the grid facts.
+    """
+    facts = await read_audit_write_facts(settings)
+    return _audit_writes_row(facts, settings, write_health)
 
 
 # ── Check 3d: index-pattern dataset coverage (the .ds-* narrowing trap) ──────
@@ -1369,7 +1981,11 @@ async def check_gateway(settings: Settings) -> list[CheckResult]:
             )
         ]
     results = [
-        CheckResult("gateway", "PASS", f"{settings.litellm_base_url} serves {len(ids)} models")
+        CheckResult(
+            "gateway",
+            "PASS",
+            f"{url_without_credentials(settings.litellm_base_url)} serves {len(ids)} models",
+        )
     ]
     analyst = settings.analyst_model
     if analyst in ids:
@@ -1627,8 +2243,209 @@ async def check_model_fitness(settings: Settings) -> list[CheckResult]:
 # ── Check 5c: audit chain (last 24 h) ────────────────────────────────────────
 
 
+async def _audited_work_since(settings: Settings, since: datetime) -> int | None:
+    """Investigations the store holds from *since* on, or None when unreadable.
+
+    Each investigation writes audit records while it runs: its start, each
+    tool call and its verdict. A rule-prior investigation copies an earlier
+    verdict with no model call and writes none, so it is not counted. Nor is
+    an eval investigation: the journey eval runs with no audit logger.
+    """
+    from sqlalchemy import func, or_, select  # noqa: PLC0415 - lazy
+
+    from soc_ai.store.models import Investigation  # noqa: PLC0415 - lazy
+    from soc_ai.store.rule_prior import RULE_PRIOR_CLASS  # noqa: PLC0415 - lazy
+
+    naive = since.astimezone(UTC).replace(tzinfo=None)
+    try:
+        engine = make_engine(settings)
+        try:
+            async with make_sessionmaker(engine)() as db:
+                count = await db.scalar(
+                    select(func.count())
+                    .select_from(Investigation)
+                    .where(
+                        Investigation.created_at >= naive,
+                        or_(
+                            Investigation.run_class.is_(None),
+                            Investigation.run_class != RULE_PRIOR_CLASS,
+                        ),
+                        Investigation.is_synth_eval.is_(False),
+                    )
+                )
+        finally:
+            await engine.dispose()
+    except Exception:
+        return None
+    return int(count or 0)
+
+
+def _naive_utc(value: Any) -> datetime | None:
+    """An ISO time of a stored payload as a naive UTC datetime, or None."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at
+
+
+async def _audit_stopped_since(settings: Settings, since: datetime) -> int | None:
+    """Stored actions from *since* on that the audit trail stopped, or None when unreadable.
+
+    Two rows record such an action with the cause "audit"
+    (:data:`soc_ai.tools.write_exec.SYSTEMIC_AUDIT`): the ``auto_ack`` event
+    of an investigation, and the failed ``action_executed`` receipt of a
+    finding case. An automatic acknowledge belongs to the run of its
+    investigation, so its time is the start of that investigation. A receipt
+    carries its own time in ``at``.
+
+    The window is in the SQL (review 2026-12-12, round 3, finding 7). The
+    query read every stopped action of the store and filtered by time here.
+    A row passes the SQL when its investigation started in the window, or when
+    it is a receipt whose ``at`` text is not before the window. soc-ai writes
+    ``at`` as ISO UTC, so the text compares in the order of time from the
+    second on. The loop below keeps the exact rule, so the SQL only drops rows
+    that the rule drops too.
+    """
+    from sqlalchemy import and_, or_, select  # noqa: PLC0415 - lazy
+
+    from soc_ai.store.models import Investigation, InvestigationEvent  # noqa: PLC0415 - lazy
+    from soc_ai.tools.write_exec import SYSTEMIC_AUDIT  # noqa: PLC0415 - lazy
+
+    naive = since.astimezone(UTC).replace(tzinfo=None)
+    # The start of the window to the second, as the head of an ISO time.
+    since_text = naive.replace(microsecond=0).isoformat()
+    receipt_at = InvestigationEvent.payload["at"].as_string()
+    try:
+        engine = make_engine(settings)
+        try:
+            async with make_sessionmaker(engine)() as db:
+                rows = (
+                    await db.execute(
+                        select(
+                            InvestigationEvent.kind,
+                            InvestigationEvent.payload,
+                            Investigation.created_at,
+                        )
+                        .join(
+                            Investigation, Investigation.id == InvestigationEvent.investigation_id
+                        )
+                        .where(
+                            InvestigationEvent.kind.in_(("auto_ack", "action_executed")),
+                            InvestigationEvent.payload["cause"].as_string() == SYSTEMIC_AUDIT,
+                            or_(
+                                Investigation.created_at >= naive,
+                                and_(
+                                    InvestigationEvent.kind == "action_executed",
+                                    receipt_at >= since_text,
+                                ),
+                            ),
+                        )
+                    )
+                ).all()
+        finally:
+            await engine.dispose()
+    except Exception:
+        return None
+    stopped = 0
+    for kind, payload, created_at in rows:
+        at = created_at
+        if kind == "action_executed" and isinstance(payload, dict):
+            at = _naive_utc(payload.get("at")) or created_at
+        if at is not None and at >= naive:
+            stopped += 1
+    return stopped
+
+
+async def _empty_day_row(
+    settings: Settings, *, write_health: Any = None, now: datetime | None = None
+) -> CheckResult:
+    """The row for a day that holds no audit record.
+
+    A quiet day holds none, and that is an INFO. On production the grid
+    refused every audit write for five days, and this row said INFO "a quiet
+    day has none" while the store held the investigations of each of those
+    days (2026-12-12).
+
+    The row is a FAIL on the evidence of a failed write: the record of the
+    server, or a stored action that the audit trail stopped
+    (:func:`_audit_stopped_since`). Investigations in the store with no such
+    evidence give a WARN that says what is known and what to check. A store
+    restored from a backup, or a store older than the audit index, holds
+    investigations with no audit record, and no write failed (hermetic walk,
+    2026-12-12: the row said "The audit writes fail." beside an Audit trail
+    row that read Up).
+    """
+    from soc_ai.audit.write_health import AuditWriteHealth  # noqa: PLC0415 - lazy
+
+    name = "audit chain"
+    now = now or datetime.now(tz=UTC)
+    since = now - timedelta(days=1)
+    hint_fail = (
+        "Run the audit writes check above, and read the soc-ai log for the audit write "
+        "errors. Fix the cause. Then run soc-ai audit verify --days 1."
+    )
+    if isinstance(write_health, AuditWriteHealth) and write_health.failed_since(since):
+        # The audit writes row states the record. This row repeated 4 to 5 of
+        # its sentences (review 2026-12-12, round 3), so it keeps its own fact
+        # and points there.
+        return CheckResult(
+            name,
+            "FAIL",
+            "the last 24 h hold no audit record, and the audit writes of soc-ai failed in "
+            "that time. See the audit writes check.",
+            hint=hint_fail,
+        )
+    stopped = await _audit_stopped_since(settings, since)
+    if stopped:
+        return CheckResult(
+            name,
+            "FAIL",
+            f"the last 24 h hold no audit record. The store records {stopped} "
+            f"{'action' if stopped == 1 else 'actions'} from the same 24 h that soc-ai "
+            "stopped, because the audit record failed.",
+            hint=hint_fail,
+        )
+    work = await _audited_work_since(settings, since)
+    if work:
+        known = "No stored action shows a failed audit write."
+        if isinstance(write_health, AuditWriteHealth):
+            started = write_health.started_at.astimezone(UTC)
+            known += (
+                " soc-ai has no record of a failed audit write since it started at "
+                f"{started:%Y-%m-%d %H:%M} UTC."
+            )
+        return CheckResult(
+            name,
+            "WARN",
+            "the last 24 h hold no audit record. The store holds "
+            f"{work} {'investigation' if work == 1 else 'investigations'} from the same 24 h, "
+            f"and each investigation writes audit records. {known}",
+            hint=f"{_STATUS_ROW} Run the audit writes check above. Read the soc-ai log for "
+            "audit write errors. A restored store, or a store older than the audit index, "
+            "also gives this row.",
+        )
+    return CheckResult(
+        name,
+        "INFO",
+        "the last 24 h hold no audit record. Nothing to verify.",
+        hint="soc-ai writes an audit record for each verdict and each write. "
+        + (
+            "The store holds no investigation from the same 24 h."
+            if work == 0
+            else "soc-ai could not read the store, so it cannot tell a quiet day from "
+            "failed audit writes."
+        ),
+    )
+
+
 async def check_audit_chain(
-    settings: Settings, *, timeout_s: float = _AUDIT_CHAIN_TIMEOUT_S
+    settings: Settings,
+    *,
+    timeout_s: float = _AUDIT_CHAIN_TIMEOUT_S,
+    write_health: Any = None,
 ) -> CheckResult:
     """Verify the audit hash chain over the last 24 h, with a bounded read.
 
@@ -1639,7 +2456,9 @@ async def check_audit_chain(
     PASS intact. WARN duplicate sequence numbers only: two writers appended at
     once, and no record was altered. FAIL any other break: a record was
     altered, deleted or reordered. INFO when the check could not run: a slow
-    grid is not a verdict about the chain.
+    grid is not a verdict about the chain. A day with no record is INFO when
+    soc-ai did no work that day, and WARN or FAIL by the evidence of failed
+    writes otherwise (see :func:`_empty_day_row`).
     """
     from soc_ai.audit import verify as audit_verify  # noqa: PLC0415 - lazy
 
@@ -1679,13 +2498,8 @@ async def check_audit_chain(
     if result.ok:
         if result.records_verified == 0:
             # A PASS over zero records verified nothing (dogfood 2026-10-19, R5-D27).
-            return CheckResult(
-                name,
-                "INFO",
-                "the last 24 h hold no audit record. Nothing to verify.",
-                hint="soc-ai writes an audit record for each verdict and each write. "
-                "A quiet day has none.",
-            )
+            # And an INFO over zero records hid five days of failed writes.
+            return await _empty_day_row(settings, write_health=write_health)
         detail = (
             f"intact: {result.records_verified} records in the last 24 h, "
             f"seq {result.first_seq}..{result.last_seq}."
@@ -1737,6 +2551,9 @@ async def check_admin_password(settings: Settings) -> list[CheckResult]:
     try:
         async with make_sessionmaker(engine)() as db:
             users = await list_users(db)
+    except (OperationalError, ProgrammingError):
+        # A store with no schema yet. The store row names that, once.
+        return []
     finally:
         await engine.dispose()
     admin = next((u for u in users if u.username == BOOTSTRAP_ADMIN_USERNAME), None)
@@ -1888,14 +2705,28 @@ def check_backups(settings: Settings, *, now: datetime | None = None) -> list[Ch
                 hint=hint,
             )
         ]
-    hours = max(1, int(age.total_seconds() // 3600))
     return [
         CheckResult(
             name,
             "PASS",
-            f"the newest backup archive in {backups_dir} is {hours} h old.",
+            f"the newest backup archive in {backups_dir} is {_backup_age(age)} old.",
         )
     ]
+
+
+def _backup_age(age: timedelta) -> str:
+    """'less than 1 min', 'N min' under one hour, else 'N h', each rounded down.
+
+    The row said "1 h old" for an archive of one minute ago: the count of
+    hours had a minimum of 1 (review 2026-12-13). A modification time in the
+    future, from a skewed clock, also reads as less than 1 min.
+    """
+    seconds = age.total_seconds()
+    if seconds < 60:
+        return "less than 1 min"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} min"
+    return f"{int(seconds // 3600)} h"
 
 
 # ── Check: free space on the data volume (WARN) ──────────────────────────────
@@ -1973,6 +2804,121 @@ def check_disk(settings: Settings) -> list[CheckResult]:
     return [CheckResult(name, "PASS", detail)]
 
 
+# ── Check: the data directory on a volume of the container (WARN) ─────────────
+
+# The image declares this directory, and compose mounts the soc_ai_data volume
+# on it. A CI job container has /.dockerenv too, but not this directory.
+_IMAGE_DATA_DIR = Path("/var/lib/soc-ai/data")
+# Docker writes the first file and podman the second.
+_CONTAINER_MARKERS = (Path("/.dockerenv"), Path("/run/.containerenv"))
+
+
+def _in_soc_ai_image() -> bool:
+    """True inside a container of the soc-ai image."""
+    return any(m.exists() for m in _CONTAINER_MARKERS) and _IMAGE_DATA_DIR.is_dir()
+
+
+def _on_mount(path: Path) -> bool:
+    """True when ``path`` or a parent below the root is a mount point."""
+    current = _existing_dir(path)
+    while current != current.parent:
+        if os.path.ismount(current):
+            return True
+        current = current.parent
+    return False
+
+
+def check_data_volume(
+    settings: Settings,
+    *,
+    in_container: bool | None = None,
+    on_mount: Callable[[Path], bool] | None = None,
+) -> list[CheckResult]:
+    """In a container, the data directory must be on a mounted volume.
+
+    ``.env.example`` set ``SOC_AI_DATA_DIR=data``, and compose passed it over
+    the image value (outside review 3, I3). The store, the sessions and the
+    signing key went into the container layer, and the next recreate deleted
+    them with no error. A host install gets no row.
+    """
+    container = _in_soc_ai_image() if in_container is None else in_container
+    if not container:
+        return []
+    name = "data volume"
+    data_dir = Path(settings.soc_ai_data_dir)
+    try:
+        shown = data_dir.resolve()
+        mounted = (on_mount or _on_mount)(data_dir)
+    except OSError as exc:
+        return [
+            CheckResult(
+                name,
+                "WARN",
+                f"soc-ai cannot read the mounts of the data directory {data_dir}: "
+                f"{_safe_reason(exc)}.",
+                hint="Check that the data directory exists and that soc-ai can read it.",
+            )
+        ]
+    if mounted:
+        return [CheckResult(name, "PASS", f"the data directory {shown} is on a mounted volume.")]
+    return [
+        CheckResult(
+            name,
+            "WARN",
+            f"soc-ai runs in a container, and the data directory {shown} is not on a "
+            "mounted volume. The next recreate of the container deletes the store, the "
+            "sessions and the signing key.",
+            hint=(
+                "Copy the data directory out of the container first. Then remove the "
+                "SOC_AI_DATA_DIR line from .env, or set SOC_AI_DATA_DIR=/var/lib/soc-ai/data. "
+                "See docs/DOCKER.md, Data directory."
+            ),
+        )
+    ]
+
+
+def check_pcap_key(settings: Settings) -> list[CheckResult]:
+    """The PCAP SSH key must be readable by its owner alone.
+
+    The Docker guide gave the key mode 0644 (outside review 3, I16e). Each
+    user of the host could then read the private key, and OpenSSH refuses a
+    key that the group or other users can read, so the PCAP fetch failed. A
+    setup with no ``so_ssh_key`` gets no row.
+    """
+    key = settings.so_ssh_key
+    if key is None:
+        return []
+    name = "pcap key"
+    try:
+        mode = key.stat().st_mode & 0o777
+    except OSError as exc:
+        return [
+            CheckResult(
+                name,
+                "WARN",
+                f"soc-ai cannot read the mode of the PCAP key {key}: {_safe_reason(exc)}.",
+                hint=(
+                    "Check SO_SSH_KEY and the mount of the key. See docs/DOCKER.md, PCAP key mount."
+                ),
+            )
+        ]
+    if mode & 0o077:
+        return [
+            CheckResult(
+                name,
+                "WARN",
+                f"the group or other users can read or write the PCAP key {key}. Its mode is "
+                f"{mode:04o}. OpenSSH refuses such a key, so the PCAP fetch fails.",
+                hint=(
+                    "Give the key to the user of soc-ai and set mode 0600. In Docker, run "
+                    "sudo chown 1000:1000 ./certs/so_pcap and sudo chmod 600 ./certs/so_pcap. "
+                    "See docs/DOCKER.md, PCAP key mount."
+                ),
+            )
+        ]
+    return [CheckResult(name, "PASS", f"only the owner can read the PCAP key {key}.")]
+
+
 # ── Check 6: egress posture (INFO only) ──────────────────────────────────────
 
 # The doctor lines mirror the config console's egress-policy read-model
@@ -1986,10 +2932,14 @@ def check_egress_posture(settings: Settings) -> list[CheckResult]:
     """One INFO line per egress destination, worded like the egress-policy page."""
     # Heavy (FastAPI) import, only needed when the doctor runs — and importing
     # the REAL row builder is what keeps the wording consistent by construction.
-    from soc_ai.api.webui.routes_config import _egress_destinations  # noqa: PLC0415
+    from soc_ai.api.webui.routes_config import (  # noqa: PLC0415
+        _egress_destinations,
+        gateway_host,
+    )
 
     try:
         rows = _egress_destinations(settings)
+        host = gateway_host(settings)
     except Exception as exc:
         return [
             CheckResult("egress", "INFO", f"the egress posture is unavailable: {_safe_reason(exc)}")
@@ -2001,9 +2951,12 @@ def check_egress_posture(settings: Settings) -> list[CheckResult]:
             "INFO",
             "zero egress: "
             + (
-                "yes. Every egress destination is off."
+                "yes. Each optional egress destination is off. The investigation model gets "
+                f"each investigation at the gateway {host}, which is on this network. Data "
+                "leaves the network only if that gateway routes to a cloud provider."
                 if zero_egress
-                else "no. At least one egress destination is on."
+                else "no. At least one egress destination is on. The investigation model gets "
+                f"each investigation at the gateway {host}."
             ),
         )
     ]
@@ -2019,6 +2972,73 @@ def check_egress_posture(settings: Settings) -> list[CheckResult]:
             )
         )
     return results
+
+
+# ── Check 6b: a gateway outside the network with the redaction off ───────────
+
+
+def check_gateway_redaction(settings: Settings) -> list[CheckResult]:
+    """WARN when the model gateway is outside the network and the redaction is off.
+
+    setup.sh stops an install in that state. A provider address set by hand in
+    .env never passes through setup.sh, and the egress rows are INFO only, so no
+    row warned. The rule is ``gateway_is_local``, the rule of the Egress policy
+    panel. It reads the address text only: no DNS lookup and no connection.
+    """
+    from soc_ai.api.webui.routes_config import gateway_host, gateway_is_local  # noqa: PLC0415
+    from soc_ai.store.config_overrides import WHITELIST_BY_KEY  # noqa: PLC0415
+
+    name = "gateway redaction"
+    try:
+        host = gateway_host(settings)
+        local = gateway_is_local(settings)
+    except Exception as exc:
+        return [CheckResult(name, "INFO", f"not checked: {_safe_reason(exc)}")]
+    if host == "unset":
+        return [
+            CheckResult(
+                name,
+                "INFO",
+                "no model gateway is set, so soc-ai sends no data to a model.",
+                hint="Set LITELLM_BASE_URL.",
+            )
+        ]
+    if local:
+        return [
+            CheckResult(
+                name,
+                "PASS",
+                f"the gateway {host} is internal. Data leaves the network only if that "
+                "gateway routes to a cloud provider.",
+            )
+        ]
+    if settings.analyst_cloud_redaction:
+        return [
+            CheckResult(
+                name,
+                "PASS",
+                f"the gateway {host} is outside the network, and ANALYST_CLOUD_REDACTION is "
+                "on. Some data still leaves in clear. docs/SAFETY_MODEL.md lists that data.",
+            )
+        ]
+    # A saved console value wins over .env, so the hint names both places and the
+    # order. An edit of .env alone changes nothing while a saved value exists.
+    spec = WHITELIST_BY_KEY["analyst_cloud_redaction"]
+    return [
+        CheckResult(
+            name,
+            "WARN",
+            f"the gateway {host} is outside the network, and ANALYST_CLOUD_REDACTION is off. "
+            "The alert data, the prompts and the tool results of each investigation, hunt and "
+            "chat leave the network with no redaction.",
+            hint=f'Turn on "{spec.label}" in Settings > {spec.section} of the config console, '
+            "or set ANALYST_CLOUD_REDACTION=true in .env. As an alternative, set "
+            "LITELLM_BASE_URL to an internal gateway. A value saved in the console overrides "
+            ".env. If the name is internal, add its suffix to ORACLE_INTERNAL_SUFFIXES. "
+            "If the address is internal, add its range to INTERNAL_CIDRS. "
+            "See docs/SAFETY_MODEL.md, Cloud route of the installer.",
+        )
+    ]
 
 
 # ── Check 7: blocklist feed freshness (WARN, never FAIL) ─────────────────────
@@ -2352,10 +3372,117 @@ def _blocklist_hint(settings: Settings, missing: list[str], stale: list[str]) ->
     return " ".join(sentences)
 
 
-def check_blocklists(settings: Settings) -> list[CheckResult]:
+def _feed_load_facts(load: Any) -> str:
+    """When the app loaded the feeds, and the entries of each feed."""
+    when = load.loaded_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    if load.counts:
+        entries = ", ".join(
+            f"{_BLOCKLIST_FEED_NAMES.get(source, source)} {n}" for source, n in load.counts.items()
+        )
+        facts = f"soc-ai loaded the feeds at {when}. The entries of each feed: {entries}."
+    else:
+        facts = f"soc-ai loaded the feeds at {when}. No feed loaded."
+    if load.failed_at is not None and load.failure:
+        failed = load.failed_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
+        facts += (
+            f" The reload at {failed} failed because {load.failure}. "
+            "soc-ai uses the feeds of the earlier load."
+        )
+    return facts
+
+
+def _not_loaded_hint(causes: set[str]) -> str:
+    """The step for each cause of a feed that is not loaded."""
+    from soc_ai.enrichment import feed_reload  # noqa: PLC0415
+
+    steps: list[str] = []
+    if causes & {feed_reload.UNPARSED, feed_reload.EMPTY}:
+        steps.append(
+            "Correct the feed file, or run `soc-ai blocklists refresh` for a downloaded feed. "
+            "soc-ai loads the feeds again at the next change of a file."
+        )
+    if feed_reload.UNREAD in causes:
+        steps.append("Correct the access to the feed file. Then restart soc-ai.")
+    if feed_reload.PENDING in causes:
+        steps.append(
+            "A running soc-ai loads a new file within about one minute. A change of a feed "
+            "setting in .env needs a restart."
+        )
+    if feed_reload.HELD in causes:
+        # soc-ai does not load the new file within a minute here: the reload
+        # that failed keeps each new file out of the set.
+        steps.append(
+            "soc-ai loads the other new feed files at the next reload that succeeds. A change of "
+            "a feed setting in .env needs a restart."
+        )
+    if feed_reload.NO_LICENSE in causes:
+        steps.append(
+            "Read the Spamhaus terms, set SPAMHAUS_LICENSE_ACKNOWLEDGED=true and restart "
+            "soc-ai. Or remove `spamhaus_drop` from `blocklist_sources`."
+        )
+    return " ".join(steps)
+
+
+def check_blocklists(settings: Settings, *, feed_load: Any = None) -> list[CheckResult]:
+    """The feed files, and the last load of the app.
+
+    ``feed_load`` is the :class:`soc_ai.enrichment.feed_reload.FeedLoad` of the
+    server. The in-app preflight passes it. The CLI runs in another process,
+    so it reads the record that the app writes in ``soc_ai_data_dir``. With
+    no record the row states the files alone.
+    """
+    from soc_ai.enrichment.feed_reload import (  # noqa: PLC0415
+        FEED_RETRY_SECONDS,
+        feeds_not_loaded,
+        not_loaded_sentence,
+        read_load_record,
+    )
+
+    load = feed_load if feed_load is not None else read_load_record(settings)
+    if load is None:
+        return _check_blocklist_files(settings)
+    not_loaded = feeds_not_loaded(settings, load)
+    [row] = _check_blocklist_files(settings, not_loaded=set(not_loaded))
+    detail = _feed_load_facts(load)
+    if not (row.status == "PASS" and load.failure):
+        # After a failed reload, soc-ai does not use the new files, so the row
+        # does not call them fresh.
+        detail = f"{row.detail.rstrip('.')}. {detail}"
+    status = row.status
+    hint = row.hint
+    if not_loaded:
+        # A fresh file says nothing about a feed that is not in the set. The
+        # row said "4 feed(s) are fresh" after a restart with a broken file.
+        if status in ("PASS", "INFO"):
+            status = "WARN"
+        sentences = [not_loaded_sentence(s, cause) for s, cause in not_loaded.items()]
+        detail = " ".join([detail, *sentences])
+        hint = f"{_not_loaded_hint(set(not_loaded.values()))} {hint}".strip()
+    if load.failed_at is not None and load.failure:
+        if status in ("PASS", "INFO"):
+            status = "WARN"
+        retry = (
+            "Correct the feed file. For a downloaded feed, run `soc-ai blocklists refresh` "
+            "again. soc-ai loads the feeds again at the next change of a file. A restart "
+            "loads each feed that parses."
+        )
+        if load.retries:
+            # The cause is outside the files: the access, the memory or the load.
+            retry = (
+                "Correct the cause of the failure. soc-ai tries the same files again after "
+                f"{FEED_RETRY_SECONDS // 60} minutes, or at the next change of a file."
+            )
+        hint = f"{retry} {hint}".strip()
+    return [CheckResult(row.name, status, detail, hint=hint)]
+
+
+def _check_blocklist_files(
+    settings: Settings, *, not_loaded: Collection[str] = ()
+) -> list[CheckResult]:
     """Blocklist feed freshness — file mtime vs ``blocklist_stale_threshold_days``
     (the existing freshness notion the audit warning uses). WARN only: triage is
-    fail-open with stale or absent feeds."""
+    fail-open with stale or absent feeds. ``not_loaded`` names the feeds whose
+    file is on disk and that the app did not load. The row does not count them."""
     name = "blocklists"
     configured = [s for s in settings.blocklist_sources if s in _BLOCKLIST_FEED_FILES]
     if not configured:
@@ -2379,6 +3506,8 @@ def check_blocklists(settings: Settings) -> list[CheckResult]:
         except OSError:
             missing.append(source)
             continue
+        if source in not_loaded:
+            continue
         age_days = (now - mtime).total_seconds() / 86400.0
         if age_days > threshold_days:
             stale.append(f"{source} at {age_days:.0f} days old")
@@ -2390,7 +3519,9 @@ def check_blocklists(settings: Settings) -> list[CheckResult]:
     # way to get there: a feed that is missing, a feed that is stale, and a
     # store whose configured feeds are all fresh and hold no malware feed.
     stale_names = {entry.split(" ", 1)[0] for entry in stale}
-    usable = [s for s in configured if s not in missing and s not in stale_names]
+    usable = [
+        s for s in configured if s not in missing and s not in stale_names and s not in not_loaded
+    ]
     no_malware_feed = not any(FEED_PROFILES[s].malware for s in usable if s in FEED_PROFILES)
     if not missing and not stale and not no_malware_feed:
         return [
@@ -2410,9 +3541,10 @@ def check_blocklists(settings: Settings) -> list[CheckResult]:
     if no_malware_feed:
         on_disk = [s for s in configured if s not in missing]
         if any(FEED_PROFILES[s].malware for s in on_disk if s in FEED_PROFILES):
-            # The malware feeds are on disk, and each one is stale.
+            # The malware feeds are on disk, and each one is stale or not loaded.
+            where = "loaded" if not_loaded else "on disk"
             parts.append(
-                "no fresh malware feed is on disk, so each reputation result reads not_checked"
+                f"no fresh malware feed is {where}, so each reputation result reads not_checked"
             )
         else:
             parts.append("no malware feed is on disk, so each reputation result reads not_checked")
@@ -2697,7 +3829,11 @@ async def _isolated(
 
 
 async def run_doctor(
-    settings: Settings | None = None, *, include_fitness: bool = True
+    settings: Settings | None = None,
+    *,
+    include_fitness: bool = True,
+    write_health: Any = None,
+    feed_load: Any = None,
 ) -> list[CheckResult]:
     """Run every doctor check; return the results in display order.
 
@@ -2711,6 +3847,14 @@ async def run_doctor(
     ``_FITNESS_TIMEOUT_S``). The cached preflight API (routes_meta.py) passes
     ``include_fitness=False`` so a dashboard poll never pays that cost; the
     fitness card in the config console still runs it directly.
+
+    ``write_health`` is the audit write record of the server
+    (:class:`soc_ai.audit.write_health.AuditWriteHealth`). The in-app
+    preflight passes it. The CLI runs in another process and has none, so its
+    audit rows read the grid and the store only.
+
+    ``feed_load`` is the last feed load of the server. The in-app preflight
+    passes it. The CLI reads the record that the app writes on disk.
     """
     results: list[CheckResult] = []
     if settings is None:
@@ -2757,6 +3901,17 @@ async def run_doctor(
             _AUDIT_TIMEOUT_S,
         ),
         _isolated(
+            "audit chain head",
+            _solo(check_audit_chain_head(settings)),
+            # A search, then at most one _has_privileges call.
+            _AUDIT_WRITES_TIMEOUT_S,
+        ),
+        _isolated(
+            "audit writes",
+            _solo(check_audit_writes(settings, write_health=write_health)),
+            _AUDIT_WRITES_TIMEOUT_S,
+        ),
+        _isolated(
             "index pattern coverage",
             _solo(check_index_pattern_coverage(settings)),
             _COVERAGE_TIMEOUT_S,
@@ -2766,7 +3921,11 @@ async def run_doctor(
             _solo(check_alerts_feed_filter(settings)),
             _ALERT_FILTER_TIMEOUT_S,
         ),
-        _isolated("audit chain", _solo(check_audit_chain(settings)), _AUDIT_CHAIN_WRAP_S),
+        _isolated(
+            "audit chain",
+            _solo(check_audit_chain(settings, write_health=write_health)),
+            _AUDIT_CHAIN_WRAP_S,
+        ),
         _isolated("gateway", check_gateway(settings), _GATEWAY_TIMEOUT_S),
         _isolated("oracle route", check_oracle_route(settings), _ORACLE_ROUTE_TIMEOUT_S),
         _isolated("network model", check_estate_model(settings), _STORE_TIMEOUT_S),
@@ -2780,10 +3939,13 @@ async def run_doctor(
         results.extend(batch)
     _insert_after(results, "elasticsearch", check_grid_tls(settings))
     results.extend(check_egress_posture(settings))
+    results.extend(check_gateway_redaction(settings))
     results.extend(check_authentication(settings))
     results.extend(check_tls(settings))
-    results.extend(check_blocklists(settings))
+    results.extend(check_blocklists(settings, feed_load=feed_load))
     results.extend(check_backups(settings))
     results.extend(check_disk(settings))
+    results.extend(check_data_volume(settings))
+    results.extend(check_pcap_key(settings))
     results.extend(check_prompt_assets())
     return results

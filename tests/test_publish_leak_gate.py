@@ -26,6 +26,7 @@ file itself passes the scan it enforces.
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -41,6 +42,9 @@ pytestmark = pytest.mark.skipif(
 )
 
 from scripts.demo.build_fixtures import leak_patterns  # noqa: E402
+from scripts.encoded_leaks import scan_file, scan_text  # noqa: E402
+
+from tests.frame_builder import b64, udp_frame  # noqa: E402
 
 # Binary and generated paths the mirror scan skips via `grep -I`, plus the
 # lockfile (upstream package names, not our identifiers).
@@ -109,6 +113,45 @@ def test_the_scan_actually_catches_a_planted_identifier():
     assert any(re.search(p, "x" + ".".join(["home", "lan"])) for p in leak_patterns())
 
 
+def test_a_host_of_the_second_lab_domain_is_caught(tmp_path: Path):
+    """The lab holds two DNS domains, and the gate held a pattern for one only.
+
+    The scan is the real ``grep`` of the mirror script, because the pattern has
+    to work in its dialect too. ``soc-ai.lan`` is an invented host of the docs
+    and has to pass.
+    """
+    needle = ".".join(["wiki", "ai", "lan"])
+    (tmp_path / "host.md").write_text(f"Open https://{needle}/start\n")
+    (tmp_path / "docs.md").write_text("Open https://soc-ai.lan/app\n")
+    args = [part for pattern in leak_patterns() for part in ("-e", pattern)]
+    found = subprocess.run(
+        ["grep", "-rIl", *args, str(tmp_path)], capture_output=True, text=True, check=False
+    )
+    assert found.stdout.splitlines() == [str(tmp_path / "host.md")]
+
+
+@pytest.mark.parametrize(
+    ("line", "caught"),
+    [
+        ("{d}", True),
+        ("{d} is the domain", True),
+        ("Open https://{d}/start", True),
+        ("Open wiki.{d}", True),
+        # NEGATIVE CONTROL: the invented host of the docs passes.
+        ("soc-{d}", False),
+    ],
+)
+def test_the_bare_second_domain_is_caught_at_each_place(
+    tmp_path: Path, line: str, caught: bool
+) -> None:
+    """The pattern needed one character before the domain, so a line that opened with it passed."""
+    page = tmp_path / "page.md"
+    page.write_text(line.format(d=".".join(["ai", "lan"])) + "\n")
+    args = [part for pattern in leak_patterns() for part in ("-e", pattern)]
+    found = subprocess.run(["grep", "-Il", *args, str(page)], capture_output=True, check=False)
+    assert (found.returncode == 0) is caught
+
+
 def test_no_lab_identifier_reaches_the_publishable_tree():
     """The gate itself. Every shipping file, every mirror pattern."""
     patterns = [re.compile(p) for p in leak_patterns()]
@@ -132,3 +175,65 @@ def test_no_lab_identifier_reaches_the_publishable_tree():
         + "\n  ".join(hits[:40])
         + (f"\n  ... and {len(hits) - 40} more" if len(hits) > 40 else "")
     )
+
+
+@pytest.mark.parametrize("network", [("10", "9", "8"), ("10", "61", "61"), ("10", "80", "80")])
+def test_a_lab_address_in_a_base64_frame_is_caught(network: tuple[str, ...]) -> None:
+    """Negative control of the encoded arm: the text arm does not read this frame."""
+    value = b64(udp_frame(src=".".join([*network, "7"])))
+    assert not any(re.search(p, value) for p in leak_patterns())
+    assert any("a header address matches" in f for f in scan_text(value, leak_patterns()))
+
+
+@pytest.mark.parametrize("network", [("10", "9", "8"), ("10", "61", "61"), ("10", "80", "80")])
+def test_a_lab_address_in_a_hex_frame_or_a_split_frame_is_caught(network: tuple[str, ...]) -> None:
+    """A split inside the IP header leaves no part that holds the whole header."""
+    frame = udp_frame(src=".".join([*network, "7"]))
+    value = b64(frame)
+    texts = [
+        frame.hex(),
+        json.dumps({"packet": [value[:38], value[38:]]}, indent=2),
+        json.dumps({"packet_a": value[:40], "packet_b": value[40:]}),
+    ]
+    for text in texts:
+        assert not any(re.search(p, text) for p in leak_patterns())
+        assert any("a header address matches" in f for f in scan_text(text, leak_patterns()))
+
+
+@pytest.mark.parametrize("parts", [("10", "9", "8", "7"), ("nas", "home", "lan"), ("cr" + "aig",)])
+def test_a_short_encoded_lab_value_is_caught(parts: tuple[str, ...]) -> None:
+    raw = ".".join(parts).encode()
+    for value in (b64(raw), raw.hex()):
+        found = scan_text(json.dumps({"payload": value}), leak_patterns())
+        assert any("the decoded text matches" in f for f in found)
+
+
+def test_a_lab_name_in_a_base64_frame_is_caught() -> None:
+    value = b64(udp_frame(name=".".join(["wiki", "home", "lan"])))
+    assert any("the decoded text matches" in f for f in scan_text(value, leak_patterns()))
+
+
+def test_no_encoded_lab_value_reaches_the_publishable_tree() -> None:
+    """The demo alerts held frames of the lab in base64, and the text arm passed them."""
+    patterns = leak_patterns()
+    files = [REPO / rel for rel in _publishable_files() if (REPO / rel).is_file()]
+    assert len(files) > 100
+    hits = [f"{f.relative_to(REPO)}: {hit}" for f in files for hit in scan_file(f, patterns)]
+    assert not hits, "lab data in the encoded values of the public tree:\n  " + "\n  ".join(hits)
+
+
+@pytest.mark.parametrize("script", ["build-public-mirror.sh", "github-update.sh"])
+def test_both_publish_paths_scan_the_encoded_values(script: str) -> None:
+    text = (REPO / "scripts" / script).read_text()
+    call = text.index('if ! python3 "$REPO_ROOT/scripts/encoded_leaks.py"')
+    assert "exit 1" in text[call : text.index("\nfi\n", call)]
+
+
+def test_the_publish_script_scans_for_the_same_patterns_as_the_mirror():
+    """The two gates hold one pattern list, so a name that one refuses the other refuses too.
+
+    Review 3, T2, added the names of consumer devices from a recorded demo run
+    to both lists. A list that drifts lets a name through one of the two paths.
+    """
+    publish = (REPO / "scripts/github-update.sh").read_text()
+    assert re.findall(r"-e '([^']+)'", publish) == leak_patterns()

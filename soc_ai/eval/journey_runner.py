@@ -194,7 +194,9 @@ async def _promote_and_investigate(
         raw_citations = []
     # Same don't-trust-stored-JSON coercion as the route.
     citations = [str(c) for c in raw_citations if isinstance(c, (str, int))]
-    anchor_id = await _resolve_finding_anchor(elastic, state.settings, citations)
+    anchor_id = await _resolve_finding_anchor(
+        elastic, state.settings, citations, at=hunt.created_at
+    )
     if anchor_id is None:
         emit(f"finding {ordinal}: no citation resolves to a grid doc — cannot promote")
         return None
@@ -259,18 +261,23 @@ def _eval_context(
     promoted investigation's prefetch) must see the planted docs, and both
     recorders derive the row's synth-eval marker from it. Mirrors the eval
     harness's ``_build_context`` (audit deliberately None), plus the store
-    session factory the recorders and runbook lookups need.
+    session factory the recorders and runbook lookups need. Like the harness,
+    it turns off ``auto_ack_fp_enabled`` in its copy of the settings, because
+    the context has no audit logger. Its auth client is read-only for the same
+    reason, so each write tool gets a refusal.
     """
     from soc_ai.agent.orchestrator import (  # noqa: PLC0415 - lazy
         InvestigationContext,
         build_local_enrichment_context,
     )
+    from soc_ai.so_client.auth import ReadOnlyAuth  # noqa: PLC0415 - lazy
     from soc_ai.tools.enrichment import MispClient  # noqa: PLC0415 - lazy
 
+    settings = settings.model_copy(update={"auto_ack_fp_enabled": False})
     enrichment = build_local_enrichment_context(settings)
     return InvestigationContext(
         settings=settings,
-        auth=auth,
+        auth=ReadOnlyAuth(auth),
         elastic=elastic,
         misp=MispClient(settings) if settings.misp_url else None,
         audit=None,

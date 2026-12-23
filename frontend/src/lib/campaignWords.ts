@@ -872,15 +872,25 @@ export const CHIP_WAITS = 'Waits';
  *  the Campaigns list: amber marks a wait, and a plain state such as "Ended"
  *  is no wait word (design system 2026-12-05, the amber rule). */
 export function campaignChipLabel(
-  c: Pick<InvestigationCampaign, 'id' | 'status' | 'decision' | 'state'>,
+  c: Pick<InvestigationCampaign, 'id' | 'status' | 'decision' | 'state' | 'beyondAuthorization' | 'beyondWaits'>,
 ): { head: string; state: string; waits: boolean } {
-  const waits = stateWaits(c);
+  // The investigation of the row is beyond the authorization of its
+  // campaign. The row read "Campaign 2 · Authorized" (final review F6). The
+  // server states the wait on its own: after an Escalate the investigation is
+  // still beyond the authorization, and it waits on nothing.
+  const beyond = !!c.beyondAuthorization;
+  const waits = beyond ? c.beyondWaits === true : stateWaits(c);
   return {
     head: `${CAMPAIGN_CHIP_WORD} ${c.id}`,
-    state: `· ${waits ? CHIP_WAITS : stateLabel(campaignState(c))}`,
+    state: `· ${beyond ? OUTSIDE_MARK : waits ? CHIP_WAITS : stateLabel(campaignState(c))}`,
     waits,
   };
 }
+
+/** The hover sentence of the chip of an investigation beyond the authorization. */
+export const CHIP_BEYOND = 'The authorization does not cover this investigation.';
+/** The second sentence, while the investigation waits. */
+export const CHIP_BEYOND_WAITS = 'It waits on a decision.';
 
 /** The accessible name and the hover text of the campaign chip of a row: the
  *  visible words, the title and the stage, and the differs sentence when the
@@ -889,10 +899,17 @@ export function campaignChipLabel(
  *  status too: "Campaign 2 · Waits: actor-a against web-1. State: Ended.
  *  Stage reached: Access, 3 of 5." */
 export function campaignChipWords(
-  c: Pick<InvestigationCampaign, 'id' | 'title' | 'stage' | 'differs' | 'status' | 'decision' | 'state'>,
+  c: Pick<
+    InvestigationCampaign,
+    'id' | 'title' | 'stage' | 'differs' | 'status' | 'decision' | 'state' | 'beyondAuthorization' | 'beyondWaits'
+  >,
 ): string {
   const label = campaignChipLabel(c);
-  const state = label.waits ? ` State: ${stateLabel(campaignState(c))}.` : '';
+  const state = c.beyondAuthorization
+    ? ` ${CHIP_BEYOND}${label.waits ? ` ${CHIP_BEYOND_WAITS}` : ''}`
+    : label.waits
+      ? ` State: ${stateLabel(campaignState(c))}.`
+      : '';
   const head = `${label.head} ${label.state}: ${c.title.trim()}.${state} ${stageMeterWords(c.stage)}.`;
   return c.differs ? `${head} ${CHIP_DIFFERS}` : head;
 }
@@ -991,7 +1008,16 @@ export const CASE_RETRY_ACTION = 'Try again';
 export const CASE_PENDING = 'soc-ai could not read the answer of Security Onion.';
 export const CASE_PENDING_DETAIL =
   'The case can exist in Security Onion. soc-ai sends no second request while the answer is unknown.';
-export const CASE_FAILED = 'Security Onion refused the case. soc-ai holds no case for this campaign.';
+/** The head of a failed case on the decision bar. It is true for each cause:
+ *  a refusal of Security Onion, an audit stop with no call, and a press that
+ *  an analyst cleared. The answer of the press follows it and names the cause.
+ *  The head said "Security Onion refused the case." for each cause, and after
+ *  an audit stop the next sentence said "Nothing changed in Security Onion."
+ *  (review and walk 2026-12-13). */
+export const CASE_FAILED = 'soc-ai holds no case for this campaign.';
+/** The words of a failed case with no answer on record. The server states the
+ *  same sentence (soc_ai/campaigns/case.py failure_of). */
+export const CASE_FAILED_NO_REASON = 'Security Onion opened no case.';
 /** The button that clears the decision of a campaign with a case. "Open
  *  again" beside "Open the case" read as "open the case again" (range walk
  *  2026-11-22, w14). */
@@ -1034,11 +1060,15 @@ export function casePendingSince(c: { openedAt?: string | null; by?: string | nu
     : `soc-ai asked for the case on ${utcStamp(c.openedAt)}.`;
 }
 
-/** The reason of a refused case: "Reason: Security Onion answered 500." */
+/** The answer of a failed case as a sentence. The server sends the words
+ *  that the analyst read on the press, with the next step at the end, so no
+ *  label such as "Reason:" goes in front. A row of an older release holds a
+ *  reason with no stop: "Security Onion answered 500" reads
+ *  "Security Onion answered 500.". */
 export function caseFailureWords(failure: string | null | undefined): string {
   const text = failure?.trim();
   if (!text) return '';
-  return `Reason: ${text}${/[.!?]$/.test(text) ? '' : '.'}`;
+  return `${text}${/[.!?]$/.test(text) ? '' : '.'}`;
 }
 
 /** "21 alerts attached". */
@@ -1525,7 +1555,7 @@ export const NO_VERDICT_CHANGE = 'A close changes no verdict.';
 export const NOTE_OPTIONAL = 'A note is optional.';
 export const SCOPE_COUNTING = 'soc-ai counts the alerts that the close acknowledges.';
 export const SCOPE_UNREAD = 'soc-ai cannot read the count.';
-export const SCOPE_NONE = 'No alert of this campaign waits for an acknowledgement.';
+export const SCOPE_NONE = 'No alert of this campaign waits for an acknowledge.';
 
 /** The label of the acknowledgement box: "Acknowledge 1,083 alerts of 7
  *  rules in Security Onion". With no count, the label names no number. */
@@ -1560,10 +1590,18 @@ export function closeWritesSentence(acknowledge: boolean, alerts: number | null)
 
 // The changes of a campaign: the Changes fold and the markers of the timeline.
 
+/** The sentence of the reopen of an Undo of a bulk Dismiss. */
+export const UNDO_REOPEN_WORDS = (who: string): string =>
+  `${who} pressed Undo on the bulk press. The close of the press ended, and the campaign waits as before the close.`;
+
+/** The mark of both changes of an undone pair in the Changes fold. */
+export const UNDONE_MARK = 'Undone';
+
 /** The word of a decision, a reopen, a case or a comment of soc-ai beside
  *  its marker on the timeline. */
 export function changeMarkLabel(c: Pick<CampaignChange, 'type' | 'detail'>): string {
-  if (c.type === 'reopened') return c.detail?.cause === 'revoked' ? 'Revoked' : 'Opened again';
+  if (c.type === 'reopened')
+    return c.detail?.cause === 'revoked' ? 'Revoked' : c.detail?.cause === 'undo' ? 'Undo' : 'Opened again';
   if (c.type === 'case') return 'Case';
   if (c.type === 'case_comment') return 'Comment';
   switch (c.detail.decision) {
@@ -1619,6 +1657,8 @@ export function changeSentence(
           return `${who} opened the campaign again.`;
         case 'revoked':
           return `${who} revoked the authorization. The campaign waits on a decision again.`;
+        case 'undo':
+          return UNDO_REOPEN_WORDS(who);
         default:
           return 'The campaign opened again.';
       }
@@ -1640,10 +1680,11 @@ export function changeSentence(
         typeof d.alerts === 'number' ? (d.alerts === 0 ? ' with no alert' : ` with ${alertsWords(d.alerts)}`) : '';
       return `${who} opened ${theCase} in Security Onion${alerts}.`;
     }
-    case 'case_failed': {
-      const reason = caseFailureWords(typeof d.reason === 'string' ? d.reason : null);
-      return reason ? `Security Onion refused the case. ${reason}` : 'Security Onion refused the case.';
-    }
+    case 'case_failed':
+      // The answer of the press names the cause. A fixed head "Security Onion
+      // refused the case." was false after an audit stop and after a cleared
+      // press (review and walk 2026-12-13).
+      return caseFailureWords(typeof d.reason === 'string' ? d.reason : null) || CASE_FAILED_NO_REASON;
     case 'case_comment': {
       const theCase = d.caseId?.trim() ? `the case ${d.caseId.trim()}` : 'the case';
       const what = d.for === 'stage' ? ' for a higher stage' : d.for === 'party' ? ' for a new machine' : '';
@@ -1758,8 +1799,13 @@ export function beyondCountTitle(n: number): string {
 
 /** The filter of the Campaigns list. */
 export const FILTER_WAITS = 'Waits on you';
-export const FILTER_WAITS_TITLE =
-  'The campaigns with no decision, and the campaigns with an investigation beyond the authorization.';
+export const FILTER_WAITS_TITLE = 'The campaigns with no decision.';
+/** The authorized campaigns with an investigation beyond the authorization.
+ *  Needs you counts the investigation, and no campaign, so the filter is not
+ *  part of "Waits on you" (verify 2026-12-22). */
+export const FILTER_BEYOND = 'Beyond the authorization';
+export const FILTER_BEYOND_TITLE = 'The campaigns with an investigation beyond the authorization.';
+export const CAMPAIGNS_NONE_BEYOND = 'No campaign has an investigation beyond its authorization.';
 export const FILTER_ALL = 'All';
 export const CAMPAIGNS_NONE_WAIT = 'No campaign waits on you.';
 export const FILTER_DECIDED = 'Decided';
@@ -2428,6 +2474,8 @@ export function orderOfEvents(c: {
   });
   for (const change of c.changes ?? []) {
     if (change.type !== 'decided' && change.type !== 'reopened' && change.type !== 'case') continue;
+    // An undone pair is no step: the campaign reads as before the press.
+    if (change.undone === true) continue;
     const t = Date.parse(change.at);
     if (Number.isNaN(t)) continue;
     steps.push({
@@ -2606,3 +2654,60 @@ export function backLabel(
   if (key.startsWith('ip:')) return key.slice(3);
   return isMachineKey(key) ? back.label : key;
 }
+
+// ── The page window, the archive and the bulk bar of the list (bulk plan) ───
+
+/** The header sentence of the list under a window of the page: "3 campaigns
+ *  with a last event in the last 7 days. 1 waits on you." The window `all`
+ *  keeps the words of `campaignsSentence`: "at any age". */
+export function campaignsWindowSentence(
+  total: number,
+  waiting: number,
+  windowWords: string | null,
+  /** The decided campaigns with an investigation beyond the authorization.
+   *  Needs you, the sidebar and the bell count such an investigation, and no
+   *  campaign, so the sentence states them apart from the campaigns that wait
+   *  on a decision. */
+  beyond = 0,
+): string {
+  const tail =
+    total === 0 || beyond === 0
+      ? ''
+      : beyond === 1
+        ? ' 1 has activity beyond its authorization.'
+        : ` ${beyond.toLocaleString()} have activity beyond their authorizations.`;
+  if (!windowWords) return campaignsSentence(total, waiting) + tail;
+  const head = `${plural(total, 'campaign')} with a last event in the ${windowWords}.`;
+  if (total === 0) return head;
+  return `${head} ${waiting === 0 ? 'None waits on you.' : `${waiting.toLocaleString()} ${waiting === 1 ? 'waits' : 'wait'} on you.`}${tail}`;
+}
+
+/** The line of the decided list under a window of the page. */
+export const CAMPAIGNS_DECIDED_WINDOW =
+  'The list shows the decided campaigns with a last event in the window of the page.';
+/** The empty list under a window of the page. */
+export const CAMPAIGNS_NONE_IN_WINDOW = 'No campaign has its last event in the window of the page.';
+/** The chip of the Archived view and its hover. */
+export const CAMPAIGNS_ARCHIVED_CHIP_TITLE =
+  'Show the archived campaigns only. A campaign with a new event leaves the archive.';
+/** The line above the Archived view. */
+export const CAMPAIGNS_ARCHIVED_LINE =
+  'The list shows the archived campaigns. A campaign with a new event leaves the archive. Restore puts a campaign back.';
+/** The empty Archived view. */
+export const CAMPAIGNS_ARCHIVED_EMPTY = 'No campaign is in the archive.';
+/** The header sentence of the Archived view. An archived campaign waits on
+ *  no one, so the sentence states no wait. */
+export function campaignsArchivedSentence(total: number, windowWords: string | null): string {
+  const noun = total === 1 ? 'archived campaign' : 'archived campaigns';
+  const head = `${total.toLocaleString()} ${noun}`;
+  return windowWords ? `${head} with a last event in the ${windowWords}.` : `${head}.`;
+}
+/** The control of the list head that selects every campaign of the list. */
+export const SELECT_ALL_CAMPAIGNS = 'Select all campaigns';
+/** Its hover. */
+export const SELECT_ALL_CAMPAIGNS_TITLE =
+  'Select each campaign of the list. The bulk bar then acts on all campaigns that match the filter of the page.';
+/** The name of the checkbox of one row. */
+export const selectCampaignLabel = (title: string): string => `Select the campaign ${title}`;
+/** The hover of the checkbox of one row. */
+export const SELECT_CAMPAIGN_TITLE = 'Select this campaign for a bulk action.';

@@ -5,7 +5,7 @@ import { RoleChip } from '../components/Badges';
 import { SkeletonBar } from '../components/States';
 import { setMyStatus, signOut } from '../lib/api';
 import type { Me } from '../lib/types';
-import { ChangePasswordModal } from './ChangePasswordModal';
+import { LazyChangePasswordModal } from './LazyChangePasswordModal';
 import { useShell } from './ShellContext';
 
 function initials(username: string): string {
@@ -260,7 +260,7 @@ export function AccountMenu({ me, onMe }: Props) {
       {/* The menu item that opens this unmounts with the menu in the same
           commit, so the dialog has no live opener to hand focus back to — name
           the avatar trigger, which outlives both. */}
-      <ChangePasswordModal
+      <LazyChangePasswordModal
         open={pwOpen}
         onClose={() => setPwOpen(false)}
         returnFocusRef={triggerRef}

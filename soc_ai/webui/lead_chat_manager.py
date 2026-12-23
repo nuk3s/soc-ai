@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
@@ -36,6 +36,7 @@ from soc_ai.agent.chat_agent import (
     build_lead_context_block,
 )
 from soc_ai.agent.context import InvestigationContext
+from soc_ai.agent.egress_guard import entity_identifiers
 from soc_ai.api.deps import ctx_from_state
 from soc_ai.api.webui.kind_labels import kind_label
 from soc_ai.dossier.prompt import host_dossier_prompt_block
@@ -45,14 +46,21 @@ from soc_ai.webui.chat_turn import (
     ChatTaskManager,
     ChatTurnSpec,
     TurnInputs,
+    earlier_egress_labels,
     run_chat_turn,
-    split_history,
+    split_thread,
 )
 from soc_ai.webui.general_chat_manager import (
     GENERAL_CHAT_WINDOW_MINUTES,
     _resolve_if_pending,
     apply_hunt_proposal_meta,
+    chat_actions,
+    make_hunt_gate,
+    thread_turns,
 )
+
+if TYPE_CHECKING:
+    from soc_ai.webui.inproc import Caller
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -64,8 +72,9 @@ _STATE_ATTR = "_lead_chat_manager"
 DEMO_REPLY = (
     "This is a recorded demo. The lead assistant does not answer here, because "
     "a live answer queries a real Security Onion grid and calls a model. In a "
-    "real deployment I answer from the observations of this lead, the evidence "
-    "they cite and the live telemetry. I propose a hunt if a question needs a sweep."
+    "real deployment soc-ai answers from the observations of this lead, the "
+    "evidence they cite and the live telemetry. soc-ai proposes a hunt if a "
+    "question needs a sweep."
 )
 
 
@@ -77,10 +86,25 @@ def thread_key_for(lead_id: int) -> str:
 class LeadChatManager(ChatTaskManager):
     """Lead-chat task tracker. The registry and the backstop are the base class's."""
 
-    def start(self, state: Any, *, lead_id: int, assistant_msg_id: int) -> None:
+    def start(
+        self,
+        state: Any,
+        *,
+        lead_id: int,
+        assistant_msg_id: int,
+        caller: Caller | None = None,
+        app: Any = None,
+        question_id: int | None = None,
+    ) -> None:
+        """Spawn the turn. ``caller`` is the operator of the POST, ``app`` the ASGI app.
+
+        ``question_id`` is the user row that the POST wrote: the question of the turn.
+        """
         self.spawn(
             row_id=assistant_msg_id,
-            runner=_run_turn(state, lead_id, assistant_msg_id),
+            runner=_run_turn(
+                state, lead_id, assistant_msg_id, caller=caller, app=app, question_id=question_id
+            ),
             backstop=lambda: _resolve_if_pending(state, assistant_msg_id),
         )
 
@@ -91,9 +115,22 @@ def get_manager(state: Any) -> LeadChatManager:
     return getattr(state, _STATE_ATTR)  # type: ignore[no-any-return]
 
 
-async def _run_turn(state: Any, lead_id: int, assistant_msg_id: int) -> None:
+async def _run_turn(
+    state: Any,
+    lead_id: int,
+    assistant_msg_id: int,
+    *,
+    caller: Caller | None = None,
+    app: Any = None,
+    question_id: int | None = None,
+) -> None:
     """Run one lead-chat turn through the shared engine."""
-    await run_chat_turn(state, _lead_spec(state, lead_id, assistant_msg_id))
+    await run_chat_turn(
+        state,
+        _lead_spec(
+            state, lead_id, assistant_msg_id, caller=caller, app=app, question_id=question_id
+        ),
+    )
 
 
 def _entity_pairs(entities: Any) -> list[tuple[str, str]]:
@@ -147,8 +184,20 @@ async def lead_seed_context(db: Any, lead: Any, *, ctx: InvestigationContext) ->
     return "\n\n".join(part for part in (block, evidence) if part) + dossier
 
 
-def _lead_spec(state: Any, lead_id: int, assistant_msg_id: int) -> ChatTurnSpec:
-    """Bind the engine to ONE lead's shared thread, anchored on its observations."""
+def _lead_spec(
+    state: Any,
+    lead_id: int,
+    assistant_msg_id: int,
+    *,
+    caller: Caller | None = None,
+    app: Any = None,
+    question_id: int | None = None,
+) -> ChatTurnSpec:
+    """Bind the engine to ONE lead's shared thread, anchored on its observations.
+
+    The thread is shared: the own turns of the gate are the earlier messages
+    of ``caller`` only (:func:`~soc_ai.webui.chat_turn.split_thread`).
+    """
     thread_key = thread_key_for(lead_id)
 
     async def _finish(*, content: str, status: str, meta: dict[str, Any] | None) -> None:
@@ -169,7 +218,7 @@ def _lead_spec(state: Any, lead_id: int, assistant_msg_id: int) -> ChatTurnSpec:
             return None
         ctx = ctx_from_state(state)
         async with state.db_sessionmaker() as db:
-            history = await gc_svc.history_for_agent(db, thread_key)
+            turns = await thread_turns(db, thread_key, caller)
             lead = await leads_store.get(db, lead_id)
             if lead is None:
                 # Deleted between the POST and the turn. Say so in the thread.
@@ -180,7 +229,11 @@ def _lead_spec(state: Any, lead_id: int, assistant_msg_id: int) -> ChatTurnSpec:
                 )
                 return None
             seed_context = await lead_seed_context(db, lead, ctx=ctx)
-        question, prior = split_history(history)
+        question, prior, own_turns = split_thread(
+            turns,
+            author=caller.username if caller is not None else None,
+            question_id=question_id if caller is not None else None,
+        )
 
         hunt_sink: list[dict[str, Any]] = []
 
@@ -194,6 +247,9 @@ def _lead_spec(state: Any, lead_id: int, assistant_msg_id: int) -> ChatTurnSpec:
                 ctx,
                 system_prompt=system_prompt,
                 hunt_sink=hunt_sink,
+                hunt_gate=make_hunt_gate(
+                    state, caller, question=question, surface="lead", thread_ref=thread_key
+                ),
                 default_window=GENERAL_CHAT_WINDOW_MINUTES,
             )
 
@@ -207,10 +263,23 @@ def _lead_spec(state: Any, lead_id: int, assistant_msg_id: int) -> ChatTurnSpec:
             seed_context=seed_context,
             question=question,
             prior=prior,
+            egress_labels=earlier_egress_labels(turns),
+            # The seed names the entities of the lead in prose. The guard
+            # learns them from the stored pairs first (finding N3 of the
+            # recheck).
+            egress_seed=entity_identifiers(_entity_pairs(lead.entities_json)),
             system_prompt=LEAD_CHAT_SYSTEM_PROMPT,
             oql_flavor="hunt",
             build_agent=_build_agent,
             finalize_meta=_finalize,
+            actions=chat_actions(
+                caller,
+                app,
+                scope_kind="lead",
+                scope_key=str(lead_id),
+                thread_ref=thread_key,
+                own_turns=own_turns,
+            ),
         )
 
     return ChatTurnSpec(

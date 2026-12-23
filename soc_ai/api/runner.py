@@ -181,26 +181,13 @@ async def recorded_run(
                         "payload": payload,
                     },
                 )
+        # finish() shields its own commit. A cancel that arrives here no longer
+        # drops the verdict: the cancel branch below sees ``finishing`` and
+        # awaits the same commit (review 3, R16a).
         await recorder.finish("complete")
-        _note_verdict(
-            state,
-            alert_id=alert_id,
-            report=recorder._report,
-            started_by=started_by,
-            subject=subject,
+        await _after_complete(
+            state, recorder, alert_id=alert_id, started_by=started_by, subject=subject
         )
-        # E2.4 notification trigger — a completed investigation with a
-        # high-confidence true-positive verdict pings on-call. THIN + fail-soft:
-        # build a NotifyEvent from the recorder's captured report and fire it
-        # (notify.fire is a hard no-op unless notifications are enabled + a webhook
-        # is configured, so this is zero-egress by default). Wrapped so a webhook
-        # can never break the finalized investigation.
-        #
-        # A backtest replay sends no notification: it re-reads an alert an
-        # analyst already closed, to score the model, and a page about it would
-        # call a measurement a live true positive.
-        if not inv_svc.is_backtest_actor(started_by):
-            await _maybe_notify_investigation(state, recorder)
     except TimeoutError:
         # Whole-run backstop tripped: land the partial run as error and tell the
         # client, rather than propagating (mirrors the generic-crash handler below).
@@ -239,6 +226,17 @@ async def recorded_run(
         # itself cancelled mid-commit and the row is orphaned in ``running`` until
         # the reaper. asyncio.shield runs the finalize where the cancellation can't
         # reach it (same fix as soc_ai/demo/replay.py's replay_recorded_run).
+        if getattr(recorder, "finishing", None) == "complete":
+            # The stream ended and the finalize of the verdict is under way. The
+            # cancel came at the finish: the verdict stands, with its side
+            # effects, and no error event goes on a completed run (R16a).
+            await asyncio.shield(recorder.finish("complete"))
+            await asyncio.shield(
+                _after_complete(
+                    state, recorder, alert_id=alert_id, started_by=started_by, subject=subject
+                )
+            )
+            raise
         operator_cancel = cancel_token is not None and cancel_token.requested
         if not operator_cancel:
             # NOT an operator cancel, so this lands as 'error' — record why, or the
@@ -286,6 +284,45 @@ async def recorded_run(
         # during the cancellation unwind, where a bare await would be cancelled
         # before the finalize commits.
         await asyncio.shield(recorder.finish("error"))
+
+
+async def _after_complete(
+    state: Any,
+    recorder: InvestigationRecorder,
+    *,
+    alert_id: str,
+    started_by: str,
+    subject: dict[str, Any] | None,
+) -> None:
+    """The side effects of a completed run, once: the verdict note and the notification.
+
+    The success path calls it after the finish, and so does the cancel branch
+    when a cancel came during the finish (review 3, R16a). The flag on the
+    recorder keeps the second call from a second note.
+    """
+    # A stand-in recorder of a test may lack the flag.
+    if getattr(recorder, "effects_done", False):
+        return
+    recorder.effects_done = True
+    _note_verdict(
+        state,
+        alert_id=alert_id,
+        report=recorder._report,
+        started_by=started_by,
+        subject=subject,
+    )
+    # E2.4 notification trigger — a completed investigation with a
+    # high-confidence true-positive verdict pings on-call. THIN + fail-soft:
+    # build a NotifyEvent from the recorder's captured report and fire it
+    # (notify.fire is a hard no-op unless notifications are enabled + a webhook
+    # is configured, so this is zero-egress by default). Wrapped so a webhook
+    # can never break the finalized investigation.
+    #
+    # A backtest replay sends no notification: it re-reads an alert an
+    # analyst already closed, to score the model, and a page about it would
+    # call a measurement a live true positive.
+    if not inv_svc.is_backtest_actor(started_by):
+        await _maybe_notify_investigation(state, recorder)
 
 
 async def run_recorded(

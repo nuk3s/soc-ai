@@ -236,3 +236,13 @@ def test_parse_typed_zeek_icmp_zeek_native_overrides_conflicting_ecs_ports() -> 
     ]
     typed = parse_typed_zeek_fields(pivots)
     assert typed.icmp_echo_request_reply is False
+
+
+def test_the_answers_of_the_fields_and_of_the_message_are_one_list() -> None:
+    pivot = _make_zeek_pivot("zeek.dns", {"answers": ["198.51.100.10", "alias.example.test"]})
+    pivot.raw = {
+        "dns": {"resolved_ip": ["198.51.100.10"], "answers": {"name": ["198.51.100.10"]}},
+        "zeek": {"dns": {"answers": ["198.51.100.11"]}},
+    }
+    typed = parse_typed_zeek_fields([pivot])
+    assert typed.dns_answers == ["198.51.100.10", "198.51.100.11", "alias.example.test"]

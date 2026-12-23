@@ -14,13 +14,17 @@ substring over env_text, for the same reason.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import NamedTuple
 
 import pytest
+from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
+from soc_ai.config import Settings
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -123,8 +127,11 @@ def _hermetic_env(tmp_path: Path) -> dict[str, str]:
     return {"PATH": f"{tmp_path / 'stubbin'}:{os.environ['PATH']}", "HOME": str(tmp_path)}
 
 
-def run_setup(tmp_path: Path, conf: str) -> SetupRun:
-    """Copy the script + its inputs into a scratch dir and run it non-interactively."""
+def run_setup(tmp_path: Path, conf: str, *, stubs: dict[str, str] | None = None) -> SetupRun:
+    """Copy the script + its inputs into a scratch dir and run it non-interactively.
+
+    `stubs` replaces single entries of STUBS.
+    """
     workdir = tmp_path / "repo"
     workdir.mkdir()
     for name in ("setup.sh", ".env.example", "pyproject.toml"):
@@ -133,7 +140,7 @@ def run_setup(tmp_path: Path, conf: str) -> SetupRun:
     (workdir / "setup.conf").write_text(conf)
     stubbin = tmp_path / "stubbin"
     stubbin.mkdir()
-    for tool, body in STUBS.items():
+    for tool, body in {**STUBS, **(stubs or {})}.items():
         p = stubbin / tool
         p.write_text(body)
         p.chmod(0o755)
@@ -157,6 +164,8 @@ def run_setup_full(
     existing_env: str | None = None,
     existing_key_mode: int | None = None,
     tls_proxy_stub: bool = False,
+    extra_args: tuple[str, ...] = (),
+    stubs: dict[str, str] | None = None,
 ) -> SetupRun:
     """Like run_setup() but drives the whole flow (no --env-only): cert
     generation, the stubbed build/start, the health poll, the doctor exec, the
@@ -166,6 +175,8 @@ def run_setup_full(
     generation. curl's argv log lands in tmp_path / "curl.log", docker's in
     tmp_path / "docker.log". `tls_proxy_stub` puts a stubbed
     scripts/tls-proxy.sh in the workdir; its argv log is tmp_path / "tls-proxy.log".
+    `extra_args` follow --auto, for example ("--prebuilt",). `stubs` replaces
+    single entries of FULL_STUBS.
     """
     workdir = tmp_path / "repo"
     workdir.mkdir()
@@ -188,7 +199,7 @@ def run_setup_full(
         (certs / "key.pem").chmod(existing_key_mode)
     stubbin = tmp_path / "stubbin"
     stubbin.mkdir()
-    for tool, body in FULL_STUBS.items():
+    for tool, body in {**FULL_STUBS, **(stubs or {})}.items():
         p = stubbin / tool
         p.write_text(body)
         p.chmod(0o755)
@@ -199,7 +210,7 @@ def run_setup_full(
         "TLS_PROXY_LOG": str(tmp_path / "tls-proxy.log"),
     }
     proc = subprocess.run(
-        ["bash", "setup.sh", "--auto"],
+        ["bash", "setup.sh", "--auto", *extra_args],
         cwd=workdir,
         env=env,
         capture_output=True,
@@ -285,86 +296,90 @@ def test_env_only_second_run_keeps_existing_env_on_recfg_no(tmp_path: Path) -> N
     assert (first.workdir / ".env").read_text() == first.env_text
 
 
-def test_cloud_route_sets_redaction_and_base_url(tmp_path: Path) -> None:
-    """Pins: picking route 2 (`ask LLM_ROUTE ...` then `if [[ $LLM_ROUTE == 2 ]]`) must
-    set `ANALYST_CLOUD_REDACTION=true`, must resolve `LLM_TLS` via
-    `yesno LLM_TLS ... "$(b2yn "${LITELLM_VERIFY_SSL:-true}")"` — the same
-    conf-driven-default mechanism the local route already uses, defaulting to
-    verify-on when the conf doesn't set LITELLM_VERIFY_SSL — and must print the
-    cloud egress disclosure.
+# This release of setup.sh offers no cloud route. Three outside reviews found
+# names and credentials that the redaction leaves in clear, and the owner brief
+# said to remove the route when it cannot be made safe (docs/SAFETY_MODEL.md,
+# Cloud route of the installer). The redaction code and its settings stay.
+_NO_CLOUD_ROUTE = "This release of setup.sh offers no cloud route."
 
-    The disclosure pin targets "NOT SENT:" and the docs pointer — text unique to
-    the disclosure block — rather than the bare word "disclosure": that word also
-    appears in the route-2 teaser line printed before the model picker ("triage
-    prompts leave this box... disclosure below"), so a naive
-    `"disclosure" in stdout.lower()` check stayed green even with the whole
-    disclosure block deleted outright.
-    """
+
+def test_setup_offers_no_cloud_route() -> None:
+    """Static pin: no question, no menu line and no shortlist of the cloud route."""
+    script = (REPO / "setup.sh").read_text()
+    for gone in (
+        "Cloud API key",
+        "CLOUD_MODELS",
+        "openrouter",
+        "Provider API key",
+        "Provider base URL",
+        "ask LLM_ROUTE",
+        "Cloud egress disclosure",
+        "ANALYST_CLOUD_REDACTION=true\n",
+    ):
+        assert gone not in script, gone
+    # setup.sh never turns the redaction on by itself.
+    assert not re.search(r"(?m)^\s*ANALYST_CLOUD_REDACTION=true\s*$", script)
+
+
+def test_a_setup_run_asks_no_route_and_writes_no_redaction(tmp_path: Path) -> None:
+    run = run_setup(tmp_path, BASE_CONF)
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert "Route" not in run.proc.stdout
+    assert "Cloud" not in run.proc.stdout
+    assert "gateway that you run" in run.proc.stdout
+    assert "ANALYST_CLOUD_REDACTION" not in env_values(run.env_text)
+
+
+def test_route_2_in_a_setup_file_stops_before_writing_env(tmp_path: Path) -> None:
+    """A setup.conf of an earlier release can hold LLM_ROUTE=2. The run stops: the
+    local route would send each prompt to the provider with no redaction."""
     conf = (
         BASE_CONF.replace(
             "LITELLM_BASE_URL=http://llm.test.lan:4000",
-            "LITELLM_BASE_URL=https://openrouter.ai/api/v1",
+            "LITELLM_BASE_URL=https://provider.example/api",
         )
         + "LLM_ROUTE=2\n"
     )
     run = run_setup(tmp_path, conf)
-    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
-    values = env_values(run.env_text)
-    assert values.get("ANALYST_CLOUD_REDACTION") == "true"
-    assert values.get("LITELLM_BASE_URL") == "https://openrouter.ai/api/v1"
-    assert values.get("LITELLM_VERIFY_SSL") == "true"
-    assert "NOT SENT:" in run.proc.stdout
-    assert "docs/SAFETY_MODEL.md" in run.proc.stdout
+    out = run.proc.stderr + run.proc.stdout
+    assert run.proc.returncode != 0
+    assert _NO_CLOUD_ROUTE in out
+    assert "docs/SAFETY_MODEL.md" in out
+    # Final review F3: the message names the redaction setting. "Remove the
+    # line" led to an install that sent the alert data to the provider in clear.
+    assert "ANALYST_CLOUD_REDACTION=true" in out
+    assert "remove the line" not in out.lower()
+    assert not (run.workdir / ".env").exists()
 
 
-def test_cloud_route_without_analyst_model_defaults_to_curated_first(tmp_path: Path) -> None:
-    """Pins the --auto default for the cloud route's curated model shortlist
-    (final-review I1): with no ANALYST_MODEL in the conf at all,
-    `ANALYST_MODEL="${ANALYST_MODEL:-${CLOUD_MODELS[0]}}"` must resolve to the
-    FIRST curated id — route 2 no longer falls through to the local route's
-    live-list enumeration (which this harness's stubbed curl would answer
-    with an unusable "000" anyway, so a regression back to the old shared
-    fetch-then-ask flow would leave ANALYST_MODEL empty here, not merely
-    wrong).
-
-    Removes the ANALYST_MODEL line from BASE_CONF outright rather than
-    replacing its value — env_values() must see NO conf-provided value at
-    all for the CLOUD_MODELS[0] fallback arm (`${ANALYST_MODEL:-...}`) to
-    trigger; a blank-but-present value would exercise the same arm today,
-    but relying on that would stop pinning the "absent" case if the bash
-    default-substitution operator ever changed.
-    """
-    conf = BASE_CONF.replace("ANALYST_MODEL=soc-ai-analyst-test\n", "").replace(
-        "LITELLM_BASE_URL=http://llm.test.lan:4000",
-        "LITELLM_BASE_URL=https://openrouter.ai/api/v1",
+def test_the_steps_of_the_route_2_message_lead_to_an_install(tmp_path: Path) -> None:
+    """The message left the LLM_ROUTE line out. An operator who added the redaction
+    and kept LLM_ROUTE=2 got the same stop and the same text. The two steps that the
+    message names now give an install with the redaction in .env."""
+    conf = _conf_with_gateway("https://provider.example/api")
+    (tmp_path / "first").mkdir()
+    stopped = run_setup(tmp_path / "first", conf + "LLM_ROUTE=2\n")
+    out = stopped.proc.stderr + stopped.proc.stdout
+    assert stopped.proc.returncode != 0, out
+    named = dict(re.findall(r"set ([A-Z_]+)=(\w+)", out))
+    assert named == {"ANALYST_CLOUD_REDACTION": "true", "LLM_ROUTE": "1"}, out
+    (tmp_path / "second").mkdir()
+    followed = run_setup(
+        tmp_path / "second", conf + "".join(f"{k}={v}\n" for k, v in named.items())
     )
-    conf += "LLM_ROUTE=2\n"
-    run = run_setup(tmp_path, conf)
+    assert followed.proc.returncode == 0, followed.proc.stderr + followed.proc.stdout
+    assert env_values(followed.env_text).get("ANALYST_CLOUD_REDACTION") == "true"
+
+
+def test_a_setup_value_true_for_the_redaction_still_lands_in_env(tmp_path: Path) -> None:
+    """The setting stays. An operator who sets it in setup.conf gets it in .env."""
+    run = run_setup(tmp_path, BASE_CONF + "ANALYST_CLOUD_REDACTION=true\n")
     assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
-    assert env_values(run.env_text).get("ANALYST_MODEL") == "anthropic/claude-sonnet-5"
-
-
-def test_cloud_models_array_has_four_pinned_entries() -> None:
-    """Static pin (final-review I1): setup.sh's CLOUD_MODELS curated shortlist
-    must carry exactly 4 ids, none a floating/alias id. OpenRouter's own
-    catalog marks "-latest" aliases with a leading ``~`` (e.g.
-    ``~openai/gpt-latest``) — exactly the moving-target shape the rest of
-    this repo pins away from for Docker image tags (tests/
-    test_supply_chain_pins.py); the same discipline applies to a hardcoded
-    cloud model id.
-    """
-    text = (REPO / "setup.sh").read_text()
-    match = re.search(r"CLOUD_MODELS=\((.*?)\n\s*\)", text, re.DOTALL)
-    assert match, "couldn't find the CLOUD_MODELS=( ... ) array literal in setup.sh"
-    ids = re.findall(r'"([a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*)"', match.group(1))
-    assert len(ids) == 4, f"expected exactly 4 curated cloud model ids in setup.sh, found {ids}"
-    for model_id in ids:
-        assert "latest" not in model_id.lower(), (
-            f"unpinned/floating id in setup.sh's CLOUD_MODELS: {model_id!r}"
-        )
-        assert not model_id.startswith("~"), (
-            f"alias-shaped id in setup.sh's CLOUD_MODELS: {model_id!r}"
-        )
+    assert env_values(run.env_text).get("ANALYST_CLOUD_REDACTION") == "true"
+    # NEGATIVE CONTROL: false writes no line.
+    (tmp_path / "off").mkdir()
+    run2 = run_setup(tmp_path / "off", BASE_CONF + "ANALYST_CLOUD_REDACTION=false\n")
+    assert "ANALYST_CLOUD_REDACTION" not in env_values(run2.env_text)
 
 
 def test_local_route_never_writes_redaction_flag(tmp_path: Path) -> None:
@@ -394,8 +409,9 @@ def test_route_default_is_local(tmp_path: Path) -> None:
 
 
 def test_invalid_llm_route_dies_before_writing_env(tmp_path: Path) -> None:
-    """Pins: junk in LLM_ROUTE (anything but "1" or "2") must hard-fail via the new
-    `case $LLM_ROUTE in 1|2) ;; *) die ... ;; esac` guard, not silently fall through.
+    """Pins: junk in LLM_ROUTE (anything but "1"; "2" stops with its own message,
+    see test_route_2_in_a_setup_file_stops_before_writing_env) must hard-fail via
+    the `case ${LLM_ROUTE:-1} in` guard, not silently fall through.
     Before this guard, `LLM_ROUTE=cloud` skipped the `[[ $LLM_ROUTE == 2 ]]` branch
     (string "cloud" != "2") and landed in the `else` (local) arm's logic while a conf
     file could still carry a cloud-shaped LITELLM_BASE_URL through untouched — a
@@ -410,7 +426,7 @@ def test_invalid_llm_route_dies_before_writing_env(tmp_path: Path) -> None:
     """
     run = run_setup(tmp_path, BASE_CONF + "LLM_ROUTE=cloud\n")
     assert run.proc.returncode != 0
-    assert "must be 1 (local) or 2 (cloud)" in (run.proc.stderr + run.proc.stdout)
+    assert "LLM_ROUTE must be 1, the local route." in (run.proc.stderr + run.proc.stdout)
     assert not (run.workdir / ".env").exists()
     assert "ANALYST_CLOUD_REDACTION" not in env_values(run.env_text)
 
@@ -614,6 +630,24 @@ def test_env_example_documents_maxmind_and_redaction() -> None:
     assert any("ANALYST_CLOUD_REDACTION" in line for line in lines)
 
 
+def test_env_example_ships_no_gateway_on_localhost() -> None:
+    """R18 of the final review: the manual Docker install copies .env.example, and in
+    the container localhost is the container itself. The comment on the redaction
+    also said that setup.sh never sets it."""
+    text = (REPO / ".env.example").read_text(encoding="utf-8")
+    urls = [line for line in text.splitlines() if line.startswith("LITELLM_BASE_URL=")]
+    conf = (REPO / "setup.conf.example").read_text(encoding="utf-8")
+    assert urls == ["LITELLM_BASE_URL=http://your-litellm-gateway:4000"]
+    assert urls[0] in conf.splitlines()
+    prose = " ".join(text.replace("\n#", " ").split())
+    assert "section 'A gateway on the soc-ai host'" in prose
+    assert "### A gateway on the soc-ai host" in (REPO / "docs" / "DOCKER.md").read_text(
+        encoding="utf-8"
+    )
+    assert "does not set this" not in prose
+    assert "It writes a true value of ANALYST_CLOUD_REDACTION from setup.conf to .env." in prose
+
+
 # ── setup.conf parsing ────────────────────────────────────────────────────────
 
 
@@ -647,13 +681,351 @@ def test_conf_example_as_shipped_yields_documented_values(tmp_path: Path) -> Non
     assert values["API_AUTH_REQUIRED"] == "true"
     assert values["LITELLM_VERIFY_SSL"] == "true"
     assert values["SO_VERIFY_SSL"] == "false"
-    assert values["LITELLM_BASE_URL"] == "http://localhost:4000"
+    assert values["LITELLM_BASE_URL"] == "http://your-litellm-gateway:4000"
     assert values["LITELLM_API_KEY"] == ""
     assert values["ANALYST_MODEL"] == "soc-ai-analyst-test"
     assert values["WEBUI_ALERTS_QUERY"] == "tags:alert OR event.kind:alert"
     assert values["EVENTS_INDEX_PATTERN"] == "logs-*"
     assert values["BOOTSTRAP_ADMIN_PASSWORD"] == "stubsecret"
     assert not values["CONFIG_SECRET_KEY"].startswith("#")
+
+
+def test_conf_example_holds_no_cloud_route(tmp_path: Path) -> None:
+    """Pins cloud review 3, I16a, in the state of this release. The example named
+    LLM_ROUTE=1 and a route 2 that turned on the redaction. setup.sh offers no
+    cloud route now, so the example holds no route line and no cloud provider.
+    Its comment states that setup.sh turns on no redaction.
+    """
+    example = (REPO / "setup.conf.example").read_text()
+    assert not re.search(r"(?m)^LLM_ROUTE=", example)
+    for gone in ("OpenRouter", "Route 2", "cloud provider"):
+        assert gone not in example, gone
+    assert "setup.sh turns on no" in " ".join(example.replace("# ", "").split())
+
+    run = run_setup(tmp_path, _conf_example_filled())
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert env_values(run.env_text).get("ANALYST_CLOUD_REDACTION", "") == ""
+
+
+def test_conf_example_states_the_stop_and_offers_the_redaction_key() -> None:
+    """The example is the file that the --auto operator copies. It said that setup.sh
+    warns on a gateway outside the network, but --auto stops on one. The stop message
+    names ANALYST_CLOUD_REDACTION, so the example holds that key, commented out."""
+    example = (REPO / "setup.conf.example").read_text()
+    prose = " ".join(example.replace("# ", "").split())
+    assert "setup.sh warns on such a gateway" not in prose
+    assert "./setup.sh --auto stops on a gateway outside the network" in prose
+    assert re.search(r"(?m)^# ANALYST_CLOUD_REDACTION=true$", example)
+    assert "docs/SAFETY_MODEL.md" in prose
+
+
+def test_conf_example_ships_no_loopback_gateway() -> None:
+    """Pins cloud review 3, I16c: the example shipped
+    LITELLM_BASE_URL=http://localhost:4000. setup.sh fetches the model list from
+    the host, where that URL works, but in the soc-ai container localhost is the
+    container. The install then reported success and each model call failed. The
+    example now ships a placeholder, and its comment names the DOCKER.md section.
+    """
+    example = (REPO / "setup.conf.example").read_text()
+    line = re.search(r"(?m)^LITELLM_BASE_URL=(.*)$", example)
+    assert line
+    assert not re.search(r"localhost|127\.0\.0\.1|\[::1\]", line.group(1))
+    assert "A gateway on the soc-ai host" in example
+    docker_doc = (REPO / "docs" / "DOCKER.md").read_text()
+    assert "### A gateway on the soc-ai host" in docker_doc
+    assert '"host.docker.internal:host-gateway"' in docker_doc
+
+
+# Cloud review 3, I16a and I16c. setup.sh warns on a gateway that the
+# container cannot reach and on a gateway outside the network while the local
+# route is chosen. A loopback gateway gets a warning only, and the value still
+# lands in .env. A gateway outside the network with the redaction off stops the
+# install (final review F3).
+_CONTAINER_WARNING = "is the container itself"
+_CLEAR_WARNING = "is not an internal address. setup.sh turns on no redaction."
+
+
+def _conf_with_gateway(url: str) -> str:
+    return BASE_CONF.replace("LITELLM_BASE_URL=http://llm.test.lan:4000", f"LITELLM_BASE_URL={url}")
+
+
+@pytest.mark.parametrize(
+    "url", ["http://localhost:4000", "http://127.0.0.1:4000", "http://[::1]:4000"]
+)
+def test_a_loopback_gateway_gets_the_container_warning(tmp_path: Path, url: str) -> None:
+    run = run_setup(tmp_path, _conf_with_gateway(url) + "LLM_ROUTE=1\n")
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert _CONTAINER_WARNING in run.proc.stdout
+    assert "A gateway on the soc-ai host" in run.proc.stdout
+    assert _CLEAR_WARNING not in run.proc.stdout
+    # A warning only: the value of the operator stays.
+    assert env_values(run.env_text)["LITELLM_BASE_URL"] == url
+
+
+_PUBLIC_GATEWAYS = ["https://api.example.com", "http://203.0.113.7:4000"]
+_REDACTION_STOP = "setup.sh stops before it writes .env."
+
+
+@pytest.mark.parametrize("url", _PUBLIC_GATEWAYS)
+def test_a_public_gateway_with_no_redaction_stops_the_automatic_install(
+    tmp_path: Path, url: str
+) -> None:
+    """Final review F3. A gateway outside the network with the redaction off sent
+    each prompt to that host in clear, and the install ended with exit 0 and three
+    warning lines. Now --auto stops before .env, and the message names the setting.
+    """
+    run = run_setup(tmp_path, _conf_with_gateway(url) + "LLM_ROUTE=1\n")
+    out = run.proc.stderr + run.proc.stdout
+    assert run.proc.returncode != 0, out
+    assert _CLEAR_WARNING in out
+    assert _REDACTION_STOP in out
+    assert "ANALYST_CLOUD_REDACTION=true" in out
+    assert "docs/SAFETY_MODEL.md" in out
+    assert not (run.workdir / ".env").exists()
+
+
+# Hosts outside the network that a match of the text took as internal or as a
+# loopback address. The two numbers are forms of 203.0.113.7.
+_LOOKALIKE_GATEWAYS = [
+    "https://10.example.com",
+    "https://192.168.example.com",
+    "https://172.16.example.com",
+    "https://169.254.example.com",
+    "https://100.64.example.com",
+    "https://127.example.com",
+    "https://fd.example.com",
+    "http://3405803783:4000",
+    "http://0xcb007107",
+    "https://api.example.com?x=.lan",
+    "https://api.example.com#.lan",
+    "https://api.example.com./v2",
+    "http://010.1.2.3:4000",
+]
+
+
+@pytest.mark.parametrize("url", _LOOKALIKE_GATEWAYS)
+def test_a_public_host_that_looks_internal_stops_the_automatic_install(
+    tmp_path: Path, url: str
+) -> None:
+    run = run_setup(tmp_path, _conf_with_gateway(url))
+    out = run.proc.stderr + run.proc.stdout
+    assert run.proc.returncode != 0, out
+    assert _REDACTION_STOP in out
+    assert not (run.workdir / ".env").exists()
+
+
+def test_the_stop_on_a_name_states_the_ways_to_name_an_internal_gateway(tmp_path: Path) -> None:
+    """A gateway in the network can have a name on a public domain. The message told
+    that operator to use a gateway in the network, which was already true."""
+    (tmp_path / "name").mkdir()
+    run = run_setup(tmp_path / "name", _conf_with_gateway("http://litellm.corp.example.com:4000"))
+    out = run.proc.stderr + run.proc.stdout
+    assert run.proc.returncode != 0, out
+    assert "does not resolve it" in out
+    assert "For a gateway in the network, use its private IP address." in out
+    assert "A name that ends in .lan, .local, .internal or .home.arpa also passes." in out
+    # NEGATIVE CONTROL: an address has no name to resolve.
+    (tmp_path / "address").mkdir()
+    run = run_setup(tmp_path / "address", _conf_with_gateway("http://203.0.113.7:4000"))
+    out = run.proc.stderr + run.proc.stdout
+    assert run.proc.returncode != 0, out
+    assert "does not resolve it" not in out
+
+
+@pytest.mark.parametrize("url", _PUBLIC_GATEWAYS)
+def test_a_public_gateway_with_the_redaction_on_installs_with_a_warning(
+    tmp_path: Path, url: str
+) -> None:
+    run = run_setup(tmp_path, _conf_with_gateway(url) + "ANALYST_CLOUD_REDACTION=true\n")
+    out = run.proc.stderr + run.proc.stdout
+    assert run.proc.returncode == 0, out
+    assert _REDACTION_STOP not in out
+    assert "The redaction is on." in out
+    assert "docs/SAFETY_MODEL.md" in out
+    values = env_values(run.env_text)
+    assert values["LITELLM_BASE_URL"] == url
+    assert values["ANALYST_CLOUD_REDACTION"] == "true"
+
+
+def test_an_interactive_install_asks_for_an_explicit_yes_on_a_public_gateway(
+    tmp_path: Path,
+) -> None:
+    """The interactive run asks before it sends the alert data in clear. An empty
+    answer, the default of each other question, stops the install."""
+    workdir = tmp_path / "repo"
+    workdir.mkdir()
+    for name in ("setup.sh", ".env.example", "pyproject.toml"):
+        (workdir / name).write_text((REPO / name).read_text())
+    (workdir / "setup.conf").write_text(_conf_with_gateway(_PUBLIC_GATEWAYS[0]))
+    stubbin = tmp_path / "stubbin"
+    stubbin.mkdir()
+    for tool, body in STUBS.items():
+        (stubbin / tool).write_text(body)
+        (stubbin / tool).chmod(0o755)
+    proc = subprocess.run(
+        ["bash", "setup.sh", "--config", "setup.conf", "--env-only"],
+        cwd=workdir,
+        env=_hermetic_env(tmp_path),
+        input="\n" * 200,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    out = proc.stderr + proc.stdout
+    assert proc.returncode != 0, out
+    assert "You did not type yes." in out
+    assert not (workdir / ".env").exists()
+
+
+def _interactive_save(
+    tmp_path: Path, env: dict[str, str], answers: str
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """An interactive install with no setup.conf that saves its answers.
+
+    The environment gives each default. The copy of the script answers the save
+    question with yes by default, so *answers* holds only the lines before it.
+    """
+    workdir = tmp_path / "repo"
+    workdir.mkdir()
+    for name in (".env.example", "pyproject.toml"):
+        (workdir / name).write_text((REPO / name).read_text())
+    script = (REPO / "setup.sh").read_text()
+    question = 'for reuse (./setup.sh --auto)?" n'
+    assert script.count(question) == 1
+    (workdir / "setup.sh").write_text(script.replace(question, question[:-1] + "y"))
+    stubbin = tmp_path / "stubbin"
+    stubbin.mkdir()
+    for tool, body in STUBS.items():
+        (stubbin / tool).write_text(body)
+        (stubbin / tool).chmod(0o755)
+    proc = subprocess.run(
+        ["bash", "setup.sh", "--env-only"],
+        cwd=workdir,
+        env={**_hermetic_env(tmp_path), **env},
+        input=answers + "\n" * 200,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    return proc, workdir
+
+
+_PUBLIC_GATEWAY_ENV = {
+    "SO_HOST": "https://so.example.com",
+    "SO_USERNAME": "analyst@example.com",
+    "SO_PASSWORD": "hunter2",
+    "LITELLM_BASE_URL": "https://api.example.com",
+    "LITELLM_API_KEY": "sk-test",
+    "ANALYST_MODEL": "soc-ai-analyst-test",
+}
+
+
+def test_a_saved_setup_file_keeps_the_redaction_and_installs_again(tmp_path: Path) -> None:
+    """The save step left ANALYST_CLOUD_REDACTION out, so --auto stopped on the file
+    that the script told the operator to reuse."""
+    (tmp_path / "a").mkdir()
+    proc, workdir = _interactive_save(
+        tmp_path / "a", {**_PUBLIC_GATEWAY_ENV, "ANALYST_CLOUD_REDACTION": "True"}, ""
+    )
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    saved = (workdir / "setup.conf").read_text()
+    assert "ANALYST_CLOUD_REDACTION='true'" in saved
+    assert "Reuse it on another host" in proc.stdout
+    (tmp_path / "b").mkdir()
+    again = run_setup(tmp_path / "b", saved)
+    assert again.proc.returncode == 0, again.proc.stderr + again.proc.stdout
+    assert env_values(again.env_text).get("ANALYST_CLOUD_REDACTION") == "true"
+
+
+def test_a_saved_setup_file_after_a_typed_yes_states_that_auto_stops(tmp_path: Path) -> None:
+    """A typed yes covers one install. The save line names what --auto needs."""
+    # Six questions come before the yes: the URL, its TLS check, the user name, the
+    # Elasticsearch URL, the gateway URL and its TLS check.
+    proc, workdir = _interactive_save(tmp_path, _PUBLIC_GATEWAY_ENV, "\n" * 6 + "yes\n")
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert "ANALYST_CLOUD_REDACTION=''" in (workdir / "setup.conf").read_text()
+    assert "Reuse it on another host" not in proc.stdout
+    assert "./setup.sh --auto stops on this file" in proc.stdout
+
+
+@pytest.mark.parametrize("value", ["true", "True", "TRUE", "1", "yes", "on", "t", "y"])
+def test_each_true_form_of_pydantic_writes_the_redaction(tmp_path: Path, value: str) -> None:
+    """Final review F3. The writer took only the exact text true, so True or 1 in
+    setup.conf wrote nothing, although soc-ai reads each of these forms as true."""
+    run = run_setup(tmp_path, BASE_CONF + f"ANALYST_CLOUD_REDACTION={value}\n")
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert env_values(run.env_text).get("ANALYST_CLOUD_REDACTION") == "true"
+
+
+@pytest.mark.parametrize("value", ["false", "0", "no", "off"])
+def test_negative_control_a_false_form_writes_no_redaction(tmp_path: Path, value: str) -> None:
+    run = run_setup(tmp_path, BASE_CONF + f"ANALYST_CLOUD_REDACTION={value}\n")
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert "ANALYST_CLOUD_REDACTION" not in env_values(run.env_text)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://llm.test.lan:4000",
+        "http://10.1.2.3:4000",
+        "http://172.20.0.5:4000",
+        "http://192.168.1.9:4000",
+        "http://gateway:4000",
+        "http://litellm.internal:4000",
+        "http://[fd00::1]:4000",
+        "http://litellm.lan.:4000",
+        "http://100.64.0.9:4000",
+        "http://169.254.3.4:4000",
+        "http://user@10.1.2.3:4000/api?x=1",
+    ],
+)
+def test_negative_control_an_internal_gateway_gets_no_warning(tmp_path: Path, url: str) -> None:
+    run = run_setup(tmp_path, _conf_with_gateway(url) + "LLM_ROUTE=1\n")
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert _CONTAINER_WARNING not in run.proc.stdout
+    assert _CLEAR_WARNING not in run.proc.stdout
+
+
+def test_a_blank_gateway_gets_a_warning_and_no_loopback_default(tmp_path: Path) -> None:
+    conf = BASE_CONF.replace("LITELLM_BASE_URL=http://llm.test.lan:4000\n", "")
+    run = run_setup(tmp_path, conf + "LLM_ROUTE=1\n")
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert "No gateway URL." in run.proc.stdout
+    assert env_values(run.env_text)["LITELLM_BASE_URL"] == ""
+
+
+def test_the_gateway_question_offers_no_loopback_default() -> None:
+    script = (REPO / "setup.sh").read_text()
+    question = re.search(r'(?m)^\s*ask LITELLM_BASE_URL "  Gateway URL[^\n]*$', script)
+    assert question, "the gateway question of the local route is gone"
+    assert not re.search(r"localhost|127\.0\.0\.1|\[::1\]", question.group(0))
+    assert question.group(0).rstrip().endswith('"${LITELLM_BASE_URL:-}"')
+
+
+# A curl stub for a multi-node grid: only the cross-cluster search `*:logs-*`
+# finds alerts. Each other call gets "000", as in STUBS.
+_CROSS_CLUSTER_CURL = """#!/bin/sh
+case "$*" in
+  *"/*:logs-*/_search"*) echo '{"hits":{"total":{"value":7,"relation":"eq"}}}' ;;
+  *) echo 000 ;;
+esac
+exit 0
+"""
+
+
+def test_conf_example_lets_setup_detect_a_multi_node_grid(tmp_path: Path) -> None:
+    """Pins cloud review 3, I16b: setup.conf.example shipped
+    EVENTS_INDEX_PATTERN=logs-*, and setup.sh detects the pattern only when the
+    value is blank. A multi-node grid installed with --auto got logs-* and no
+    detection line. The example now ships the value blank.
+    """
+    run = run_setup(tmp_path, _conf_example_filled(), stubs={"curl": _CROSS_CLUSTER_CURL})
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert "Detecting the events index pattern" in run.proc.stdout
+    assert env_values(run.env_text)["EVENTS_INDEX_PATTERN"] == "*:logs-*"
 
 
 def test_conf_inline_comment_is_stripped_from_unquoted_value(tmp_path: Path) -> None:
@@ -961,23 +1333,20 @@ def test_summary_mentions_auto_triage_when_enabled(tmp_path: Path) -> None:
 
     Static text pin ONLY — see the module note above for why a runtime
     exercise isn't possible through this harness (the summary block is well
-    past --env-only's exit point). Also pins the specific Config-console
+    past --env-only's exit point). Also pins the specific Settings-page
     section label (verified against `soc_ai/store/config_overrides.py`'s
     SECTION_ORDER/SECTION_PARENTS: the auto-triage settings live in the
     "Triage automation" section, nested under the "Triage & Workflow" parent
-    header) — a generic "in Config" pointer would send an analyst hunting
+    header) — a generic "in Settings" pointer would send an analyst hunting
     across six parent headers instead of straight to the right one.
 
-    Regex rather than a plain substring for both lines (consistent with the
-    other two source pins in this group) so a future rewrap of the summary
-    bullet's punctuation/spacing doesn't false-fail the pin — the arrow in
-    particular tolerates its surrounding spacing changing (`\\s*`) while still
-    requiring the literal "Config" / "Triage automation" text and the arrow
-    between them.
+    The console page is Settings. The line said Config, a name that the console
+    does not show.
     """
     text = (REPO / "setup.sh").read_text()
     assert re.search(r"Auto-triage is ON", text)
-    assert re.search(r"Config\s*→\s*Triage automation", text)
+    assert "Turn it off in Settings, Triage automation," in text
+    assert "Config → Triage automation" not in text
 
 
 # ── optional local-LLM profile (Task 8): docker-compose.llm.yml + litellm.llm.yaml ──
@@ -1014,3 +1383,1086 @@ def test_lesser_models_doc_has_standing_one_up_heading() -> None:
     """
     lines = (REPO / "docs" / "LESSER_MODELS.md").read_text().splitlines()
     assert any(line.strip() == "## Standing one up" for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("route", "conf_base", "written", "fetched"),
+    [
+        # The cloud route of this case is gone (SAFETY_MODEL.md, Cloud route of
+        # the installer). The local route keeps the same rule for the base.
+        (
+            "1",
+            "https://gw.example.com/api/v1",
+            "https://gw.example.com/api",
+            "https://gw.example.com/api/v1/models",
+        ),
+        (
+            "1",
+            "https://gw.example.com/api/v1/",
+            "https://gw.example.com/api",
+            "https://gw.example.com/api/v1/models",
+        ),
+        (
+            "1",
+            "https://gw.example.com/api",
+            "https://gw.example.com/api",
+            "https://gw.example.com/api/v1/models",
+        ),
+        (
+            "1",
+            "http://llm.test.lan:4000/v1",
+            "http://llm.test.lan:4000",
+            "http://llm.test.lan:4000/v1/models",
+        ),
+        (
+            "1",
+            "http://llm.test.lan:4000/",
+            "http://llm.test.lan:4000",
+            "http://llm.test.lan:4000/v1/models",
+        ),
+        (
+            "1",
+            "https://gw.example.com/v1/tenant",
+            "https://gw.example.com/v1/tenant",
+            "https://gw.example.com/v1/tenant/v1/models",
+        ),
+    ],
+)
+def test_the_model_list_fetch_asks_for_one_v1(
+    tmp_path: Path, route: str, conf_base: str | None, written: str, fetched: str
+) -> None:
+    """Pins cloud review 3, I2: the cloud default https://openrouter.ai/api/v1 got
+    /v1 a second time in fetch_gateway_models, so the fetch asked for
+    /api/v1/v1/models and the app called /api/v1/v1/chat/completions. setup.sh
+    now drops one trailing /v1 and a trailing slash. A /v1 segment inside the
+    path stays.
+    """
+    conf = BASE_CONF.replace(
+        "LITELLM_BASE_URL=http://llm.test.lan:4000\n",
+        "" if conf_base is None else f"LITELLM_BASE_URL={conf_base}\n",
+    )
+    conf += f"LLM_ROUTE={route}\nLITELLM_API_KEY=placeholder\n"
+    if conf_base and "example.com" in conf_base:
+        # A gateway outside the network stops the install with the redaction
+        # off (final review F3). This test reads the base URL only.
+        conf += "ANALYST_CLOUD_REDACTION=true\n"
+    run = run_setup_full(tmp_path, conf)
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert env_values(run.env_text)["LITELLM_BASE_URL"] == written
+    fetches = [
+        line.rsplit(" ", 1)[-1]
+        for line in (tmp_path / "curl.log").read_text().splitlines()
+        if line.endswith("/models")
+    ]
+    assert fetches
+    assert set(fetches) == {fetched}, fetches
+
+
+@pytest.mark.parametrize(
+    ("typed", "used"),
+    [
+        ("http://gw.lan", "http://gw.lan"),
+        ("http://gw.lan/v1/", "http://gw.lan"),
+        ("http://gw.lan/v1/v1", "http://gw.lan/v1"),
+        ("http://gw.lan/v1/v1/", "http://gw.lan/v1"),
+        ("http://gw.lan/api/v1/v1", "http://gw.lan/api/v1"),
+        ("http://gw.lan/v1/v1/v1", "http://gw.lan/v1/v1"),
+        ("http://v1/v1", "http://v1"),
+    ],
+)
+def test_the_app_uses_the_gateway_base_of_the_model_list(
+    tmp_path: Path, typed: str, used: str
+) -> None:
+    """setup.sh dropped one /v1 and the settings dropped the next one. The base of
+    a gateway under a root path of /v1 then lost that path in the app."""
+    conf = _conf_with("LITELLM_BASE_URL", typed) + "LITELLM_API_KEY=placeholder\n"
+    run = run_setup_full(tmp_path, conf)
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    written = env_values(run.env_text)["LITELLM_BASE_URL"]
+    settings = Settings(
+        so_host="https://so.test.lan",
+        so_username="analyst",
+        so_password="changeme",
+        es_hosts="https://so.test.lan:9200",
+        litellm_base_url=written,
+    )
+    assert str(settings.litellm_base_url).rstrip("/") == used
+    fetches = {
+        line.rsplit(" ", 1)[-1]
+        for line in (tmp_path / "curl.log").read_text().splitlines()
+        if line.endswith("/models")
+    }
+    assert fetches == {f"{used}/v1/models"}
+    # A reconfigure offers the value of .env as the default, so a second pass
+    # over that value keeps the address of the app.
+    again = tmp_path / "again"
+    again.mkdir()
+    second = run_setup(again, _conf_with("LITELLM_BASE_URL", written))
+    assert env_values(second.env_text)["LITELLM_BASE_URL"] == written
+
+
+def test_the_prebuilt_update_line_moves_the_pin_in_env_before_the_pull(tmp_path: Path) -> None:
+    """Pins cloud review 3, I8: the prebuilt summary printed
+    `git pull && docker compose pull soc-ai && docker compose up -d`. setup.sh pins
+    SOC_AI_IMAGE_TAG in .env, and nothing in that line moves the pin, so the pull
+    and the start used the old release again. The update line now tells the
+    operator to set the tag in .env first, then pull and start, then check the
+    version, and it names the section of docs/DOCKER.md.
+    """
+    run = run_setup_full(tmp_path, BASE_CONF, extra_args=("--prebuilt",))
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert env_values(run.env_text).get("SOC_AI_IMAGE_TAG")
+    out = run.proc.stdout
+    assert "Update: git pull && docker compose pull soc-ai" not in out
+    start = out.index("    Update:")
+    block = out[start : out.index("\n\n", start)]
+    edit = block.index("set SOC_AI_IMAGE_TAG in .env")
+    pull = block.index("docker compose pull soc-ai")
+    up = block.index("docker compose up -d")
+    version = block.index("/healthz")
+    assert edit < pull < up < version, block
+    assert 'docs/DOCKER.md, section "Update of a prebuilt install"' in block
+
+
+def test_the_source_update_line_rebuilds(tmp_path: Path) -> None:
+    """A source install builds its own image, so its update line keeps --build."""
+    run = run_setup_full(tmp_path, BASE_CONF)
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert "Update: git pull && docker compose up -d --build" in run.proc.stdout
+
+
+# ── prebuilt pull failure ─────────────────────────────────────────────────────
+
+
+def _docker_with_failing_pull(error: str) -> str:
+    """A docker stub whose `compose pull` prints `error` on stderr and fails.
+
+    Every other docker call succeeds, so the build-from-source fallback runs.
+    """
+    return f"""#!/bin/sh
+[ -n "${{DOCKER_LOG:-}}" ] && printf '%s\\n' "$*" >> "$DOCKER_LOG"
+if [ "$1 $2" = "compose pull" ]; then
+  echo '{error}' >&2
+  exit 1
+fi
+exit 0
+"""
+
+
+def _prebuilt_run_with_pull_error(tmp_path: Path, error: str) -> str:
+    run = run_setup_full(
+        tmp_path,
+        BASE_CONF,
+        extra_args=("--prebuilt",),
+        stubs={"docker": _docker_with_failing_pull(error)},
+    )
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    return run.proc.stdout + run.proc.stderr
+
+
+def test_a_failed_prebuilt_pull_shows_the_error_of_the_pull(tmp_path: Path) -> None:
+    """Pins cloud review 3, I16g: each failed pull printed "No tagged release is
+    published yet ... this is expected right now". Releases are published, so a
+    DNS, proxy or disk fault read as a missing release. The warning now shows the
+    last lines of the pull output, and the build from source still follows.
+    """
+    error = "Get https://ghcr.io/v2/: dial tcp: lookup ghcr.io: no such host"
+    out = _prebuilt_run_with_pull_error(tmp_path, error)
+    assert "No tagged release is published yet" not in out
+    assert "expected right now" not in out
+    assert "The registry refused this tag" not in out
+    tail = out.split("The last lines of the pull output follow:", 1)[1]
+    assert "    " + error in tail
+    assert "Building and starting the stack" in tail
+    docker_log = (tmp_path / "docker.log").read_text()
+    assert "compose up -d --build" in docker_log
+
+
+def test_a_prebuilt_pull_of_a_missing_tag_names_the_tag(tmp_path: Path) -> None:
+    out = _prebuilt_run_with_pull_error(tmp_path, "Error response from daemon: manifest unknown")
+    assert "The registry refused this tag or holds no image for it." in out
+    assert "The last lines of the pull output follow:" not in out
+    assert "Building and starting the stack" in out
+
+
+def test_a_denied_socket_is_not_read_as_a_missing_tag(tmp_path: Path) -> None:
+    """Negative control for the registry match: "permission denied" on the
+    Docker socket is a local fault, so the warning shows the error itself."""
+    error = (
+        "permission denied while trying to connect to the Docker daemon socket "
+        "at unix:///var/run/docker.sock"
+    )
+    out = _prebuilt_run_with_pull_error(tmp_path, error)
+    assert "The registry refused this tag" not in out
+    assert "The last lines of the pull output follow:" in out
+    assert "connect to the Docker daemon socket" in out
+
+
+# ── an unreachable grid ───────────────────────────────────────────────────────
+
+# curl on a failed connection: it prints the -w value 000 and exits 7. STUBS
+# exits 0, which hid the doubled 000.
+_CURL_NO_ANSWER = """#!/bin/sh
+case "$*" in *http_code*) printf 000 ;; esac
+exit 7
+"""
+
+
+def test_an_unreachable_grid_gets_a_warning_and_no_reachable_line(tmp_path: Path) -> None:
+    """The value was 000000, so the test for 000 never matched, and an unreachable
+    grid printed "Security Onion reachable (HTTP 000000)."."""
+    conf = BASE_CONF.replace("EVENTS_INDEX_PATTERN=logs-*\n", "")
+    run = run_setup(tmp_path, conf, stubs={"curl": _CURL_NO_ANSWER})
+    out = run.proc.stdout
+    assert run.proc.returncode == 0, run.proc.stderr + out
+    assert "Can't reach SO at https://so.test.lan" in out
+    assert "Can't reach Elasticsearch at https://so.test.lan:9200" in out
+    assert "reachable (HTTP" not in out
+    # No grid type for a grid that gave no answer. The default still lands.
+    assert "Single-node grid" not in out
+    assert "did not detect the pattern" in out
+    assert env_values(run.env_text)["EVENTS_INDEX_PATTERN"] == "logs-*"
+
+
+def test_negative_control_a_reachable_grid_with_no_alert_is_single_node(tmp_path: Path) -> None:
+    curl = """#!/bin/sh
+case "$*" in
+  *_search*) echo '{"hits":{"total":{"value":0,"relation":"eq"}}}' ;;
+  *http_code*) printf 200 ;;
+esac
+exit 0
+"""
+    conf = BASE_CONF.replace("EVENTS_INDEX_PATTERN=logs-*\n", "")
+    run = run_setup(tmp_path, conf, stubs={"curl": curl})
+    out = run.proc.stdout
+    assert run.proc.returncode == 0, run.proc.stderr + out
+    assert "Security Onion reachable (HTTP 200)." in out
+    assert "Elasticsearch credentials OK." in out
+    assert "Single-node grid" in out
+
+
+# A grid whose first Elasticsearch address answers, with alerts in the
+# cross-cluster indices only. curl gets one URL. A list as one URL gets no answer.
+_CURL_FIRST_ADDRESS = """#!/bin/sh
+for url; do case "$url" in http*://*) break ;; esac; done
+case "$url" in
+  "@FIRST@/*:logs-*/_search"*) echo '{"hits":{"total":{"value":1,"relation":"gte"}}}' ;;
+  "@FIRST@/logs-*/_search"*) echo '{"hits":{"total":{"value":0,"relation":"eq"}}}' ;;
+  "@FIRST@") printf 200 ;;
+  *) case "$*" in *http_code*) printf 000 ;; esac; exit 7 ;;
+esac
+"""
+
+
+@pytest.mark.parametrize(
+    ("value", "first"),
+    [
+        ("https://a.test.lan:9200", "https://a.test.lan:9200"),
+        ("https://a.test.lan:9200, https://b.test.lan:9200", "https://a.test.lan:9200"),
+        ('["https://a.test.lan:9200", "https://b.test.lan:9200"]', "https://a.test.lan:9200"),
+        ('["https://[2001:db8::1]:9200"]', "https://[2001:db8::1]:9200"),
+    ],
+)
+def test_the_grid_check_reads_the_first_address_of_a_list(
+    tmp_path: Path, value: str, first: str
+) -> None:
+    """The check and the pattern detection gave the whole list to curl as one URL,
+    so a multi-node grid got the pattern logs-*."""
+    conf = _conf_with("ES_HOSTS", value).replace("EVENTS_INDEX_PATTERN=logs-*\n", "")
+    curl = _CURL_FIRST_ADDRESS.replace("@FIRST@", first)
+    run = run_setup(tmp_path, conf, stubs={"curl": curl})
+    out = run.proc.stdout
+    assert run.proc.returncode == 0, run.proc.stderr + out
+    assert "Elasticsearch credentials OK." in out
+    values = env_values(run.env_text)
+    assert values["EVENTS_INDEX_PATTERN"] == "*:logs-*"
+    assert values["ES_HOSTS"] == value
+
+
+def test_the_warning_of_an_unreachable_list_names_the_first_address(tmp_path: Path) -> None:
+    conf = _conf_with("ES_HOSTS", "https://a.test.lan:9200,https://b.test.lan:9200")
+    run = run_setup(tmp_path, conf, stubs={"curl": _CURL_NO_ANSWER})
+    assert "Can't reach Elasticsearch at https://a.test.lan:9200 " in run.proc.stdout
+
+
+# ── true and false forms ──────────────────────────────────────────────────────
+
+_BOOL_KEYS = ("SO_VERIFY_SSL", "LITELLM_VERIFY_SSL", "API_AUTH_REQUIRED")
+
+
+def _bool_conf(value: str) -> str:
+    base = "".join(
+        line + "\n" for line in BASE_CONF.splitlines() if line.split("=")[0] not in _BOOL_KEYS
+    )
+    return base + "".join(f"{k}={value}\n" for k in _BOOL_KEYS)
+
+
+@pytest.mark.parametrize("value", ["true", "True", "TRUE", "t", "1", "on", "y", "Yes"])
+def test_each_true_form_turns_the_three_settings_on(tmp_path: Path, value: str) -> None:
+    """LITELLM_VERIFY_SSL=True and API_AUTH_REQUIRED=1 read as false, so --auto
+    turned off the TLS check of the gateway and the API login."""
+    run = run_setup(tmp_path, _bool_conf(value))
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    values = env_values(run.env_text)
+    assert {k: values[k] for k in _BOOL_KEYS} == dict.fromkeys(_BOOL_KEYS, "true")
+
+
+@pytest.mark.parametrize("value", ["false", "False", "f", "0", "off", "N", "no"])
+def test_each_false_form_turns_the_three_settings_off(tmp_path: Path, value: str) -> None:
+    run = run_setup(tmp_path, _bool_conf(value))
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    values = env_values(run.env_text)
+    assert {k: values[k] for k in _BOOL_KEYS} == dict.fromkeys(_BOOL_KEYS, "false")
+
+
+@pytest.mark.parametrize("key", _BOOL_KEYS)
+def test_a_value_that_is_no_boolean_stops_before_env(tmp_path: Path, key: str) -> None:
+    conf = re.sub(rf"(?m)^{key}=.*\n", "", BASE_CONF) + f"{key}=enabled\n"
+    run = run_setup(tmp_path, conf)
+    assert run.proc.returncode != 0
+    assert f"{key} must be true or false. The value is 'enabled'." in run.proc.stderr
+    assert not (run.workdir / ".env").exists()
+
+
+def test_a_redaction_value_that_is_no_boolean_stops_before_env(tmp_path: Path) -> None:
+    """A mistyped value read as off with no message. A gateway in the network that
+    routes to a cloud provider then got the prompts in clear."""
+    run = run_setup(tmp_path, BASE_CONF + "ANALYST_CLOUD_REDACTION=ture\n")
+    assert run.proc.returncode != 0
+    assert "ANALYST_CLOUD_REDACTION must be true or false. The value is 'ture'." in run.proc.stderr
+    assert not (run.workdir / ".env").exists()
+
+
+def test_a_redaction_value_of_env_that_is_no_boolean_stops_before_the_first_question(
+    tmp_path: Path,
+) -> None:
+    run = run_interactive(tmp_path, "y\n", existing_env="ANALYST_CLOUD_REDACTION=ture\n")
+    assert run.proc.returncode != 0
+    assert "ANALYST_CLOUD_REDACTION must be true or false. The value is 'ture'." in run.proc.stderr
+    assert "Security Onion connection:" not in run.proc.stdout
+    assert run.env_text.endswith("\nANALYST_CLOUD_REDACTION=ture\n")
+
+
+def test_a_blank_boolean_takes_the_documented_default(tmp_path: Path) -> None:
+    run = run_setup(tmp_path, _bool_conf(""))
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    values = env_values(run.env_text)
+    assert [values[k] for k in _BOOL_KEYS] == ["false", "true", "true"]
+
+
+# ── a reconfigure of an existing install ──────────────────────────────────────
+
+# The environment of an interactive install with no setup.conf. It gives each
+# connection answer, so Enter accepts each question.
+_RECONFIGURE_ENV = {
+    "SO_HOST": "https://so.test.lan",
+    "SO_USERNAME": "analyst",
+    "SO_PASSWORD": "hunter2",
+    "LITELLM_BASE_URL": "http://llm.test.lan:4000",
+    "LITELLM_API_KEY": "placeholder",
+    "ANALYST_MODEL": "soc-ai-analyst-test",
+}
+_OLD_KEY = "a" * 43 + "="
+_OLD_PASSWORD = "old-admin-value"
+_OLD_SECRETS = f"CONFIG_SECRET_KEY='{_OLD_KEY}'\nBOOTSTRAP_ADMIN_PASSWORD='{_OLD_PASSWORD}'\n"
+
+
+def run_interactive(
+    tmp_path: Path,
+    answers: str,
+    *,
+    env: dict[str, str] | None = None,
+    existing_env: str | None = None,
+    conf: str | None = None,
+    args: tuple[str, ...] = ("--env-only",),
+    stubs: dict[str, str] | None = None,
+) -> SetupRun:
+    """An interactive install. *answers* holds the first lines of the input, and
+    Enter answers each question after them."""
+    workdir = tmp_path / "repo"
+    workdir.mkdir()
+    for name in ("setup.sh", ".env.example", "pyproject.toml"):
+        (workdir / name).write_text((REPO / name).read_text())
+    if existing_env is not None:
+        base = (REPO / ".env.example").read_text()
+        (workdir / ".env").write_text(base + "\n" + existing_env)
+    if conf is not None:
+        (workdir / "setup.conf").write_text(conf)
+    stubbin = tmp_path / "stubbin"
+    stubbin.mkdir()
+    for tool, body in {**FULL_STUBS, **(stubs or {})}.items():
+        (stubbin / tool).write_text(body)
+        (stubbin / tool).chmod(0o755)
+    proc = subprocess.run(
+        ["bash", "setup.sh", *args],
+        cwd=workdir,
+        env={**_hermetic_env(tmp_path), **(_RECONFIGURE_ENV if env is None else env)},
+        input=answers + "\n" * 200,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    env_file = workdir / ".env"
+    return SetupRun(proc, env_file.read_text() if env_file.exists() else "", workdir)
+
+
+def test_a_reconfigure_keeps_the_key_and_the_admin_password(tmp_path: Path) -> None:
+    """A reconfigure with no setup.conf created a new CONFIG_SECRET_KEY, so the
+    secrets saved in the console did not decrypt. It printed a new admin password,
+    which did not apply."""
+    run = run_interactive(tmp_path, "y\n", existing_env=_OLD_SECRETS, args=())
+    out = run.proc.stdout
+    assert run.proc.returncode == 0, run.proc.stderr + out
+    assert "Wrote .env" in out
+    values = env_values(run.env_text)
+    assert values["CONFIG_SECRET_KEY"] == _OLD_KEY
+    assert values["BOOTSTRAP_ADMIN_PASSWORD"] == _OLD_PASSWORD
+    assert "    Password: unchanged.\n" in out
+    assert "save this now" not in out
+    assert _OLD_PASSWORD not in out
+    assert _OLD_KEY not in out
+
+
+def test_two_reconfigures_keep_the_values_of_the_managed_block(tmp_path: Path) -> None:
+    """The values of an install come from the managed block, which each
+    reconfigure removes and writes again."""
+    (tmp_path / "a").mkdir()
+    first = run_interactive(tmp_path / "a", "")
+    assert first.proc.returncode == 0, first.proc.stderr + first.proc.stdout
+    old = env_values(first.env_text)
+    assert old["CONFIG_SECRET_KEY"]
+    assert old["BOOTSTRAP_ADMIN_PASSWORD"]
+    (tmp_path / "b").mkdir()
+    second = run_interactive(tmp_path / "b", "y\n", existing_env=first.env_text)
+    assert second.proc.returncode == 0, second.proc.stderr + second.proc.stdout
+    assert "Wrote .env" in second.proc.stdout
+    new = env_values(second.env_text)
+    for key in ("CONFIG_SECRET_KEY", "BOOTSTRAP_ADMIN_PASSWORD"):
+        assert new[key] == old[key], key
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "CONFIG_SECRET_KEY={key}",
+        "CONFIG_SECRET_KEY={key}   # the key of the console",
+        'CONFIG_SECRET_KEY="{key}"  # the key of the console',
+        "  CONFIG_SECRET_KEY = {key}",
+        "export CONFIG_SECRET_KEY='{key}'",
+    ],
+)
+def test_a_reconfigure_reads_a_hand_set_key_line(tmp_path: Path, line: str) -> None:
+    run = run_interactive(tmp_path, "y\n", existing_env=line.format(key=_OLD_KEY) + "\n")
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert env_values(run.env_text)["CONFIG_SECRET_KEY"] == _OLD_KEY
+
+
+def test_a_reconfigure_creates_a_key_and_a_password_when_env_holds_none(tmp_path: Path) -> None:
+    run = run_interactive(tmp_path, "y\n", existing_env="SO_HOST=x\n", args=())
+    out = run.proc.stdout
+    assert run.proc.returncode == 0, run.proc.stderr + out
+    values = env_values(run.env_text)
+    assert len(values["CONFIG_SECRET_KEY"]) == 44
+    assert values["BOOTSTRAP_ADMIN_PASSWORD"]
+    assert "Password: unchanged." not in out
+    assert "An admin account that exists keeps its old password." in out
+
+
+def test_a_key_of_setup_conf_replaces_the_old_key_with_a_warning(tmp_path: Path) -> None:
+    new_key = "b" * 43 + "="
+    run = run_interactive(
+        tmp_path,
+        "y\n",
+        existing_env=_OLD_SECRETS,
+        conf=f"CONFIG_SECRET_KEY={new_key}\nBOOTSTRAP_ADMIN_PASSWORD=\n",
+    )
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    values = env_values(run.env_text)
+    assert values["CONFIG_SECRET_KEY"] == new_key
+    assert values["BOOTSTRAP_ADMIN_PASSWORD"] == _OLD_PASSWORD
+    assert "The given CONFIG_SECRET_KEY replaces the key of .env." in run.proc.stdout
+
+
+_MANAGED_REDACTION = (
+    "# >>> soc-ai setup.sh >>>\nANALYST_CLOUD_REDACTION=true\n# <<< soc-ai setup.sh <<<\n"
+)
+
+
+@pytest.mark.parametrize("old", [_MANAGED_REDACTION, "ANALYST_CLOUD_REDACTION=True\n"])
+def test_a_reconfigure_keeps_the_redaction(tmp_path: Path, old: str) -> None:
+    """A reconfigure removed the line of the managed block, and read a line set by
+    hand as off."""
+    run = run_interactive(
+        tmp_path,
+        "y\n",
+        env={**_RECONFIGURE_ENV, "LITELLM_BASE_URL": "https://api.example.com"},
+        existing_env=old,
+    )
+    out = run.proc.stderr + run.proc.stdout
+    assert run.proc.returncode == 0, out
+    assert "The redaction is on." in out
+    assert _CLEAR_WARNING not in out
+    block = run.env_text.split("# >>> soc-ai setup.sh >>>", 1)[1]
+    assert "\nANALYST_CLOUD_REDACTION=true\n" in block
+
+
+def test_an_off_value_of_setup_conf_applies_over_a_hand_set_line(tmp_path: Path) -> None:
+    run = run_interactive(
+        tmp_path,
+        "y\n",
+        existing_env="ANALYST_CLOUD_REDACTION=true\n",
+        conf="ANALYST_CLOUD_REDACTION=false\n",
+    )
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert env_values(run.env_text)["ANALYST_CLOUD_REDACTION"] == "false"
+
+
+# ── a gateway URL with no scheme ──────────────────────────────────────────────
+
+_NO_SCHEME = "LITELLM_BASE_URL must start with http:// or https://. The value is '{}'."
+
+
+@pytest.mark.parametrize("url", ["10.1.1.1:4000", "gateway", "ftp://10.1.1.1", "http:/10.1.1.1"])
+def test_a_gateway_url_with_no_scheme_stops_the_automatic_install(tmp_path: Path, url: str) -> None:
+    """The value went to .env and the build ran. The app then did not start,
+    because its settings refuse the value."""
+    run = run_setup(tmp_path, _conf_with_gateway(url))
+    assert run.proc.returncode != 0
+    assert _NO_SCHEME.format(url) in run.proc.stderr
+    assert not (run.workdir / ".env").exists()
+
+
+def test_an_interactive_install_asks_again_for_a_url_with_a_scheme(tmp_path: Path) -> None:
+    env = {**_RECONFIGURE_ENV, "LITELLM_BASE_URL": ""}
+    # Four questions come before the gateway URL: the grid URL, its TLS check, the
+    # user name and the Elasticsearch URL.
+    answers = "\n" * 4 + "10.1.1.1:4000\nhttp://10.1.1.1:4000/v1\n"
+    run = run_interactive(tmp_path, answers, env=env)
+    out = run.proc.stdout
+    assert run.proc.returncode == 0, run.proc.stderr + out
+    assert out.count(_NO_SCHEME.format("10.1.1.1:4000")) == 1
+    assert env_values(run.env_text)["LITELLM_BASE_URL"] == "http://10.1.1.1:4000"
+
+
+def test_enter_after_a_refused_gateway_url_leaves_it_blank(tmp_path: Path) -> None:
+    """The refused value is no default, so Enter does not repeat the question for ever."""
+    env = {**_RECONFIGURE_ENV, "LITELLM_BASE_URL": "10.1.1.1:4000"}
+    run = run_interactive(tmp_path, "", env=env)
+    out = run.proc.stdout
+    assert run.proc.returncode == 0, run.proc.stderr + out
+    assert out.count(_NO_SCHEME.format("10.1.1.1:4000")) == 1
+    assert "No gateway URL." in out
+    assert env_values(run.env_text)["LITELLM_BASE_URL"] == ""
+
+
+def test_negative_control_a_scheme_in_capitals_passes(tmp_path: Path) -> None:
+    run = run_setup(tmp_path, _conf_with_gateway("HTTP://10.1.1.1:4000"))
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+
+
+# ── the model question ────────────────────────────────────────────────────────
+
+
+def _curl_with_models(*models: str) -> str:
+    body = ",".join(f'{{"id":"{m}"}}' for m in models)
+    return f"""#!/bin/sh
+case "$*" in
+  */v1/models*) printf '%s\\n' '{{"data":[{body}]}}' ;;
+  *) echo 000 ;;
+esac
+exit 0
+"""
+
+
+@pytest.mark.parametrize(
+    ("models", "picked"),
+    [
+        (("alpha-model", "beta-model"), "alpha-model"),
+        # A suggestion stays the default.
+        (("alpha-model", "deepseek-model"), "deepseek-model"),
+    ],
+)
+def test_enter_at_the_model_question_takes_the_shown_default(
+    tmp_path: Path, models: tuple[str, ...], picked: str
+) -> None:
+    """The question showed [1] with no suggestion, and Enter wrote a blank model."""
+    env = {**_RECONFIGURE_ENV, "ANALYST_MODEL": ""}
+    run = run_interactive(tmp_path, "", env=env, stubs={"curl": _curl_with_models(*models)})
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert "Gateway serves 2 models." in run.proc.stdout
+    assert env_values(run.env_text)["ANALYST_MODEL"] == picked
+
+
+# ── the line after the doctor ─────────────────────────────────────────────────
+
+
+def _docker_with_doctor(rows: str, code: int = 0) -> str:
+    """A docker stub whose doctor prints *rows* and exits *code*. The container is up."""
+    return f"""#!/bin/sh
+case "$*" in
+  *"soc_ai doctor"*) printf '{rows}\\n'; exit {code} ;;
+  *"ps -q"*) echo 0123456789ab ;;
+esac
+exit 0
+"""
+
+
+_CLEAN = "Preflight clean."
+_READ_WARN = "The doctor found no FAIL line. Read each WARN line above."
+_PASS_ROW = "PASS  config             settings loaded. A WARN would show here"
+
+
+@pytest.mark.parametrize("warn", ["WARN", "\\033[33mWARN"])
+def test_a_doctor_with_a_warn_row_is_not_clean(tmp_path: Path, warn: str) -> None:
+    """The doctor exits 0 with WARN rows, and setup.sh printed "Preflight clean."."""
+    rows = f"{_PASS_ROW}\\n{warn}  gateway redaction  the redaction is off"
+    run = run_setup_full(tmp_path, BASE_CONF, stubs={"docker": _docker_with_doctor(rows)})
+    out = run.proc.stdout
+    assert run.proc.returncode == 0, run.proc.stderr + out
+    assert "gateway redaction  the redaction is off" in out
+    assert _READ_WARN in out
+    assert _CLEAN not in out
+
+
+def test_negative_control_a_doctor_with_pass_rows_is_clean(tmp_path: Path) -> None:
+    run = run_setup_full(tmp_path, BASE_CONF, stubs={"docker": _docker_with_doctor(_PASS_ROW)})
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert _CLEAN in run.proc.stdout
+    assert _READ_WARN not in run.proc.stdout
+
+
+def test_a_doctor_with_a_fail_row_still_reports_the_failure(tmp_path: Path) -> None:
+    """The output goes through tee. The exit code of the doctor must survive it."""
+    stub = _docker_with_doctor("WARN  a  b\\nFAIL  config  bad", code=1)
+    run = run_setup_full(tmp_path, BASE_CONF, stubs={"docker": stub})
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert "Doctor reported FAIL lines above" in run.proc.stdout
+    assert _CLEAN not in run.proc.stdout
+    assert _READ_WARN not in run.proc.stdout
+
+
+def test_the_audit_grant_hint_states_that_the_console_shows_the_reason(tmp_path: Path) -> None:
+    """The hint said that an action without the audit grant aborts with no error.
+    The card of the action shows the reason."""
+    stub = _docker_with_doctor("FAIL  audit write grant  no write\\n", code=1)
+    out = run_setup_full(tmp_path, BASE_CONF, stubs={"docker": stub}).proc.stdout
+    assert (
+        "Without the audit grant, soc-ai stops each acknowledge, escalate and comment, "
+        "and the console shows the reason."
+    ) in out
+    assert "silently aborts" not in out
+
+
+# ── the backup step ───────────────────────────────────────────────────────────
+
+_BACKUP_COMMAND = "python -m soc_ai backup"
+_BACKUP_POSTGRES = (
+    "Back up before every upgrade. See docs/DOCKER.md, section PostgreSQL store backup."
+)
+
+
+def test_the_backup_step_of_a_postgresql_store_names_the_section(tmp_path: Path) -> None:
+    """The next steps printed `soc-ai backup`, which refuses a PostgreSQL store."""
+    run = run_setup_full(tmp_path, BASE_CONF + "STORE_POSTGRES=y\n")
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert _BACKUP_POSTGRES in run.proc.stdout
+    assert _BACKUP_COMMAND not in run.proc.stdout
+    assert "### PostgreSQL store backup" in (REPO / "docs" / "DOCKER.md").read_text()
+
+
+def test_the_backup_step_of_a_kept_env_reads_the_store_of_env(tmp_path: Path) -> None:
+    existing = "SOC_AI_DATABASE_URL='postgresql+asyncpg://soc_ai@db.test.lan:5432/soc_ai'\n"
+    run = run_setup_full(tmp_path, BASE_CONF, existing_env=existing)
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert _BACKUP_POSTGRES in run.proc.stdout
+    assert _BACKUP_COMMAND not in run.proc.stdout
+
+
+def test_negative_control_the_backup_step_of_sqlite_keeps_the_command(tmp_path: Path) -> None:
+    run = run_setup_full(tmp_path, BASE_CONF)
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert _BACKUP_COMMAND in run.proc.stdout
+    assert _BACKUP_POSTGRES not in run.proc.stdout
+
+
+# ── --auto on a host with a .env ──────────────────────────────────────────────
+
+
+def test_auto_with_an_existing_env_states_that_setup_conf_does_not_apply(tmp_path: Path) -> None:
+    """--auto printed "Loaded settings from setup.conf" and kept the .env, so a
+    changed setup.conf had no effect and no line said so."""
+    existing = "SO_HOST=https://old.test.lan\n"
+    run = run_setup_full(tmp_path, BASE_CONF + "LLM_ROUTE=2\n", existing_env=existing)
+    out = run.proc.stdout
+    assert run.proc.returncode == 0, run.proc.stderr + out
+    assert "Keeping the existing .env." in out
+    assert (
+        "setup.sh applies no connection setting of setup.conf. "
+        "To apply them, run ./setup.sh with no --auto and answer y."
+    ) in out
+    assert env_values(run.env_text)["SO_HOST"] == "https://old.test.lan"
+
+
+def test_a_kept_env_names_the_setup_file_that_was_given(tmp_path: Path) -> None:
+    first = run_setup(tmp_path, BASE_CONF)
+    assert first.proc.returncode == 0, first.proc.stderr + first.proc.stdout
+    assert "applies no connection setting" not in first.proc.stdout
+    (first.workdir / "myhost.conf").write_text(BASE_CONF)
+    proc = subprocess.run(
+        ["bash", "setup.sh", "--auto", "myhost.conf", "--env-only"],
+        cwd=first.workdir,
+        env=_hermetic_env(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert "applies no connection setting of myhost.conf." in proc.stdout
+    assert "run ./setup.sh --config myhost.conf with no --auto" in proc.stdout
+
+
+def test_the_changelog_limits_the_stops_to_an_install_that_writes_env() -> None:
+    release = (REPO / "CHANGELOG.md").read_text().split("\n## [1.6.2]", 1)[1]
+    release = release.split("\n## [", 1)[0]
+    for title in ("Setup file with `LLM_ROUTE=2`.", "Cloud route of `setup.sh`."):
+        entry = " ".join(release.split(f"- **{title}**", 1)[1].split("\n- **", 1)[0].split())
+        assert "on a fresh install or a reconfigure" in entry, title
+        assert "`./setup.sh --auto` keeps an existing `.env`" in entry, title
+
+
+# ── installer texts ───────────────────────────────────────────────────────────
+
+
+def test_the_refresh_question_names_each_cloud_provider(tmp_path: Path) -> None:
+    """The refresh reads the Azure prefixes from Microsoft. The question left the
+    provider out."""
+    script = (REPO / "setup.sh").read_text()
+    questions = re.findall(r'_seed_q="([^"]+)"', script)
+    assert len(questions) == 2
+    assert all("AWS/GCP/Azure/Cloudflare" in q for q in questions), questions
+
+
+def test_a_model_that_the_gateway_does_not_serve_gets_a_plain_warning(tmp_path: Path) -> None:
+    run = run_setup(tmp_path, BASE_CONF, stubs={"curl": _curl_with_models("alpha-model")})
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert (
+        "ANALYST_MODEL 'soc-ai-analyst-test' is not in the gateway list. Hunts fail until it is."
+    ) in run.proc.stdout
+
+
+def test_a_failed_model_list_names_the_three_causes(tmp_path: Path) -> None:
+    run = run_setup(tmp_path, BASE_CONF)
+    assert (
+        "setup.sh could not list the gateway models. The gateway is unreachable, "
+        "the key is wrong, or the TLS setting does not match."
+    ) in run.proc.stdout
+    assert "see docs/LESSER_MODELS.md, section Standing one up." in run.proc.stdout
+
+
+# ── the place of the first admin password ─────────────────────────────────────
+
+
+def test_the_summary_names_the_place_of_a_kept_password(tmp_path: Path) -> None:
+    """The build of the first install failed, so no summary printed the password.
+    The reconfigure then printed "Password: unchanged." and named no place."""
+    failing_build = '#!/bin/sh\ncase "$*" in *build*) exit 1 ;; esac\nexit 0\n'
+    (tmp_path / "a").mkdir()
+    first = run_interactive(tmp_path / "a", "", args=(), stubs={"docker": failing_build})
+    password = env_values(first.env_text)["BOOTSTRAP_ADMIN_PASSWORD"]
+    assert first.proc.returncode != 0
+    assert password
+    assert "Password:" not in first.proc.stdout
+    (tmp_path / "b").mkdir()
+    second = run_interactive(tmp_path / "b", "y\n", existing_env=first.env_text, args=())
+    out = second.proc.stdout
+    assert second.proc.returncode == 0, second.proc.stderr + out
+    assert (
+        "    Password: unchanged.\n"
+        "              The first admin password is BOOTSTRAP_ADMIN_PASSWORD in .env.\n"
+    ) in out
+    # The openssl stub prints the same word during the certificate step.
+    assert password not in out.split("soc-ai is running.", 1)[1]
+
+
+# ── a grid URL with no scheme ─────────────────────────────────────────────────
+
+
+def _conf_with(key: str, value: str) -> str:
+    """BASE_CONF with one value replaced."""
+    conf, count = re.subn(rf"^{key}=.*$", lambda _: f"{key}={value}", BASE_CONF, flags=re.M)
+    assert count == 1
+    return conf
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "refused"),
+    [
+        ("SO_HOST", "192.0.2.1", "192.0.2.1"),
+        ("SO_HOST", "ftp://so.test.lan", "ftp://so.test.lan"),
+        ("ES_HOSTS", "192.0.2.1:9200", "192.0.2.1:9200"),
+        ("ES_HOSTS", "https://a.test.lan:9200,b.test.lan:9200", "b.test.lan:9200"),
+    ],
+)
+def test_a_grid_url_with_no_scheme_stops_the_automatic_install(
+    tmp_path: Path, key: str, value: str, refused: str
+) -> None:
+    """Both values went to .env. The settings refuse them, so the app did not
+    start after the build."""
+    run = run_setup(tmp_path, _conf_with(key, value))
+    assert run.proc.returncode != 0
+    assert (
+        f"{key} must start with http:// or https://. The value is '{refused}'." in run.proc.stderr
+    )
+    assert not (run.workdir / ".env").exists()
+
+
+_WHITE_SPACE = "{} must hold no white space. The value is '{}'."
+_NO_HOST = "{} must name a host. The value is '{}'."
+_BAD_HOST = "The host of {} must be a valid name or address. The value is '{}'."
+_BAD_PORT = "The port of {} must be a number up to 65535. The value is '{}'."
+
+
+@pytest.mark.parametrize("key", ["SO_HOST", "ES_HOSTS", "LITELLM_BASE_URL"])
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("http://a b:4000", _WHITE_SPACE),
+        ("http://", _NO_HOST),
+        ("http://:4000", _NO_HOST),
+        ("http://user@:4000", _NO_HOST),
+        ("http://256.1.1.1", _BAD_HOST),
+        ("http://192.0.2.1.5:4000", _BAD_HOST),
+        ("http://192.0.2.09", _BAD_HOST),
+        ("http://gw.lan.1:4000", _BAD_HOST),
+        ("http://[zz]:80", _BAD_HOST),
+        ("http://[2001:db8:::1]:80", _BAD_HOST),
+        ("http://[2001:db8::1", _BAD_HOST),
+        ("http://[1::2::3]", _BAD_HOST),
+        ("http://[1:2:3]", _BAD_HOST),
+        ("http://[1:2:3:4:5:6:7:8:9]", _BAD_HOST),
+        ("http://[1:2:3:4::5:6:7:8]", _BAD_HOST),
+        ("http://[1:2:3:4:5:6:7:]", _BAD_HOST),
+        ("http://[:1:2:3:4:5:6:7]", _BAD_HOST),
+        ("http://[12345::1]", _BAD_HOST),
+        ("http://[::1.2.3.999]", _BAD_HOST),
+        ("http://[::1.2.3.4:5]", _BAD_HOST),
+        ("http://gw%lan:4000", _BAD_HOST),
+        ("http://gw<lan", _BAD_HOST),
+        ("http://gw|lan", _BAD_HOST),
+        ("http://gw^lan", _BAD_HOST),
+        ("http://gw.lan:port", _BAD_PORT),
+        ("http://gw.lan:65536", _BAD_PORT),
+        ("http://[2001:db8::1]:port/v1", _BAD_PORT),
+    ],
+)
+def test_a_url_that_the_settings_refuse_stops_the_automatic_install(
+    tmp_path: Path, key: str, value: str, message: str
+) -> None:
+    """These values went to .env, and the app did not start. The message for
+    http:// named the value 'http:', which the operator did not type."""
+    run = run_setup(tmp_path, _conf_with(key, value))
+    assert run.proc.returncode != 0
+    assert message.format(key, value) in run.proc.stderr
+    assert not (run.workdir / ".env").exists()
+    with pytest.raises(ValidationError):
+        TypeAdapter(AnyHttpUrl).validate_python(value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://gw.lan",
+        "http://gw.lan:4000/api",
+        "http://user:changeme@gw.lan:4000",
+        "http://[2001:db8::1]:4000/",
+        "http://[2001:db8::1]",
+        "http://gw.lan/a:b",
+        "http://gw.lan/a%20b|c",
+        "http://us%40er:changeme@gw.lan:4000",
+        "http://192.0.2.255:4000",
+        "http://192.0.2.1.:4000",
+        "http://010.1.2.3:4000",
+        "http://1.gw_2.lan",
+        "http://bücher.lan:4000",
+        "http://[::ffff:192.0.2.1]:4000",
+        "http://[2001:db8:1:2:3:4:5:6]:4000",
+        "http://[2001:db8:1:2:3:4:192.0.2.1]:4000",
+        "http://[2001:DB8:1::]:4000",
+        "http://[1:2:3:4:5:6:7::]:4000",
+        "http://[::]:4000",
+    ],
+)
+def test_negative_control_a_url_that_the_settings_take_passes(tmp_path: Path, value: str) -> None:
+    conf = _conf_with("LITELLM_BASE_URL", value) + "ANALYST_CLOUD_REDACTION=true\n"
+    run = run_setup(tmp_path, conf)
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert env_values(run.env_text)["LITELLM_BASE_URL"] == value.rstrip("/")
+    TypeAdapter(AnyHttpUrl).validate_python(value)
+
+
+@pytest.mark.parametrize("value", ["http://v1", "https://v1/", "http:///v1"])
+def test_the_message_for_a_base_with_no_host_shows_the_typed_value(
+    tmp_path: Path, value: str
+) -> None:
+    """The message for http://v1 named the value 'http:/', which is the base
+    after the cut of /v1."""
+    run = run_setup(tmp_path, _conf_with("LITELLM_BASE_URL", value))
+    assert run.proc.returncode != 0
+    assert f"The value is '{value}'." in run.proc.stderr
+    assert "LITELLM_BASE_URL must name a host" in run.proc.stderr
+    assert not (run.workdir / ".env").exists()
+
+
+def test_an_interactive_install_asks_again_for_a_gateway_url_with_a_bad_port(
+    tmp_path: Path,
+) -> None:
+    env = {**_RECONFIGURE_ENV, "LITELLM_BASE_URL": ""}
+    answers = "\n" * 4 + "http://gw.lan:port\nhttp://gw.lan:4000\n"
+    run = run_interactive(tmp_path, answers, env=env)
+    out = run.proc.stdout
+    assert run.proc.returncode == 0, run.proc.stderr + out
+    assert out.count(_BAD_PORT.format("LITELLM_BASE_URL", "http://gw.lan:port")) == 1
+    assert env_values(run.env_text)["LITELLM_BASE_URL"] == "http://gw.lan:4000"
+
+
+@pytest.mark.parametrize(
+    ("grid", "default"),
+    [
+        ("https://so.test.lan:8443", "https://so.test.lan:9200"),
+        ("https://[2001:db8::1]:8443/", "https://[2001:db8::1]:9200"),
+        ("https://[2001:db8::1]", "https://[2001:db8::1]:9200"),
+    ],
+)
+def test_the_default_elasticsearch_url_drops_the_port_of_the_grid_url(
+    tmp_path: Path, grid: str, default: str
+) -> None:
+    """The default was the grid URL with :9200 after its port. The port check
+    refuses such a value, and Enter at the question then asks for ever."""
+    conf = _conf_with("SO_HOST", grid).replace("ES_HOSTS=https://so.test.lan:9200\n", "")
+    assert "ES_HOSTS" not in conf
+    run = run_setup(tmp_path, conf)
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert env_values(run.env_text)["ES_HOSTS"] == default
+
+
+def test_an_interactive_install_asks_again_for_the_grid_urls(tmp_path: Path) -> None:
+    env = {**_RECONFIGURE_ENV, "SO_HOST": ""}
+    # The grid URL twice, the TLS check and the user name, then the
+    # Elasticsearch URL twice.
+    answers = "192.0.2.1\nhttps://192.0.2.1\n\n\n192.0.2.1:9200\n\n"
+    run = run_interactive(tmp_path, answers, env=env)
+    out = run.proc.stdout
+    assert run.proc.returncode == 0, run.proc.stderr + out
+    sentence = "{} must start with http:// or https://. The value is '{}'."
+    assert out.count(sentence.format("SO_HOST", "192.0.2.1")) == 1
+    assert out.count(sentence.format("ES_HOSTS", "192.0.2.1:9200")) == 1
+    values = env_values(run.env_text)
+    assert values["SO_HOST"] == "https://192.0.2.1"
+    assert values["ES_HOSTS"] == "https://192.0.2.1:9200"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "HTTPS://a.test.lan:9200",
+        "https://a.test.lan:9200, https://b.test.lan:9200",
+        '["https://a.test.lan:9200", "https://b.test.lan:9200"]',
+        "https://[2001:db8::1]:9200",
+    ],
+)
+def test_negative_control_each_list_form_of_the_settings_passes(tmp_path: Path, value: str) -> None:
+    run = run_setup(tmp_path, _conf_with("ES_HOSTS", value))
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert env_values(run.env_text)["ES_HOSTS"] == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "[https://a.test.lan:9200]",
+        "['https://a.test.lan:9200']",
+        '["https://a.test.lan:9200",]',
+        '["https://a.test.lan:9200"',
+        "[]",
+    ],
+)
+def test_a_broken_json_list_stops_the_automatic_install(tmp_path: Path, value: str) -> None:
+    """The brackets and the quotes went before the check, so such a value passed to
+    .env. The settings refuse it, and the app did not start."""
+    run = run_setup(tmp_path, _conf_with("ES_HOSTS", value))
+    assert run.proc.returncode != 0
+    sentence = "ES_HOSTS must be a comma list or a JSON list of quoted URLs. The value is '{}'."
+    assert sentence.format(value) in run.proc.stderr
+    assert not (run.workdir / ".env").exists()
+
+
+# ── a value of .env that setup.sh cannot write back ───────────────────────────
+
+_UNSAFE_ENV_VALUES = [
+    ("BOOTSTRAP_ADMIN_PASSWORD", "\"old'admin'value\""),
+    ("BOOTSTRAP_ADMIN_PASSWORD", "old\\admin"),
+    ("CONFIG_SECRET_KEY", '"old\'key"'),
+]
+
+
+@pytest.mark.parametrize(("key", "value"), _UNSAFE_ENV_VALUES)
+def test_an_unsafe_value_of_env_stops_before_the_first_question(
+    tmp_path: Path, key: str, value: str
+) -> None:
+    """The stop came after all the questions, and the message did not name .env."""
+    run = run_interactive(tmp_path, "y\n", existing_env=f"{key}={value}\n")
+    assert run.proc.returncode != 0
+    assert (
+        f"{key} in .env contains a single quote or a backslash. setup.sh cannot keep that value. "
+        f"Set another value for {key} in .env or in setup.conf."
+    ) in run.proc.stderr
+    assert "Security Onion connection:" not in run.proc.stdout
+    assert value.strip('"') not in run.proc.stderr + run.proc.stdout
+    assert run.env_text.endswith(f"\n{key}={value}\n")
+
+
+@pytest.mark.parametrize(("key", "value"), _UNSAFE_ENV_VALUES)
+def test_a_value_of_setup_conf_replaces_an_unsafe_value_of_env(
+    tmp_path: Path, key: str, value: str
+) -> None:
+    run = run_interactive(
+        tmp_path, "y\n", existing_env=f"{key}={value}\n", conf=f"{key}=new-value\n"
+    )
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert env_values(run.env_text)[key] == "new-value"
+
+
+@pytest.mark.parametrize("key", ["CONFIG_SECRET_KEY", "BOOTSTRAP_ADMIN_PASSWORD"])
+def test_conf_example_states_that_a_reconfigure_keeps_the_secret(key: str) -> None:
+    """The comments said that a blank value always gives a new one."""
+    lines = (REPO / "setup.conf.example").read_text().splitlines()
+    comment = lines[lines.index(f"{key}=") - 1]
+    assert comment.startswith("# ")
+    assert comment.endswith("A reconfigure keeps the value of .env.")
+
+
+# ── the recorded install walkthrough ──────────────────────────────────────────
+
+
+def test_the_walkthrough_shows_the_texts_of_setup(tmp_path: Path) -> None:
+    """The recording kept two texts that setup.sh no longer prints."""
+    setup = (REPO / "setup.sh").read_text()
+    cast = (REPO / "docs" / "demo" / "install-walkthrough.cast").read_text()
+    output = "".join(json.loads(line)[2] for line in cast.splitlines()[1:])
+    for start in ("For an install with no backend", "Turn it off in "):
+        text = next(line for line in setup.splitlines() if start in line)
+        text = text[text.index(start) :].rstrip('"')
+        assert text in output, text
+    # The script beside the recording makes the same recording. The script reads
+    # the version from pyproject.toml, two folders up. The scratch copy holds the
+    # version of the recording, so a version bump alone does not fail this test.
+    script = tmp_path / "docs" / "demo" / "make_walkthrough_cast.py"
+    script.parent.mkdir(parents=True)
+    script.write_text((REPO / "docs" / "demo" / "make_walkthrough_cast.py").read_text())
+    version = re.search(r'"version": ?"(\d+\.\d+\.\d+)"', output)
+    assert version, "the recording shows no version"
+    (tmp_path / "pyproject.toml").write_text(f'[project]\nversion = "{version.group(1)}"\n')
+    subprocess.run([sys.executable, str(script)], check=True, capture_output=True, timeout=60)
+    assert (script.parent / "install-walkthrough.cast").read_text() == cast

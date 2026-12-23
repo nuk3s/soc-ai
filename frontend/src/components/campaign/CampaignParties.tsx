@@ -12,10 +12,10 @@ import {
   partyName,
   roleLabel,
 } from '../../lib/campaignWords';
-import { utcStamp } from '../../lib/timeRange';
 import { UNKNOWN, UNKNOWN_TONE } from '../Kpi';
 import { Panel, PanelHeader } from '../Panel';
 import { PartyLink } from './shared';
+import { UtcTime } from '../UtcTime';
 
 const TH = 'px-2.5 py-2 text-left font-semibold';
 
@@ -112,7 +112,7 @@ export function CampaignParties({
 
 function PartyRow({ p, addresses }: { p: CampaignParty; addresses: boolean }) {
   const time = (iso: string | null) =>
-    iso ? utcStamp(iso) : <span className={UNKNOWN_TONE}>{UNKNOWN}</span>;
+    iso ? <UtcTime iso={iso} seconds={false} /> : <span className={UNKNOWN_TONE}>{UNKNOWN}</span>;
   return (
     <tr
       data-testid={`party-${p.machineKey}`}

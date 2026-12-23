@@ -10,6 +10,7 @@ import { staleServicePorts } from '../screens/HostDetail';
 import type { Dossier, DossierField, DossierFieldName } from '../lib/types';
 import { HostFacts, HostUnknowns } from './HostFacts';
 import { HostKpis } from './HostKpis';
+import { hostWindowOf } from '../lib/hostWindow';
 
 const NAMES: DossierFieldName[] = [
   'hostname',
@@ -116,6 +117,7 @@ describe('the facts panel shows old facts marked stale', () => {
     expect(within(facts).getByTestId('withheld-role').textContent).toBe('server');
     expect(within(facts).getByTestId('withheld-services_offered').textContent).toBe('tcp/389, udp/53, tcp/135');
     expect(screen.getByTestId('host-facts-count').textContent).toBe(`4 of 12 facts · 4 stale since ${OLD_DAY}`);
+    expect(within(screen.getByTestId('host-facts-count')).getByText(OLD_DAY)).toHaveClass('whitespace-nowrap');
     expect(facts.textContent?.split(OLD_DAY)).toHaveLength(2);
     expect(within(facts).getByTestId('withheld-role').parentElement?.getAttribute('title')).toContain('17d ago');
     // Walk 2026-12-06, objects-w13: a high confidence is no news on each
@@ -196,6 +198,8 @@ describe('a stale traffic pattern', () => {
     expect(screen.getByTestId('host-facts-count').textContent).toBe('4 of 12 facts · 4 from old or weak evidence');
     expect(screen.getByTestId('withheld-hostname').textContent).toBe(`dc01 · stale since ${OLD_DAY}`);
     expect(screen.getByTestId('withheld-role').textContent).toBe(`server · stale since ${older.slice(0, 10)}`);
+    // The date stays on one line. At 390 px it broke after a hyphen.
+    expect(within(screen.getByTestId('withheld-role')).getByText(older.slice(0, 10))).toHaveClass('whitespace-nowrap');
   });
 });
 
@@ -211,7 +215,7 @@ describe('the Services card shows the stale ports', () => {
           servicesStale={stalePorts!.age}
           activity={null}
           state="ok"
-          range="24h"
+          win={hostWindowOf('24h')}
         />
       </MemoryRouter>,
     );
@@ -227,7 +231,7 @@ describe('the Services card shows the stale ports', () => {
     expect(staleServicePorts(d)).toBeNull();
     render(
       <MemoryRouter>
-        <HostKpis ip="192.0.2.10" services={null} activity={null} state="ok" range="24h" />
+        <HostKpis ip="192.0.2.10" services={null} activity={null} state="ok" win={hostWindowOf('24h')} />
       </MemoryRouter>,
     );
     expect(screen.getByTestId('kpi-services').textContent).toContain('the sweep holds no service data for this host');

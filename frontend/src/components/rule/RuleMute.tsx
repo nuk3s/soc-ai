@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
 import { emitNeedsYouChanged, muteRule, unmuteRule, type RuleDecisionDetail } from '../../lib/api';
+import { seesAdminControls } from '../../lib/adminRead';
 import { demoBlocked, useDemo } from '../../lib/demo';
 import {
   MUTED_EFFECT,
@@ -12,6 +13,8 @@ import {
 } from '../../lib/ruleDecision';
 import { useSession } from '../../shell/Session';
 import { Button } from '../ui/Button';
+import { TimeText } from '../TimeText';
+import { PressError } from '../PressError';
 
 /**
  * The mute of a rule on its decision page (RU2). Mute and the rule decision
@@ -27,7 +30,7 @@ import { Button } from '../ui/Button';
 export function RuleMute({ detail: d, onRefresh }: { detail: RuleDecisionDetail; onRefresh: () => void }) {
   const demo = useDemo();
   const { me } = useSession();
-  const canMute = !me || me.role === 'admin';
+  const canMute = !me || seesAdminControls(me.role);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const mute = d.mute ?? null;
@@ -71,7 +74,7 @@ export function RuleMute({ detail: d, onRefresh }: { detail: RuleDecisionDetail;
         )}
         <span className="min-w-0 break-words">
           <span data-testid="rule-mute-state" className="font-semibold">
-            {muteStateWords(mute)}
+            <TimeText text={muteStateWords(mute)} />
           </span>
           {mute?.reason && <span className="text-text-2"> Reason: {mute.reason}</span>}
           {mute && <span className="block text-text-2">{MUTED_EFFECT}</span>}
@@ -92,9 +95,7 @@ export function RuleMute({ detail: d, onRefresh }: { detail: RuleDecisionDetail;
         </div>
       </div>
       {error && (
-        <div role="alert" data-testid="rule-mute-error" className="mt-2 break-words text-body text-danger">
-          {error}
-        </div>
+        <PressError alert testId="rule-mute-error" text={error} className="mt-2 break-words text-body text-danger" />
       )}
     </section>
   );

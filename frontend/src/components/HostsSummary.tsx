@@ -203,6 +203,21 @@ export interface HostsSummaryProps {
   /** True while the list holds a search. The cards count every machine, and
    *  the strip says so (dogfood 2026-10-06). */
   searchActive?: boolean;
+  /** The window of the page in words: "last 7 days", or "window 2026-11-01
+   *  00:00 to 2026-11-02 00:00 UTC". The card of the new machines counts
+   *  this window (bulk plan, decision 45). */
+  windowLabel?: string;
+}
+
+/** The label and the sub line of the card of the new machines for a page
+ *  window. A custom window is long, so the label names "the window" and the
+ *  sub line states it. */
+export function newCardWords(windowLabel: string): { label: string; sub: string } {
+  const custom = windowLabel.startsWith('window ');
+  return {
+    label: custom ? 'New in the window' : `New in the ${windowLabel}`,
+    sub: `first seen in the ${windowLabel}`,
+  };
 }
 
 /** One part of Needs attention: a count, its words and the filter it lists. */
@@ -298,8 +313,12 @@ export function HostsSummary({
   linkFor,
   scheduleEnabled,
   searchActive = false,
+  windowLabel = 'last 7 days',
 }: HostsSummaryProps) {
   const n = (v: number | undefined) => (summary == null || v == null ? UNKNOWN : v.toLocaleString());
+  // The new machines of the page window. An older server sends `new_7d` only.
+  const newCount = summary ? (summary.new_in_window ?? summary.new_7d) : undefined;
+  const newWords = newCardWords(windowLabel);
   const tone = (good: string) => (summary == null ? UNKNOWN_TONE : good);
   const parts = summary ? attentionList(summary) : null;
   return (
@@ -371,15 +390,15 @@ export function HostsSummary({
         <CardLink
           to={linkFor({ seen: 'new', activity: 'all' })}
           testId="card-new"
-          label={`New in 7 days: ${n(summary?.new_7d)}. Show these machines.`}
+          label={`New in the ${windowLabel}: ${n(newCount)}. Show these machines.`}
         >
           <Kpi
             testId="sum-new"
-            label="New in 7 days"
-            value={n(summary?.new_7d)}
-            sub={summary == null ? UNKNOWN : 'first seen in the last 7 days'}
+            label={newWords.label}
+            value={n(newCount)}
+            sub={summary == null ? UNKNOWN : newWords.sub}
             icon={<Sparkles size={16} />}
-            tone={tone(summary && summary.new_7d > 0 ? 'text-text' : 'text-text-2')}
+            tone={tone(newCount != null && newCount > 0 ? 'text-text' : 'text-text-2')}
           />
         </CardLink>
         {/* The number lists the machines it counts, and each part lists its

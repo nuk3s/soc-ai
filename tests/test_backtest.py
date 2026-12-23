@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
+from soc_ai.agent.context import InvestigationContext
 from soc_ai.agent.orchestrator import StepEvent
 from soc_ai.config import Settings
 from soc_ai.main import create_app
@@ -832,9 +833,10 @@ class TestBacktestInterruptedMidRunIsNotComplete:
 
             async with maker() as db:
                 row = await bt_svc.create(db, params={"window_days": 30}, started_by="admin")
+            ctx = InvestigationContext(settings=bt_settings, auth=AsyncMock(), elastic=AsyncMock())
             with (
                 patch.object(bt, "run_recorded", _run_recorded),
-                patch.object(bt, "ctx_from_state", lambda _s: None),
+                patch.object(bt, "ctx_from_state", lambda _s: ctx),
             ):
                 await bt.run_backtest(
                     _State(), backtest_id=row.id, samples=samples, params={"window_days": 30}
@@ -907,6 +909,160 @@ async def test_plan_samples_drops_alerts_soc_ai_escalated_itself(
 
     ids = {s.alert_es_id for s in samples}
     assert ids == {"human-tp", "human-fp"}, "soc-ai's own escalation was scored as the analyst's"
+
+
+class _TrailGrid:
+    """A grid with acknowledged alerts, and the audit records of the inherited acknowledges."""
+
+    def __init__(self, hits: list[dict[str, Any]], inherited: list[str], *, down: bool) -> None:
+        self.hits, self.inherited, self.down = hits, inherited, down
+
+    async def search(self, index: str, query: dict[str, Any], **kw: Any) -> Any:
+        from soc_ai.so_client.elastic import EsSearchResult
+
+        if "audit" in index:
+            if self.down:
+                raise ConnectionError("the grid refused the audit read")
+            asked = query["bool"]["filter"][0]["terms"]["session_id.keyword"]
+            found = [
+                {"_id": f"seq-{n}", "_source": {"session_id": f"auto-ack-inherited:{a}"}}
+                for n, a in enumerate(self.inherited)
+                if f"auto-ack-inherited:{a}" in asked
+            ]
+            return EsSearchResult(total=len(found), took_ms=1, hits=found)
+        start, size = int(kw.get("from_") or 0), int(kw["size"])
+        return EsSearchResult(total=len(self.hits), took_ms=1, hits=self.hits[start : start + size])
+
+
+def _acked(alert_id: str, *, escalated: bool = False) -> dict[str, Any]:
+    event = {"acknowledged": True, "escalated": escalated}
+    return {"_id": alert_id, "_source": {"event": event, "rule": {"name": f"R {alert_id}"}}}
+
+
+async def _state_with_an_auto_ack(
+    bt_settings: Settings, grid: _TrailGrid, *, success: bool = True
+) -> Any:
+    from types import SimpleNamespace
+
+    from soc_ai.store import investigations as inv_svc
+
+    from tests.test_rule_decision_selection import maker_for
+
+    maker = await maker_for(bt_settings)
+    async with maker() as db:
+        inv = await inv_svc.create(db, alert_es_id="auto-1", started_by="auto")
+        await inv_svc.add_event(db, inv.id, "auto_ack", {"es_id": "auto-1", "success": success})
+        await inv_svc.record_inherited_acks(db, source_id=inv.id, alert_ids=["lent-recent"])
+        await db.commit()
+    return SimpleNamespace(settings=bt_settings, elastic=grid, db_sessionmaker=maker)
+
+
+@pytest.mark.asyncio
+async def test_an_alert_that_soc_ai_acknowledged_itself_is_no_analyst_label(
+    bt_settings: Settings,
+) -> None:
+    """rv-flows-2: the replay of such an alert grades soc-ai against its own answer."""
+    from soc_ai.webui import backtest as backtest_svc
+
+    ids = ["auto-1", "lent-recent", "lent-old", "manual-1"]
+    hits = [_acked(i) for i in ids]
+    # An analyst escalated this alert after soc-ai acknowledged it: a call of a person.
+    hits.append(_acked("lent-then-escalated", escalated=True))
+    grid = _TrailGrid(hits, ["lent-old", "lent-then-escalated"], down=False)
+    state = await _state_with_an_auto_ack(bt_settings, grid)
+    stats: dict[str, Any] = {}
+    samples = await backtest_svc.plan_samples(
+        state, window_days=30, sample_size=10, min_severity=None, stats=stats
+    )
+    assert [s.alert_es_id for s in samples] == ["manual-1", "lent-then-escalated"]
+    assert stats["excluded_self"] == 3
+
+
+@pytest.mark.asyncio
+async def test_a_failed_automatic_acknowledge_leaves_the_label_of_the_analyst(
+    bt_settings: Settings,
+) -> None:
+    from soc_ai.webui import backtest as backtest_svc
+
+    grid = _TrailGrid([_acked("auto-1")], [], down=False)
+    state = await _state_with_an_auto_ack(bt_settings, grid, success=False)
+    samples = await backtest_svc.plan_samples(
+        state, window_days=30, sample_size=10, min_severity=None
+    )
+    assert [s.alert_es_id for s in samples] == ["auto-1"]
+
+
+@pytest.mark.asyncio
+async def test_the_scan_reads_past_a_page_of_automatic_acknowledges(
+    bt_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from soc_ai.webui import backtest as backtest_svc
+
+    monkeypatch.setattr(backtest_svc, "_SCAN_SIZE", 3)
+    lent = [f"lent-{n}" for n in range(6)]
+    grid = _TrailGrid([_acked(i) for i in [*lent, "manual-1"]], lent, down=False)
+    state = await _state_with_an_auto_ack(bt_settings, grid)
+    stats: dict[str, Any] = {}
+    samples = await backtest_svc.plan_samples(
+        state, window_days=30, sample_size=5, min_severity=None, stats=stats
+    )
+    assert [s.alert_es_id for s in samples] == ["manual-1"]
+    assert (stats["scanned"], stats["excluded_self"]) == (7, 6)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("lent", "expected"), [([], ["a-1"]), (["a-1"], ["b-1", "b-2"])])
+async def test_an_escalation_of_soc_ai_starts_no_read_of_the_next_page(
+    bt_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    lent: list[str],
+    expected: list[str],
+) -> None:
+    """pv-backend-2: with no automatic acknowledge, the sample is the sample of one page.
+
+    POSITIVE CONTROL: one automatic acknowledge on the page starts the read.
+    """
+    from soc_ai.webui import backtest as backtest_svc
+
+    async def _escalated(_state: Any, ids: list[str]) -> set[str]:
+        return {i for i in ids if i.startswith("esc-")}
+
+    monkeypatch.setattr(backtest_svc, "_soc_ai_escalated_ids", _escalated)
+    monkeypatch.setattr(backtest_svc, "_SCAN_SIZE", 3)
+    hits = [_acked("esc-1", escalated=True), _acked("esc-2", escalated=True)]
+    grid = _TrailGrid([*hits, *(_acked(i) for i in ("a-1", "b-1", "b-2"))], lent, down=False)
+    state = await _state_with_an_auto_ack(bt_settings, grid)
+    stats: dict[str, Any] = {}
+    samples = await backtest_svc.plan_samples(
+        state, window_days=30, sample_size=5, min_severity=None, stats=stats
+    )
+    assert [s.alert_es_id for s in samples] == expected
+    assert stats["scanned"] == (5 if lent else 3)
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_audit_trail_is_loud_and_the_store_still_counts(
+    bt_settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    from soc_ai.webui import backtest as backtest_svc
+
+    grid = _TrailGrid([_acked("auto-1"), _acked("manual-1")], [], down=True)
+    state = await _state_with_an_auto_ack(bt_settings, grid)
+    with caplog.at_level(logging.WARNING):
+        samples = await backtest_svc.plan_samples(
+            state, window_days=30, sample_size=10, min_severity=None
+        )
+    assert [s.alert_es_id for s in samples] == ["manual-1"]
+    assert "from the audit trail" in caplog.text
+
+
+def test_the_note_of_a_small_sample_names_the_alerts_that_soc_ai_closed() -> None:
+    from soc_ai.webui.backtest import skipped_reason
+
+    params = {"requested_sample_size": 5, "plan": {"distinct": 2, "excluded_self": 1}}
+    note = skipped_reason(params, 2)
+    assert note is not None
+    assert "soc-ai left out 1 alert that it escalated or acknowledged itself, because it is" in note
 
 
 @pytest.mark.asyncio

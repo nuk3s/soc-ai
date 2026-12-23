@@ -242,6 +242,22 @@ def test_replayed_layout_resolves_every_prompt_asset(replayed_layout: Path) -> N
     assert result["hunt_len"] > 5000, "the hunt-flavored primer degraded in the image layout"
 
 
+def test_the_image_holds_no_file_of_the_testbed(replayed_layout: Path) -> None:
+    """The scripted model, the start command and the seeders are for a checkout only."""
+    testbed = {path.name for path in (REPO_ROOT / "scripts" / "testbed").rglob("*.*")}
+    assert {"mock_llm.py", "local_app.py", "start.sh"} <= testbed
+
+    shipped = {
+        path.relative_to(replayed_layout) for path in (replayed_layout / "scripts").rglob("*.*")
+    }
+
+    assert shipped == {Path("scripts/demo/mock_es.py"), Path("scripts/demo/demo_dataset.py")}
+    # Docker leaves the folder out of the build context, so no COPY can name it.
+    lines = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert "scripts/" in lines
+    assert not [line for line in lines if line.startswith("!") and "testbed" in line]
+
+
 def test_prompt_assets_live_under_a_copied_directory(replayed_layout: Path) -> None:
     """Each asset lands where the package resolves it, at the image's own path."""
     from soc_ai.agent.prompts import PROMPT_ASSETS

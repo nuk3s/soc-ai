@@ -10,6 +10,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../lib/toast';
+import { SelectionBarProvider, SelectionBarSlot } from '../components/SelectionBar';
 import type { AlertEvent, AlertGroup } from '../lib/types';
 
 vi.mock('../lib/api', async (importOriginal) => {
@@ -166,11 +167,29 @@ describe('an event acknowledge reports its result (R2-D7, R2-I1)', () => {
     screen.getAllByRole('checkbox', { name: /^Select the event at / }).forEach((b) => fireEvent.click(b));
     const strip = await screen.findByTestId('list-toolbar-selection');
     fireEvent.click(within(strip).getByRole('button', { name: 'Acknowledge 2 events' }));
-    await waitFor(() => expect(ackEvents).toHaveBeenCalledWith(['ev-1', 'ev-2']));
+    // Each id goes with the time of its row, so the write searches near it
+    // (Fable review of round 2, lane 2).
+    await waitFor(() =>
+      expect(ackEvents).toHaveBeenCalledWith(['ev-1', 'ev-2'], {
+        'ev-1': expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+        'ev-2': expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+      }),
+    );
 
     const msg = await screen.findByText('Acknowledged 2 events.');
     expect(toneOf(msg)).toBe('success');
     await waitFor(() => expect(screen.queryByTestId('list-toolbar-selection')).toBeNull());
+  });
+
+  it('names the events that Security Onion already held acknowledged', async () => {
+    // The server reads the state first and sends no second write (real grid, 2026-12-21).
+    vi.mocked(ackEvents).mockResolvedValue({ acked: 0, failed: 0, total: 0, capped: false, already_acked: 2 });
+    renderAlerts();
+    await expandGroup();
+    screen.getAllByRole('checkbox', { name: /^Select the event at / }).forEach((b) => fireEvent.click(b));
+    fireEvent.click(await screen.findByRole('button', { name: 'Acknowledge 2 events' }));
+    const msg = await screen.findByText('2 events were already acknowledged in Security Onion. soc-ai wrote nothing.');
+    expect(toneOf(msg)).toBe('info');
   });
 
   it('says how many failed on a 200 that holds a failure, and keeps the selection', async () => {
@@ -180,7 +199,7 @@ describe('an event acknowledge reports its result (R2-D7, R2-I1)', () => {
     screen.getAllByRole('checkbox', { name: /^Select the event at / }).forEach((b) => fireEvent.click(b));
     fireEvent.click(await screen.findByRole('button', { name: 'Acknowledge 2 events' }));
 
-    const msg = await screen.findByText(/Acknowledged 1 of 2 events\. 1 event failed\./);
+    const msg = await screen.findByText(/soc-ai acknowledged 1 of 2 events\. The acknowledge of 1 event failed\./);
     expect(toneOf(msg)).toBe('danger');
     expect(screen.getByTestId('list-toolbar-selection')).toBeTruthy();
   });
@@ -220,7 +239,11 @@ describe('an event acknowledge reports its result (R2-D7, R2-I1)', () => {
     const rowAcks = screen.getAllByRole('button', { name: /^Acknowledge the event at / });
     expect(rowAcks).toHaveLength(2);
     fireEvent.click(rowAcks[0]);
-    await waitFor(() => expect(ackEvents).toHaveBeenCalledWith(['ev-1']));
+    // The Ack of a row sends the time of its event, so the write searches
+    // two days and not 365 (Fable review of round 2, lane 2).
+    await waitFor(() =>
+      expect(ackEvents).toHaveBeenCalledWith(['ev-1'], { 'ev-1': expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) }),
+    );
     expect(await screen.findByText('Acknowledged 1 event.')).toBeTruthy();
     // The row says it is done and takes no second press.
     const done = await screen.findByRole('button', { name: /^Acknowledged the event at / });
@@ -231,16 +254,31 @@ describe('an event acknowledge reports its result (R2-D7, R2-I1)', () => {
 });
 
 describe('the bulk bar stays in view (R2-D16)', () => {
-  it('holds the selection strip sticky to the top of the page', async () => {
-    renderAlerts();
+  // The strip stuck to the top of the page. The one bar at the bottom of the
+  // window now holds the selection, so it is in view at each place of the
+  // page (bulk-chat round 2).
+  it('puts the selection in the bar at the bottom of the window, out of the page', async () => {
+    render(
+      <ToastProvider>
+        <SelectionBarProvider>
+          <MemoryRouter initialEntries={['/alerts']}>
+            <ShellProvider>
+              <main data-testid="page">
+                <Alerts />
+              </main>
+            </ShellProvider>
+          </MemoryRouter>
+          <SelectionBarSlot />
+        </SelectionBarProvider>
+      </ToastProvider>,
+    );
     await screen.findByText(NAME);
     fireEvent.click(screen.getByRole('checkbox', { name: `Select ${NAME}` }));
     const strip = await screen.findByTestId('list-toolbar-selection');
-    const holder = strip.closest('[data-testid="alerts-toolbar"]') as HTMLElement;
-    expect(holder).toBeTruthy();
-    expect(holder.className).toContain('[&_[data-testid=list-toolbar-selection]]:sticky');
-    // The toolbar box steps aside, so the strip sticks for the whole page.
-    expect(holder.className).toContain('[&>div]:contents');
+    expect(screen.getByTestId('selection-bar-slot')).toContainElement(strip);
+    expect(screen.getByTestId('page')).not.toContainElement(strip);
+    // NEGATIVE CONTROL: the toolbar holds no sticky strip.
+    expect(screen.getByTestId('alerts-toolbar').className).not.toContain('sticky');
   });
 });
 
@@ -312,27 +350,6 @@ describe('the escalate confirm states what one press does (R2-D8, R2-I2)', () =>
 });
 
 describe('the acknowledge button states what one press does (R2-D8)', () => {
-  it('caps the alerts at the per-press cap', async () => {
-    vi.mocked(getAlerts).mockResolvedValue(queueOf([mkGroup({ count: 1531 })]));
-    renderAlerts();
-    await screen.findByText(NAME);
-    fireEvent.click(screen.getByRole('checkbox', { name: `Select ${NAME}` }));
-    const strip = await screen.findByTestId('list-toolbar-selection');
-    const button = within(strip).getByRole('button', { name: 'Acknowledge 1 group · 199 of 1,531 alerts' });
-    expect(button.getAttribute('title')).toBe(
-      'One press acknowledges at most 199 alerts of each group. Press Acknowledge again for the other 1,332 alerts.',
-    );
-  });
-
-  it('NEGATIVE CONTROL: a group under the cap names its own count', async () => {
-    vi.mocked(getAlerts).mockResolvedValue(queueOf([mkGroup({ count: 12, ackedCount: 2 })]));
-    renderAlerts();
-    await screen.findByText(NAME);
-    fireEvent.click(screen.getByRole('checkbox', { name: `Select ${NAME}` }));
-    const strip = await screen.findByTestId('list-toolbar-selection');
-    expect(within(strip).getByRole('button', { name: 'Acknowledge 1 group · 10 alerts' })).toBeTruthy();
-  });
-
   it('plans per group against the server caps', () => {
     const big = mkGroup({ count: 500 });
     const small = mkGroup({ name: 'Other', count: 30, ackedCount: 10 });
@@ -405,27 +422,10 @@ describe('a second press says what remains (R2-D15)', () => {
   it('NEGATIVE CONTROL: an escalate that opened a case keeps the check', async () => {
     vi.mocked(escalateGroup).mockResolvedValue({ escalated: 2, failed: 0, total: 2, capped: false });
     await pressKey('e');
-    const msg = await screen.findByText(`Opened 2 cases for ${NAME}`);
+    const msg = await screen.findByText(`soc-ai opened 2 cases for ${NAME}.`);
     expect(toneOf(msg)).toBe('success');
   });
 
-  it('a bulk ack of one group that wrote nothing says so', async () => {
-    vi.mocked(ackGroup).mockResolvedValue({
-      acked: 0,
-      failed: 0,
-      total: 0,
-      capped: false,
-      already_acked: 2,
-      remaining: 0,
-    });
-    renderAlerts();
-    await screen.findByText(NAME);
-    fireEvent.click(screen.getByRole('checkbox', { name: `Select ${NAME}` }));
-    const strip = await screen.findByTestId('list-toolbar-selection');
-    fireEvent.click(within(strip).getByRole('button', { name: /^Acknowledge 1 group/ }));
-    const msg = await screen.findByText(`The 2 alerts of ${NAME} are already acknowledged. soc-ai wrote nothing.`);
-    expect(toneOf(msg)).toBe('info');
-  });
 });
 
 describe('a bulk ack of several groups says which wrote nothing (R2-D15)', () => {
@@ -462,6 +462,24 @@ describe('a bulk ack of several groups says which wrote nothing (R2-D15)', () =>
     const [text, tone] = bulkAckMessage([{ g: a, r: r({ acked: 4, total: 4 }) }], 1, 0);
     expect(text).toMatch(/1 group failed\. The failed groups stay selected\./);
     expect(tone).toBe('danger');
+  });
+
+  // Review 2026-12-12, round 3: the red toast of a press with a failed write
+  // joined whole sentences with the old fragment tail, " · 4 alerts left.
+  // Press again to continue", with no final stop.
+  it('states the tail of a press with a failed write as sentences', () => {
+    const [text, tone] = bulkAckMessage(
+      [
+        { g: a, r: r({ failed: 5, total: 5, remaining: 4, capped: true }) },
+        { g: b, r: r({ acked: 3, failed: 2, total: 5, already_acked: 2 }) },
+      ],
+      0,
+      1,
+    );
+    expect(tone).toBe('danger');
+    expect(text).not.toContain(' · ');
+    expect(text).toMatch(/1 group did not answer yet\. 2 alerts already acknowledged in Security Onion\. /);
+    expect(text.endsWith('4 alerts left. Press again to continue.')).toBe(true);
   });
 });
 
@@ -629,34 +647,12 @@ describe('the row names an analyst verdict a newer run hides (V1-A3)', () => {
 });
 
 describe('the acknowledge button is off when a press writes nothing (V1-A6)', () => {
-  it('turns off on a group whose every alert is on a case, with the reason', async () => {
-    vi.mocked(getAlerts).mockResolvedValue(
-      queueOf([mkGroup({ count: 1, ackedCount: 1, escalatedCount: 1 })]),
-    );
-    renderAlerts();
-    await screen.findByText(NAME);
-    fireEvent.click(screen.getByRole('checkbox', { name: `Select ${NAME}` }));
-    const strip = await screen.findByTestId('list-toolbar-selection');
-    const button = within(strip).getByRole('button', { name: /^Acknowledge 1 group/ });
-    expect(button).toBeDisabled();
-    expect(button.getAttribute('title')).toBe(
-      'Every alert of the selected groups is already acknowledged or on a case. A press writes nothing.',
-    );
-    fireEvent.click(button);
-    expect(ackGroup).not.toHaveBeenCalled();
-  });
-
-  it('NEGATIVE CONTROL: a group with an open alert keeps the button on', async () => {
-    vi.mocked(getAlerts).mockResolvedValue(queueOf([mkGroup({ count: 2, ackedCount: 1 })]));
-    renderAlerts();
-    await screen.findByText(NAME);
-    fireEvent.click(screen.getByRole('checkbox', { name: `Select ${NAME}` }));
-    const strip = await screen.findByTestId('list-toolbar-selection');
-    expect(within(strip).getByRole('button', { name: 'Acknowledge 1 group · 1 alert' })).not.toBeDisabled();
-  });
-
   it('NEGATIVE CONTROL: a grid that cannot count keeps the button on', () => {
     const blind = mkGroup({ count: 3, ackedCount: null, escalatedCount: null });
     expect(ackButtonOffReason(pressPlan([blind], [blind], ACK_CAP))).toBeNull();
   });
 });
+
+// The acknowledge of the selected groups moved to the bulk bar (bulk plan,
+// lane C). Alerts.bulk.test.tsx holds its tests: the label of the server
+// plan, the cap of 2,000 alerts and the filter of the page.

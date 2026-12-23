@@ -21,7 +21,7 @@ vi.mock('../../lib/api', async (importOriginal) => ({
   getPreflight: vi.fn().mockResolvedValue({ status: 'green', failing: 0, warned: 0, checked_at: '2026-11-22T00:00:00+00:00' }),
 }));
 
-import { getAlerts } from '../../lib/api';
+import { getAlerts, getHealth } from '../../lib/api';
 import type { AlertGroup } from '../../lib/types';
 import { queueOf } from '../../test/alertQueue';
 import { SITUATION_FLOOR, SituationStrip } from './SituationStrip';
@@ -175,5 +175,40 @@ describe('the bar and the layout of the strip', () => {
     // Below xl the verdicts take the second line.
     expect(screen.getByTestId('situation-verdicts').className).toContain('md:col-span-2');
     await waitFor(() => expect(screen.getByTestId('situation-groups')).toHaveTextContent('0'));
+  });
+});
+
+// Walk 2026-12-12, state C: a failing audit trail showed with the amber
+// triangle, the same look as six setup warnings, while the health pill beside
+// it was red "1 down". A dependency that is down is a fault: the mark is red,
+// in the form of the pill. A degraded dependency stays amber.
+describe('the colour of the system cell', () => {
+  const UP = { ok: true, detail: 'ok' };
+  const mountWith = async (audit: unknown) => {
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([]));
+    vi.mocked(getHealth).mockResolvedValue({ es: UP, llm: UP, so: UP, pcap: null, audit } as never);
+    mount();
+    const sentence = await screen.findByTestId('situation-system-sentence');
+    await waitFor(() => expect(sentence.dataset.state).not.toBe('unknown'));
+    await waitFor(() => expect(sentence.dataset.state).not.toBe('ok'));
+    return sentence;
+  };
+
+  it('marks a dependency that is down in red, with the sentence of the bell', async () => {
+    const sentence = await mountWith({ ok: false, detail: 'The grid has no free shard.', kind: 'failing' });
+    expect(sentence.dataset.state).toBe('down');
+    expect(sentence.textContent).toContain(
+      'soc-ai cannot write the audit trail. Each acknowledge, escalation and comment stops until an audit write succeeds.',
+    );
+    const icon = screen.getByTestId('situation-system-mark');
+    expect(icon.getAttribute('class')).toContain('text-danger');
+  });
+
+  it('NEGATIVE CONTROL: a degraded dependency stays amber', async () => {
+    const sentence = await mountWith({ ok: false, detail: 'older index', kind: 'fallback' });
+    expect(sentence.dataset.state).toBe('warn');
+    const icon = screen.getByTestId('situation-system-mark');
+    expect(icon.getAttribute('class')).toContain('text-warn');
+    expect(icon.getAttribute('class')).not.toContain('text-danger');
   });
 });

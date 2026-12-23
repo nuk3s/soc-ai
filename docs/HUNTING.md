@@ -260,8 +260,8 @@ The builder reads the active hours and the connection rate with one query over t
 split into partitions. If Elasticsearch refuses the query for too many buckets, the builder doubles
 the partitions and tries again, up to 32 partitions. If the grid still refuses, the builder records
 both dimensions as unmeasurable, with the reason that the grid gave. The host page shows the reason on the row,
-as "not measured: <reason>", and the Analytics coverage line reads "baseline unmeasurable:
-<reason>".
+as "not measured: &lt;reason&gt;", and the Analytics coverage line reads "baseline unmeasurable:
+&lt;reason&gt;".
 
 The profile sweep controls the age of the baseline. At each wake the sweep reads when the baseline was
 last built. The sweep rebuilds a baseline older than the dossier refresh interval before the sweep
@@ -755,8 +755,23 @@ the analyst.
 
 The lead page lists every decision on the lead in order. The decisions are each dismissal, each
 reopen, an investigation opened on the lead, the close by a clean hunt and a hold. A reopen clears
-the current dismissal. The old dismissal stays in the list. The store keeps the word `promoted`
+the current dismissal. The old dismissal stays in the list. The Undo of a bulk Dismiss keeps the
+dismissal and adds a reopen, and the page marks both "Undone". The lead then takes back its
+status, and its wait time and its reason do not change. The store keeps the word `promoted`
 for an investigation opened on the lead. The lead page shows the decision as "opened an investigation".
+
+A Dismiss press of an earlier build of soc-ai did not record the status of each lead. The Undo of
+such a press has no age limit. It reads the status from the hunt of the lead and from its history:
+
+- A lead with no hunt is open.
+- A lead that an analyst reopened after its hunt is open.
+- A lead whose hunt did not run is open, as the settle rule left it.
+- A lead whose hunt runs, or that waited after its hunt, is hunting.
+
+So the Undo starts no hunt that the lead did not have before the press. The same rule applies to
+the leads that the close of a campaign closed. Such a press did not record the time of the last
+change of each lead either. After its Undo, the "Last seen" time of the host page and the open leads
+of the hunt brief read the time of the Undo.
 
 A closed lead keeps the history of the lead. A type that the hunt already cleared can show up again
 while the lead's observations are still live. The new observation then joins the closed lead as history. No new
@@ -850,7 +865,7 @@ The new finding links to the investigation of the earlier finding, and no new in
 earlier investigation answers for one finding of a hunt: the finding that shares the most
 documents with the earlier finding. Each other finding of that hunt gets a separate investigation.
 
-The finding card reads "Restates <earlier finding>, verdict <x>" and links to the hunt of the
+The finding card reads "Restates &lt;earlier finding&gt;, verdict &lt;x&gt;" and links to the hunt of the
 earlier finding. The verdict is the verdict of the latest investigation, read when the page loads.
 When that investigation stops being a true positive, the card shows no verdict for the new finding.
 The card reads "That verdict does not answer for this finding", and **Open an investigation** starts
@@ -877,7 +892,7 @@ of these must be true:
 - The finding states a stage, and that stage is not above the stage that the campaign reached.
 
 The entry of the finding then reads the state `campaign`. The entry names the campaign and gives
-the reason in words. The finding card reads "Held by the campaign <title>" and links to the
+the reason in words. The finding card reads "Held by the campaign &lt;title&gt;" and links to the
 campaign. The API returns `investigationStatus: "campaign"` and the campaign link in `campaign`. A
 merged campaign answers with the campaign that the merge kept. A withdrawn campaign holds nothing.
 The finding then reads no investigation, and **Open an investigation** starts an investigation of
@@ -1192,7 +1207,8 @@ the hunt page shows for the finding. soc-ai reads it at each request, so a Re-ru
 changes the line at once. The answer carries `findingRunId`, `findingVerdict`, `findingConfidence`
 and `findingWaits`. The line, the timeline mark and the fold use the danger color only for a true
 positive that waits on the analyst and for a finding with no verdict yet. Needs you gives the rule
-of a true positive that waits.
+of a true positive that waits. An investigation that a campaign holds does not wait on its own,
+because the campaign waits in its place.
 
 ## Campaigns
 
@@ -1439,6 +1455,12 @@ close a campaign and open the campaign again. The read-only demo refuses both.
   campaign is open again, and this step reads the campaign.
 - "Open again" clears the decision. The audit record is `campaign_reopened`. An authorized
   campaign does not open again this way. Revoke the authorization of the campaign.
+- The Undo of a bulk Dismiss ends the close of the press. The change log keeps the change
+  `decided` of the close and adds one change `reopened` with the cause `undo`. The page marks both
+  changes "Undone". The campaign then waits as before the press, with the same reason, and no hunt
+  starts. The leads that the close closed with the campaign open again with their earlier status.
+  The undo sends `undo` `{"pressId": N}` to `POST /api/v1/campaigns/{id}/reopen`. A campaign that
+  does not hold the close of that press answers 409 `not_closed_by_press`.
 - A merged campaign passes no decision to the campaign that takes the investigations of the merged
   campaign.
 
@@ -1530,6 +1552,9 @@ press is `POST /api/v1/campaigns/{id}/case`.
 - The result is one change `case` with the case id, or one change `case_failed` with the reason.
   The decision `case` follows the audit record `campaign_case_opened`. A refusal of Security Onion
   leaves no decision and frees the alerts in the ledger.
+- The change `case_failed` keeps the status code and the body of the answer of Security Onion. The
+  audit record `campaign_case_failed` holds the same reason. The page states the refusal in the
+  words of the action card.
 - When soc-ai cannot read the answer of Security Onion, the intent stays open, and a case can
   exist. A second press then makes no call. The page states "soc-ai could not read the answer of
   Security Onion." and offers "Try again". Look in the Cases page of Security Onion first. "Try
@@ -1764,8 +1789,8 @@ applies. Select Reopen to undo the dismissal.
 
 On the Hunts page, each lead row has a checkbox. The box above the list selects every lead on
 the list. Selection works on every tab and on the list of one host. A new tab or a new host
-filter clears the selection. The selection strip stays at the top of the leads block while the
-page scrolls.
+filter clears the selection. A selection opens the bulk bar at the bottom of the window. The bar
+stays in view while the page scrolls.
 
 | Tab | Bulk actions |
 |---|---|
@@ -1775,7 +1800,7 @@ page scrolls.
 | Fleet condition | Dismiss |
 | All | Dismiss, Hunt, Reopen |
 
-Each button shows how many selected leads the button acts on. The strip prints the selected leads
+Each button shows how many selected leads the button acts on. The bar states the selected leads
 that an action skips, with the reason, as in "6 shadow leads take no bulk action. Decide on a
 shadow lead from its own row." A confirm states the count, the leads the press skips and the
 consequence. Escape closes the confirm.
@@ -1926,29 +1951,37 @@ All three declare no benign baseline. One hit forms a lead.
 A new analytic runs in shadow before the analytic counts. Run the analytic in shadow for a week
 and read what the analytic produced.
 
-1. **Put the analytic into shadow.** On the Analytics tab, open the analytic and choose **Run in
-   shadow**. A shadow analytic runs on the normal sweep. The analytic writes shadow observations.
-   The analytic cannot go live by itself.
-2. **Dry run the catalog by hand.** `soc-ai spec-sweep --shadow` reports what every analytic would
-   have found. The dry run records no hunt and does not spend the fire-once budget. An analytic
+1. **Turn on the baselines.** Set `entity_profiles_enabled` on before the shadow week starts. While
+   the setting is off, each profile analytic reads every host as blind. The week then has no profile
+   hit to read. The default of the setting stays off.
+2. **Put the analytic into shadow.** On the Analytics tab, open the analytic and choose **Run in
+   shadow**. The analytic cannot go live by itself. A shadow analytic writes shadow observations in
+   each sweep that records. The scheduled sweep of the catalog runs only with
+   `hunt_spec_sweeps_enabled` on, and the default is off. During the week, run
+   `soc-ai spec-sweep` by hand at least once each day, with no `--shadow` option. One sweep reads
+   the last 24 hours by default. The sweep also runs each live analytic. A live analytic writes
+   live observations, and live observations can form a lead. To prevent that, put each live
+   analytic into shadow too. The profile analytics run in a sweep of their own and need no command.
+3. **Dry run the catalog by hand.** `soc-ai spec-sweep --shadow` reports what every analytic would
+   have found. The dry run records no hunt and no hit, and it does not spend the fire-once budget. An analytic
    therefore still fires on the day that the analytic is switched on. Add `--backfill` once, at the
    time that an analytic is added. The backfill seeds the state from history and writes no finding
    for each past occurrence.
-3. **Read the hits with the receipts.** Every shadow hit carries the matched documents and the
+4. **Read the hits with the receipts.** Every shadow hit carries the matched documents and the
    fields that matched. A hit from a profile analytic also carries the baseline. Every shadow hit
    carries a 30-day dry run with the fire count and the entities of the dry run. The last receipt
    is the overlap with any live analytic that saw the same documents. A hit with incomplete
    receipts reads "could not run" and names the missing part. soc-ai never shows that hit as a
    hit, and soc-ai never hides that hit.
-4. **Approve or reject.** **Approve analytic** moves the analytic to live and records the receipts
+5. **Approve or reject.** **Approve analytic** moves the analytic to live and records the receipts
    as the reason. **Reject analytic** retires the analytic, and the analytic stops. Every
    transition records the spec text before and after, who acted, when and why.
-5. **Keep the hit that was read.** An approval leaves the hit in place. The shadow hit keeps the
+6. **Keep the hit that was read.** An approval leaves the hit in place. The shadow hit keeps the
    same read state. The next sweep records the entity as a live observation, and the card then
    reads as a live hit. A hit recorded in shadow whose analytic is now live carries a dim "recorded
    in shadow" chip.
-6. **Turn the loop on last.** Set `hunt_spec_sweeps_enabled` on after the shadow week. The catalog
-   then sweeps on a schedule.
+7. **Turn the loop on last.** Set `hunt_spec_sweeps_enabled` on after the shadow week. The catalog
+   then sweeps on a schedule, and the sweep by hand is no longer necessary.
 
 Retirement is the one status that hides a hit. A retired analytic keeps the ledger and the reason
 of the retirement.
@@ -2085,7 +2118,7 @@ The drawer states the reason under each hit that soc-ai does not select:
 
 The operator can select or clear each hit. **Mark N of M hits benign** states the counts first.
 The confirm writes a mark only on the selected hits. Each mark goes through the path of the
-per-hit Mark benign, with the reason `grid_gap` and the note "Grid gap from <start> to <end>".
+per-hit Mark benign, with the reason `grid_gap` and the note "Grid gap from &lt;start&gt; to &lt;end&gt;".
 The hits that the operator left out stay on the list for a second mark. A hit keeps the same lead.
 The lead page weighs only the observations that remain, and the lead rules do not change. No
 analytic changes status. The marks have no undo.
@@ -2171,8 +2204,8 @@ Every route sits under `/api/v1`. The console uses these, and an integrator can 
 | `GET /needs-you` | The Needs-you count of the home page, the bell and the sidebar. Each part has a separate field. `decisions` sums `campaigns`, `investigations_waiting`, `leads_needing_decision`, `untriaged_groups` and `rules_waiting`: each decision once. `needs_more_info` and `pending_actions` stay as detail and are no part of the sum. `pending_actions` counts actions, and one investigation can hold two. `review` counts the unread shadow hits. `total` is the sum of the two. soc-ai keeps `total` for an older console, and `total` is deprecated. `investigations_waiting` counts the investigations that need more info and the true positives that wait, with or without a waiting action. The value is the total of `GET /investigations?needs_you=true` over `verdict_window`. `rules_waiting` counts the rules with one or more open false positives. |
 | `GET /rule-decisions` | The standing rule decisions in force, the newest first, and the newest 20 that ended. |
 | `GET /rule-decisions/{rule_key}` | The facts of one rule for the decision: the open false positives in the two groups, the machines, the hold reasons, the true positives of the rule and the standing decision in force. An unknown key answers 404 `rule_not_found`. |
-| `POST /rule-decisions/{rule_key}` | Record a decision on the open false positives of one rule. The body names `decision`, `acknowledge` or `standing`, and the optional `includeWeak`, `includeTruePositivePairs` and `note`. The audit record `rule_decision_made` comes first, and the route answers 202. The acknowledges run in the background. The route answers 409 `rule_decision_running` while an earlier decision on the rule runs. An acknowledge with an empty selection answers 409 `rule_nothing_open`. A standing decision also answers 409 for a rule with a true positive verdict, for a rule with a standing decision in force and while `auto_ack_fp_enabled` is off. |
-| `POST /rule-decisions/{rule_key}/end` | End the standing decision in force for the rule. The audit record `rule_decision_ended` comes first. The hold `high_stakes` then applies to the rule again. A rule with no standing decision answers 409 `rule_no_standing`. |
+| `POST /rule-decisions/{rule_key}` | Record a decision on the open false positives of one rule. The body names `decision`, `acknowledge` or `standing`, and the optional `includeWeak`, `includeTruePositivePairs` and `note`. The audit record `rule_decision_made` comes first, and the route answers 202. The acknowledges run in the background. The route answers 409 `rule_decision_running` while an earlier decision on the rule runs. An acknowledge with an empty selection answers 409 `rule_nothing_open`. The answer is 409 `rule_feed_hold` when a blocklist or a MISP event lists an indicator of each open false positive. No decision acknowledges such an alert. `heldFeed` counts the alerts that a decision leaves open for this cause, and `heldFeedNote` states them. The optional `countedAlerts` names the only alerts that the decision can acknowledge. The plans of the `GET` route state these ids. `notCounted` counts the open alerts outside the list, and `notCountedNote` states them. A standing decision also answers 409 for a rule with a true positive verdict, for a rule with a standing decision in force and while `auto_ack_fp_enabled` is off. |
+| `POST /rule-decisions/{rule_key}/end` | End the standing decision in force for the rule. The audit record `rule_decision_ended` comes first. The hold `high_stakes` then applies to the rule again. A rule with no standing decision answers 409 `rule_no_standing`. A body with `undo` names the bulk Dismiss whose Undo ends the decision `leave_open` of the press. The end then has the cause `undone`, and the history of the rule marks the record. |
 | `GET /leads` | The lead list, newest first. `status` takes a stored value, `all`, or one of the aliases `new`, `closed`, `needs_decision`, `in_progress` and `open_or_hunting`. `entity` keeps the leads that name one entity, under every key of the machine of that entity. The filter runs before `limit`. `since` and `until` keep the leads whose newest observation is in the window. Each row states the result of the hunt of the lead: `hunt_answer` is the first sentence of the narrative, and `hunt_not_checked` lists the visibility gaps. `hold_reason` and `hold_sentence` state why a finished hunt did not settle the lead. `repeats_after_close` and `last_repeat_at` state the observations that joined a closed lead after the close of the lead. |
 | `GET /leads/count` | The total for the same `status`, `entity`, `since` and `until` filter. The list stops at `limit`. The count does not. `since` and `until` echo the window of the count. |
 | `GET /leads/quality` | The lead rule, the noise floor rule, and what the rule produced per ISO week and per observation-type pair, with `closed_by_hunt` counted separately from `dismissed`. `weeks` sets the window. |
@@ -2182,7 +2215,7 @@ Every route sits under `/api/v1`. The console uses these, and an integrator can 
 | `POST /hunts/leads/{id}/dismiss` | Dismiss the lead with a reason from the fixed list. |
 | `POST /hunts/leads/{id}/reopen` | Reopen a closed lead. The loop does not hunt the lead again. |
 | `POST /hunts/leads/bulk-dismiss` | Dismiss many leads with one `reason` and one `note`. The body names `ids` and `expected`, the count the confirm showed. A count that differs from `ids` answers 409 `lead_selection_changed` and writes nothing. `seen` maps each id to the `updated_at` the page read. The route skips a lead that changed. The answer lists `done`, `skipped` and `failed`, each skip with a `reason` and a `hint`. |
-| `POST /hunts/leads/bulk-reopen` | Reopen many dismissed leads. The body and the answer are those of `bulk-dismiss`, without `reason` and `note`. Each `done` entry names the `previous_reason`. |
+| `POST /hunts/leads/bulk-reopen` | Reopen many dismissed leads. The body and the answer are those of `bulk-dismiss`, without `reason` and `note`. Each `done` entry names the `previous_reason`. The Undo of a bulk press adds `undo` `{"pressId": N}`. The route then reopens only a lead that holds the dismissal of that press, and skips another lead with `not_dismissed_by_press`. |
 | `POST /hunts/leads/bulk-dismiss-again` | Dismiss each lead again with the reason and the note that the last reopen of the lead cleared. The console sends this request as the Undo of a bulk reopen. |
 | `POST /hunts/leads/bulk-hunt` | Start one hunt for each lead, at most 3 for each call. A lead past the cap is skipped as `over_cap`, and a lead with a hunt in flight as `hunt_running`. |
 | `GET /leads/bulk-hunt-plan` | The hunt cap of one bulk call, and how long hunts on this grid take. `typical_run` is null while the store holds fewer than 3 finished hunts. |

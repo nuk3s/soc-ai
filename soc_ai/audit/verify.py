@@ -336,7 +336,14 @@ async def _genesis_timestamps(
     if window is not None:
         filters.append(window)
     query: dict[str, Any] = {"bool": {"filter": filters}}
-    sort: list[dict[str, Any]] = [{"timestamp": {"order": "asc"}}, {"seq": {"order": "asc"}}]
+    # ``unmapped_type`` on each sort of this module: an empty audit index (the
+    # 1.6.1 setup script made one on a day with no record) maps no field, and
+    # its shard fails a bare sort, so the whole read is partial (review
+    # 2026-12-12). The logger's head read does the same.
+    sort: list[dict[str, Any]] = [
+        {"timestamp": {"order": "asc", "unmapped_type": "date"}},
+        {"seq": {"order": "asc", "unmapped_type": "long"}},
+    ]
     out: list[str] = []
     search_after: list[Any] | None = None
     while True:
@@ -371,7 +378,12 @@ def _epoch_query(lo: str | None, hi: str | None, *, min_seq: int | None = None) 
 async def _edge_seq(elastic: ElasticClient, index: str, query: dict[str, Any], order: str) -> Any:
     """The lowest (``asc``) or highest (``desc``) seq that *query* matches, or None."""
     hits = await _search_page(
-        elastic, index, query, size=1, sort=[{"seq": {"order": order}}], search_after=None
+        elastic,
+        index,
+        query,
+        size=1,
+        sort=[{"seq": {"order": order, "unmapped_type": "long"}}],
+        search_after=None,
     )
     src = hits[0].get("_source") if hits else None
     return src.get("seq") if isinstance(src, dict) else None
@@ -407,7 +419,10 @@ async def _stream_epoch(
     # seq-major with a timestamp tiebreak: the order verify_chain_detail sorts
     # into, so the streamed walk is the same walk. Never `_id`: stock ES 9
     # refuses to sort on it (see the _es9 doubles in tests/test_audit_verify.py).
-    sort: list[dict[str, Any]] = [{"seq": {"order": "asc"}}, {"timestamp": {"order": "asc"}}]
+    sort: list[dict[str, Any]] = [
+        {"seq": {"order": "asc", "unmapped_type": "long"}},
+        {"timestamp": {"order": "asc", "unmapped_type": "date"}},
+    ]
     seqs = 0
     lo_seq: int | None = None
     hi_seq: int | None = None
@@ -710,7 +725,7 @@ async def recorded_older_duplicate(
             f"{audit_index_alias}-*",
             {"bool": {"filter": [{"term": {"kind": "audit_chain_verification"}}]}},
             size=1,
-            sort=[{"timestamp": {"order": "desc"}}],
+            sort=[{"timestamp": {"order": "desc", "unmapped_type": "date"}}],
             search_after=None,
         )
     except Exception:

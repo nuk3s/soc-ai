@@ -60,6 +60,20 @@ describe('DetectionTuningPanel: Rule prior column', () => {
     expect(await screen.findByText('Rule prior')).toBeTruthy();
   });
 
+  // Under 640 px of panel the header hides, and each fact of a row carries its
+  // label. The explanation of a column must stay with the label.
+  it('explains a column on the label of a row as on the header', async () => {
+    getDetectionTuningMock.mockResolvedValue(tuning(nomination({})));
+    render(<DetectionTuningPanel />);
+    // The header renders before the rows load, so wait for the row first.
+    await screen.findByTestId(`rule-prior-${RULE}`);
+    for (const head of ['Alerts · 7d', 'FP / TP / Needs more info', 'Rule prior']) {
+      const title = (await screen.findByText(head)).getAttribute('title');
+      expect(title).toBeTruthy();
+      expect(screen.getByText(`${head}:`).getAttribute('title')).toBe(title);
+    }
+  });
+
   it('counts covered alerts, agreements and disagreements', async () => {
     getDetectionTuningMock.mockResolvedValue(
       tuning(

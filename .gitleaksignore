@@ -1,0 +1,25 @@
+# The known false positives of gitleaks 8.30.1 on the tracked tree (review 3, T5).
+# One fingerprint for each line: path:rule:line, relative to the root of the
+# tree. Never a matched value. scripts/gitleaks-scan.sh reads this file. Each
+# entry was checked by hand: test fixtures, placeholders, variable names, a
+# ULID, a config key name, a fake key of a scrub test and a curl line of an
+# egress test. A line number moves when the file changes above it. Then add the
+# new fingerprint and remove the old one. tests/test_gitleaks_scan.py checks
+# that the rule of each fingerprint matches its line.
+.env.example:generic-api-key:26
+docs/demo/make_walkthrough_cast.py:generic-api-key:330
+docs/dev/reviews/2026-10-06-dogfood2/first-hour.md:generic-api-key:94
+frontend/src/lib/loginReason.ts:generic-api-key:5
+frontend/src/shell/Topbar.test.tsx:generic-api-key:779
+scripts/tls-proxy.sh:generic-api-key:368
+soc_ai/store/config_overrides.py:generic-api-key:218
+tests/test_admin_audit_records.py:generic-api-key:49
+tests/test_chat_action_catalog_review.py:generic-api-key:806
+tests/test_chat_manager.py:generic-api-key:292
+tests/test_chat_turn.py:generic-api-key:240
+tests/test_discovery_service_records.py:generic-api-key:32
+tests/test_egress_credentials.py:curl-auth-user:215
+tests/test_hunts_api.py:generic-api-key:1318
+tests/test_investigation_detail_truth.py:generic-api-key:341
+tests/test_oracle_failure_truth.py:generic-api-key:43
+tests/test_secret_scrub.py:aws-access-token:74

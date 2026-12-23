@@ -752,7 +752,7 @@ describe('AnalyticsPanel filters', () => {
   it('keeps only the analytics active in the last 7 days', async () => {
     mount();
     await screen.findByTestId(`analytic-${SHIPPED_LIVE.id}`);
-    fireEvent.click(screen.getByRole('checkbox', { name: /active in 7 days/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /active in the last 7 days/ }));
     await waitFor(() => expect(rowIds()).toEqual([SHIPPED_LIVE.id]));
   });
 
@@ -766,7 +766,7 @@ describe('AnalyticsPanel filters', () => {
       expect(select.parentElement?.className).toMatch(/\bh-8\b/);
       expect(select.className).not.toMatch(/\bpy-2\b/);
     }
-    const box = screen.getByRole('checkbox', { name: /active in 7 days/ });
+    const box = screen.getByRole('checkbox', { name: /active in the last 7 days/ });
     expect(box.tagName).toBe('BUTTON');
     // NEGATIVE CONTROL: no native check box is left in the row.
     expect(document.querySelector('input[type="checkbox"]')).toBeNull();

@@ -491,6 +491,21 @@ describe('the Investigations row at 1100 px', () => {
     expect(cells(row)).toHaveLength(floors(row.style.gridTemplateColumns).length);
   });
 
+  // Review 2, finding 3: a headline that held the whole summary printed a
+  // paragraph on the row. The row states the first whole sentence, and the
+  // hover holds the whole text.
+  it('states the first whole sentence of a long headline, with the whole text in the hover', async () => {
+    const first = 'Host 192.0.2.50 executed a PsExec lateral movement to 192.0.2.20.';
+    const rest = 'The ADMIN$ share was mapped and PSEXESVC.exe was written. The service ran as jdoe.';
+    listInvestigations.mockResolvedValue(list([inv({ headline: `${first} ${rest}` })]));
+    media = windowIs(false);
+    mountInvestigations();
+    const row = await rowOf('INV-X');
+    const line = within(row).getByTestId('inv-headline-INV-X');
+    expect(line.textContent).toBe(first);
+    expect(line).toHaveAttribute('title', `${first} ${rest}`);
+  });
+
   it('control: a row with no headline prints no line under the name', async () => {
     listInvestigations.mockResolvedValue(list([inv({ headline: null }), inv({ id: 'INV-Y', alertId: 'ev-2', headline: '  ' })]));
     media = windowIs(false);
@@ -546,7 +561,13 @@ describe('the Investigations row at 1100 px', () => {
     mountInvestigations();
     const actions = await screen.findByTestId('waiting-actions-INV-X');
     const band = actions.parentElement as HTMLElement;
-    expect(Number.parseInt(band.style.minWidth, 10)).toBeLessThanOrEqual(CARD_AT_1100);
+    // The line takes the width of the list in view, so it sets no min
+    // width, and it stays at the left edge when the list scrolls sideways.
+    // With the min width of the grid, the rule button and Dismiss lay past
+    // the right edge of a narrow window (dogfood round 2, R2-BAR-03).
+    expect(band.style.minWidth).toBe('');
+    expect(band.className).toContain('sticky');
+    expect(band.className).toContain('left-0');
   });
 
   it('keeps the Tags column at a wide window', async () => {

@@ -128,7 +128,7 @@ function Situation({ lines }: { lines: SituationLine[] }) {
           )}
           <span data-testid="situation-text" className={cn('min-w-0 break-words', chips && 'col-start-2')}>
             {line.text}
-            {/* The scope, as words on screen. The 24h and 7d buttons do not
+            {/* The scope, as words on screen. The time filter does not
                 change these lines, and a hover title is not a label. */}
             {line.scope && (
               <>
@@ -228,7 +228,7 @@ function HeroSections({
             <ul data-testid="host-departures" className="mt-1 space-y-0.5 text-body text-text-2">
               {behavior.departures.slice(0, MAX_DEPARTURES).map((d) => (
                 <li key={d.id} data-testid="host-departure" className="break-words">
-                  <span className="font-mono text-meta text-dim">{d.at ? utcStamp(d.at) : 'time unknown'}</span>{' '}
+                  <span className="font-mono text-meta text-dim">{d.at ? <UtcTime iso={d.at} seconds={false} /> : 'time unknown'}</span>{' '}
                   {d.summary}{' '}
                   {d.leadId != null && (
                     <Link to={`/leads/${d.leadId}`} className="whitespace-nowrap text-accent hover:underline">

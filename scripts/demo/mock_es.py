@@ -95,6 +95,67 @@ Only the Elasticsearch surface degrades. ``/v1/*`` (the LiteLLM mock) stays
 healthy in every state: a sick Security Onion grid is not a sick model gateway,
 and conflating them would make it impossible to tell which dependency a screen
 is complaining about.
+
+Testbed mode (OPT-IN, off by default)
+-------------------------------------
+``--testbed`` serves ``TestbedHandler``. It makes the fake grid remember the
+writes of soc-ai, so a tester sees each write in the later reads. The public
+demo never passes the flag, and the process refuses it when ``SOC_AI_DEMO`` is
+on. The process binds to 127.0.0.1 and refuses each other ``--bind`` address.
+The flag also mounts ``/__degrade``. The Security Onion API of the mode is on
+the same port, so ``SO_HOST`` and ``ES_HOSTS`` name the same address:
+
+    GET  /auth/self-service/login/browser, POST /auth/self-service/login
+                             → a Kratos login. Each password works, and the
+                               mock keeps none.
+    GET  /api/info           → the srv-token that each write needs. A Security
+                               Onion write with no session gives 401. One with no
+                               srv-token gives the 400 of SOC.
+    POST /api/events/ack     → sets event.acknowledged and event.escalated on
+                               the alerts of the filter and the date range. A
+                               range with no match gives the 400 of SOC.
+    POST /api/case/          → a ``case`` document in the index ``so-case``
+    POST /api/case/events    → a ``related`` document for each alert
+    POST /api/case/comments  → a ``comment`` document
+    GET  /api/case/<id>, /api/case/comments?id=<id>, /api/case/events?id=<id>
+    PUT  /<index>            → creates an index. A second create gives 400.
+    PUT  /<index>/_doc/<id>  → stores a document, for example an audit record.
+                               ``op_type=create`` on a taken id gives 409.
+    GET  /<index>/_doc/<id>, POST /<index>/_mget, GET /_resolve/index/<name>
+    DELETE /<index>/_doc/<id>, POST /<index>/_delete_by_query
+
+    GET  /                   → for a browser, a page that shows the case of the
+                               fragment ``#/case/<id>``. The console links to it.
+
+    GET  /__writes           → {"count": N, "writes": [...]}, oldest first. Each
+                               write has n, time, route, type, ids, body and
+                               answer. The body is the whole request body.
+                               The types are acknowledge, unacknowledge,
+                               escalate, case, case_event, comment, audit,
+                               document, index, index_template and delete.
+    POST /__writes/reset     → clears the memory and restores the alerts
+
+A search of the case index or of an audit index reads only the memory. Each
+other search reads the fixture documents and the stored documents of its
+index. soc-ai sends no ``_bulk`` request and no detection write, so the mode
+keeps neither. With no ``--fixtures`` the mode serves the events of
+demo_dataset.py as documents. The mode also answers a ``composite`` aggregation
+with one ``terms`` source, because the host profiles read the network in its
+pages. It also answers a ``term`` on ``_id``, as Elasticsearch does.
+
+The mode adds two fault states:
+
+  remote-skipped  each search of events answers 200 with one remote cluster
+                  as ``skipped`` in ``_clusters``, as Elasticsearch does with
+                  skip_unavailable=true. One third of the events is on that
+                  cluster, and the answer has no sign of them but the counter.
+                  The cases and the audit records are on the local cluster. A
+                  search of them has ``_clusters`` only when it names a remote.
+  write-lost      each write to the Security Onion API lands. Then the mock
+                  holds the connection for ``--stall-seconds`` and closes it
+                  with no answer. A write to Elasticsearch still gets its
+                  answer: soc-ai writes the audit record first, and with that
+                  answer lost it never sends the Security Onion write.
 """
 
 from __future__ import annotations
@@ -109,11 +170,15 @@ import functools
 import ipaddress
 import json
 import operator
+import os
 import re
+import secrets
 import socket
 import struct
 import sys
 import threading
+import urllib.parse
+import zlib
 import zoneinfo
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
@@ -318,6 +383,30 @@ def _terms_in(node) -> dict:
     return found
 
 
+def _ids_in(query) -> dict:
+    """The ``ids`` clause of a plain lookup by id, or ``{}``.
+
+    A lookup with a known time puts the clause first in the ``filter`` of a
+    ``bool``, beside its time window (soc_ai.so_client.id_lookup). A query
+    with its own filter around the ids is no plain lookup, as before.
+    """
+    if not isinstance(query, dict):
+        return {}
+    if isinstance(query.get("ids"), dict):
+        return query["ids"]
+    filters = (query.get("bool") or {}).get("filter")
+    if (
+        isinstance(filters, list)
+        and len(filters) >= 2
+        and isinstance(filters[0], dict)
+        and isinstance(filters[0].get("ids"), dict)
+        and isinstance(filters[1], dict)
+        and "range" in filters[1]
+    ):
+        return filters[0]["ids"]
+    return {}
+
+
 def _search_response(body: dict) -> dict:
     aggs = body.get("aggs") or {}
     query = body.get("query") or {}
@@ -361,7 +450,7 @@ def _search_response(body: dict) -> dict:
             return users
 
     # --- ids lookup (acked-state probe on the investigation detail page) -----
-    ids = query.get("ids") or {}
+    ids = _ids_in(query)
     if ids.get("values"):
         hits = [
             {
@@ -1057,6 +1146,10 @@ def _matches(clause: Any, doc: dict, now: datetime) -> bool:
     if not isinstance(clause, dict) or not clause:
         return True
     for kind, spec in clause.items():
+        if MEMORY is not None and kind in ("term", "terms"):
+            field, wanted = _field_spec(spec)
+            if field == "_id":  # no field of the source, so the handler finds nothing
+                return doc.get("_id") in (wanted if isinstance(wanted, list) else [wanted])
         handler = _CLAUSES.get(kind)
         if handler is not None:
             return handler(spec, doc, now)
@@ -1203,6 +1296,8 @@ def _one_agg(body: Any, docs: list[dict], now: datetime) -> dict:
     sub = _sub_aggs(body)
     if isinstance(body.get("terms"), dict):
         return _terms_agg(body["terms"], sub, docs, now)
+    if MEMORY is not None and isinstance(body.get("composite"), dict):
+        return _composite_agg(body["composite"], sub, docs, now)
     if "filter" in body:
         kept = [doc for doc in docs if _matches(body["filter"], doc, now)]
         return {"doc_count": len(kept), **_run_aggs(sub, kept, now)}
@@ -2346,6 +2441,7 @@ def id_sort_rejected_response(body: dict) -> dict | None:
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "MockES/1.0"
+    degrade_states = DEGRADE_STATES
 
     def _send(self, payload: dict, status: int = 200) -> None:
         raw = json.dumps(payload).encode()
@@ -2401,8 +2497,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send({"state": degrade_state(), "stall_seconds": STALL_SECONDS})
             return
         want = parts[1].replace("_", "-")
-        if want not in DEGRADE_STATES:
-            self._send({"error": "unknown state", "known": list(DEGRADE_STATES)}, status=400)
+        if want not in self.degrade_states:
+            self._send({"error": "unknown state", "known": list(self.degrade_states)}, status=400)
             return
         set_degrade_state(want)
         print(f"mock ES: grid state → {want}", flush=True)
@@ -2495,9 +2591,820 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+# ---------------------------------------------------------------------------
+# Testbed mode (see the module docstring). Only ``--testbed`` serves this
+# handler, so without the flag no line below runs.
+# ---------------------------------------------------------------------------
+
+LOOPBACK = "127.0.0.1"
+_TRUE_WORDS = {"1", "true", "t", "yes", "y", "on"}  # the words that the app reads as true
+
+CASE_INDEX = "so-case"
+SKIPPED_CLUSTER = "sensor-b"
+TESTBED_STATES = (*DEGRADE_STATES, "remote-skipped", "write-lost")
+
+# securityonion-soc: a case title takes 100 bytes and a description 1000000.
+_CASE_LIMITS = {"title": 100, "description": 1_000_000}
+_SOC_REFUSED = "The request could not be processed. Contact a server admin for assistance."
+_SOC_DATE = "%Y/%m/%d %I:%M:%S %p"
+
+_DOC_PATH = re.compile(r"/([^/_][^/]*)/_(doc|create)(?:/([^/]+))?")
+_INDEX_PATH = re.compile(r"/([^/_][^/]*)")
+
+
+class Refused(Exception):
+    """A write that the grid refuses: the status and the body of the answer."""
+
+    def __init__(self, status: int, body: dict | str) -> None:
+        super().__init__(str(body))
+        self.status = status
+        self.body = body
+
+
+def _es_error(status: int, kind: str, reason: str) -> Refused:
+    cause = {"type": kind, "reason": reason}
+    return Refused(status, {"error": {"root_cause": [cause], **cause}, "status": status})
+
+
+def _now_text() -> str:
+    return _ms_text(_dt_ms(datetime.now(UTC)))
+
+
+def _new_id() -> str:
+    return secrets.token_urlsafe(15)
+
+
+def _index_parts(expression: str) -> list[str]:
+    """The index names of an expression, each without its cluster prefix."""
+    return [part.rsplit(":", 1)[-1] for part in expression.split(",") if part]
+
+
+def _index_hit(expression: str, name: str) -> bool:
+    """True when an index expression names the index. ``-name`` leaves one out."""
+    parts = _index_parts(expression)
+    if any(p.startswith("-") and fnmatch.fnmatchcase(name, p[1:]) for p in parts):
+        return False
+    wanted = [p for p in parts if not p.startswith("-")]
+    return not wanted or any(p == "_all" or fnmatch.fnmatchcase(name, p) for p in wanted)
+
+
+def _composite_agg(spec: dict, sub: dict, docs: list[dict], now: datetime) -> dict:
+    """One page of a ``composite`` with one ``terms`` source, keys upward.
+
+    The profile sweep reads the network in such pages. The public demo still gets
+    the empty answer of an unknown aggregation, because its screens do not need it.
+    """
+    ((name, source),) = spec["sources"][0].items()
+    groups: dict[Any, list[dict]] = {}
+    for doc in docs:
+        for value in set(_values(_doc_source(doc), source["terms"]["field"])):
+            groups.setdefault(value, []).append(doc)
+    after = (spec.get("after") or {}).get(name)
+    keys = sorted(
+        (k for k in groups if after is None or _comparable(k) > _comparable(after)), key=_comparable
+    )[: _int(spec.get("size"), 10)]
+    buckets = [
+        {"key": {name: k}, "doc_count": len(groups[k]), **_run_aggs(sub, groups[k], now)}
+        for k in keys
+    ]
+    return {"buckets": buckets, **({"after_key": {name: keys[-1]}} if keys else {})}
+
+
+def _is_audit(name: str) -> bool:
+    return "-audit" in name
+
+
+def _is_memory_only(expression: str) -> bool:
+    """True when each index of the expression is a case index or an audit index."""
+    wanted = [p for p in _index_parts(expression) if not p.startswith("-")]
+    return bool(wanted) and all(p.startswith(CASE_INDEX) or _is_audit(p) for p in wanted)
+
+
+def _on_skipped_cluster(doc: dict) -> bool:
+    """The same third of the events at each read, by the document id."""
+    return zlib.crc32(str(doc.get("_id")).encode()) % 3 == 0
+
+
+def _set_event_flags(source: dict, flags: dict[str, bool]) -> dict:
+    """A copy of ``source`` with the event flags set, in the shape that a read finds.
+
+    A search can encode the old dict in another thread, so it never changes.
+    """
+    out = dict(source)
+    event = out.get("event")
+    event = dict(event) if isinstance(event, dict) else {}
+    for name, value in flags.items():
+        if f"event.{name}" in out:  # a flat key wins in _get_field
+            out[f"event.{name}"] = value
+        else:
+            event[name] = value
+    if event:
+        out["event"] = event
+    return out
+
+
+def _soc_window(body: dict) -> tuple[int, int]:
+    """The ``dateRange`` of a SOC request, in the ``timezone`` of the request."""
+    zone = _zone(body.get("timezone")) or UTC
+    try:
+        start, end = str(body.get("dateRange")).split(" - ")
+        return (
+            _dt_ms(datetime.strptime(start, _SOC_DATE).replace(tzinfo=zone)),
+            _dt_ms(datetime.strptime(end, _SOC_DATE).replace(tzinfo=zone)),
+        )
+    except ValueError:
+        raise Refused(400, _SOC_REFUSED) from None
+
+
+def testbed_grid(grid: FixtureGrid | None) -> FixtureGrid:
+    """The documents of the mode, with each time moved to now one time.
+
+    A write must find a document at the time that a read showed, so a version 1
+    file does not move again at each search.
+    """
+    if grid is None:
+        docs = [doc for g in [*dd.GROUPS, *dd.NOTICE_GROUPS] for doc in _events_for(g)]
+        for doc in docs:
+            doc["_source"]["tags"] = ["alert"]
+        return FixtureGrid(docs=docs, shifted=True)
+    if grid.shifted:
+        return grid
+    return FixtureGrid(docs=_rebase_docs_to_now(grid.docs), version=grid.version, shifted=True)
+
+
+class TermIndex:
+    """The documents of a fixed list by the value of a field.
+
+    The profile sweep sends several searches for each host. Without an index each
+    one reads every document, and three weeks of history then take minutes. The
+    index only leaves out documents that cannot match. The query engine still
+    decides on each one that stays.
+    """
+
+    def __init__(self, docs: list[dict]) -> None:
+        self._docs = docs
+        self._lock = threading.Lock()
+        self._fields: dict[str, dict[str, set[int]]] = {}
+
+    def candidates(self, query: Any) -> list[dict]:
+        places = self._places(query)
+        return self._docs if places is None else [self._docs[n] for n in sorted(places)]
+
+    def _by_value(self, field: str) -> dict[str, set[int]]:
+        with self._lock:
+            if field not in self._fields:
+                found: dict[str, set[int]] = {}
+                for n, doc in enumerate(self._docs):
+                    source = _doc_source(doc)
+                    values = [doc.get("_id")] if field == "_id" else _values(source, field)
+                    for value in values:
+                        found.setdefault(_norm(value), set()).add(n)
+                self._fields[field] = found
+            return self._fields[field]
+
+    def _places(self, clause: Any) -> set[int] | None:
+        """The places of the documents that can match, or None for each document."""
+        if not isinstance(clause, dict) or len(clause) != 1:
+            return None
+        ((kind, spec),) = clause.items()
+        if kind in ("term", "terms"):
+            field, wanted = _field_spec(spec)
+            values = wanted if kind == "terms" else [wanted]
+            # A write changes the event flags. A network term is no plain value.
+            if field is None or field.startswith("event.") or not isinstance(values, list):
+                return None
+            if any(v is None or isinstance(v, (dict, list)) or "/" in _norm(v) for v in values):
+                return None
+            by_value = self._by_value(field)
+            return set().union(*(by_value.get(_norm(v), set()) for v in values))
+        if kind != "bool" or not isinstance(spec, dict):
+            return None
+        scoped = _listed(spec.get("must")) + _listed(spec.get("filter"))
+        parts = [self._places(c) for c in scoped]
+        known = [p for p in parts if p is not None]
+        if known:
+            return set.intersection(*known)
+        should = _listed(spec.get("should"))
+        if scoped or not should or spec.get("minimum_should_match", 1) != 1:
+            return None
+        parts = [self._places(c) for c in should]
+        return None if any(p is None for p in parts) else set().union(*(p for p in parts if p))
+
+
+class WriteMemory:
+    """The writes of soc-ai, and the documents as they are after the writes."""
+
+    def __init__(self, grid: FixtureGrid) -> None:
+        self.grid = grid
+        self._terms = TermIndex(grid.docs)
+        self._lock = threading.RLock()
+        # The source of each changed alert before its first write, for reset().
+        self._before: list[tuple[dict, dict]] = []
+        self._docs: dict[tuple[str, str], dict] = {}
+        self._indices: dict[str, None] = {}
+        self._writes: list[dict] = []
+
+    # -- the list of the writes ------------------------------------------------
+
+    def _note(self, route: str, kind: str, ids: dict[str, Any], body: dict) -> None:
+        self._writes.append(
+            {
+                "n": len(self._writes) + 1,
+                "time": _now_text(),
+                "route": route,
+                "type": kind,
+                "ids": ids,
+                "body": body,
+                "answer": "lost"
+                if degrade_state() == "write-lost" and "/api/" in route
+                else "sent",
+            }
+        )
+
+    def writes(self) -> dict:
+        with self._lock:
+            return {"count": len(self._writes), "writes": list(self._writes)}
+
+    def reset(self) -> None:
+        with self._lock:
+            for doc, source in self._before:
+                doc["_source"] = source
+            self._before.clear()
+            self._docs.clear()
+            self._indices.clear()
+            self._writes.clear()
+
+    # -- reads -----------------------------------------------------------------
+
+    def _events(self) -> list[dict]:
+        """The documents that are no case document and no audit record."""
+        stored = [doc for (name, _), doc in self._docs.items() if not _is_memory_only(name)]
+        return [*self.grid.docs, *stored]
+
+    def docs_of(self, expression: str, query: Any = None) -> list[dict]:
+        with self._lock:
+            stored = [doc for (name, _), doc in self._docs.items() if _index_hit(expression, name)]
+        if _is_memory_only(expression):
+            return stored
+        docs = [*self._terms.candidates(query), *stored]
+        if degrade_state() == "remote-skipped":
+            docs = [
+                doc
+                for doc in docs
+                if _is_memory_only(str(doc.get("_index"))) or not _on_skipped_cluster(doc)
+            ]
+        return docs
+
+    def search(self, expression: str, body: dict) -> dict:
+        memory_only = _is_memory_only(expression)
+        docs = self.docs_of(expression, body.get("query"))
+        body = dict(body)
+        if memory_only and _bare_match_all(body.get("query")):
+            # The empty answer of a bare listing protects a case read from the
+            # alerts. This read has no alerts in it.
+            body["query"] = {"bool": {"filter": [{"match_all": {}}]}}
+        sort = body.get("sort")
+        if sort and isinstance(body.get("search_after"), list):
+            docs = [doc for doc in docs if _is_after(doc, sort, body["search_after"])]
+        answer = search_docs(body, docs, traffic=None if memory_only else self.grid.traffic)
+        hits = answer["hits"]["hits"]
+        if sort and hits:
+            wanted = {(hit["_index"], hit["_id"]) for hit in hits}
+            found = {
+                key: doc
+                for doc in docs
+                if (key := (doc.get("_index", "logs-demo"), doc.get("_id"))) in wanted
+            }
+            for hit in hits:
+                hit["sort"] = _sort_values(found[(hit["_index"], hit["_id"])], sort)
+        if degrade_state() == "remote-skipped" and (not memory_only or ":" in expression):
+            answer.update(skipped_remote_part(expression))
+        return answer
+
+    def get(self, index: str, doc_id: str) -> dict | None:
+        with self._lock:
+            stored = self._docs.get((index, doc_id))
+        if stored is None and not _is_memory_only(index):
+            for doc in self.docs_of(index):
+                if doc.get("_id") == doc_id and _index_hit(index, str(doc.get("_index"))):
+                    return doc
+        return stored
+
+    def indices(self, expression: str) -> list[str]:
+        with self._lock:
+            return sorted(name for name in self._indices if _index_hit(expression, name))
+
+    def case_part(self, case_id: str, kind: str) -> list[dict]:
+        """The case, its comments or its events, in the form of the SOC API."""
+        nested = f"so_{kind}"
+        with self._lock:
+            docs = [d for (name, _), d in self._docs.items() if name == CASE_INDEX]
+        return [
+            {"id": doc["_id"], "kind": kind, **doc["_source"][nested]}
+            for doc in docs
+            if doc["_source"]["so_kind"] == kind
+            and (doc["_id"] if kind == "case" else doc["_source"][nested]["caseId"]) == case_id
+        ]
+
+    # -- writes to the Security Onion API --------------------------------------
+
+    def _soc_matches(self, body: dict, fields: Any) -> list[dict]:
+        """The events that a SOC query names: its fields inside its date range."""
+        if not isinstance(fields, dict) or not fields:
+            raise Refused(400, _SOC_REFUSED)
+        low, high = _soc_window(body)
+        skipped = degrade_state() == "remote-skipped"
+        found = []
+        for doc in self._events():
+            source = _doc_source(doc)
+            moment = _value_ms(source.get("@timestamp"))
+            if moment is None or not low <= moment <= high:
+                continue
+            if skipped and _on_skipped_cluster(doc):
+                continue
+            if all(
+                doc.get("_id") == value
+                if name == "soc_id"
+                else any(_equals(v, value) for v in _values(source, name))
+                for name, value in fields.items()
+            ):
+                found.append(doc)
+        return found
+
+    def acknowledge(self, route: str, body: dict) -> dict:
+        with self._lock:
+            found = self._soc_matches(body, body.get("eventFilter"))
+            if not found:
+                raise Refused(400, _SOC_REFUSED)
+            # SOC gives both flags the value of ``acknowledge``.
+            value = bool(body.get("acknowledge"))
+            escalate = bool(body.get("escalate"))
+            flags = {"acknowledged": value, **({"escalated": value} if escalate else {})}
+            known = {id(doc) for doc, _ in self._before}
+            changed = 0
+            for doc in found:
+                before = _doc_source(doc)
+                if all(_get_field(before, f"event.{k}") == v for k, v in flags.items()):
+                    continue
+                if id(doc) not in known:
+                    self._before.append((doc, before))
+                doc["_source"] = _set_event_flags(before, flags)
+                changed += 1
+            kind = "escalate" if escalate else "acknowledge" if value else "unacknowledge"
+            self._note(route, kind, {"alert_ids": [doc["_id"] for doc in found]}, body)
+        return {
+            "criteria": {},
+            "elapsedMs": 1,
+            "updatedCount": changed,
+            "unchangedCount": len(found) - changed,
+            "errors": [],
+        }
+
+    def _store(self, index: str, doc_id: str, source: dict) -> None:
+        self._indices.setdefault(index)
+        self._docs[(index, doc_id)] = {"_index": index, "_id": doc_id, "_source": source}
+
+    def _store_case_part(self, kind: str, part: dict) -> str:
+        doc_id = _new_id()
+        source = {
+            "@timestamp": part["createTime"],
+            "so_kind": kind,
+            "so_operation": "create",
+            f"so_{kind}": part,
+        }
+        self._store(CASE_INDEX, doc_id, source)
+        return doc_id
+
+    def _need_case(self, body: dict) -> str:
+        case_id = str(body.get("caseId") or "")
+        if (CASE_INDEX, case_id) not in self._docs:
+            raise Refused(500, _SOC_REFUSED)
+        return case_id
+
+    def create_case(self, route: str, body: dict) -> dict:
+        for name, limit in _CASE_LIMITS.items():
+            size = len(str(body.get(name) or "").encode())
+            if not size:
+                raise Refused(400, f"{name} is too short (0/1)")
+            if size > limit:
+                raise Refused(400, f"{name} is too long ({size}/{limit})")
+        now = _now_text()
+        case = {
+            "title": str(body["title"]),
+            "description": str(body["description"]),
+            "status": "new",
+            "severity": "",
+            "priority": 0,
+            "tags": [],
+            "createTime": now,
+            "updateTime": now,
+        }
+        with self._lock:
+            case_id = self._store_case_part("case", case)
+            self._note(route, "case", {"case_id": case_id}, body)
+        return {"id": case_id, "kind": "case", "operation": "create", **case}
+
+    def attach(self, route: str, body: dict) -> dict:
+        with self._lock:
+            case_id = self._need_case(body)
+            found = self._soc_matches(body, body.get("fields"))
+            for doc in found:
+                source = _doc_source(doc)
+                fields = {
+                    "soc_id": doc["_id"],
+                    "soc_source": doc.get("_index"),
+                    "soc_timestamp": source.get("@timestamp"),
+                }
+                link = {"caseId": case_id, "createTime": _now_text(), "fields": fields}
+                link_id = self._store_case_part("related", link)
+                ids = {"case_id": case_id, "alert_id": doc["_id"], "event_id": link_id}
+                self._note(route, "case_event", ids, body)
+        return {"count": len(found)}
+
+    def comment(self, route: str, body: dict) -> dict:
+        text = str(body.get("description") or "")
+        if not text:
+            raise Refused(400, "description is too short (0/1)")
+        with self._lock:
+            case_id = self._need_case(body)
+            now = _now_text()
+            part = {"caseId": case_id, "description": text, "createTime": now, "updateTime": now}
+            comment_id = self._store_case_part("comment", part)
+            ids = {"case_id": case_id, "comment_id": comment_id}
+            self._note(route, "comment", ids, body)
+        return {"id": comment_id, "kind": "comment", "operation": "create", **part}
+
+    # -- writes to Elasticsearch -----------------------------------------------
+
+    def create_index(self, route: str, index: str, body: dict) -> dict:
+        with self._lock:
+            if index in self._indices:
+                raise _es_error(
+                    400, "resource_already_exists_exception", f"index [{index}] already exists"
+                )
+            self._indices[index] = None
+            self._note(route, "index", {"index": index}, body)
+        return {"acknowledged": True, "shards_acknowledged": True, "index": index}
+
+    def put_template(self, route: str, name: str, body: dict) -> dict:
+        with self._lock:
+            self._note(route, "index_template", {"template": name}, body)
+        return {"acknowledged": True}
+
+    def index_doc(
+        self, route: str, index: str, doc_id: str | None, source: dict, *, create: bool
+    ) -> dict:
+        with self._lock:
+            doc_id = doc_id or _new_id()
+            exists = (index, doc_id) in self._docs
+            if create and exists:
+                raise _es_error(
+                    409,
+                    "version_conflict_engine_exception",
+                    f"[{doc_id}]: version conflict, document already exists (current version [1])",
+                )
+            self._store(index, doc_id, source)
+            ids: dict[str, Any] = {"index": index, "id": doc_id}
+            if _is_audit(index):
+                ids["kind"] = source.get("kind")
+            self._note(route, "audit" if _is_audit(index) else "document", ids, source)
+        return _doc_answer(index, doc_id, "updated" if exists else "created")
+
+    def delete(self, route: str, index: str, doc_id: str) -> dict:
+        with self._lock:
+            if self._docs.pop((index, doc_id), None) is None:
+                raise Refused(404, _doc_answer(index, doc_id, "not_found"))
+            self._note(route, "delete", {"index": index, "id": doc_id}, {})
+        return _doc_answer(index, doc_id, "deleted")
+
+    def delete_by_query(self, route: str, expression: str, body: dict) -> dict:
+        now = datetime.now(UTC)
+        with self._lock:
+            gone = [
+                key
+                for key, doc in self._docs.items()
+                if _index_hit(expression, key[0]) and _matches(body.get("query"), doc, now)
+            ]
+            for key in gone:
+                del self._docs[key]
+            if gone:
+                ids = {"index": expression, "doc_ids": [doc_id for _, doc_id in gone]}
+                self._note(route, "delete", ids, body)
+        return {"took": 1, "timed_out": False, "deleted": len(gone), "failures": []}
+
+
+def _doc_answer(index: str, doc_id: str, result: str) -> dict:
+    shards = {"total": 1, "successful": 1, "failed": 0}
+    return {"_index": index, "_id": doc_id, "_version": 1, "result": result, "_shards": shards}
+
+
+def _sort_values(doc: dict, sort: Any) -> list:
+    """The ``sort`` of a hit: the cursor that the next page sends back."""
+    out: list = []
+    for name, descending in _sort_keys(sort):
+        ranks = [r for v in _values(_doc_source(doc), name) if (r := _comparable(v))]
+        value = (max if descending else min)(ranks)[1] if ranks else None
+        whole = isinstance(value, float) and value.is_integer()
+        out.append(int(value) if whole else value)
+    return out
+
+
+def _is_after(doc: dict, sort: Any, cursor: list) -> bool:
+    keys = _sort_keys(sort)
+    for (_, descending), value, mark in zip(keys, _sort_values(doc, sort), cursor, strict=False):
+        left, right = _comparable(value), _comparable(mark)
+        if left == right:
+            continue
+        if left is None or right is None:
+            return left is None  # a document with no value sorts last
+        return left < right if descending else left > right
+    return False
+
+
+def skipped_remote_part(expression: str) -> dict:
+    """``_shards`` and ``_clusters`` of a search that skipped one remote cluster.
+
+    ``_shards`` counts only the clusters that answered, so it shows no failure.
+    """
+    shards = {"total": 2, "successful": 2, "skipped": 0, "failed": 0}
+    indices = ",".join(_index_parts(expression))
+    return {
+        "_shards": shards,
+        "_clusters": {
+            "total": 2,
+            "successful": 1,
+            "skipped": 1,
+            "running": 0,
+            "partial": 0,
+            "failed": 0,
+            "details": {
+                "(local)": {
+                    "status": "successful",
+                    "indices": indices,
+                    "took": 2,
+                    "timed_out": False,
+                    "_shards": dict(shards),
+                },
+                SKIPPED_CLUSTER: {
+                    "status": "skipped",
+                    "indices": indices,
+                    "timed_out": False,
+                    "failures": [
+                        {
+                            "shard": -1,
+                            "index": None,
+                            "reason": {
+                                "type": "connect_transport_exception",
+                                "reason": f"Unable to connect to [{SKIPPED_CLUSTER}]",
+                            },
+                        }
+                    ],
+                },
+            },
+        },
+    }
+
+
+# The page of a case. The console links to ``<so_host>/#/case/<id>``, and a
+# browser does not send the fragment, so the page reads it. Each value goes in
+# as text, never as HTML.
+CASE_PAGE = """<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Testbed case</title>
+<style>body{font:16px sans-serif;margin:2rem;max-width:50rem}pre{white-space:pre-wrap}</style>
+<h1>Testbed case</h1>
+<p>This page is a part of the testbed. It stands in for the case page of Security Onion.</p>
+<main id="case"></main>
+<script>
+const main = document.getElementById("case");
+const add = (tag, text) => {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  main.append(node);
+};
+const read = async (path) => {
+  const answer = await fetch(path);
+  if (!answer.ok) throw new Error(answer.status);
+  return answer.json();
+};
+async function show() {
+  main.replaceChildren();
+  const id = decodeURIComponent((location.hash.match(/^#\\/case\\/([^/]+)$/) || [])[1] || "");
+  if (!id) return add("p", "The address names no case.");
+  const key = encodeURIComponent(id);
+  try {
+    const found = await read("/api/case/" + key);
+    const events = await read("/api/case/events?id=" + key);
+    const comments = await read("/api/case/comments?id=" + key);
+    add("h2", found.title);
+    add("p", "Case " + id + ", status " + found.status + ", created " + found.createTime);
+    add("pre", found.description);
+    add("h2", "Alerts: " + events.length);
+    for (const row of events) add("p", row.fields.soc_id);
+    add("h2", "Comments: " + comments.length);
+    for (const row of comments) add("pre", row.createTime + "\\n" + row.description);
+  } catch (error) {
+    main.replaceChildren();
+    add("p", "The fake grid gave no case " + id + ".");
+  }
+}
+addEventListener("hashchange", show);
+show();
+</script>
+</html>
+"""
+
+# What the sign-in of the testbed gives, and what each Security Onion write must hold.
+SESSION = "testbed-session"
+SRV_TOKEN = "testbed-srv-token"
+
+MEMORY: WriteMemory | None = None  # set by main() when --testbed is given
+
+
+class TestbedHandler(Handler):
+    """The handler of ``--testbed``: the memory of writes and the SOC API."""
+
+    __test__ = False  # the name starts with "Test", and pytest must not collect it
+    degrade_states = TESTBED_STATES
+
+    def _send_raw(self, payload: bytes, kind: str, status: int, cookie: str | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(payload)))
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _route(self) -> None:
+        memory = MEMORY
+        assert memory is not None
+        raw, _, query = self.path.partition("?")
+        path = urllib.parse.unquote(raw)
+        if path in ("/__writes", "/__writes/reset"):
+            self._body()
+            if path == "/__writes" and self.command == "GET":
+                self._send(memory.writes())
+            elif path == "/__writes/reset" and self.command == "POST":
+                memory.reset()
+                self._send(memory.writes())
+            else:
+                self._send({"error": "use GET /__writes or POST /__writes/reset"}, status=405)
+            return
+        if path == "/__degrade" or path.startswith(("/__degrade/", "/v1/")):
+            super()._route()
+            return
+        if self._degrade(path):
+            return
+        params = dict(urllib.parse.parse_qsl(query))
+        body = self._body()
+        body = body if isinstance(body, dict) else {}
+        try:
+            if path.startswith("/api/case") or path == "/api/events/ack":
+                self._soc_api(memory, path.rstrip("/"), params, body)
+            elif "/self-service/login" in path:
+                self._login(path)
+            elif path == "/api/info":
+                self._send({"version": "3.0.0", "srvToken": SRV_TOKEN})
+            elif path == "/" and "text/html" in (self.headers.get("Accept") or ""):
+                self._send_raw(CASE_PAGE.encode(), "text/html; charset=utf-8", 200)
+            else:
+                self._elastic(memory, path, params, body)
+        except Refused as refused:
+            if isinstance(refused.body, dict):
+                self._send(refused.body, status=refused.status)
+            else:
+                self._send_raw(refused.body.encode(), "text/plain", refused.status)
+
+    def _login(self, path: str) -> None:
+        """A Kratos login that takes each password. The body is read and dropped."""
+        if self.command == "GET":
+            attributes = {"name": "csrf_token", "value": "testbed-csrf"}
+            self._send({"id": "testbed-flow", "ui": {"nodes": [{"attributes": attributes}]}})
+            return
+        answer = json.dumps({"session_token": SESSION, "session": {"active": True}})
+        cookie = f"ory_kratos_session={SESSION}; Path=/; HttpOnly"
+        self._send_raw(answer.encode(), "application/json", 200, cookie)
+
+    def _check_sign_in(self) -> None:
+        """Refuse a write with no session or no srv-token, as Security Onion does.
+
+        The browser login gives the session in a cookie. The API login gives it in
+        the body, and soc-ai sends it in a header.
+        """
+        cookies = [c.strip() for c in (self.headers.get("Cookie") or "").split(";")]
+        held = f"ory_kratos_session={SESSION}" in cookies
+        if not held and self.headers.get("X-Session-Token") != SESSION:
+            raise Refused(401, "The request holds no session.")
+        if self.headers.get("X-Srv-Token") != SRV_TOKEN:
+            raise Refused(400, _SOC_REFUSED)
+
+    def _soc_api(self, memory: WriteMemory, path: str, params: dict, body: dict) -> None:
+        if self.command == "GET":
+            parts = path.split("/")[3:]
+            kind = {"comments": "comment", "events": "related"}.get(parts[0] if parts else "")
+            if kind is None:
+                found = memory.case_part(parts[0] if parts else "", "case")
+                if not found:
+                    raise Refused(404, "The case does not exist.")
+                self._send(found[0])
+                return
+            case_id = parts[1] if len(parts) > 1 else params.get("id", "")
+            rows = json.dumps(memory.case_part(case_id, kind)).encode()
+            self._send_raw(rows, "application/json", 200)
+            return
+        writers = {
+            "/api/events/ack": (memory.acknowledge, 200),
+            "/api/case": (memory.create_case, 200),
+            "/api/case/events": (memory.attach, 202),
+            "/api/case/comments": (memory.comment, 200),
+        }
+        if self.command != "POST" or path not in writers:
+            raise Refused(405, "The testbed does not have this route.")
+        self._check_sign_in()
+        write, status = writers[path]
+        answer = write(f"POST {path}", body)
+        if degrade_state() == "write-lost":
+            self._stall()
+            return
+        self._send(answer, status=status)
+
+    def _elastic(self, memory: WriteMemory, path: str, params: dict, body: dict) -> None:
+        route = f"{self.command} {path}"
+        index, _, action = path.strip("/").partition("/")
+        writes = self.command in ("PUT", "POST")
+        document = _DOC_PATH.fullmatch(path)
+        if path == "/":
+            self._send(ES_INFO)
+        elif path.endswith("/_search") or path == "/_search":
+            expression = "" if path == "/_search" else index
+            self._send(id_sort_rejected_response(body) or memory.search(expression, body))
+        elif action == "_count":
+            probe = {
+                "query": {"bool": {"filter": [body.get("query") or {"match_all": {}}]}},
+                "size": 0,
+            }
+            total = memory.search(index, probe)["hits"]["total"]["value"]
+            shards = {"total": 1, "successful": 1, "skipped": 0, "failed": 0}
+            self._send({"count": total, "_shards": shards})
+        elif action == "_mget":
+            docs = [
+                {**doc, "found": True}
+                if (doc := memory.get(index, str(doc_id)))
+                else {"_index": index, "_id": doc_id, "found": False}
+                for doc_id in body.get("ids") or []
+            ]
+            self._send({"docs": docs})
+        elif action == "_delete_by_query" and writes:
+            self._send(memory.delete_by_query(route, index, body))
+        elif document is not None:
+            name, form, doc_id = document.groups()
+            if writes:
+                create = form == "create" or params.get("op_type") == "create"
+                answer = memory.index_doc(route, name, doc_id, body, create=create)
+                self._send(answer, status=201 if answer["result"] == "created" else 200)
+            elif self.command == "DELETE":
+                self._send(memory.delete(route, name, doc_id or ""))
+            else:
+                doc = memory.get(name, doc_id or "")
+                if doc is None:
+                    raise Refused(404, {"_index": name, "_id": doc_id, "found": False})
+                self._send({**doc, "found": True})
+        elif path.startswith("/_resolve/index/"):
+            names = memory.indices(path.removeprefix("/_resolve/index/"))
+            rows = [{"name": name, "attributes": ["open"]} for name in names]
+            self._send({"indices": rows, "aliases": [], "data_streams": []})
+        elif path.startswith("/_index_template/") and writes:
+            self._send(memory.put_template(route, path.removeprefix("/_index_template/"), body))
+        elif self.command == "PUT" and _INDEX_PATH.fullmatch(path):
+            self._send(memory.create_index(route, index, body))
+        else:
+            self._send({"acknowledged": True})
+
+    def do_DELETE(self) -> None:
+        self._route()
+
+    def do_HEAD(self) -> None:
+        """An audit index exists after its create. Each other index exists."""
+        path = urllib.parse.unquote(self.path.split("?")[0])
+        name = path.strip("/")
+        assert MEMORY is not None
+        if _is_audit(name) and "*" not in name and not MEMORY.indices(name):
+            if self._degrade(path):
+                return
+            self.send_response(404)
+            self.send_header("X-Elastic-Product", "Elasticsearch")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        super().do_HEAD()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Mock Elasticsearch + LiteLLM endpoint for the demo stacks."
+        description="Mock Elasticsearch + LiteLLM endpoint for the demo stacks.",
+        allow_abbrev=False,  # a start line names --testbed in full, or a test cannot find it
     )
     # Positional port kept for the existing harness callers
     # (run_demo_capture.sh, tests/browser/conftest.py: `mock_es.py 19200`).
@@ -2529,7 +3436,24 @@ def main() -> None:
         "(default 40 — past settings.webui_grid_timeout_s of 12, and long enough "
         "for a route missing that budget to burn the full ES retry budget)",
     )
+    parser.add_argument(
+        "--testbed",
+        action="store_true",
+        help="keep each write of soc-ai, show it in later reads, list the writes at "
+        "GET /__writes, and add the fault states remote-skipped and write-lost. Also "
+        "mounts /__degrade. OFF BY DEFAULT and never passed by the public demo container.",
+    )
+    parser.add_argument(
+        "--bind",
+        default=LOOPBACK,
+        metavar="ADDRESS",
+        help="the listen address. 127.0.0.1 is the only address that this file accepts.",
+    )
     args = parser.parse_args()
+    if args.bind != LOOPBACK:
+        parser.error(f"--bind {args.bind} is refused. This process binds to {LOOPBACK} only.")
+    if args.testbed and os.environ.get("SOC_AI_DEMO", "").strip().lower() in _TRUE_WORDS:
+        parser.error("--testbed is refused, because SOC_AI_DEMO is on.")
     port = 19200
     if args.port_pos is not None:
         port = args.port_pos
@@ -2542,19 +3466,25 @@ def main() -> None:
             f"mock ES: fixtures mode. Version {FIXTURE.version}, "
             f"{len(FIXTURE.docs)} doc(s) from {args.fixtures}"
         )
-    if args.degraded_control:
+    handler: type[Handler] = Handler
+    if args.testbed:
+        global MEMORY  # noqa: PLW0603 (one-shot CLI wiring before serve_forever)
+        MEMORY = WriteMemory(testbed_grid(FIXTURE))
+        handler = TestbedHandler
+        print(f"mock ES: testbed ON. {len(MEMORY.grid.docs)} doc(s). Writes at GET /__writes.")
+    if args.degraded_control or args.testbed:
         global CONTROL_ENABLED, STALL_SECONDS  # noqa: PLW0603 — CLI wiring before serve_forever
         CONTROL_ENABLED = True
         STALL_SECONDS = args.stall_seconds
         print(
             "mock ES: degraded control ON — POST /__degrade/"
-            f"{{{'|'.join(DEGRADE_STATES)}}} (stall {STALL_SECONDS:g}s). "
+            f"{{{'|'.join(handler.degrade_states)}}} (stall {STALL_SECONDS:g}s). "
             "Local harness only; never enable this on a public demo."
         )
     # Loopback bind on purpose: in the demo container the app connects over
     # 127.0.0.1 (the demo egress guard's one sanctioned ES path); the port is
     # never published.
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = ThreadingHTTPServer((LOOPBACK, port), handler)
     print(f"mock ES+LLM listening on http://127.0.0.1:{port}")
     server.serve_forever()
 

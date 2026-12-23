@@ -292,11 +292,27 @@ def _hit(es_id: str) -> dict[str, Any]:
     }
 
 
+async def cite_source(db: Any, inv_id: str) -> None:
+    """Give an inheritance source a cited report and its indicator enrichment.
+
+    The fan-out asks the citation check and the blocklist check of the direct
+    path of the stored source (review 2026-12-21, Q4). A real source carries
+    its report and its ``enriched_alert_context`` event, here with no hit.
+    """
+    from soc_ai.store.models import Investigation
+
+    inv = await db.get(Investigation, inv_id)
+    inv.report = {**(inv.report or {}), "citations": ["(tool t_query_events)"]}
+    await inv_svc.add_event(db, inv_id, "enriched_alert_context", {"enrichments": {}})
+    await db.commit()
+
+
 def _grounded(maker: Any, inv_id: str) -> None:
-    """Give the inheritance source a successful retrieval, the bar it must pass."""
+    """Give the inheritance source a successful retrieval and a cited report."""
 
     async def _go() -> None:
         async with maker() as db:
+            await cite_source(db, inv_id)
             await inv_svc.append_events(
                 db,
                 inv_id,
@@ -368,7 +384,9 @@ def test_an_inherited_false_positive_never_acks_a_sibling_the_analyst_held(
     write, status = _fan_out(settings_kratos, maker, source, ["ev-held", "ev-clean"])
 
     write.assert_awaited_once()
-    assert write.await_args.args[1] == {"alert_id": "ev-clean"}
+    # The write targets the alert. Round 2 adds the time of the alert.
+    assert write.await_args.args[1]["alert_id"] == "ev-clean"
+    assert set(write.await_args.args[1]) <= {"alert_id", "alert_time"}
     assert status.inherited_acked == 1
     assert status.inherited_refused == {"analyst_verdict": 1}
 

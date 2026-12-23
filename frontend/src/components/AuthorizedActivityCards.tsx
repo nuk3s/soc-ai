@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { SectionHead } from './ui/SectionHead';
@@ -26,9 +26,12 @@ import {
 import { demoBlocked, useDemo } from '../lib/demo';
 import { plural } from '../lib/plural';
 import { useToast } from '../lib/toast';
-import { agoWords } from '../lib/timeRange';
+import { agoWords, withLocalTime } from '../lib/timeRange';
 import { DEFINE_AUTHORIZED_ACTIVITY } from '../lib/tooltips';
 import { Spinner } from './States';
+import { TimeText } from './TimeText';
+import { useConsoleTimeZone } from '../lib/clock';
+import { PressError } from './PressError';
 
 // ---------------------------------------------------------------------------
 // The cards of authorized activity: one card for each record, full width.
@@ -48,7 +51,35 @@ import { Spinner } from './States';
 //
 // The strip renders nothing when no record is active or ended in the last 7
 // days.
+//
+// On the Investigations page the cards obey the window of the page (bulk
+// plan, decision 45): the strip holds each record in force at some time of
+// the window, the counts of a card take the investigations whose event is
+// in the window, and the link of the count opens the list with the same
+// window.
 // ---------------------------------------------------------------------------
+
+/** The window of the page that the cards obey. `key` changes with the
+ *  window, `query` reads the bounds from the clock at each call, and
+ *  `linkParams` holds the window parameters of the list link. */
+export interface CardsWindow {
+  key: string;
+  query: () => { since?: string; until?: string };
+  linkParams: Record<string, string>;
+}
+
+/** The link of the count with the window of the page in place of `range=all`. */
+export function runsHref(href: string, pageWindow?: CardsWindow): string {
+  if (!pageWindow) return href;
+  const at = href.indexOf('?');
+  const base = at < 0 ? href : href.slice(0, at);
+  const params = new URLSearchParams(at < 0 ? '' : href.slice(at + 1));
+  params.delete('range');
+  params.delete('from');
+  params.delete('to');
+  for (const [key, value] of Object.entries(pageWindow.linkParams)) params.set(key, value);
+  return `${base}?${params.toString()}`;
+}
 
 const POLL_MS = 60_000;
 
@@ -65,8 +96,10 @@ function errorText(err: unknown, fallback: string): string {
 function Card({
   record,
   onRevoked,
+  pageWindow,
 }: {
   record: AuthorizedActivity;
+  pageWindow?: CardsWindow;
   /** The count of the runs that went back to normal handling. */
   onRevoked: (returned: number) => void;
 }) {
@@ -95,6 +128,7 @@ function Card({
       .finally(() => setBusy(false));
   };
 
+  const timeZone = useConsoleTimeZone();
   const rulesId = `authorized-rules-${record.id}`;
   const ofCampaign = isCampaignRecord(record);
   const scope = scopeWords(record);
@@ -121,11 +155,11 @@ function Card({
             {scope}
           </span>
         )}
-        <span data-testid="authorized-expiry" title={recordTimeSentence(record)} className="text-dim">
-          {expiryWords(record)}
+        <span data-testid="authorized-expiry" title={withLocalTime(recordTimeSentence(record), { timeZone })} className="text-dim">
+          <TimeText text={expiryWords(record)} />
         </span>
         <Link
-          to={record.runs_href}
+          to={runsHref(record.runs_href, pageWindow)}
           data-testid="authorized-runs-link"
           title={record.last_match_at ? `The last match was ${agoWords(record.last_match_at)}.` : undefined}
           className="font-semibold text-accent underline hover:opacity-80"
@@ -163,7 +197,7 @@ function Card({
           <button
             type="button"
             data-testid="authorized-revoke"
-            title={control.note}
+            title={control.note ? withLocalTime(control.note, { timeZone }) : undefined}
             onClick={() => {
               setAsking(true);
               setError(null);
@@ -176,7 +210,7 @@ function Card({
       </div>
       {showRules && (
         <div id={rulesId} data-testid="authorized-rules" className="mt-1.5 border-t border-border-faint pt-1.5">
-          <div>{recordTimeSentence(record)}</div>
+          <div><TimeText text={recordTimeSentence(record)} /></div>
           {record.note && <div className="text-dim">Note: {record.note}</div>}
           {ofCampaign ? (
             <div>{CAMPAIGN_RECORD_NOTE}</div>
@@ -210,9 +244,7 @@ function Card({
             {control.note}
           </div>
           {error && (
-            <div role="alert" className="text-danger">
-              {error}
-            </div>
+            <PressError alert text={error} className="text-danger" />
           )}
           <div className="flex gap-2">
             <button
@@ -238,19 +270,32 @@ function Card({
   );
 }
 
-export function AuthorizedActivityCards({ className = '' }: { className?: string }) {
+export function AuthorizedActivityCards({
+  className = '',
+  pageWindow,
+}: {
+  className?: string;
+  /** The window of the page. Without it the strip holds the active records
+   *  and the records that ended in the last 7 days. */
+  pageWindow?: CardsWindow;
+}) {
   const { toast } = useToast();
   const [rows, setRows] = useState<AuthorizedActivity[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const windowRef = useRef(pageWindow);
+  windowRef.current = pageWindow;
+  const windowKey = pageWindow?.key ?? '';
 
   const load = useCallback(() => {
-    getAuthorizedActivity()
+    getAuthorizedActivity(true, windowRef.current?.query())
       .then((answer) => {
         setRows(answer.rows);
         setFailed(false);
       })
       .catch(() => setFailed(true));
-  }, []);
+    // The key names the window: a new window reads again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [windowKey]);
 
   useEffect(() => {
     load();
@@ -280,6 +325,7 @@ export function AuthorizedActivityCards({ className = '' }: { className?: string
           <Card
             key={record.id}
             record={record}
+            pageWindow={pageWindow}
             onRevoked={(returned) => {
               toast({
                 tone: 'success',

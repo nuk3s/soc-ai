@@ -7,6 +7,7 @@ import { QualityCard } from '../QualityCard';
 import { Panel, PanelHeader } from '../Panel';
 import { lastBatchWords } from '../StatusJobsPanel';
 import { EmptyState, Freshness, LoadingInline, LoadingState } from '../States';
+import { ackPauseWords, openAckPause } from '../../lib/ackPause';
 import { demoBlocked, useDemo } from '../../lib/demo';
 import {
   type AutoTriageStatus,
@@ -26,10 +27,15 @@ import {
 } from '../../lib/api';
 import { PIPELINE_ERRORS_URL, livePipelineErrors } from '../../lib/investigationFilters';
 import { formatSkipReasons } from '../../lib/skipReasons';
+import { sweepLeftOutSentences } from '../../lib/sweepLeftOut';
 import { emitPreflightChanged } from '../../lib/systemState';
-import { absTime, agoWords, localTitle, rangeToSinceUntil } from '../../lib/timeRange';
+import { absTime, agoWords, localTitle } from '../../lib/timeRange';
+import { STATUS_DEFAULT_WINDOW, statusWindowOf, type StatusWindow } from '../../lib/statusWindow';
 import type { Me, PreflightDetail, PreflightRow, PreflightSummary } from '../../lib/types';
 import { useAsync } from '../../lib/useAsync';
+import { adminRead } from '../../lib/adminRead';
+import { TimeText } from '../TimeText';
+import { UtcWords } from '../UtcWords';
 
 // ---------------------------------------------------------------------------
 // The operator panels of the Status page.
@@ -92,7 +98,7 @@ function AutoTriageDegradedNote({ s }: { s: AutoTriageStatus }) {
           <>
             The sweep of{' '}
             <time dateTime={when} title={`${agoWords(when)}. ${localTitle(when)}`} data-testid="autotriage-degraded-time">
-              {absTime(when)}
+              <UtcWords text={absTime(when)} />
             </time>{' '}
             could not read the grid
           </>
@@ -105,6 +111,22 @@ function AutoTriageDegradedNote({ s }: { s: AutoTriageStatus }) {
   );
 }
 
+/** The open pause of automatic acknowledge, in the words of the jobs row.
+ *  The panel read no pause field, and stated a calm last batch beside a jobs
+ *  row that said "Failed" (walk 2026-12-12, state D). The chip takes the
+ *  colour of that row: a pause is a fault of the audit trail or of Security
+ *  Onion. */
+function AckPauseNote({ s }: { s: AutoTriageStatus }) {
+  const pause = openAckPause(s);
+  if (!pause) return null;
+  return (
+    <div data-testid="autotriage-ack-paused" className="mb-2">
+      <StateChip tone="threat">Automatic acknowledge paused</StateChip>
+      <div className="mt-1 text-body leading-[1.5] text-dim"><TimeText text={ackPauseWords(pause)} /></div>
+    </div>
+  );
+}
+
 function AutoTriagePanel({ s, loading }: { s: AutoTriageStatus | null; loading: boolean }) {
   if (!s) return loading ? <LoadingState label="Checking" /> : <EmptyState>No investigation activity.</EmptyState>;
   const done = s.hunted + s.skipped + s.failed;
@@ -112,6 +134,7 @@ function AutoTriagePanel({ s, loading }: { s: AutoTriageStatus | null; loading: 
   if (s.active) {
     return (
       <div className="px-4 py-3.5">
+        <AckPauseNote s={s} />
         {s.degraded && <AutoTriageDegradedNote s={s} />}
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
           <StateChip tone="info" pulse>
@@ -138,6 +161,7 @@ function AutoTriagePanel({ s, loading }: { s: AutoTriageStatus | null; loading: 
   if (s.degraded && s.total === 0) {
     return (
       <div className="px-4 py-3.5">
+        <AckPauseNote s={s} />
         <AutoTriageDegradedNote s={s} />
       </div>
     );
@@ -147,6 +171,7 @@ function AutoTriagePanel({ s, loading }: { s: AutoTriageStatus | null; loading: 
       {/* Half-blind but productive: the sweep really did investigate what it
           could reach, so the note goes ABOVE that record rather than erasing
           it, under-claiming real work is its own kind of wrong report. */}
+      <AckPauseNote s={s} />
       {s.degraded && <AutoTriageDegradedNote s={s} />}
       {s.finished_at ? (
         <>
@@ -161,13 +186,19 @@ function AutoTriagePanel({ s, loading }: { s: AutoTriageStatus | null; loading: 
             title={`${agoWords(s.finished_at)}. ${localTitle(s.finished_at)}`}
             data-testid="autotriage-last-batch-time"
           >
-            {absTime(s.finished_at)}
+            <UtcWords text={absTime(s.finished_at)} />
           </time>
           .
           {/* WHY were they skipped, the bare count told the analyst nothing. */}
           {s.skipped > 0 && formatSkipReasons(s.skipped_reasons) && (
             <div className="mt-1 text-meta text-faint">
               {formatSkipReasons(s.skipped_reasons)}
+            </div>
+          )}
+          {/* What the plan left out (review 3, Q11). */}
+          {sweepLeftOutSentences(s).length > 0 && (
+            <div data-testid="autotriage-left-out" className="mt-1 text-meta text-faint">
+              {sweepLeftOutSentences(s).join(' ')}
             </div>
           )}
         </>
@@ -252,7 +283,7 @@ function EnrichmentPanel({
  * "degraded, admin" being known and the detail read landing.
  *
  * Three states share the `!summary` slot: loading (no error yet), errored
- * (a persistently rejecting `getPreflight`), and, once a summary lands , 
+ * (a persistently rejecting `getPreflight`), and, once a summary lands ,
  * green or degraded. The errored state is distinct so a dead read reads as
  * "could not tell", not as a "Checking" that never resolves.
  *
@@ -290,7 +321,14 @@ function SetupHealthCard({
   const failing = summary?.failing ?? 0;
   const warned = summary?.warned ?? 0;
   const clean = failing === 0 && warned === 0;
-  const failingRows = detailRows.filter((r) => r.status === 'FAIL' || r.status === 'WARN');
+  // The failing checks lead, and each row carries the chip of its state. The
+  // card printed FAIL and WARN rows in one style and in the order of the
+  // server, under "2 checks failing · 6 warning" (walk 2026-12-12, state C).
+  // The order of the server holds inside each state.
+  const failingRows = [
+    ...detailRows.filter((r) => r.status === 'FAIL'),
+    ...detailRows.filter((r) => r.status === 'WARN'),
+  ];
   return (
     <Panel>
       <PanelHeader
@@ -340,8 +378,16 @@ function SetupHealthCard({
             // a long one.
             <div data-testid="setup-health-checks" className="gap-x-8 xl:columns-2">
               {failingRows.map((r) => (
-                <div key={r.name} className="max-w-[80ch] break-inside-avoid pt-2.5 text-body">
-                  <span className="font-semibold text-text-2">{r.name}</span>
+                <div
+                  key={r.name}
+                  data-testid="setup-health-row"
+                  data-status={r.status}
+                  className="max-w-[80ch] break-inside-avoid pt-2.5 text-body"
+                >
+                  <StateChip tone={r.status === 'FAIL' ? 'threat' : 'waits'} className="mr-1.5 align-middle">
+                    {r.status === 'FAIL' ? 'Failing' : 'Warning'}
+                  </StateChip>
+                  <span data-part="name" className="font-semibold text-text-2">{r.name}</span>
                   <span className="text-dim">: {withCode(r.detail)}</span>
                   {/* The repair holds long command lines, so it is closed
                       under its check: the card reads as a list of checks
@@ -385,10 +431,10 @@ function SetupHealthCard({
 }
 
 /** Text with each `backtick` span as code. The doctor writes a command in
- *  backticks, and the card showed the raw backticks (R1-D21). */
+ *  backticks, and the card showed the raw backticks (R1-D21). A time in the
+ *  other text has the local time in its tooltip. */
 function withCode(text: string): ReactNode {
   const parts = text.split(/`([^`]+)`/);
-  if (parts.length === 1) return text;
   return parts.map((part, i) =>
     i % 2 === 1 ? (
       // A command is data: neutral mono on the raised surface (system-8).
@@ -396,7 +442,7 @@ function withCode(text: string): ReactNode {
         {part}
       </code>
     ) : (
-      part
+      <TimeText key={i} text={part} />
     ),
   );
 }
@@ -423,8 +469,12 @@ const STATUS_POLL_MS = 300_000;
  * The six panels, each with its own read. `Setup health` leads: a failing
  * check is the first fact an operator needs.
  */
-export function OperatorPanels() {
+export function OperatorPanels({ window: given }: { window?: StatusWindow } = {}) {
   const demo = useDemo(); // read-only demo: the eval shows a note and sends no POST
+  // The window of the Status page: 30 days by default (bulk plan, decision
+  // 45). The failed investigations read it. A mount with no page window,
+  // such as a test, reads the default.
+  const win = given ?? statusWindowOf(STATUS_DEFAULT_WINDOW);
 
   // Setup health: the doctor checks. The role read is the only source of the
   // role. A failed read leaves `me` null, and the card then shows the summary
@@ -476,24 +526,30 @@ export function OperatorPanels() {
   // Auto-Investigate. The Alerts page shows the progress of an active
   // batch. This panel states the last batch, on the cadence of the page.
   const triage = useAsync(getAutoTriageStatus, [], { refetchInterval: STATUS_POLL_MS });
-  // The failed investigations of the last 30 days: the query of the list
+  // The failed investigations of the page window: the query of the list
   // that the link opens, so the count and the list state one number
   // (dogfood 2026-09-07, D2). A failed investigation is a fact of the
-  // system and no threat (usability study 2026-11-22, B9).
+  // system and no threat (usability study 2026-11-22, B9). The read takes
+  // the bounds at each call, so a poll moves a preset window with the clock.
+  // Each answer keeps the window that it read. The read keeps the last
+  // answer while the next read is in work, and the count of the old window
+  // stood beside the words of the new window (review of lane H 2026-12-15).
   const pipeErr = useAsync(
     async () => {
+      const asked = win;
       const page = await listInvestigations({
         verdict: ['pipeline_error'],
         errorState: 'live',
         clock: 'investigated',
-        ...rangeToSinceUntil('30d'),
+        ...asked.query(),
         limit: 500,
       });
-      return { rows: page.rows, total: page.total, partial: page.partial === true };
+      return { rows: page.rows, total: page.total, partial: page.partial === true, win: asked };
     },
-    [],
+    [win.window.key],
     { refetchInterval: STATUS_POLL_MS },
   );
+  const pipeWin = pipeErr.data?.win ?? win;
   const pipelineErrorRows = pipeErr.data?.rows ?? [];
   const pipelineErrors = livePipelineErrors(pipelineErrorRows).length;
   // The count is a floor when the page or the server cut the set.
@@ -502,7 +558,7 @@ export function OperatorPanels() {
 
   // Verdict quality: one point for each nightly eval.
   const [qualityReload, setQualityReload] = useState(0);
-  const quality = useAsync(getQualityTrend, [qualityReload], { refetchInterval: STATUS_POLL_MS });
+  const quality = useAsync(() => adminRead(getQualityTrend), [qualityReload], { refetchInterval: STATUS_POLL_MS });
   const [evalRunning, setEvalRunning] = useState(false);
   const [evalNote, setEvalNote] = useState<string | null>(null);
   // False after the page unmounts. The poll of the eval stops then.
@@ -546,9 +602,9 @@ export function OperatorPanels() {
       });
   };
 
-  const sources = useAsync(getDataSources, [], { refetchInterval: STATUS_POLL_MS });
+  const sources = useAsync(() => adminRead(getDataSources), [], { refetchInterval: STATUS_POLL_MS });
   // The two notes read admin routes. A 403 and a count of zero hide the note.
-  const tuning = useAsync(getDetectionTuningSummary, [], { refetchInterval: STATUS_POLL_MS });
+  const tuning = useAsync(() => adminRead(getDetectionTuningSummary), [], { refetchInterval: STATUS_POLL_MS });
   const dossier = useAsync(() => getDossierConflicts(1), [], { refetchInterval: STATUS_POLL_MS });
   const dossierPending = dossier.data?.pending ?? 0;
 
@@ -579,7 +635,7 @@ export function OperatorPanels() {
         {pipelineErrors > 0 && (
           <div data-testid="kpi-failed-investigations" className="px-4 pt-2.5 text-body text-text-2">
             <NavArrow
-              to={PIPELINE_ERRORS_URL}
+              to={`${PIPELINE_ERRORS_URL}&${pipeWin.linkParams}`}
               size="body"
               title={
                 pipelineErrorsTruncated
@@ -591,7 +647,7 @@ export function OperatorPanels() {
               {pipelineErrorsTruncated ? '+' : ''} failed investigation
               {pipelineErrors === 1 && !pipelineErrorsTruncated ? '' : 's'}
             </NavArrow>
-            <span className="text-faint"> · last 30 days</span>
+            <span data-testid="kpi-failed-investigations-window" className="text-faint"> · {pipeWin.window.label}</span>
           </div>
         )}
         <AutoTriagePanel s={triage.data} loading={triage.loading && !triage.data} />

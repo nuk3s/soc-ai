@@ -1,9 +1,11 @@
 import { Calendar, ChevronDown } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { absoluteTime } from '../lib/timeRange';
+import { absoluteTime, presetLabel } from '../lib/timeRange';
 import { Button } from './ui/Button';
 
 // Must match the backend's TIME_RANGES (alerts_query.py) so every preset resolves.
+// A page of the store can add `all` (no bounds) and `older:30d` (older than 30
+// days): usePageWindow sends the bounds of both.
 const DEFAULT_PRESETS = ['15m', '1h', '4h', '24h', '3d', '7d', '30d'];
 
 export interface CustomRange {
@@ -21,13 +23,15 @@ const UNIT_MS: Record<string, number> = { m: 60_000, h: 3_600_000, d: 86_400_000
  * browser zone, and a link can write an ISO time in UTC. Both read here as
  * the same instant, stated in UTC. Every page shows UTC, and the chip read
  * "Aug 20 00:00 EDT" beside a panel in UTC (walk 2026-11-23, Q11). An
- * unreadable value reads as itself. `timeZone` is for tests.
+ * unreadable value reads as itself. A bound out of the current year states
+ * its year: "Jan 1 2020 00:00 UTC". `timeZone` and `now` are for tests.
  */
-export function customBoundText(value: string, opts: { timeZone?: string } = {}): string {
+export function customBoundText(value: string, opts: { timeZone?: string; now?: number } = {}): string {
   if (!value) return '';
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return value;
   const parts = new Intl.DateTimeFormat('en-US', {
+    year: 'numeric',
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
@@ -38,7 +42,13 @@ export function customBoundText(value: string, opts: { timeZone?: string } = {})
   }).formatToParts(d);
   const get = (type: Intl.DateTimeFormatPartTypes): string =>
     parts.find((p) => p.type === type)?.value ?? '';
-  return `${get('month')} ${get('day')} ${get('hour')}:${get('minute')} ${get('timeZoneName')}`.trim();
+  // A bound out of the current year states its year. "Jan 1 00:00 UTC to
+  // Jan 2 00:00 UTC" stood for a window in 2020, and a link from the chat
+  // opened a window from 1970 (recheck of round 2, WALK-11).
+  const zone = opts.timeZone ?? 'UTC';
+  const thisYear = new Intl.DateTimeFormat('en-US', { year: 'numeric', timeZone: zone }).format(opts.now ?? Date.now());
+  const year = get('year') !== thisYear ? ` ${get('year')}` : '';
+  return `${get('month')} ${get('day')}${year} ${get('hour')}:${get('minute')} ${get('timeZoneName')}`.trim();
 }
 
 /**
@@ -105,7 +115,7 @@ function activeWindow(
   return { from: field(now - span), to: field(now) };
 }
 
-interface Props {
+export interface TimeRangeFilterProps {
   value: string; // a preset string, or 'custom'
   custom?: CustomRange | null;
   onChange: (value: string, range?: CustomRange) => void;
@@ -116,6 +126,22 @@ interface Props {
   utc?: boolean;
 }
 
+// The width of the custom range menu, the gap it keeps to the window edge,
+// and the room the narrow form leaves for the 64 px rail of the sidebar.
+const MENU_WIDTH = 300;
+const MENU_MARGIN = 8;
+const MENU_RAIL_ROOM = 88;
+
+/** The left offset of the custom range menu from the left edge of its
+ *  filter, in px, so the whole menu stays inside a window of `viewport` px.
+ *  A box with no width (no layout) keeps the menu at the left edge. */
+export function menuOffset(box: { left: number; width: number } | undefined, viewport: number): number {
+  if (!box || box.width <= 0) return 0;
+  const width = Math.min(MENU_WIDTH, viewport - MENU_RAIL_ROOM);
+  const pastRight = viewport - MENU_MARGIN - width - box.left;
+  return Math.max(MENU_MARGIN - box.left, Math.min(0, pastRight));
+}
+
 /**
  * Time-range filter: preset segments + a "Custom" range picker (from/to).
  * Reusable across any page with a date/time filter.
@@ -123,11 +149,19 @@ interface Props {
 /** One segment of the time range group: 30 px inside a frame of 32 px, the
  *  height of every control of a filter row (walk 3, 2026-12-06, shell-x3).
  *  Meta, weight 500. A focused segment rises over its neighbours, so the ring
- *  shows on all four sides. */
+ *  shows on all four sides. A label keeps one line: "older than 30d" wrapped
+ *  at 390 px and its second line met the border (final review F17). On a phone
+ *  the padding is 6 px, so the group stays inside a window of 390 px. */
 const SEGMENT =
-  'relative h-[30px] px-2.5 text-meta font-medium transition-colors duration-120 ease-out focus-visible:z-10';
+  'relative min-h-[30px] whitespace-nowrap px-1.5 text-meta sm:px-2.5 font-medium transition-colors duration-120 ease-out focus-visible:z-10';
 
-export function TimeRangeFilter({ value, custom, onChange, presets = DEFAULT_PRESETS, utc = false }: Props) {
+export function TimeRangeFilter({
+  value,
+  custom,
+  onChange,
+  presets = DEFAULT_PRESETS,
+  utc = false,
+}: TimeRangeFilterProps) {
   const field = utc ? utcFieldValue : pickerValue;
   const [open, setOpen] = useState(false);
   const [from, setFrom] = useState(() => (custom?.from ? field(custom.from) : ''));
@@ -138,6 +172,14 @@ export function TimeRangeFilter({ value, custom, onChange, presets = DEFAULT_PRE
   const utcReady = !!fromIso && !!toIso && fromIso < toIso;
   const isCustom = value === 'custom';
   const customButton = useRef<HTMLButtonElement>(null);
+  const wrapper = useRef<HTMLDivElement>(null);
+  // The place of the menu. It hung from the left edge of the filter at a
+  // fixed 300 px, so a filter at the right of a header put the menu and its
+  // Apply past the window (review M2, range R2C-06). The open press measures
+  // the filter and moves the menu left by the part that would pass the
+  // right edge of the window, but never past its left edge. The offset is
+  // in px from the left edge of the filter.
+  const [menuLeft, setMenuLeft] = useState(0);
 
   // Escape closes the popover and puts the focus back on its button. Only
   // the backdrop and Cancel closed it (review 2026-12-06, triage-x13). The
@@ -166,6 +208,7 @@ export function TimeRangeFilter({ value, custom, onChange, presets = DEFAULT_PRE
         setFrom(active.from);
         setTo(active.to);
       }
+      setMenuLeft(menuOffset(wrapper.current?.getBoundingClientRect(), window.innerWidth));
     }
     setOpen((o) => !o);
   };
@@ -183,13 +226,13 @@ export function TimeRangeFilter({ value, custom, onChange, presets = DEFAULT_PRE
   };
 
   return (
-    <div data-tour="time-filter" className="relative flex items-center">
+    <div ref={wrapper} data-tour="time-filter" className="relative flex min-w-0 max-w-full items-center">
       {/* No overflow-hidden on the group: it clipped the focus ring of a
           segment to its two sides (review 2026-12-06, round 4, triage-w15).
           The end segments round their own corners, so the fill of the
           selected segment stays inside the frame. A focused segment rises
           over its neighbours, so their fill does not cover its ring. */}
-      <div data-testid="time-segments" className="flex items-center rounded-control border border-border-2 bg-surface-1">
+      <div data-testid="time-segments" className="flex max-w-full flex-wrap items-center rounded-control border border-border-2 bg-surface-1 sm:flex-nowrap">
         {presets.map((t) => (
           // A segment of one control, not a Button: the group has one frame.
           // The words are no data, so they are sans (finding system-12).
@@ -204,7 +247,7 @@ export function TimeRangeFilter({ value, custom, onChange, presets = DEFAULT_PRE
               value === t ? 'bg-surface-3 text-text' : 'text-dim hover:text-text'
             }`}
           >
-            {t}
+            {presetLabel(t)}
           </button>
         ))}
         <button
@@ -220,11 +263,16 @@ export function TimeRangeFilter({ value, custom, onChange, presets = DEFAULT_PRE
               : undefined
           }
           type="button"
+          // On a phone the custom window takes a line of its own under the
+          // presets, and its text may wrap. In one line with the presets it
+          // ended up to 224 px past the right edge of the window.
           className={`${SEGMENT} flex items-center gap-1.5 rounded-r-control ${
-            isCustom || open ? 'bg-surface-3 text-text' : 'text-dim hover:text-text'
-          }`}
+            isCustom && custom
+              ? 'max-sm:w-full max-sm:whitespace-normal max-sm:rounded-b-control max-sm:rounded-tr-none max-sm:border-t max-sm:border-border-2 max-sm:py-1 max-sm:text-left '
+              : ''
+          }${isCustom || open ? 'bg-surface-3 text-text' : 'text-dim hover:text-text'}`}
         >
-          <Calendar size={12.5} />
+          <Calendar size={12.5} className="flex-none" />
           {isCustom && custom ? (
             <span className="font-mono text-meta">
               {customBoundText(custom.from)} <span className="text-faint">to</span>{' '}
@@ -240,8 +288,16 @@ export function TimeRangeFilter({ value, custom, onChange, presets = DEFAULT_PRE
 
       {open && (
         <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute left-0 top-[calc(100%+6px)] z-50 w-[300px] animate-fadeUp rounded-panel border border-border-2 bg-surface-1 p-3.5 shadow-[0_20px_54px_rgba(0,0,0,.55)]">
+          {/* The layer of an outside click, at the level of the other filter
+              menus. The bottom bar lies over it (components/SelectionBar). */}
+          <div className="fixed inset-0 z-[39]" onClick={() => setOpen(false)} />
+          {/* The width gives way on a narrow window, so the menu fits beside
+              the 64 px rail of the sidebar. */}
+          <div
+            data-testid="custom-range-menu"
+            style={{ left: menuLeft }}
+            className="absolute top-[calc(100%+6px)] z-50 w-[min(300px,calc(100vw-88px))] animate-fadeUp rounded-panel border border-border-2 bg-surface-1 p-3.5 shadow-[0_20px_54px_rgba(0,0,0,.55)]"
+          >
             <div className="mb-2.5 text-meta text-dim">Custom range</div>
             {utc ? (
               <>

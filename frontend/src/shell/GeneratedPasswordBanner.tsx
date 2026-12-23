@@ -1,6 +1,6 @@
 import { Key } from 'lucide-react';
 import { useRef, useState } from 'react';
-import { ChangePasswordModal } from './ChangePasswordModal';
+import { LazyChangePasswordModal } from './LazyChangePasswordModal';
 import { useSession } from './Session';
 import { Button } from '../components/ui/Button';
 
@@ -71,7 +71,7 @@ export function GeneratedPasswordBanner() {
         </div>
       )}
       {open && (
-        <ChangePasswordModal
+        <LazyChangePasswordModal
           open
           returnFocusRef={buttonRef}
           onClose={() => {

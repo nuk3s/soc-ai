@@ -13,6 +13,7 @@ from typing import Any
 
 from pydantic import SecretStr
 from soc_ai import doctor
+from soc_ai.api.agent_tools import collect_agent_tools
 from soc_ai.api.data_sources import (
     BLOCKLIST_FEED_FILES,
     blocklist_feed_files,
@@ -20,6 +21,7 @@ from soc_ai.api.data_sources import (
     local_feed_health,
 )
 from soc_ai.config import Settings
+from soc_ai.enrichment.feed_reload import FeedLoad
 
 _DEFAULT_SOURCES = ["urlhaus", "threatfox", "feodo", "tor", "internal_seed"]
 DASH = re.compile("[\u2013\u2014]")
@@ -373,3 +375,106 @@ def test_the_feed_names_match_the_doctor() -> None:
 
     assert doctor._BLOCKLIST_FEED_NAMES == BLOCKLIST_FEED_NAMES
     assert set(BLOCKLIST_FEED_NAMES) == set(BLOCKLIST_FEED_FILES)
+
+
+# ---------------------------------------------------------------------------
+# A feed that soc-ai did not load is not "Active" (walk of the held flows)
+# ---------------------------------------------------------------------------
+
+LOADED_AT = datetime(2026, 12, 21, 9, 30, tzinfo=UTC)
+
+
+def test_a_feed_that_did_not_load_reads_partial(tmp_path: Path) -> None:
+    """The row said Active for a fresh file that soc-ai did not load."""
+    _write_all_feeds(tmp_path)
+    s = _settings(tmp_path)
+    load = FeedLoad(
+        loaded_at=datetime.now(UTC),
+        counts={"urlhaus": 1, "feodo": 1, "tor": 2},
+        not_loaded={"threatfox": "unparsed", "internal_seed": "pending"},
+    )
+    bl = _source(collect_data_sources(s, feed_load=load), "blocklists")
+    assert bl.state == "partial"
+    assert "soc-ai did not load the feed threatfox, because its file does not parse." in bl.note
+    # The agent tool that looks in the feeds names the same gap.
+    tool = next(t for t in collect_agent_tools(s, feed_load=load) if t.name == "enrich_ip")
+    assert "soc-ai did not load the feed threatfox" in (tool.state_reason or "")
+    # Negative control: the same files with each feed loaded.
+    full = FeedLoad(loaded_at=load.loaded_at, counts={**load.counts, "threatfox": 3})
+    assert _source(collect_data_sources(s, feed_load=full), "blocklists").state == "active"
+
+
+def test_no_loaded_feed_reads_missing_and_gives_no_refresh_time(tmp_path: Path) -> None:
+    _write(tmp_path / "threatfox.json")
+    s = _settings(tmp_path, blocklist_sources=["threatfox"])
+    load = FeedLoad(loaded_at=LOADED_AT, not_loaded={"threatfox": "empty"})
+    bl = _source(collect_data_sources(s, feed_load=load), "blocklists")
+    assert bl.state == "missing"
+    assert bl.last_refreshed is None
+
+
+def test_a_failed_reload_reads_stale_with_the_time_of_the_load(tmp_path: Path) -> None:
+    _write_all_feeds(tmp_path)
+    s = _settings(tmp_path)
+    load = FeedLoad(
+        loaded_at=LOADED_AT,
+        counts={"urlhaus": 1, "threatfox": 1, "feodo": 1, "tor": 2},
+        failed_at=datetime.now(UTC),
+        failure="the new file of the feed threatfox does not parse",
+    )
+    bl = _source(collect_data_sources(s, feed_load=load), "blocklists")
+    assert bl.state == "stale"
+    assert (
+        "The last reload failed because the new file of the feed threatfox does not parse. "
+        "soc-ai uses the feeds of the earlier load."
+    ) in bl.note
+    assert bl.last_refreshed == LOADED_AT.isoformat()
+
+
+def test_a_failed_reload_of_the_seed_list_alone_reads_stale(tmp_path: Path) -> None:
+    """The row said Off and gave no failure when the seed list is the only source."""
+    _write(tmp_path / "internal_seed.yaml")
+    s = _settings(tmp_path, blocklist_sources=["internal_seed"])
+    load = FeedLoad(loaded_at=LOADED_AT, counts={"internal_seed": 1})
+    assert _source(collect_data_sources(s, feed_load=load), "blocklists").state == "off"
+    failed = FeedLoad(
+        loaded_at=LOADED_AT,
+        counts={"internal_seed": 1},
+        failed_at=datetime.now(UTC),
+        failure="the new file of the feed internal_seed does not parse",
+    )
+    bl = _source(collect_data_sources(s, feed_load=failed), "blocklists")
+    assert bl.state == "stale"
+    assert "the new file of the feed internal_seed does not parse" in bl.note
+    # A seed list that did not load at the start is still Missing.
+    broken = FeedLoad(loaded_at=LOADED_AT, not_loaded={"internal_seed": "unparsed"})
+    assert _source(collect_data_sources(s, feed_load=broken), "blocklists").state == "missing"
+
+
+def test_the_routes_read_the_feed_load_of_the_app(
+    tmp_path: Path, settings_kratos: Settings
+) -> None:
+    """The console reads the row after a start with a file that does not parse."""
+    from unittest.mock import AsyncMock, patch
+
+    from fastapi.testclient import TestClient
+    from soc_ai.main import create_app
+
+    s = settings_kratos
+    s.blocklist_data_dir = tmp_path / "feeds"
+    s.blocklist_sources = ["threatfox", "tor"]
+    s.blocklist_data_dir.mkdir()
+    (s.blocklist_data_dir / "threatfox.json").write_text("{broken", encoding="utf-8")
+    (s.blocklist_data_dir / "tor_exits.txt").write_text("198.51.100.1\n", encoding="utf-8")
+    with (
+        patch("soc_ai.so_client.elastic.AsyncElasticsearch", return_value=AsyncMock()),
+        patch("soc_ai.main.make_auth", return_value=AsyncMock()),
+        patch("soc_ai.main.get_settings", return_value=s),
+        TestClient(create_app()) as client,
+    ):
+        sources = client.get("/api/v1/config/data-sources").json()["sources"]
+        tools = client.get("/api/v1/config/agent-tools").json()["tools"]
+    row = next(r for r in sources if r["id"] == "blocklists")
+    assert row["state"] == "partial"
+    tool = next(t for t in tools if t["name"] == "enrich_ip")
+    assert "soc-ai did not load the feed threatfox" in tool["state_reason"]

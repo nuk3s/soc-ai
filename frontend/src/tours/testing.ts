@@ -21,9 +21,9 @@ export function missingAnchors(tour: Tour, root: ParentNode = document): string[
 }
 
 /**
- * Let a tour start by itself in this test.
+ * Let the first-visit card show by itself in this test.
  *
- * Under vitest no tour starts by itself (autoStart.ts), and happy-dom also
+ * Under vitest the card does not show (autoStart.ts), and happy-dom also
  * reports navigator.webdriver as true. This helper lifts both, so a trigger
  * test sees the console the way an operator sees it. Call
  * resetTourAutoStartForTests() in afterEach.

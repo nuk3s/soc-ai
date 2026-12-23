@@ -154,7 +154,7 @@ describe('the order of the investigation page', () => {
   // block stands before that button. The block keeps its place.
   it.each(['page', 'drawer'] as const)('states a differing verdict before the first write button in the %s', (layout) => {
     mount(fpBesideTp, layout);
-    const ack = screen.getByRole('button', { name: 'Acknowledge' });
+    const ack = screen.getByRole('button', { name: 'Acknowledge rule · alert count not known' });
     const warning = screen.getByTestId('related-verdicts-warning');
     expect(warning).toHaveTextContent('The verdicts on this activity differ: true positive, false positive.');
     expect(follows(warning, ack)).toBe(true);
@@ -185,7 +185,7 @@ describe('the order of the investigation page', () => {
       },
     } as unknown as Inv;
     mount(agree, layout);
-    expect(screen.getByRole('button', { name: 'Acknowledge' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Acknowledge rule · alert count not known' })).toBeInTheDocument();
     expect(screen.queryByTestId('related-verdicts-warning')).toBeNull();
     expect(screen.getByTestId('related-verdicts')).toHaveAttribute('data-tone', 'neutral');
   });
@@ -194,7 +194,7 @@ describe('the order of the investigation page', () => {
   // the block itself follows the verdict card.
   it('states nothing before an empty decision', () => {
     mount({ ...fpBesideTp, verdict: 'needs_more_info', openQuestions: [] } as unknown as Inv);
-    expect(screen.queryByRole('button', { name: 'Acknowledge' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Acknowledge rule · alert count not known' })).toBeNull();
     expect(screen.queryByTestId('related-verdicts-warning')).toBeNull();
     expect(screen.getByTestId('related-verdicts-differ')).toBeInTheDocument();
   });

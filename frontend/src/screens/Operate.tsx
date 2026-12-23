@@ -8,6 +8,10 @@ import { NavArrow } from '../components/ui/NavArrow';
 import { PageHeader } from '../components/ui/PageHeader';
 import { pageFrame } from '../components/ui/PageFrame';
 import { usePageScroll } from '../lib/pageScroll';
+import { STATUS_DEFAULT_WINDOW, statusWindowOf } from '../lib/statusWindow';
+import { usePageWindow } from '../lib/usePageWindow';
+import { TimeRangeFilter } from '../components/TimeRangeFilter';
+import { useMemo } from 'react';
 
 // ---------------------------------------------------------------------------
 // Operate — the hub for the operator's loop, as opposed to the analyst's
@@ -111,6 +115,17 @@ export function Operate() {
   // The place of the page on Back (seams Y6). The panels read their own
   // data, and the hook tries again while the page grows.
   const pageScrollRef = usePageScroll(true);
+  // The time filter of the page: 30 days by default (bulk plan, decision
+  // 45). It scopes the failed investigations and the escalations that wait
+  // on an answer. The other panels state a state of now, or the window of
+  // their own read.
+  const page = usePageWindow(STATUS_DEFAULT_WINDOW, { allTime: true });
+  const customKey = page.custom ? `${page.custom.from}|${page.custom.to}` : '';
+  const win = useMemo(
+    () => statusWindowOf(page.range, page.custom ?? null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [page.range, customKey],
+  );
   return (
     // The frame of every list page (PageFrame): the h1 stands at the y of
     // the other list pages and of the skeleton of the page (review
@@ -124,7 +139,12 @@ export function Operate() {
         tour="status-header"
         testId="status-header"
         sentence="The state of the grid, the model gateway and the automatic work."
-      />
+        actions={<TimeRangeFilter {...page.filterProps} />}
+      >
+        <p data-testid="status-window-scope" className="-mt-2 text-meta text-faint">
+          {`The time filter sets the window of the failed investigations and the escalations: ${win.phrase}. The other panels state their own window.`}
+        </p>
+      </PageHeader>
 
       <div className="grid gap-6 md:grid-cols-2">
         {/* First, because every job below needs them: is the grid up, and
@@ -139,7 +159,7 @@ export function Operate() {
             then Auto-Investigate, Verdict quality and Enrichment posture
             (design refresh 2026-11-22). Status is the one source of system
             state. */}
-        <OperatorPanels />
+        <OperatorPanels window={win} />
         <div data-tour="status-jobs" className="md:col-span-2">
           <StatusJobsPanel />
         </div>
@@ -152,7 +172,7 @@ export function Operate() {
             alert that cannot be escalated, which is a live operational fact
             and not an orientation link. */}
         <div data-tour="status-escalations" className="md:col-span-2">
-          <EscalationLedgerPanel />
+          <EscalationLedgerPanel window={win} />
         </div>
         {/* The three links to Settings stand in one panel, one row each.
             Three panels of one sentence and one link each read as stubs

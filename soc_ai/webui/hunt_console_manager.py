@@ -20,7 +20,8 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
-from soc_ai.agent.chat_agent import CHAT_SYSTEM_PROMPT
+from soc_ai.agent.chat_agent import HUNT_CHAT_SYSTEM_PROMPT
+from soc_ai.agent.egress_guard import report_host_identifiers
 from soc_ai.api.deps import ctx_from_state
 from soc_ai.api.hunt_runner import hunt_recorded_run
 from soc_ai.api.runner import CancelToken
@@ -29,15 +30,20 @@ from soc_ai.demo.guard import is_demo
 from soc_ai.dossier.prompt import host_dossier_prompt_block, internal_ips_in_text
 from soc_ai.store import hunts as hunt_svc
 from soc_ai.webui.chat_turn import (
+    ChatActions,
     ChatTaskManager,
     ChatTurnSpec,
+    ThreadTurn,
     TurnInputs,
+    earlier_egress_labels,
+    meta_egress_labels,
     run_chat_turn,
-    split_history,
+    split_thread,
 )
 
 if TYPE_CHECKING:
     from soc_ai.hunting.earlier import EarlierConclusions
+    from soc_ai.webui.inproc import Caller
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -291,9 +297,15 @@ def get_manager(state: Any) -> HuntConsoleManager:
 #   so naming a host correctly comes back grounded, not caveated);
 # * the thread is stored as ``hunt_events`` keyed by the hunt id, so ``finish``
 #   and ``set_progress`` route through ``hunt_svc``;
-# * there is NO proposal tool — a hunt never acks/escalates and a follow-up is
-#   not itself a sweep — so the engine's default read-only agent (no
-#   ``propose_verdict``, no ``propose_hunt``) is exactly right.
+# * there is no ``propose_verdict`` and no ``propose_hunt`` — a hunt has no
+#   verdict, and a follow-up is not itself a sweep — so the engine's default
+#   chat agent is right. Its prompt is HUNT_CHAT_SYSTEM_PROMPT: the shared
+#   CHAT_SYSTEM_PROMPT told the model it discussed ONE alert and could call
+#   propose_verdict, a tool this chat never had;
+# * with a caller the engine adds the chat actions, as on every other chat
+#   (:class:`~soc_ai.webui.chat_turn.ChatActions`): the store tools of the
+#   chat and the cards. The own turns of the gate are the caller's own earlier
+#   messages, read off ``payload["author"]`` of each chat event.
 
 
 def _hunt_chat_seed_context(hunt: Any) -> str:
@@ -305,6 +317,11 @@ def _hunt_chat_seed_context(hunt: Any) -> str:
     """
     report = hunt.report if isinstance(hunt.report, dict) else {}
     lines = [f"Hunt objective: {hunt.objective}"]
+    hunt_id = getattr(hunt, "id", None)
+    if hunt_id:
+        # The model names this hunt by its id in a proposal (dogfood
+        # 2026-12-15: "Archive this hunt" sent no id, and no card came).
+        lines.append(f"The id of this hunt is {hunt_id}.")
     narrative = hunt.narrative or report.get("narrative")
     if narrative:
         lines.append(f"Hunt narrative: {narrative}")
@@ -380,10 +397,25 @@ class HuntChatManager(ChatTaskManager):
     table the host/dashboard chats share.
     """
 
-    def start(self, state: Any, *, hunt_id: str, assistant_event_id: int) -> None:
+    def start(
+        self,
+        state: Any,
+        *,
+        hunt_id: str,
+        assistant_event_id: int,
+        caller: Caller | None = None,
+        app: Any = None,
+        question_id: int | None = None,
+    ) -> None:
+        """Spawn the turn. ``caller`` is the operator of the POST, ``app`` the ASGI app.
+
+        ``question_id`` is the user event that the POST wrote: the question of the turn.
+        """
         self.spawn(
             row_id=assistant_event_id,
-            runner=_run_turn(state, hunt_id, assistant_event_id),
+            runner=_run_turn(
+                state, hunt_id, assistant_event_id, caller=caller, app=app, question_id=question_id
+            ),
             backstop=lambda: _hunt_chat_resolve_if_pending(state, assistant_event_id),
         )
 
@@ -395,7 +427,7 @@ def get_chat_manager(state: Any) -> HuntChatManager:
     return getattr(state, _CHAT_STATE_ATTR)  # type: ignore[no-any-return]
 
 
-def demo_chat_reply(state: Any, hunt_id: str) -> str:
+def demo_chat_reply(state: Any, hunt_id: str, question: str = "") -> str:
     """The demo's scripted answer for this hunt's follow-up chat.
 
     Public because the ROUTE serves it: on the public demo
@@ -410,21 +442,70 @@ def demo_chat_reply(state: Any, hunt_id: str) -> str:
     hunt chat says, so there is ONE answer per surface instead of two that can
     drift. The import runs route → manager; the reverse would be a cycle.
     """
-    return canned_reply(getattr(state, "demo_fixtures", None), "hunt", hunt_id)
+    return canned_reply(getattr(state, "demo_fixtures", None), "hunt", hunt_id, question)
 
 
-async def _run_turn(state: Any, hunt_id: str, assistant_event_id: int) -> None:
+async def _run_turn(
+    state: Any,
+    hunt_id: str,
+    assistant_event_id: int,
+    *,
+    caller: Caller | None = None,
+    app: Any = None,
+    question_id: int | None = None,
+) -> None:
     """Run one hunt-chat follow-up turn through the shared engine."""
-    await run_chat_turn(state, _hunt_chat_spec(state, hunt_id, assistant_event_id))
+    await run_chat_turn(
+        state,
+        _hunt_chat_spec(
+            state, hunt_id, assistant_event_id, caller=caller, app=app, question_id=question_id
+        ),
+    )
 
 
-def _hunt_chat_spec(state: Any, hunt_id: str, assistant_event_id: int) -> ChatTurnSpec:
+def hunt_thread_turns(events: list[Any]) -> list[ThreadTurn]:
+    """The completed chat events of a hunt as thread turns, with the author of each.
+
+    The hunt route writes the author into the payload of a user event
+    (``payload["author"]``). An event from before that has none.
+    """
+    out: list[ThreadTurn] = []
+    for ev in events:
+        payload = ev.payload or {}
+        content = str(payload.get("content") or "")
+        if payload.get("status") != "done" or not content:
+            continue
+        role = "user" if ev.kind == hunt_svc.CHAT_USER else "assistant"
+        author = payload.get("author") if role == "user" else None
+        out.append(
+            ThreadTurn(
+                role,
+                content,
+                author if isinstance(author, str) else None,
+                int(ev.id),
+                meta_egress_labels(payload.get("meta")),
+            )
+        )
+    return out
+
+
+def _hunt_chat_spec(
+    state: Any,
+    hunt_id: str,
+    assistant_event_id: int,
+    *,
+    caller: Caller | None = None,
+    app: Any = None,
+    question_id: int | None = None,
+) -> ChatTurnSpec:
     """Bind the shared turn engine to ONE completed hunt's follow-up thread.
 
-    Read-only Q&A anchored on a HuntReport instead of an alert, stored as
-    ``hunt_events``. No proposal tool (a hunt never acks/escalates, and a
-    follow-up is not itself a sweep), so ``build_agent`` and ``finalize_meta``
-    stay unset — the engine's default read-only agent is exactly right.
+    Q&A anchored on a HuntReport instead of an alert, stored as
+    ``hunt_events``, with its own prompt (HUNT_CHAT_SYSTEM_PROMPT). There is
+    no verdict and no hunt proposal, so ``build_agent`` and ``finalize_meta``
+    stay unset: the engine's default chat agent is right. With a ``caller``
+    the engine adds the chat actions and puts their cards in the meta, as on
+    every other chat.
     """
 
     async def _finish(*, content: str, status: str, meta: dict[str, Any] | None) -> None:
@@ -451,11 +532,20 @@ def _hunt_chat_spec(state: Any, hunt_id: str, assistant_event_id: int) -> ChatTu
         ctx = ctx_from_state(state)
         async with state.db_sessionmaker() as db:
             loaded = await hunt_svc.get_with_events(db, hunt_id)
-            history = await hunt_svc.chat_history_for_agent(db, hunt_id)
+            if caller is None:
+                turns = [
+                    ThreadTurn(r, c) for r, c in await hunt_svc.chat_history_for_agent(db, hunt_id)
+                ]
+            else:
+                turns = hunt_thread_turns(await hunt_svc.list_chat_messages(db, hunt_id))
         if loaded is None:
             raise RuntimeError("hunt not found")
         hunt, _events = loaded
-        question, prior = split_history(history)
+        question, prior, own_turns = split_thread(
+            turns,
+            author=caller.username if caller is not None else None,
+            question_id=question_id if caller is not None else None,
+        )
         # RAW seed — the engine folds it into the system prompt and sanitizes the
         # whole string at the egress boundary, and grades the answer against it.
         seed_context = await _hunt_chat_seed_block(ctx, hunt)
@@ -464,12 +554,30 @@ def _hunt_chat_spec(state: Any, hunt_id: str, assistant_event_id: int) -> ChatTu
             seed_context=seed_context,
             question=question,
             prior=prior,
-            system_prompt=CHAT_SYSTEM_PROMPT,
+            egress_labels=earlier_egress_labels(turns),
+            # The seed names the hosts of each finding in prose. The guard
+            # learns them from the stored report first (finding N3 of the
+            # recheck).
+            egress_seed=report_host_identifiers(hunt.report),
+            system_prompt=HUNT_CHAT_SYSTEM_PROMPT,
             # Telemetry-first OQL examples: a hunt follow-up slices datasets, it
             # does not pivot from an alert.
             oql_flavor="hunt",
             # The engine appends the dataset inventory (default True): the seed
             # does not already carry it.
+            actions=(
+                ChatActions(
+                    caller=caller,
+                    app=app,
+                    scope_kind="hunt",
+                    scope_key=hunt_id,
+                    surface="hunt",
+                    thread_ref=hunt_id,
+                    own_turns=own_turns,
+                )
+                if caller is not None
+                else None
+            ),
         )
 
     return ChatTurnSpec(

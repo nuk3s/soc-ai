@@ -73,7 +73,7 @@ export function SeverityTag({
   );
 }
 
-// ---- soc·ai verdict pill ---------------------------------------------------
+// ---- soc-ai verdict pill ---------------------------------------------------
 interface VerdictPillProps {
   verdict: Verdict;
   conf?: number | null;
@@ -245,18 +245,19 @@ export function HuntKindBadge({ kind }: { kind: HuntKind }) {
 }
 
 // ---- recorded-run chip (demo mode) ------------------------------------------
-// Labels a verdict as a RECORDED real run being replayed. Purely presentational
+// Labels a page as a recording that the demo replays. `type` names the object
+// of the page: a hunt page read "recorded investigation". Purely presentational
 // — callers gate on useDemo() so it can never leak into a real deployment.
-export function RecordedRunChip() {
+export function RecordedRunChip({ type }: { type: 'investigation' | 'hunt' }) {
   return (
     <StateChip
       tone="neutral"
       className="whitespace-nowrap"
-      title="soc-ai ran this investigation earlier and recorded it. You are replaying the recording."
+      title={`soc-ai ran this ${type} earlier and recorded it. You are replaying the recording.`}
     >
       <span className="inline-flex items-center gap-1">
         <Disc size={11} strokeWidth={2.25} aria-hidden />
-        recorded investigation
+        {`recorded ${type}`}
       </span>
     </StateChip>
   );

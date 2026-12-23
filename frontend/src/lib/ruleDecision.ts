@@ -14,13 +14,14 @@ import {
   ruleDecisionHref,
   ruleKeyOf,
   type RuleDecisionDay,
+  type RuleDecisionDetail,
   type RuleDecisionGroup,
   type RuleDecisionGroupName,
   type RuleDecisionListEntry,
   type RuleDecisionPlan,
   type RuleDecisionSample,
 } from './api';
-import { utcStamp } from './timeRange';
+import { localInput, utcStamp } from './timeRange';
 
 /** One rule that the command palette can open. */
 export interface RuleTarget {
@@ -127,15 +128,21 @@ export const RULE_GROUP_EMPTY: Record<RuleDecisionGroupName, string> = {
 
 /** The label of a hold reason when the server sends no label. The server
  *  gives the label of each reason. The console keeps these for a sample whose
- *  reason the group does not list. */
+ *  reason the group does not list. The words of the blocklist and flow holds,
+ *  and of the unread earlier investigations, are the words of the server
+ *  (HOLD_LABELS in soc_ai/webui/rule_decisions.py). */
 const REASON_WORDS: Record<string, string> = {
   high_stakes: 'The rule is high stakes',
   below_threshold: 'The confidence is under the limit',
   no_investigation: 'The investigation retrieved no evidence',
   uncited: 'The report cites no evidence',
+  ioc_hit: 'An indicator of the alert matched a blocklist or a MISP event',
+  ioc_unread: 'soc-ai could not read the blocklist and MISP results of the alert',
+  flow_unread: 'soc-ai could not read the records of the flow of the alert. Investigate the alert again',
   oracle_dissent: 'The Oracle disagrees with the verdict',
+  oracle_other_verdict: 'The Oracle gave a verdict that is not a false positive',
   earlier_true_positive: 'An earlier investigation of the alert is a true positive',
-  earlier_runs_unread: 'soc-ai did not read the earlier investigations of the alert',
+  earlier_runs_unread: 'soc-ai could not read the earlier investigations of the alert',
   auto_ack_failed: 'The automatic acknowledge failed',
   auto_ack_off: 'The automatic acknowledge is off',
 };
@@ -149,6 +156,23 @@ export function reasonLabel(code: string | null | undefined, groups: readonly Ru
     if (found?.label) return found.label;
   }
   return REASON_WORDS[code] ?? code;
+}
+
+const HOUR_MS = 3_600_000;
+
+/** The Alerts page on one held alert, in the hour before and after its
+ *  event. Null with no event time, and for an id that cannot sit in the
+ *  quoted clause. */
+export function heldAlertHref(alertId: string, eventAt: string | null): string | null {
+  const at = eventAt ? Date.parse(eventAt) : NaN;
+  if (!Number.isFinite(at) || !/^[^"\\\s]+$/.test(alertId)) return null;
+  const p = new URLSearchParams();
+  p.set('range', 'custom');
+  p.set('from', localInput(at - HOUR_MS));
+  p.set('to', localInput(at + HOUR_MS));
+  p.set('hide_acked', 'false');
+  p.set('q', `_id:"${alertId}"`);
+  return `/alerts?${p}`;
 }
 
 /** A count of machines: the server sends a number, or the list itself. */
@@ -336,6 +360,53 @@ export function planFor(
   );
 }
 
+/** The way out of a rule whose every choice acknowledges no alert. The rule
+ *  waited in Needs you, and its page offered no way to finish it (review 2
+ *  B3). */
+export const RULE_WAY_OUT =
+  'No choice on this page acknowledges an alert. Open an investigation of this rule and change its verdict, or archive the investigation.';
+
+/** The same way out when a feed hit holds alerts open. The words of the server
+ *  follow it, and they name the Alerts page. */
+export const RULE_NO_WRITE = 'No choice on this page acknowledges an alert.';
+
+/** The false positives that each choice of the bar takes, by group. `tp` marks
+ *  the ones on the machines of a true positive. */
+export interface OpenCounts {
+  confident: number;
+  weak: number;
+  tpConfident: number;
+  tpWeak: number;
+}
+
+/** The counts of the choices. No decision takes a false positive that a feed
+ *  lists, so with such an alert the counts come from the plans. The counts of
+ *  the groups hold the listed ones too, and the check box then offered a false
+ *  positive that the press leaves out. */
+export function openCounts(d: RuleDecisionDetail): OpenCounts {
+  const tpConfident = Math.min(d.confident.count, d.truePositivePairs?.confident ?? 0);
+  const tpWeak = Math.min(d.weak.count, d.truePositivePairs?.weak ?? 0);
+  const stored = {
+    confident: d.confident.count - tpConfident,
+    weak: d.weak.count - tpWeak,
+    tpConfident,
+    tpWeak,
+  };
+  if (!d.planKnown || !(d.plans ?? []).some((p) => (p.heldFeed ?? 0) > 0)) return stored;
+  const taken = (weak: boolean, tp: boolean) => planFor(d.plans, weak, tp)?.investigations;
+  const confident = taken(false, false);
+  const every = taken(true, false);
+  if (confident === undefined || every === undefined) return stored;
+  const onPairs = (taken(false, true) ?? confident) - confident;
+  const everyOnPairs = (taken(true, true) ?? every) - every;
+  return {
+    confident,
+    weak: Math.max(0, every - confident),
+    tpConfident: Math.max(0, onPairs),
+    tpWeak: Math.max(0, everyOnPairs - onPairs),
+  };
+}
+
 /** The open false positives on the machines of a true positive, and what the
  *  main button does with them. */
 export function truePositivePairsWords(n: number): string {
@@ -419,11 +490,13 @@ export function standingLabel(days?: number | null): string {
   return `Acknowledge for ${standingTerm(days)}`;
 }
 
-/** What the second choice writes, and what stays guarded. */
+/** What the second choice writes, and what stays guarded. With no investigation
+ *  to take, the decision acknowledges no alert now. */
 export function standingWrites(n: number, days?: number | null): string {
-  const what = n === 1 ? '1 investigation' : `${n.toLocaleString()} investigations`;
+  const what =
+    n === 0 ? 'no alert' : `the alerts of ${n === 1 ? '1 investigation' : `${n.toLocaleString()} investigations`}`;
   return (
-    `Writes: soc-ai acknowledges the alerts of ${what} now. For ${standingTerm(days)}, soc-ai also acknowledges each later ` +
+    `Writes: soc-ai acknowledges ${what} now. For ${standingTerm(days)}, soc-ai also acknowledges each later ` +
     'false positive of this rule. A later verdict with weak evidence still waits for you. ' +
     'A true positive verdict on the rule ends the decision.'
   );
@@ -475,6 +548,16 @@ export function tuneRule(name: string, kind?: string | null): { href: string; ti
   if (kind === 'unnamed' || !name.trim()) return { href: '/config#detection-tuning', title: 'Open Detection tuning' };
   return { href: ruleDecisionHref(ruleKeyOf(name)), title: 'Open the rule decision' };
 }
+
+/** The words of the rule link of an Alerts row. A true positive row reads
+ *  "Rule": "Tune rule" asked to tune a rule that caught a threat (review
+ *  D6). Each other row reads "Tune rule". */
+export function ruleLinkLabel(verdict: string | null | undefined): string {
+  return verdict === 'true_positive' ? 'Rule' : 'Tune rule';
+}
+
+/** The hover of the rule link of a true positive row. */
+export const RULE_LINK_TP_TITLE = 'Open the page of the rule. A true positive of this rule stands.';
 
 /** What a mute does. Every surface of a mute reads this sentence. */
 export const MUTE_ABOUT = 'Mute hides the alerts of this rule in soc-ai. Mute writes nothing to Security Onion.';
@@ -573,12 +656,58 @@ export function endCauseWords(cause: string | null | undefined): string | null {
       return 'An analyst ended it.';
     case 'true_positive':
       return 'A true positive verdict on the rule ended it.';
+    case 'undone':
+      // The Undo of the bulk Dismiss that left the rule open (dogfood round 2, U-7).
+      return 'The Undo of the bulk press ended it.';
     default:
       return cause;
   }
 }
 
 /** One record of the history of the rule, in words. */
+/** The words of a group of the reason filter of a decision. */
+const GROUP_WORDS: Record<string, string> = {
+  confident: 'Checked evidence',
+  weak: 'Weak evidence',
+};
+
+/** The window of an acknowledge from a bulk press, in one or two sentences:
+ *  "It took the false positives with an event time from 2026-12-01 00:00 UTC
+ *  to 2026-12-08 00:00 UTC. It took only these hold reasons: Weak evidence."
+ *  Empty for a decision on the whole rule. */
+export function decisionWindowWords(r: { since?: string | null; until?: string | null; reasons?: readonly string[] }): string {
+  const parts: string[] = [];
+  if (r.since && r.until) {
+    parts.push(`It took the false positives with an event time from ${utcStamp(r.since)} to ${utcStamp(r.until)}.`);
+  } else if (r.since) {
+    parts.push(`It took the false positives with an event time from ${utcStamp(r.since)} on.`);
+  } else if (r.until) {
+    parts.push(`It took the false positives with an event time up to ${utcStamp(r.until)}.`);
+  }
+  const reasons = (r.reasons ?? []).filter(Boolean);
+  if (reasons.length > 0) {
+    const words = reasons.map((code) => GROUP_WORDS[code] ?? REASON_WORDS[code] ?? code);
+    parts.push(`It took only these hold reasons: ${words.join('; ')}.`);
+  }
+  return parts.join(' ');
+}
+
+/** The alerts that a decision on record left open for a feed hit. Empty for none. */
+function leftForFeedWords(n: number | null | undefined): string {
+  if (!n) return '';
+  return n === 1
+    ? ' It left 1 alert open, because a blocklist or a MISP event lists an indicator of the alert.'
+    : ` It left ${n.toLocaleString()} alerts open, because a blocklist or a MISP event lists an indicator of each one.`;
+}
+
+/** The open alerts that a decision on record did not count. Empty for none. */
+function leftNotCountedWords(n: number | null | undefined): string {
+  if (!n) return '';
+  return n === 1
+    ? ' It left 1 more alert open, because the button did not count it.'
+    : ` It left ${n.toLocaleString()} more alerts open, because the button did not count them.`;
+}
+
 export function historyWords(r: {
   decision: string;
   by: string;
@@ -588,6 +717,11 @@ export function historyWords(r: {
   failed: number | null;
   endedAt: string | null;
   endCause: string | null;
+  since?: string | null;
+  until?: string | null;
+  reasons?: readonly string[];
+  heldFeed?: number;
+  notCounted?: number;
 }): string {
   const cause = endCauseWords(r.endCause);
   const ended = r.endedAt ? ` It ended at ${utcStamp(r.endedAt)}.${cause ? ` ${cause}` : ''}` : '';
@@ -603,12 +737,32 @@ export function historyWords(r: {
     // The decision acknowledged nothing: the record states no count of alerts.
     return `${r.by} left the rule open at ${utcStamp(r.at)}. soc-ai wrote nothing to Security Onion.${ended}`;
   }
+  const window = r.decision === 'acknowledge' ? decisionWindowWords(r) : '';
+  // A failed decision states the failed try first. The line read "admin
+  // acknowledged the false positives", then "The decision failed" and "0
+  // failed" together (recheck of round 2, WALK-14). A count of failed writes
+  // shows only when one failed.
+  if (r.state === 'failed') {
+    const tried =
+      r.decision === 'standing'
+        ? `${r.by} tried to make a standing decision at ${utcStamp(r.at)}.`
+        : `${r.by} tried to acknowledge the false positives at ${utcStamp(r.at)}.`;
+    const alerts = r.alerts ?? 0;
+    const failed = r.failed ?? 0;
+    const counts =
+      `Acknowledged ${alerts.toLocaleString()} ${plural(alerts, 'alert', 'alerts')}.` +
+      (failed > 0 ? ` ${failed.toLocaleString()} ${plural(failed, 'write', 'writes')} failed.` : '');
+    return `${tried} The try failed.${window ? ` ${window}` : ''} ${counts} Press a button to try again.${ended}`;
+  }
   const what =
     r.decision === 'standing'
       ? `${r.by} made a standing decision at ${utcStamp(r.at)}.`
       : `${r.by} acknowledged the false positives at ${utcStamp(r.at)}.`;
-  const result = r.state === 'acknowledging' ? progressWords(r.alerts) : resultWords(r);
-  return `${what} ${result}${ended}`;
+  const result =
+    r.state === 'acknowledging'
+      ? progressWords(r.alerts)
+      : `${resultWords(r)}${leftNotCountedWords(r.notCounted)}${leftForFeedWords(r.heldFeed)}`;
+  return `${what}${window ? ` ${window}` : ''} ${result}${ended}`;
 }
 
 /** The count of the muted rules that the Alerts list hides (w9). */

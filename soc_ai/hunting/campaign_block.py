@@ -154,6 +154,9 @@ class CampaignBlock:
     run_ids: frozenset[str] = frozenset()
     lead_ids: frozenset[int] = frozenset()
     confirmed: tuple[Confirmed, ...] = ()
+    # The names and addresses of the machines that the text names. The egress
+    # guard learns them before it reads the text (finding N3 of the recheck).
+    machine_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -357,6 +360,12 @@ async def _blocks(db: Any, scope: Scope, hours: int, now: datetime) -> tuple[Cam
                 run_ids=frozenset(run_id for run_id, _at, _kind in held),
                 lead_ids=frozenset(lead for lead, cid in leads.items() if cid == row.id),
                 confirmed=await _confirmed(db, row, facts, held, cutoff),
+                machine_names=tuple(
+                    v
+                    for m in facts.machines
+                    for v in (m.name, *m.addresses)
+                    if isinstance(v, str) and v
+                ),
             )
         )
     return tuple(out)

@@ -111,20 +111,25 @@ const TP_SCOPE = 'whose alert names it as source, destination or host';
 
 /** The sentences that answer "should I worry", strongest first. Empty when
  *  nothing is known: the page says that in its own line. */
-export function worryLines(data: EntityDetail): string[] {
+export function worryLines(data: EntityDetail, windowLabel?: string | null): string[] {
   if (nothingKnown(data)) return [];
   const s = data.summary;
   const lines: string[] = [];
   const tp = s.truePositiveCount ?? 0;
   const open = s.openLeadCount ?? 0;
+  // Under the page window the counts read the window, and each line names it
+  // (bulk plan, decision 45; lane D2).
+  const of = windowLabel ? ` of the ${windowLabel}` : '';
   if (open > 0) {
-    lines.push(`${plural(open, 'open lead')} ${open === 1 ? 'names' : 'name'} it. A lead waits on a hunt or a decision.`);
+    lines.push(
+      `${plural(open, 'open lead')}${of} ${open === 1 ? 'names' : 'name'} it. A lead waits on a hunt or a decision.`,
+    );
   }
   if (tp > 0) {
-    lines.push(`${plural(tp, 'investigation')} ${TP_SCOPE} reached a true-positive verdict.`);
+    lines.push(`${plural(tp, 'investigation')}${of} ${TP_SCOPE} reached a true-positive verdict.`);
   }
   if (lines.length === 0) {
-    lines.push(`No open lead names it. No investigation ${TP_SCOPE} reached a true-positive verdict.`);
+    lines.push(`No open lead${of} names it. No investigation${of} ${TP_SCOPE} reached a true-positive verdict.`);
   }
   return lines;
 }
@@ -132,12 +137,19 @@ export function worryLines(data: EntityDetail): string[] {
 /** The line of the aside "What waits on you" of an entity page (walk
  *  2026-12-06, objects-w6). Null when the server sends no count: the page
  *  then cannot say that nothing waits. */
-export function entityWaitLine(waiting: number | null | undefined, noun: string): string | null {
+export function entityWaitLine(
+  waiting: number | null | undefined,
+  noun: string,
+  opts: { anyAge?: boolean } = {},
+): string | null {
   if (waiting == null) return null;
-  if (waiting <= 0) return `Nothing waits on you for this ${noun}.`;
+  // The count reads every age under a page window, as Needs you does, and
+  // the line states it (lane D2).
+  const age = opts.anyAge ? ' The count reads every age.' : '';
+  if (waiting <= 0) return `Nothing waits on you for this ${noun}.${age}`;
   return `${plural(waiting, 'true positive investigation')} that ${waiting === 1 ? 'names' : 'name'} this ${noun} ${
     waiting === 1 ? 'waits' : 'wait'
-  } on you.`;
+  } on you.${age}`;
 }
 
 /** The facts of the footer that the worry lines already state. The footer
@@ -169,7 +181,21 @@ export const ENTITY_OBSERVATION_DAYS = 30;
  *  production 2026-11-23, P8). */
 export function countWindowWords(
   s: EntityDetail['summary'],
+  windowLabel?: string | null,
 ): { key: 'investigations' | 'hunt-findings' | 'leads' | 'observations'; text: string }[] {
+  // Under the page window each count reads the window (lane D2). The hunt
+  // findings and the leads keep the scan of the server.
+  if (windowLabel) {
+    return [
+      { key: 'investigations', text: `${plural(s.investigationCount, 'investigation')} of the ${windowLabel}` },
+      {
+        key: 'hunt-findings',
+        text: `${plural(s.huntFindingCount, 'hunt finding')} of the ${windowLabel} in the newest ${ENTITY_HUNT_SCAN} complete hunts`,
+      },
+      { key: 'leads', text: `${plural(s.leadCount ?? 0, 'lead')} of the ${windowLabel}` },
+      { key: 'observations', text: `${plural(s.observationCount ?? 0, 'observation')} of the ${windowLabel}` },
+    ];
+  }
   return [
     { key: 'investigations', text: `${plural(s.investigationCount, 'investigation')} of all time` },
     {
@@ -185,6 +211,11 @@ export function countWindowWords(
 }
 
 /** The line for a value soc-ai holds nothing on. */
-export function nothingKnownLine(value: string): string {
+export function nothingKnownLine(value: string, windowLabel?: string | null): string {
+  // Under the page window the line names the window: an older record can
+  // name the value (lane D2).
+  if (windowLabel) {
+    return `No investigation, hunt finding, lead or observation of the ${windowLabel} names ${value}. A wider window on the time filter shows older records.`;
+  }
   return `soc-ai knows nothing about ${value} yet. No investigation, hunt finding, lead or observation names it.`;
 }

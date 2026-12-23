@@ -24,6 +24,8 @@ import {
 import { stageColor } from '../../lib/campaignViz';
 import { fromCampaignState, machineHref } from '../../lib/hostsList';
 import { StateChip } from '../ui/Chip';
+import { withLocalTime } from '../../lib/timeRange';
+import { useConsoleTimeZone } from '../../lib/clock';
 
 // The small parts the list page and the campaign page share: the state chip,
 // the stage chip and the name of a machine as a link to its host page.
@@ -66,6 +68,7 @@ export function CampaignStateChip({
    *  and the word showed twice (review 2026-12-06, objects-r3). */
   waitWord?: boolean;
 }) {
+  const timeZone = useConsoleTimeZone();
   const state = campaignState(campaign);
   const waits = stateWaits(campaign);
   const beyond = Array.isArray(campaign.beyond) ? campaign.beyond.length : (campaign.beyond as number | null | undefined);
@@ -86,7 +89,7 @@ export function CampaignStateChip({
       testId="campaign-state"
       data-state={state}
       data-waits={waits}
-      title={title || undefined}
+      title={title ? withLocalTime(title, { timeZone }) : undefined}
       className="whitespace-nowrap"
     >
       {waitWord && waits ? CHIP_WAITS : stateLabel(state)}
@@ -102,10 +105,13 @@ export function CampaignBeyondChip({ beyond }: { beyond?: number | null }) {
     <span
       data-testid="campaign-beyond-chip"
       title={beyondCountTitle(beyond)}
-      className={`${CHIP} gap-1 border-danger/50 bg-danger/10 font-semibold text-danger`}
+      // The words are 165 px wide and the state column of the Campaigns list
+      // is 128 px, so the chip takes two lines there. It ran under the stage
+      // bar (final review R42). The chip leaves out `CHIP`, which holds one line.
+      className="inline-flex max-w-full items-start gap-1 rounded-chip border border-danger/50 bg-danger/10 px-1.5 py-px text-micro font-semibold text-danger"
     >
-      <AlertTriangle size={11} aria-hidden className="flex-none" />
-      {beyondCountWords(beyond)}
+      <AlertTriangle size={11} aria-hidden className="mt-0.5 flex-none" />
+      <span className="min-w-0">{beyondCountWords(beyond)}</span>
     </span>
   );
 }
@@ -130,6 +136,14 @@ export function CampaignNoticeMark({ stage }: { stage?: CampaignStage | null } =
     >
       <Network size={10} aria-hidden className="flex-none" style={color ? { color } : undefined} />
       Campaign
+      {/* The stage in words. Two neighbour stages differ by 1.4 to 1 on the
+          orange ramp, so the colour of the border alone did not tell them
+          apart (review 2, G4). */}
+      {stage && (
+        <span data-testid="notification-campaign-stage" className="font-medium text-dim">
+          {' '}· {stageLabel(stage)}
+        </span>
+      )}
     </span>
   );
 }

@@ -45,6 +45,7 @@ as the rest of the payload.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import random
@@ -964,8 +965,10 @@ def _make_residue_hook(
     :func:`~soc_ai.oracle.sanitize.unsafe_residue`, reading ``known_values`` from
     the shared ``mapping`` AT CALL TIME (it grows as tool results harvest
     identifiers) with the same ``extra_hosts`` / ``extra_suffixes`` / ``allowlist``
-    as ``sanitize_case``. Any leak → raise → abort. This is the ONLY residue
-    sweep on the tool-loop path (design §1: no second, weaker sweep anywhere).
+    as ``sanitize_case``. The learned values and ``extra_hosts`` are plain words, so
+    their sweep skips the static text of this repository. Any leak → raise →
+    abort. This is the ONLY residue sweep on the tool-loop path (design §1: no
+    second, weaker sweep anywhere).
     """
 
     async def _hook(request: Any) -> None:
@@ -982,7 +985,6 @@ def _make_residue_hook(
         leaks = unsafe_residue(
             text,
             allowlist=allowlist,
-            extra_hosts=extra_hosts,
             extra_suffixes=extra_suffixes,
             wire_escaped=True,
         )
@@ -991,15 +993,19 @@ def _make_residue_hook(
         # names a text rule labelled in place only — same exclusion the
         # single-shot gate applies.
         learned = tuple(v for v in mapping.learned_values() if v not in no_propagate)
-        if learned:
-            # The learned-value sweep skips the static repo text: the system
-            # prompt and the tool definitions. A learned name that is a common
-            # word ("exploit", "hunt") matched the prompt and refused every
-            # adjudication. The single-shot gate and the hunt sweep leave the
-            # static text out the same way.
+        if learned or extra_hosts:
+            # The sweep of the learned values and the known host names skips the
+            # static repo text: the system prompt and the tool definitions. A
+            # learned name that is a common word ("exploit", "hunt") matched the
+            # prompt and refused every
+            # adjudication. So did an internal host with the name "server", a
+            # word of the tool definitions (check of 2026-12-22, P4). The
+            # single-shot gate and the hunt sweep leave the static text out the
+            # same way.
             for leak in unsafe_residue(
                 _without_static_text(text),
                 allowlist=allowlist,
+                extra_hosts=extra_hosts,
                 known_values=learned,
                 wire_escaped=True,
             ):
@@ -1018,14 +1024,75 @@ _STATIC_SYSTEM_PROMPTS: frozenset[str] = frozenset(
 )
 
 
+@functools.cache
+def _static_tool_definitions() -> dict[str, dict[str, Any]]:
+    """The tool definitions of the Oracle, as this repository states them, by tool name.
+
+    The registration of the role ``oracle`` on the default settings of the
+    code: ``model_construct`` reads no environment and no ``.env``, and the
+    context holds no grid, no host and no case. So no value of a deployment
+    is in a definition. The wire hook leaves out only a definition that is
+    equal to one of these (pv-egress-1).
+    """
+    # Lazy for the same import cycle as in _adjudicate_with_tools.
+    from pydantic_ai import Agent  # noqa: PLC0415
+
+    from soc_ai.agent.context import InvestigationContext  # noqa: PLC0415
+    from soc_ai.agent.toolset import register_read_tools  # noqa: PLC0415
+
+    ctx = InvestigationContext(
+        settings=Settings.model_construct(), auth=cast("Any", None), elastic=cast("Any", None)
+    )
+    agent: Agent[None, str] = Agent(system_prompt=ORACLE_TOOL_SYSTEM_PROMPT)
+    register_read_tools(agent, ctx, role="oracle")
+    return {
+        name: {
+            "name": name,
+            "description": tool.tool_def.description,
+            "parameters": tool.tool_def.parameters_json_schema,
+        }
+        for name, tool in agent._function_toolset.tools.items()
+    }
+
+
+def _is_static_tool(tool: Any) -> bool:
+    """Whether one entry of ``tools`` is a tool definition of this repository, and nothing more.
+
+    The client of the model adds the flag ``strict``. Any other key, and any
+    other text in a description, a name or a schema, makes it another entry.
+    """
+    if not isinstance(tool, dict) or tool.keys() != {"type", "function"}:
+        return False
+    function = tool["function"]
+    if tool["type"] != "function" or not isinstance(function, dict):
+        return False
+    if not isinstance(function.get("strict", False), bool):
+        return False
+    stated = {k: v for k, v in function.items() if k != "strict"}
+    name = stated.get("name")
+    return isinstance(name, str) and stated == _static_tool_definitions().get(name)
+
+
+def _is_static_prompt(message: Any) -> bool:
+    """Whether a message is a fixed system prompt of this repository, and nothing more."""
+    return (
+        isinstance(message, dict)
+        and message.keys() == {"role", "content"}
+        and message["role"] in ("system", "developer")
+        and isinstance(message["content"], str)
+        and message["content"] in _STATIC_SYSTEM_PROMPTS
+    )
+
+
 def _without_static_text(text: str) -> str:
     """The outbound body with the static repo text taken out.
 
     A chat-completion body holds the system prompt as one message and the tool
-    definitions in ``tools``. Both are version-controlled text. A system message
-    that differs from the static prompt stays, and so does every user, tool and
-    assistant message. A body that is not a JSON object is returned whole, so
-    the sweep fails closed.
+    definitions in ``tools``. Both are version-controlled text, and each one
+    leaves only when it is equal to its constant. A system message or a tool
+    definition that differs stays, and so does every user, tool and assistant
+    message. A body that is not a JSON object is returned whole, so the sweep
+    fails closed.
     """
     try:
         body = json.loads(text)
@@ -1033,19 +1100,11 @@ def _without_static_text(text: str) -> str:
         return text
     if not isinstance(body, dict):
         return text
-    dynamic = {k: v for k, v in body.items() if k != "tools"}
-    messages = body.get("messages")
-    if isinstance(messages, list):
-        dynamic["messages"] = [
-            m
-            for m in messages
-            if not (
-                isinstance(m, dict)
-                and m.get("role") in ("system", "developer")
-                and isinstance(m.get("content"), str)
-                and m["content"] in _STATIC_SYSTEM_PROMPTS
-            )
-        ]
+    dynamic = dict(body)
+    for key, is_static in (("messages", _is_static_prompt), ("tools", _is_static_tool)):
+        entries = body.get(key)
+        if isinstance(entries, list):
+            dynamic[key] = [entry for entry in entries if not is_static(entry)]
     # ensure_ascii=False keeps a non-ASCII learned value in its raw form, so
     # the word-boundary match sees it.
     return json.dumps(dynamic, ensure_ascii=False)
@@ -1166,6 +1225,65 @@ def _rekey_host_dossier(result: dict[str, Any]) -> dict[str, Any]:
     return rekey
 
 
+@functools.cache
+def _agg_field_names() -> dict[str, str]:
+    """The field of each OQL aggregation name, for each field soc-ai knows.
+
+    The OQL client names a groupby ``by_`` plus the field with each ``.`` and
+    ``-`` turned into ``_`` (:func:`soc_ai.so_client.oql._safe_agg_name`). That
+    loses the place of each dot, so ``ssl_server_name`` cannot be read back
+    alone. The known fields are the exact fields and the prefixes of the OQL
+    whitelist, and the dotted fields of the redaction rules. A name that two
+    fields share is left out, and the dotted guess applies to it.
+    """
+    from soc_ai.oracle import redact  # noqa: PLC0415 - the rule sets
+    from soc_ai.so_client.oql import _safe_agg_name, get_whitelist  # noqa: PLC0415
+
+    whitelist = get_whitelist()
+    fields: set[str] = set(whitelist.exact) | set(whitelist.prefixes)
+    for name in dir(redact):
+        value = getattr(redact, name)
+        if name.endswith("_FIELDS") and isinstance(value, frozenset):
+            fields.update(f for f in value if isinstance(f, str) and "." in f)
+    out: dict[str, str] = {}
+    shared: set[str] = set()
+    for f in fields:
+        agg = _safe_agg_name(f)
+        if agg in out and out[agg] != f:
+            shared.add(agg)
+        out.setdefault(agg, f)
+    for agg in shared:
+        del out[agg]
+    return out
+
+
+@functools.cache
+def _agg_leaf_keys() -> tuple[str, ...]:
+    """The leaf keys of the redaction rules, the longest first."""
+    from soc_ai.oracle import redact  # noqa: PLC0415 - the rule sets
+
+    keys: set[str] = set()
+    for name in dir(redact):
+        value = getattr(redact, name)
+        if name.endswith("_LEAF_KEYS") and isinstance(value, frozenset):
+            keys.update(k for k in value if isinstance(k, str))
+    return tuple(sorted(keys, key=len, reverse=True))
+
+
+def _agg_leaf_key(field: str) -> str | None:
+    """A dotted path that ends in a leaf key of the rules, for an unknown agg name.
+
+    ``winlog_computer_name`` ends in the leaf key ``computer_name``, so the
+    bucket keys go under ``winlog.computer_name`` and the leaf rule reads them.
+    """
+    lowered = field.lower()
+    for leaf in _agg_leaf_keys():
+        if lowered.endswith("_" + leaf):
+            head = field[: -len(leaf) - 1].replace("_", ".")
+            return f"{head}.{field[-len(leaf) :]}"
+    return None
+
+
 def _rekey_oql_aggregations(aggregations: Any) -> dict[str, Any]:
     """Re-key OQL groupby bucket keys onto the grouped field name.
 
@@ -1190,10 +1308,21 @@ def _rekey_oql_aggregations(aggregations: Any) -> dict[str, Any]:
         keys = [b.get("key") for b in buckets if isinstance(b, dict) and b.get("key") is not None]
         if keys:
             field = agg_name[len("by_") :]
-            rekey.setdefault(field, []).extend(keys)
-            dotted = field.replace("_", ".")
-            if dotted != field:
-                rekey.setdefault(dotted, []).extend(keys)
+            known = _agg_field_names().get(field)
+            if known is not None:
+                # A known field: its own name only. ``by_ssl_server_name`` is
+                # ``ssl.server_name``, and the plain dotted guess
+                # ``ssl.server.name`` matched no rule, so the SNI keys went out
+                # in clear (finding N2 of the recheck).
+                rekey.setdefault(known, []).extend(keys)
+            else:
+                rekey.setdefault(field, []).extend(keys)
+                dotted = field.replace("_", ".")
+                if dotted != field:
+                    rekey.setdefault(dotted, []).extend(keys)
+                leaf = _agg_leaf_key(field)
+                if leaf is not None:
+                    rekey.setdefault(leaf, []).extend(keys)
         for b in buckets:
             if isinstance(b, dict):
                 for sub_field, sub_vals in _rekey_oql_aggregations(b).items():
@@ -1231,6 +1360,17 @@ def _oracle_rekey_identifiers(tool_name: str | None, result: dict[str, Any]) -> 
         return _reroute_domain_singlelabel_to_host(
             _rekey_oql_aggregations(result.get("aggregations"))
         )
+    if tool_name in ("t_soc_list", "t_soc_get"):
+        # The chat store tools put the name of a machine under ``title``
+        # (finding N1 of the recheck). The raw record teaches the guard first;
+        # this re-key holds when no raw record was read.
+        rows = result.get("rows") if tool_name == "t_soc_list" else [result]
+        titles = [
+            r["title"]
+            for r in rows or []
+            if isinstance(r, dict) and r.get("type") == "host" and isinstance(r.get("title"), str)
+        ]
+        return {"host": {"name": titles}} if titles else {}
     if tool_name == "t_get_rule_content":
         author = result.get("author")
         if isinstance(author, str) and author:
@@ -1374,17 +1514,41 @@ def sanitize_initial_payload(
     the preview shows what actually leaves the network (dogfood 2026-10-01 A5:
     the preview called plain ``sanitize`` and showed ``user.name`` in the clear).
     """
+    views = _loop_result_rekeys(case_dict.get("loop_tool_results"))
     sanitized = sanitize_case(
-        case_dict,
+        {_ORACLE_REKEY_KEY: views, **case_dict} if views else case_dict,
         mapping,
         allowlist=allowlist,
         extra_hosts=extra_hosts,
         extra_suffixes=extra_suffixes,
         no_propagate_out=no_propagate,
     )
+    sanitized.pop(_ORACLE_REKEY_KEY, None)
     if guard is not None:
         sanitized = guard._backstop(sanitized)
     return sanitized
+
+
+def _loop_result_rekeys(entries: Any) -> list[dict[str, Any]]:
+    """The re-keyed views of the analyst loop tool results of an Oracle case.
+
+    The case holds each result as ``{tool, result}``. With the analyst labels
+    restored (the D6 restore), a ``t_field_values`` list, an OQL group and a
+    dossier hold real names under generic keys that no field rule reads, and
+    the transcript names them in prose (finding N7 of the recheck). The same
+    re-key as the tool guards puts them on classifiable paths, under the
+    private key that the pass drops.
+    """
+    views: list[dict[str, Any]] = []
+    for entry in entries or ():
+        if not isinstance(entry, dict):
+            continue
+        tool, result = entry.get("tool"), entry.get("result")
+        if isinstance(tool, str) and isinstance(result, dict):
+            rekey = _oracle_rekey_identifiers(tool, result)
+            if rekey:
+                views.append(rekey)
+    return views
 
 
 def _is_residue_error(exc: BaseException) -> bool:

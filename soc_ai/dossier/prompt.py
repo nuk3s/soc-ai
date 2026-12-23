@@ -56,7 +56,7 @@ from soc_ai.dossier.resolve import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from soc_ai.agent.context import InvestigationContext
 
@@ -204,6 +204,38 @@ def format_host_dossier_block(
     return _drop_hosts(rendered, extra=omitted)
 
 
+def dossier_identifiers(entries: Sequence[ResolvedDossier]) -> dict[str, Any]:
+    """The names of *entries* on the field paths the egress guard knows.
+
+    The hostname and its inferred value go under ``host.name``, the operator
+    who set a value under ``user.name``. The domain membership is a realm
+    such as ``CORP``, so it goes under a winlog domain leaf: the guard labels
+    it where it stands and does not write the label into a public name such
+    as ``corp.example.com``. Returns ``{}`` when no entry names anything.
+    """
+    hosts: list[str] = []
+    users: list[str] = []
+    realms: list[str] = []
+    for entry in entries:
+        for name, field in entry.fields.items():
+            if field.operator_actor:
+                users.append(field.operator_actor)
+            if name not in ("hostname", "domain_membership"):
+                continue
+            target = hosts if name == "hostname" else realms
+            for value in (field.value, field.inferred_value):
+                if isinstance(value, str) and value.strip():
+                    target.append(value)
+    out: dict[str, Any] = {}
+    if hosts:
+        out["host"] = {"name": hosts}
+    if users:
+        out["user"] = {"name": users}
+    if realms:
+        out["winlog"] = {"event_data": {"TargetDomainName": realms}}
+    return out
+
+
 async def host_dossier_prompt_block(
     ips: Mapping[str, str],
     *,
@@ -323,6 +355,15 @@ async def host_dossier_prompt_block(
         # `_omitted_line` tells the model to call `t_host_dossier` for the ones
         # it names — pointless advice for an address the sweep has never seen.
         entries = [entry for entry in entries if entry.found]
+
+    # The block names each hostname in prose, where no field role marks it.
+    # Teach the egress guard the names from the structure first, so a cloud
+    # model does not read them in clear (finding D3).
+    identifiers = dossier_identifiers(entries)
+    if identifiers:
+        from soc_ai.agent.egress_guard import teach_egress_guard  # noqa: PLC0415 - cycle
+
+        teach_egress_guard(ctx, identifiers)
 
     # Same `now` the resolve pass used: staleness, relative labels and the
     # rebind window then all describe one instant, not three microseconds apart.

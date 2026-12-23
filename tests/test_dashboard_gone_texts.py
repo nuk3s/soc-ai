@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 from soc_ai import cli
+from soc_ai.demo.chat import SUGGESTED_NOTE, canned_reply
 from soc_ai.store import config_overrides as cfg
 from soc_ai.webui import general_chat_manager, host_chat_manager, lead_chat_manager
 
@@ -55,6 +56,28 @@ def test_the_general_chat_help_keeps_its_facts() -> None:
 )
 def test_no_demo_chat_reply_names_the_dashboard(reply: str) -> None:
     assert not _DASHBOARD.search(reply), reply
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [general_chat_manager.DEMO_REPLY, host_chat_manager.DEMO_REPLY, lead_chat_manager.DEMO_REPLY],
+    ids=["general", "host", "lead"],
+)
+def test_no_demo_chat_reply_uses_the_first_person(reply: str) -> None:
+    """Final review F15. The recorded answers name soc-ai. The fixed reply said
+    "I answer" and "I propose"."""
+    assert not re.search(r"\bI\b", reply), reply
+    assert "soc-ai answers" in reply
+    assert "soc-ai proposes a hunt" in reply
+
+
+def test_the_fallback_reply_of_an_investigation_and_a_hunt_names_soc_ai() -> None:
+    """Final review F15. The chat of an investigation and the chat of a hunt answer
+    an off-script question with this reply. It said "I can't" and "I'd"."""
+    reply = canned_reply(None, "investigation", "x", "Which process opened the socket?")
+    assert not re.search(r"\bI\b", reply), reply
+    assert reply.startswith("This is a recorded demo, so soc-ai runs no live analysis here.")
+    assert reply.endswith(SUGGESTED_NOTE)
 
 
 def test_the_general_demo_reply_still_states_the_demo() -> None:

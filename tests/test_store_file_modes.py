@@ -37,6 +37,7 @@ from soc_ai.store.db import (
 from sqlalchemy import make_url, text
 
 from tests.conftest import _base_settings_kwargs
+from tests.pg_driver import require_asyncpg
 
 
 @pytest.fixture(autouse=True)
@@ -124,8 +125,10 @@ async def test_a_postgresql_url_skips_the_chmod(
     """Negative control: a PostgreSQL store has no file, and its data directory keeps its mode.
 
     A PostgreSQL URL names a database, not a path. A chmod of ``url.database``
-    would act on a relative path in the working directory.
+    would act on a relative path in the working directory. The engine imports
+    the driver, so a local install without the postgres extra skips.
     """
+    require_asyncpg()
     data = tmp_path / "pg-data"
     data.mkdir(mode=0o755)
     calls: list[str] = []

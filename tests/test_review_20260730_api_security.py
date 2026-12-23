@@ -32,6 +32,7 @@ from soc_ai.main import create_app
 from soc_ai.store import auth as auth_svc
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store.db import make_engine, make_sessionmaker, run_migrations
+from starlette.datastructures import Headers
 
 from tests.conftest import _base_settings_kwargs
 
@@ -40,7 +41,7 @@ def _fake_request(
     *, headers: dict[str, str] | None = None, peer: str = "1.1.1.1", scheme: str = "http"
 ) -> Any:
     return SimpleNamespace(
-        headers=headers or {},
+        headers=Headers(headers or {}),
         client=SimpleNamespace(host=peer),
         url=SimpleNamespace(scheme=scheme),
     )

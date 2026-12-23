@@ -1,11 +1,12 @@
 import { KeyRound, X } from 'lucide-react';
 import { Button } from '../components/ui/Button';
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import type { ApiError } from '../lib/api';
 import { changePassword } from '../lib/api';
 import { useToast } from '../lib/toast';
 import { useModalSurface } from '../lib/useModalSurface';
+import { PressError } from '../components/PressError';
 
 /**
  * Mirror of ``soc_ai.store.auth.MIN_PASSWORD_LENGTH``. Client-side it only buys
@@ -80,7 +81,10 @@ export function ChangePasswordModal({ open, onClose, returnFocusRef }: Props) {
   // meant an in-flight rejection landing after the dialog closed wrote its error
   // back with nothing left to clear it — reopening then showed a red "Current
   // password is incorrect." above an empty Current field.
-  useEffect(() => {
+  // A layout effect: the clear ends before the dialog can take a key. The
+  // dialog loads on its first open, so a passive effect ran after the fields
+  // were on screen and cleared the text that came first.
+  useLayoutEffect(() => {
     gen.current += 1;
     setCurrent('');
     setNext('');
@@ -202,9 +206,7 @@ export function ChangePasswordModal({ open, onClose, returnFocusRef }: Props) {
           />
 
           {fieldErr('form') && (
-            <div role="alert" className="text-meta leading-[1.5] text-danger">
-              {fieldErr('form')}
-            </div>
+            <PressError alert text={fieldErr('form')} className="text-meta leading-[1.5] text-danger" />
           )}
 
           <div className="mt-0.5 flex items-center justify-end gap-2">
@@ -266,9 +268,7 @@ function Field({
         style={error ? { borderColor: 'rgb(var(--danger))' } : undefined}
       />
       {error ? (
-        <div role="alert" className="mt-1 text-meta leading-[1.45] text-danger">
-          {error}
-        </div>
+        <PressError alert text={error} className="mt-1 text-meta leading-[1.45] text-danger" />
       ) : hint ? (
         <div className="mt-1 text-micro leading-[1.45] text-faint">{hint}</div>
       ) : null}

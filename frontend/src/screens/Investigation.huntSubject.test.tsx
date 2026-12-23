@@ -129,6 +129,29 @@ describe('the subject panel of a hunt investigation', () => {
     expect(docs.getAttribute('title')).toBe(SUBJECT_DOCUMENTS);
   });
 
+  // The server sends the stored subject as it is. Six demo rows had no
+  // ordinals and no document ids, and the page crashed on the first list
+  // (outside review 2, A1). The panel states what the row holds.
+  it('opens a subject with no list of findings and no document ids', () => {
+    const { objective, hunt_id, lead_id } = SUBJECT;
+    mount({ subject: { type: 'hunt', hunt_id, objective, lead_id } });
+    const panel = screen.getByTestId('investigation-subject');
+    expect(within(panel).getByRole('link', { name: hunt_id })).toBeInTheDocument();
+    expect(screen.queryByTestId('subject-findings')).toBeNull();
+    expect(screen.queryByTestId('subject-documents')).toBeNull();
+  });
+
+  it('opens a legacy subject with a type and a hunt id only', () => {
+    // A legacy row whose hunt was deleted has no objective: the server tops
+    // it up from the hunt row only while that row exists (outside review 3,
+    // R-13). The page read .trim() on undefined and showed the error card.
+    const { hunt_id } = SUBJECT;
+    mount({ subject: { type: 'hunt', hunt_id } });
+    const panel = screen.getByTestId('investigation-subject');
+    expect(within(panel).getByRole('link', { name: hunt_id })).toBeInTheDocument();
+    expect(screen.getByTestId('verdict-subject')).toBeInTheDocument();
+  });
+
   it('names no lead when an analyst started the hunt', () => {
     mount({ subject: { ...SUBJECT, lead_id: null } });
     const panel = screen.getByTestId('investigation-subject');

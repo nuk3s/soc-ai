@@ -59,6 +59,7 @@ function strings(): string[] {
     items.needsYouTotalWords(14),
     items.needsYouTotalWords(14, true),
     items.needsYouTotalWords(0, true),
+    items.needsYouHeaderWords(36, 106, { housekeeping: true }),
     items.needsYouUnreadWords(['campaign', 'investigation', 'lead', 'alerts']) ?? '',
   );
   // The line of the investigations that wait, one and many, at any age.

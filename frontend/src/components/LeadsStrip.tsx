@@ -1,5 +1,6 @@
 import { AlertTriangle, ChevronDown, ChevronRight, History, X } from 'lucide-react';
 import { Button, ButtonLink } from './ui/Button';
+import { BulkBar, pressClearsSelection } from './BulkBar';
 import { NavArrow } from './ui/NavArrow';
 import { Receipt } from './ui/Receipt';
 import { Row } from './ui/Row';
@@ -10,6 +11,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ApiError,
   bulkDismissLeads,
+  emitNeedsYouChanged,
   bulkDismissLeadsAgain,
   bulkHuntLeads,
   bulkReopenLeads,
@@ -28,7 +30,7 @@ import {
   type LeadQuery,
   type LeadStatusFilter,
 } from '../lib/api';
-import { demoBlocked, useDemo } from '../lib/demo';
+import { DemoRefusal, demoBlocked, demoRefusal, useDemo } from '../lib/demo';
 import { huntOutcome, outcomeLabel } from '../lib/labels';
 import { formedFromBacktest, holdSentence } from '../lib/leadDecisions';
 import {
@@ -88,7 +90,7 @@ import { CampaignChip } from './campaign/CampaignChip';
 import { Checkbox } from './Controls';
 import { HowLeadsWork, leadStatusLegend } from './HowLeadsWork';
 import { ToolText } from './ToolText';
-import { SelectionStrip, filterChipClass, filterChipCountClass } from './ListToolbar';
+import { FilterChip, filterChipClass, filterChipCountClass } from './ListToolbar';
 import { EmptyState, ErrorState, SkeletonRows } from './States';
 import { DataToken } from './ui/Chip';
 import {
@@ -121,6 +123,9 @@ import {
 } from '../lib/leadState';
 import { LeadStatePill } from './LeadStatePill';
 import { DismissReasonEffect, DismissLeadForm } from './DismissLeadForm';
+import { useChatActionRefresh } from '../lib/chatActions';
+import { TimeText } from './TimeText';
+import { PressError } from './PressError';
 
 // The lead state, the pill and the dismiss form live in their own files
 // (seams Y11). The names stay exported here, so every older import works.
@@ -428,7 +433,15 @@ export const TAB_SCOPE: Record<LeadTab, string> = {
 export const WINDOWED_LEAD_TABS: ReadonlySet<LeadTab> = new Set<LeadTab>([
   'closed',
   'fleet_condition',
+  // The All tab obeys the window of the page (decision 45 of the bulk plan).
+  // The two tabs of open work state "at any age" on screen, so the All count
+  // beside them reads as a count of the window.
+  'all',
 ]);
+
+/** The tabs of open work. Under a page window they read every age and state
+ *  "at any age" on screen. */
+export const ANY_AGE_LEAD_TABS: ReadonlySet<LeadTab> = new Set<LeadTab>(['needs_decision', 'in_progress']);
 
 /** The scope words of a tab. With no page window, the words of the host page. */
 export function tabScope(tab: LeadTab, windowLabel: string | null): string {
@@ -447,7 +460,7 @@ const WINDOW_EMPTY: Partial<Record<LeadTab, string>> = {
  *  that the analyst dismissed in the window is in the tab (O6, hunt-3). */
 // The rule of the window itself is in the hover of the time filter (review
 // 2026-12-06, N8). The empty line names the way to every age.
-const CLOSED_WINDOW_RULE = 'The All tab shows each lead at any age.';
+const CLOSED_WINDOW_RULE = 'A wider window on the time filter shows the older closed leads.';
 
 /** The empty line of a tab under a page window. */
 export function windowEmptyText(tab: LeadTab, label: string, closedAnyAge: number | null = null): string | null {
@@ -470,6 +483,46 @@ function countText(tab: LeadTab, n: number): string {
   if (tab === 'closed') return plural(n, 'closed lead');
   if (tab === 'fleet_condition') return plural(n, 'fleet condition');
   return plural(n, 'lead');
+}
+
+/** The chip of the Archived view of the leads, its hover, and the line over
+ *  the view. The Hunts list has the same view (lane D). The leads had no
+ *  path to an archived lead after the Undo toast closed (lane D2). */
+export const LEADS_ARCHIVED_CHIP = 'Archived';
+export const LEADS_ARCHIVED_TITLE =
+  'Show the archived leads of this window. Select a lead and press Restore to put it back on the list.';
+export const LEADS_ARCHIVED_NOTE =
+  'The list shows the archived leads of this window. Restore puts a lead back on the list.';
+/** The address param of the view. The hunt list of the same page keeps
+ *  `archived` for its own view. */
+export const LEADS_ARCHIVED_PARAM = 'leads_archived';
+
+/** The scope of the Archived view with no page window: a host filter
+ *  reads every age of the host (review of lane H 2026-12-15). */
+function archivedScope(host: boolean): string {
+  return host ? 'of this host at any age' : 'at any age';
+}
+
+/** The line over the Archived view. With no window the view reads every
+ *  age, and the line says so. The line said "of this window" under a host
+ *  filter, and the heading of the same view said "at any age". */
+export function archivedNoteText(windowLabel: string | null, host: boolean): string {
+  return windowLabel
+    ? LEADS_ARCHIVED_NOTE
+    : `The list shows the archived leads ${archivedScope(host)}. Restore puts a lead back on the list.`;
+}
+
+/** The hover of the chip Archived, in the scope of the view. */
+export function archivedTitleText(windowLabel: string | null, host: boolean): string {
+  return windowLabel
+    ? LEADS_ARCHIVED_TITLE
+    : `Show the archived leads ${archivedScope(host)}. Select a lead and press Restore to put it back on the list.`;
+}
+
+/** The empty line of the Archived view. */
+export function archivedEmptyText(windowLabel: string | null, host = false): string {
+  if (windowLabel) return `No archived lead has an observation in the ${windowLabel}.`;
+  return host ? 'No lead of this host is archived.' : 'No lead is archived.';
 }
 
 const HEADING_TITLE =
@@ -607,6 +660,8 @@ function LeadRow({
     huntAgainRef.current?.focus();
   }, [confirmAgain]);
   const [failed, setFailed] = useState<string | null>(null);
+  // The sentence of a press that the demo refused: a status, and no fault.
+  const [demoNote, setDemoNote] = useState<string | null>(null);
   const state = leadState(lead);
   const queued = huntQueued(lead);
   const held = heldByCampaign(lead);
@@ -636,9 +691,15 @@ function LeadRow({
   const run = async (work: () => Promise<void>, message: string) => {
     setBusy(true);
     setFailed(null);
+    setDemoNote(null);
     try {
       await work();
     } catch (e) {
+      const refused = demoRefusal(e);
+      if (refused) {
+        setDemoNote(refused);
+        return;
+      }
       // The house refusal shape is {reason, hint}, and the hint is the
       // sentence written for the analyst. The row printed its own "Try again."
       // over it, which told the analyst to repeat the act the server had just
@@ -928,10 +989,11 @@ function LeadRow({
       ) : (
         buttons
       )}
+      {demoNote && (
+        <DemoRefusal text={demoNote} className="basis-full" onDismiss={() => setDemoNote(null)} />
+      )}
       {failed && (
-        <span role="alert" className="basis-full text-meta text-danger">
-          {failed}
-        </span>
+        <PressError as="span" alert text={failed} className="basis-full text-meta text-danger" />
       )}
     </>
   );
@@ -1076,10 +1138,21 @@ function LeadRow({
       headline={
         primary ? (
           <>
+            {/* The host name leads, with the stored address after it, as on
+                the lead page. The row named the address alone (review 2
+                E3). */}
             <span
+              data-testid={`lead-machine-${lead.id}`}
               className={`mr-2 font-mono text-body font-medium group-hover:text-accent ${decided ? 'text-dim' : 'text-text'}`}
             >
-              {primary[1]}
+              {lead.machine_names?.[primary[1]] ? (
+                <>
+                  {lead.machine_names[primary[1]]}{' '}
+                  <span className="font-normal text-faint">{primary[1]}</span>
+                </>
+              ) : (
+                primary[1]
+              )}
             </span>
             Lead {lead.id}
           </>
@@ -1125,16 +1198,16 @@ function LeadRow({
                   : undefined
               }
             >
-              {leadReopenedWords(lead.id, who, receipt.at)}
+              <TimeText text={leadReopenedWords(lead.id, who, receipt.at)} />
             </Receipt>
           ) : (
             <Receipt
               testId={`lead-receipt-${lead.id}`}
               undo={{ label: REOPEN_UNDO_LABEL, onUndo: reopenFromReceipt, testId: `lead-receipt-undo-${lead.id}` }}
             >
-              {receipt.kind === 'close'
+              <TimeText text={receipt.kind === 'close'
                 ? leadClosedWords(lead.id, who, receipt.at)
-                : leadDismissedWords(lead.id, receipt.reason, who, receipt.at)}
+                : leadDismissedWords(lead.id, receipt.reason, who, receipt.at)} />
             </Receipt>
           )
         ) : undefined
@@ -1866,7 +1939,20 @@ export function LeadsStrip({
     setParams(search, { replace: true });
   };
 
+  // The Archived view (`?leads_archived=only`). It lives in the address on
+  // the Hunts page, so a reload keeps it. Restore is a press of the bulk
+  // bar, so only the page with the bulk bar offers the view.
+  const archivedOnly = paramBound && params.get(LEADS_ARCHIVED_PARAM) === 'only';
+  const setArchivedOnly = (on: boolean) => {
+    const search = new URLSearchParams(params);
+    if (on) search.set(LEADS_ARCHIVED_PARAM, 'only');
+    else search.delete(LEADS_ARCHIVED_PARAM);
+    setParams(search, { replace: true });
+  };
+
   const [reload, setReload] = useState(0);
+  // A chat card changed records: read the leads again (lib/chatActions.ts).
+  useChatActionRefresh(() => setReload((n) => n + 1));
   // The leads the analyst dismissed on this list, with the place of the row.
   // The row stays in place with its receipt after the list reads again, so
   // nothing moves under the pointer and the way back stays on the page
@@ -1899,7 +1985,7 @@ export function LeadsStrip({
   // tab put its empty sentence under the head of a tab of 5 leads for up to
   // 900 ms (review 2026-12-07, objects-y3). The list shows its skeleton rows
   // until the read of the present key answers.
-  const readKey = `${tab}|${reload}|${entityKey ?? ''}|${win?.key ?? ''}`;
+  const readKey = `${archivedOnly ? 'archived' : tab}|${reload}|${entityKey ?? ''}|${win?.key ?? ''}`;
   const answeredKeyRef = useRef<string | null>(null);
   // The key on screen now. useAsync drops a slow answer of an older key, so
   // that answer must not write its key either: it put the skeleton rows over
@@ -1910,12 +1996,18 @@ export function LeadsStrip({
   const leads = useAsync(
     async () => {
       const key = readKey;
-      const q = queryOf(tab);
-      const got = await (q ? getLeads(tab as LeadStatusFilter, q) : getLeads(tab as LeadStatusFilter));
+      // The Archived view reads every status of the window: an archived lead
+      // is in no tab of open work.
+      const got = archivedOnly
+        ? await getLeads('all', queryOf('all', Boolean(win)), { archived: 'only' })
+        : await (() => {
+            const q = queryOf(tab);
+            return q ? getLeads(tab as LeadStatusFilter, q) : getLeads(tab as LeadStatusFilter);
+          })();
       if (key === presentKeyRef.current) answeredKeyRef.current = key;
       return got;
     },
-    [tab, reload, entityKey, win?.key],
+    [tab, reload, entityKey, win?.key, archivedOnly],
     { refetchInterval: 60_000 },
   );
   const readPending = leads.loading || answeredKeyRef.current !== readKey;
@@ -1967,12 +2059,27 @@ export function LeadsStrip({
     [reload, entityKey, win?.key],
     { refetchInterval: 60_000 },
   );
+  // The count of the Archived view, in the window of the page.
+  const archivedCount = useAsync(
+    async (): Promise<number | null> => {
+      if (!archivedOnly) return null;
+      try {
+        const q = queryOf('all', Boolean(win));
+        const answer = await getLeadCounts(q, { archived: 'only' });
+        return answer.counts?.all?.total ?? null;
+      } catch {
+        return null;
+      }
+    },
+    [archivedOnly, reload, entityKey, win?.key],
+    { refetchInterval: 60_000 },
+  );
   // The caller's callback, held in a ref so an inline arrow function in the
   // parent does not re-fire the effect below on every render.
   const onRowsRef = useRef(onRows);
   onRowsRef.current = onRows;
   const rows = leads.data ?? [];
-  const tabCount = tabCounts.data?.[tab] ?? null;
+  const tabCount = archivedOnly ? (archivedCount.data ?? null) : (tabCounts.data?.[tab] ?? null);
   // A lead dismissed here leaves every tab but Closed and All at the press.
   // The count of the server comes with the next poll, up to 3 s later, and
   // the header read "7 need a decision" while the tab, the sidebar and the
@@ -2047,7 +2154,7 @@ export function LeadsStrip({
   useEffect(() => {
     clearSelection();
     setReceipts(new Map());
-  }, [tab, entityKey, clearSelection]);
+  }, [tab, entityKey, archivedOnly, clearSelection]);
   // The rows on screen: the list as read, with each decided row in its place.
   const shown: { lead: Lead; receipt: LeadReceipt | null }[] = rows.map((lead) => ({
     lead,
@@ -2252,7 +2359,17 @@ export function LeadsStrip({
   };
 
   const selecting = selectable && sel.count > 0;
-  const bulkActions = LEAD_BULK_ACTIONS[tab];
+  // Dismiss goes through the bulk bar, with Archive (decision 19 of the bulk
+  // plan). Hunt and Reopen keep their own confirm here.
+  // The Archived view offers Restore only.
+  const bulkActions = archivedOnly ? [] : LEAD_BULK_ACTIONS[tab].filter((a) => a !== 'dismiss');
+  // The selected leads for the bulk bar. `seen` is the change token that the
+  // page read: the server skips a lead that changed since.
+  const bulkTargets = selectedLeads.map((l) => ({
+    type: 'lead' as const,
+    id: String(l.id),
+    seen: l.updated_at ?? undefined,
+  }));
   // The selected leads a press skips, with the reason, in the bar.
   const bulkExcluded = selecting ? bulkExcludedText(bulkActions, selectedLeads) : null;
 
@@ -2278,74 +2395,12 @@ export function LeadsStrip({
           strip kept its own recipe: a 13 px name with the count in the same
           line of text. The count and its window show once on the page
           (review 2026-12-05, hunt-7). */}
-      {/* The selection strip draws over this head row while leads are
-          selected, so a tick moves no row under the pointer. It sat in the
-          flow above the list and moved each row down 75 px (review
-          2026-12-06, hunt-x12). The head row sticks to the top while the
-          strip shows, so the strip stays in reach on a long list. */}
-      <div
-        className={`relative flex min-h-[54px] flex-wrap items-center gap-x-3 gap-y-2 border-b border-border-2 px-4 py-2.5${
-          selectable && selecting ? ' sticky top-0 z-20 rounded-t-panel bg-surface-1' : ''
-        }`}
-      >
-        {selectable && selecting && (
-          <div
-            data-testid="leads-bulk-bar"
-            className="absolute left-11 right-0 top-0 z-20 flex min-h-full flex-col justify-center gap-1 rounded-tr-panel bg-surface-1 py-1 pr-2"
-          >
-              {/* The select-all box stays in view at the left. */}
-              {
-                <SelectionStrip
-                  className="!mb-0"
-                  selection={{
-                    count: sel.count,
-                    noun: sel.count === 1 ? 'lead selected' : 'leads selected',
-                    offPageCount: sel.offPageCount,
-                    onClearOffPage: sel.clearOffPage,
-                    onClear: sel.clear,
-                    actions:
-                      bulkActions.length === 0 ? (
-                        <span className="text-meta text-dim">
-                          A lead under a running hunt takes no bulk decision.
-                        </span>
-                      ) : (
-                        <>
-                          {bulkActions.map((action) => {
-                            const n = leadBulkPlan(action, selectedLeads).act.length;
-                            return (
-                              <Button
-                                key={action}
-                                variant="secondary"
-                                disabled={bulkBusy || n === 0}
-                                onClick={(e) => openConfirm(action, e.currentTarget)}
-                                title={n === 0 ? BULK_NONE_TITLE[action] : BULK_TITLE[action]}
-                              >
-                                {`${LEAD_BULK_LABEL[action]} (${n})`}
-                              </Button>
-                            );
-                          })}
-                        </>
-                      ),
-                  }}
-                />
-              }
-              {bulkExcluded && (
-                <div data-testid="leads-bulk-excluded" className="text-meta text-dim">
-                  {bulkExcluded}
-                </div>
-              )}
-              {bulk && (
-                <LeadBulkResultLine
-                  entry={bulk}
-                  undoBusy={undoBusy}
-                  onUndo={() => {
-                    void runUndo();
-                  }}
-                  onClose={() => setBulk(null)}
-                />
-              )}
-          </div>
-        )}
+      {/* The selection of the leads goes to the one bar at the bottom of the
+          window, so a tick moves no row under the pointer. The strip sat in
+          the flow above the list and moved each row down 75 px (review
+          2026-12-06, hunt-x12). It then lay over this head row (bulk-chat
+          round 2). */}
+      <div className="relative flex min-h-[54px] flex-wrap items-center gap-x-3 gap-y-2 border-b border-border-2 px-4 py-2.5">
         {/* The box selects every lead on the list. A bulk action takes the
             selected leads. */}
         {selectable && !collapsed && pickable.length > 0 && (
@@ -2371,9 +2426,16 @@ export function LeadsStrip({
           }
           note={
             leads.data ? (
-              <>
-                {countText(tab, totalCount)} · <span data-testid="leads-scope">{tabScope(tab, win?.label ?? null)}</span>
-              </>
+              archivedOnly ? (
+                <>
+                  {plural(totalCount, 'archived lead')} ·{' '}
+                  <span data-testid="leads-scope">{win?.label ?? 'at any age'}</span>
+                </>
+              ) : (
+                <>
+                  {countText(tab, totalCount)} · <span data-testid="leads-scope">{tabScope(tab, win?.label ?? null)}</span>
+                </>
+              )
             ) : undefined
           }
           open={onToggleCollapsed ? !collapsed : undefined}
@@ -2384,7 +2446,7 @@ export function LeadsStrip({
             <>
               {/* The tabs filter a list. A folded section has none, so they go
                   with it and the count in the heading keeps the tab's own word. */}
-              {!collapsed && (
+              {!collapsed && !archivedOnly && (
                 <span className="inline-flex flex-wrap items-center gap-x-1 gap-y-0.5">
                   {LEAD_TABS.map((t) => (
                     <button
@@ -2421,9 +2483,32 @@ export function LeadsStrip({
                           {`· ${windowShort}`}
                         </span>
                       )}
+                      {/* The two tabs of open work read every age under a
+                          page window, and they say so on screen. A hover
+                          mark alone did not state it (decision 45). */}
+                      {win && ANY_AGE_LEAD_TABS.has(t.id) && (
+                        <span data-testid={`leads-tab-anyage-${t.id}`} className="text-micro text-faint">
+                          · at any age
+                        </span>
+                      )}
                     </button>
                   ))}
                 </span>
+              )}
+              {/* The Archived view, as on the hunt list of the same page.
+                  The press puts the tabs away, and a second press brings
+                  them back. */}
+              {selectable && !collapsed && (
+                <FilterChip
+                  testId="leads-archived-chip"
+                  label={LEADS_ARCHIVED_CHIP}
+                  active={archivedOnly}
+                  title={archivedTitleText(win?.label ?? null, Boolean(paramEntity))}
+                  onClick={() => {
+                    sel.clear();
+                    setArchivedOnly(!archivedOnly);
+                  }}
+                />
               )}
               {paramEntity && (
                 <span data-testid="leads-entity-filter" className="inline-flex items-center gap-1">
@@ -2440,7 +2525,12 @@ export function LeadsStrip({
           }
         />
         {/* The four state tabs and these counts sum to the All count. */}
-        {!collapsed && ((outsideTabs !== null && outsideTabs > 0) || inCampaign > 0) && (
+        {!collapsed && archivedOnly && (
+          <span data-testid="leads-archived-note" className="basis-full text-meta text-dim">
+            {archivedNoteText(win?.label ?? null, Boolean(paramEntity))}
+          </span>
+        )}
+        {!collapsed && !archivedOnly && ((outsideTabs !== null && outsideTabs > 0) || inCampaign > 0) && (
           <span className="basis-full text-meta text-dim">
             {outsideTabs !== null && outsideTabs > 0 && (
               <span data-testid="leads-queued-note">{leadsQueuedNote(outsideTabs)}</span>
@@ -2449,6 +2539,71 @@ export function LeadsStrip({
           </span>
         )}
       </div>
+      {/* The one bar at the bottom of the window: the count, Dismiss and
+          Archive or Restore with the counts of the server, Hunt and Reopen
+          with their own confirm, and Clear. It stays mounted, so a press in
+          the background shows its progress and Stop after the selection is
+          clear. */}
+      {selectable && (
+        <BulkBar
+          testId="leads-bulk-bar"
+          scope="leads"
+          targets={bulkTargets}
+          allMatching={null}
+          matchingTotal={sel.count}
+          verbs={archivedOnly ? ['restore'] : ['dismiss', 'archive']}
+          onDone={(press) => {
+            if (pressClearsSelection(press)) sel.clear();
+            setReload((n) => n + 1);
+            emitNeedsYouChanged();
+          }}
+          selection={{
+            count: sel.count,
+            // One form of the count on each page: "1 selected" (dogfood
+            // round 2, R2-BAR-08).
+            offPageCount: sel.offPageCount,
+            onClearOffPage: sel.clearOffPage,
+            onClear: sel.clear,
+          }}
+          extra={bulkActions.length > 0 ? (
+            <>
+              {bulkActions.map((action) => {
+                const n = leadBulkPlan(action, selectedLeads).act.length;
+                return (
+                  <Button
+                    key={action}
+                    variant="secondary"
+                    disabled={bulkBusy || n === 0}
+                    onClick={(e) => openConfirm(action, e.currentTarget)}
+                    title={n === 0 ? BULK_NONE_TITLE[action] : BULK_TITLE[action]}
+                  >
+                    {`${LEAD_BULK_LABEL[action]} (${n})`}
+                  </Button>
+                );
+              })}
+            </>
+          ) : null}
+          foot={
+            <>
+              {bulkExcluded && (
+                <div data-testid="leads-bulk-excluded" className="text-meta text-dim">
+                  {bulkExcluded}
+                </div>
+              )}
+              {bulk && (
+                <LeadBulkResultLine
+                  entry={bulk}
+                  undoBusy={undoBusy}
+                  onUndo={() => {
+                    void runUndo();
+                  }}
+                  onClose={() => setBulk(null)}
+                />
+              )}
+            </>
+          }
+        />
+      )}
       {collapsed ? (
         <div id={LEADS_BODY_ID} className="pb-2" />
       ) : (
@@ -2502,8 +2657,10 @@ export function LeadsStrip({
             // Absence is stated, with the reason it is not an all-clear, in
             // the one empty state of every list (review 2026-12-05, shell-f11).
             <EmptyState>
-              {(win && windowEmptyText(tab, win.label, tabCounts.data ? closedAnyAgeRef.current : null)) ||
-                EMPTY_STATE[tab]}
+              {archivedOnly
+                ? archivedEmptyText(win?.label ?? null, Boolean(paramEntity))
+                : (win && windowEmptyText(tab, win.label, tabCounts.data ? closedAnyAgeRef.current : null)) ||
+                  EMPTY_STATE[tab]}
             </EmptyState>
           ) : (
             <>
@@ -2546,7 +2703,7 @@ export function LeadsStrip({
           {/* What a fleet condition is, under the list of the tab: it stood
               before the empty sentence (review 2026-12-06, hunt-x7). The line
               stays over an empty list. */}
-          {tab === 'fleet_condition' && (
+          {tab === 'fleet_condition' && !archivedOnly && (
             <div
               data-testid="leads-fleet-line"
               className="border-t border-border-faint px-4 py-2 text-meta text-text-2"

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { plainReason } from './alertReason';
+import { firstSentence, plainReason } from './alertReason';
 
 describe('plainReason (triage-15)', () => {
   it('takes out a parenthesised list of field paths', () => {
@@ -62,8 +62,50 @@ describe('plainReason (triage-15)', () => {
     expect(plainReason(text)).toBe(text);
     expect(plainReason('Verdict check found no issue.')).toBe('Verdict check found no issue.');
   });
+  // Review 2 A3: the evidence layer cites "(id <es_id>)", and the model
+  // copies the form. Only "(cites X)" went whole. The row read "was mapped
+  // (id )", "(id, path ...)", "(ids,)" and "(doc )".
+  it('takes out a bracket of ids that starts with id, ids, doc or cites (review 2 A3)', () => {
+    expect(
+      plainReason(
+        'The full kill chain was captured in Zeek logs: the ADMIN$ share was mapped (id Ofg17qABpw46kEFmkrec), PSEXESVC.exe was written.',
+      ),
+    ).toBe('The full kill chain was captured in Zeek logs: the ADMIN$ share was mapped, PSEXESVC.exe was written.');
+    expect(plainReason('Beacon seen (ids FwlrbKABrLbNECWiJCVA, sQlrbKABrLbNECWiIyA5).')).toBe('Beacon seen.');
+    expect(plainReason('Beacon seen (doc wJnSaKABrLbNECWi6VwJ).')).toBe('Beacon seen.');
+    expect(plainReason('Beacon seen (cites wJnSaKABrLbNECWi6VwJ).')).toBe('Beacon seen.');
+  });
+  it('takes out the id item of a mixed bracket and keeps the rest (review 2 A3)', () => {
+    expect(plainReason('The share was mapped to 10.20.0.20 (id Ofg17qABpw46kEFmkrec, path \\\\fs01\\ADMIN$).')).toBe(
+      'The share was mapped to 10.20.0.20 (path \\\\fs01\\ADMIN$).',
+    );
+    // NEGATIVE CONTROL: a bracket of words that starts with "id" stays.
+    expect(plainReason('The account logged on (id of the help desk).')).toBe('The account logged on (id of the help desk).');
+    expect(plainReason('The sensor kept one record (event).')).toBe('The sensor kept one record (event).');
+  });
   it('reads an empty reason as empty', () => {
     expect(plainReason(null)).toBe('');
     expect(plainReason('')).toBe('');
+  });
+});
+
+// Review 2, finding 3: a row with no stored rationale printed the whole
+// summary. The row states the first whole sentence, and the rest goes to the
+// expanded row.
+describe('firstSentence', () => {
+  it('splits the first whole sentence from the rest', () => {
+    expect(firstSentence('Host 10.20.10.24 sent 34 POST requests to a known C2. The beacon kept a fixed interval. No user was logged on.')).toEqual({
+      line: 'Host 10.20.10.24 sent 34 POST requests to a known C2.',
+      rest: 'The beacon kept a fixed interval. No user was logged on.',
+    });
+  });
+  it('keeps an abbreviation and a version inside the first sentence', () => {
+    expect(firstSentence('The host ran v4.1 of the tool, e.g. the agent. It stopped.').line).toBe(
+      'The host ran v4.1 of the tool, e.g. the agent.',
+    );
+  });
+  it('gives a text of one sentence whole, with no rest (negative control)', () => {
+    expect(firstSentence('The scan stopped at the firewall.')).toEqual({ line: 'The scan stopped at the firewall.', rest: '' });
+    expect(firstSentence('A sentence with no stop')).toEqual({ line: 'A sentence with no stop', rest: '' });
   });
 });

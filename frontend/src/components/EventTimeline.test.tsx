@@ -116,7 +116,7 @@ describe('EventTimelinePanel', () => {
   it('shows the UTC date and time with seconds and the length of a lasting row', () => {
     renderPanel(timeline());
     const rows = screen.getAllByTestId('event-row');
-    expect(within(rows[0]).getByText(utc(BASE))).toBeTruthy();
+    expect(rows[0]).toHaveTextContent(utc(BASE));
     expect(within(rows[0]).getByText('lasted 50m 0s')).toBeTruthy();
     expect(within(rows[0]).getByText('192.0.2.10 → 198.51.100.20:22')).toBeTruthy();
   });

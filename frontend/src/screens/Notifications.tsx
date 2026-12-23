@@ -4,7 +4,10 @@ import { CampaignNoticeMark } from '../components/campaign/shared';
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { SyntheticEvalBadge } from '../components/Badges';
-import { DismissAllControl } from '../components/DismissAllControl';
+import { BulkBar, pressClearsSelection } from '../components/BulkBar';
+import { Checkbox } from '../components/Controls';
+import { NotificationDismissControls } from '../components/NotificationDismissControls';
+import { TimeRangeFilter } from '../components/TimeRangeFilter';
 import { HuntOutcomeChip } from '../components/HuntOutcomeChip';
 import { ListToolbar } from '../components/ListToolbar';
 import { MultiSelect } from '../components/MultiSelect';
@@ -14,7 +17,9 @@ import { Button } from '../components/ui/Button';
 import { ErrorState, Freshness, LoadingState, PendingCount, SkeletonRows, StaleNotice } from '../components/States';
 import { getNotifications } from '../lib/api';
 import { utcStamp } from '../lib/timeRange';
-import { reviewCount, useNeedsYouCount } from '../lib/needsYou';
+import { useListSelection } from '../lib/useListSelection';
+import { usePageWindow } from '../lib/usePageWindow';
+import { useNeedsYouCount } from '../lib/needsYou';
 import {
   NOTIFICATIONS_CAP,
   NOTIFICATIONS_DISMISSED_EVENT,
@@ -28,6 +33,7 @@ import {
   hasMoreNotifications,
   isCampaignRow,
   isNeedsYouRow,
+  migrateLocalDismissals,
   nextNotificationLimit,
   notificationKind,
   visibleNotifications,
@@ -39,8 +45,13 @@ import {
   TONE_INFORMATIONAL,
   TONE_URGENT,
 } from '../lib/tooltips';
+import { demoBlocked, useDemo } from '../lib/demo';
+import { useToast } from '../lib/toast';
 import type { Notification } from '../lib/types';
 import { useAsync } from '../lib/useAsync';
+import { useChatActionRefresh } from '../lib/chatActions';
+import { TimeText } from '../components/TimeText';
+import { UtcTime } from '../components/UtcTime';
 
 /** The dot of each tone. Red is a threat and amber a wait. An informational
  *  row is neutral: the accent is for a thing to press (design system,
@@ -116,13 +127,23 @@ const GROUP_TITLE: Partial<Record<NotificationKind, string>> = {
 export function Notifications() {
   // The rows the screen asks for. "Show more" adds 20, up to the API maximum.
   const [limit, setLimit] = useState(NOTIFICATIONS_CAP);
+  // The time filter of the page: 24 hours by default, then 7 days, 30 days
+  // and a custom window. The window lives in the address (decision 45).
+  const page = usePageWindow('24h');
+  // The dismissals of the local storage of this browser move to the server
+  // once (lib/notifications.ts).
+  useEffect(() => {
+    void migrateLocalDismissals();
+  }, []);
   // `after` is read at each call, so the poll sends the moment of the last
   // Dismiss all, and hidden rows take no place in the limit.
   const { data, loading, error, lastUpdated, failCount, refetch } = useAsync(
-    () => getNotifications({ limit, eventsOnly: true, after: getClearedAt() }),
-    [limit],
+    () => getNotifications({ limit, eventsOnly: true, after: getClearedAt() }, page.query()),
+    [limit, page.window.key],
     { refetchInterval: 15000 },
   );
+  // A chat card changed records: read the list again (lib/chatActions.ts).
+  useChatActionRefresh(refetch);
   const needsYou = useNeedsYouCount();
   // Bump to re-read localStorage after a dismissal. The hidden rows are read
   // again on every render (not snapshotted at mount) so this screen and the
@@ -163,9 +184,11 @@ export function Notifications() {
   // read THIS: a filter narrows what is shown, never what is active. The leads
   // and the shadow hits are in the Needs-you block, so an older server that
   // sends them anyway does not show one unit twice.
+  // The server reads the window of the page (GET /notifications?since&until).
   const items = visibleNotifications(data ?? []).filter((n) => !isNeedsYouRow(n));
-  // A full answer can have more rows behind it.
-  const more = hasMoreNotifications(data?.length ?? 0, limit);
+  // A full answer can have more rows behind it, and so can an answer that a
+  // cap of one source cut (R2C-01).
+  const more = hasMoreNotifications(data?.length ?? 0, limit, data?.more === true);
 
   const matchesUrgency = (n: Notification) => urgency.length === 0 || urgency.includes(n.tone);
 
@@ -217,17 +240,26 @@ export function Notifications() {
     .sort((a, b) => firstAt(a.id) - firstAt(b.id));
   const grouped = groups.length > 1;
 
+  const demo = useDemo();
+  const { toast } = useToast();
   const dismiss = (id: string) => {
+    // The demo records no dismissal, so the row stays and no request goes.
+    const blocked = demoBlocked(demo);
+    if (blocked) {
+      toast({ message: blocked, tone: 'info' });
+      return;
+    }
     dismissNotification(id);
     setDismissTick((t) => t + 1);
   };
 
-  // Whether Dismiss all shows its button: the condition of DismissAllControl.
-  // The page tour points at the button only when it shows, so the step never
-  // lights an empty box.
-  const unreadHits = needsYou.data ? reviewCount(needsYou.data) : null;
-  const canDismissAll =
-    lastUpdated !== null && (items.some((n) => n.dismissible !== false) || more || unreadHits !== 0);
+  // The selection of the bulk bar: the dismissible rows on screen.
+  const sel = useListSelection(visible.filter((n) => n.dismissible !== false).map((n) => n.id));
+  const selTargets = sel.ids.map((id) => ({ type: 'notification' as const, id }));
+
+  // Whether the dismiss controls show a button. The page tour points at them
+  // only then, so the step never lights an empty box.
+  const canDismissAll = lastUpdated !== null && items.some((n) => n.dismissible !== false);
 
   const resetFilters = () =>
     setParams(
@@ -269,6 +301,15 @@ export function Notifications() {
       data-testid="notification-row"
       className="flex items-center gap-3 border-b border-border-faint px-4 py-3 hover:bg-surface-hover"
     >
+      {nt.dismissible !== false ? (
+        <Checkbox
+          checked={sel.isSelected(nt.id)}
+          aria-label="Select this notification"
+          onChange={() => sel.toggle(nt.id)}
+        />
+      ) : (
+        <span className="w-4 flex-none" />
+      )}
       <span
         data-testid="notification-tone"
         title={TONE_TITLE[nt.tone]}
@@ -296,13 +337,13 @@ export function Notifications() {
         {nt.at ? (
           // Every time of the console is in UTC (owner decision). The row
           // read only "5h ago". The age stays in the hover text.
-          <div
-            data-testid="notification-at"
-            title={formatNotificationWhen(nt.when) ?? undefined}
-            className="mt-0.5 font-mono text-meta tabular-nums text-faint"
-          >
-            {utcStamp(nt.at)}
-          </div>
+          <UtcTime
+            testId="notification-at"
+            iso={nt.at}
+            seconds={false}
+            age
+            className="mt-0.5 block w-fit font-mono text-meta tabular-nums text-faint"
+          />
         ) : (
           formatNotificationWhen(nt.when) && (
             // A relative age such as "2h ago" reads as words, so it is sans.
@@ -359,7 +400,7 @@ export function Notifications() {
                 {filtered && `${visible.length} of ${items.length} shown. `}
                 {/* Names only the row types on the list, the loaded count, and
                     whether more exist (D3). */}
-                {describeNotifications(items, more)}
+                {describeNotifications(items, more, `the ${page.window.label}`)}
               </>
             )}
           </>
@@ -371,15 +412,10 @@ export function Notifications() {
           // a tamper alarm.
           <div
             data-tour={canDismissAll ? 'notifications-dismiss-all' : undefined}
-            className="flex max-w-[460px] flex-none flex-col items-end"
+            className="flex min-w-0 max-w-[460px] flex-col items-end gap-1 max-sm:items-start"
           >
-            <DismissAllControl
-              rows={items}
-              more={more}
-              needsYou={needsYou}
-              loadedAt={lastUpdated}
-              onDone={refetch}
-            />
+            <TimeRangeFilter {...page.filterProps} />
+            <NotificationDismissControls rows={items} window={page.window} needsYou={needsYou} onDone={refetch} />
           </div>
         }
       />
@@ -423,6 +459,27 @@ export function Notifications() {
       {/* A failed first read shows the error in place of the list panel:
           the error box stood in a bordered panel, a box in a box (walk 3
           2026-12-06, decide-x9). */}
+      {/* The one bar at the bottom of the window: the count, "Dismiss 12
+          notifications" and Clear. The press opens no dialog, and its toast
+          holds Undo. The tick moves no row (bulk-chat round 2). */}
+      <BulkBar
+        testId="notifications-bulk"
+        scope="notifications"
+        targets={selTargets}
+        allMatching={null}
+        matchingTotal={sel.count}
+        verbs={['dismiss']}
+        onDone={(press) => {
+          if (pressClearsSelection(press)) sel.clear();
+          refetch();
+        }}
+        selection={{
+          count: sel.count,
+          onClear: sel.clear,
+          offPageCount: sel.offPageCount,
+          onClearOffPage: sel.clearOffPage,
+        }}
+      />
       {error && !data ? (
         <ErrorState error={error} onRetry={refetch} label="notifications" />
       ) : (
@@ -439,7 +496,9 @@ export function Notifications() {
             {/* The header states the empty list. The panel states the time of
                 the read, as the empty Needs you list does (decide-y8). */}
             <span data-testid="notifications-empty-read">
-              {lastUpdated ? `Read at ${utcStamp(new Date(lastUpdated).toISOString())}.` : NO_NOTIFICATIONS}
+              <TimeText
+                text={lastUpdated ? `Read at ${utcStamp(new Date(lastUpdated).toISOString())}.` : NO_NOTIFICATIONS}
+              />
             </span>
           </div>
         )}

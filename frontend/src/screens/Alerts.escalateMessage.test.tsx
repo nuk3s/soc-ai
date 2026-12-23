@@ -147,8 +147,8 @@ describe('the escalate strip', () => {
 
     await pressEscalate();
 
-    const strip = await screen.findByText(/Opened 1 case/);
-    expect(strip.textContent).toMatch(/17 alerts already acknowledged in Security Onion/);
+    const strip = await screen.findByText(/soc-ai opened 1 case/);
+    expect(strip.textContent).toMatch(/17 alerts of .* are already acknowledged\./);
     expect(strip.textContent).not.toMatch(/already on a case/);
   });
 
@@ -189,9 +189,9 @@ describe('the escalate strip', () => {
 
     await pressEscalate();
 
-    const strip = await screen.findByText(/Opened 2 cases/);
+    const strip = await screen.findByText(/soc-ai opened 2 cases/);
     expect(strip.textContent).toMatch(
-      /1 alert from an earlier escalate whose outcome is unknown, left alone/,
+      /1 alert of .* has an earlier escalate with an unknown outcome\. soc-ai left it alone\./,
     );
   });
 
@@ -209,9 +209,10 @@ describe('the escalate strip', () => {
 
     await pressEscalate();
 
-    const strip = await screen.findByText(/Opened 23 cases/);
-    expect(strip.textContent).toMatch(/2 alerts failed/);
-    expect(strip.textContent).toMatch(/40 alerts left\. Press again to continue/);
+    const strip = await screen.findByText(/soc-ai opened 23 cases/);
+    expect(strip.textContent).toMatch(/The escalation of 2 alerts failed\. Press Escalate to try again\./);
+    expect(strip.textContent).toMatch(/40 alerts left\. Press again to continue\.$/);
+    expect(strip.textContent).not.toContain(' · ');
   });
 
   it('names the cases Security Onion created and attached nothing to', async () => {
@@ -233,9 +234,9 @@ describe('the escalate strip', () => {
 
     await pressEscalate();
 
-    const strip = await screen.findByText(/Opened no cases/);
+    const strip = await screen.findByText(/soc-ai opened no case for/);
     expect(strip.textContent).toMatch(
-      /1 case created with nothing attached, left empty in Security Onion: case-9f3/,
+      /Security Onion created case case-9f3 with no alert on it\. The empty case stays in Security Onion\./,
     );
   });
 
@@ -253,11 +254,11 @@ describe('the escalate strip', () => {
 
     await pressEscalate();
 
-    const strip = await screen.findByText(/Opened 5 cases/);
+    const strip = await screen.findByText(/soc-ai opened 5 cases/);
     expect(strip.textContent).not.toMatch(/already/);
     expect(strip.textContent).not.toMatch(/left/);
     expect(strip.textContent).not.toMatch(/failed/);
-    expect(strip.textContent).not.toMatch(/nothing attached/);
+    expect(strip.textContent).not.toMatch(/no alert on/);
   });
 });
 

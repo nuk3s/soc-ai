@@ -12,7 +12,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ACK_RULE_LABEL } from '../components/ActionCard';
+import { ACK_RULE_NOT_KNOWN, ACK_THIS_ALERT } from '../components/ActionCard';
 import { ApiError } from '../lib/api';
 import { DISMISS_SCOPE_FAILED, DISMISS_SCOPE_READING } from '../lib/dismissScope';
 import { ToastProvider } from '../lib/toast';
@@ -141,10 +141,12 @@ const pressEscalate = () => {
 /** The confirm of an ack holds the press until soc-ai counts the alerts. The
  *  default scope read answers no count, so the press writes the alerts of the
  *  rule, and the label states it (review of the design refresh, N3). */
-const pressAcknowledge = async (confirm = ACK_RULE_LABEL) => {
-  fireEvent.click(within(card()).getByRole('button', { name: 'Acknowledge' }));
-  await waitFor(() => expect(within(card()).getByRole('button', { name: confirm })).toBeEnabled());
-  fireEvent.click(within(card()).getByRole('button', { name: confirm }));
+// The two Acknowledge buttons write at once (bulk-chat round 2). The scope
+// read of these tests answers no scope, so the rule button states that the
+// count is not known.
+const pressAcknowledge = async (name = ACK_RULE_NOT_KNOWN) => {
+  await waitFor(() => expect(within(card()).getByRole('button', { name })).toBeEnabled());
+  fireEvent.click(within(card()).getByRole('button', { name }));
 };
 const next = (id: string) => act(async () => { page.show(id); });
 const settle = (fn: () => void) => act(async () => { fn(); });
@@ -304,7 +306,7 @@ describe('the answer of a group acknowledge after the drawer moved to another in
     // The fact goes to the list. The card of B shows no write of A.
     expect(card()).not.toHaveTextContent('executed this action');
     expect(within(card()).queryByTestId('action-result')).toBeNull();
-    expect(within(card()).getByRole('button', { name: 'Acknowledge' })).toBeEnabled();
+    expect(within(card()).getByRole('button', { name: ACK_THIS_ALERT })).toBeEnabled();
   });
 
   it('NEGATIVE CONTROL: the answer on the page tells the list and shows on the card', async () => {
@@ -343,11 +345,30 @@ describe('the answer of a group acknowledge after the drawer moved to another in
     const writes = waiting(executeAction);
     render(<Drawer />);
     await settle(() => {});
-    await pressAcknowledge('Acknowledge this alert only');
+    await pressAcknowledge(ACK_THIS_ALERT);
     expect(executeAction).toHaveBeenCalledWith('A', 0, 'alert', false, undefined);
     await next('B');
     await settle(() => writes[0].resolve({ ...ACKED, detail: 'soc-ai acknowledged 1 alert.', covered: 'alert' }));
     expect(page.acked).toEqual([]);
+  });
+
+  // Review of the bar 2026-12-19, finding 3: the rule press sends the count of
+  // its label. The server writes nothing when its plan holds another count.
+  it('sends the count of the rule button with the group press', async () => {
+    getActionScope.mockResolvedValue({
+      tool: 'ack_alert',
+      scope: 'group',
+      count: 3,
+      hosts: 1,
+      held: 0,
+      rangeLabel: 'the last 7 days',
+      sentence: 'Acknowledge 3 alerts of this rule.',
+    });
+    waiting(executeAction);
+    render(<Drawer />);
+    await settle(() => {});
+    await pressAcknowledge('Acknowledge rule · 3 alerts');
+    expect(executeAction).toHaveBeenCalledWith('A', 0, 'group', false, undefined, 3);
   });
 
   // Owner decision 2026-11-23. The press of the group scope fell back to the
@@ -363,6 +384,19 @@ describe('the answer of a group acknowledge after the drawer moved to another in
     await settle(() => writes[0].resolve({ ...ACKED, detail: fallback, count: 1, covered: 'alert' }));
     expect(page.acked).toEqual([]);
     expect(within(card()).getByTestId('action-result')).toHaveTextContent(fallback);
+  });
+
+  // Review 2026-12-12, round 3: the guard read failed_cause, and the server
+  // sends no cause when each failure belongs to its own alert. A press that
+  // acknowledged 3 of 5 alerts then hid the rule, and 2 alerts stayed open.
+  it('tells the list nothing when a group press had a failed write with no shared cause', async () => {
+    const writes = waiting(executeAction);
+    render(<Drawer />);
+    await pressAcknowledge();
+    await settle(() =>
+      writes[0].resolve({ ...ACKED, detail: 'soc-ai acknowledged 3 of 5 alerts.', count: 3, failed: 2, failed_cause: null }),
+    );
+    expect(page.acked).toEqual([]);
   });
 
   it('tells the list nothing when the result states no cover', async () => {
@@ -465,7 +499,7 @@ describe('the answer of a press after the drawer left the investigation and came
     await settle(() => writes[0].resolve(ACKED));
     expect(card()).not.toHaveTextContent('executed this action');
     expect(within(card()).queryByTestId('action-result')).toBeNull();
-    expect(within(card()).getByRole('button', { name: 'Acknowledge' })).toBeEnabled();
+    expect(within(card()).getByRole('button', { name: ACK_THIS_ALERT })).toBeEnabled();
   });
 });
 
@@ -508,7 +542,13 @@ describe('a Dismiss and a write that overlap on one card', () => {
 // escalate of A answered after Next, and the bar of B read "Opened 1 case for
 // Rule A". The end of that request also cleared the state of a press on B.
 const bar = () => screen.getByText('No automatic action').parentElement as HTMLElement;
-const pressBar = (verb: 'Acknowledge' | 'Escalate to case', confirm: string) => {
+// The Acknowledge writes on one press (owner rule: the console Acknowledge
+// never asks first). The escalate asks first.
+const pressBar = (verb: 'Acknowledge' | 'Escalate to case', confirm?: string) => {
+  if (verb === 'Acknowledge') {
+    fireEvent.click(within(bar()).getByTestId('settled-ack'));
+    return;
+  }
   fireEvent.click(within(bar()).getByRole('button', { name: verb }));
   fireEvent.click(within(bar()).getByRole('button', { name: confirm }));
 };
@@ -526,7 +566,7 @@ describe('the answer of the bar "No automatic action" after the drawer moved', (
     render(<Drawer />);
     pressBar('Escalate to case', 'Confirm escalate');
     await next('B');
-    pressBar('Acknowledge', 'Confirm acknowledge');
+    pressBar('Acknowledge');
     await settle(() => escalates[0].resolve(OPENED));
     expect(within(bar()).queryByTestId('settled-msg')).toBeNull();
     expect(bar()).not.toHaveTextContent('CASE-OF-A');
@@ -539,7 +579,7 @@ describe('the answer of the bar "No automatic action" after the drawer moved', (
   it('NEGATIVE CONTROL: the answer of A shows on the bar of A after A, B, A', async () => {
     const acks = waiting(ackGroup);
     render(<Drawer />);
-    pressBar('Acknowledge', 'Confirm acknowledge');
+    pressBar('Acknowledge');
     await next('B');
     await next('A');
     await settle(() => acks[0].resolve(ACKED_GROUP));
@@ -550,12 +590,12 @@ describe('the answer of the bar "No automatic action" after the drawer moved', (
   it('tells the Alerts list the acknowledge of A after Next, and leaves the bar of B open', async () => {
     const acks = waiting(ackGroup);
     render(<Drawer />);
-    pressBar('Acknowledge', 'Confirm acknowledge');
+    pressBar('Acknowledge');
     await next('B');
     await settle(() => acks[0].resolve(ACKED_GROUP));
     expect(page.acked).toEqual(['Rule A']);
     expect(within(bar()).queryByTestId('settled-msg')).toBeNull();
-    expect(within(bar()).getByRole('button', { name: 'Acknowledge' })).toBeEnabled();
+    expect(within(bar()).getByTestId('settled-ack')).toBeEnabled();
   });
 
   it('NEGATIVE CONTROL: the answer of the press on the page shows on its bar', async () => {
@@ -563,7 +603,7 @@ describe('the answer of the bar "No automatic action" after the drawer moved', (
     render(<Drawer />);
     pressBar('Escalate to case', 'Confirm escalate');
     await settle(() => escalates[0].resolve(OPENED));
-    expect(within(bar()).getByTestId('settled-msg')).toHaveTextContent('Opened 1 case for Rule A: CASE-OF-A');
+    expect(within(bar()).getByTestId('settled-msg')).toHaveTextContent('soc-ai opened 1 case for Rule A: CASE-OF-A.');
     expect(within(bar()).getByRole('button', { name: 'Escalate to case' })).toBeEnabled();
   });
 });
@@ -613,20 +653,20 @@ describe('a confirm after the drawer moved to another investigation', () => {
     expect(dismissAction.mock.calls).toEqual([['B', 0]]);
   });
 
-  it('closes the Acknowledge confirm of A with its two choices, and writes nothing for B', async () => {
+  // Bulk-chat round 2: an ack opens no confirm, so no confirm of A can stay
+  // on B. The rule button of B states the count of B.
+  it('shows the two Acknowledge buttons of B with the count of B, and writes nothing for B', async () => {
     page.action = acknowledge;
-    getActionScope.mockResolvedValue(GROUP_SCOPE);
+    getActionScope.mockImplementation(async (id: string) => ({ ...GROUP_SCOPE, count: id === 'A' ? 3 : 7 }));
     waiting(executeAction);
     render(<Drawer />);
-    await settle(() => {});
-    fireEvent.click(within(card()).getByRole('button', { name: 'Acknowledge' }));
-    expect(within(card()).getByRole('button', { name: 'Acknowledge this alert only' })).toBeInTheDocument();
+    await waitFor(() => expect(within(card()).getByRole('button', { name: 'Acknowledge rule · 3 alerts' })).toBeEnabled());
     await next('B');
     expect(writeConfirm()).toBeNull();
-    expect(within(card()).queryByRole('button', { name: 'Acknowledge this alert only' })).toBeNull();
-    expect(within(card()).queryByRole('button', { name: 'Acknowledge 3 alerts' })).toBeNull();
+    await waitFor(() => expect(within(card()).getByRole('button', { name: 'Acknowledge rule · 7 alerts' })).toBeEnabled());
+    expect(within(card()).queryByRole('button', { name: 'Acknowledge rule · 3 alerts' })).toBeNull();
     expect(executeAction).not.toHaveBeenCalled();
-    expect(within(card()).getByRole('button', { name: 'Acknowledge' })).toBeEnabled();
+    expect(within(card()).getByRole('button', { name: ACK_THIS_ALERT })).toBeEnabled();
   });
 
   it('closes the Escalate confirm of A, and opens no case for B', async () => {
@@ -729,15 +769,14 @@ describe('a confirm after the drawer moved to another investigation', () => {
     expect(dismissAction.mock.calls).toEqual([['A', 0]]);
   });
 
-  it('NEGATIVE CONTROL: a read of A keeps the open write confirm of A, and its press writes for A', async () => {
+  it('NEGATIVE CONTROL: a read of A keeps the Acknowledge buttons of A, and a press writes for A', async () => {
     page.action = acknowledge;
     getActionScope.mockResolvedValue(GROUP_SCOPE);
     waiting(executeAction);
     render(<Drawer />);
     await settle(() => {});
-    fireEvent.click(within(card()).getByRole('button', { name: 'Acknowledge' }));
     await next('A');
-    fireEvent.click(within(card()).getByRole('button', { name: 'Acknowledge this alert only' }));
+    fireEvent.click(within(card()).getByRole('button', { name: ACK_THIS_ALERT }));
     expect(executeAction.mock.calls).toEqual([['A', 0, 'alert', false, undefined]]);
   });
 
@@ -888,9 +927,13 @@ describe('the answer of an override after the drawer moved', () => {
   const OVERRIDE_REFUSED = 'soc-ai could not store the override.';
   const RECEIPT_A = 'alice set the verdict to false positive.';
   const confirm = () => screen.getByRole('button', { name: /^(loading )?(Confirm override|Applying)$/ });
+  // A true positive that turns into a false positive needs a reason (review
+  // 2, B5), so the dialog takes one before the Confirm.
+  const REASON = 'A test of the red team.';
   const openOverride = () => {
     fireEvent.click(screen.getByRole('button', { name: /Override verdict/ }));
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'false_positive' } });
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: REASON } });
   };
   const cancel = () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
@@ -903,7 +946,7 @@ describe('the answer of an override after the drawer moved', () => {
     render(<Toasted />);
     openOverride();
     fireEvent.click(confirm());
-    expect(overrideVerdict).toHaveBeenCalledWith('A', 'false_positive', undefined);
+    expect(overrideVerdict).toHaveBeenCalledWith('A', 'false_positive', REASON);
     expect(confirm()).toHaveTextContent('Applying');
     cancel();
     await next('B');

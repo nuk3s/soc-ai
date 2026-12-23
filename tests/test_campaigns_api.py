@@ -63,6 +63,7 @@ ROW_KEYS = {
     "lastActivity",
     "endsAt",
     "decided",
+    "archived",
 }
 BRIEF_KEYS = {"machineKey", "name", "address"}
 CAMPAIGN_KEYS = {
@@ -101,6 +102,7 @@ CAMPAIGN_KEYS = {
     "lastActivity",
     "endsAt",
     "huntDue",
+    "archived",
 }
 STEP_KEYS = {
     "stage",
@@ -196,7 +198,7 @@ PAIR_KEYS = {
     "rules",
     "datasets",
 }
-RULE_KEYS = {"name", "alerts", "firstAt", "lastAt", "verdict"}
+RULE_KEYS = {"name", "nameField", "alerts", "firstAt", "lastAt", "verdict"}
 
 
 class _Grid:

@@ -202,6 +202,8 @@ describe('AttackGraph', () => {
     expect(tip).toHaveTextContent('1,840 grid records between the two machines.');
     // The period of the events.
     expect(tip).toHaveTextContent('2026-10-24 00:40 to 2026-10-28 22:46 UTC');
+    // No pointer reaches the card, so it states the local time too.
+    expect(within(tip).getByTestId('tip-local-time')).toHaveTextContent(/^Local time: \d{4}-\d{2}-\d{2} \d{2}:\d{2} \S+ to \d{4}/);
     fireEvent.blur(arrow);
     expect(screen.queryByTestId('graph-tooltip')).toBeNull();
   });

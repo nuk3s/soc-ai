@@ -1,7 +1,8 @@
 site_name: soc-ai
 site_description: >-
-  Self-hosted LLM alert triage for Security Onion. The model runs on your
-  own hardware, and no data leaves your network by default.
+  AI triage and threat hunting for Security Onion. soc-ai investigates your
+  alerts and hunts for attacks that raised no alert. With one setting on, it
+  learns what is normal for each machine. You choose the model.
 site_url: https://nuk3s.github.io/soc-ai/
 repo_url: https://github.com/nuk3s/soc-ai
 repo_name: nuk3s/soc-ai
@@ -16,36 +17,42 @@ docs_dir: docs
 exclude_docs: |
   dev/
   demo/
+  overrides/
   superpowers/
   *.src.html
+  img/brand/source/
 
 theme:
   name: material
   language: en
-  logo: img/logo-square.png
-  favicon: img/logo-square.png
+  custom_dir: docs/overrides
+  logo: img/brand/favicon.svg
+  favicon: img/brand/favicon.svg
+  # The site serves its own fonts from docs/assets/fonts, so a page view makes
+  # no request to Google.
+  font: false
   icon:
     repo: fontawesome/brands/github
+  # The colors are in docs/assets/brand.css. The guide is docs/project/brand.md.
   palette:
-    # Light mode
-    - media: "(prefers-color-scheme: light)"
-      scheme: default
-      primary: indigo
-      accent: blue
-      toggle:
-        icon: material/weather-night
-        name: Switch to dark mode
-    # Dark mode (matches the product's dark aesthetic)
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
-      primary: indigo
-      accent: blue
+      primary: custom
+      accent: custom
       toggle:
         icon: material/weather-sunny
         name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
   features:
     - navigation.instant
     - navigation.instant.progress
+    - navigation.tabs
     - navigation.sections
     - navigation.top
     - navigation.tracking
@@ -55,6 +62,9 @@ theme:
     - content.code.copy
     - content.tabs.link
     - toc.follow
+
+extra_css:
+  - assets/brand.css
 
 markdown_extensions:
   - admonition
@@ -93,14 +103,16 @@ extra:
 
 nav:
   - Home: index.md
-  - Installation:
+  - Install:
       - Quickstart: quickstart.md
       - Security Onion setup: SECURITY-ONION-SETUP.md
       - Docker deployment: DOCKER.md
       - Bare-metal deployment: DEPLOYMENT.md
+      - Sizing: SIZING.md
+      - Uninstall: UNINSTALL.md
       - Blocklists: BLOCKLISTS.md
       - Sensor PCAP setup: SENSOR_PCAP_SETUP.md
-  - Operation:
+  - Use:
       - Console guide: WEBUI_GUIDE.md
       - Hunting: HUNTING.md
       - Agent tools: AGENT_TOOLS.md
@@ -112,17 +124,21 @@ nav:
       - Safety model: SAFETY_MODEL.md
       - Audit chain breaks: AUDIT-CHAIN.md
       - Lesser models: LESSER_MODELS.md
+  - Project:
+      - Roadmap: ROADMAP.md
+      - Changelog: project/changelog.md
+      - Changelog archive: project/changelog-archive.md
+      - Contributing: project/contributing.md
+      - Security policy: project/security.md
+      - Brand: project/brand.md
+      - Release notes:
+          - "1.6.2": releases/1.6.2.md
+          - "1.6.1": releases/1.6.1.md
+          - "1.6.0": releases/1.6.0.md
+          - "1.5.3": releases/1.5.3.md
+          - "1.5.2": releases/1.5.2.md
+          - "1.5.1": releases/1.5.1.md
+          - "1.5.0": releases/1.5.0.md
   - Blog:
       - soc-ai hunts on its own now: blog/2026-10-soc-ai-hunts-on-its-own-now.md
       - Getting an LLM to show its work: blog/2026-07-getting-an-llm-to-show-its-work.md
-  - Project:
-      - Roadmap: ROADMAP.md
-      - Release notes 1.6.1: releases/1.6.1.md
-      - Release notes 1.6.0: releases/1.6.0.md
-      - Release notes 1.5.3: releases/1.5.3.md
-      - Release notes 1.5.2: releases/1.5.2.md
-      - Release notes 1.5.1: releases/1.5.1.md
-      - Release notes 1.5.0: releases/1.5.0.md
-      - Changelog: project/changelog.md
-      - Contributing: project/contributing.md
-      - Security policy: project/security.md

@@ -394,9 +394,8 @@ describe('Hosts first run — a sweep in flight is not a sweep that has not run'
 // disclosure works without the admin record, and the strings still never reach
 // this reader.
 //
-// The projection is stubbed at the fetch boundary because the screen
-// deliberately does not route it through lib/api (that file belongs to another
-// branch); the shared setup's afterEach unstubs.
+// The projection is stubbed at the fetch boundary, so the real read of lib/api
+// is in the test; the shared setup's afterEach unstubs.
 // ---------------------------------------------------------------------------
 describe('Hosts sweep report for a NON-admin — the projection keeps the screen honest', () => {
   const stubSweepHealth = (health: {

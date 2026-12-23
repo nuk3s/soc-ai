@@ -41,6 +41,7 @@ import {
 } from '../lib/api';
 import type { Config } from '../lib/types';
 import { StatusJobsPanel } from './StatusJobsPanel';
+import { utcStamp } from '../lib/timeRange';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -420,6 +421,48 @@ describe('StatusJobsPanel', () => {
     expect(result('Audit chain check')).toHaveTextContent('The last check found the chain intact.');
   });
 
+  it('an empty window while the audit writes failed reads failed, never intact', async () => {
+    // Production 2026-12-12: the grid refused every audit write for five days,
+    // and the check read the empty window as a clean one.
+    vi.mocked(getAuditVerifySchedule).mockResolvedValue({
+      enabled: true,
+      interval_hours: 24,
+      window_days: 7,
+      last_run: iso(1 * HOUR),
+      broken: false,
+      broken_since: null,
+      detail: null,
+      last_outcome: 'writes_failing',
+    });
+    mount();
+    await loaded();
+    expect(state('Audit chain check')).toBe('failed');
+    expect(result('Audit chain check')).toHaveTextContent(
+      'The audit index holds no record for the window. soc-ai cannot write the audit trail.',
+    );
+    expect(result('Audit chain check')).not.toHaveTextContent(/intact/i);
+  });
+
+  // Review 2026-12-12, round 3: a check of an empty window with no failed
+  // write read "The last check found the chain intact." for a day.
+  it('an empty window with no failed write reads unknown, never intact', async () => {
+    vi.mocked(getAuditVerifySchedule).mockResolvedValue({
+      enabled: true,
+      interval_hours: 24,
+      window_days: 7,
+      last_run: iso(1 * HOUR),
+      broken: false,
+      broken_since: null,
+      detail: null,
+      last_outcome: 'empty',
+    });
+    mount();
+    await loaded();
+    expect(state('Audit chain check')).toBe('unknown');
+    expect(result('Audit chain check')).toHaveTextContent('The audit index holds no record for the window.');
+    expect(result('Audit chain check')).not.toHaveTextContent(/intact|clean/i);
+  });
+
   it('an audit check with no alarm claims no clean result', async () => {
     mount();
     await loaded();
@@ -648,6 +691,95 @@ describe('StatusJobsPanel Auto-Investigate health', () => {
     expect(state('Continuous Auto-Investigate')).toBe('failed');
     expect(result('Continuous Auto-Investigate')).toHaveTextContent(
       'The last batch checked 2 alerts. It investigated 0. 1 failed alert waits to retry. 1 alert reached the retry limit.',
+    );
+  });
+});
+
+// An acknowledge that the audit trail refused pauses every automatic
+// acknowledge (autotriage_health.WritePause). Production, 2026-12-12: the loop
+// tried the same alerts about 270 times each, and the status showed nothing.
+describe('StatusJobsPanel automatic acknowledge pause', () => {
+  // Walk 2026-12-12: the row said "Automatic acknowledge is paused since ...",
+  // "The audit trail cannot be written." and "12 alerts wait for it.". The
+  // time of the next test acknowledge was in the hover text only.
+  it('names the pause, its cause, the alerts that wait and the next test', async () => {
+    const since = iso(30 * MIN);
+    const until = iso(-10 * MIN);
+    vi.mocked(getAutoTriageStatus).mockResolvedValue({
+      ...TRIAGE,
+      inherited_refused: { ack_paused: 12 },
+      ack_paused_since: since,
+      ack_paused_until: until,
+      ack_pause_cause: 'audit',
+    });
+    const first = mount();
+    await loaded();
+    expect(state('Continuous Auto-Investigate')).toBe('failed');
+    expect(result('Continuous Auto-Investigate')).toHaveTextContent(
+      `soc-ai paused automatic acknowledge at ${utcStamp(since)}. soc-ai cannot write the audit trail. ` +
+        `12 alerts wait for automatic acknowledge. soc-ai tests one acknowledge at ${utcStamp(until)}.`,
+    );
+    first.unmount();
+
+    vi.mocked(getAutoTriageStatus).mockResolvedValue({
+      ...TRIAGE,
+      inherited_refused: { ack_paused: 1 },
+      ack_paused_since: since,
+      ack_paused_until: iso(MIN),
+      ack_pause_cause: 'grid',
+    });
+    mount();
+    await loaded();
+    // The test time has passed, so the row names no test.
+    expect(result('Continuous Auto-Investigate').textContent).toBe(
+      `soc-ai paused automatic acknowledge at ${utcStamp(since)}. Security Onion did not accept an acknowledge. ` +
+        '1 alert waits for automatic acknowledge.',
+    );
+  });
+
+  it('a closed pause leaves the row as before', async () => {
+    vi.mocked(getAutoTriageStatus).mockResolvedValue({
+      ...TRIAGE,
+      inherited_refused: {},
+      ack_paused_since: null,
+      ack_paused_until: null,
+      ack_pause_cause: null,
+    });
+    mount();
+    await loaded();
+    expect(state('Continuous Auto-Investigate')).toBe('on');
+    expect(result('Continuous Auto-Investigate').textContent).not.toContain('automatic acknowledge');
+  });
+
+  // Review 2026-12-12: a pause whose wait is over, with no alert that waits,
+  // read "failed" with no end when no later pass reached a write.
+  it('a pause with its wait over and no alert that waits leaves the row as before', async () => {
+    vi.mocked(getAutoTriageStatus).mockResolvedValue({
+      ...TRIAGE,
+      inherited_refused: {},
+      ack_paused_since: iso(3 * DAY),
+      ack_paused_until: iso(3 * DAY - MIN),
+      ack_pause_cause: 'audit',
+    });
+    mount();
+    await loaded();
+    expect(state('Continuous Auto-Investigate')).toBe('on');
+    expect(result('Continuous Auto-Investigate').textContent).not.toContain('automatic acknowledge');
+  });
+
+  it('a pause inside its wait shows with no alert that waits', async () => {
+    vi.mocked(getAutoTriageStatus).mockResolvedValue({
+      ...TRIAGE,
+      inherited_refused: {},
+      ack_paused_since: iso(MIN),
+      ack_paused_until: iso(-MIN),
+      ack_pause_cause: 'audit',
+    });
+    mount();
+    await loaded();
+    expect(state('Continuous Auto-Investigate')).toBe('failed');
+    expect(result('Continuous Auto-Investigate').textContent).toMatch(
+      /^soc-ai paused automatic acknowledge at .* UTC\. soc-ai cannot write the audit trail\. soc-ai tests one acknowledge at .* UTC\.$/,
     );
   });
 });

@@ -19,8 +19,9 @@ vi.mock('../../lib/api', async (importOriginal) => ({
   // Setup-health card: unconditional on mount, so every Dashboard-rendering
   // test needs it named or the global fetch guard rejects loudly. Green here
   // (this file isn't about setup health), so the admin-only detail read is
-  // never reached regardless of role.
-  getMe: vi.fn().mockResolvedValue({ username: 'ana', role: 'analyst', status: '' }),
+  // never reached. The nudge reads an admin route, which the console sends
+  // for an admin only (cloud review 1, D2).
+  getMe: vi.fn().mockResolvedValue({ username: 'ana', role: 'admin', status: '' }),
   getPreflight: vi.fn().mockResolvedValue({ status: 'green', failing: 0, warned: 0, checked_at: '2026-08-19T00:00:00+00:00' }),
   getPreflightDetail: vi.fn().mockResolvedValue({ rows: [], checked_at: '2026-08-19T00:00:00+00:00' }),
 }));

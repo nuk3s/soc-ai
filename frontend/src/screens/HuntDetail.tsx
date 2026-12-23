@@ -55,7 +55,7 @@ import {
   promoteFinding,
   startHuntConsole,
 } from '../lib/api';
-import { DISMISS_REASONS, DismissLeadForm, heldByCampaign, openThreatTitles } from '../components/LeadsStrip';
+import { DISMISS_REASONS, DismissLeadForm, heldByCampaign, huntQueued, openThreatTitles } from '../components/LeadsStrip';
 import { campaignLeadSentence, huntAgainClose, huntAgainWords, leadPrimary, verdictToDecide } from '../lib/leadWords';
 import { LeadVerdictAsk } from '../components/LeadVerdictAsk';
 import type { LeadDecisionFields } from '../lib/leadDecisions';
@@ -63,7 +63,7 @@ import { HELD_FINDING_OPEN_TITLE, heldFindingSentence } from '../lib/campaignWor
 import { useTabTitle } from '../lib/useTabTitle';
 import { useOptionalShell } from '../shell/ShellContext';
 import { type FlowFinding, type FlowHunt, findingInvestigation, huntFlow } from '../lib/flowSteps';
-import { useDemo } from '../lib/demo';
+import { DEMO_SAMPLE_HUNT_NOTE, DemoRefusal, STARTED_HUNT, isStartedHunt, useDemo } from '../lib/demo';
 import { entityPath } from '../lib/entityPath';
 import { huntHosts } from '../lib/huntGraph';
 import { HUNT_STATUS } from '../lib/statusMeta';
@@ -109,6 +109,7 @@ import {
   huntStatusTitle,
 } from '../lib/tooltips';
 import { useAsync } from '../lib/useAsync';
+import { useChatActionRefresh } from '../lib/chatActions';
 import { lazyWithReload } from '../lib/lazyWithReload';
 import { useChatScope } from '../lib/chatScope';
 import { stepTimeUtc, utcTimesInText } from '../lib/timeRange';
@@ -129,6 +130,8 @@ import type {
   Severity,
   TimelineStep,
 } from '../lib/types';
+import { TimeText } from '../components/TimeText';
+import { PressError } from '../components/PressError';
 
 // Derived from the single app-wide severity ramp (lib/tokens) — no second palette.
 const SEV_COLOR: Record<string, string> = Object.fromEntries(
@@ -698,9 +701,12 @@ function FindingCard({
   targeted = false,
   onChanged,
   noteAlso = [],
+  huntAt,
 }: {
   f: HuntFinding;
   huntId: string;
+  /** The start of the hunt. A citation read searches a window around it. */
+  huntAt?: string;
   ordinal: number;
   /** The validator note of this card holds for these other cards too, by
    *  0-based ordinal. Null hides the note: an earlier card states it. */
@@ -963,10 +969,10 @@ function FindingCard({
           confidence word, the actions that wait and the link. */}
       {!runFailure && <FindingInvestigationLine f={f} huntId={huntId} ordinal={ordinal} />}
       {promoteErr && (
-        <div className="mb-1.5 text-meta text-danger">{promoteErr}</div>
+        <PressError text={promoteErr} className="mb-1.5 text-meta text-danger" />
       )}
       {analyticErr && (
-        <div className="mb-1.5 text-meta text-danger">{analyticErr}</div>
+        <PressError text={analyticErr} className="mb-1.5 text-meta text-danger" />
       )}
       {analyticPreview && (
         // The confirm. It names the id, states that a candidate does not
@@ -1127,7 +1133,9 @@ function FindingCard({
             // is no document, so it reads in words and opens nothing (K4).
             // The chip shows it in words and keeps the tool name in its
             // tooltip (DocumentChip, AB5).
-            return <DocumentChip key={c} id={c} />;
+            // The hunt id lets the server read the span of the hunt. The
+            // chip passed the start time alone (review 2026-12-12, round 3).
+            return <DocumentChip key={c} id={c} at={huntAt} huntId={huntId} />;
           })}
           {/* Three ids beside a narrative saying four documents matched, with
               nothing accounting for the fourth. execute.py caps top_hits at
@@ -1430,7 +1438,7 @@ export function LeadHuntAgain({
           Cancel
         </Button>
       </div>
-      {error && <p className="text-meta text-danger">{error}</p>}
+      {error && <PressError as="p" text={error} className="text-meta text-danger" />}
     </div>
   );
   if (!floating) return panel;
@@ -1724,7 +1732,12 @@ export function HuntDetail() {
     setRehunting(true);
     setRehuntError(null);
     startHuntConsole(data.objective)
-      .then((r) => navigate(`/hunts/${r.hunt_id}`))
+      .then((r) => {
+        navigate(`/hunts/${r.hunt_id}`, STARTED_HUNT);
+        // The demo can answer with the hunt of this page. The page then stays,
+        // and the button kept its spinner with no end.
+        setRehunting(false);
+      })
       .catch((e: unknown) => {
         setRehuntError(e instanceof Error ? e.message : 'The new hunt did not start. Try again.');
         setRehunting(false);
@@ -1746,6 +1759,13 @@ export function HuntDetail() {
     () => (leadId != null ? getLead(leadId) : Promise.resolve(null)),
     [leadId],
   );
+  // A press, an undo or a discard of a chat card changes this record and
+  // its lead. The page reads both again, as the lists do (dogfood
+  // 2026-12-15, F11).
+  useChatActionRefresh(() => {
+    setReloadKey((k) => k + 1);
+    lead.refetch();
+  });
 
   const status = data?.status;
   const running = status === 'running';
@@ -1825,7 +1845,7 @@ export function HuntDetail() {
   useChatScope(
     data && terminal ? { scope: { kind: 'hunt', id: data.id, name: title || data.objective } } : null,
   );
-  // The tab names the hunt. Every tab read "soc·ai: SOC alert triage". The
+  // The tab names the hunt. Every tab read the one title of index.html. The
   // top bar, the breadcrumb and the tab read one name (O13).
   // The hover text of the top bar and the breadcrumb holds the whole objective.
   const pageName = data ? huntPageName(title || data.objective) : null;
@@ -1873,6 +1893,10 @@ export function HuntDetail() {
   // that stopped and a quiet secondary action on a complete one.
   // The lead decision of the brief, when the lead waits on one here.
   const leadOpen = !!data && terminal && !!lead.data && (lead.data.status === 'open' || lead.data.status === 'hunting');
+  // A lead that opened again can wait on the auto-hunt of soc-ai. It then
+  // waits on no analyst, and the brief states the sentence of the lead page
+  // (verify 2026-12-22: the bar of Lead 8 said that the lead waits on you).
+  const leadAsks = leadOpen && !!lead.data && !huntQueued(lead.data);
   // When "What waits on you" asks for Hunt again, the aside holds the one
   // Hunt again button as its primary, and the toolbar holds none (review
   // 2026-12-06, N10: the aside asked for it and held no control).
@@ -1884,7 +1908,7 @@ export function HuntDetail() {
       flow: huntFlow(data as FlowHunt, leadId, { leadClosed: leadIsClosed(lead.data) }),
       lead: lead.data ?? null,
       outcome,
-      hasLeadDecision: leadOpen,
+      hasLeadDecision: leadAsks,
     });
   const huntAgainButton = (variant: 'primary' | 'secondary') => (
     <Button
@@ -1938,7 +1962,7 @@ export function HuntDetail() {
   // holds no Hunt again, so the toolbar keeps it (hunt-y1).
   const newestInBar = data && lead.data ? newestHuntBarLine(data.id, lead.data) : null;
   const huntAgainInBar =
-    leadOpen &&
+    leadAsks &&
     !newestInBar &&
     !huntAgainInAside &&
     !!lead.data &&
@@ -1957,7 +1981,7 @@ export function HuntDetail() {
   // round 3 H5).
   const narrativeFold = !!data && !!data.narrative && !failed && narrativeHasMore(data.narrative);
   const readTarget: 'narrative' | 'findings' | null =
-    leadOpen &&
+    leadAsks &&
     !huntAgainInBar &&
     !huntAgainInAside &&
     !!lead.data &&
@@ -1986,7 +2010,7 @@ export function HuntDetail() {
   ) : null;
   // The lead decision of the brief, when the lead waits on one here.
   const leadDecision =
-    leadOpen && data && lead.data ? (
+    leadAsks && data && lead.data ? (
       <LeadDecisionBar
         lead={lead.data}
         onChanged={lead.refetch}
@@ -2003,7 +2027,7 @@ export function HuntDetail() {
   const toolbar = (
     <>
       {terminal && !huntAgainInAside && !huntAgainInBar && leadHuntAgainButton(failed ? 'primary' : 'secondary', true)}
-      {rehuntError && <span className="text-meta text-danger">{rehuntError}</span>}
+      {rehuntError && <PressError as="span" text={rehuntError} className="text-meta text-danger" />}
       {/* Demo: the server refuses the cancel POST (403), so the page offers
           no button whose only outcome is a refusal. */}
       {running && !demo && (
@@ -2014,7 +2038,7 @@ export function HuntDetail() {
       {terminal &&
         (confirmDelete ? (
           <div className="flex flex-wrap items-center gap-2.5">
-            {deleteError && <span className="text-meta text-danger">{deleteError}</span>}
+            {deleteError && <PressError as="span" text={deleteError} className="text-meta text-danger" />}
             <span className="text-meta text-dim">Delete this hunt?</span>
             <Button variant="danger" onClick={doDelete} loading={deleting} icon={<Trash2 size={13} />}>
               {deleting ? 'Deleting' : 'Confirm delete'}
@@ -2071,6 +2095,8 @@ export function HuntDetail() {
         </div>
       </div>
 
+      {demo && isStartedHunt(location.state) && <DemoRefusal text={DEMO_SAMPLE_HUNT_NOTE} className="mb-3" />}
+
       {loading && !data ? (
         <ObjectSkeleton label="Loading hunt" back={false} />
       ) : /* A 404 is an answer, not an incident — and retrying one just fails
@@ -2124,7 +2150,7 @@ export function HuntDetail() {
                     2026-11-03 returned no reasoning trace and wrote three
                     false threat findings under a plain "Complete". */}
                 {data.degraded && <HuntDegradedChip note={data.degradedNote} />}
-                {demo && <RecordedRunChip />}
+                {demo && <RecordedRunChip type="hunt" />}
                 {/* The page polls a live hunt, and the mark says when it read it last. */}
                 {(running || data.status === 'investigating') && <Freshness at={lastUpdated} />}
               </>
@@ -2314,6 +2340,7 @@ export function HuntDetail() {
                         key={i}
                         f={f}
                         huntId={data.id}
+                        huntAt={data.ts}
                         ordinal={i}
                         noteAlso={sharedNotes(data.findings, i)}
                         catalog={catalog}
@@ -2349,7 +2376,7 @@ export function HuntDetail() {
                           (R3-D13). A model's narrative is Markdown. */}
                       {catalog ? (
                         <p data-testid="hunt-narrative-plain" className="whitespace-pre-line">
-                          {utcTimesInText(data.narrative)}
+                          <TimeText text={utcTimesInText(data.narrative)} />
                         </p>
                       ) : (
                         <Markdown>{data.narrative}</Markdown>

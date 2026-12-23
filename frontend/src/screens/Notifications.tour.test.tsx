@@ -55,7 +55,7 @@ describe('the Notifications page tour', () => {
     );
     expect(await screen.findAllByTestId('notification-row')).toHaveLength(2);
     await screen.findByTestId('needs-you-part-leads_needing_decision');
-    await screen.findByRole('button', { name: 'Dismiss all' });
+    await screen.findByRole('button', { name: /in this window$/ });
 
     expect(missingAnchors(NOTIFICATIONS_TOUR)).toEqual([]);
   });

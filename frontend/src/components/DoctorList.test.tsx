@@ -49,6 +49,17 @@ describe('DoctorList', () => {
     expect(refreshPreflight).not.toHaveBeenCalled();
   });
 
+  it('states the local time of a time in the detail of a row', async () => {
+    vi.mocked(getPreflightDetail).mockResolvedValue({
+      ...DETAIL,
+      rows: [{ name: 'blocklists', status: 'WARN', detail: 'soc-ai loaded the feeds at 2026-12-23 00:12 UTC.', hint: '' }],
+    });
+    render(<DoctorList />);
+    const row = await screen.findByTestId('doctor-row-blocklists');
+    expect(row).toHaveTextContent('soc-ai loaded the feeds at 2026-12-23 00:12 UTC.');
+    expect(within(row).getByTitle(/^Local time: \d{4}-/)).toHaveTextContent('2026-12-23 00:12 UTC');
+  });
+
   it('shows the fix line only on a row that carries one', async () => {
     render(<DoctorList />);
     const warn = await screen.findByTestId('doctor-row-blocklists');

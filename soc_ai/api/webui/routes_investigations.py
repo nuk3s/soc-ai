@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from elastic_transport import TransportError
 from elasticsearch import ApiError
@@ -15,6 +15,7 @@ from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from soc_ai.api.bounds import StoreInt, StoreTime
 from soc_ai.api.deps import get_elastic, get_settings_dep
 from soc_ai.api.security import identify_caller
 from soc_ai.api.webui import (
@@ -25,11 +26,13 @@ from soc_ai.api.webui import (
     routes_hunts,
 )
 from soc_ai.api.webui import failed_facts as failed_facts_svc
+from soc_ai.api.webui._archive_out import ArchiveStateOut, archive_out
 from soc_ai.api.webui._campaign_link import CampaignLinkOut, investigation_link_for, link_for
 from soc_ai.api.webui._errors import api_error
 from soc_ai.api.webui._shared import (
     _ago,
     _iso_utc,
+    _iso_z,
     _sev,
     _verdict,
     require_admin_api,
@@ -56,11 +59,13 @@ from soc_ai.api.webui.routes_alerts import _es_api_error_http, _grid_unavailable
 from soc_ai.campaigns import case as campaign_case
 from soc_ai.campaigns import finding_names, threat_parts
 from soc_ai.campaigns import service as campaign_svc
+from soc_ai.campaigns.facts import chunked
 from soc_ai.config import Settings
 from soc_ai.demo.guard import is_demo
 from soc_ai.hunting.step_words import current_activity
 from soc_ai.secret_scrub import scrub_secrets, scrub_value
 from soc_ai.so_client.elastic import ElasticClient
+from soc_ai.store import archive as archive_store
 from soc_ai.store import authorized_activity as authorized_svc
 from soc_ai.store import chat as chat_svc
 from soc_ai.store import first_line as first_line_svc
@@ -76,6 +81,7 @@ from soc_ai.webui import (
     hunt_manager,
     needs_you_clear,
     needs_you_handled,
+    no_answer,
 )
 from soc_ai.webui import related as related_svc
 
@@ -203,6 +209,41 @@ def _subject_out(inv: Investigation, hunt: Hunt | None) -> dict[str, Any] | None
     if hunt is not None and not out.get("objective"):
         out["objective"] = hunt.objective
     return out
+
+
+class InvestigationReadOut(InvestigationOut):
+    """One investigation as ``GET /investigations/{id}`` answers it.
+
+    ``archived`` is the archive state, or null. The record page states it and
+    offers Restore.
+    """
+
+    archived: ArchiveStateOut | None = None
+
+
+class RowHandledOut(BaseModel):
+    """The newest action that a person applied to an investigation (review 2 B6).
+
+    ``action`` is ``escalated``, ``acknowledged``, ``commented`` or
+    ``dismissed``. ``at`` is the time of the press, ISO-8601 UTC, or None on an
+    older record. ``caseId`` names the case of an escalate or a comment. The
+    list showed no sign that a person had escalated an investigation.
+    """
+
+    action: str
+    at: str | None = None
+    caseId: str | None = None
+    # The user name of the person who pressed. With authentication on it is
+    # the user of the session. None on a record that names no one.
+    by: str | None = None
+
+
+# The word of the list for each tool of a recommended action.
+_HANDLED_WORD = {
+    "escalate_to_case": "escalated",
+    "ack_alert": "acknowledged",
+    "add_case_comment": "commented",
+}
 
 
 class InvestigationRowOut(BaseModel):
@@ -334,6 +375,12 @@ class InvestigationRowOut(BaseModel):
     failureKind: str | None = None
     failureCause: str | None = None
     laterVerdict: failed_facts_svc.LaterVerdictOut | None = None
+    # The newest action that a person applied: an escalate, an acknowledge, a
+    # comment or a dismissal (review 2 B6). Null when no person acted.
+    handled: RowHandledOut | None = None
+    # The archive state of the run, or null. The Archived view of the list
+    # shows it and offers Restore.
+    archived: ArchiveStateOut | None = None
 
 
 def authorization_ref(mark: authorized_svc.Mark | None) -> _timeline.AuthorizationRefOut | None:
@@ -452,6 +499,7 @@ def _row(
         headline=_row_headline(inv),
         impactNote=impact_note(inv.report, inv.verdict),
         findingHosts=row_finding_hosts,
+        archived=archive_out(inv),
     )
 
 
@@ -514,17 +562,19 @@ def _first_line(
     return scrub_secrets(line) if line else None
 
 
-async def _detail_first_line(request: Request, settings: Any, inv: Investigation) -> str | None:
-    """The first line of one run for its page, with the names and the roles of now (W6).
+async def _detail_labels(
+    request: Request, settings: Any, inv: Investigation
+) -> dict[str, first_line_svc.HostLabel]:
+    """The Hosts data labels of the ends of one run, as they stand now (W6).
 
-    The host chips of the page read the Hosts data of now, so the line reads
-    it too: one machine has one role on the page.
+    The host chips of the page read the Hosts data of now, so the first line
+    reads it too: one machine has one role on the page. The notes of the open
+    questions read the same labels (B2).
     """
     async with request.app.state.db_sessionmaker() as db:
-        labels = await first_line_svc.labels_for_settings(
+        return await first_line_svc.labels_for_settings(
             db, first_line_svc.line_values(inv), settings
         )
-        return _first_line(inv, labels, now=True)
 
 
 async def _host_labels(
@@ -934,16 +984,16 @@ async def list_investigations(  # noqa: PLR0915 - one linear read of the filter 
     status: str | None = None,
     verdict: str | None = None,
     q: str | None = None,
-    since: datetime | None = None,
-    until: datetime | None = None,
+    since: StoreTime | None = None,
+    until: StoreTime | None = None,
     error_state: str | None = None,
-    limit: int = 100,
-    offset: int = 0,
+    limit: StoreInt = 100,
+    offset: StoreInt = 0,
     include_backtest: bool = False,
     pending_action: bool = False,
     entity: str | None = None,
-    authorization: int | None = None,
-    campaign: int | None = None,
+    authorization: StoreInt | None = None,
+    campaign: StoreInt | None = None,
     needs_you: bool = False,
     impact: str | None = None,
     sort: str | None = None,
@@ -951,6 +1001,7 @@ async def list_investigations(  # noqa: PLR0915 - one linear read of the filter 
     clock: str | None = None,
     waits: bool = False,
     tp_parts: bool = False,
+    archived: Literal["exclude", "only", "include"] = "exclude",
 ) -> InvestigationListOut:
     """Investigation rows, newest first — filtered, counted and paged in SQL.
 
@@ -1050,6 +1101,11 @@ async def list_investigations(  # noqa: PLR0915 - one linear read of the filter 
     host page state the parts. The parts are null when the filter set holds
     more than one read of true positives, or when a verdict filter leaves
     the true positives out.
+
+    ``archived`` keeps the live runs (``exclude``, the default), the archived
+    runs (``only``, the Archived view of the list) or both (``include``). The
+    rows and the figures of the filter set obey it. Each row carries
+    ``archived``: the archive state, or null.
     """
     statuses = _csv_filter("status", status, inv_svc.DISPLAY_STATUSES)
     verdicts = _csv_filter("verdict", verdict, _VERDICT_FILTERS)
@@ -1128,6 +1184,7 @@ async def list_investigations(  # noqa: PLR0915 - one linear read of the filter 
             "sort": order,
             "primary_only": primary_only,
             "clock": window_clock,
+            "archived": archived,
         }
         page = await inv_svc.query_page(
             db, verdicts=verdicts, limit=read_limit, offset=read_offset, **filters
@@ -1145,7 +1202,10 @@ async def list_investigations(  # noqa: PLR0915 - one linear read of the filter 
         # document names (RL5). Corrected once, in place.
         await inv_svc.heal_detection_kinds(db, page.rows)
         chat_counts = await chat_svc.counts_for(db, [inv.id for inv in page.rows])
+        from soc_ai.api.webui.routes_meta import beyond_waiting  # noqa: PLC0415 - cycle
+
         campaigns = await campaign_svc.links_of(db, [inv.id for inv in page.rows])
+        beyond_waits = await beyond_waiting(db, campaigns, state=request.app.state)
         group_rows = await _page_group_runs(db, page.rows)
         waiting: dict[str, list[_timeline.WaitingActionOut]] | None = None
         if pending is not None:
@@ -1186,7 +1246,11 @@ async def list_investigations(  # noqa: PLR0915 - one linear read of the filter 
         )
         for inv in page.rows
     ]
-    _apply_marks(rows, marks, campaigns)
+    _apply_marks(rows, marks, campaigns, beyond_waits)
+    async with request.app.state.db_sessionmaker() as db:
+        handled = await handled_by_run(db, [row.id for row in rows])
+    for row in rows:
+        row.handled = handled.get(row.id)
     if pending is not None:
         for row in rows:
             row.pendingActions = pending.get(row.id, 0)
@@ -1238,6 +1302,61 @@ async def list_investigations(  # noqa: PLR0915 - one linear read of the filter 
     )
 
 
+async def handled_by_run(db: Any, run_ids: Sequence[str]) -> dict[str, RowHandledOut]:
+    """The newest action that a person applied to each run, in one read (review 2 B6).
+
+    An ``action_executed`` event with success counts, and so does a dismissal
+    that no undo ended. The newest event of a run wins.
+    """
+    from soc_ai.store.models import InvestigationEvent  # noqa: PLC0415 - one model
+
+    ids = sorted({str(r) for r in run_ids if r})
+    if not ids:
+        return {}
+    events: dict[str, list[InvestigationEvent]] = {}
+    for chunk in chunked(ids):
+        found = await db.scalars(
+            select(InvestigationEvent)
+            .where(
+                InvestigationEvent.investigation_id.in_(chunk),
+                InvestigationEvent.kind.in_(
+                    ("action_executed", "action_dismissed", "action_restored")
+                ),
+            )
+            .order_by(InvestigationEvent.investigation_id, InvestigationEvent.sequence)
+        )
+        for event in found.all():
+            events.setdefault(event.investigation_id, []).append(event)
+    out: dict[str, RowHandledOut] = {}
+    for run_id, run_events in events.items():
+        standing = set(map(id, _timeline.standing_dismissals(run_events)))
+        newest: RowHandledOut | None = None
+        for event in run_events:
+            payload = event.payload or {}
+            if event.kind == "action_executed" and payload.get("success"):
+                word = _HANDLED_WORD.get(str(payload.get("tool_name") or ""))
+                if word is None:
+                    continue
+                case = payload.get("case_id")
+                newest = RowHandledOut(
+                    action=word,
+                    at=_str_at(payload.get("at")),
+                    by=_str_at(payload.get("by")),
+                    caseId=str(case) if case and word != "acknowledged" else None,
+                )
+            elif event.kind == "action_dismissed" and id(payload) in standing:
+                newest = RowHandledOut(
+                    action="dismissed", at=_str_at(payload.get("at")), by=_str_at(payload.get("by"))
+                )
+        if newest is not None:
+            out[run_id] = newest
+    return out
+
+
+def _str_at(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
 async def _with_failed_facts(
     request: Request,
     rows: Sequence[InvestigationRowOut],
@@ -1268,13 +1387,28 @@ async def _with_failed_facts(
             row.laterVerdict = found.later
 
 
-@router.get("/investigations/{inv_id}", response_model=InvestigationOut)
+async def _inheriting_hold(request: Request, inv: Any, events: list[Any]) -> str | None:
+    """The alerts that inherit this verdict and that soc-ai still leaves open, or None.
+
+    An acknowledge of the rule on this page also writes these alerts, so the
+    page names them before the press.
+    """
+    from soc_ai.webui import rule_decisions as rd  # noqa: PLC0415 - lazy
+
+    if not any(e.kind == inv_svc.INHERITED_HOLD_EVENT_KIND for e in events):
+        return None
+    async with request.app.state.db_sessionmaker() as db:
+        held = await rd.held_alerts(db, request.app.state.settings, rule_names=[inv.rule_name])
+    return rd.held_alerts_sentence([a for a in held if a.source_id == str(inv.id)]) or None
+
+
+@router.get("/investigations/{inv_id}", response_model=InvestigationReadOut)
 async def get_investigation(  # noqa: PLR0915 - one linear read of the run and its context
     request: Request,
     inv_id: str,
     settings: Settings = Depends(get_settings_dep),
     elastic: ElasticClient = Depends(get_elastic),
-) -> InvestigationOut:
+) -> InvestigationReadOut:
     async with request.app.state.db_sessionmaker() as db:
         got = await inv_svc.get_with_events(db, inv_id)
         if got is None:
@@ -1321,7 +1455,11 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         mark, outside_line = await _authorization_of(db, inv)
         links = await campaign_svc.links_of(db, [inv.id])
         beyond = await campaign_svc.beyond_reason(db, links.get(inv.id), inv)
-        campaign = investigation_link_for(links, inv.id, beyond)
+        from soc_ai.api.webui.routes_meta import beyond_waiting  # noqa: PLC0415 - cycle
+
+        campaign = investigation_link_for(
+            links, inv.id, beyond, await beyond_waiting(db, links, state=request.app.state)
+        )
         # The case of the campaign that holds the run: a comment may go to it.
         holder = links.get(inv.id)
         campaign_case_record = (
@@ -1346,8 +1484,22 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
     # Live acked state so an ack performed OUTSIDE this run (group-ack, another
     # run's auto-ack, the SO web UI) marks the ack action applied. False on any
     # ES error — the action is simply offered as before.
-    ack_state = await _timeline._alert_ack_state(elastic, settings, inv.alert_es_id)
+    ack_state = await _timeline._alert_ack_state(
+        elastic,
+        settings,
+        inv.alert_es_id,
+        at=await inv_svc.lookup_time(request.app.state.db_sessionmaker, inv.alert_es_id),
+    )
     alert_acked = ack_state is True
+    ack_hold = (
+        None
+        if alert_acked
+        else _timeline._ack_pending_note(
+            events,
+            analyst_verdict=standing_analyst.verdict if standing_analyst is not None else None,
+            analyst_read=bool(inv.alert_es_id) and not inv_svc.is_hunt_subject(inv),
+        )
+    ) or await _inheriting_hold(request, inv, events)
     actions = _build_actions(
         events,
         report,
@@ -1382,6 +1534,7 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         analyst=standing_analyst,
         anchor=anchor,
         anchor_status=anchor_status,
+        alert_gone=ack_state == _timeline.ALERT_GONE_STATE,
         authorized=mark.label if mark is not None and mark.holds else None,
         campaign=campaign,
         campaign_case_id=(
@@ -1389,6 +1542,22 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         ),
         campaign_excluded=campaign_excluded,
     )
+    if ack_state is None and inv.alert_es_id:
+        _note_unread_ack_state(actions)
+    # The step of Needs you for a run that waits with no waiting action and
+    # no mark: the page states the wait of the row (R2C-02). The queue read
+    # runs only when no card waits and an open card is blocked, so the load
+    # of a page with a waiting card reads no queue (test_dismiss_leaves).
+    waits_step: str | None = None
+    if (
+        not can_mark
+        and not any(a.waits for a in actions)
+        and any(a.blockedReason and not a.applied and not a.dismissed for a in actions)
+    ):
+        from soc_ai.api.webui.routes_meta import waits_no_action_step  # noqa: PLC0415 - cycle
+
+        async with request.app.state.db_sessionmaker() as db:
+            waits_step = await waits_no_action_step(db, inv, state=request.app.state)
 
     # The enriched-alert-context event carries the alert, the host's alert
     # profile, and indicator enrichments — everything the rail + graph need.
@@ -1404,7 +1573,13 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
     _en_raw = enr_p.get("enrichments") or {}
     enrichments: dict[str, Any] = _en_raw if isinstance(_en_raw, dict) else {}
 
-    timeline, tool_calls, pivots, has_oracle = _build_timeline(events)
+    # The demo points the grid address at its local mock, so its steps carry
+    # no link to a Hunt page.
+    timeline, tool_calls, pivots, has_oracle = _build_timeline(
+        events,
+        None if is_demo(settings) else str(settings.so_host or "") or None,
+        terminal=inv.status not in ("running", "queued"),
+    )
     # A tool result or a host summary in the timeline can quote a credential
     # from telemetry. The row stays verbatim in the store; the page does not
     # show the value.
@@ -1459,9 +1634,14 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         )
         # An open false positive waits on one decision for its rule (RS6).
         from soc_ai.api.webui.routes_rule_decisions import rule_decision_ref  # noqa: PLC0415
+        from soc_ai.webui import feed_hold  # noqa: PLC0415 - lazy
 
         rule_ref = await rule_decision_ref(
-            db, inv, alert_acked=alert_acked, threshold=settings.auto_ack_fp_threshold
+            db,
+            inv,
+            alert_acked=alert_acked,
+            threshold=settings.auto_ack_fp_threshold,
+            blocklist=feed_hold.loaded_blocklist(request.app.state),
         )
     # What served the run (B4). The model line names the model that the run
     # asked for, when the run recorded it.
@@ -1485,8 +1665,13 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
     # lists the documents they name (change D).
     citations = _timeline._citations_out(report, events)
     # The other verdicts on this activity, on a session of its own (AC2).
-    related = await related_svc.for_investigation(request.app.state.db_sessionmaker, inv.id)
-    return InvestigationOut(
+    related = await related_svc.for_investigation(
+        request.app.state.db_sessionmaker, inv.id, request.app.state.settings
+    )
+    detail_labels = await _detail_labels(request, settings, inv)
+    open_questions = _timeline._open_questions_out(report, events)
+    return InvestigationReadOut(
+        archived=archive_out(inv),
         id=inv.id,
         groupId=inv.alert_es_id or inv.id,
         name=inv.rule_name or f"Alert {getattr(inv, 'alert_es_id', None) or inv.id}",
@@ -1535,7 +1720,8 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         graphNote=graph_note,
         graphScope=None if off_finding else _graph_scope(alert_obj, enrichments, inv),
         hostContextWindowHours=settings.host_risk_window_hours,
-        openQuestions=_timeline._open_questions_out(report, events),
+        openQuestions=open_questions,
+        openQuestionNotes=_timeline.open_question_notes(open_questions, detail_labels),
         citations=citations,
         failure=_timeline._failure_out(inv.status, events),
         resolution=report.get("resolution") or None,
@@ -1544,7 +1730,8 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         verdictChange=_timeline._verdict_change_out(report, events),
         impact=None if is_pipeline_fallback(report) else stored_impact(report, inv.verdict),
         impactChange=_timeline._impact_change_out(report, inv.verdict),
-        firstLine=await _detail_first_line(request, settings, inv),
+        gateSummary=_timeline._gate_summary_out(report, events, inv.verdict),
+        firstLine=_first_line(inv, detail_labels, now=True),
         oracleReasoning=_note_or_none(report.get("oracle_reasoning")),
         # Pipeline-failure provenance (E1.2) — non-None ONLY for a synth-failure
         # fallback run; drives the drawer's "failed before reaching a verdict"
@@ -1565,6 +1752,7 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         supersededRun=_superseded_run_out(newer),
         standingAnalystVerdict=standing_analyst,
         writeBlockedReason=write_blocked,
+        ackHold=ack_hold,
         promotedKind=action_rules.promoted_kind(inv),
         alertCases=alert_cases,
         alertCasesComplete=cases_complete,
@@ -1587,6 +1775,7 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         needsYouHandled=needs_you_handled.handled_sentence(events, verdict=inv.verdict),
         canMarkHandled=can_mark,
         canUndoHandled=can_undo,
+        waitsNoActionStep=waits_step,
         ruleDecision=rule_ref,
         related=related,
     )
@@ -1596,6 +1785,7 @@ def _apply_marks(
     rows: list[InvestigationRowOut],
     marks: dict[int, authorized_svc.Mark],
     campaigns: Mapping[str, campaign_svc.CampaignLink] | None = None,
+    beyond_waits: Collection[str] = (),
 ) -> None:
     """Give each row its mark, the headline that its mark allows, and its campaign.
 
@@ -1603,7 +1793,7 @@ def _apply_marks(
     authorization (:func:`authorized_svc.run_text_for_mark`).
     """
     for row in rows:
-        row.campaign = link_for(campaigns or {}, row.id)
+        row.campaign = link_for(campaigns or {}, row.id, beyond_waits)
         mark = marks.get(row.authorizationId or 0)
         row.authorization = authorization_ref(mark)
         if row.headline:
@@ -1657,6 +1847,29 @@ async def _authorization_of(
     return marks.get(inv.authorization_id or 0), shown
 
 
+# The probe of the alert state did not answer: the grid was slow, or it gave
+# no answer in the bound of the probe. The card then states that it does not
+# know the state (range, 2026-12-21, ACK2-5).
+ACK_STATE_UNREAD = (
+    "soc-ai could not read the state of the alert from the grid. "
+    "Security Onion can already hold the alert acknowledged."
+)
+
+
+def _note_unread_ack_state(actions: Sequence[Any]) -> None:
+    """Add :data:`ACK_STATE_UNREAD` to each open acknowledge card that no rule blocks.
+
+    The probe has a tight bound, so under load it gives no answer, and the
+    page read that as an open alert. A read of 42 investigations in one loop
+    stated 3 acknowledged alerts as open (ACK2-5). The card keeps its
+    button, because an acknowledge of one alert writes nothing twice.
+    """
+    for action in actions:
+        if action.tag != "ack" or action.applied or action.dismissed or action.blockedReason:
+            continue
+        action.pendingNote = " ".join(x for x in (action.pendingNote, ACK_STATE_UNREAD) if x)
+
+
 async def _apply_action_rule(
     request: Request,
     elastic: ElasticClient,
@@ -1670,6 +1883,7 @@ async def _apply_action_rule(
     analyst: StandingAnalystVerdictOut | None,
     anchor: str | None,
     anchor_status: str = anchor_check.NOT_ALERT,
+    alert_gone: bool = False,
     authorized: str | None = None,
     campaign: CampaignLinkOut | None = None,
     campaign_case_id: str | None = None,
@@ -1722,6 +1936,7 @@ async def _apply_action_rule(
         ),
         authorized=authorized,
         demo=is_demo(settings),
+        alert_gone=alert_gone,
     )
     facts = action_rules.with_campaign(
         facts, campaign, case_id=campaign_case_id, excluded=campaign_excluded
@@ -1730,8 +1945,13 @@ async def _apply_action_rule(
     comment_case = action_rules.comment_case(facts)
     # The rule of Needs you decides whether an action waits. The demo blocks
     # every write, and its count is the count of the deployment it plays.
+    # Needs you reads no grid, so it cannot know that the grid no longer holds
+    # the alert (ACK2-1), and it lists the acknowledge as the step. The page
+    # counts that wait too and shows the write off beside the reason, with
+    # the Dismiss on. It read "Nothing waits on you." while Needs you listed
+    # the investigation (outside review 1, F2; range R2C-02).
     requests = action_rules.run_requests(inv)
-    live = dataclasses.replace(facts, demo=False)
+    live = dataclasses.replace(facts, demo=False, alert_gone=False)
     for action, tool_name in zip(actions, action_tool_names(events, report), strict=False):
         block = action_rules.action_block(facts, tool_name)
         action.blockedReason = block.reason if block is not None else None
@@ -1766,6 +1986,15 @@ async def _apply_action_rule(
         request.app.state.db_sessionmaker, elastic, settings, inv.alert_es_id
     )
     cases = [CaseRefOut(id=c, url=case_links.case_url(settings, c)) for c in case_ids]
+    if not cases:
+        # An earlier escalate with no answer: the card names its case after a
+        # reload too (audit 2026-12-22, walk-held-flows-6).
+        earlier, _held = await no_answer.note_for_alert(
+            request.app.state.db_sessionmaker, inv.alert_es_id
+        )
+        for action in actions:
+            if action.tag == "escalate" and not action.applied:
+                action.pendingNote = earlier
     return write_blocked, cases, complete
 
 
@@ -2242,6 +2471,24 @@ async def undo_dismiss_pipeline_error(inv_id: str, request: Request) -> ErrorDis
     return out
 
 
+# The audit session of the record of a delete.
+_DELETE_AUDIT_SESSION = "investigation-delete"
+
+
+def _deleted_record(inv: Investigation) -> dict[str, Any]:
+    """The payload of the audit record ``investigation_deleted``: what the delete removes."""
+    return {
+        "investigation_id": inv.id,
+        "alert_es_id": inv.alert_es_id,
+        "rule_name": inv.rule_name,
+        "verdict": inv.verdict,
+        "status": inv.status,
+        "event_at": _iso_z(inv.event_at),
+        "created_at": _iso_z(inv.created_at),
+        "archived": archive_store.row_is_archived(inv),
+    }
+
+
 @router.delete("/investigations/{inv_id}", dependencies=[Depends(require_admin_api)])
 async def delete_investigation(inv_id: str, request: Request) -> dict[str, bool]:
     """Delete an investigation and its events + chat messages (admin only).
@@ -2249,7 +2496,13 @@ async def delete_investigation(inv_id: str, request: Request) -> dict[str, bool]
     For clearing broken/orphaned runs. Refuses to delete a still-``running``
     investigation (409) — cancel it first — so its background worker can't write
     rows back after the delete.
+
+    The audit record ``investigation_deleted`` comes before the delete, with
+    ``mutating=True``. A delete has no undo, so it never happens without its
+    record: when the audit write fails, nothing changes and the route answers
+    503 ``audit_unavailable``.
     """
+    by = await identify_caller(request)
     async with request.app.state.db_sessionmaker() as db:
         inv = await db.get(Investigation, inv_id)
         if inv is None:
@@ -2264,6 +2517,21 @@ async def delete_investigation(inv_id: str, request: Request) -> dict[str, bool]
                     "hint": "Cancel the running hunt before you delete it.",
                 },
             )
+        record = _deleted_record(inv)
+        audit = getattr(request.app.state, "audit", None)
+        try:
+            if audit is not None:
+                await audit.log_kind(
+                    _DELETE_AUDIT_SESSION, "investigation_deleted", record, user=by, mutating=True
+                )
+        except Exception as exc:
+            _LOGGER.warning("investigations: the delete record failed, nothing deleted: %s", exc)
+            raise api_error(
+                503,
+                "audit_unavailable",
+                "soc-ai could not write the audit record, so it did not delete the "
+                "investigation. Try again when the audit trail answers.",
+            ) from exc
         await inv_svc.delete(db, inv_id)
     return {"deleted": True}
 
@@ -2463,7 +2731,12 @@ async def bulk_rehunt(  # noqa: PLR0915 — linear per-id skip/start loop, each 
             try:
                 async with asyncio.timeout(settings.webui_grid_timeout_s):
                     _, rehunt_name = await routes_hunts.resolve_alert_for_hunt(
-                        elastic, settings, inv.alert_es_id
+                        elastic,
+                        settings,
+                        inv.alert_es_id,
+                        at=await inv_svc.lookup_time(
+                            request.app.state.db_sessionmaker, inv.alert_es_id
+                        ),
                     )
             except (TimeoutError, TransportError, ApiError) as exc:
                 # A down grid must not discard re-hunts this call ALREADY started:
@@ -2634,7 +2907,12 @@ async def request_more_info(
         try:
             async with asyncio.timeout(settings.webui_grid_timeout_s):
                 _, rmi_name = await routes_hunts.resolve_alert_for_hunt(
-                    elastic, settings, inv.alert_es_id
+                    elastic,
+                    settings,
+                    inv.alert_es_id,
+                    at=await inv_svc.lookup_time(
+                        request.app.state.db_sessionmaker, inv.alert_es_id
+                    ),
                 )
         except (TimeoutError, TransportError) as exc:
             raise HTTPException(status_code=503, detail=_grid_unavailable(exc)) from exc

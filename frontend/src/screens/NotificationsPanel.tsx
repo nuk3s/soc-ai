@@ -137,7 +137,7 @@ export function NotificationsPanel({
               section the operator could not see (dogfood 2026-10-19, R5-D18).
               HelpText makes each "Settings > <section>" a link. */}
           <div className="mb-3 text-body leading-[1.5] text-dim">
-            <HelpText text="This webhook is one of the outbound egress paths in soc-ai. Settings > Egress policy lists every path." />{' '}
+            <HelpText text="This webhook is one of the outbound egress paths in soc-ai. Settings > Egress policy lists this path and its state." />{' '}
             soc-ai stores the URL encrypted, applies it live and never shows it again. soc-ai
             sends nothing until you set this URL <strong>and</strong>{' '}
             <HelpText text={'turn on "Notifications enabled" in Settings > Notifications.'} /> Use{' '}

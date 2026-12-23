@@ -46,6 +46,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.api.deps import ctx_from_state
 from soc_ai.api.runner import run_recorded
+from soc_ai.so_client import id_lookup
+from soc_ai.so_client.auth import ReadOnlyAuth
 from soc_ai.so_client.fields import get_dotted
 from soc_ai.store import backtests as bt_svc
 from soc_ai.store import escalations as esc_svc
@@ -347,6 +349,12 @@ def _disposition_of(source: dict[str, Any]) -> str | None:
     return None
 
 
+# The hits of one page of the scan of the sample, and the most pages. The grid
+# gives at most 10,000 hits with an offset.
+_SCAN_SIZE = 500
+_SCAN_PAGES = 10
+
+
 async def plan_samples(
     state: Any,
     *,
@@ -374,7 +382,12 @@ async def plan_samples(
 
     ``stats``, when given, receives the counts that explain a sample smaller
     than the request: ``scanned`` hits, ``excluded_self`` (soc-ai's own
-    escalations) and ``distinct`` (rule, disposition) keys.
+    escalations and its acknowledges with no person) and ``distinct`` (rule,
+    disposition) keys. A page of hits that held automatic acknowledges can
+    hold few others, so the scan then reads the next page, at most
+    :data:`_SCAN_PAGES`. An escalation of soc-ai starts no such read: a store
+    with no automatic acknowledge keeps the sample of one page, so its report
+    compares with an earlier one (pv-backend-2).
     """
     settings = state.settings
     elastic = state.elastic
@@ -414,62 +427,67 @@ async def plan_samples(
     if severity_floor is not None:
         query["bool"]["filter"].append(severity_floor)
 
-    result = await elastic.search(
-        settings.events_index_pattern,
-        query,
-        size=500,
-        sort=[{"@timestamp": {"order": "desc"}}],
-    )
-
     # Alerts soc-ai itself escalated. Grading the agent against a disposition
     # the agent wrote is not a measurement — a group escalate stamps
     # `event.escalated` on every member, and this planner would then read those
     # back as the analyst's own true-positive labels and score soc-ai against
     # its own answer key. The ledger holds exactly which alerts those are, and
     # holds nothing else, so the exclusion is precise rather than heuristic.
-    self_escalated = await _soc_ai_escalated_ids(
-        state, [str(h.get("_id", "")) for h in result.hits]
-    )
-
+    # The same holds for an alert that soc-ai acknowledged with no person: it
+    # wrote that acknowledge on its own false positive (:func:`_own_calls`).
     seen: set[tuple[str, str]] = set()
     samples: list[BacktestSample] = []
     excluded_self = 0
-    for hit in result.hits:
-        if len(samples) >= sample_size:
-            break
-        alert_id = str(hit.get("_id", ""))
-        if not alert_id:
-            continue
-        if alert_id in self_escalated:
-            excluded_self += 1
-            continue
-        source = hit.get("_source", {}) or {}
-        disposition = _disposition_of(source)
-        if disposition is None:
-            continue
-        rule_name = _rule_name_of(source)
-        key = (rule_name, disposition)
-        if key in seen:
-            continue
-        seen.add(key)
-        samples.append(
-            BacktestSample(
-                alert_es_id=alert_id,
-                rule_name=rule_name,
-                human_disposition=disposition,
-            )
+    scanned = 0
+    for page in range(_SCAN_PAGES):
+        result = await elastic.search(
+            settings.events_index_pattern,
+            query,
+            size=_SCAN_SIZE,
+            sort=[{"@timestamp": {"order": "desc"}}],
+            **({"from_": page * _SCAN_SIZE} if page else {}),
         )
+        scanned += len(result.hits)
+        escalated, acknowledged = await _own_calls(state, result.hits)
+        own = escalated | acknowledged
+        for hit in result.hits:
+            if len(samples) >= sample_size:
+                break
+            alert_id = str(hit.get("_id", ""))
+            if not alert_id:
+                continue
+            if alert_id in own:
+                excluded_self += 1
+                continue
+            source = hit.get("_source", {}) or {}
+            disposition = _disposition_of(source)
+            if disposition is None:
+                continue
+            rule_name = _rule_name_of(source)
+            key = (rule_name, disposition)
+            if key in seen:
+                continue
+            seen.add(key)
+            samples.append(
+                BacktestSample(
+                    alert_es_id=alert_id,
+                    rule_name=rule_name,
+                    human_disposition=disposition,
+                )
+            )
+        if len(samples) >= sample_size or not acknowledged or len(result.hits) < _SCAN_SIZE:
+            break
     if stats is not None:
-        stats.update(scanned=len(result.hits), excluded_self=excluded_self, distinct=len(seen))
+        stats.update(scanned=scanned, excluded_self=excluded_self, distinct=len(seen))
     # Say how many were dropped. A denominator that quietly shrinks is the same
     # defect in a different place: an operator comparing two backtests needs to
     # know whether the sample got smaller because their grid went quiet or
-    # because soc-ai had escalated more of it since last time.
+    # because soc-ai had closed more of it since last time.
     _LOGGER.info(
         "backtest: sampled %d dispositioned alerts (scanned %d hits, excluded %d "
-        "soc-ai escalated, window=%dd, floor=%s)",
+        "that soc-ai escalated or acknowledged itself, window=%dd, floor=%s)",
         len(samples),
-        len(result.hits),
+        scanned,
         excluded_self,
         window_days,
         min_severity or "none",
@@ -510,8 +528,9 @@ async def plan_listed_samples(
     Skips the sampling: no window, no severity floor and no rule diversity. One
     grid read fetches the listed documents by id. Each label is then read the
     way :func:`plan_samples` reads it: escalated is a true positive,
-    acknowledged and not escalated is a false positive. An alert soc-ai
-    escalated itself is left out for the same reason it is left out there.
+    acknowledged and not escalated is a false positive. An alert that soc-ai
+    escalated itself, or acknowledged with no person, is left out for the same
+    reason it is left out there.
 
     A listed id the grid does not hold, or an alert with no analyst label, is
     left out and named in ``stats``, so a reader sees why the run replayed
@@ -519,18 +538,24 @@ async def plan_listed_samples(
     """
     ids = listed_alert_ids(alert_ids)[:MAX_LISTED_ALERTS]
     settings = state.settings
-    result = await state.elastic.search(
+    # A listed alert that an earlier run judged has a time in the store, and
+    # the lookup searches a window around it (soc_ai.so_client.id_lookup).
+    times = await inv_svc.lookup_times(getattr(state, "db_sessionmaker", None), ids)
+    result = await id_lookup.find_ids(
+        state.elastic,
         settings.events_index_pattern,
-        {"bool": {"filter": [{"ids": {"values": ids}}]}},
+        ids,
+        times=times,
+        query=lambda batch: {"bool": {"filter": [id_lookup.plain_ids(batch)]}},
         # Room for one copy of a document in two indices of the pattern.
-        size=max(1, 2 * len(ids)),
+        per_id=2,
     )
     by_id: dict[str, dict[str, Any]] = {}
-    for hit in result.hits:
-        hit_id = str(hit.get("_id", ""))
+    for doc in result.hits:
+        hit_id = str(doc.get("_id", ""))
         if hit_id and hit_id not in by_id:
-            by_id[hit_id] = hit
-    self_escalated = await _soc_ai_escalated_ids(state, ids)
+            by_id[hit_id] = doc
+    own = set().union(*await _own_calls(state, list(by_id.values())))
 
     samples: list[BacktestSample] = []
     not_found: list[str] = []
@@ -541,7 +566,7 @@ async def plan_listed_samples(
         if hit is None:
             not_found.append(alert_id)
             continue
-        if alert_id in self_escalated:
+        if alert_id in own:
             excluded_self.append(alert_id)
             continue
         source = hit.get("_source", {}) or {}
@@ -567,7 +592,7 @@ async def plan_listed_samples(
         )
     _LOGGER.info(
         "backtest: %d of %d listed alerts replay (%d not on the grid, %d with no "
-        "disposition, %d soc-ai escalated)",
+        "disposition, %d that soc-ai escalated or acknowledged itself)",
         len(samples),
         len(ids),
         len(not_found),
@@ -601,6 +626,85 @@ async def _soc_ai_escalated_ids(state: Any, alert_ids: list[str]) -> set[str]:
             exc_info=True,
         )
         return set()
+
+
+async def _own_calls(state: Any, hits: Sequence[dict[str, Any]]) -> tuple[set[str], set[str]]:
+    """The alerts of ``hits`` whose disposition soc-ai wrote with no analyst.
+
+    The escalations of soc-ai, and the acknowledges that soc-ai made with no
+    person. An acknowledged alert that an analyst then escalated keeps the
+    call of the analyst, so only an alert that reads as a false positive can
+    leave for an acknowledge.
+    """
+    escalated = await _soc_ai_escalated_ids(state, [str(h.get("_id", "")) for h in hits])
+    acknowledged = [
+        alert_id
+        for h in hits
+        if (alert_id := str(h.get("_id", "")))
+        and alert_id not in escalated
+        and _disposition_of(h.get("_source", {}) or {}) == HUMAN_FP
+    ]
+    return escalated, await _soc_ai_acknowledged_ids(state, acknowledged)
+
+
+# The audit records of one inherited acknowledge share this session id
+# (soc_ai.webui.autotriage._record_inherited_ack_provenance).
+_INHERITED_SESSION = "auto-ack-inherited:"
+
+
+async def _soc_ai_acknowledged_ids(state: Any, alert_ids: list[str]) -> set[str]:
+    """The alerts of ``alert_ids`` that soc-ai acknowledged with no person.
+
+    The ``auto_ack`` event of an investigation names an automatic acknowledge.
+    An inherited acknowledge has no investigation of its own: the source
+    investigation keeps the last ids only, and the audit trail holds each one.
+    So this reads the store and the audit trail (verify of 2026-12-22,
+    rv-flows-2: a backtest graded 2 of 5 alerts against its own answer).
+
+    Best-effort with a loud log, as :func:`_soc_ai_escalated_ids`: a read that
+    fails gives fewer exclusions, and the score then counts answers of soc-ai.
+    """
+    wanted = {i for i in alert_ids if i}
+    maker = getattr(state, "db_sessionmaker", None)
+    if maker is None or not wanted:
+        return set()
+    try:
+        async with maker() as db:
+            found = await inv_svc.acknowledged_with_no_person(db, sorted(wanted))
+    except Exception:
+        _LOGGER.warning(_ACKS_UNREAD, "the store", exc_info=True)
+        found = set()
+    left = sorted(wanted - found)
+    if not left:
+        return found
+    try:
+        trail = await state.elastic.search(
+            f"{state.settings.audit_index_alias}-*",
+            {
+                "bool": {
+                    "filter": [
+                        {"terms": {"session_id.keyword": [_INHERITED_SESSION + i for i in left]}},
+                        {"term": {"payload.ok": "true"}},
+                    ]
+                }
+            },
+            size=2 * _SCAN_SIZE,
+            source=["session_id"],
+        )
+    except Exception:
+        _LOGGER.warning(_ACKS_UNREAD, "the audit trail", exc_info=True)
+        return found
+    for hit in trail.hits:
+        session = str((hit.get("_source") or {}).get("session_id") or "")
+        if session.startswith(_INHERITED_SESSION):
+            found.add(session.removeprefix(_INHERITED_SESSION))
+    return found & wanted
+
+
+_ACKS_UNREAD = (
+    "backtest: soc-ai cannot read its automatic acknowledges from %s. The score can count "
+    "an alert that soc-ai acknowledged itself as the call of an analyst."
+)
 
 
 def _window_range(window_days: int) -> str:
@@ -674,18 +778,22 @@ def _severity_filter(min_severity: str | None) -> dict[str, Any] | None:
 
 
 def replay_context(ctx: Any) -> Any:
-    """The investigation context a replay runs with: auto-acknowledge off.
+    """The investigation context a replay runs with: no write to Security Onion.
 
     Auto-acknowledge is the one write the pipeline makes to Security Onion
     unattended. A replayed false positive would acknowledge an alert an
     analyst already closed, or one an analyst escalated. The copy leaves the
     live settings alone, so a sweep that runs beside the backtest keeps the
     operator's choice.
+
+    The client of the copy refuses each write tool, as the client of an eval
+    does. Do not close the copy: its inner client is the client of the app.
     """
-    settings = getattr(ctx, "settings", None)
-    if settings is None or not getattr(settings, "auto_ack_fp_enabled", False):
-        return ctx
-    return replace(ctx, settings=settings.model_copy(update={"auto_ack_fp_enabled": False}))
+    return replace(
+        ctx,
+        settings=ctx.settings.model_copy(update={"auto_ack_fp_enabled": False}),
+        auth=ReadOnlyAuth(ctx.auth),
+    )
 
 
 async def _replay_one(
@@ -1120,9 +1228,13 @@ def skipped_reason(
             )
         excluded = plan.get("excluded_self")
         if isinstance(excluded, int) and excluded:
+            what, why = (
+                ("1 alert", "it is not an analyst disposition")
+                if excluded == 1
+                else (f"{excluded} alerts", "they are not an analyst disposition")
+            )
             reasons.append(
-                f"soc-ai left out {excluded} alerts that it escalated itself, "
-                "because they are not an analyst disposition."
+                f"soc-ai left out {what} that it escalated or acknowledged itself, because {why}."
             )
     if cancelled:
         reasons.append(cancelled)
@@ -1145,9 +1257,10 @@ def _listed_skipped_reason(plan: dict[str, Any]) -> str:
         ),
         (
             "excluded_self_ids",
-            "listed alert was escalated by soc-ai itself, so it is not an analyst disposition.",
-            "listed alerts were escalated by soc-ai itself, so they are not an analyst "
-            "disposition.",
+            "listed alert was escalated or acknowledged by soc-ai itself, so it is not an "
+            "analyst disposition.",
+            "listed alerts were escalated or acknowledged by soc-ai itself, so they are not an "
+            "analyst disposition.",
         ),
     ):
         ids = plan.get(key)

@@ -14,9 +14,9 @@ import {
   partyName,
 } from '../../lib/campaignWords';
 import { machineHref } from '../../lib/hostsList';
-import { utcStamp } from '../../lib/timeRange';
 import { UNKNOWN, UNKNOWN_TONE } from '../Kpi';
 import { runHref } from './shared';
+import { UtcTime } from '../UtcTime';
 
 /** The investigations outside the authorization that wait on the analyst.
  *  The server marks an investigation that the analyst handled `waits: false`.
@@ -41,13 +41,16 @@ export function BeyondBanner({
   if (n === 0) return null;
   return (
     <div data-testid="campaign-beyond-banner" className="flex flex-wrap items-center gap-x-3 gap-y-2">
-      <AlertTriangle size={15} aria-hidden className="flex-none text-danger" />
-      <span className="min-w-0 flex-[1_1_20rem] break-words text-body">
-        <span data-testid="campaign-beyond-count" className="font-semibold text-danger">
-          {beyondSentence(n)}
-        </span>{' '}
-        <span className="text-text-2">{BEYOND_TAIL}</span>
-      </span>
+      {/* The icon and the text are one item, so the text wraps beside the icon. */}
+      <div className="flex min-w-0 flex-[1_1_20rem] items-start gap-3">
+        <AlertTriangle size={15} aria-hidden className="mt-0.5 flex-none text-danger" />
+        <span data-testid="campaign-beyond-text" className="min-w-0 flex-1 break-words text-body">
+          <span data-testid="campaign-beyond-count" className="font-semibold text-danger">
+            {beyondSentence(n)}
+          </span>{' '}
+          <span className="text-text-2">{BEYOND_TAIL}</span>
+        </span>
+      </div>
       {onShow && (
         <Button size="md" data-testid="campaign-beyond-show" onClick={onShow} className="flex-none">
           {BEYOND_SHOW}
@@ -96,7 +99,7 @@ export function CampaignBeyond({
           className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-4 py-2.5 text-body"
         >
           <span className="w-[150px] flex-none whitespace-nowrap font-mono text-meta text-text-2">
-            {r.eventAt ? utcStamp(r.eventAt) : <span className={UNKNOWN_TONE}>{UNKNOWN}</span>}
+            {r.eventAt ? <UtcTime iso={r.eventAt} seconds={false} /> : <span className={UNKNOWN_TONE}>{UNKNOWN}</span>}
           </span>
           <span className="min-w-0 flex-[1_1_22rem]">
             <Link to={runHref(r.runId)} className="break-words font-semibold text-accent hover:underline">

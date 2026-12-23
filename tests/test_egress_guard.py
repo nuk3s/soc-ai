@@ -232,10 +232,18 @@ def test_no_guard_leaves_closures_unwrapped(settings_kratos: Settings) -> None:
     assert _guarded(ctx, t_fake) is t_fake
 
     agent: Agent[None, str] = Agent(TestModel(call_tools=[]), output_type=str)
-    register_read_tools(agent, ctx, role="chat")
+    register_read_tools(agent, ctx, role="investigator")
     tool = agent._function_toolset.tools["t_query_events_oql"]
     # No guard → no functools.wraps wrapper in the registered function.
     assert not hasattr(tool.function, "__wrapped__")
+
+    # The chat role marks each result as data (toolset.untrusted_result): with
+    # no guard that envelope is the one wrapper, and no guard wrapper sits on it.
+    chat: Agent[None, str] = Agent(TestModel(call_tools=[]), output_type=str)
+    register_read_tools(chat, ctx, role="chat")
+    chat_fn = chat._function_toolset.tools["t_query_events_oql"].function
+    assert hasattr(chat_fn, "__wrapped__")
+    assert not hasattr(chat_fn.__wrapped__, "__wrapped__")
 
 
 # ---------------------------------------------------------------------------

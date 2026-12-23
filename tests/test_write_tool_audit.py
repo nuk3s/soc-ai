@@ -16,7 +16,7 @@ from soc_ai.audit.logger import AuditLogger
 from soc_ai.config import Settings
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.tools._registry import ToolSpec
-from soc_ai.tools.write_exec import execute_write_tool
+from soc_ai.tools.write_exec import SYSTEMIC_AUDIT, execute_write_tool, systemic_failure
 
 from tests.es_doubles import CreateSemantics
 
@@ -84,7 +84,10 @@ async def test_fail_closed_aborts_so_write(settings_kratos: Settings) -> None:
         )
 
     assert result is None
-    assert error is not None and "aborted" in error
+    # The text is a sentence for the analyst (walk 2026-12-12). It said
+    # "aborted: audit write failed; ...". The typed cause tells the callers.
+    assert error is not None and systemic_failure(error) == SYSTEMIC_AUDIT
+    assert "so it stopped the action. Nothing changed in Security Onion." in error
     assert executed == []  # the SO state change NEVER ran
 
 

@@ -48,6 +48,8 @@ import { Button } from './ui/Button';
 import { FIXED_WINDOW_SENTENCE } from './FixedWindowNote';
 import { Panel, PanelHeader } from './Panel';
 import { RoleChoice } from './RoleChoice';
+import { TimeText } from './TimeText';
+import { PressError } from './PressError';
 
 /** The two why-care fields the briefing strip carries. They lead the page up
  *  there; a second row down here would state the same fact twice on one
@@ -215,7 +217,7 @@ export function DeclareEditor({
  *  `[{"port":389,…}]` and `{"hour_of_day":…}` verbatim.
  *
  *  `windowDays` is the sweep window. The connection counts cover it, and the
- *  24h and 7d buttons of the host page do not change them, so the rows say
+ *  time filter of the host page does not change them, so the rows say
  *  which days they cover. */
 function PayloadRows({
   field,
@@ -510,7 +512,7 @@ function WhyDrawer({
                 <ul className="ml-1 flex flex-col gap-0.5">
                   {strings.map((line, i) => (
                     <li key={i} className="text-meta leading-[1.5] text-dim" title={utcTimesInText(String(line))}>
-                      · {plainEvidence(String(line))}
+                      · <TimeText text={plainEvidence(String(line))} />
                     </li>
                   ))}
                 </ul>
@@ -552,6 +554,10 @@ function WhyDrawer({
 }
 
 // ---- one fact row -----------------------------------------------------------
+
+/** The value of a fact row keeps room for a MAC address on one line. The text
+ *  beside it goes to the next line when both do not fit. */
+const ROW_VALUE_BASIS = 'basis-[130px] sm:basis-[150px]';
 
 export interface FactRowProps {
   ip: string;
@@ -614,30 +620,36 @@ export function FactRow({
         <span className="w-[130px] flex-none text-meta text-dim">
           {label}
         </span>
-        <div className={cn('min-w-0', variant === 'strip' ? 'flex-1 basis-[280px]' : 'flex-1')}>
+        <div className={cn('min-w-0 flex-1', variant === 'strip' ? 'basis-[280px]' : ROW_VALUE_BASIS)}>
           <FactValue f={f} />
         </div>
-        {meta && (
-          <span
-            className="flex-none text-meta text-faint"
-            title={freshnessAt ? timeTitle(freshnessAt) : undefined}
-          >
-            {meta}
-          </span>
-        )}
-        {canDeclare && !editing && (
-          <Button
-            variant="quiet"
-            className="flex-none"
-            icon={<Pencil size={11} aria-hidden />}
-            onClick={() => {
-              setErr(null);
-              setEditing(true);
-            }}
-            aria-label={`Edit ${label}`}
-          >
-            Edit
-          </Button>
+        {/* The source and its Edit button go to the next line together. */}
+        {(meta || (canDeclare && !editing)) && (
+          <div className="flex max-w-full flex-none items-baseline gap-x-3">
+            {meta && (
+              <span
+                data-testid={`fact-source-${f.field}`}
+                className="min-w-0 text-meta text-faint"
+                title={freshnessAt ? timeTitle(freshnessAt) : undefined}
+              >
+                {meta}
+              </span>
+            )}
+            {canDeclare && !editing && (
+              <Button
+                variant="quiet"
+                className="flex-none"
+                icon={<Pencil size={11} aria-hidden />}
+                onClick={() => {
+                  setErr(null);
+                  setEditing(true);
+                }}
+                aria-label={`Edit ${label}`}
+              >
+                Edit
+              </Button>
+            )}
+          </div>
         )}
       </div>
 
@@ -675,9 +687,7 @@ export function FactRow({
       )}
 
       {err && (
-        <div className="mt-2 rounded-control border border-danger/35 bg-danger/[0.07] px-3 py-2 text-meta text-danger">
-          {err}
-        </div>
+        <PressError text={err} className="mt-2 rounded-control border border-danger/35 bg-danger/[0.07] px-3 py-2 text-meta text-danger" />
       )}
     </div>
   );
@@ -788,7 +798,7 @@ function WithheldRow({
         <span className="w-[130px] flex-none text-meta text-dim">
           {label}
         </span>
-        <div className="min-w-0 flex-1">
+        <div className={cn('min-w-0 flex-1', ROW_VALUE_BASIS)}>
           <span
             className="inline-flex items-baseline gap-1.5"
             title={
@@ -806,34 +816,43 @@ function WithheldRow({
                 and the dim phrase states the state (review 2026-12-06,
                 objects-f6 and shell-f10). */}
             <span data-testid={`withheld-${f.field}`} className="break-words text-body text-dim">
-              {guess && !(dayInHead && guess.state === 'stale')
-                ? withheldPhrase(guess, (v) => guessText(f, v))
-                : guessText(f, guess?.value ?? f.inferred_value ?? '')}
+              <TimeText
+                text={
+                  guess && !(dayInHead && guess.state === 'stale')
+                    ? withheldPhrase(guess, (v) => guessText(f, v))
+                    : guessText(f, guess?.value ?? f.inferred_value ?? '')
+                }
+              />
             </span>
           </span>
         </div>
-        {confidence != null && confidenceShown && (
-          <span
-            data-testid="withheld-confidence"
-            className="flex-none font-mono text-meta text-faint"
-            title="The confidence of the sweep in its guess, from 0.00 to 1.00. Below the gate the page does not assert the guess."
-          >
-            {confidencePhrase(confidence)}
-          </span>
-        )}
-        {canDeclare && !editing && (
-          <Button
-            variant="quiet"
-            className="flex-none"
-            icon={<Pencil size={11} aria-hidden />}
-            onClick={() => {
-              setErr(null);
-              setEditing(true);
-            }}
-            aria-label={`Edit ${label}`}
-          >
-            Edit
-          </Button>
+        {/* The confidence and its Edit button go to the next line together. */}
+        {((confidence != null && confidenceShown) || (canDeclare && !editing)) && (
+          <div className="flex max-w-full flex-none items-baseline gap-x-3">
+            {confidence != null && confidenceShown && (
+              <span
+                data-testid="withheld-confidence"
+                className="min-w-0 font-mono text-meta text-faint"
+                title="The confidence of the sweep in its guess, from 0.00 to 1.00. Below the gate the page does not assert the guess."
+              >
+                {confidencePhrase(confidence)}
+              </span>
+            )}
+            {canDeclare && !editing && (
+              <Button
+                variant="quiet"
+                className="flex-none"
+                icon={<Pencil size={11} aria-hidden />}
+                onClick={() => {
+                  setErr(null);
+                  setEditing(true);
+                }}
+                aria-label={`Edit ${label}`}
+              >
+                Edit
+              </Button>
+            )}
+          </div>
         )}
       </div>
 
@@ -854,9 +873,7 @@ function WithheldRow({
       )}
 
       {err && (
-        <div className="mt-2 rounded-control border border-danger/35 bg-danger/[0.07] px-3 py-2 text-meta text-danger">
-          {err}
-        </div>
+        <PressError text={err} className="mt-2 rounded-control border border-danger/35 bg-danger/[0.07] px-3 py-2 text-meta text-danger" />
       )}
     </div>
   );
@@ -907,7 +924,7 @@ export function HostFacts({
                   {' · '}
                 </span>
               )}
-              <span data-testid="host-facts-count">{factsCounter(dossier.fields, staleDay)}</span>
+              <span data-testid="host-facts-count"><TimeText text={factsCounter(dossier.fields, staleDay)} /></span>
             </span>
           }
         />
@@ -1013,9 +1030,7 @@ function UnknownEntry({
         />
       )}
       {err && (
-        <div className="mt-2 rounded-control border border-danger/35 bg-danger/[0.07] px-3 py-2 text-meta text-danger">
-          {err}
-        </div>
+        <PressError text={err} className="mt-2 rounded-control border border-danger/35 bg-danger/[0.07] px-3 py-2 text-meta text-danger" />
       )}
     </div>
   );
@@ -1126,9 +1141,7 @@ export function RoleDeclare({
         onSave={(body) => run(() => setDossierOverride(dossier.ip, body), onClose)}
       />
       {err && (
-        <div role="alert" className="mt-2 break-words text-meta text-danger">
-          {err}
-        </div>
+        <PressError alert text={err} className="mt-2 break-words text-meta text-danger" />
       )}
     </section>
   );

@@ -234,6 +234,68 @@ def test_repeated_wrong_current_password_is_throttled(auth_client: TestClient) -
     assert locked.status_code == 429
 
 
+def test_password_change_429_carries_retry_after(auth_client: TestClient) -> None:
+    """The lock answer names the wait in a header, as the sign-in 429 does.
+
+    A client reads ``Retry-After`` to know when to try again. The sign-in
+    429 (``routes_auth._locked_response``) always sent one, and the
+    password-change 429 sent none (review 2026-12-13).
+    """
+    _login(auth_client)
+    for _ in range(auth_svc.password_change_throttle.max_failures):
+        assert _wrong_attempt(auth_client) == 400
+
+    resp = auth_client.post(
+        "/api/v1/me/password",
+        json={"current_password": "not-the-password", "new_password": NEW_PW},
+        headers=ORIGIN,
+    )
+    assert resp.status_code == 429
+    retry_after = resp.headers.get("Retry-After")
+    assert retry_after is not None, resp.headers
+    seconds = int(retry_after)
+    assert 1 <= seconds <= int(auth_svc.password_change_throttle.cooldown_s)
+
+
+def test_over_bcrypt_limit_current_password_is_a_wrong_password(
+    auth_client: TestClient, auth_settings: Settings
+) -> None:
+    """A current password above 72 bytes is wrong, never a 500.
+
+    bcrypt 5 ``checkpw`` raises ``ValueError`` above 72 bytes. No stored hash
+    can come from such a password, because ``hash_password`` refuses it, so
+    the answer is the ordinary 400 ``bad_credentials``. The throttle counts
+    the try like any other wrong current password.
+    """
+    _login(auth_client)
+    before = _password_hash(auth_settings, "admin")
+    limit = auth_svc.password_change_throttle.max_failures
+
+    codes = []
+    for _ in range(limit):
+        resp = auth_client.post(
+            "/api/v1/me/password",
+            json={"current_password": "q" * 100, "new_password": NEW_PW},
+            headers=ORIGIN,
+        )
+        codes.append(resp.status_code)
+        if resp.status_code == 400:
+            assert resp.json()["detail"]["reason"] == "bad_credentials"
+    assert codes == [400] * limit, codes
+    # The throttle counted each try, so the next one meets the lock.
+    assert _wrong_attempt(auth_client) == 429
+    assert _password_hash(auth_settings, "admin") == before
+
+
+def test_verify_password_is_false_above_the_bcrypt_limit() -> None:
+    """The guard sits in ``verify_password``, so every caller gets it."""
+    stored = asyncio.run(auth_svc.hash_password("short-enough-pw"))
+    assert asyncio.run(auth_svc.verify_password("w" * 73, stored)) is False
+    # A multibyte password crosses the limit on bytes, not on characters.
+    assert asyncio.run(auth_svc.verify_password("é" * 37, stored)) is False
+    assert asyncio.run(auth_svc.verify_password("short-enough-pw", stored)) is True
+
+
 def test_password_change_throttle_does_not_lock_the_user_out_of_login(
     auth_client: TestClient,
 ) -> None:

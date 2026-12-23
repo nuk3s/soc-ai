@@ -150,7 +150,13 @@ async def test_probe_llm_demo_mode_reports_healthy_without_egress() -> None:
         result = await probes.probe_llm(settings)
 
     assert result["ok"] is True
-    assert "demo" in result["detail"].lower()
+    # Each demo line is a sentence. It started with "demo mode." in lower case.
+    said = "This is the demo. soc-ai replays the responses. There is no live"
+    assert result["detail"] == f"{said} gateway."
+    so_api = await probes.probe_so_api(None, settings)
+    assert (so_api["ok"], so_api["detail"]) == (True, f"{said} Security Onion.")
+    fitness = await probes.probe_model_fitness(settings)
+    assert (fitness["grade"], fitness["detail"]) == ("pass", f"{said} gateway.")
 
 
 # ---------------------------------------------------------------------------

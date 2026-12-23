@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 
 import pytest
 from soc_ai.config import Settings
+from soc_ai.store import archive as archive_store
 from soc_ai.store import authorized_activity as aa
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store.auth import utcnow
@@ -78,7 +79,7 @@ async def test_the_migration_adds_the_table_and_the_run_column(settings_kratos: 
             lambda sc: {c["name"]: c for c in inspect(sc).get_columns("authorized_activity")}
         )
         head = await conn.execute(text("SELECT version_num FROM alembic_version"))
-        assert head.scalar_one() == "0077"
+        assert head.scalar_one() == "0082"
     await engine.dispose()
     assert "authorized_activity" in tables
     assert "authorization_id" in columns
@@ -334,6 +335,21 @@ async def test_the_counts_split_the_runs_at_the_decision(settings_kratos: Settin
     assert counts[row.id].earlier == 1
     assert counts[row.id].last_at == last.created_at
     assert counts[other.id] == aa.RunCount()
+
+
+async def test_the_counts_leave_out_an_archived_run(settings_kratos: Settings) -> None:
+    """An archived run is no part of a count, as on the list (integration 2026-12-15)."""
+    _engine, maker = await _db(settings_kratos)
+    now = utcnow()
+    async with maker() as db:
+        row = await _authorize(db, now=now - timedelta(hours=2))
+        kept = await _run(db, authorization_id=row.id, created_at=now - timedelta(hours=1))
+        gone = await _run(db, authorization_id=row.id, created_at=now - timedelta(minutes=5))
+        assert (await aa.run_counts(db, [row.id]))[row.id].total == 2
+        await archive_store.archive(db, Investigation, [gone.id], by="t", reason="t", press_id=7)
+        counts = await aa.run_counts(db, [row.id])
+    assert counts[row.id].total == 1
+    assert counts[row.id].last_at == kept.created_at
 
 
 async def test_the_mark_holds_after_an_expiry_and_not_after_a_revoke(

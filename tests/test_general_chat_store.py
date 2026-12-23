@@ -95,7 +95,17 @@ async def test_migration_leaves_chat_messages_alone(settings_kratos: Settings) -
             lambda sc: inspect(sc).get_columns("general_chat_messages"),
         )
         names = {c["name"] for c in gc_cols}
-        assert names == {"id", "thread_key", "role", "content", "status", "meta", "created_at"}
+        # Migration 0080 adds the author of a message (the chat actions).
+        assert names == {
+            "id",
+            "thread_key",
+            "role",
+            "content",
+            "status",
+            "meta",
+            "created_at",
+            "author",
+        }
         # No FK on the new table — a thread key is an actor string, not a row.
         fks = await conn.run_sync(lambda sc: inspect(sc).get_foreign_keys("general_chat_messages"))
         assert fks == []

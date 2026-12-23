@@ -472,6 +472,33 @@ describe('QualityCard', () => {
     expect(evidence.querySelector('a')).toBeNull();
   });
 
+  it('names the files of a local check, because no Oracle graded it', () => {
+    const alarmed = (mode: 'local' | 'graded') => (
+      <QualityCard
+        points={[
+          point({
+            mode,
+            alarmed: true,
+            alarm_reasons: ['a reason'],
+            batch_dir: '/var/lib/soc-ai/evals/20260806-021700',
+          }),
+        ]}
+        error={null}
+        loading={false}
+      />
+    );
+    const view = render(alarmed('local'));
+    expect(screen.getByTestId('quality-evidence')).toHaveTextContent(
+      'Files of this check. This is a path on the soc-ai host.',
+    );
+    expect(screen.getByTestId('quality-evidence')).not.toHaveTextContent('Oracle');
+    // NEGATIVE CONTROL: a graded check keeps the label of the critiques.
+    view.rerender(alarmed('graded'));
+    expect(screen.getByTestId('quality-evidence')).toHaveTextContent(
+      'Oracle critiques behind this alarm. This is a path on the soc-ai host.',
+    );
+  });
+
   it('omits the evidence block when the alarmed row predates the batch_dir column', () => {
     const { container } = render(
       <QualityCard
@@ -538,8 +565,8 @@ describe('QualityCard', () => {
       />,
     );
     expect(
-      screen.getByText(`Regression alarm, ongoing since ${utcStamp(T2)}, 2 runs`),
-    ).toBeInTheDocument();
+      screen.getByText(/^Regression alarm, ongoing since/).textContent,
+    ).toBe(`Regression alarm, ongoing since ${utcStamp(T2)}, 2 runs`);
     expect(screen.queryByText('The last run raised the regression alarm.')).toBeNull();
   });
 

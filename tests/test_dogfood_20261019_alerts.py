@@ -462,7 +462,7 @@ def test_a_second_ack_press_counts_what_the_grid_hid(client: TestClient) -> None
     grid = _hiding_grid([_event("e1", acked=True), _event("e2", acked=True)])
     with (
         patch("soc_ai.api.webui_api.aq.fetch_group_events", grid),
-        patch("soc_ai.api.webui.routes_alert_actions.execute_write_tool", write),
+        patch("soc_ai.tools.write_exec.execute_write_tool", write),
     ):
         body = client.post(
             "/api/v1/alerts/ack-group", json={"rule_name": "ET INFO Java", "range": "24h"}
@@ -502,7 +502,7 @@ def test_a_first_press_reads_the_grid_once(client: TestClient) -> None:
     grid = AsyncMock(return_value=[_event("e1")])
     with (
         patch("soc_ai.api.webui_api.aq.fetch_group_events", grid),
-        patch("soc_ai.api.webui.routes_alert_actions.execute_write_tool", write),
+        patch("soc_ai.tools.write_exec.execute_write_tool", write),
     ):
         body = client.post(
             "/api/v1/alerts/ack-group", json={"rule_name": "ET INFO Java", "range": "24h"}

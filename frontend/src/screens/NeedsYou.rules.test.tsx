@@ -3,7 +3,7 @@
 // acknowledge. The row of the rule states the facts of one decision for the
 // whole rule: the verdict, the count of each group, the severity, the
 // machines, the span of the events, why it waits and what the action writes.
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NeedsYou } from './NeedsYou';
@@ -112,7 +112,14 @@ describe('Needs you: the rules with open false positives', () => {
 
   it('prepares the row of a rule with the facts of the decision', async () => {
     mount();
+    // The rule section is closed by default (bulk plan, decision 44). One
+    // press shows its rows.
+    const show = await screen.findByTestId('needs-you-rules-show');
+    const hidden = (await screen.findAllByTestId('needs-you-item')).find((r) => r.dataset.type === 'rule')!;
+    expect(hidden.closest('ol')).toHaveAttribute('hidden');
+    act(() => show.click());
     const row = (await screen.findAllByTestId('needs-you-item')).find((r) => r.dataset.type === 'rule')!;
+    expect(row.closest('ol')).not.toHaveAttribute('hidden');
     // The group heading names the type (finding queue-6).
     expect(within(row).queryByTestId('needs-you-item-type')).toBeNull();
     expect(row.closest('section[data-group]')).toHaveAttribute('data-group', 'rule');
@@ -142,12 +149,31 @@ describe('Needs you: the rules with open false positives', () => {
     expect(step).toHaveTextContent('Decide on the rule');
     expect(step).toHaveAttribute('title', 'The rule page states what each decision writes before the press.');
     expect(step).toHaveAttribute('href', RULE.href);
-    // The step is the primary control of the row (decide-w9).
-    expect(step).toHaveAttribute('data-variant', 'primary');
+    // The row button of the rule is the primary control: one press
+    // acknowledges the false positives with checked evidence (bulk plan,
+    // decision 44). The page of the rule holds the other decisions.
+    expect(step).toHaveAttribute('data-variant', 'secondary');
+    const ack = within(row).getByTestId('needs-you-rule-ack');
+    expect(ack).toHaveTextContent('Acknowledge 470 false positives');
+    expect(ack).toHaveAttribute('data-variant', 'primary');
     expect(within(row).getByTestId('needs-you-item-age')).toHaveTextContent('Waits for 44 days');
     // The headline is the link to the rule.
     const link = within(row).getByRole('link', { name: 'ET POLICY Example TLS client' });
     expect(link).toHaveAttribute('href', RULE.href);
+  });
+
+  // Review F3: the line of a rule names the hold and the two groups with no
+  // help. The hover states what they mean.
+  it('states the meaning of the hold and the two groups on a hover of the line of a rule', async () => {
+    mount('/needs-you?type=rule');
+    const row = (await screen.findAllByTestId('needs-you-item')).find((r) => r.dataset.type === 'rule')!;
+    const title = within(row).getByTestId('needs-you-item-detail').getAttribute('title') ?? '';
+    expect(title).toContain('soc-ai holds the acknowledge.');
+    expect(title).toContain('Checked evidence means');
+    expect(title).toContain('Weak evidence means');
+    // NEGATIVE CONTROL: the line of another item has no such hover.
+    const other = (await screen.findAllByTestId('needs-you-item')).find((r) => r.dataset.type !== 'rule');
+    if (other) expect(within(other).queryByTestId('needs-you-item-detail')?.getAttribute('title') ?? null).toBeNull();
   });
 
   // NEGATIVE CONTROL: the row states the count of the server. A console sum

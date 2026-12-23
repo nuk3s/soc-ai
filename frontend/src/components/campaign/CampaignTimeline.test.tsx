@@ -5,8 +5,9 @@ import type { CampaignChange, CampaignEvents, CampaignLadderStep, CampaignMember
 import { FLAG_KEY } from '../../lib/campaignWords';
 import { forbiddenWords } from '../../test/analystWords';
 import { ACTOR, CAMPAIGN, CASE_AT, CASE_CHANGES, CLOSED_CHANGES, EVENTS, TARGET } from '../../test/campaign';
-import { CampaignTimeline } from './CampaignTimeline';
+import { CampaignTimeline, edgeMarkWords } from './CampaignTimeline';
 import type { CampaignSelection } from './selection';
+import { withLocalTime } from '../../lib/timeRange';
 
 /** The timeline with the selection state of the page around it. */
 function mount(
@@ -94,7 +95,9 @@ describe('CampaignTimeline', () => {
       'Reconnaissance by 2026-10-24 00:10:00 UTC. Attempt needs this stage and has proof at this time. ' +
         'First proof of this stage itself: 2026-10-24 00:40:00 UTC.',
     );
-    expect(held.querySelector('title')?.textContent).toBe(held.getAttribute('aria-label'));
+    // The hover adds the local time. The name for a screen reader does not.
+    expect(held.querySelector('title')?.textContent).toBe(withLocalTime(held.getAttribute('aria-label')!));
+    expect(held.querySelector('title')?.textContent).toMatch(/ Local times: /);
     // Negative control: a stage with no earlier hold states its own time only.
     const own = flags.find((f) => f.getAttribute('data-stage') === 'attempt')!;
     expect(own).toHaveAccessibleName('Attempt: 2026-10-24 01:11:05 UTC.');
@@ -335,6 +338,24 @@ describe('CampaignTimeline', () => {
     expect(marks().map((m) => m.getAttribute('data-alerts'))).toEqual(['43', '4']);
   });
 
+  // A sideways swipe scrolls the chart on a phone. The swipe also started the
+  // zoom, and the band stayed on the chart when the browser took the pointer.
+  it('starts no zoom on a touch, and a cancel of the pointer clears the band', () => {
+    mount();
+    const surface = screen.getByTestId('timeline-surface');
+    const rects = () => surface.parentElement!.querySelectorAll('rect[stroke="rgb(var(--accent) / 0.5)"]').length;
+    fireEvent.pointerDown(surface, { clientX: 165, pointerId: 1, pointerType: 'touch' });
+    fireEvent.pointerMove(surface, { clientX: 400, pointerId: 1, pointerType: 'touch' });
+    expect(rects()).toBe(0);
+    fireEvent.pointerDown(surface, { clientX: 165, pointerId: 2, pointerType: 'pen' });
+    fireEvent.pointerMove(surface, { clientX: 400, pointerId: 2, pointerType: 'pen' });
+    expect(rects()).toBe(1);
+    fireEvent.pointerCancel(surface, { pointerId: 2, pointerType: 'pen' });
+    expect(rects()).toBe(0);
+    fireEvent.pointerUp(surface, { pointerId: 2, pointerType: 'pen' });
+    expect(screen.queryByTestId('timeline-reset')).toBeNull();
+  });
+
   // NEGATIVE CONTROL: a click with no drag does not zoom.
   it('does not zoom on a click of the surface', () => {
     mount();
@@ -493,7 +514,43 @@ describe('CampaignTimeline case', () => {
     const markers = screen.getAllByTestId('timeline-decision');
     expect(markers.map((m) => m.getAttribute('data-type'))).toEqual(['decided']);
     expect(screen.getAllByTestId('timeline-decision-label').map((m) => m.textContent)).toEqual([
-      'Case 2026-11-15 09:00 UTC',
+      'Case, later at 2026-11-15 09:00 UTC',
     ]);
+  });
+});
+
+// Brand screenshot product.png: an axis of 08:45 to 09:00 with the mark
+// "Hunt: new activity 2026-12-21 14:59 UTC" at its right edge. The axis fits
+// the activity on purpose (C7), so a later mark sits at the edge. One such
+// mark now names its side, and reads as no time on the axis.
+describe('edgeMarkWords', () => {
+  it('names the side of one mark at an edge', () => {
+    expect(edgeMarkWords('Hunt: new activity', 'after', '2026-12-21 14:59 UTC')).toBe(
+      'Hunt: new activity, later at 2026-12-21 14:59 UTC',
+    );
+    expect(edgeMarkWords('Closed', 'before', '2026-10-01 10:00 UTC')).toBe('Closed, earlier at 2026-10-01 10:00 UTC');
+  });
+});
+
+// Walk 2026-12-22, held-flows-11: the ticks read 05:15 and 05:20 with no zone
+// and no date. The zone stood in the closed fold under the chart only.
+describe('the zone of the time axis', () => {
+  const at = (...times: string[]): CampaignEvents => ({
+    ...EVENTS,
+    timeline: {
+      ...EVENTS.timeline,
+      lanes: [{ machineKey: ACTOR.machineKey, buckets: times.map((t) => ({ at: t, alerts: 1 })) }],
+    },
+  });
+
+  it('names the date and the zone beside the ticks when no tick states a date', () => {
+    mount(at('2026-10-29T05:15:00Z', '2026-10-29T05:23:00Z'));
+    expect(screen.getByTestId('timeline-axis-zone').textContent).toBe('2026-10-29 UTC');
+  });
+
+  it('names the zone alone when the ticks state the dates', () => {
+    mount(at('2026-10-29T22:00:00Z', '2026-10-30T02:00:00Z'));
+    expect(screen.getByTestId('campaign-timeline').querySelector('svg')).toHaveTextContent('10-30 00:00');
+    expect(screen.getByTestId('timeline-axis-zone').textContent).toBe('UTC');
   });
 });

@@ -29,7 +29,19 @@ from sqlalchemy import select
 from tests.test_campaign_facts import RULE_B, seed_run
 from tests.test_campaign_lead_tags import ACTOR, TARGET, seed_machines
 
-_LINK = {"id", "title", "status", "stage", "differs", "decision", "state"}
+# A lead and a hunt name no one investigation, so beyondAuthorization stays
+# false on their link (final review F6 added the field for a row).
+_LINK = {
+    "id",
+    "title",
+    "status",
+    "stage",
+    "differs",
+    "decision",
+    "state",
+    "beyondAuthorization",
+    "beyondWaits",
+}
 
 
 @pytest.fixture

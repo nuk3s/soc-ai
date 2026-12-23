@@ -300,7 +300,8 @@ async def test_a_failed_mark_never_undoes_the_case() -> None:
     assert result["case_id"] == "case-new"
     assert result["alert_linked"] is True
     assert result["marked_escalated"] is False
-    assert "400" in result["mark_error"]
+    assert result["raw_answer"].startswith("the mark returned 400:")
+    assert "case-new" in result["mark_error"]
 
 
 @pytest.mark.asyncio

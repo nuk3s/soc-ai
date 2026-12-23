@@ -14,6 +14,7 @@ import { listInvestigations } from '../lib/api';
 import type { InvestigationList, InvestigationRow } from '../lib/types';
 import { absTime, localTitle, utcStamp } from '../lib/timeRange';
 import { HostInvestigations, investigationsHref, useHostInvestigations } from './HostInvestigations';
+import { hostWindowOf } from '../lib/hostWindow';
 
 const row = (id: string, verdict: InvestigationRow['verdict'], name: string): InvestigationRow => ({
   id,
@@ -297,7 +298,7 @@ describe('HostInvestigations: a failed investigation', () => {
 // 24h" of the other panels, and its count as the badge of the head.
 describe('HostInvestigations: the window in the form of the other host panels (shell-w10)', () => {
   function MountedIn({ range }: { range?: '24h' | '7d' }) {
-    const read = useHostInvestigations('agent:ea2d', range);
+    const read = useHostInvestigations('agent:ea2d', range ? hostWindowOf(range) : undefined);
     return <HostInvestigations entityKey="agent:ea2d" label="dc01" read={read} />;
   }
   const mountIn = (range?: '24h' | '7d') =>

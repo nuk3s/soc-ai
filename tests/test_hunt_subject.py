@@ -336,9 +336,15 @@ async def test_the_promoted_findings_documents_come_first(settings_kratos: Setti
             db, elastic=grid, settings=settings_kratos, hunt_id=hunt_id, finding_ordinal=1
         )
     assert subject.document_ids == ["tel-doc-000020", "tel-doc-000011", "tel-doc-000010"]
-    # One read of the grid, sorted by timestamp, with every id-shaped citation.
+    # One read of the grid, sorted by timestamp, with every id-shaped citation,
+    # in a window of two days around the time of the hunt (review 2026-12-12).
+    from tests.anchor_grid import ids_of
+    from tests.test_id_lookup import ranges
+
     args, kwargs = grid.search.await_args
-    assert args[1] == {"ids": {"values": ["tel-doc-000020", "tel-doc-000010", "tel-doc-000011"]}}
+    assert ids_of(args[1]) == ["tel-doc-000020", "tel-doc-000010", "tel-doc-000011"]
+    assert len(ranges(args[1])) == 1
+    assert grid.search.await_count == 1
     assert kwargs["sort"] == [{"@timestamp": {"order": "desc", "unmapped_type": "date"}}]
     await engine.dispose()
 

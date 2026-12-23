@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LeadDetail } from './LeadDetail';
@@ -17,6 +17,7 @@ vi.mock('../lib/api', async () => {
   };
 });
 import { ApiError, getEvent, getHunts, getLead, huntLead, reopenLead } from '../lib/api';
+import { emitChatActionDone } from '../lib/chatActions';
 import {
   ACTION_REOPEN,
   CHIP_ONE_SIGNAL,
@@ -942,7 +943,14 @@ describe('LeadDetail evidence ids', () => {
   it('opens the document behind each id', async () => {
     mount();
     fireEvent.click(await screen.findByRole('button', { name: '7Kq2c1' }));
-    await waitFor(() => expect(getEvent).toHaveBeenCalledWith('7Kq2c1'));
+    // The read carries the time of the observation, so the grid searches a
+    // window around it and not every shard (review 2026-12-12). This
+    // observation has no document time, so the time of the row stands in.
+    // The read also names the observation, and the server searches its whole
+    // span (round 3 of the review).
+    await waitFor(() =>
+      expect(getEvent).toHaveBeenCalledWith('7Kq2c1', '2026-09-18T10:00:00Z', { observation: 1 }),
+    );
     const dialog = await screen.findByRole('dialog');
     // The dialog opens before the read lands. Wait for the fields.
     expect(await within(dialog).findByText('winlog.event_id')).toBeTruthy();
@@ -954,7 +962,7 @@ describe('LeadDetail evidence ids', () => {
     fireEvent.click(await screen.findByRole('button', { name: '7Kq2c1' }));
     await waitFor(() =>
       expect(
-        screen.getByText('The grid holds no document with this id. It may have aged out.'),
+        screen.getByText('The grid holds no document with this id. The document may have aged out.'),
       ).toBeTruthy(),
     );
   });
@@ -1235,5 +1243,19 @@ describe('the back link of the lead page (triage-x4)', () => {
     await waitFor(() => expect(screen.getByText('identity-4662-dcsync-nonmachine')).toBeTruthy());
     fireEvent.click(screen.getByText('identity-4662-dcsync-nonmachine'));
     expect(await screen.findByTestId('back-probe')).toHaveTextContent('/hunts|null');
+  });
+});
+
+// F11 (dogfood 2026-12-15): the record page under the chat did not read again
+// after a press or an undo from a card. The lists listened to the event of a
+// card, and the record pages did not, so the page showed the old state until a
+// reload.
+describe('LeadDetail and a chat card', () => {
+  it('reads the lead again after a press of a card', async () => {
+    mount();
+    await waitFor(() => expect(screen.getByText('10.1.2.3')).toBeTruthy());
+    const before = vi.mocked(getLead).mock.calls.length;
+    act(() => emitChatActionDone());
+    await waitFor(() => expect(vi.mocked(getLead).mock.calls.length).toBeGreaterThan(before));
   });
 });

@@ -562,7 +562,13 @@ def test_only_the_known_readers_name_the_mark() -> None:
     (``investigations.needs_you_cleared_sql``), the clear and its restore
     (``webui/needs_you_clear.py``), the two routes of the console and the line
     of the investigation page (``routes_investigations.py``), and the name of
-    the audit record (``audit/schemas.py``). A new reader fails this test.
+    the audit record (``audit/schemas.py``). The bulk Dismiss of the
+    investigations (``webui/bulk_handlers/investigation.py``) reads the id of
+    the clear of its own press, so its undo restores that clear only. The
+    chat verdict card (``api/webui/_verdict_card.py``) reads the mark for the
+    Needs you line of its warning, as the Needs you query does, and reads the
+    id of the clear so that a clear after an apply blocks its Undo. A new
+    reader fails this test.
     """
     root = Path(__file__).resolve().parents[1] / "soc_ai"
     readers = {
@@ -575,4 +581,6 @@ def test_only_the_known_readers_name_the_mark() -> None:
         "webui/needs_you_clear.py",
         "api/webui/routes_investigations.py",
         "audit/schemas.py",
+        "webui/bulk_handlers/investigation.py",
+        "api/webui/_verdict_card.py",
     }

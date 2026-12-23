@@ -11,7 +11,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getEvent: vi.fn(),
 }));
 
-import { ApiError, getEvent, type EventDocument } from '../lib/api';
+import { ApiError, getEvent, RequestTimeoutError, type EventDocument } from '../lib/api';
 import { ShellProvider } from '../shell/ShellContext';
 import { DocumentChip, DocumentDrawer, SLOW_READ_MS } from './DocumentDrawer';
 
@@ -77,6 +77,45 @@ describe('DocumentChip', () => {
     expect(within(dialog).getByText('windows.security')).toBeTruthy();
   });
 
+  // Review 2026-12-12: a lookup by id with no time searched every shard of the
+  // grid. The chip sends the time it knows, and the grid searches around it.
+  it('sends the time it knows with the read', async () => {
+    render(
+      <ShellProvider>
+        <DocumentChip id="7Kq2c1" at="2026-12-01T12:00:00Z" />
+      </ShellProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '7Kq2c1' }));
+    await waitFor(() => expect(getEvent).toHaveBeenCalledWith('7Kq2c1', '2026-12-01T12:00:00Z'));
+  });
+
+  // Round 3 of review 2026-12-12: the documents of an observation can lie
+  // days before its time. The chip names its observation, and the server
+  // searches the whole span of the observation.
+  it('names the observation that cites the document', async () => {
+    render(
+      <ShellProvider>
+        <DocumentChip id="7Kq2c1" at="2026-10-23T17:27:41Z" observationId={7} />
+      </ShellProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '7Kq2c1' }));
+    await waitFor(() =>
+      expect(getEvent).toHaveBeenCalledWith('7Kq2c1', '2026-10-23T17:27:41Z', { observation: 7 }),
+    );
+  });
+
+  it('names the hunt that cites the document', async () => {
+    render(
+      <ShellProvider>
+        <DocumentChip id="7Kq2c1" at="2026-11-23T08:22:50Z" huntId="01M83R0A" />
+      </ShellProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '7Kq2c1' }));
+    await waitFor(() =>
+      expect(getEvent).toHaveBeenCalledWith('7Kq2c1', '2026-11-23T08:22:50Z', { hunt: '01M83R0A' }),
+    );
+  });
+
   it('reads no document before the analyst opens one', () => {
     render(
       <ShellProvider>
@@ -118,15 +157,90 @@ describe('DocumentDrawer', () => {
     mount();
     await waitFor(() =>
       expect(
-        screen.getByText('The grid holds no document with this id. It may have aged out.'),
+        screen.getByText('The grid holds no document with this id. The document may have aged out.'),
       ).toBeTruthy(),
     );
   });
 
+  // Round 3 of review 2026-12-12: the chip of a document that aged out waited
+  // 12 s and said "Could not read the document." Both windows around the event
+  // time had answered with no hit. The server now says so, with the days.
+  it('says the grid holds no document near the event time', async () => {
+    const hint =
+      'The grid holds no document with this id within 30 days of the event time. ' +
+      'The document may have aged out.';
+    vi.mocked(getEvent).mockRejectedValue(new ApiError(hint, 404, 'not_found_near_event_time'));
+    mount();
+    expect(await screen.findByTestId('document-not-near')).toHaveTextContent(hint);
+    expect(screen.queryByText('Could not read the document.')).toBeNull();
+  });
+
   it('states a read that failed for another reason', async () => {
-    vi.mocked(getEvent).mockRejectedValue(new ApiError('boom', 503));
+    vi.mocked(getEvent).mockRejectedValue(new ApiError('boom', 400, 'bad_query'));
     mount();
     await waitFor(() => expect(screen.getByText('Could not read the document.')).toBeTruthy());
+    expect(screen.queryByTestId('document-grid-slow')).toBeNull();
+  });
+
+  // Round 3 of review 2026-12-12: 3 of 21 first reads on the range answered
+  // 503 at the 12 s bound, and each loaded on a later press. The drawer said
+  // "Could not read the document." and gave no way to try again.
+  it('says the grid was slow and reads again on Retry', async () => {
+    vi.mocked(getEvent)
+      .mockRejectedValueOnce(
+        new ApiError('The Security Onion grid did not answer.', 503, 'grid_unavailable'),
+      )
+      .mockResolvedValueOnce(DOC);
+    mount();
+    const slow = await screen.findByTestId('document-grid-slow');
+    expect(slow).toHaveTextContent(
+      'The grid did not answer in time. The first read of a document can be slow.',
+    );
+    expect(screen.queryByText('Could not read the document.')).toBeNull();
+    fireEvent.click(within(slow).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('svc_sql')).toBeTruthy();
+    expect(getEvent).toHaveBeenCalledTimes(2);
+  });
+
+  // Review 2026-12-13: a read with no known time waited 12 s on the range and
+  // then said "The grid did not answer in time." for a recent document and
+  // for a missing one. The server now names the search that did not finish.
+  it('states the search that did not finish with the words of the server, and reads again on Retry', async () => {
+    const hint =
+      'The grid did not finish the search for this document in 12 s. soc-ai does not know the time ' +
+      'of the document, so the search had no time window. Press Retry. A second search can be faster.';
+    vi.mocked(getEvent)
+      .mockRejectedValueOnce(new ApiError(hint, 504, 'document_search_unfinished'))
+      .mockResolvedValueOnce(DOC);
+    mount();
+    const unfinished = await screen.findByTestId('document-search-unfinished');
+    expect(unfinished).toHaveTextContent(hint);
+    expect(screen.queryByTestId('document-grid-slow')).toBeNull();
+    expect(screen.queryByText('Could not read the document.')).toBeNull();
+    fireEvent.click(within(unfinished).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('svc_sql')).toBeTruthy();
+    expect(getEvent).toHaveBeenCalledTimes(2);
+  });
+
+  // Walk 2026-12-13: the step "Open the document from an investigation or a
+  // hunt" showed for a chip on an investigation page. The step of an answer
+  // with no hint names the Retry button below it.
+  it('states a step that holds on each surface for an answer with no hint', async () => {
+    vi.mocked(getEvent).mockRejectedValueOnce(new ApiError('', 504, 'document_search_unfinished'));
+    mount();
+    const unfinished = await screen.findByTestId('document-search-unfinished');
+    expect(unfinished).toHaveTextContent(
+      'The grid did not finish the search for this document. soc-ai does not know the time of the ' +
+        'document, so the search had no time window. Press Retry. A second search can be faster.',
+    );
+    expect(unfinished.textContent).not.toMatch(/Open the document from/);
+    expect(within(unfinished).getByRole('button', { name: 'Retry' })).toBeTruthy();
+  });
+
+  it('says the grid was slow when the console stopped waiting', async () => {
+    vi.mocked(getEvent).mockRejectedValue(new RequestTimeoutError(20_000));
+    mount();
+    expect(await screen.findByTestId('document-grid-slow')).toBeTruthy();
   });
 
   it('copies the document as JSON', async () => {
@@ -181,7 +295,7 @@ describe('a slow read', () => {
         vi.advanceTimersByTime(SLOW_READ_MS + 10);
       });
       expect(screen.getByTestId('document-slow').textContent).toContain(
-        'Fetching the raw event from Security Onion',
+        'soc-ai reads the document from the grid.',
       );
     } finally {
       vi.useRealTimers();

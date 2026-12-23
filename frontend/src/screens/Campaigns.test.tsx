@@ -206,7 +206,10 @@ describe('Campaigns', () => {
     mount();
     for (const id of [7, 8]) {
       const cell = within(await screen.findByTestId(`campaign-row-${id}`)).getByTestId('campaign-row-alerts');
-      expect(cell.textContent).toBe(UNKNOWN);
+      // A sentence, in the muted tone. The cell held a lone em dash with no
+      // words and no title (dogfood 2026-12-15).
+      expect(cell.textContent).toBe('The alert count is not known.');
+      expect(cell.textContent).not.toContain(UNKNOWN);
       expect(cell.querySelector('span')?.className).toBe(UNKNOWN_TONE);
     }
   });
@@ -370,7 +373,7 @@ describe('Campaigns stage meter', () => {
     expect(forbiddenWords(row)).toEqual([]);
   });
 
-  it('counts a campaign with an investigation beyond the authorization under "Waits on you"', async () => {
+  it('gives a campaign with an investigation beyond the authorization a filter of its own', async () => {
     const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
     const authorization = { expiresAt, state: 'active' as const };
     vi.mocked(getCampaigns).mockResolvedValue({
@@ -385,16 +388,25 @@ describe('Campaigns stage meter', () => {
     mount();
     const row = await screen.findByTestId('campaign-row-7');
     const filter = screen.getByTestId('campaigns-filter');
-    const waits = within(filter).getByRole('button', { name: 'Waits on you 1' });
-    expect(waits).toHaveAttribute(
-      'title',
-      'The campaigns with no decision, and the campaigns with an investigation beyond the authorization.',
-    );
+    // The words "waits on you" have one count: the header, this filter, the
+    // sidebar and Needs you (verify 2026-12-22, rv-desktop-4).
+    const waits = within(filter).getByRole('button', { name: 'Waits on you 0' });
+    expect(waits).toHaveAttribute('title', 'The campaigns with no decision.');
+    const beyond = within(filter).getByRole('button', { name: 'Beyond the authorization 1' });
+    expect(beyond).toHaveAttribute('title', 'The campaigns with an investigation beyond the authorization.');
     // The hover text of the chip states the investigation that waits.
     expect(within(row).getByTestId('campaign-state').getAttribute('title')).toMatch(
-      /^An authorization covers this campaign until .* UTC\. 1 investigation beyond it waits on you\.$/,
+      /^An authorization covers this campaign until .* UTC\. 1 investigation beyond it waits on you\. Local time: /,
+    );
+    // The header states it apart: Needs you counts the investigation, and no
+    // campaign.
+    expect(screen.getByTestId('campaigns-header')).toHaveTextContent(
+      'None waits on you. 1 has activity beyond its authorization.',
     );
     fireEvent.click(waits);
+    expect(screen.getByText('No campaign waits on you.')).toBeInTheDocument();
+    fireEvent.click(beyond);
+    expect(beyond).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getAllByTestId(/^campaign-row-\d+$/).map((r) => r.getAttribute('data-testid'))).toEqual(['campaign-row-7']);
     // The campaign keeps its decision, so the filter "Decided" holds it too.
     fireEvent.click(within(filter).getByRole('button', { name: 'Decided 3' }));
@@ -403,7 +415,7 @@ describe('Campaigns stage meter', () => {
     // waits on nothing, and its hover text claims no wait.
     const quiet = screen.getByTestId('campaign-row-8');
     expect(within(quiet).getByTestId('campaign-state').getAttribute('title')).toMatch(
-      /^An authorization covers this campaign until .* UTC\.$/,
+      /^An authorization covers this campaign until .* UTC\. Local time: [^.]+$/,
     );
     expect(within(quiet).getByTestId('campaign-state').getAttribute('title')).not.toMatch(/waits on you/);
   });
@@ -470,6 +482,17 @@ describe('Campaigns stage meter', () => {
     vi.mocked(getCampaigns).mockResolvedValue({ rows: [{ ...ROW, decision: 'closed', waitsSince: null }], total: 1, stale: false });
     mount('/campaigns?decision=waits');
     expect(await screen.findByText('No campaign waits on you.')).toBeInTheDocument();
+  });
+
+  it('shows the filter of the campaigns beyond an authorization only when it holds one or is on', async () => {
+    vi.mocked(getCampaigns).mockResolvedValue({ rows: [{ ...ROW, decision: 'closed', waitsSince: null }], total: 1, stale: false });
+    const { unmount } = mount();
+    await screen.findByTestId('campaign-row-7');
+    expect(screen.queryByRole('button', { name: /^Beyond the authorization/ })).toBeNull();
+    unmount();
+    mount('/campaigns?decision=beyond');
+    expect(await screen.findByText('No campaign has an investigation beyond its authorization.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Beyond the authorization 0' })).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('shows no filter and claims no wait for a server that sends no decision', async () => {

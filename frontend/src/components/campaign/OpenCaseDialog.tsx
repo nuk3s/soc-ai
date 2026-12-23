@@ -40,6 +40,7 @@ import { StageMeter } from './StageMeter';
 import { UtcTime } from '../UtcTime';
 import { Button } from '../ui/Button';
 import { useModalSurface } from '../../lib/useModalSurface';
+import { PressError } from '../PressError';
 
 const LABEL = 'mb-1 block text-meta text-dim';
 const BOX = 'rounded-control border px-3 py-2.5 text-body leading-[1.5]';
@@ -323,9 +324,7 @@ export function OpenCaseDialog({
         </div>
 
         {error && (
-          <div role="alert" className="mb-3 break-words text-body text-danger">
-            {error}
-          </div>
+          <PressError alert text={error} className="mb-3 break-words text-body text-danger" />
         )}
 
         {/* The buttons stay in view at the foot of a dialog that scrolls.

@@ -178,6 +178,7 @@ def test_the_page_states_what_each_choice_writes_and_the_decision_writes_it(
 
     assert facts["openAlertsDays"] == 30 and facts["planKnown"] is True
     checked = _plan(facts, weak=False)
+    assert sorted(checked.pop("countedAlerts")) == ["ev-1", "ev-2", "ev-sib"]
     assert checked == {
         "includeWeak": False,
         "investigations": 2,
@@ -187,6 +188,8 @@ def test_the_page_states_what_each_choice_writes_and_the_decision_writes_it(
         "capped": False,
         "includeTruePositivePairs": False,
         "older": 0,
+        "heldFeed": 0,
+        "heldFeedNote": "",
     }
     both = _plan(facts, weak=True)
     assert (both["investigations"], both["alerts"], both["inherit"], both["held"]) == (3, 3, 1, 0)

@@ -512,3 +512,20 @@ def test_enable_acme_refuses_a_bad_root_file(tmp_path: Path, body: str, needle: 
     assert needle in r.proc.stderr, r.proc.stderr
     assert not _backups(workdir)
     assert not (workdir / "certs" / "acme-ca-root.pem").exists()
+
+
+# ── curl with no answer ───────────────────────────────────────────────────────
+
+
+def test_a_failed_health_check_prints_one_status(tmp_path: Path) -> None:
+    """curl prints 000 and exits nonzero with no connection. The script added a
+    second 000, so the warning read HTTP 000000."""
+    workdir = make_workdir(tmp_path, network_exists=True)
+    (tmp_path / "stubbin" / "curl").write_text("#!/bin/sh\nprintf 000\nexit 7\n")
+    r = run(tmp_path, workdir, "enable", DOMAIN, "acme", ACME_URL, str(_root(tmp_path)))
+    out = r.proc.stdout + r.proc.stderr
+    assert r.proc.returncode == 0, out
+    assert f"Health check: HTTP 000 from https://{DOMAIN}/healthz." in out
+    assert "Chain check failed:" in out
+    # The line after the chain check: a failed curl does not end the script.
+    assert "Caddy renews the certificate from" in out

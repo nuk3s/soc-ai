@@ -21,6 +21,7 @@ import {
   type RuleDecisionGroupName,
   type RuleDecisionMachine,
   type RuleDecisionSample,
+  type RuleHeldAlert,
 } from '../lib/api';
 import { machineHref } from '../lib/hostsList';
 import {
@@ -30,6 +31,7 @@ import {
   RULE_PAGE_LABEL,
   groupFactsWords,
   gridReadWords,
+  heldAlertHref,
   heldWords,
   openAlertsWords,
   reasonLabel,
@@ -43,6 +45,7 @@ import { useAsync } from '../lib/useAsync';
 import { useTabTitle } from '../lib/useTabTitle';
 import { PAGE_FRAME } from '../components/ui/PageFrame';
 import { usePageScroll } from '../lib/pageScroll';
+import { TimeText } from '../components/TimeText';
 
 // ---------------------------------------------------------------------------
 // The decision on one rule (round 3, RC2).
@@ -108,7 +111,13 @@ export function RuleDecision() {
   const open = d.confident.count + d.weak.count;
   // The rail of the brief: red for a true positive on the rule, amber while
   // a decision waits, and neutral when nothing is open.
-  const tone: BriefTone = d.truePositives.length > 0 ? 'threat' : open > 0 ? 'waits' : 'neutral';
+  const held = d.heldAlerts ?? [];
+  const tone: BriefTone = d.truePositives.length > 0 ? 'threat' : open > 0 || held.length > 0 ? 'waits' : 'neutral';
+  // A rule with a true positive and no open false positive leads with the
+  // alarm of the true positive. The page showed a False positive pill, an
+  // empty section of open false positives, an empty machine panel and two
+  // empty groups (review D6).
+  const tpOnly = open === 0 && d.truePositives.length > 0;
 
   return (
     <div ref={pageScrollRef} className="px-6 pb-12 pt-5" data-testid="rule-decision-page">
@@ -133,7 +142,7 @@ export function RuleDecision() {
         meta={RULE_PAGE_LABEL}
         chips={
           <>
-            <VerdictPill verdict="false_positive" conf={null} />
+            {open > 0 && <VerdictPill verdict="false_positive" conf={null} />}
             {/* A rule with no open false positive holds no severity: the
                 server reads it from the open rows. "Unknown" said nothing
                 (finding queue-14). */}
@@ -141,19 +150,38 @@ export function RuleDecision() {
           </>
         }
       >
-        <BriefSection label="Open false positives">
-          <p data-testid="rule-summary" className="break-words text-lead text-text">
-            {ruleSummaryWords(d.confident.count, d.weak.count)}
-          </p>
-          <GridFacts d={d} />
-          {d.selfAcknowledging?.sentence && (
-            <p data-testid="rule-self-ack" className="mt-1 flex items-start gap-1.5 break-words text-body text-text-2">
-              <CheckCircle2 size={13} aria-hidden className="mt-1 flex-none text-success" />
-              <span className="min-w-0">{d.selfAcknowledging.sentence}</span>
+        {!tpOnly && (
+          <BriefSection label="Open false positives">
+            <p data-testid="rule-summary" className="break-words text-lead text-text">
+              {ruleSummaryWords(d.confident.count, d.weak.count)}
             </p>
-          )}
-        </BriefSection>
+            <GridFacts d={d} />
+            {d.selfAcknowledging?.sentence && (
+              <p data-testid="rule-self-ack" className="mt-1 flex items-start gap-1.5 break-words text-body text-text-2">
+                <CheckCircle2 size={13} aria-hidden className="mt-1 flex-none text-success" />
+                <span className="min-w-0">{d.selfAcknowledging.sentence}</span>
+              </p>
+            )}
+          </BriefSection>
+        )}
         {d.truePositives.length > 0 && <TruePositiveAlarm d={d} />}
+        {held.length > 0 && (
+          <BriefSection label="Held alerts" testId="rule-held-alerts">
+            <p data-testid="rule-held-why" className="break-words text-body text-text">
+              {d.heldAlertsWhy}
+            </p>
+            <ol className="mt-1">
+              {held.map((a) => (
+                <HeldAlertRow key={a.alertId} alert={a} />
+              ))}
+            </ol>
+            {(d.heldAlertsTotal ?? 0) > held.length && (
+              <p className="mt-1 text-meta text-dim">
+                {`The list shows ${held.length.toLocaleString()} of ${(d.heldAlertsTotal ?? 0).toLocaleString()} held alerts.`}
+              </p>
+            )}
+          </BriefSection>
+        )}
         {/* The decision is why the analyst opens the page: it sits in the
             brief, under the answer. */}
         {/* With no open false positive and no decision in force, the
@@ -162,7 +190,7 @@ export function RuleDecision() {
             2026-12-06, decide-x15). Mute and the rule decision stay one
             section (RU2). */}
         <BriefSection
-          label={open === 0 && !d.standing && !d.leftOpen && !decidedHere ? 'Mute' : 'Decision'}
+          label={open === 0 && held.length === 0 && !d.standing && !d.leftOpen && !decidedHere ? 'Mute' : 'Decision'}
           testId="rule-decision-section"
         >
           <RuleDecisionBar
@@ -194,16 +222,20 @@ export function RuleDecision() {
             weak={d.weak.count}
             marks={d.truePositives.map((tp) => tp.eventAt?.slice(0, 10) ?? '').filter(Boolean)}
           />
-          <Machines machines={d.machines} />
-          {(['confident', 'weak'] as const).map((name) => (
-            <GroupPanel
-              key={name}
-              name={name}
-              d={d}
-              samples={samplesOf(d.samples, name)}
-              label={(code) => reasonLabel(code, groups)}
-            />
-          ))}
+          {/* With no open false positive, the machines and the two groups
+              are empty (review D6). The chart keeps the day marks of the
+              true positives. */}
+          {!tpOnly && <Machines machines={d.machines} />}
+          {!tpOnly &&
+            (['confident', 'weak'] as const).map((name) => (
+              <GroupPanel
+                key={name}
+                name={name}
+                d={d}
+                samples={samplesOf(d.samples, name)}
+                label={(code) => reasonLabel(code, groups)}
+              />
+            ))}
         </>
       )}
       {d.investigationsHref && (
@@ -268,7 +300,7 @@ function GridFacts({ d }: { d: RuleDecisionDetail }) {
         // dim line with an amber icon. Amber text states a wait.
         <span data-testid="rule-grid-read" className="flex items-start gap-1.5 break-words text-text-2">
           <CloudOff size={13} aria-hidden className="mt-1 flex-none text-warn" />
-          {read}
+          <TimeText text={read} />
         </span>
       )}
     </div>
@@ -379,7 +411,7 @@ function GroupPanel({
                 ))}
               </ul>
             )}
-            {facts && <p className="mt-2 break-words text-meta text-dim">{facts}</p>}
+            {facts && <p className="mt-2 break-words text-meta text-dim"><TimeText text={facts} /></p>}
             {samples.length > 0 && (
               <>
                 <h3 className="mt-3 text-meta font-medium text-dim">Sample investigations</h3>
@@ -394,6 +426,41 @@ function GroupPanel({
         )}
       </Panel>
     </section>
+  );
+}
+
+/** One held alert: its time, its ends, the indicators behind the hold, and
+ *  the links to the alert and to the investigation of its verdict. */
+function HeldAlertRow({ alert: a }: { alert: RuleHeldAlert }) {
+  const href = heldAlertHref(a.alertId, a.eventAt);
+  return (
+    <li
+      data-testid="rule-held-alert"
+      className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t border-border-faint py-2 first:border-t-0"
+    >
+      <UtcTime className="whitespace-nowrap text-meta text-dim" iso={a.eventAt} seconds={false} />
+      <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-meta">
+        {a.src ? <EntityLink value={a.src} /> : <span className="text-faint">No source on record</span>}
+        <ArrowRight size={12} aria-label="to" className="flex-none text-dim" />
+        {a.dst ? <EntityLink value={a.dst} /> : <span className="text-faint">No destination on record</span>}
+      </span>
+      {a.indicators.length > 0 && (
+        <span data-testid="rule-held-indicators" className="min-w-0 break-all font-mono text-meta text-text">
+          {a.indicators.join(', ')}
+        </span>
+      )}
+      {(a.feeds ?? []).length > 0 && (
+        <span data-testid="rule-held-feeds" className="min-w-0 break-words text-meta text-dim">
+          {`Listed by ${(a.feeds ?? []).join(', ')}`}
+        </span>
+      )}
+      <span className="flex flex-wrap gap-x-4">
+        {href && <NavArrow to={href}>Open the alert</NavArrow>}
+        <NavArrow to={`/investigation/${encodeURIComponent(a.investigationId)}`}>
+          Open the investigation of the verdict
+        </NavArrow>
+      </span>
+    </li>
   );
 }
 

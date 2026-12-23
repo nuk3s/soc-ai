@@ -1,10 +1,12 @@
-import { MessageSquare, Triangle, X } from 'lucide-react';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { MessageSquare, Trash2, Triangle, Undo2, X } from 'lucide-react';
+import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react';
+import { ActionProposalCard } from './ActionProposalCard';
 import { VerdictPill } from './Badges';
-import { ChatThreadView } from './ChatDock';
+import { AssistantBubble, ChatThreadView } from './ChatDock';
 import { huntProposalRow, useHuntLaunch } from './HuntProposalCard';
 import { Panel, PanelHeader } from './Panel';
 import {
+  ApiError,
   type ChatThread,
   type HuntChatThread,
   clearGeneralChat,
@@ -21,24 +23,24 @@ import {
   postHuntChat,
   postLeadChat,
   resolveInvestigation,
+  undoResolveInvestigation,
 } from '../lib/api';
 import {
-  ASK_BUTTON_ATTR,
-  ASK_SHORTCUT,
   type ChatRegistration,
   type ChatScope,
   type ChatScopeKind,
   type PendingAsk,
-  askLabel,
   scopeKey,
   useChat,
 } from '../lib/chatScope';
 import { useChatReadiness } from '../lib/chatReadiness';
+import { type ChatActionRef, actionRefs, emitChatActionDone } from '../lib/chatActions';
 import type { ChatMessage, Investigation } from '../lib/types';
 import { useChatThread } from '../lib/useChatThread';
 import { useToast } from '../lib/toast';
 import { useOptionalShell } from '../shell/ShellContext';
 import { Button } from './ui/Button';
+import { PressError } from './PressError';
 
 // ---------------------------------------------------------------------------
 // Ask soc-ai: the console's one chat.
@@ -79,15 +81,23 @@ export const ASK_DOCK_MIN_PX = 1652;
  *  index.css and the classes `min-[1440px]:` below hold the same number. */
 export const ASK_DOCK_MIN_COLLAPSED_PX = 1440;
 
-/** The class of the panel shadow, which hides where the panel docks, and of
- *  the top of the panel. Below the dock width the panel starts under the top
+/** The class of the panel shadow, which hides where the panel docks, of the
+ *  width of the panel on a narrow window, and of the top of the panel. Where
+ *  the page keeps less than about 200 px beside the panel, the panel takes
+ *  the whole width. At 720 px the page kept 68 px, and the panel lay over
+ *  each control of the bulk bar (recheck of round 2, RC-CON-07). The rules
+ *  of index.css for the bar hold the same numbers. Below the dock width the panel starts under the top
  *  bar of 52 px, so the search, the clock, the health chip and the bell stay
  *  in view (walk 4, 2026-12-07, shell-y1). Where it docks, the top bar ends
  *  at its left edge and the panel takes the whole height. Literal strings,
  *  so Tailwind sees them. */
 const DOCK_CLASSES = {
-  open: { shadow: 'min-[1652px]:shadow-none', top: 'top-[52px] min-[1652px]:top-0' },
-  collapsed: { shadow: 'min-[1440px]:shadow-none', top: 'top-[52px] min-[1440px]:top-0' },
+  open: { shadow: 'min-[1652px]:shadow-none', top: 'top-[52px] min-[1652px]:top-0', narrow: 'max-[859px]:w-screen' },
+  collapsed: {
+    shadow: 'min-[1440px]:shadow-none',
+    top: 'top-[52px] min-[1440px]:top-0',
+    narrow: 'max-[703px]:w-screen',
+  },
 } as const;
 
 /** The general scope's openers. The Dashboard card shows the same three. */
@@ -136,12 +146,22 @@ const SCOPE_TITLE: Record<ChatScopeKind, string> = {
   hunt: 'This hunt',
 };
 
-// Normalise the hunt thread's wire shape to the shared hook's ChatThread. The
-// only difference is HuntChatMessage.tools is `string | null` where
-// ChatMessage.tools is `string | undefined`, so drop the null.
+// Normalise the hunt thread's wire shape to the shared hook's ChatThread.
+// HuntChatMessage.tools is `string | null` where ChatMessage.tools is
+// `string | undefined`, so drop the null. The cards of an answer ride along:
+// the hunt chat carries `actions` as every other chat does.
 function toChatThread(t: HuntChatThread): ChatThread {
   return {
-    messages: t.messages.map((m) => ({ role: m.role, text: m.text, tools: m.tools ?? undefined })),
+    messages: t.messages.map((m) => {
+      const actions: ChatActionRef[] | null | undefined = m.actions;
+      return {
+        role: m.role,
+        text: m.text,
+        tools: m.tools ?? undefined,
+        consoleHref: m.consoleHref ?? null,
+        ...(actions && actions.length > 0 ? { actions } : {}),
+      };
+    }),
     pending: t.pending,
     progress_tools: t.progress_tools,
   };
@@ -217,79 +237,9 @@ function adapterFor(scope: ChatScope, verdict: Investigation['verdict'] | undefi
   }
 }
 
-/**
- * The one button that opens the panel. The top bar holds it on every page. A
- * drawer that covers the top bar holds a second copy in its header.
- *
- * The button reads "Ask soc-ai" on every page and has one width, so the top
- * bar does not move when the page changes (review 2026-12-05, system-14). The
- * object of the page is in the accessible name and the title, and the panel
- * names it in its scope line. While the chat is not available (the /about
- * read is not back, or the general chat is off on a page with no object) an
- * invisible copy holds the place, so the search field does not move either.
- * While the /about read is not back, a dim bar covers that copy.
- *
- * `quiet` is for the copy in a drawer toolbar: the quiet variant at the small
- * size, with no accent icon. The drawer then holds one primary at most, and
- * the copy matches the other toolbar buttons. The secondary copy was the
- * loudest control of the alert drawer, and the toolbar wrapped. The top bar
- * keeps the secondary look.
- */
-export function AskSocAiButton({ quiet = false }: { quiet?: boolean } = {}) {
-  const chat = useChat();
-  if (!chat) return null;
-  const variant = quiet ? 'quiet' : 'secondary';
-  const size = quiet ? 'sm' : 'md';
-  if (!chat.available(chat.pageScope)) {
-    const placeholder = (
-      <Button
-        variant={variant}
-        size={size}
-        aria-hidden
-        tabIndex={-1}
-        disabled
-        data-testid="ask-placeholder"
-        icon={<MessageSquare size={14} />}
-        className="invisible"
-      >
-        Ask soc-ai
-      </Button>
-    );
-    if (chat.generalKnown) return placeholder;
-    // The /about read is not back: a dim bar of the size of the button holds
-    // its place, so the top bar has its full shape from the first paint
-    // (review 2026-12-06, decide-w13). The bar pulses only when the reader
-    // allows motion.
-    return (
-      <span data-testid="ask-pending" className="relative inline-flex flex-none">
-        {placeholder}
-        <span
-          aria-hidden
-          data-skeleton-bar=""
-          className="absolute inset-0 rounded-control bg-surface-3 motion-safe:animate-skeleton"
-        />
-      </span>
-    );
-  }
-  const label = askLabel(chat.pageScope.kind);
-  const onPage = scopeKey(chat.activeScope) === scopeKey(chat.pageScope);
-  return (
-    <Button
-      variant={variant}
-      size={size}
-      data-tour="ask"
-      {...{ [ASK_BUTTON_ATTR]: '' }}
-      aria-expanded={chat.open && onPage}
-      aria-keyshortcuts={ASK_SHORTCUT}
-      aria-label={label}
-      title={`${label}. The shortcut is ${ASK_SHORTCUT.toUpperCase()}.`}
-      onClick={() => (chat.open && onPage ? chat.closeChat() : chat.openChat())}
-      icon={<MessageSquare size={quiet ? 13 : 14} className={quiet ? undefined : 'text-accent'} />}
-    >
-      Ask soc-ai
-    </Button>
-  );
-}
+// The button of the top bar lives in AskSocAiButton.tsx, so the top bar
+// does not load this panel (review 1, C4). Earlier callers import it here.
+export { AskSocAiButton } from './AskSocAiButton';
 
 const FOCUSABLE =
   'a[href],button:not([disabled]),textarea:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])';
@@ -373,7 +323,7 @@ function OpenPanel() {
         // `backwards`, not `both`: a transform kept after the slide-in would make
         // the panel the containing block of every fixed child, and the document
         // drawer a cited event opens would then draw inside the panel.
-        className={`fixed bottom-0 right-0 ${dock.top} z-[45] flex ${ASK_PANEL_WIDTH} max-w-[100vw] animate-[slideIn_.24s_cubic-bezier(.2,.8,.2,1)_backwards] flex-col border-l border-border-2 bg-surface-1 shadow-drawer ${dock.shadow}`}
+        className={`fixed bottom-0 right-0 ${dock.top} z-[45] flex ${ASK_PANEL_WIDTH} ${dock.narrow} max-w-[100vw] animate-[slideIn_.24s_cubic-bezier(.2,.8,.2,1)_backwards] flex-col border-l border-border-2 bg-surface-1 shadow-drawer ${dock.shadow}`}
       >
         <ScopedChat
           key={scopeKey(scope)}
@@ -442,7 +392,7 @@ function ScopedChat({
 
   const count = chat.messages.length;
   const pageKind = ctx.pageScope.kind;
-  const renderSpecial =
+  const scopeSpecial =
     scope.kind === 'investigation'
       ? (m: ChatMessage, i: number) =>
           m.role === 'user' || m.kind !== 'verdict_proposal' ? null : (
@@ -465,6 +415,17 @@ function ScopedChat({
       : scope.kind === 'hunt'
         ? undefined
         : (m: ChatMessage, i: number) => huntProposalRow(m, i, launch);
+  // A press of a card changed records: read the thread again, and tell the
+  // page (lib/chatActions.ts, CHAT_ACTION_EVENT).
+  const onActionDone = () => {
+    chat.refresh().catch(() => {});
+    emitChatActionDone();
+  };
+  const renderSpecial = (m: ChatMessage, i: number): ReactNode | null =>
+    actionRow(m, i, scopeSpecial?.(m, i) ?? null, {
+      linkIds: scope.kind === 'investigation' ? (reg?.linkIds ?? []) : undefined,
+      onDone: onActionDone,
+    });
 
   return (
     <>
@@ -472,19 +433,31 @@ function ScopedChat({
         <span className="flex text-accent">
           <MessageSquare size={15} />
         </span>
-        <h2 id="ask-panel-title" className="text-lead font-semibold text-text">
+        {/* The name of the product stays whole: "Ask soc-" and "ai" stood on
+            two lines at 390 px (final review F17). */}
+        <h2 id="ask-panel-title" data-testid="ask-panel-title" className="whitespace-nowrap text-lead font-semibold text-text">
           Ask soc-ai
         </h2>
         {count > 0 && (
-          <span className="text-meta tabular-nums text-faint">
+          <span data-testid="ask-message-count" className="whitespace-nowrap text-meta tabular-nums text-faint max-[399px]:hidden">
             {/* The whole word: "msgs" was the one cut word of the panel. */}
             {count} message{count !== 1 ? 's' : ''}
           </span>
         )}
         <div className="flex-1" />
         {clear && count > 0 && (
-          <Button variant="quiet" size="sm" onClick={clearThread}>
-            Clear conversation
+          <Button
+            variant="quiet"
+            size="sm"
+            onClick={clearThread}
+            aria-label="Clear conversation"
+            title="Clear conversation"
+            className="flex-none"
+          >
+            {/* Under 400 px the words leave no room for the count and for
+                Close, so the button shows its icon alone. */}
+            <Trash2 size={14} aria-hidden className="min-[400px]:hidden" />
+            <span className="max-[399px]:hidden">Clear conversation</span>
           </Button>
         )}
         <Button
@@ -549,13 +522,49 @@ function ScopedChat({
         linkIds={scope.kind === 'investigation' ? (reg?.linkIds ?? []) : undefined}
         linkEntities
         blockedReason={blocked}
-        stateNote={readiness.note}
+        stateNote={chat.notice ?? readiness.note}
         renderSpecial={renderSpecial}
       />
       {clearError && (
-        <div className="flex-none px-4 pb-2 text-right text-micro text-danger">{clearError}</div>
+        <PressError text={clearError} className="flex-none px-4 pb-2 text-right text-micro text-danger" />
       )}
     </>
+  );
+}
+
+/**
+ * One answer with its chat action cards, in every scope: the bubble or the
+ * row of the scope (a verdict card, a hunt card), then one card per entry of
+ * `actions`. An answer with no card keeps the row of its scope.
+ */
+export function actionRow(
+  m: ChatMessage,
+  i: number,
+  base: ReactNode | null,
+  { linkIds, onDone }: { linkIds?: string[]; onDone?: () => void } = {},
+): ReactNode | null {
+  const refs = m.role === 'assistant' ? actionRefs(m) : [];
+  if (refs.length === 0) return base;
+  const cards = refs.map((ref) => <ActionProposalCard key={ref.id} actionRef={ref} onChanged={onDone} />);
+  if (base != null) {
+    return (
+      <Fragment key={i}>
+        {base}
+        <div data-testid="chat-action-cards" className="flex min-w-0 max-w-[88%] flex-col gap-1.5 self-start">
+          {cards}
+        </div>
+      </Fragment>
+    );
+  }
+  return (
+    <div
+      key={i}
+      data-testid="chat-action-cards"
+      className="flex min-w-0 max-w-[88%] flex-col gap-1.5 self-start"
+    >
+      <AssistantBubble text={m.text} tools={m.tools} linkIds={linkIds} linkEntities consoleHref={m.consoleHref} />
+      {cards}
+    </div>
   );
 }
 
@@ -598,6 +607,14 @@ function StarterChips({
  * restated, so the prose as well would say it twice. The hunt card composes
  * the bubble instead. There the answer and the proposed sweep are two halves
  * of one reply.
+ *
+ * Owner decision of round 2 (plan section 6, item 11). Before the press the
+ * card shows the warning that the server built from the store: the verdict
+ * that the press replaces, and a leave from Needs you. Apply needs the key of
+ * that read (`verdictState`), so the card never offers a press with no
+ * warning read. After the press the card offers Undo to the operator who
+ * pressed and to an admin: the server sends the token to them only. Apply and
+ * Undo both read the thread and the record again.
  */
 function VerdictProposalRow({
   m,
@@ -616,67 +633,149 @@ function VerdictProposalRow({
   onEscalate: () => void;
   onResolved: () => void;
 }): ReactNode {
-  const [applying, setApplying] = useState(false);
+  const [busy, setBusy] = useState<'apply' | 'undo' | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The caller passes a verdict proposal only. The check narrows the type.
   if (m.kind !== 'verdict_proposal' || !m.proposal) return null;
   const p = m.proposal;
+  const open = m.validation === 'pass' && !m.applied && p.verdict !== verdict;
+  // An applied card that a later verdict replaced carries the line of the
+  // server, and no undo token (dogfood round 2, U-5).
+  const standing = m.applied && !m.undoneBy && !m.undoneAt;
+  const warning = open || standing ? (m.warning ?? []) : [];
 
   const apply = () => {
-    if (m.messageId == null || !m.token || applying) return;
-    setApplying(true);
+    if (m.messageId == null || !m.token || !m.verdictState || busy) return;
+    setBusy('apply');
     setError(null);
-    resolveInvestigation(invId, m.messageId, m.token)
+    resolveInvestigation(invId, m.messageId, m.token, m.verdictState)
       .then(onResolved)
-      .catch((err: unknown) =>
-        setError(err instanceof Error ? err.message : 'soc-ai could not apply the verdict. Try again.'),
-      )
-      .finally(() => setApplying(false));
+      .catch((err: unknown) => {
+        setError(err instanceof Error ? err.message : 'soc-ai could not apply the verdict. Try again.');
+        // The investigation changed after the read: read the card again, so
+        // it states the warning of the new state.
+        if (err instanceof ApiError && err.reason === 'card_changed') onResolved();
+      })
+      .finally(() => setBusy(null));
+  };
+
+  const undo = () => {
+    if (m.messageId == null || !m.undoToken || busy) return;
+    setBusy('undo');
+    setError(null);
+    undoResolveInvestigation(invId, m.messageId, m.undoToken)
+      .then(onResolved)
+      .catch((err: unknown) => {
+        setError(err instanceof Error ? err.message : 'soc-ai could not undo the verdict. Try again.');
+        // A later verdict replaced this apply: read the card and the page
+        // again, so the card states it and drops its Undo.
+        if (err instanceof ApiError && err.reason === 'verdict_changed') onResolved();
+      })
+      .finally(() => setBusy(null));
   };
 
   return (
-    <div
-      key={i}
-      data-testid="chat-verdict-proposal"
-      className="max-w-[88%] min-w-0 self-start break-words rounded-panel border border-border-strong bg-surface-3/40 px-3 py-2.5"
-    >
-      <div className="mb-1 flex items-center gap-2 text-meta font-semibold text-text-2">
-        Proposed verdict
-        <VerdictPill verdict={p.verdict} conf={p.confidence} />
-      </div>
-      <div className="mb-2 text-body text-text-2">{p.rationale}</div>
-      {p.verdict === verdict && !m.applied ? (
-        // The proposal is the verdict the page already has (K4).
-        <div data-testid="proposal-current" className="text-meta text-dim">
-          This is the current verdict.
+    // The answer text stands above the card, as on a hunt card. The text can
+    // state a refusal of another proposal of the same answer (dogfood
+    // 2026-12-15: the panel showed the verdict card alone).
+    <div key={i} className="flex min-w-0 max-w-[88%] flex-col gap-1.5 self-start">
+      <AssistantBubble text={m.text} tools={m.tools} linkEntities consoleHref={m.consoleHref} />
+      <div
+        data-testid="chat-verdict-proposal"
+        className={`min-w-0 break-words rounded-panel border px-3 py-2.5 ${warning.length ? 'border-warn/40 bg-warn/5' : 'border-border-strong bg-surface-3/40'}`}
+      >
+        <div className="mb-1 flex items-center gap-2 text-meta font-semibold text-text-2">
+          Proposed verdict
+          <VerdictPill verdict={p.verdict} conf={p.confidence} />
         </div>
-      ) : m.validation === 'pass' && !m.applied ? (
-        <>
-          <Button variant="primary" size="md" loading={applying} onClick={apply}>
-            Apply verdict
-          </Button>
-          {error && <div className="mt-1.5 text-meta text-danger">{error}</div>}
-        </>
-      ) : m.applied ? (
-        <div className="text-meta font-semibold text-success">✓ Applied</div>
-      ) : (
-        <div className="text-meta text-warn">Not evidence-backed{m.objection ? `. ${m.objection}` : ''}</div>
-      )}
-      {/* The action the answer points at, inline (C4). A true positive goes to
-          a case. The button opens the confirm on the page. */}
-      {canEscalate &&
-        (p.verdict === 'true_positive' ||
-          (p.recommended_actions ?? []).some((a) => a.tool_name === 'escalate_to_case')) && (
-          <Button
-            size="md"
-            onClick={onEscalate}
-            data-testid="chat-escalate"
-            icon={<Triangle size={13} />}
-            className="mt-2"
-          >
-            Escalate to case
-          </Button>
+        <div className="mb-2 text-body text-text-2">{p.rationale}</div>
+        {warning.length > 0 && (
+          <div data-testid="verdict-warning" role="note" className="mb-2 flex flex-col gap-0.5">
+            {warning.map((line) => (
+              <div key={line} className="text-meta font-medium text-warn">
+                {line}
+              </div>
+            ))}
+          </div>
         )}
+        {p.verdict === verdict && !m.applied ? (
+          // The proposal is the verdict the page already has (K4).
+          <div data-testid="proposal-current" className="text-meta text-dim">
+            This is the current verdict.
+          </div>
+        ) : open ? (
+          m.verdictState ? (
+            <Button
+              variant="primary"
+              size="md"
+              data-testid="verdict-apply"
+              loading={busy === 'apply'}
+              onClick={apply}
+            >
+              Apply verdict
+            </Button>
+          ) : null
+        ) : m.applied ? (
+          <VerdictAppliedLine m={m} busy={busy === 'undo'} onUndo={undo} />
+        ) : (
+          <div className="text-meta text-warn">Not evidence-backed{m.objection ? `. ${m.objection}` : ''}</div>
+        )}
+        {error && (
+          <PressError alert testId="verdict-error" text={error} className="mt-1.5 text-meta text-danger" />
+        )}
+        {/* The action the answer points at, inline (C4). A true positive goes to
+            a case. The button opens the confirm on the page. */}
+        {canEscalate &&
+          (p.verdict === 'true_positive' ||
+            (p.recommended_actions ?? []).some((a) => a.tool_name === 'escalate_to_case')) && (
+            <Button
+              size="md"
+              onClick={onEscalate}
+              data-testid="chat-escalate"
+              icon={<Triangle size={13} />}
+              className="mt-2"
+            >
+              Escalate to case
+            </Button>
+          )}
+      </div>
+    </div>
+  );
+}
+
+/** The state of an applied verdict card, with its Undo for the operator who pressed and an admin. */
+function VerdictAppliedLine({
+  m,
+  busy,
+  onUndo,
+}: {
+  m: Extract<ChatMessage, { kind: 'verdict_proposal' }>;
+  busy: boolean;
+  onUndo: () => void;
+}): ReactNode {
+  if (m.undoneBy || m.undoneAt) {
+    return (
+      <div data-testid="verdict-undone" className="text-meta text-text-2">
+        {m.undoneBy ? `${m.undoneBy} undid this verdict.` : 'This verdict is undone.'} The earlier verdict is back.
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="text-meta font-semibold text-success">✓ Applied</div>
+      {m.undoToken && (
+        <Button
+          variant="quiet"
+          size="sm"
+          data-testid="verdict-undo"
+          loading={busy}
+          disabled={busy}
+          onClick={onUndo}
+          icon={<Undo2 size={13} />}
+        >
+          Undo
+        </Button>
+      )}
     </div>
   );
 }

@@ -19,11 +19,15 @@ import {
   type QualityEvalStatus,
   type QualityTrend,
 } from '../lib/api';
+import { ackPauseWords, openAckPause } from '../lib/ackPause';
 import { agoWords, timeLabel, utcStamp } from '../lib/timeRange';
 import type { Config } from '../lib/types';
+import { adminRead } from '../lib/adminRead';
 import { useAsync } from '../lib/useAsync';
+import { AUDIT_FAILING } from '../lib/writeWords';
 import { Panel, PanelHeader } from './Panel';
 import { Freshness, LoadingState } from './States';
+import { TimeText } from './TimeText';
 
 // ---------------------------------------------------------------------------
 // Scheduled jobs on the Status page (H1-D14, R5-I4).
@@ -89,14 +93,14 @@ async function settle<T>(p: Promise<T>): Promise<Settled<T>> {
 export async function readJobs(): Promise<JobsRead> {
   const [config, autoTriage, dossier, discovery, audit, quality, qualityRun, maintenance] =
     await Promise.all([
-      settle(getConfig()),
+      settle(adminRead(getConfig)),
       settle(getAutoTriageStatus()),
       settle(getDossierSweepHealth()),
-      settle(getDiscoveryScan()),
+      settle(adminRead(getDiscoveryScan)),
       settle(getAuditVerifySchedule()),
-      settle(getQualityTrend()),
-      settle(getQualityEvalStatus()),
-      settle(getMaintenance()),
+      settle(adminRead(getQualityTrend)),
+      settle(adminRead(getQualityEvalStatus)),
+      settle(adminRead(getMaintenance)),
     ]);
   return { config, autoTriage, dossier, discovery, audit, quality, qualityRun, maintenance };
 }
@@ -295,6 +299,15 @@ function autoInvestigate(read: JobsRead, now: number): JobRow {
       now,
     );
   }
+  // An acknowledge that the audit trail refused, or that Security Onion did
+  // not accept, pauses every automatic acknowledge (autotriage_health.WritePause).
+  // The investigations go on, so the row names the pause and the alerts that wait.
+  // A pause whose wait is over, with no alert that waits, pauses nothing. The
+  // Auto-Investigate panel and the Alerts page state the same words (lib/ackPause).
+  const pause = openAckPause(s, now);
+  if (pause) {
+    return finish(base, { ...facts, outcome: 'failed', result: ackPauseWords(pause) }, now);
+  }
   // Five failed investigations with one error in two hours open an alarm.
   if (s.alarm_error) {
     return finish(
@@ -404,6 +417,26 @@ function audit(read: JobsRead, now: number): JobRow {
     return finish(
       base,
       { ...facts, outcome: 'unknown', result: 'The last check could not read the audit index.' },
+      now,
+    );
+  }
+  if (s.last_outcome === 'writes_failing') {
+    return finish(
+      base,
+      {
+        ...facts,
+        outcome: 'failed',
+        result: `The audit index holds no record for the window. ${AUDIT_FAILING}`,
+      },
+      now,
+    );
+  }
+  // A window with no record and no failed write proves nothing. The row read
+  // "intact" for a day (review 2026-12-12, round 3).
+  if (s.last_outcome === 'empty') {
+    return finish(
+      base,
+      { ...facts, outcome: 'unknown', result: 'The audit index holds no record for the window.' },
       now,
     );
   }
@@ -587,7 +620,7 @@ export function StatusJobsPanel() {
                   className="min-w-0 break-words text-text-2"
                   title={r.resultTitle ?? undefined}
                 >
-                  {r.result}
+                  <TimeText text={r.result} />
                 </div>
                 <NavArrow to={r.to} aria-label={`Open the ${r.name} setting`} className="w-fit">
                   Setting

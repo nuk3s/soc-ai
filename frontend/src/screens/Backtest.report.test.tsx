@@ -377,7 +377,7 @@ describe('the past runs', () => {
     expect(await screen.findByText('ET POLICY old rule')).toBeTruthy();
     expect(screen.queryByText('ET INFO new rule')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show the latest run' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show the latest backtest' }));
     expect(await screen.findByText('ET INFO new rule')).toBeTruthy();
   });
 

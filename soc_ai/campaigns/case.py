@@ -8,8 +8,11 @@ the member and party rows again:
   first call to Security Onion. No intent, no call.
 * ``case`` ``{caseId, alerts, by, intentId, url, link}``: the result. The
   campaign row then holds ``case_id`` and the decision ``case``.
-* ``case_failed`` ``{reason, intentId, by}``: a press that is known to have
-  opened no case, or an open intent that an analyst cleared with "Try again".
+* ``case_failed`` ``{reason, shown?, intentId, by}``: a press that is known to
+  have opened no case, or an open intent that an analyst cleared with "Try
+  again". ``reason`` keeps the raw status and body of Security Onion for the
+  record. ``shown`` is the answer that the analyst read. The console reads
+  ``shown`` (:func:`failure_of`, :func:`change_detail`).
 * ``case_comment`` ``{caseId, for, changeId}``: one comment that soc-ai added
   to the case for one ``stage`` or ``party`` change
   (:mod:`soc_ai.campaigns.case_comments`).
@@ -246,8 +249,35 @@ async def opened_at(db: AsyncSession, rows: Sequence[Campaign]) -> dict[int, dat
 
 
 def failure_of(change: CampaignChange) -> str:
-    """The reason of a ``case_failed`` row, in words."""
-    return _text(_detail(change).get("reason")) or "Security Onion opened no case."
+    """The reason of a ``case_failed`` row, in words.
+
+    The words that the analyst read on the press (``shown``). A row of an
+    earlier release, and a row whose reason is in words already, hold the
+    reason only.
+    """
+    detail = _detail(change)
+    return (
+        _text(detail.get("shown"))
+        or _text(detail.get("reason"))
+        or "Security Onion opened no case."
+    )
+
+
+def change_detail(change: CampaignChange) -> dict[str, Any]:
+    """The detail of one change as the console reads it.
+
+    The ``reason`` of a ``case_failed`` row keeps the raw status and body of
+    Security Onion. The console gets the words that the analyst read on the
+    press as ``reason``, so the status code and the body stay in the store and
+    the audit record (review 2026-12-12, round 4). A row with no ``shown``
+    keeps its reason.
+    """
+    detail = dict(_detail(change))
+    if change.type == decisions.CHANGE_CASE_FAILED:
+        shown = _text(detail.pop("shown", None))
+        if shown is not None:
+            detail["reason"] = shown
+    return detail
 
 
 # ── The words of the case ──────────────────────────────────────────────────
@@ -347,6 +377,7 @@ __all__ = [
     "case_of",
     "case_title",
     "cases_of",
+    "change_detail",
     "failure_of",
     "opened_at",
     "session_id",

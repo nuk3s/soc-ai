@@ -25,6 +25,7 @@ import {
 import { CampaignActivity } from './CampaignActivity';
 import { CampaignAlerts, distinctRules } from './CampaignAlerts';
 import { BeyondSummary, CampaignBeyond, waitingBeyond } from './CampaignBeyond';
+import { seesAdminControls } from '../../lib/adminRead';
 import { decisionState } from '../../lib/campaignDecision';
 import { useCampaignScroll } from '../../lib/campaignScroll';
 import { CampaignChanges } from './CampaignChanges';
@@ -113,7 +114,8 @@ export function CampaignView({
   // The server holds the admin rule. A session the console cannot read keeps
   // the button, as the dialog of an investigation does.
   const { me } = useSession();
-  const canAuthorize = !me || me.role === 'admin';
+  // The demo shows the control, and the press shows the demo note.
+  const canAuthorize = !me || seesAdminControls(me.role);
   const [selection, setSelection] = useState<CampaignSelection | null>(null);
   const [target, setTarget] = useState<FoldName | null>(null);
   // True while the table shows only the investigations that are new since

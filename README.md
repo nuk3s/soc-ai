@@ -1,82 +1,141 @@
 <div align="center">
 
-<img src="docs/img/banner.png" alt="soc-ai: self-hosted LLM triage for Security Onion" width="820">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/brand/banner-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/img/brand/banner-light.png">
+  <img src="docs/img/brand/banner-dark.png" alt="soc-ai: AI triage and threat hunting for Security Onion. Works the alerts that fire. Hunts for the attacks that raise none." width="100%">
+</picture>
 
 <p>
-  <img src="https://img.shields.io/badge/license-Apache%202.0-4b8bf5" alt="Apache 2.0">
-  <img src="https://img.shields.io/badge/python-3.12-4b8bf5" alt="Python 3.12">
-  <img src="https://img.shields.io/badge/Security%20Onion-3.0-3fb950" alt="Security Onion 3.0">
-  <img src="https://img.shields.io/badge/status-1.6.1-3fb950" alt="1.6.1">
-  <a href="https://soc-ai-demo.onrender.com/"><img src="https://img.shields.io/badge/live%20demo-online-3fb950" alt="Live demo"></a>
+  <a href="https://soc-ai-demo.onrender.com/"><img src="https://img.shields.io/badge/live%20demo-open-4b8bf5?style=flat-square&labelColor=0e1117" alt="Live demo"></a>
+  <a href="docs/releases/1.6.2.md"><img src="https://img.shields.io/badge/status-1.6.2-3fb950?style=flat-square&labelColor=0e1117" alt="Current release 1.6.2"></a>
+  <a href="docs/SECURITY-ONION-SETUP.md"><img src="https://img.shields.io/badge/Security%20Onion-3-3fb950?style=flat-square&labelColor=0e1117" alt="Works with Security Onion 3"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-8792a3?style=flat-square&labelColor=0e1117" alt="License: Apache 2.0"></a>
 </p>
 
-[Live demo](https://soc-ai-demo.onrender.com/) · [Docs site](https://nuk3s.github.io/soc-ai/) · [Quickstart](docs/quickstart.md) · [Roadmap](docs/ROADMAP.md)
+**[Live demo](https://soc-ai-demo.onrender.com/)** &nbsp;·&nbsp; **[Quickstart](docs/quickstart.md)** &nbsp;·&nbsp; **[Docs](https://nuk3s.github.io/soc-ai/)** &nbsp;·&nbsp; **[Safety model](docs/SAFETY_MODEL.md)** &nbsp;·&nbsp; **[Roadmap](docs/ROADMAP.md)**
 
 </div>
 
-soc-ai triages the alerts on a [Security Onion](https://securityonionsolutions.com/) grid with a large language model that the operator hosts. For each alert, soc-ai pulls the related events, checks the indicators against local threat intel and decodes the packets if the payload matters. Then soc-ai gives the analyst a verdict, a confidence number and the reasoning behind both.
+soc-ai is a self-hosted analyst for your [Security Onion](https://securityonionsolutions.com/) grid. It investigates your alerts and tells you what it found. With one setting on, it learns what is normal for each machine, and it hunts when something departs from that. It joins the investigations of one attack into one campaign, so you decide once.
+
+The model runs where you choose. Its tools can only read.
 
 <div align="center">
-  <img src="docs/img/screenshot-investigation.png" alt="An investigation: the verdict, the confidence, the reasoning and the actions that wait on the analyst" width="900">
+  <img src="docs/img/brand/product.png" alt="A campaign in the soc-ai console: jump01 acted against fs01. The page shows the timeline, the attack graph and the decision that waits on the analyst." width="920">
+  <br><sub>A campaign in the <a href="https://soc-ai-demo.onrender.com/">live demo</a>. The demo data comes from a test grid and a script.</sub>
 </div>
 
-> Security Onion Solutions, LLC has no affiliation with soc-ai and does not endorse the project. soc-ai is a separate service. The service reads a grid that the operator already runs.
+## What it does
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/img/brand/feature-triage.png" alt="An investigation with a true positive verdict and the reasoning behind it">
+<h3>Triage</h3>
+soc-ai pulls the related events and checks the indicators against local threat intel. You get a verdict, a confidence number and the reasoning.
+</td>
+<td width="50%" valign="top">
+<img src="docs/img/brand/feature-learn.png" alt="The behavior profile of a machine: ports, peers, names, processes, users, hours and connection rate">
+<h3>Learn</h3>
+soc-ai builds a baseline for each machine: ports, peers, DNS names, processes, users, hours and connection rate. A departure from the baseline becomes a signal. This part is off until you turn it on.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/img/brand/feature-hunt.png" alt="A hunt that soc-ai started on its own after several signals collected on one machine">
+<h3>Hunt</h3>
+Signals that collect on one machine form a lead, and the lead starts a hunt. You can also type an objective in plain English.
+</td>
+<td width="50%" valign="top">
+<img src="docs/img/brand/feature-campaigns.png" alt="The timeline and the attack graph of a campaign">
+<h3>Connect</h3>
+Proven links join the investigations of one attack into a campaign. You open one case, record authorized activity, or close the campaign with a reason.
+</td>
+</tr>
+</table>
+
+## How it works
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/brand/how-it-works-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/img/brand/how-it-works-light.png">
+  <img src="docs/img/brand/how-it-works-dark.png" alt="soc-ai reads the grid. Alerts go to triage. Quiet activity goes through learn, hunt and investigate. Plain code checks the evidence, and then the analyst decides." width="920">
+</picture>
+</div>
+
+Plain code checks each true positive and false positive verdict. A verdict with no retrieved evidence becomes `needs_more_info`, unless a fixed rule marks the alert as routine traffic. The model cannot skip that check. [Architecture](docs/ARCHITECTURE.md) has the full design.
 
 ## Quick start
 
-Try the [live demo](https://soc-ai-demo.onrender.com/) first. The live demo needs no install and no login. The same demo runs on a local host in 5 minutes. The local demo needs no Security Onion grid and no model.
+**Look first.** The [live demo](https://soc-ai-demo.onrender.com/) needs no install and no login. It sleeps when nobody uses it, so the first page can take a minute.
 
-```bash
-docker compose -f docker-compose.demo.yml up --build   # then open http://127.0.0.1:8080
-```
-
-A full install needs a Linux host with `git` and `curl`, network reach to the grid, and a model. The model is a local OpenAI-compatible endpoint or a cloud API key with redacted egress.
+**Run the demo on your own machine.** It needs no grid and no model.
 
 ```bash
 git clone https://github.com/nuk3s/soc-ai.git && cd soc-ai
+docker compose -f docker-compose.demo.yml up --build   # then open http://127.0.0.1:8080
+```
+
+**Connect your grid.** You need a Linux host, network reach to Security Onion, and a model.
+
+```bash
 ./setup.sh
 ```
 
-`setup.sh` checks the connection settings, asks which model to use, builds the image and starts the stack. Then the script runs the doctor and prints the URL and the admin password. Open `https://<host>:8443/app` and sign in as `admin`. Then open **Alerts** and press **Investigate** on a detection.
+The installer checks each connection, asks which model to use and starts the stack. Then it prints the address and the admin password. Read the [Security Onion prerequisites](docs/SECURITY-ONION-SETUP.md) first, because most failed installs miss the firewall rule or the audit grant.
 
-Read the [Security Onion prerequisites](docs/SECURITY-ONION-SETUP.md) before the first install. People skip two steps there: the firewall pinhole and the audit-log role grant. [docs/quickstart.md](docs/quickstart.md) has the full path from the clone to the first verdict.
+> [!IMPORTANT]
+> With a local model and the default settings, the alert data stays on your network. A gateway that sends the model calls to a cloud provider sends the alert data to that provider. `setup.sh` offers no cloud route in this release, and it turns on no redaction. The [safety model](docs/SAFETY_MODEL.md#egress-redaction-for-a-cloud-model) states why, and what still leaves in clear with the redaction on. Test the redaction on your own data before you rely on it.
 
-## Capabilities
+## What is ready, and what is early
 
-- Triage: the agent reads an alert and the related events, enriches the indicators and decodes the PCAP. The agent writes a verdict with citations.
-- Hunts: the analyst types an objective in plain English, and the read-only agent runs the hunt across many hosts and a time window.
-- Analytics and leads: analytics run over the grid on a schedule. Hits on one entity form a lead, and the lead starts a dedicated hunt.
-- Campaigns: proven links join the investigations of one attack into one campaign. The analyst decides once on the campaign: one case, a close with a reason, or an authorization.
-- Needs you: one list holds each decision that waits on the analyst, the most important first.
-- Rule decisions: the analyst acknowledges the open false positives of one rule with one press. A standing decision lets soc-ai acknowledge the later false positives of the rule for 30 days by default.
-- Runbooks: the agent cites the procedures of the SOC team. The repo ships a starter pack of 10 runbooks.
-- Evidence gates: a true-positive or false-positive verdict needs evidence that the run retrieved. A weaker verdict becomes `needs_more_info`.
-- Write-backs: the agent recommends an acknowledge, an escalation or a comment. The analyst runs the action with one click, and soc-ai audits the action.
-- Privacy: the model runs on the hardware of the operator. The optional cloud Oracle is off by default. The Oracle reads redacted input only.
-- Operations: `soc-ai doctor` checks every dependency and names the fix. `soc-ai backup` writes the store into one file.
+soc-ai is in beta.
+
+| Part | State | Default |
+| --- | --- | --- |
+| Triage, when you press **Investigate** | Ready. The most tested part | On |
+| Scheduled triage of new alerts, high severity and up | Ready | The installer asks, and suggests yes. Off in a manual install |
+| Baselines for each machine | Early. Needs about 7 days of history | Off. Set `entity_profiles_enabled` |
+| Hunts that start from a lead | Early. Not yet proven for a week on a production grid | On |
+| Written detections, such as Kerberoasting | Early. Run them in shadow for a week first | Off. Set `hunt_spec_sweeps_enabled` |
+| Campaigns | Early. New in 1.6.1 | On |
+| Packet fetch and decode | Ready. Needs [sensor setup](docs/SENSOR_PCAP_SETUP.md) | Off |
+
+The [hunting guide](docs/HUNTING.md#settings) lists the settings of hunts, baselines and detections. The [roadmap](docs/ROADMAP.md) says what comes next.
+
+## You stay in charge
+
+- **The model has read-only tools.** None of them writes to Security Onion. The model recommends an action, and you press the button.
+- **Three writes to an alert or a case can happen without a click.** soc-ai comments on a campaign case that you opened, when that campaign grows. If you turn on auto-acknowledge, soc-ai also acknowledges a confident false positive, and the similar alerts that share its verdict. Auto-acknowledge is off by default.
+- **soc-ai also keeps its own records in the grid.** It writes its audit log there. The nightly quality check writes a few test documents and removes them, and it is off by default.
+- **Each write to an alert or a case is audited.** The audit log is a hash chain, so a changed record shows.
+- **The rules are open.** You can read the code that overrules the model.
+
+Read the [safety model](docs/SAFETY_MODEL.md) before you connect a production grid.
+
+## Do you have Security Onion Pro?
+
+Try its built-in Onion AI first. It triages alerts and can use a local model too. soc-ai needs no Pro license, and it adds baselines, hunts and campaigns that you can inspect and change.
 
 ## Documentation
 
-The [docs site](https://nuk3s.github.io/soc-ai/) holds the same pages, with search.
+| Install | Use | Understand |
+| --- | --- | --- |
+| [Quickstart](docs/quickstart.md) | [Console guide](docs/WEBUI_GUIDE.md) | [Architecture](docs/ARCHITECTURE.md) |
+| [Security Onion setup](docs/SECURITY-ONION-SETUP.md) | [Hunting](docs/HUNTING.md) | [Safety model](docs/SAFETY_MODEL.md) |
+| [Docker](docs/DOCKER.md) and [bare metal](docs/DEPLOYMENT.md) | [Agent tools](docs/AGENT_TOOLS.md) | [Audit chain](docs/AUDIT-CHAIN.md) |
+| [Blocklists](docs/BLOCKLISTS.md) | [OQL primer](docs/OQL_PRIMER.md) and [examples](docs/OQL_HUNT_EXAMPLES.md) | [Small and slow models](docs/LESSER_MODELS.md) |
 
-- Installation: [Quickstart](docs/quickstart.md) · [Security Onion setup](docs/SECURITY-ONION-SETUP.md) · [Docker deployment](docs/DOCKER.md) · [Bare-metal deployment](docs/DEPLOYMENT.md) · [Blocklists](docs/BLOCKLISTS.md) · [Sensor PCAP setup](docs/SENSOR_PCAP_SETUP.md)
-- Operation: [Console guide](docs/WEBUI_GUIDE.md) · [Hunting](docs/HUNTING.md) · [Agent tools](docs/AGENT_TOOLS.md) · [OQL primer](docs/OQL_PRIMER.md) · [OQL hunting examples](docs/OQL_HUNT_EXAMPLES.md) · [Test PCAPs](docs/TEST_PCAPS.md)
-- Design: [Architecture](docs/ARCHITECTURE.md) · [Safety model](docs/SAFETY_MODEL.md) · [Audit chain breaks](docs/AUDIT-CHAIN.md) · [Lesser models](docs/LESSER_MODELS.md)
-- Project: [Roadmap](docs/ROADMAP.md) · Release notes [1.6.1](docs/releases/1.6.1.md), [1.6.0](docs/releases/1.6.0.md), [1.5.3](docs/releases/1.5.3.md), [1.5.2](docs/releases/1.5.2.md), [1.5.1](docs/releases/1.5.1.md) and [1.5.0](docs/releases/1.5.0.md) · [Changelog](CHANGELOG.md) · [Security policy](.github/SECURITY.md)
-- Blog: [soc-ai hunts on its own now](docs/blog/2026-10-soc-ai-hunts-on-its-own-now.md) · [Getting an LLM to show its work](docs/blog/2026-07-getting-an-llm-to-show-its-work.md)
+The [docs site](https://nuk3s.github.io/soc-ai/) holds the same pages with search.
 
-## Roadmap
+## Contribute
 
-<div align="center">
-  <img src="docs/img/roadmap.svg" alt="The soc-ai roadmap. Releases 1.0 to 1.6 shipped: triage engine, measurement, operations, hunting, trust, proactive hunting and operator workflow. 1.6 is the current release. 1.7 measures the lead thresholds and runs the hunting layer on a production deployment." width="900">
-</div>
-
-Release 1.6 is the current release. soc-ai records each span of time when grid data is missing. soc-ai shows that grid gap to the operator. The sweeps do not score the hours of a gap. The operator can act on waiting actions from one list and on many leads with one press. Release 1.6.1 joins the investigations of one activity into a campaign and gives the console one design system. Release 1.7 validates the lead thresholds on a production deployment. [docs/ROADMAP.md](docs/ROADMAP.md) has the full plan, and [CHANGELOG.md](CHANGELOG.md) has every version.
-
-## Contributing
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md). The guide covers the dev setup, the checks that CI runs and the writing style.
+Found a wrong verdict or a noisy hunt? [Open an issue](https://github.com/nuk3s/soc-ai/issues), and leave out real hostnames and addresses. [CONTRIBUTING.md](CONTRIBUTING.md) covers the dev setup, the checks and the writing style. Report a vulnerability through the [security policy](.github/SECURITY.md).
 
 ## License
 
-Apache 2.0. See [LICENSE](LICENSE).
+[Apache 2.0](LICENSE).
+
+<sub>soc-ai is an independent project. Security Onion Solutions, LLC has no affiliation with soc-ai and does not endorse it. Security Onion is a trademark of Security Onion Solutions, LLC.</sub>

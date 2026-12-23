@@ -14,6 +14,9 @@ import {
   WAIT_AGE_MAX_CHARS,
   WAIT_UNDER_A_MINUTE,
   leadFormedWords,
+  NEEDS_YOU_SINGLE_AGE,
+  needsYouSingleAgeWords,
+  autoAckFailedWords,
 } from './needsYouItems';
 
 const NOW = Date.parse('2026-11-14T12:00:00Z');
@@ -207,5 +210,32 @@ describe('leadFormedWords (decide-y10)', () => {
   it('NEGATIVE CONTROL: a lead with no observation states nothing', () => {
     expect(leadFormedWords([])).toBeNull();
     expect(leadFormedWords([], [])).toBeNull();
+  });
+});
+
+// Recheck of round 2, WALK-21: in the 24 hour window the heading of a part
+// with one age read "Each item has an event in the last 7 days."
+describe('needsYouSingleAgeWords', () => {
+  it('names the span of a window of 7 days or less', () => {
+    expect(needsYouSingleAgeWords('week', '24h')).toBe('Each item has an event in the last 24 hours.');
+    expect(needsYouSingleAgeWords('week', '7d')).toBe('Each item has an event in the last 7 days.');
+  });
+
+  it('keeps the sentence of the week with no window or a longer one (control)', () => {
+    expect(needsYouSingleAgeWords('week', 'all')).toBe(NEEDS_YOU_SINGLE_AGE.week);
+    expect(needsYouSingleAgeWords('week', '30d')).toBe(NEEDS_YOU_SINGLE_AGE.week);
+    expect(needsYouSingleAgeWords('older', '24h')).toBe(NEEDS_YOU_SINGLE_AGE.older);
+  });
+});
+
+// Final review F15: "it" for one failed automatic acknowledge.
+describe('autoAckFailedWords', () => {
+  it('uses "it" for one write and "them" for more', () => {
+    expect(autoAckFailedWords({ alerts: 1, rules: 1, first: '2026-12-08T01:00:00Z', last: '2026-12-08T02:00:00Z' })).toBe(
+      '1 automatic acknowledge failed on 2026-12-08. soc-ai does not try it again.',
+    );
+    expect(autoAckFailedWords({ alerts: 2, rules: 1, first: '2026-12-08T01:00:00Z', last: '2026-12-09T02:00:00Z' })).toBe(
+      '2 automatic acknowledges failed from 2026-12-08 to 2026-12-09. soc-ai does not try them again.',
+    );
   });
 });

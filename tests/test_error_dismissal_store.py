@@ -45,7 +45,7 @@ async def _stamp(maker: async_sessionmaker[AsyncSession], inv_id: str) -> tuple[
         return row.error_dismissed_at, row.error_dismissed_by
 
 
-async def test_the_head_is_0077_and_the_actor_column_is_a_nullable_short_string(
+async def test_the_head_is_0079_and_the_actor_column_is_a_nullable_short_string(
     settings_kratos: Settings,
 ) -> None:
     engine = make_engine(settings_kratos)
@@ -53,7 +53,7 @@ async def test_the_head_is_0077_and_the_actor_column_is_a_nullable_short_string(
     async with engine.connect() as conn:
         columns = await conn.run_sync(_columns)
         head = await conn.execute(text("SELECT version_num FROM alembic_version"))
-        assert head.scalar_one() == "0077"
+        assert head.scalar_one() == "0082"
     await engine.dispose()
     by = columns["error_dismissed_by"]
     assert by["nullable"] is True

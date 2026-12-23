@@ -296,7 +296,7 @@ describe('selection counts are a true partition, not a double count', () => {
     fireEvent.click(screen.getAllByRole('checkbox')[1]);
     const strip = await screen.findByTestId('list-toolbar-selection');
 
-    expect(within(strip).getByText(/1 group/)).toBeTruthy();
+    expect(strip.textContent).toMatch(/1\s*selected/);
     // The three covered events are NOT announced as separate work…
     expect(within(strip).queryByText(/event/)).toBeNull();
     // …and the whole-window fire count is labelled as such, not as a selection.

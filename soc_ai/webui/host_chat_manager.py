@@ -34,7 +34,7 @@ logic, that is the signal to widen ``ChatTurnSpec`` — not to fork again.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
@@ -52,14 +52,21 @@ from soc_ai.webui.chat_turn import (
     ChatTaskManager,
     ChatTurnSpec,
     TurnInputs,
+    earlier_egress_labels,
     run_chat_turn,
-    split_history,
+    split_thread,
 )
 from soc_ai.webui.general_chat_manager import (
     GENERAL_CHAT_WINDOW_MINUTES,
     _resolve_if_pending,
     apply_hunt_proposal_meta,
+    chat_actions,
+    make_hunt_gate,
+    thread_turns,
 )
+
+if TYPE_CHECKING:
+    from soc_ai.webui.inproc import Caller
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -73,9 +80,9 @@ _STATE_ATTR = "_host_chat_manager"
 DEMO_REPLY = (
     "This is a recorded demo. The host assistant does not answer here, because "
     "a live answer queries a real Security Onion grid and calls a model. In a "
-    "real deployment I answer from this host's dossier and its live telemetry. "
-    "The telemetry covers the peers, the DNS answers and the services. I propose "
-    "a hunt if a question needs a sweep."
+    "real deployment soc-ai answers from this host's dossier and its live "
+    "telemetry. The telemetry covers the peers, the DNS answers and the services. "
+    "soc-ai proposes a hunt if a question needs a sweep."
 )
 
 
@@ -99,10 +106,25 @@ class HostChatManager(ChatTaskManager):
     pending" contract.
     """
 
-    def start(self, state: Any, *, ip: str, assistant_msg_id: int) -> None:
+    def start(
+        self,
+        state: Any,
+        *,
+        ip: str,
+        assistant_msg_id: int,
+        caller: Caller | None = None,
+        app: Any = None,
+        question_id: int | None = None,
+    ) -> None:
+        """Spawn the turn. ``caller`` is the operator of the POST, ``app`` the ASGI app.
+
+        ``question_id`` is the user row that the POST wrote: the question of the turn.
+        """
         self.spawn(
             row_id=assistant_msg_id,
-            runner=_run_turn(state, ip, assistant_msg_id),
+            runner=_run_turn(
+                state, ip, assistant_msg_id, caller=caller, app=app, question_id=question_id
+            ),
             backstop=lambda: _resolve_if_pending(state, assistant_msg_id),
         )
 
@@ -113,13 +135,37 @@ def get_manager(state: Any) -> HostChatManager:
     return getattr(state, _STATE_ATTR)  # type: ignore[no-any-return]
 
 
-async def _run_turn(state: Any, ip: str, assistant_msg_id: int) -> None:
+async def _run_turn(
+    state: Any,
+    ip: str,
+    assistant_msg_id: int,
+    *,
+    caller: Caller | None = None,
+    app: Any = None,
+    question_id: int | None = None,
+) -> None:
     """Run one host-chat turn through the shared engine."""
-    await run_chat_turn(state, _host_spec(state, ip, assistant_msg_id))
+    await run_chat_turn(
+        state,
+        _host_spec(state, ip, assistant_msg_id, caller=caller, app=app, question_id=question_id),
+    )
 
 
-def _host_spec(state: Any, ip: str, assistant_msg_id: int) -> ChatTurnSpec:
-    """Bind the engine to ONE host's shared thread, anchored on its dossier."""
+def _host_spec(
+    state: Any,
+    ip: str,
+    assistant_msg_id: int,
+    *,
+    caller: Caller | None = None,
+    app: Any = None,
+    question_id: int | None = None,
+) -> ChatTurnSpec:
+    """Bind the engine to ONE host's shared thread, anchored on its dossier.
+
+    The thread is shared: the own turns of the gate are the earlier messages
+    of ``caller`` only, and a message of another analyst is data for this
+    turn (:func:`~soc_ai.webui.chat_turn.split_thread`).
+    """
     thread_key = thread_key_for(ip)
 
     async def _finish(*, content: str, status: str, meta: dict[str, Any] | None) -> None:
@@ -142,8 +188,12 @@ def _host_spec(state: Any, ip: str, assistant_msg_id: int) -> ChatTurnSpec:
             return None
         ctx = ctx_from_state(state)
         async with state.db_sessionmaker() as db:
-            history = await gc_svc.history_for_agent(db, thread_key)
-        question, prior = split_history(history)
+            turns = await thread_turns(db, thread_key, caller)
+        question, prior, own_turns = split_thread(
+            turns,
+            author=caller.username if caller is not None else None,
+            question_id=question_id if caller is not None else None,
+        )
         # The anchor line + the dossier block, in seed_context (not the system
         # prompt) so both join the corpus the grounding gate grades against —
         # correctly naming the host must come back grounded, not caveated.
@@ -172,6 +222,9 @@ def _host_spec(state: Any, ip: str, assistant_msg_id: int) -> ChatTurnSpec:
                 ctx,
                 system_prompt=system_prompt,
                 hunt_sink=hunt_sink,
+                hunt_gate=make_hunt_gate(
+                    state, caller, question=question, surface="host", thread_ref=thread_key
+                ),
                 # A host page has no alert to anchor time on; like the
                 # dashboard chat, an unqualified question is routinely about
                 # the last day, not the last hour.
@@ -188,6 +241,7 @@ def _host_spec(state: Any, ip: str, assistant_msg_id: int) -> ChatTurnSpec:
             seed_context=seed_context,
             question=question,
             prior=prior,
+            egress_labels=earlier_egress_labels(turns),
             system_prompt=HOST_CHAT_SYSTEM_PROMPT,
             # Telemetry-first OQL examples: host questions slice datasets by
             # address, they do not pivot from an alert.
@@ -196,6 +250,14 @@ def _host_spec(state: Any, ip: str, assistant_msg_id: int) -> ChatTurnSpec:
             # the general chat, this seed does not already carry it.
             build_agent=_build_agent,
             finalize_meta=_finalize,
+            actions=chat_actions(
+                caller,
+                app,
+                scope_kind="host",
+                scope_key=ip,
+                thread_ref=thread_key,
+                own_turns=own_turns,
+            ),
         )
 
     return ChatTurnSpec(

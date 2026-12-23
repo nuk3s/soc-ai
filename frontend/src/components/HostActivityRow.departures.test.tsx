@@ -9,9 +9,10 @@
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
-import { utcStamp } from '../lib/timeRange';
+import { utcStamp, withLocalTime } from '../lib/timeRange';
 import type { HostActivity } from '../lib/types';
 import { HostActivityRow, VolumeChart } from './HostActivityRow';
+import { hostWindowOf } from '../lib/hostWindow';
 
 type HostActivityPeers = HostActivity['peers'];
 
@@ -32,7 +33,7 @@ describe('VolumeChart: the departure marks', () => {
     render(
       <VolumeChart
         volume={volume}
-        range="7d"
+        win={hostWindowOf('7d')}
         departures={[
           { id: 1, summary: 'newest day', at: at(7, 2), leadId: null },
           { id: 2, summary: 'day 3', at: at(3, 23), leadId: null },
@@ -54,7 +55,7 @@ describe('VolumeChart: the departure marks', () => {
     render(
       <VolumeChart
         volume={volume}
-        range="24h"
+        win={hostWindowOf('24h')}
         departures={[{ id: 1, summary: 'late hour', at: new Date(hour0 + 23 * HOUR + 50 * 60_000).toISOString(), leadId: null }]}
       />,
     );
@@ -71,7 +72,7 @@ describe('VolumeChart: the departure marks', () => {
     render(
       <VolumeChart
         volume={volume}
-        range="7d"
+        win={hostWindowOf('7d')}
         departures={[
           { id: 1, summary: 'late in the newest day', at: at(7, 20), leadId: null },
           { id: 2, summary: 'early in the newest day', at: at(7, 2), leadId: null },
@@ -87,11 +88,11 @@ describe('VolumeChart: the departure marks', () => {
     expect(newest.getAttribute('data-count')).toBe('2');
     // The title lists both departures, the older one first, each with its UTC time.
     expect(newest.querySelector('title')?.textContent).toBe(
-      `${utcStamp(at(7, 2))}: early in the newest day\n${utcStamp(at(7, 20))}: late in the newest day`,
+      withLocalTime(`${utcStamp(at(7, 2))}: early in the newest day\n${utcStamp(at(7, 20))}: late in the newest day`),
     );
     const day3 = lines.find((l) => l !== newest) as Element;
     expect(day3.getAttribute('data-count')).toBe('1');
-    expect(day3.querySelector('title')?.textContent).toBe(`${utcStamp(at(3, 5))}: day 3`);
+    expect(day3.querySelector('title')?.textContent).toBe(withLocalTime(`${utcStamp(at(3, 5))}: day 3`));
     // The key counts the departures and states why a mark can hold more than one.
     expect(screen.getByTestId('volume-departure-key')).toHaveTextContent(
       '3 departures from the baseline. Each mark holds the departures of one day.',
@@ -106,7 +107,7 @@ describe('VolumeChart: the departure marks', () => {
     render(
       <VolumeChart
         volume={volume}
-        range="24h"
+        win={hostWindowOf('24h')}
         departures={[
           { id: 1, summary: 'hour 3', at: new Date(hour0 + 3 * HOUR + 60_000).toISOString(), leadId: null },
           { id: 2, summary: 'hour 4', at: new Date(hour0 + 4 * HOUR + 60_000).toISOString(), leadId: null },
@@ -124,7 +125,7 @@ describe('VolumeChart: the departure marks', () => {
     render(
       <VolumeChart
         volume={volume}
-        range="7d"
+        win={hostWindowOf('7d')}
         departures={[{ id: 1, summary: 'too old', at: new Date(day0 - HOUR).toISOString(), leadId: null }]}
       />,
     );
@@ -154,7 +155,7 @@ describe('HostActivityRow: the row packs when no peer exists', () => {
           state="ok"
           error={null}
           loading={false}
-          range="24h"
+          win={hostWindowOf('24h')}
           onRetry={() => {}}
         />
       </MemoryRouter>,

@@ -7,15 +7,17 @@ most recent investigation per rule / per alert.
 
 from __future__ import annotations
 
+import copy
 import logging
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 from sqlalchemy import and_, case, func, literal, not_, or_, select
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import update as sa_update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, load_only
 from sqlalchemy.orm.attributes import set_committed_value
@@ -27,6 +29,7 @@ from soc_ai.secret_scrub import MODEL_TEXT_EVENT_KINDS, scrub_optional, scrub_va
 from soc_ai.so_client.fields import DETECTION_KINDS, detection_kind_of_alert_payload
 from soc_ai.store import authorized_activity, chat_memory, first_line
 from soc_ai.store import event_at as event_at_rule
+from soc_ai.store.archive import ArchivedMode, archived_cond
 from soc_ai.store.auth import utcnow
 from soc_ai.store.models import ChatMessage, Investigation, InvestigationEvent
 from soc_ai.triage_models import IMPACT_ORDER, is_pipeline_fallback
@@ -288,7 +291,7 @@ def _replaces(other: Any, *, by_complete: bool = False) -> Any:
     )
 
 
-def waits_unsettled_sql(*, cleared: bool = False) -> Any:
+def waits_unsettled_sql(*, cleared: bool = False, archived: ArchivedMode = "exclude") -> Any:
     """The SQL for a run that waits in Needs you with a verdict that is not settled.
 
     The rule of the queue, and :func:`query_page` reads it for
@@ -302,14 +305,24 @@ def waits_unsettled_sql(*, cleared: bool = False) -> Any:
     ``cleared`` reads the other side of the clear: a run that only a clear
     holds out of Needs you. Such a run waits again when the clear goes, and
     the put back of the console reads it.
+
+    An archived run waits on nobody (migration 0080). Its restore puts it
+    back in the queue when the rule still holds. ``archived`` ``only`` gives
+    the archived runs that the rule would hold, for the Archived view of
+    Needs you. :func:`query_page` passes ``only`` and no other mode, so an
+    archived run waits on nobody under ``include``.
     """
     mark = needs_you_cleared_sql()
-    return and_(
+    conds: list[Any] = [
         Investigation.is_fallback.isnot(True),
         Investigation.verdict == "needs_more_info",
         ~superseded_sql(),
         mark if cleared else ~mark,
-    )
+    ]
+    archive_cond = archived_cond(Investigation, archived)
+    if archive_cond is not None:
+        conds.append(archive_cond)
+    return and_(*conds)
 
 
 async def waits_unsettled(db: AsyncSession, inv_id: str, *, cleared: bool = False) -> bool:
@@ -486,17 +499,131 @@ async def set_rule_name(db: AsyncSession, inv_id: str, rule_name: str) -> None:
     await set_alert_fields(db, inv_id, rule_name=rule_name)
 
 
+def _event_row(inv_id: str, sequence: int, kind: str, payload: Any) -> InvestigationEvent:
+    return InvestigationEvent(
+        investigation_id=inv_id,
+        sequence=sequence,
+        kind=kind[:40],
+        payload=_scrub_event_payload(kind, payload or {}),
+    )
+
+
 async def append_events(db: AsyncSession, inv_id: str, events: list[dict[str, Any]]) -> None:
-    for ev in events:
-        db.add(
-            InvestigationEvent(
-                investigation_id=inv_id,
-                sequence=int(ev.get("sequence", 0)),
-                kind=str(ev.get("kind", ""))[:40],
-                payload=_scrub_event_payload(str(ev.get("kind", "")), ev.get("payload") or {}),
-            )
-        )
+    """Store the events of a stream at the sequences that the stream gave them. Commits.
+
+    The stream of a run numbers its own events: the recorder, a rule prior
+    and a demo replay write through here. The unique index on
+    (investigation_id, sequence) refuses a batch when another writer took one
+    of its numbers first. Each event of the batch then goes to the next free
+    sequence through :func:`add_event`, in the order of the batch, so no
+    event is lost. A writer with no numbers of its own calls
+    :func:`append_next_events`.
+    """
+    rows = [
+        _event_row(inv_id, int(ev.get("sequence", 0)), str(ev.get("kind", "")), ev.get("payload"))
+        for ev in events
+    ]
+    if rows:
+        # The pending writes of the caller flush outside the savepoint, so
+        # an error of theirs is not read as a taken sequence.
+        await db.flush()
+        try:
+            async with db.begin_nested():
+                db.add_all(rows)
+        except IntegrityError:
+            for ev in events:
+                await add_event(db, inv_id, str(ev.get("kind", "")), ev.get("payload"))
     await db.commit()
+
+
+# How many times :func:`add_event` tries a sequence. A writer loses at most once
+# for each writer beside it on the same investigation. No path of the console
+# runs eight writers on one investigation at once.
+ADD_EVENT_ATTEMPTS = 8
+
+
+async def _top_sequence(db: AsyncSession, inv_id: str) -> int:
+    """The highest stored sequence of the investigation, or 0 when it has no event."""
+    top = await db.scalar(
+        select(func.max(InvestigationEvent.sequence)).where(
+            InvestigationEvent.investigation_id == inv_id
+        )
+    )
+    return int(top or 0)
+
+
+async def _sequence_taken(db: AsyncSession, inv_id: str, sequence: int) -> bool:
+    found = await db.scalar(
+        select(InvestigationEvent.id)
+        .where(
+            InvestigationEvent.investigation_id == inv_id,
+            InvestigationEvent.sequence == sequence,
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
+async def add_event(db: AsyncSession, inv_id: str, kind: str, payload: Any) -> int:
+    """Store one event of an investigation at the next free sequence. Returns the sequence.
+
+    The one owner of "the next sequence": every event that the console, a
+    sweep or the Oracle queue adds to an investigation comes through here.
+    The caller commits.
+
+    The read of the top sequence and the insert are two statements, so two
+    writers on one investigation can read the same top. The unique index on
+    (investigation_id, sequence) of migration 0078 refuses the second insert.
+    The writer that lost reads the top again and takes the next sequence. The
+    insert runs in a SAVEPOINT, so a refused insert takes back that insert
+    alone and keeps the pending writes of the caller.
+
+    PostgreSQL in READ COMMITTED: while the winner has not committed, the
+    insert of the loser waits on the index entry of the winner. A commit of
+    the winner gives the loser a unique violation. After ROLLBACK TO
+    SAVEPOINT the next read is a new statement with a new snapshot, so it
+    sees the event of the winner. A rollback of the winner frees the entry,
+    and the insert of the loser then succeeds.
+
+    SQLite: one connection holds the write lock at a time. The insert of the
+    loser waits for the lock (busy_timeout), takes a snapshot of the latest
+    commit and fails on the index. Its transaction keeps the write lock, so
+    its next read is final and the retry succeeds. The pysqlite driver emits
+    no BEGIN for a SAVEPOINT. In a session with no write before it, the
+    RELEASE therefore commits the event at once. Each caller commits after
+    its events, so no caller depends on a later rollback of them.
+
+    Each refused attempt means that another writer stored an event, so the
+    loop makes progress, and :data:`ADD_EVENT_ATTEMPTS` bounds it. An
+    integrity error with no event at the chosen sequence is no lost race,
+    for example an investigation that does not exist. It is raised at once.
+    """
+    attempt = 1
+    while True:
+        sequence = await _top_sequence(db, inv_id) + 1
+        try:
+            async with db.begin_nested():
+                db.add(_event_row(inv_id, sequence, kind, payload))
+        except IntegrityError:
+            if attempt >= ADD_EVENT_ATTEMPTS or not await _sequence_taken(db, inv_id, sequence):
+                raise
+            attempt += 1
+        else:
+            return sequence
+
+
+async def append_next_events(
+    db: AsyncSession, inv_id: str, events: Sequence[Mapping[str, Any]]
+) -> list[int]:
+    """Store each event at the next free sequence (:func:`add_event`), then commit.
+
+    The events keep the order of the list. Returns the stored sequences.
+    """
+    sequences = [
+        await add_event(db, inv_id, str(ev.get("kind", "")), ev.get("payload")) for ev in events
+    ]
+    await db.commit()
+    return sequences
 
 
 _CONTEXT_EVENT_KINDS = ("alert_context", "enriched_alert_context")
@@ -710,6 +837,117 @@ async def resolve(
     await _observe_verdict(db, inv)
     campaign_refresh.request_refresh()
     return inv
+
+
+# The report keys that :func:`resolve` writes. The undo of a chat apply puts
+# back each one as it was, and leaves every other key of the report as it is
+# now, so a write of another key after the apply stays.
+RESOLVE_REPORT_KEYS = ("resolution", "resolution_history", "recommended_actions")
+
+
+def verdict_snapshot(inv: Investigation) -> dict[str, Any]:
+    """The state of the verdict that :func:`resolve` replaces, for the undo of a chat apply.
+
+    The columns that :func:`resolve` writes, and each key of
+    :data:`RESOLVE_REPORT_KEYS` that the report holds. A key that the report
+    does not hold stays out, so the undo removes the key that the apply added.
+    The value is JSON: it lives in the meta of the proposal message.
+    """
+    report = inv.report if isinstance(inv.report, dict) else {}
+    return {
+        "verdict": inv.verdict,
+        "confidence": inv.confidence,
+        "rationale": inv.rationale,
+        "is_fallback": inv.is_fallback,
+        "report_none": inv.report is None,
+        "report": {key: copy.deepcopy(report[key]) for key in RESOLVE_REPORT_KEYS if key in report},
+    }
+
+
+async def alert_snapshot(db: AsyncSession, inv: Investigation) -> dict[str, Any] | None:
+    """The observations and the open leads of the alert of ``inv``, or None with no alert.
+
+    The undo of a chat apply puts them back (:func:`restore_verdict`). A
+    false positive deletes the observation of its alert and can dismiss its
+    lead (``soc_ai.hunting.sources.observe_alert_verdict``).
+    """
+    if not inv.alert_es_id:
+        return None
+    from soc_ai.hunting.sources import alert_snapshot as observations  # noqa: PLC0415 - cycle
+
+    return await observations(db, str(inv.alert_es_id))
+
+
+@dataclass(frozen=True)
+class VerdictRestore:
+    """What :func:`restore_verdict` put back: the row, and the leads that opened again."""
+
+    investigation: Investigation
+    leads_reopened: list[int]
+
+
+async def restore_verdict(
+    db: AsyncSession,
+    inv: Investigation,
+    snapshot: Mapping[str, Any],
+    *,
+    message: ChatMessage | None = None,
+    meta: dict[str, Any] | None = None,
+) -> VerdictRestore:
+    """Put back the state of :func:`verdict_snapshot`: the undo of a chat apply.
+
+    The verdict, the confidence, the rationale, the fallback flag and each key
+    of :data:`RESOLVE_REPORT_KEYS` take their earlier values. With the key
+    ``alert`` of :func:`alert_snapshot`, the observations of the alert that
+    the apply deleted and the leads that it dismissed come back too
+    (``soc_ai.hunting.sources.restore_alert``). ``message`` gets ``meta`` in
+    the SAME transaction, so the mark of the undo and the restore commit
+    together. The alert observation and the campaigns then read the restored
+    verdict, as after :func:`resolve`.
+
+    The function raises only when the commit did not land. A failure after
+    the commit is logged, because the undo then stands.
+    """
+    earlier = snapshot.get("report")
+    earlier_keys: Mapping[str, Any] = earlier if isinstance(earlier, Mapping) else {}
+    report = dict(inv.report or {})
+    for key in RESOLVE_REPORT_KEYS:
+        if key in earlier_keys:
+            report[key] = earlier_keys[key]
+        else:
+            report.pop(key, None)
+    inv.verdict = snapshot.get("verdict")
+    inv.confidence = snapshot.get("confidence")
+    inv.rationale = snapshot.get("rationale")
+    inv.is_fallback = snapshot.get("is_fallback")
+    inv.report = None if (snapshot.get("report_none") and not report) else report
+    reopened: list[int] = []
+    if snapshot.get("alert") is not None:
+        from soc_ai.hunting.sources import restore_alert  # noqa: PLC0415 - cycle
+
+        reopened = await restore_alert(db, snapshot.get("alert"))
+    if message is not None and meta is not None:
+        message.meta = meta
+    await db.commit()
+    # After the commit the undo stands. A failure of a later step must not
+    # read as a failed undo, so it is logged and the function returns.
+    try:
+        await db.refresh(inv)
+        await _observe_verdict(db, inv)
+    except Exception:
+        _LOGGER.exception("verdict undo: a step after the commit failed for %s", inv.id)
+    campaign_refresh.request_refresh()
+    return VerdictRestore(investigation=inv, leads_reopened=reopened)
+
+
+async def last_event_sequence(db: AsyncSession, inv_id: str) -> int:
+    """The sequence of the newest event of the investigation, or 0 with none."""
+    found = await db.scalar(
+        select(func.max(InvestigationEvent.sequence)).where(
+            InvestigationEvent.investigation_id == inv_id
+        )
+    )
+    return int(found or 0)
 
 
 async def record_follow_up(
@@ -1154,6 +1392,56 @@ async def latest_for_alerts(db: AsyncSession, alert_ids: list[str]) -> dict[str,
     )
 
 
+async def complete_verdicts_for_alerts(
+    db: AsyncSession, alert_ids: Sequence[str]
+) -> dict[str, list[tuple[str, str]]]:
+    """The ``(id, verdict)`` of each complete investigation of each alert, the newest first.
+
+    :func:`latest_for_alerts` gives the newest row of any status, so a later
+    investigation that failed, runs or was cancelled hides the verdict that
+    the alert already has. A pipeline fallback is left out: it is a failure
+    with a ``complete`` status. An older row holds no ``is_fallback`` mark, so
+    its report decides.
+    """
+    found: list[tuple[str, str, str]] = []
+    unmarked: list[str] = []
+    wanted = sorted({a for a in alert_ids if a})
+    for start in range(0, len(wanted), 500):
+        rows = await db.execute(
+            select(
+                Investigation.id,
+                Investigation.alert_es_id,
+                Investigation.verdict,
+                Investigation.is_fallback,
+            )
+            .where(
+                Investigation.alert_es_id.in_(wanted[start : start + 500]),
+                Investigation.status == "complete",
+                Investigation.is_fallback.isnot(True),
+                not_hunt_subject(),
+                not_backtest(),
+            )
+            .order_by(Investigation.created_at.desc(), Investigation.id.desc())
+        )
+        for inv_id, alert_id, verdict, marked in rows.all():
+            found.append((str(inv_id), str(alert_id), str(verdict or "")))
+            if marked is None:
+                unmarked.append(str(inv_id))
+    fallbacks: set[str] = set()
+    for start in range(0, len(unmarked), 500):
+        reports = await db.execute(
+            select(Investigation.id, Investigation.report).where(
+                Investigation.id.in_(unmarked[start : start + 500])
+            )
+        )
+        fallbacks.update(str(i) for i, report in reports.all() if is_pipeline_fallback(report))
+    out: dict[str, list[tuple[str, str]]] = {}
+    for inv_id, alert_id, verdict in found:
+        if inv_id not in fallbacks:
+            out.setdefault(alert_id, []).append((inv_id, verdict))
+    return out
+
+
 @dataclass(frozen=True)
 class FailedRuns:
     """The failed runs of one alert after its newest real verdict.
@@ -1494,6 +1782,73 @@ async def latest_for_finding(
         .limit(1)
     )
     return rows.first()
+
+
+async def known_event_times(db: AsyncSession, alert_ids: Sequence[str]) -> dict[str, datetime]:
+    """The time of each document that an investigation judged, as naive UTC.
+
+    A grid lookup by id searches a window around this time
+    (:mod:`soc_ai.so_client.id_lookup`). The time of a run is the first two
+    sources of :func:`soc_ai.store.event_at.decide`: the settled event time
+    of the report, else the time of the stored alert. ``event_at`` itself is
+    not read, because its last source is the start of the run, and a window
+    around the time when soc-ai investigated can miss an older document. The
+    earliest time of the runs over an id wins. An id with no time has no
+    entry. Two queries at most.
+    """
+    ids = sorted({i for i in alert_ids if i})
+    if not ids:
+        return {}
+    rows = await db.execute(
+        select(
+            Investigation.id,
+            Investigation.alert_es_id,
+            Investigation.report[event_at_rule.EVENT_TIME_KEY].as_string(),
+        ).where(Investigation.alert_es_id.in_(ids))
+    )
+    out: dict[str, datetime] = {}
+
+    def keep(alert_id: str, at: datetime) -> None:
+        if alert_id not in out or at < out[alert_id]:
+            out[alert_id] = at
+
+    need: dict[str, str] = {}
+    for run_id, alert_id, raw in rows.all():
+        at = event_at_rule.parse_time(raw)
+        if at is not None:
+            keep(str(alert_id), at)
+        else:
+            need[str(run_id)] = str(alert_id)
+    for run_id, at in (await alert_event_times(db, list(need))).items():
+        keep(need[run_id], at)
+    return out
+
+
+async def lookup_times(maker: Any, alert_ids: Iterable[str]) -> dict[str, datetime]:
+    """:func:`known_event_times` in a session of its own. A store failure gives no time.
+
+    A grid reader calls it before a lookup by id. An id with no time is
+    searched with no window, as before, so a store that does not answer
+    makes the lookup slower and never changes its answer.
+    """
+    ids = [i for i in dict.fromkeys(alert_ids) if i]
+    if maker is None or not ids:
+        return {}
+    try:
+        async with maker() as db:
+            return await known_event_times(db, ids)
+    except Exception:
+        _LOGGER.warning(
+            "The store did not give the event times of %d documents.", len(ids), exc_info=True
+        )
+        return {}
+
+
+async def lookup_time(maker: Any, alert_id: str | None) -> datetime | None:
+    """:func:`lookup_times` for one document, or None."""
+    if not alert_id:
+        return None
+    return (await lookup_times(maker, [alert_id])).get(alert_id)
 
 
 async def hunt_anchor_ids(db: AsyncSession, alert_ids: Sequence[str]) -> set[str]:
@@ -1874,11 +2229,19 @@ async def list_recent(
     *,
     status: str | None = None,
     limit: int = 100,
+    archived: ArchivedMode = "exclude",
 ) -> list[Investigation]:
-    """Return investigations ordered by created_at desc, with optional status filter."""
+    """Return investigations ordered by created_at desc, with optional status filter.
+
+    ``archived`` keeps the live rows (``exclude``, the default), the archived
+    rows (``only``) or both (``include``).
+    """
     q = select(Investigation).order_by(Investigation.created_at.desc(), Investigation.id.desc())
     if status is not None:
         q = q.where(Investigation.status == status)
+    archive_cond = archived_cond(Investigation, archived)
+    if archive_cond is not None:
+        q = q.where(archive_cond)
     q = q.limit(limit)
     return list((await db.scalars(q)).all())
 
@@ -1936,6 +2299,8 @@ def _notification_conds(
     exclude_authorized: bool,
     false_positives: bool | None,
     finished_after: datetime | None,
+    finished_until: datetime | None = None,
+    archived: ArchivedMode = "include",
 ) -> list[Any]:
     """The WHERE terms of :func:`list_recent_notifications` and its count."""
     # A backtest replay sends no notification. One backtest is up to 50
@@ -1978,6 +2343,11 @@ def _notification_conds(
         conds.append(Investigation.finished_at >= finished_since)
     if finished_after is not None:
         conds.append(Investigation.finished_at > finished_after)
+    if finished_until is not None:
+        conds.append(Investigation.finished_at <= finished_until)
+    archive_cond = archived_cond(Investigation, archived)
+    if archive_cond is not None:
+        conds.append(archive_cond)
     return conds
 
 
@@ -1994,6 +2364,8 @@ async def list_recent_notifications(
     exclude_authorized: bool = False,
     false_positives: bool | None = None,
     finished_after: datetime | None = None,
+    finished_until: datetime | None = None,
+    archived: ArchivedMode = "include",
 ) -> list[NotifRow]:
     """Lightweight investigation rows for the notifications bell — scalar columns only.
 
@@ -2035,7 +2407,10 @@ async def list_recent_notifications(
     count (:func:`count_recent_notifications`), so the completed half leaves
     them out, and the closures cannot fill its cap ahead of a true positive.
     ``finished_after`` keeps the runs that finished after a moment: the last
-    Dismiss all of the console.
+    Dismiss all of the console. ``finished_until`` keeps the runs that
+    finished at or before the end of the window of the page. ``archived``
+    reads the archive (migration 0080). Both apply in SQL, before the limit,
+    so newer rows or archived rows cannot fill the cap of a window.
     """
     conds = _notification_conds(
         status=status,
@@ -2047,6 +2422,8 @@ async def list_recent_notifications(
         exclude_authorized=exclude_authorized,
         false_positives=false_positives,
         finished_after=finished_after,
+        finished_until=finished_until,
+        archived=archived,
     )
     q = select(*_NOTIF_COLUMNS).where(*conds)
     if finished_since is not None:
@@ -2069,6 +2446,8 @@ async def count_recent_notifications(
     exclude_authorized: bool = False,
     false_positives: bool | None = None,
     finished_after: datetime | None = None,
+    finished_until: datetime | None = None,
+    archived: ArchivedMode = "include",
 ) -> int:
     """The count of the rows :func:`list_recent_notifications` matches, uncut.
 
@@ -2085,6 +2464,8 @@ async def count_recent_notifications(
         exclude_authorized=exclude_authorized,
         false_positives=false_positives,
         finished_after=finished_after,
+        finished_until=finished_until,
+        archived=archived,
     )
     return int(await db.scalar(select(func.count(Investigation.id)).where(*conds)) or 0)
 
@@ -2312,6 +2693,7 @@ async def query_page(
     sort: str = SORT_NEWEST,
     primary_only: bool = False,
     clock: str = CLOCK_EVENT,
+    archived: ArchivedMode = "exclude",
 ) -> InvestigationPage:
     """The investigations list as a real query: filters, counts and paging in SQL.
 
@@ -2372,6 +2754,11 @@ async def query_page(
     has no verdict string to match one with.
     Unknown members simply match nothing (the route drops them before calling).
 
+    ``archived`` keeps the live runs (``exclude``, the default), the archived
+    runs (``only``, the Archived view) or both (``include``). The rows and
+    the counts of the filter set obey it. ``total_all`` and ``active`` read
+    the whole table.
+
     ``q`` is the operator's free text, matched case-insensitively as a substring
     of the rule name, the source address or the destination address — the three
     things the table actually renders, so a row that matches is a row whose
@@ -2423,13 +2810,20 @@ async def query_page(
         # Eight of the ten such rows on production had a later run with a
         # settled verdict, and each one read as a decision (2026-11-13). A
         # verdict that a clear took out of Needs you waits on nobody too.
-        conds.append(or_(waits_unsettled_sql(), Investigation.id.in_(list(needs_you_ids))))
+        # An archived run waits on nobody, also under ``include``. The
+        # Archived view of Needs you (``only``) reads the archived runs that
+        # the rule would hold.
+        waits = waits_unsettled_sql(archived="only" if archived == "only" else "exclude")
+        conds.append(or_(waits, Investigation.id.in_(list(needs_you_ids))))
     if primary_only:
         conds.append(~superseded_sql())
     if entity_keys is not None:
         conds.append(entity_match_sql(entity_keys))
     if impacts:
         conds.append(_impact_filter_sql(impacts))
+    archive_cond = archived_cond(Investigation, archived)
+    if archive_cond is not None:
+        conds.append(archive_cond)
     needle = (q or "").strip()
     if needle:
         conds.append(
@@ -3446,6 +3840,514 @@ async def retrieval_events_for(
     return out
 
 
+# The event kinds that hold an auto-ack record of a run, and the kinds that
+# :func:`ack_source_facts` reads to judge the verdict of a run again.
+_ACK_RECORD_KINDS = ("auto_ack", "auto_ack_skipped")
+_ACK_SOURCE_EVENT_KINDS = (
+    *_ACK_RECORD_KINDS,
+    "citation_validation",
+    "oracle_adjudication",
+    "enriched_alert_context",
+)
+
+
+# The ``cause`` of an ``ioc_unread`` hold in the ``auto_ack_skipped`` event when
+# the grid gave no records of the flow (:func:`soc_ai.agent.gates.flow_unread`).
+# The blocklist and MISP answered, so each surface names the flow.
+FLOW_UNREAD = "flow_unread"
+
+
+@dataclass(frozen=True)
+class AckSourceFacts:
+    """What the store holds about the verdict of one inheritance source.
+
+    These are the inputs of the direct auto-ack that read the report and not
+    the alert (:func:`soc_ai.agent.orchestrator.auto_ack_verdict_hold`).
+
+    ``citations`` is the length of the citation list of the stored report. A
+    report with no list counts 0. ``coverage`` is the resolved share of those
+    citations, from the ``citation_validation`` event, or None when the
+    Oracle wrote the report: the direct path reads the coverage the same way.
+    ``ack_recorded`` is True when the run holds an ``auto_ack`` or an
+    ``auto_ack_skipped`` event of its own. ``oracle_dissent`` is True when the
+    override gate withheld an Oracle verdict of another class, as on the direct
+    path. ``oracle_other_verdict`` is True when a stored Oracle answer of the
+    run is not a false positive and the gate did not withhold it.
+    ``enrichments`` is the indicator enrichment of the newest
+    ``enriched_alert_context`` event of the run, or None when the run
+    recorded no such event with an enrichment map. ``prefetch_gaps`` is the
+    record of the same event of the pivots that gave no evidence.
+    ``hashes_checked`` names the hashes that the run looked up with no hit:
+    they have no enrichment record.
+    """
+
+    alert_es_id: str
+    confidence: float | None
+    citations: int
+    coverage: float | None
+    ack_recorded: bool
+    oracle_dissent: bool = False
+    enrichments: dict[str, Any] | None = None
+    oracle_other_verdict: bool = False
+    prefetch_gaps: dict[str, Any] = field(default_factory=dict)
+    hashes_checked: tuple[str, ...] = ()
+
+
+async def ack_source_facts(db: AsyncSession, inv_ids: Sequence[str]) -> dict[str, AckSourceFacts]:
+    """The :class:`AckSourceFacts` of each inheritance source, by id.
+
+    The inheritance fan-out reads this before it lends a verdict (review
+    2026-12-21, Q4). Two statements cover the batch. An id with no row is
+    absent from the answer.
+    """
+    ids = list(dict.fromkeys(i for i in inv_ids if i))
+    if not ids:
+        return {}
+    runs = (
+        await db.execute(
+            select(
+                Investigation.id,
+                Investigation.alert_es_id,
+                Investigation.confidence,
+                Investigation.report,
+            ).where(Investigation.id.in_(ids))
+        )
+    ).all()
+    events = (
+        await db.execute(
+            select(
+                InvestigationEvent.investigation_id,
+                InvestigationEvent.kind,
+                InvestigationEvent.payload,
+            )
+            .where(
+                InvestigationEvent.investigation_id.in_(ids),
+                InvestigationEvent.kind.in_(_ACK_SOURCE_EVENT_KINDS),
+            )
+            .order_by(InvestigationEvent.investigation_id, InvestigationEvent.sequence)
+        )
+    ).all()
+    by_run: dict[str, list[tuple[str, Any]]] = {}
+    for inv_id, kind, payload in events:
+        by_run.setdefault(str(inv_id), []).append((str(kind), payload))
+    out: dict[str, AckSourceFacts] = {}
+    for inv_id, alert_es_id, confidence, report in runs:
+        rep = report if isinstance(report, dict) else {}
+        cited = rep.get("citations")
+        run_events = by_run.get(str(inv_id), [])
+        enrichments, prefetch_gaps, hashes_checked = _recorded_context(run_events)
+        coverage: float | None = None
+        # The direct path passes no coverage when the Oracle wrote the report,
+        # because the local resolution measured other citations. The report
+        # keeps a ``local_verdict`` exactly then.
+        if rep.get("local_verdict") is None:
+            for kind, payload in run_events:
+                raw = payload.get("coverage_ratio") if isinstance(payload, dict) else None
+                if kind == "citation_validation" and isinstance(raw, int | float):
+                    coverage = float(raw)
+        out[str(inv_id)] = AckSourceFacts(
+            alert_es_id=str(alert_es_id or ""),
+            confidence=confidence,
+            citations=len(cited) if isinstance(cited, list) else 0,
+            coverage=coverage,
+            ack_recorded=any(kind in _ACK_RECORD_KINDS for kind, _ in run_events),
+            oracle_dissent=any(
+                kind == "oracle_adjudication" and _oracle_withheld(payload)
+                for kind, payload in run_events
+            ),
+            enrichments=enrichments,
+            prefetch_gaps=prefetch_gaps,
+            hashes_checked=hashes_checked,
+            oracle_other_verdict=any(
+                kind == "oracle_adjudication" and _oracle_other_verdict(payload)
+                for kind, payload in run_events
+            ),
+        )
+    return out
+
+
+# The ``auto_ack_skipped`` reasons that the inheritance fan-out asks again on
+# its own, with the same inputs: the high-stakes guard reads the standing rule
+# decisions. Such a hold of the alert's own run does not hold the alert there.
+_OWN_HOLDS_ASKED_AGAIN = frozenset({"high_stakes"})
+
+
+async def held_own_acks(db: AsyncSession, inv_ids: Sequence[str]) -> set[str]:
+    """The ids of *inv_ids* whose own unattended acknowledge a guard held.
+
+    Such a run holds an ``auto_ack_skipped`` event and no ``auto_ack`` event
+    with ``success`` true. The card of its alert leaves the acknowledge to a
+    person. The inheritance fan-out does not
+    close that alert with the verdict of a sibling (review 2026-12-22,
+    AA-2). A hold in :data:`_OWN_HOLDS_ASKED_AGAIN` is left out. One
+    statement covers the batch.
+    """
+    ids = list(dict.fromkeys(i for i in inv_ids if i))
+    if not ids:
+        return set()
+    rows = (
+        await db.execute(
+            select(
+                InvestigationEvent.investigation_id,
+                InvestigationEvent.kind,
+                InvestigationEvent.payload,
+            ).where(
+                InvestigationEvent.investigation_id.in_(ids),
+                InvestigationEvent.kind.in_(_ACK_RECORD_KINDS),
+            )
+        )
+    ).all()
+    held: set[str] = set()
+    landed: set[str] = set()
+    for inv_id, kind, payload in rows:
+        p = payload if isinstance(payload, dict) else {}
+        if kind == "auto_ack":
+            if p.get("success") is True:
+                landed.add(str(inv_id))
+        elif p.get("reason") not in _OWN_HOLDS_ASKED_AGAIN:
+            held.add(str(inv_id))
+    return held - landed
+
+
+def _recorded_context(
+    run_events: list[tuple[str, Any]],
+) -> tuple[dict[str, Any] | None, dict[str, Any], tuple[str, ...]]:
+    """The facts of the newest ``enriched_alert_context``.
+
+    The enrichment map, the prefetch gaps, and the hashes with no hit. The map
+    is None when the run recorded no such event, or when its payload holds no
+    enrichment map: soc-ai cannot say that no indicator matched.
+    """
+    newest: Any = None
+    for kind, payload in run_events:
+        if kind == "enriched_alert_context":
+            newest = payload
+    p = newest if isinstance(newest, dict) else {}
+    enrichments = p.get("enrichments")
+    gaps = p.get("prefetch_gaps")
+    hashes = p.get("hashes_checked")
+    return (
+        dict(enrichments) if isinstance(enrichments, dict) else None,
+        dict(gaps) if isinstance(gaps, dict) else {},
+        tuple(str(h) for h in hashes) if isinstance(hashes, list) else (),
+    )
+
+
+def _oracle_withheld(payload: Any) -> bool:
+    """Whether the override gate withheld one recorded Oracle answer.
+
+    The direct path holds the acknowledge for this mark (``override_withheld``)
+    with the reason ``oracle_dissent``.
+    """
+    p = payload if isinstance(payload, dict) else {}
+    return bool(p.get("override_withheld"))
+
+
+def _oracle_other_verdict(payload: Any) -> bool:
+    """Whether one recorded Oracle answer gave another verdict and stood.
+
+    A stored answer that is not a false positive, with no withheld mark. That
+    holds a false positive that an analyst set over an Oracle true positive,
+    and that is the careful side for a write with no person. The reason is
+    ``oracle_other_verdict``: the Oracle cited evidence, so the words of
+    ``oracle_dissent`` are false for this case (review 2026-12-21).
+    """
+    p = payload if isinstance(payload, dict) else {}
+    if p.get("override_withheld"):
+        return False
+    answer = p.get("oracle_verdict")
+    return answer is not None and answer != "false_positive"
+
+
+async def record_inherited_ack_hold(db: AsyncSession, source_id: str, payload: Any) -> bool:
+    """Record the hold of an inherited acknowledge on its source, one time.
+
+    The event is ``auto_ack_skipped``, the event the direct path writes, so
+    the investigation card and the rule decisions read the reason. A source
+    that holds an auto-ack record of its own keeps that record and gets no
+    second one: the direct path decided first. Returns True when it wrote.
+    The caller commits.
+    """
+    found = (
+        await db.scalars(
+            select(InvestigationEvent.id)
+            .where(
+                InvestigationEvent.investigation_id == source_id,
+                InvestigationEvent.kind.in_(_ACK_RECORD_KINDS),
+            )
+            .limit(1)
+        )
+    ).first()
+    if found is not None:
+        return False
+    await add_event(db, source_id, "auto_ack_skipped", payload)
+    return True
+
+
+# The holds of alerts that inherit the verdict of an investigation, on that
+# investigation. The type is not ``auto_ack_skipped``: that event says that the
+# own alert of the investigation is held.
+INHERITED_HOLD_EVENT_KIND = "inherited_ack_hold"
+
+# The ``cause`` of an ``ioc_unread`` hold whose source investigation recorded
+# no blocklist and MISP results.
+SOURCE_NO_RESULTS = "source_no_results"
+# The ``cause`` of an ``ioc_unread`` hold whose source investigation could not
+# read the records of its flow. ``flow_unread`` names the flow of the alert.
+SOURCE_FLOW_UNREAD = "source_flow_unread"
+
+# The most alerts that one record names. ``more`` says that the record is full.
+_INHERITED_HOLD_MAX = 200
+
+
+@dataclass(frozen=True)
+class HeldInheritedAlert:
+    """An alert whose inherited acknowledge soc-ai holds for a blocklist or MISP fact.
+
+    ``reason`` is ``ioc_hit`` or ``ioc_unread``, ``indicators`` the indicators
+    of the alert or of its source investigation behind it, ``feeds`` the feeds
+    that list each one (``{"indicator", "feeds"}``), and ``cause`` tells an ``ioc_unread`` with no
+    indicator apart (:data:`SOURCE_NO_RESULTS`). ``source_id`` is the
+    investigation whose false positive the alert inherits. The attributes that
+    a rule item reads have the names of an open false positive.
+    """
+
+    alert_es_id: str
+    reason: str
+    indicators: tuple[str, ...] = ()
+    cause: str | None = None
+    source_id: str = ""
+    rule_name: str = ""
+    event_at: datetime | None = None
+    created_at: datetime | None = None
+    src_ip: str | None = None
+    dest_ip: str | None = None
+    host_name: str | None = None
+    severity: str | None = None
+    # When the grid last stated the alert as open. None: no read yet.
+    grid_read_at: datetime | None = None
+    # The record that names the alert was full: its source holds more alerts.
+    more: bool = False
+    feeds: tuple[dict[str, Any], ...] = ()
+
+    def to_entry(self) -> dict[str, Any]:
+        """The alert as the record stores it."""
+        return {
+            "alert_id": self.alert_es_id,
+            "indicators": list(self.indicators),
+            **({"indicator_feeds": [dict(f) for f in self.feeds]} if self.feeds else {}),
+            "event_at": self.event_at.isoformat() if self.event_at else None,
+            "src_ip": self.src_ip,
+            "dest_ip": self.dest_ip,
+            "host_name": self.host_name,
+            "severity": self.severity,
+        }
+
+
+async def record_inherited_alert_holds(
+    db: AsyncSession, source_id: str, reason: str, alerts: Sequence[HeldInheritedAlert]
+) -> bool:
+    """Record the held alerts on the source investigation. Returns True when it wrote.
+
+    One event for one source and one reason, and one entry in it for one
+    alert. Each sweep meets the same alerts again, so an alert that the event
+    names already with the same indicators and feeds writes nothing. A full record drops
+    the alerts that this sweep did not hold, the oldest entry first. When
+    every entry is still held, the record keeps them and sets ``more``. The
+    caller commits.
+    """
+    now: dict[str, dict[str, Any]] = {a.alert_es_id: a.to_entry() for a in alerts if a.alert_es_id}
+    if not now:
+        return False
+    cause = next((a.cause for a in alerts if a.cause), None)
+    rows = (
+        await db.scalars(
+            select(InvestigationEvent)
+            .where(
+                InvestigationEvent.investigation_id == source_id,
+                InvestigationEvent.kind == INHERITED_HOLD_EVENT_KIND,
+            )
+            .order_by(InvestigationEvent.sequence)
+        )
+    ).all()
+    existing = next(
+        (r for r in rows if isinstance(r.payload, dict) and r.payload.get("reason") == reason), None
+    )
+    prior = dict(existing.payload) if existing is not None else {}
+    entries = {
+        str(e.get("alert_id")): e
+        for e in (prior.get("alerts") or [])
+        if isinstance(e, dict) and e.get("alert_id")
+    }
+    merged = {
+        **entries,
+        **{
+            aid: entry
+            for aid, entry in now.items()
+            if aid not in entries
+            or any(
+                list(entries[aid].get(key) or []) != list(entry.get(key) or [])
+                for key in ("indicators", "indicator_feeds")
+            )
+        },
+    }
+    more = bool(prior.get("more"))
+    if len(merged) > _INHERITED_HOLD_MAX:
+        for aid in [a for a in entries if a not in now]:
+            if len(merged) <= _INHERITED_HOLD_MAX:
+                break
+            del merged[aid]
+        more = more or len(merged) > _INHERITED_HOLD_MAX
+        merged = dict(list(merged.items())[:_INHERITED_HOLD_MAX])
+    if merged == entries and more == bool(prior.get("more")):
+        return False
+    stamp = utcnow().isoformat()
+    payload = {
+        "reason": reason,
+        **({"cause": cause} if cause else {}),
+        "alerts": list(merged.values()),
+        "more": more,
+        "first_at": prior.get("first_at") or stamp,
+        "last_at": stamp,
+    }
+    if existing is not None:
+        # Reassigned: the JSON column does not see an edit in place.
+        existing.payload = payload
+    else:
+        await add_event(db, source_id, INHERITED_HOLD_EVENT_KIND, payload)
+    return True
+
+
+def feeds_of_entry(entry: dict[str, Any]) -> tuple[dict[str, Any], ...]:
+    """The ``indicator_feeds`` of a stored hold record. An older record holds none."""
+    raw = entry.get("indicator_feeds")
+    return tuple(f for f in raw if isinstance(f, dict)) if isinstance(raw, list) else ()
+
+
+def _entry_time(value: Any) -> datetime | None:
+    """The stored event time of an entry as naive UTC, or None."""
+    try:
+        at = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at
+
+
+async def _inherits_other_verdict(
+    db: AsyncSession, alerts: Sequence[HeldInheritedAlert], *, window_days: int
+) -> set[str]:
+    """The alerts whose newest inherited verdict is no false positive any more.
+
+    The two tiers of the event rows of the Alerts page: the newest
+    investigation of the rule and the pair, else the standing verdict of the
+    rule. So a page of the holds and the Alerts page state one verdict.
+    """
+    keys = {a.alert_es_id: pair_key(a.rule_name, a.src_ip, a.dest_ip, a.host_name) for a in alerts}
+    pairs = await latest_for_pairs(db, list(set(keys.values())), window_days=window_days)
+    rules = await latest_complete_for_rules(
+        db, sorted({a.rule_name for a in alerts}), window_days=window_days
+    )
+    out: set[str] = set()
+    for a in alerts:
+        run = pairs.get(keys[a.alert_es_id])
+        if run is None:
+            run = rules.get(a.rule_name)
+            if run is not None and run.is_fallback is True:
+                run = None
+        if run is not None and run.verdict != "false_positive":
+            out.add(a.alert_es_id)
+    return out
+
+
+async def held_inherited_alerts(
+    db: AsyncSession, *, window_days: int, rule_names: Sequence[str] | None = None
+) -> list[HeldInheritedAlert]:
+    """The alerts whose inherited acknowledge soc-ai holds now, the newest event first.
+
+    ``window_days`` is ``webui_inherit_window_days``: a source outside it lends
+    its verdict to no alert, and a later sweep investigates the alert. Left
+    out: a source that is archived or is no false positive any more, an alert
+    that the grid states as acknowledged or gone, and an alert with a complete
+    investigation of its own, because that verdict decides it. Also left out:
+    an alert that inherits another verdict now, from a newer investigation of
+    its rule and its pair (:func:`_inherits_other_verdict`). An alert under
+    two sources counts one time, for the newest source.
+    """
+    from soc_ai.store import rule_decisions as rd_store  # noqa: PLC0415 - lazy: it imports this
+
+    conds: list[Any] = [
+        InvestigationEvent.kind == INHERITED_HOLD_EVENT_KIND,
+        Investigation.status == "complete",
+        Investigation.verdict == "false_positive",
+        Investigation.archived_at.is_(None),
+        Investigation.created_at >= utcnow() - timedelta(days=window_days),
+    ]
+    if rule_names is not None:
+        conds.append(Investigation.rule_name.in_(sorted({r for r in rule_names if r})))
+    rows = (
+        await db.execute(
+            select(
+                Investigation.id,
+                Investigation.rule_name,
+                Investigation.created_at,
+                InvestigationEvent.payload,
+            )
+            .join(InvestigationEvent, InvestigationEvent.investigation_id == Investigation.id)
+            .where(*conds)
+            .order_by(Investigation.created_at.desc(), InvestigationEvent.sequence)
+        )
+    ).all()
+    found: dict[str, HeldInheritedAlert] = {}
+    for source_id, rule_name, created_at, payload in rows:
+        p = payload if isinstance(payload, dict) else {}
+        for e in p.get("alerts") or []:
+            if not isinstance(e, dict) or not e.get("alert_id"):
+                continue
+            aid = str(e["alert_id"])
+            held = found.get(aid)
+            # The newest source stands. Of two reasons on one source, the hit
+            # is the stronger fact.
+            if held is not None and not (
+                held.source_id == str(source_id)
+                and held.reason != "ioc_hit"
+                and p.get("reason") == "ioc_hit"
+            ):
+                continue
+            found[aid] = HeldInheritedAlert(
+                alert_es_id=aid,
+                reason=str(p.get("reason") or ""),
+                indicators=tuple(str(i) for i in e.get("indicators") or []),
+                cause=p.get("cause"),
+                source_id=str(source_id),
+                rule_name=str(rule_name or ""),
+                event_at=_entry_time(e.get("event_at")),
+                created_at=created_at,
+                src_ip=e.get("src_ip"),
+                dest_ip=e.get("dest_ip"),
+                host_name=e.get("host_name"),
+                severity=e.get("severity"),
+                more=bool(p.get("more")),
+                feeds=feeds_of_entry(e),
+            )
+    if not found:
+        return []
+    own = await latest_for_alerts(db, list(found))
+    states = await rd_store.states_for(db, list(found))
+    other = await _inherits_other_verdict(db, list(found.values()), window_days=window_days)
+    out: list[HeldInheritedAlert] = []
+    for aid, alert in found.items():
+        run = own.get(aid)
+        if run is not None and run.status == "complete" and run.is_fallback is not True:
+            continue
+        if aid in other:
+            continue
+        state = states.get(aid)
+        if state is not None and state[0] in rd_store.CLOSED_STATES:
+            continue
+        out.append(replace(alert, grid_read_at=state[1] if state else None))
+    return sorted(out, key=lambda a: (a.event_at or datetime.min, a.alert_es_id), reverse=True)
+
+
 # How many acknowledged alert ids one fan-out row keeps. The audit index holds
 # the complete per-alert trail (one ``auto_ack_inherited`` record each, carrying
 # ``inherited_from``); this is a recent sample so the row is readable and the
@@ -3508,28 +4410,55 @@ async def record_inherited_acks(
         }
         await db.commit()
         return
-    next_seq = (
-        await db.scalar(
-            select(func.coalesce(func.max(InvestigationEvent.sequence), 0) + 1).where(
-                InvestigationEvent.investigation_id == source_id
-            )
-        )
-    ) or 1
-    db.add(
-        InvestigationEvent(
-            investigation_id=source_id,
-            sequence=int(next_seq),
-            kind=INHERITED_ACK_EVENT_KIND,
-            payload={
-                "acked": len(ids),
-                "alert_ids": ids[-_INHERITED_ACK_SAMPLE:],
-                "rule_name": rule_name or "",
-                "first_at": now,
-                "last_at": now,
-            },
-        )
+    await add_event(
+        db,
+        source_id,
+        INHERITED_ACK_EVENT_KIND,
+        {
+            "acked": len(ids),
+            "alert_ids": ids[-_INHERITED_ACK_SAMPLE:],
+            "rule_name": rule_name or "",
+            "first_at": now,
+            "last_at": now,
+        },
     )
     await db.commit()
+
+
+async def acknowledged_with_no_person(db: AsyncSession, alert_ids: Sequence[str]) -> set[str]:
+    """The alerts of ``alert_ids`` that the store names as acknowledged by soc-ai alone.
+
+    An ``auto_ack`` that succeeded on an investigation of the alert, or the
+    id in the record of the inherited acknowledges of a source investigation.
+    That record keeps the last :data:`_INHERITED_ACK_SAMPLE` ids only, so an
+    alert that is not here can still be such an alert: the audit trail holds
+    each one.
+    """
+    wanted = {a for a in alert_ids if a}
+    if not wanted:
+        return set()
+    found: set[str] = set()
+    ordered = sorted(wanted)
+    for start in range(0, len(ordered), 500):
+        chunk = ordered[start : start + 500]
+        rows = await db.execute(
+            select(Investigation.alert_es_id, InvestigationEvent.payload)
+            .join(InvestigationEvent, InvestigationEvent.investigation_id == Investigation.id)
+            .where(Investigation.alert_es_id.in_(chunk), InvestigationEvent.kind == "auto_ack")
+        )
+        found |= {
+            str(alert_id)
+            for alert_id, payload in rows.all()
+            if isinstance(payload, dict) and payload.get("success") is True
+        }
+    lent = await db.scalars(
+        select(InvestigationEvent.payload["alert_ids"]).where(
+            InvestigationEvent.kind == INHERITED_ACK_EVENT_KIND
+        )
+    )
+    for ids in lent.all():
+        found |= wanted.intersection(str(i) for i in ids if i) if isinstance(ids, list) else set()
+    return found
 
 
 async def inherited_ack_total(db: AsyncSession, *, source_id: str | None = None) -> int:

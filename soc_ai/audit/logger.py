@@ -1,9 +1,25 @@
 """Audit logger - writes :class:`AuditEvent` records to Elasticsearch.
 
-Index naming: ``{audit_index_alias}-YYYY.MM.dd`` (e.g. ``soc-ai-audit-2026.05.07``)
-- a date-stamped index per UTC day so the operator can ILM/rotate easily. The
-write alias ``audit_index_alias`` is configured separately in ES (manually for
-v1; an ILM helper lands later if needed).
+Index naming: ``{audit_index_alias}-YYYY.MM`` (e.g. ``soc-ai-audit-2026.05``),
+one index per UTC month. Until 2026-12 the logger made one index per UTC DAY,
+and nothing rolled or removed them: measured on production, 2026-12-12, 184
+daily indices held the trail and the one-node grid stood at 1000 of 1000
+shards, so the grid refused to create the next day's index and, under
+fail-closed, every acknowledge, escalation and case write aborted. A month per
+index costs twelve shards a year. ``scripts/consolidate-audit-indices.sh``
+merges the old daily indices into monthly ones on the SO manager. Every reader
+uses the pattern ``{audit_index_alias}-*``, so a mix of the two names reads as
+one trail.
+
+Shard-limit fallback: the audit identity holds no right to delete an index or
+change a cluster setting, so it cannot free a shard itself. When the grid
+refuses to CREATE the monthly index for the shard limit, the record goes to the
+newest audit index that exists, at the same ``seq`` and with the same
+``prev_hash``, and the chain continues (see :meth:`AuditLogger._enter_fallback`).
+The logger asks for the monthly index again every :data:`_FALLBACK_RETRY_S`
+seconds and leaves the fallback as soon as the grid creates it. With no audit
+index at all there is nothing to fall back to, and the write fails as any
+other failed write does.
 
 Tamper-evidence: each record carries a ``seq``/``prev_hash``/``hash`` hash chain
 (see :mod:`soc_ai.audit.chain`). The chain head (``_last_hash``/``_seq``) is held
@@ -29,9 +45,10 @@ other writer is refused with a version conflict, re-reads the head and tries
 the next one. Allocation and persistence become the same atomic operation, so
 there is no window to lose a race in and no allocation that can be left
 dangling as a gap when a write fails. The one thing it cannot cover is two
-writers colliding across a UTC midnight, where the two records land in
-different date-stamped indices and ``_id`` uniqueness is per-index; that
-collision is still reported by ``audit verify`` rather than silently kept.
+writers colliding while they write to different indices, because ``_id``
+uniqueness is per-index: across a UTC month boundary, or while one writer is
+in the shard-limit fallback and another already writes to the monthly index.
+That collision is still reported by ``audit verify`` and never kept unseen.
 
 This also settles the ambiguous write below without guessing. A record whose
 acknowledgement never arrived is either in the index or not; the next claim on
@@ -60,16 +77,27 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
-from elasticsearch import ConflictError
+from elastic_transport import TransportError
+from elasticsearch import ConflictError, NotFoundError
 
 from soc_ai.audit.chain import GENESIS_PREV_HASH, GENESIS_SEQ, compute_hash
+from soc_ai.audit.origin import BULK_PRESS, CHAT_ORIGIN
 from soc_ai.audit.redact import redact_value
 from soc_ai.audit.schemas import AuditEvent
 from soc_ai.audit.verify import _raise_if_partial
+from soc_ai.audit.write_health import (
+    FAILURE_SENTENCE,
+    AuditWriteHealth,
+    FailureClass,
+    classify_failure,
+)
 from soc_ai.config import Settings
 from soc_ai.so_client.elastic import ElasticClient, GridPartialResultsError
 
@@ -110,6 +138,192 @@ _CLAIM_BACKOFF_CAP_S = 0.1
 # the probe stays one cheap realtime read.
 _CLAIM_PROBE_SPAN = 16
 
+# How many times one record reads the chain head when the read fails with no
+# head held (review 3, R16b). A grid that does not answer the first read after
+# a start gets one more read inside the same write, after a short pause. The
+# record is then deferred: under ``audit_fail_closed`` its action stops, and the
+# next write reads the head again, so a short grid outage ends on its own.
+_HEAD_READ_ATTEMPTS = 2
+
+# How long the logger writes into the shard-limit fallback index before it
+# asks the grid for the monthly index again. Each retry costs one refused
+# create and one listing of the audit indices, so a minute is cheap, and the
+# trail is back in the monthly index within a minute of a shard coming free.
+_FALLBACK_RETRY_S = 60.0
+
+# How often the operator WARNING repeats while the fallback lasts. The first
+# one names the cause and the remedy; a line per record would bury both.
+_FALLBACK_REMINDER_S = 3600.0
+
+# The grid's refusal to create an index past cluster.max_shards_per_node.
+# Elasticsearch 8 says "would add [1] shards ... maximum normal shards open";
+# Elasticsearch 7 says "would add [2] total shards ... maximum shards open".
+_SHARD_LIMIT_REFUSAL = re.compile(
+    r"would add \[\d+\] (?:total )?shards, but this cluster currently has "
+    r"\[\d+\]/\[\d+\] maximum (?:[a-z]+ )?shards open",
+    re.IGNORECASE,
+)
+
+
+def audit_index_name(alias: str, ts: datetime) -> str:
+    """The index a record stamped at *ts* is written to: one per UTC month."""
+    if ts.tzinfo is not None:
+        ts = ts.astimezone(UTC)
+    return f"{alias}-{ts:%Y.%m}"
+
+
+def _audit_index_key(alias: str, name: str) -> tuple[int, int, int] | None:
+    """Recency key of an index this trail wrote, or None for any other name.
+
+    Two names belong to the trail: the daily ``{alias}-YYYY.MM.DD`` of the
+    logger before 2026-12 and the monthly ``{alias}-YYYY.MM`` after it.
+    Anything else the pattern ``{alias}-*`` happens to match (another
+    deployment's ``{alias}-vm-...`` trail, an operator's restore copy) is not
+    this trail's index and never receives a record. A monthly index sorts after
+    every day of its month: once it exists, every writer uses it.
+    """
+    match = re.fullmatch(rf"{re.escape(alias)}-(\d{{4}})\.(\d{{2}})(?:\.(\d{{2}}))?", name)
+    if match is None:
+        return None
+    year, month = int(match.group(1)), int(match.group(2))
+    day = int(match.group(3)) if match.group(3) is not None else None
+    try:
+        date(year, month, day or 1)
+    except ValueError:
+        return None
+    return (year, month, 32 if day is None else day)
+
+
+def _newest_audit_index(alias: str, entries: list[Any]) -> str | None:
+    """The newest open audit index of this trail in a resolve-index answer."""
+    best: tuple[tuple[int, int, int], str] | None = None
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        attributes = entry.get("attributes")
+        if not isinstance(name, str) or not isinstance(attributes, list):
+            continue
+        if "open" not in attributes:
+            continue  # a closed index takes no write
+        key = _audit_index_key(alias, name)
+        if key is not None and (best is None or key > best[0]):
+            best = (key, name)
+    return best[1] if best is not None else None
+
+
+def _resolved_indices(resp: Any) -> list[Any]:
+    """The ``indices`` list of a resolve-index answer (``[]`` if absent)."""
+    if not isinstance(resp, dict):
+        resp = getattr(resp, "body", None)
+    if not isinstance(resp, dict):
+        return []
+    indices = resp.get("indices")
+    return indices if isinstance(indices, list) else []
+
+
+def _shard_limit_refused(exc: BaseException) -> bool:
+    """True iff *exc* is the grid refusing a new index for the cluster shard limit.
+
+    Reads the reason text, because the status alone (400,
+    ``validation_exception``) also covers a malformed request, which no other
+    index would cure. The text is in ``str(exc)`` for elasticsearch-py 8; the
+    body is read too, for a transport wrapper or a client that keeps it there.
+    """
+    texts = [str(exc)]
+    body = getattr(exc, "body", None)
+    error = body.get("error") if isinstance(body, dict) else None
+    if isinstance(error, dict):
+        texts.append(str(error.get("reason", "")))
+        causes = error.get("root_cause")
+        if isinstance(causes, list):
+            texts.extend(str(c.get("reason", "")) for c in causes if isinstance(c, dict))
+    elif isinstance(error, str):
+        texts.append(error)
+    return any(_SHARD_LIMIT_REFUSAL.search(text) for text in texts)
+
+
+# The mapping and the settings of every monthly audit index. The template and
+# the explicit create in AuditLogger._ensure_index both send these, so an index
+# gets the same mapping on either path.
+#
+# ``payload`` is ``flattened``: its sub-fields never get a type of their own, so
+# no record can fix a type that a later record then fails. ``date_detection`` is
+# off for the same reason at the top level: a free-text field such as ``user``
+# whose first value in the index looks like a date (``2026-12-13``) would map as
+# ``date`` and make the grid refuse every later record with a name in it. With
+# date detection off, ``timestamp`` needs its ``date`` type stated, because the
+# verifier sorts and filters on it.
+#
+# The fields of the chain-head read and of the verifier (``seq``, ``hash``,
+# ``prev_hash``, ``kind`` and ``session_id``) are stated too, with the types
+# that dynamic mapping gave them in every older index (measured on
+# Elasticsearch 8.17.4, 2026-12-12): an integer as ``long``, a string as
+# ``text`` with a ``keyword`` sub-field. A sort on ``seq`` across old and new
+# indices then sorts one type, and ``kind.keyword`` (soc_ai/audit/counts.py)
+# exists in each index. An empty index made by this create maps ``seq``, so it
+# can never fail the head read (see AuditLogger._ensure_chain_head).
+#
+# ``number_of_replicas`` is 0 because the target is a single-node Security
+# Onion ES, and ``number_of_shards`` is 1 so the trail costs one shard a
+# month: see AuditLogger._ensure_template.
+# ``ignore_above`` on ``payload``: a flattened field indexes each leaf as one
+# term, and Lucene refuses a term above 32766 bytes, so the grid refused the
+# whole record. A ``model_response`` payload holds the reasoning trace of the
+# model with no cap (review of 2026-12-12). A leaf above this many characters
+# stays in ``_source`` and in the hash, and the grid does not index it for
+# search. A character takes at most 4 bytes, so 8191 characters fit in the
+# term limit. Measured on Elasticsearch 8.17.4: a leaf of 40000 bytes was
+# refused without it and landed with it.
+_PAYLOAD_IGNORE_ABOVE = 8191
+_DYNAMIC_TEXT: dict[str, Any] = {
+    "type": "text",
+    "fields": {"keyword": {"type": "keyword", "ignore_above": 256}},
+}
+_AUDIT_INDEX_MAPPINGS: dict[str, Any] = {
+    "date_detection": False,
+    "properties": {
+        "timestamp": {"type": "date"},
+        "seq": {"type": "long"},
+        "hash": _DYNAMIC_TEXT,
+        "prev_hash": _DYNAMIC_TEXT,
+        "kind": _DYNAMIC_TEXT,
+        "session_id": _DYNAMIC_TEXT,
+        "payload": {"type": "flattened", "ignore_above": _PAYLOAD_IGNORE_ABOVE},
+    },
+}
+_AUDIT_INDEX_SETTINGS: dict[str, Any] = {"index": {"number_of_shards": 1, "number_of_replicas": 0}}
+
+
+# Answers of a grid that is busy or still starting. The same index create can
+# work a moment later, so AuditLogger._ensure_index asks again at the next
+# write and does not mark the index as created.
+_CREATE_RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+
+
+def _create_retry_later(exc: BaseException) -> bool:
+    """True iff an index create that raised *exc* can work at a later write.
+
+    No answer at all (a transport error or a timeout) is one case. An answer
+    of a busy or starting grid (429, 503 and the like) is the other.
+    """
+    if isinstance(exc, TransportError | TimeoutError):
+        return True
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(exc, "status", None)
+    return status in _CREATE_RETRY_STATUSES
+
+
+def _index_already_exists(exc: BaseException) -> bool:
+    """True iff *exc* is the grid refusing an index create because the index exists."""
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        error = body.get("error")
+        if isinstance(error, dict) and error.get("type") == "resource_already_exists_exception":
+            return True
+    return "resource_already_exists_exception" in str(getattr(exc, "message", ""))
+
 
 def _doc_id(seq: int) -> str:
     """The ``_id`` a record at *seq* is written under.
@@ -133,9 +347,14 @@ class _WriteAttempt:
     task learned nothing about the head — marking the head unknown on its
     behalf costs a re-read per write exactly when the grid is already too slow
     to answer one.
+
+    ``index`` names the index of the latest request, so a refused claim is
+    resolved in the index that refused it: the monthly index, or the fallback
+    index when the grid had no shard for the monthly one.
     """
 
     request_in_flight: bool = False
+    index: str = ""
 
 
 def _seq_already_claimed(exc: BaseException) -> bool:
@@ -219,7 +438,101 @@ class AuditWriteError(RuntimeError):
     The caller (a write-tool / auto-ack path) must treat this as a
     hard abort of the SO state change — no acknowledged/escalated alert without
     an audit record.
+
+    ``failure`` is the failure class of :mod:`soc_ai.audit.write_health`. The
+    text is the sentence of that class, so it never carries an exception text
+    (a transport error can name a URL with credentials). The analyst reads it
+    inside the text of :func:`soc_ai.tools.write_exec.audit_stopped_text`.
     """
+
+    def __init__(self, message: str = "", *, failure: FailureClass = "error") -> None:
+        self.failure: FailureClass = failure
+        super().__init__(message or FAILURE_SENTENCE[failure])
+
+
+class _HeadUnreadable(Exception):
+    """The first read of the chain head failed, and the failure is no missing index.
+
+    With no head held, a start at genesis would begin a new epoch on top of the
+    records of an earlier month, with no link to them. So
+    :meth:`AuditLogger._head_for_write` defers the record, the same as for a
+    partial read. ``failure`` is the failure class of the read error.
+    """
+
+    def __init__(self, cause: BaseException) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+        self.failure: FailureClass = classify_failure(cause)
+
+
+async def read_chain_head(client: Any, alias: str) -> dict[str, Any]:
+    """Read the newest chained audit record of ``alias``, the head of the chain.
+
+    The one search of :meth:`AuditLogger._ensure_chain_head`. ``soc-ai doctor``
+    makes the same call (``check_audit_chain_head``), so the row of the doctor
+    meets the error that the logger meets: a 403 for an identity with no read
+    right on the audit index stops each action under fail-closed (review 3,
+    R16b). Answers the source of the top hit, or an empty dict when no record
+    carries a ``seq``. Raises :class:`GridPartialResultsError` on a partial
+    read, and the error of the grid as it is.
+    """
+    resp = await client.search(
+        index=f"{alias}-*",
+        body={
+            "size": 1,
+            # ``unmapped_type``: an audit index that maps no ``seq``
+            # (an empty index of the setup script of 1.6.1 and earlier)
+            # answers with no hit. Without it, two such indices give one
+            # failed shard of two, and the guard below refuses every
+            # head read. A shard that fails for any other reason still
+            # fails, so the guard still sees it.
+            "sort": [{"seq": {"order": "desc", "unmapped_type": "long"}}],
+            # Only records that actually carry a seq (skip legacy docs).
+            "query": {"exists": {"field": "seq"}},
+        },
+    )
+    # Raw _client handle: the partial-read guard of the wrapper never runs
+    # here, so carry it explicitly (see _ensure_chain_head for what a
+    # half-read head costs).
+    _raise_if_partial(
+        f"{alias}-*",
+        resp,
+        consequence="the chain head cannot be recovered from a partial read",
+    )
+    return _top_source(resp)
+
+
+def _no_audit_index(exc: BaseException) -> bool:
+    """True when the head read failed because no audit index exists yet.
+
+    A pattern search with no matching index answers 200 with no hit, and the
+    caller reads that as an empty log. A 404 from the grid means the same. Any
+    other error (a timeout, a 503, a 403, a connection error) is no fact about
+    the log.
+    """
+    return isinstance(exc, NotFoundError)
+
+
+def _stamp_origin(event: AuditEvent) -> None:
+    """Name the chat proposal and the bulk press that caused the record.
+
+    The confirm route of a chat card sets ``CHAT_ORIGIN``, and the bulk
+    engine sets ``BULK_PRESS`` (soc_ai.audit.origin). An inner route that a
+    press replays runs in a copy of the context, so each record it writes
+    carries ``via_chat_proposal`` and ``via_bulk_press``. The stamp comes
+    before the hash of the chain, so the hash covers it. A key that the
+    payload holds already stays.
+    """
+    chat = CHAT_ORIGIN.get()
+    press = BULK_PRESS.get()
+    if chat is None and press is None:
+        return
+    payload = dict(event.payload or {})
+    if chat is not None:
+        payload.setdefault("via_chat_proposal", chat)
+    if press is not None:
+        payload.setdefault("via_bulk_press", press)
+    event.payload = payload
 
 
 class AuditLogger:
@@ -229,6 +542,9 @@ class AuditLogger:
         self._settings = settings
         self._elastic = elastic
         self._template_ensured = False
+        # The monthly index this process has created or found, so the create
+        # request goes out once for each UTC month. See _ensure_index.
+        self._index_ensured: str | None = None
         # Hash-chain head. ``_seq`` is the seq of the LAST written record (so the
         # next record is ``_seq + 1``); -1 means "not yet initialised". Recovered
         # from ES on first write via _ensure_chain_head(), then maintained
@@ -241,10 +557,31 @@ class AuditLogger:
         # re-read from ES before the next record is stamped — see
         # _ensure_chain_head() and log()'s TimeoutError arm.
         self._head_uncertain = False
+        # Set when a refused claim found every id of its probe span taken: the
+        # index holds a head far past the one held here (a start at genesis
+        # after a failed head read, in a month whose index already holds an
+        # epoch). The next attempt re-reads the head with one search. See
+        # _resync_after_claim_conflict().
+        self._head_behind = False
         self._chain_lock = asyncio.Lock()
+        # Shard-limit fallback (see _enter_fallback). ``_fallback_index`` is the
+        # existing index records go to while the grid refuses to create the
+        # monthly one; None when the logger writes to the monthly index. The
+        # times are on ``_clock``, a monotonic clock a test can replace.
+        self._fallback_index: str | None = None
+        self._fallback_retry_at = 0.0
+        self._fallback_warned_at = 0.0
+        # When the last WARNING about a failed listing of the audit indices
+        # went out; None after a listing that worked.
+        self._listing_warned_at: float | None = None
+        self._clock: Callable[[], float] = time.monotonic
+        # What this logger knows about its own writes: the health route, the
+        # in-app doctor and the scheduled chain check read it. Every exit of
+        # log() notes its outcome here; see soc_ai.audit.write_health.
+        self.write_health = AuditWriteHealth()
 
     def _index_for(self, ts: datetime) -> str:
-        return f"{self._settings.audit_index_alias}-{ts.strftime('%Y.%m.%d')}"
+        return audit_index_name(self._settings.audit_index_alias, ts)
 
     async def _ensure_template(self) -> None:
         """Install (once) a composable index template mapping ``payload`` as
@@ -261,16 +598,18 @@ class AuditLogger:
         ``number_of_replicas`` is pinned to 0 because the target is a
         single-node Security Onion ES. Left unset, ES applies its default of 1,
         the replica is unassignable on a one-node cluster (``same_shard``
-        decider), and each daily index pins the cluster yellow — which trips
+        decider), and each audit index pins the cluster yellow, which trips
         ``soup``'s green-cluster precondition and blocks SO upgrades. This call
         replaces the whole template, so the setting has to be re-stated here;
         fixing it only in ES is undone by the next process start.
+        ``number_of_shards`` is pinned to 1 for the same accounting reason: the
+        trail costs exactly one shard per month, whatever default the grid has.
 
         Best-effort + once per process: a failure (e.g. no template privilege)
         is logged and we fall back to dynamic mapping exactly as before. NOTE:
-        templates only apply to NEWLY created indices — an already-broken
+        templates only apply to NEWLY created indices: an already-broken
         date-stamped index must be deleted to recover (it is then recreated
-        clean on the next write); it otherwise rolls over at the next UTC day.
+        clean on the next write); it otherwise rolls over at the next UTC month.
         """
         if self._template_ensured:
             return
@@ -281,12 +620,76 @@ class AuditLogger:
                 name=f"{alias}-template",
                 index_patterns=[f"{alias}-*"],
                 template={
-                    "settings": {"index": {"number_of_replicas": 0}},
-                    "mappings": {"properties": {"payload": {"type": "flattened"}}},
+                    "settings": _AUDIT_INDEX_SETTINGS,
+                    "mappings": _AUDIT_INDEX_MAPPINGS,
                 },
             )
         except Exception as e:
             _LOGGER.warning("audit index template install failed (continuing): %s", e)
+
+    async def _ensure_index(self, index_name: str) -> None:
+        """Create the monthly index with the audit mapping before its first record.
+
+        The documented audit grant (``scripts/setup-audit-index.sh``) holds
+        ``create_index`` but no template privilege, so on such a grid the
+        template above never installs. The first write of each new index then
+        created it with dynamic mapping, and the first value of a new field
+        fixed its type for the whole index. Review of 2026-12-12, measured on
+        Elasticsearch 8.17.4: five wrong sign-ins with the username
+        ``2026-12-13`` mapped ``payload.username`` as ``date``, and the grid
+        refused every later account record in that index. An explicit create
+        with the mapping closes that, because ``create_index`` allows a create
+        request with mappings and settings.
+
+        One request for each UTC month. An index that exists already (the setup
+        script, another process or an earlier start made it) is used as it is,
+        with no warning. A request with no answer (the grid is down), and an
+        answer of a busy or starting grid (429, 503 and the like, see
+        :data:`_CREATE_RETRY_STATUSES`), is tried again at the next write, so a
+        grid that comes back later in the month still gets the mapping. Any
+        other answer of the grid, a 403 for example, is logged once and not
+        asked again for that index, and the write then creates the index as
+        before.
+
+        A refusal for the cluster shard limit is raised, with no log line and
+        with the index not marked as created. It is the same condition as a
+        write that the grid refuses for the shard limit, so
+        :meth:`_create_record` enters the fallback for it, and the fallback
+        logs once. The fallback asks for the monthly index again after
+        :data:`_FALLBACK_RETRY_S`, and this create runs again then. Production,
+        2026-12-12: 1000 of 1000 shards, so this is the first write after the
+        deploy.
+        """
+        if self._index_ensured == index_name:
+            return
+        try:
+            await self._elastic._client.indices.create(
+                index=index_name,
+                settings=_AUDIT_INDEX_SETTINGS,
+                mappings=_AUDIT_INDEX_MAPPINGS,
+            )
+        except Exception as e:
+            if _shard_limit_refused(e):
+                raise
+            if _create_retry_later(e):
+                # DEBUG: the record write that follows meets the same outage
+                # and logs its own WARNING, so one outage gives one warning
+                # per record.
+                _LOGGER.debug(
+                    "The audit index %s could not be created now (%s). "
+                    "The next audit write tries again.",
+                    index_name,
+                    e,
+                )
+                return
+            if not _index_already_exists(e):
+                _LOGGER.warning(
+                    "The audit index %s could not be created with the audit mapping (%s). "
+                    "The first record creates the index with dynamic mapping.",
+                    index_name,
+                    e,
+                )
+        self._index_ensured = index_name
 
     async def _ensure_chain_head(self) -> None:
         """Recover the hash-chain head from ES when it is unknown.
@@ -329,31 +732,37 @@ class AuditLogger:
         read keeps a held head (like any failed re-read) and, with no head to
         hold, raises :class:`GridPartialResultsError` so :meth:`_write` defers
         the record instead of stamping it with a guessed seq.
+
+        An index that maps no ``seq`` is not a half-read. Review of 2026-12-12:
+        two empty audit indices with no ``seq`` mapping made the grid skip one
+        shard and fail the other ("No mapping found for [seq]"), so every read
+        was partial and no record could ever land. The sort names
+        ``unmapped_type``, so such a shard answers with no hit. This read also
+        runs before :meth:`_ensure_index` creates the monthly index, and that
+        create maps ``seq``, so the logger never adds an empty index without it.
+
+        A third thing makes the held head stale: a refused claim whose probe
+        found its whole span taken (``_head_behind``). With one index per
+        month, a start at genesis after a failed first read claims seq 0 in an
+        index that already holds an epoch, and the probe alone walks forward
+        one span per attempt. One search finds the real head. A failed re-read
+        here keeps the held head too, without the warning about an
+        unacknowledged write, because no write was unacknowledged.
+
+        A read that FAILS with no head held is no empty log either (review 3,
+        R16b). Only a 404 means that no audit index exists, so only a 404
+        starts at genesis. Any other error raises :class:`_HeadUnreadable`, and
+        :meth:`_head_for_write` reads once more and then defers the record.
         """
-        if self._seq != -1 and not self._head_uncertain:
+        if self._seq != -1 and not self._head_uncertain and not self._head_behind:
             return
         uncertain = self._head_uncertain
+        behind = self._head_behind and not uncertain
         self._head_uncertain = False
+        self._head_behind = False
         alias = self._settings.audit_index_alias
         try:
-            resp = await self._elastic._client.search(
-                index=f"{alias}-*",
-                body={
-                    "size": 1,
-                    "sort": [{"seq": {"order": "desc"}}],
-                    # Only records that actually carry a seq (skip legacy docs).
-                    "query": {"exists": {"field": "seq"}},
-                },
-            )
-            # Raw _client handle — the wrapper's partial-read guard never runs
-            # here, so carry it explicitly (see the docstring for what a
-            # half-read head costs).
-            _raise_if_partial(
-                f"{alias}-*",
-                resp,
-                consequence="the chain head cannot be recovered from a partial read",
-            )
-            src = _top_source(resp)
+            src = await read_chain_head(self._elastic._client, alias)
             last_seq = src.get("seq")
             last_hash = src.get("hash")
             if isinstance(last_seq, int) and isinstance(last_hash, str):
@@ -362,8 +771,8 @@ class AuditLogger:
                     self._last_hash = last_hash
                 elif self._seq >= GENESIS_SEQ:
                     _LOGGER.debug(
-                        "audit chain head re-read is behind the head already held "
-                        "(index says seq=%s, holding seq=%s) — keeping the held head",
+                        "The audit chain head read is behind the held head. The index "
+                        "says seq %s, and soc-ai holds seq %s. soc-ai keeps the held head.",
                         last_seq,
                         self._seq,
                     )
@@ -373,38 +782,84 @@ class AuditLogger:
                 # Same stance as a failed re-read below: keep the last known
                 # head rather than adopt whatever the surviving shards showed.
                 _LOGGER.warning(
-                    "audit chain head could not be re-read after an unacknowledged "
-                    "write (%s) — continuing from the last known head (seq=%s); if "
-                    "that write did land, its seq is reused and verify-chain will "
-                    "report the trail broken there",
+                    "soc-ai cannot read the audit chain head again after an "
+                    "unacknowledged write. Reason: %s. soc-ai continues from the last "
+                    "known head at seq %s. If that write landed, the next record uses "
+                    "its seq again, and soc-ai audit verify reports a break there.",
+                    e,
+                    self._seq,
+                )
+                return
+            if behind and self._seq != -1:
+                _LOGGER.debug(
+                    "The audit chain head read was partial (%s). soc-ai keeps the held "
+                    "head at seq %s and claims the next free position.",
                     e,
                     self._seq,
                 )
                 return
             _LOGGER.warning(
-                "audit chain head recovery read only part of the audit index (%s) — "
-                "refusing to resume from a stale head or restart at genesis; the "
-                "record is deferred until the index can be fully read",
+                "The read of the audit chain head got only part of the audit index. "
+                "Reason: %s. soc-ai does not continue from an old head, and it does not "
+                "start the chain again at genesis. It writes no audit record until the "
+                "grid reads the whole audit index.",
                 e,
             )
             raise
         except Exception as e:
-            # Index may not exist yet, or no read privilege — start from genesis.
+            if behind and self._seq != -1:
+                # The held head came from a realtime probe of taken ids, so it
+                # is a real position in the chain. Keep it and claim onward.
+                _LOGGER.debug(
+                    "The audit chain head read failed (%s). soc-ai keeps the held head "
+                    "at seq %s and claims the next free position.",
+                    e,
+                    self._seq,
+                )
+                return
+            if self._seq == -1 and not _no_audit_index(e):
+                # Review 3, R16b: a timeout or a 503 on the first read after a
+                # start read as "no index yet". In a month with no record yet,
+                # the logger then began a new epoch at genesis with no link to
+                # the tail of the month before, so a deleted tail went unseen.
+                # Hold no head, and let _head_for_write defer the record.
+                _LOGGER.warning(
+                    "soc-ai cannot read the audit chain head. Reason: %s. soc-ai does not "
+                    "start the chain again at genesis. It writes no audit record until the "
+                    "grid answers the read.",
+                    e,
+                )
+                raise _HeadUnreadable(e) from e
+            # No audit index exists yet: start from genesis.
             _LOGGER.info("audit chain head not recovered (starting from genesis): %s", e)
+        if behind and self._seq != -1:
+            # The read answered with no head ahead of the held one. Keep it.
+            return
         if uncertain and self._seq != -1:
             # A re-read that found nothing must not restart a chain that already
             # exists at genesis: that renumbers every future record from 0 and
             # breaks the trail far worse than the one seq this is recovering
             # from. Keep the last known head and carry on.
             _LOGGER.warning(
-                "audit chain head could not be re-read after an unacknowledged write — "
-                "continuing from the last known head (seq=%s); if that write did land, "
-                "its seq is reused and verify-chain will report the trail broken there",
+                "soc-ai cannot read the audit chain head again after an unacknowledged "
+                "write. soc-ai continues from the last known head at seq %s. If that "
+                "write landed, the next record uses its seq again, and soc-ai audit "
+                "verify reports a break there.",
                 self._seq,
             )
             return
         self._seq = GENESIS_SEQ - 1
         self._last_hash = GENESIS_PREV_HASH
+
+    def _note_failure(self, failure: FailureClass, *, mutating: bool) -> bool:
+        """Note one failed write in :attr:`write_health`. True when it aborts its action.
+
+        The fail policy in one place: under ``audit_fail_closed`` a mutating
+        write that fails stops the action it guards, and anything else is lost.
+        """
+        aborting = mutating and self._settings.audit_fail_closed
+        self.write_health.note_failure(failure, aborted=aborting)
+        return aborting
 
     def _write_timeout_s(self, *, mutating: bool) -> float:
         """Wall-clock bound for one audit write, derived from the console budget.
@@ -462,6 +917,7 @@ class AuditLogger:
         on the next write — a second round trip to a grid that just proved it
         cannot answer the first one in time.
         """
+        _stamp_origin(event)
         budget = self._write_timeout_s(mutating=mutating)
         attempt = _WriteAttempt()
         try:
@@ -472,26 +928,81 @@ class AuditLogger:
                 # A record may have landed under a seq this logger does not know
                 # it used; re-read the head before stamping the next one.
                 self._head_uncertain = True
-            if mutating and self._settings.audit_fail_closed:
+            if self._note_failure("timeout", mutating=mutating):
                 _LOGGER.error(
-                    "mutating audit write did not answer within %.1fs and fail-closed is on "
-                    "— aborting the action (kind=%s, seq=%s; the record may or may not "
-                    "have landed)",
+                    "The audit write for a mutating action did not answer in %.1f s. "
+                    "Fail-closed is on, so soc-ai stops the action. The event type is %s, "
+                    "and the seq is %s. soc-ai does not know whether the record landed.",
                     budget,
                     event.kind,
                     event.seq,
                 )
-                raise AuditWriteError(
-                    "audit write did not answer within the write budget; mutating action "
-                    "aborted (fail-closed). Check the audit ES index/credential and retry."
-                ) from exc
+                raise AuditWriteError(failure="timeout") from exc
             _LOGGER.warning(
-                "audit log write did not answer within %.1fs (event dropped: kind=%s, "
-                "seq=%s) — the record may or may not have landed in the index",
+                "An audit write did not answer in %.1f s, so soc-ai drops the record. The "
+                "event type is %s, and the seq is %s. soc-ai does not know whether the "
+                "record landed in the index.",
                 budget,
                 event.kind,
                 event.seq,
             )
+
+    async def _head_for_write(self, *, mutating: bool) -> bool:
+        """Read the chain head for one record. False when the record is deferred.
+
+        A deferred record follows the fail policy: under ``audit_fail_closed``
+        a mutating write raises :class:`AuditWriteError`, and anything else is
+        logged and dropped. The head stays unknown, so the next write reads it
+        again. A failed read with no head held gets
+        :data:`_HEAD_READ_ATTEMPTS` reads, with a short pause between them.
+        """
+        for read in range(_HEAD_READ_ATTEMPTS):
+            try:
+                await self._ensure_chain_head()
+                return True
+            except _HeadUnreadable as e:
+                if read + 1 < _HEAD_READ_ATTEMPTS:
+                    await self._claim_backoff(read)
+                    continue
+                # The head stays unknown (seq -1), so the next write reads it
+                # again. Same fail policy as a partial read.
+                if self._note_failure(e.failure, mutating=mutating):
+                    _LOGGER.error(
+                        "soc-ai cannot read the audit chain head, so it cannot place the "
+                        "audit record. Fail-closed is on, so soc-ai stops the action. The "
+                        "next write reads the head again. Reason: %s",
+                        e.cause,
+                    )
+                    raise AuditWriteError(failure=e.failure) from e.cause
+                _LOGGER.warning(
+                    "soc-ai drops an audit record, because it cannot read the audit "
+                    "chain head. The next write reads the head again. Reason: %s",
+                    e.cause,
+                )
+                return False
+            except GridPartialResultsError as e:
+                # A half-read audit index with no head to fall back on: there is
+                # no trustworthy seq to stamp, and a guessed one manufactures a
+                # permanent false TAMPER (see _ensure_chain_head). Same fail
+                # policy as a failed index write — fail-closed aborts a mutating
+                # action, everything else is logged and dropped. The head stays
+                # unknown, so the next write retries recovery.
+                if self._note_failure("partial_read", mutating=mutating):
+                    _LOGGER.error(
+                        "soc-ai cannot recover the audit chain head, because the grid "
+                        "read only part of the audit index. Fail-closed is on, so "
+                        "soc-ai stops the action. Reason: %s",
+                        e,
+                    )
+                    raise AuditWriteError(failure="partial_read") from e
+                _LOGGER.warning(
+                    "soc-ai drops an audit record, because it cannot read the audit "
+                    "chain head. The grid read only part of the audit index, and "
+                    "soc-ai does not guess a seq. Reason: %s",
+                    e,
+                )
+                return False
+        return False
 
     async def _write(self, event: AuditEvent, *, mutating: bool, attempt: _WriteAttempt) -> None:
         """Redact, chain-stamp and index one event. Bounded by :meth:`log`."""
@@ -504,7 +1015,7 @@ class AuditLogger:
                 was_redacted = was_redacted or trace_redacted
             event.redacted = was_redacted
 
-        index_name = self._index_for(event.timestamp)
+        monthly = self._index_for(event.timestamp)
 
         # Stamp the hash chain under the lock so the seq/prev_hash/hash are
         # assigned atomically and the in-memory head advances exactly once per
@@ -525,32 +1036,7 @@ class AuditLogger:
             # both broken" purely from this ordering.
             await self._ensure_template()
             for claim_attempt in range(_SEQ_CLAIM_ATTEMPTS):
-                try:
-                    await self._ensure_chain_head()
-                except GridPartialResultsError as e:
-                    # A half-read audit index with no head to fall back on: there is
-                    # no trustworthy seq to stamp, and a guessed one manufactures a
-                    # permanent false TAMPER (see _ensure_chain_head). Same fail
-                    # policy as a failed index write — fail-closed aborts a mutating
-                    # action, everything else is logged and dropped. The head stays
-                    # unknown, so the next write retries recovery.
-                    if mutating and self._settings.audit_fail_closed:
-                        _LOGGER.error(
-                            "audit chain head could not be recovered from a half-read "
-                            "index and fail-closed is on — aborting the action: %s",
-                            e,
-                        )
-                        raise AuditWriteError(
-                            "audit chain head could not be recovered (the audit index "
-                            "was only partially readable); mutating action aborted "
-                            "(fail-closed). Check the audit index health and retry."
-                        ) from e
-                    _LOGGER.warning(
-                        "audit log write dropped rather than stamped with a guessed "
-                        "seq — the chain head could not be recovered from a half-read "
-                        "index: %s",
-                        e,
-                    )
+                if not await self._head_for_write(mutating=mutating):
                     return
                 seq = self._seq + 1
                 prev_hash = self._last_hash
@@ -564,65 +1050,262 @@ class AuditLogger:
                 body["hash"] = digest
 
                 try:
-                    attempt.request_in_flight = True
-                    await self._elastic._client.index(
-                        index=index_name,
-                        id=_doc_id(seq),
-                        op_type="create",
-                        body=body,
-                    )
+                    await self._create_record(monthly, seq, body, attempt)
                 except Exception as e:
                     attempt.request_in_flight = False
                     if _seq_already_claimed(e):
                         # Another writer holds this seq. Not a failure: find out
-                        # where the chain actually is and claim the next one.
-                        await self._resync_after_claim_conflict(index_name, seq)
+                        # where the chain actually is and claim the next one. In
+                        # the index that refused the claim, which in the
+                        # shard-limit fallback is not the monthly one.
+                        await self._resync_after_claim_conflict(attempt.index, seq)
                         await self._claim_backoff(claim_attempt)
                         continue
-                    if mutating and self._settings.audit_fail_closed:
+                    failure = classify_failure(e, shard_limit=_shard_limit_refused(e))
+                    if self._note_failure(failure, mutating=mutating):
                         # Do NOT advance the chain head — this record was not
                         # persisted, so the next record links from the same prev.
                         _LOGGER.error(
-                            "mutating audit write failed and fail-closed is on — "
-                            "aborting the action: %s",
+                            "The audit write for a mutating action failed. Fail-closed "
+                            "is on, so soc-ai stops the action. Reason: %s",
                             e,
                         )
-                        raise AuditWriteError(
-                            "audit write failed; mutating action aborted (fail-closed). "
-                            "Check the audit ES index/credential and retry."
-                        ) from e
-                    _LOGGER.warning("audit log write failed (event dropped): %s", e)
+                        raise AuditWriteError(failure=failure) from e
+                    # The event type names the action that lost its record.
+                    # docs/DEPLOYMENT.md section 10 quotes the first sentence.
+                    _LOGGER.warning(
+                        "An audit write failed, so soc-ai drops the record. The event type "
+                        "is %s, and the seq is %s. Reason: %s",
+                        event.kind,
+                        seq,
+                        e,
+                    )
                     return
 
                 # Persisted — advance the in-memory head.
                 attempt.request_in_flight = False
                 self._seq = seq
                 self._last_hash = digest
+                self.write_health.note_ok()
                 return
 
             # Every seq this record reached for was already taken. Dropping it
             # loses one audit record; forcing it in at a seq someone else holds
             # is what "tamper detected" is made of, so the chain wins.
-            if mutating and self._settings.audit_fail_closed:
+            if self._note_failure("claim_exhausted", mutating=mutating):
                 _LOGGER.error(
-                    "mutating audit write could not claim a chain position in %d "
-                    "attempts and fail-closed is on — aborting the action (kind=%s)",
+                    "The audit write for a mutating action found no free chain position "
+                    "in %d attempts. Fail-closed is on, so soc-ai stops the action. "
+                    "The event type is %s.",
                     _SEQ_CLAIM_ATTEMPTS,
                     event.kind,
                 )
-                raise AuditWriteError(
-                    "audit write could not claim a position in the hash chain "
-                    f"({_SEQ_CLAIM_ATTEMPTS} sequence numbers were already taken); "
-                    "mutating action aborted (fail-closed). Check for another writer "
-                    "against this audit index and retry."
-                )
+                raise AuditWriteError(failure="claim_exhausted")
             _LOGGER.warning(
-                "audit log write dropped: could not claim a chain position in %d "
-                "attempts (kind=%s) — another writer is claiming seqs against this "
-                "index faster than this one can follow",
+                "soc-ai drops an audit record, because it found no free chain position "
+                "in %d attempts. The event type is %s. Another writer takes the chain "
+                "positions of this audit index faster than soc-ai.",
                 _SEQ_CLAIM_ATTEMPTS,
                 event.kind,
             )
+
+    async def _create_record(
+        self, monthly: str, seq: int, body: dict[str, Any], attempt: _WriteAttempt
+    ) -> None:
+        """Create the record at *seq* in the index the trail writes to now.
+
+        That is *monthly*, or the fallback index while the grid has no shard to
+        create *monthly* (see :meth:`_enter_fallback`). A refusal for the shard
+        limit means the monthly index does not exist and the record did not
+        land, so the SAME record, at the same seq and with the same prev_hash,
+        goes to the fallback index: the body names no index, so its hash holds
+        there too. A refused claim in the fallback index raises the conflict
+        like any other, with ``attempt.index`` naming where it happened.
+
+        The same refusal on the fallback index means that index is gone (an
+        operator merged or deleted it) and the grid cannot create it again, so
+        the listing runs again and the record goes to the newest index left.
+
+        Before the first record goes to *monthly*, :meth:`_ensure_index`
+        creates it with the audit mapping. That happens here, after
+        :meth:`_ensure_chain_head` has read the head, so the head read never
+        meets an index that this logger created empty a moment before. A
+        refusal of that create for the shard limit enters the fallback like a
+        refused write, and no write to *monthly* is sent.
+        """
+        target = self._write_target(monthly)
+        try:
+            if target == monthly:
+                await self._ensure_index(monthly)
+            await self._send_record(target, seq, body, attempt)
+        except Exception as exc:
+            if not _shard_limit_refused(exc):
+                raise
+            fallback = await self._enter_fallback(monthly)
+            if fallback is None:
+                raise
+            await self._send_record(fallback, seq, body, attempt)
+            return
+        if target == monthly and self._fallback_index is not None:
+            _LOGGER.info(
+                "The audit records go to the index %s again. The grid created it, so "
+                "soc-ai no longer writes to the index %s.",
+                monthly,
+                self._fallback_index,
+            )
+            self._fallback_index = None
+            self._fallback_retry_at = 0.0
+            self.write_health.note_fallback(None)
+
+    async def _send_record(
+        self, index: str, seq: int, body: dict[str, Any], attempt: _WriteAttempt
+    ) -> None:
+        """One ``op_type=create`` request for the record at *seq* into *index*.
+
+        ``request_in_flight`` clears on an answer, success or refusal, and NOT
+        on cancellation: a request the bound cut off may have landed, and
+        :meth:`log` marks the head unknown for exactly that case. A refused
+        monthly create clears it before the fallback lookup, so a bound that
+        expires during the lookup does not mark a head unknown for a write
+        the grid refused.
+        """
+        attempt.index = index
+        attempt.request_in_flight = True
+        try:
+            await self._elastic._client.index(
+                index=index,
+                id=_doc_id(seq),
+                op_type="create",
+                body=body,
+            )
+        except Exception:
+            attempt.request_in_flight = False
+            raise
+        attempt.request_in_flight = False
+
+    def _write_target(self, monthly: str) -> str:
+        """The fallback index until its retry time, then the monthly index."""
+        if self._fallback_index is not None and self._clock() < self._fallback_retry_at:
+            return self._fallback_index
+        return monthly
+
+    async def _enter_fallback(self, monthly: str) -> str | None:
+        """The index to write to while the grid has no shard for *monthly*.
+
+        Called after the grid refused to create *monthly* for the cluster shard
+        limit. The audit identity cannot delete an index or raise the limit, so
+        it cannot free a shard; what it can do is keep the trail in an index
+        that already exists. It lists ``{alias}-*`` and takes the newest index
+        of this trail (see :func:`_audit_index_key`). The hash chain needs
+        nothing more: the head is in memory or re-read across ``{alias}-*``,
+        the seq claim is the ``_id`` create in whichever index the record goes
+        to, and :func:`~soc_ai.audit.verify.verify_audit_chain` reads every
+        index of the pattern, so a record in an older index links like any other.
+
+        Returns None when no audit index exists, or the listing fails. The
+        caller then raises the refusal, and the usual fail policy applies:
+        under fail-closed a mutating write aborts, as before this fallback.
+
+        One WARNING when the fallback starts, a reminder every
+        :data:`_FALLBACK_REMINDER_S`, and DEBUG for each retry between: the
+        operator learns the cause and the remedy once, not once per record.
+        """
+        alias = self._settings.audit_index_alias
+        try:
+            resp = await self._elastic._client.indices.resolve_index(name=f"{alias}-*")
+        except Exception as e:
+            return self._listing_failed(monthly, e)
+        self._listing_warned_at = None
+        fallback = _newest_audit_index(alias, _resolved_indices(resp))
+        if fallback is None or fallback == monthly:
+            # No audit index, or the monthly one came into existence since the
+            # refusal: either way there is no fallback to enter.
+            return fallback
+        now = self._clock()
+        self._fallback_retry_at = now + _FALLBACK_RETRY_S
+        if fallback != self._fallback_index:
+            self._fallback_index = fallback
+            self._fallback_warned_at = now
+            self.write_health.note_fallback(fallback, monthly)
+            _LOGGER.warning(
+                "The grid refused to create the audit index %s, because the cluster has "
+                "no free shard. soc-ai writes the audit records to the index %s until a "
+                "shard is free. %s",
+                monthly,
+                fallback,
+                self._shard_fix(fallback),
+            )
+        elif now - self._fallback_warned_at >= _FALLBACK_REMINDER_S:
+            self._fallback_warned_at = now
+            _LOGGER.warning(
+                "The audit records still go to the index %s. The grid has no free shard "
+                "for the audit index %s. %s",
+                fallback,
+                monthly,
+                self._shard_fix(fallback),
+            )
+        else:
+            _LOGGER.debug(
+                "audit index %s still refused for the shard limit; writing to %s",
+                monthly,
+                fallback,
+            )
+        return fallback
+
+    def _shard_fix(self, fallback: str) -> str:
+        """The fix of the fallback for the operator, by the name of the fallback index.
+
+        The merge script merges daily audit indices. A daily fallback index
+        says that some exist. A monthly fallback index says nothing of them,
+        and the merge then can free no shard (review 2026-12-12).
+        """
+        key = _audit_index_key(self._settings.audit_index_alias, fallback)
+        if key is not None and key[2] != 32:
+            return (
+                "Run scripts/consolidate-audit-indices.sh on the SO manager to merge the "
+                "daily audit indices and free shards."
+            )
+        return "Free shards on the grid. See docs/SECURITY-ONION-SETUP.md, section Shard limit."
+
+    def _listing_failed(self, monthly: str, exc: BaseException) -> str | None:
+        """The index to write to when the listing of the audit indices failed.
+
+        A fallback index this logger already writes to is still the best
+        target: the retry of the monthly index was refused, and one failed
+        listing must not stop the action that index would have taken. With no
+        known index there is nothing to write to, and the caller raises.
+
+        One WARNING for each series of failed listings, then one an hour:
+        each failed write already logs its own line.
+        """
+        now = self._clock()
+        warn = (
+            self._listing_warned_at is None or now - self._listing_warned_at >= _FALLBACK_REMINDER_S
+        )
+        if warn:
+            self._listing_warned_at = now
+        known = self._fallback_index
+        if known is not None:
+            self._fallback_retry_at = now + _FALLBACK_RETRY_S
+            if warn:
+                _LOGGER.warning(
+                    "The grid has no free shard for the audit index %s. soc-ai cannot list "
+                    "the audit indices, so it writes to the index %s again. Reason: %s",
+                    monthly,
+                    known,
+                    exc,
+                )
+            return known
+        if warn:
+            _LOGGER.warning(
+                "The grid has no free shard for the audit index %s. soc-ai cannot list "
+                "the audit indices, so it has no index to write to. Reason: %s",
+                monthly,
+                exc,
+            )
+        else:
+            _LOGGER.debug("audit index listing failed again: %s", exc)
+        return None
 
     async def _claim_backoff(self, attempt: int) -> None:
         """Pause before re-claiming, so the writer ahead can finish its burst.
@@ -663,20 +1346,22 @@ class AuditLogger:
             resp = await self._elastic._client.mget(index=index_name, ids=ids)
         except Exception as e:
             _LOGGER.debug(
-                "audit seq %s is taken but the records holding it could not be read "
-                "(%s) — re-reading the chain head instead",
+                "The audit seq %s is taken, and soc-ai cannot read the records at it. "
+                "Reason: %s. soc-ai reads the chain head again.",
                 seq,
                 e,
             )
             self._head_uncertain = True
             return
         advanced = False
+        run = 0
         for doc in _mget_docs(resp):
             src = _doc_source(doc)
             found_seq = src.get("seq")
             found_hash = src.get("hash")
             if not isinstance(found_seq, int) or not isinstance(found_hash, str):
                 break  # gap in the run — stop here and re-claim it
+            run += 1
             if found_seq > self._seq:
                 self._seq = found_seq
                 self._last_hash = found_hash
@@ -685,6 +1370,13 @@ class AuditLogger:
             # The seq is taken but nothing readable sits at or past our head:
             # fall back to a full head re-read on the next attempt.
             self._head_uncertain = True
+        elif run >= _CLAIM_PROBE_SPAN:
+            # Every id of the span is taken, so the chain may run on far past
+            # it. Walking one span per attempt costs a write per 128 records
+            # (a genesis start in a month that holds an epoch), so the next
+            # attempt asks the search for the head. The head only moves
+            # forward, so a stale answer costs nothing.
+            self._head_behind = True
 
     async def log_kind(
         self,

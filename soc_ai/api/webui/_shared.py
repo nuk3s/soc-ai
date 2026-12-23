@@ -86,6 +86,17 @@ def _request_is_https(request: Request, settings: Any = None) -> bool:
     return forwarded.split(",")[0].strip().lower() == "https"
 
 
+def forwarded_for(request: Request) -> str:
+    """The whole ``X-Forwarded-For`` chain, joined over repeated header lines.
+
+    A proxy can add its hop to the existing line, or send a line of its own (the
+    HAProxy ``option forwardfor`` does). ``headers.get`` returns the FIRST line
+    only, and that is the line a client can send itself. Lines of one name join
+    with a comma in their order, so the hop of the nearest proxy stays right-most.
+    """
+    return ", ".join(request.headers.getlist("x-forwarded-for"))
+
+
 def client_ip(request: Request, settings: Any) -> str:
     """The caller's IP for per-IP throttling / rate-limiting.
 
@@ -103,7 +114,7 @@ def client_ip(request: Request, settings: Any) -> str:
         # hops that are themselves trusted proxies, and return the first remaining
         # value — the closest address we did not add. Taking ``[0]`` (the
         # left-most) would let a client forge its own throttling key.
-        for hop in reversed(request.headers.get("x-forwarded-for", "").split(",")):
+        for hop in reversed(forwarded_for(request).split(",")):
             candidate = hop.strip()
             if candidate and not peer_is_trusted_proxy(candidate, settings):
                 return candidate

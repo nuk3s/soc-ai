@@ -46,6 +46,7 @@ from elastic_transport import TransportError
 from elasticsearch import ApiError
 from pydantic_ai import Agent
 
+from soc_ai.agent.egress_guard import egress_ledger
 from soc_ai.dossier.coverage import coverage_window, host_coverage, host_identity
 from soc_ai.dossier.resolve import (
     ResolvedDossier,
@@ -66,7 +67,7 @@ from soc_ai.tools.cvedb import cve_lookup
 from soc_ai.tools.decode_payload import decode_payload
 from soc_ai.tools.discover import describe_dataset, field_values
 from soc_ai.tools.enrichment import enrich_domain, enrich_hash, enrich_ip
-from soc_ai.tools.get_event_raw import get_event_raw
+from soc_ai.tools.get_event_raw import NOT_FOUND, get_event_raw
 from soc_ai.tools.get_pcap import MAX_WINDOW_MINUTES, get_pcap_facts
 from soc_ai.tools.get_playbooks import get_playbooks
 from soc_ai.tools.get_rule_content import get_rule_content
@@ -845,6 +846,42 @@ def _progress[F: Callable[..., Any]](ctx: InvestigationContext, fn: F) -> F:
     return cast("F", wrapper)
 
 
+# The read tools that send their argument outside the network.
+EGRESS_TOOLS: frozenset[str] = frozenset({"t_web_search", "t_crawl_page"})
+
+
+def _egress_known_values(ctx: InvestigationContext) -> tuple[tuple[str, str], ...]:
+    """The names that the web search and the page fetch remove: the guard or the ledger."""
+    ledger = egress_ledger(ctx)
+    return tuple(ledger.known_names()) if ledger is not None else ()
+
+
+def _ledgered[F: Callable[..., Any]](ctx: InvestigationContext, fn: F) -> F:
+    """With the redaction off, teach the ledger the names of each tool result.
+
+    The model reads the raw result. The ledger learns its names, so the web
+    search and the page fetch can remove them from what they send out
+    (finding P7 of review 3). With no ledger the closure is returned as it is.
+    """
+    name = getattr(fn, "__name__", "")
+    if ctx.egress_guard is not None or name in EGRESS_TOOLS:
+        return fn
+    ledger = egress_ledger(ctx)
+    if ledger is None:
+        return fn
+
+    @functools.wraps(fn)
+    async def _learning(*args: Any, **kwargs: Any) -> Any:
+        result = await fn(*args, **kwargs)
+        try:
+            ledger.learn(result, tool_name=name)
+        except Exception:  # the ledger must never cost the tool its result
+            _LOGGER.debug("egress ledger: learn failed for %s", name, exc_info=True)
+        return result
+
+    return cast("F", _learning)
+
+
 def _guarded[F: Callable[..., Any]](ctx: InvestigationContext, fn: F) -> F:
     """When the ctx carries an EgressGuard, wrap a tool closure so the model
     only ever sees sanitized results, and label-bearing arguments it sends
@@ -862,17 +899,30 @@ def _guarded[F: Callable[..., Any]](ctx: InvestigationContext, fn: F) -> F:
         # INBOUND (model → tool): the model reasons over opaque labels, so any
         # label it echoes into an argument must become the real value before
         # the tool queries Elasticsearch / enrichment sources.
+        # The analyst guard has a strict restore for tool arguments that
+        # refuses an unknown label (finding D14). The Oracle guard's
+        # desanitize_obj is strict already.
+        restore = getattr(guard, "desanitize_args", guard.desanitize_obj)
+        if getattr(fn, "__name__", "") in EGRESS_TOOLS:
+            # The web search and the page fetch send their argument outside
+            # the network. A label stays a label, and the tool removes it, so
+            # the restore never turns it back into the internal name that the
+            # model never saw (finding P7 of review 3). A HOST label of a
+            # public dotted name, such as the http.hostname of an outbound
+            # request, is the indicator that the search is for, so it is
+            # restored.
+            restore = getattr(guard, "restore_public_names", None) or (lambda value: value)
+
         try:
-            real_args = tuple(guard.desanitize_obj(a) for a in args)
-            real_kwargs = {k: guard.desanitize_obj(v) for k, v in kwargs.items()}
+            real_args = tuple(restore(a) for a in args)
+            real_kwargs = {k: restore(v) for k, v in kwargs.items()}
         except OracleUnknownLabelError as exc:
             # The Oracle tool guard refuses a hallucinated label (design §3): the
             # model named an identifier no case allocated. Do NOT run the query
             # against a literal placeholder — a silent empty result reads as "no
             # data" and drives a confidently wrong adjudication. Hand back a
             # structured, self-correcting tool error instead of executing. The
-            # analyst EgressGuard never raises this, so this arm is inert on the
-            # analyst path.
+            # analyst EgressGuard raises it from desanitize_args too.
             return exc.tool_error()
         result = await fn(*real_args, **real_kwargs)
         # OUTBOUND (tool → model): the result is the egress payload — redact it
@@ -883,6 +933,44 @@ def _guarded[F: Callable[..., Any]](ctx: InvestigationContext, fn: F) -> F:
         return guard.sanitize_obj(result, tool_name=getattr(fn, "__name__", None))
 
     return cast("F", _wrapped)
+
+
+# The envelope of every chat tool result (plan 2026-12-15, decision 17). A tool
+# result is data: a record title, an alert payload or a hunt finding can hold
+# text that reads as an order. The chat prompts tell the model that the "data"
+# field never gives an instruction (soc_ai.agent.chat_agent.CHAT_UNTRUSTED_RULE).
+# The chat engine unwraps the envelope before the grounding check reads a
+# result (soc_ai.webui.chat_turn._tool_returns), so a grounded answer stays
+# grounded. The envelope is defence in depth: the gate of the proposal tools,
+# which reads the operator's own words only, is the guarantee.
+UNTRUSTED_KEY = "untrusted"
+UNTRUSTED_DATA_KEY = "data"
+
+
+def untrusted(value: Any) -> dict[str, Any]:
+    """``value`` in the envelope of a chat tool result."""
+    return {UNTRUSTED_KEY: True, UNTRUSTED_DATA_KEY: value}
+
+
+def unwrap_untrusted(value: Any) -> Any:
+    """The data of an envelope from :func:`untrusted`, or ``value`` as it is."""
+    if (
+        isinstance(value, dict)
+        and value.get(UNTRUSTED_KEY) is True
+        and set(value) == {UNTRUSTED_KEY, UNTRUSTED_DATA_KEY}
+    ):
+        return value[UNTRUSTED_DATA_KEY]
+    return value
+
+
+def untrusted_result[F: Callable[..., Any]](fn: F) -> F:
+    """Wrap an async tool closure so its result arrives in the envelope."""
+
+    @functools.wraps(fn)
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        return untrusted(await fn(*args, **kwargs))
+
+    return cast("F", wrapper)
 
 
 def _in_role(tool_name: str, role: Role) -> bool:
@@ -1176,9 +1264,15 @@ def register_read_tools(  # noqa: PLR0915 - tool registrations are inherently lo
         # on the ctx (the default), _guarded returns fn unchanged and this is
         # exactly agent.tool_plain(fn). The cast mirrors _guarded's: tool_plain
         # hands back the (wrapped) function it was given.
-        return cast(
-            "F", agent.tool_plain(defer_loading=deferred)(_progress(ctx, _guarded(ctx, fn)))
-        )
+        # The chat role marks each result as data (untrusted_result). The
+        # envelope goes on AFTER the guard: the guard must see the raw result
+        # shape, because its re-key of a known tool envelope (t_field_values,
+        # t_host_dossier, an OQL groupby) reads the top-level keys. Inside the
+        # envelope it found no "field" key, learned nothing, and the names of
+        # the result went to a cloud model in clear.
+        guarded = _guarded(ctx, _ledgered(ctx, fn))
+        inner = untrusted_result(guarded) if role == "chat" else guarded
+        return cast("F", agent.tool_plain(defer_loading=deferred)(_progress(ctx, inner)))
 
     async def t_query_events_oql(
         query: str,
@@ -1473,10 +1567,21 @@ def register_read_tools(  # noqa: PLR0915 - tool registrations are inherently lo
                 elastic=ctx.elastic,
                 settings=ctx.settings,
                 include_synth=ctx.include_synth,
+                # The lookup searches a window around the time of the alert.
+                # The model can name any document, and an older one than the
+                # windows reach, so the time is a hint (review 2026-12-12).
+                at=ctx.default_time_anchor,
+                hint=True,
             )
         except Exception as e:
             _LOGGER.warning("t_get_event_raw failed: %s", e)
             return _tool_error(e)
+        if raw != {"error": NOT_FOUND, "event_id": event_id}:
+            # The _source holds no id of its own, so a citation of the document
+            # resolved against nothing. The query asked for this one id, and
+            # the grid returned the document. The id comes last: a field with
+            # the same name in the document never replaces it.
+            raw = {**raw, "_id": event_id}
         return _clamp_tool_result(raw)
 
     @_register
@@ -2108,7 +2213,11 @@ def register_read_tools(  # noqa: PLR0915 - tool registrations are inherently lo
             try:
                 sfx, hosts = await _egress_tool_idents(ctx)
                 result = await web_search(
-                    query, settings=ctx.settings, suffixes=sfx, extra_hosts=hosts
+                    query,
+                    settings=ctx.settings,
+                    suffixes=sfx,
+                    extra_hosts=hosts,
+                    known=_egress_known_values(ctx),
                 )
             except Exception as e:
                 _LOGGER.warning("t_web_search failed: %s", e)
@@ -2137,7 +2246,11 @@ def register_read_tools(  # noqa: PLR0915 - tool registrations are inherently lo
             try:
                 sfx, hosts = await _egress_tool_idents(ctx)
                 result = await crawl_page(
-                    url, settings=ctx.settings, suffixes=sfx, extra_hosts=hosts
+                    url,
+                    settings=ctx.settings,
+                    suffixes=sfx,
+                    extra_hosts=hosts,
+                    known=_egress_known_values(ctx),
                 )
             except Exception as e:
                 _LOGGER.warning("t_crawl_page failed: %s", e)
@@ -2165,6 +2278,9 @@ def register_read_tools(  # noqa: PLR0915 - tool registrations are inherently lo
                     settings=ctx.settings,
                     alert_id=alert_id,
                     max_results=max_results,
+                    # The model can name another alert, so the time is a hint.
+                    at=ctx.default_time_anchor,
+                    hint=True,
                 )
             except Exception as e:
                 _LOGGER.warning("t_get_playbooks failed: %s", e)

@@ -17,14 +17,13 @@ import { HostFacts, HostUnknowns, RoleDeclare } from '../components/HostFacts';
 import { HostThreatStrip, threatsFor, useThreats } from '../components/ConfirmedThreats';
 import { HostCampaigns } from '../components/campaign/HostCampaigns';
 import { HostHero } from '../components/HostHero';
-import { WindowSegment } from '../components/ui/WindowSegment';
+import { TimeRangeFilter } from '../components/TimeRangeFilter';
 import {
   HostInvestigations,
   investigationsHref,
   useHostInvestigations,
-  windowSince,
 } from '../components/HostInvestigations';
-import { HostKpis, windowWords } from '../components/HostKpis';
+import { HostKpis } from '../components/HostKpis';
 import { Panel, PanelHeader } from '../components/Panel';
 import {
   EmptyState,
@@ -45,18 +44,19 @@ import {
   getMachine,
   getMe,
   getObservations,
+  getSweepHealth,
   isNotFound,
   resolveMachine,
   startDossierRefresh,
 } from '../lib/api';
 import { useChatScope } from '../lib/chatScope';
+import { useDemo } from '../lib/demo';
 import { cn } from '../lib/cn';
 import { activityState, quietWindow } from '../lib/hostActivity';
 import { HostQuietWindow } from '../components/HostQuietWindow';
 import { isMachineKey, isResolved, newerStamp, portsView, relativeAge, roleVocabulary } from '../lib/hostDossier';
 import {
   LEADS_READ_FAILED_LINE,
-  VERDICT_DAYS,
   alertVerdicts,
   behaviorOf,
   investigationCountLine,
@@ -64,7 +64,6 @@ import {
   leadLines,
   noWorkLine,
   verdictLines,
-  verdictWindow,
   windowEventsOf,
   type ReadState,
   type SituationLine,
@@ -73,17 +72,18 @@ import { listUrlToReturnTo, machineHref, type HostsLocationState } from '../lib/
 import { isIpKey } from '../lib/ip';
 import { plural } from '../lib/plural';
 import { SHOWN_ERRORS, sweepErrorList, sweepFailureSentence } from '../lib/sweepErrors';
-import { rangeToSinceUntil } from '../lib/timeRange';
+import { useHostWindow } from '../lib/useHostWindow';
 import { UtcTime } from '../components/UtcTime';
 import type {
   Dossier,
   DossierRefreshStatus,
   HostActivity,
-  HostActivityRange,
   MachineDetail,
+  SweepHealth,
 } from '../lib/types';
 import { entityHref } from '../lib/entityPath';
 import { useAsync } from '../lib/useAsync';
+import { useChatActionRefresh } from '../lib/chatActions';
 import { useTabTitle } from '../lib/useTabTitle';
 import { useOptionalShell } from '../shell/ShellContext';
 import { BehaviouralProfile } from '../components/BehaviouralProfile';
@@ -117,33 +117,11 @@ const HOST_LEAD_LIMIT = 200;
 // sweep's raw failure strings; the projection is the CLOSED four-field record
 // (running / degraded / last_run / error count) the backend serves to any
 // authenticated caller, so the never-seen panel below can stop describing a
-// dead sweep as a sensor that looked. Fetched here rather than through
-// lib/api.ts deliberately: lib/ belongs to an in-flight branch, and this moves
-// there when it frees up (the sweepErrors.ts precedent — Hosts carries the same
-// copy for the same reason). No login redirect on a failure either: a failed
-// read leaves the sweep 'unreadable', and every other request on this page
-// still goes through lib/api's own expiry handoff.
+// dead sweep as a sensor that looked. The read is getSweepHealth in lib/api.ts.
+// No login redirect on a failure either: a failed read leaves the sweep
+// 'unreadable', and every other request on this page still goes through the
+// expiry handoff of lib/api.
 // ---------------------------------------------------------------------------
-
-interface SweepHealth {
-  running: boolean;
-  degraded: boolean;
-  last_run: string | null;
-  error_count: number;
-}
-
-async function getSweepHealth(): Promise<SweepHealth> {
-  const token = import.meta.env.VITE_API_TOKEN as string | undefined;
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch('/api/v1/dossiers/sweep-health', {
-    credentials: 'include',
-    signal: AbortSignal.timeout(20_000),
-    headers,
-  });
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-  return (await res.json()) as SweepHealth;
-}
 
 /** One shape for BOTH status reads, so the panel keys off what is known rather
  *  than which route this caller was allowed to ask. `errors` is the admin
@@ -282,9 +260,10 @@ export function newestActivity(volume: { ts: string; events: number }[] | undefi
 export function HostDetail() {
   const { key: rawParam = '' } = useParams();
   const param = rawParam.trim();
+  const demo = useDemo();
   const navigate = useNavigate();
   const location = useLocation();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
   // Deep-link target: the conflicts queue and the reconsider notifications
   // point at one field; landing with no sign of which was meant is the same as
   // not linking at all.
@@ -366,6 +345,9 @@ export function HostDetail() {
   }, [param, mode]);
   const current = read.data && read.data.param === param ? read.data : null;
   const { loading, error, refetch, lastUpdated } = read;
+  // A press, an undo or a discard of a chat card changes this record. The
+  // page reads it again, as the lists do (dogfood 2026-12-15, F11).
+  useChatActionRefresh(refetch);
   const data = current?.dossier ?? null;
   const machine = current?.machine ?? null;
   const moved = current?.moved ?? null;
@@ -394,25 +376,27 @@ export function HostDetail() {
   // poll here is a repeated multi-aggregation grid query per open tab.
   // The window lives in the URL, so a reload and a shared link keep it
   // (dogfood 2026-10-19, R4-D17). 24h is the default and leaves no parameter.
-  const range: HostActivityRange = searchParams.get('range') === '7d' ? '7d' : '24h';
-  const setRange = (next: HostActivityRange) => {
-    const params = new URLSearchParams(searchParams);
-    if (next === '24h') params.delete('range');
-    else params.set('range', next);
-    setSearchParams(params, { replace: true, state: location.state });
-  };
+  // The page takes the time filter of the console: 24 hours, 7 days, 30
+  // days and a custom window (bulk plan, decision 45; lane D2). A change of
+  // the window keeps the router state of the entry, so the crumb holds.
+  const page = useHostWindow();
+  const win = page.window;
   // The response carries the window it was asked for, so a panel is always
   // labelled with the window its data actually describes — not the one just
-  // clicked while the request is still in flight.
+  // clicked while the request is still in flight. Each read takes the bounds
+  // of the window at the call.
   const activity = useAsync(
     () =>
       ip
-        ? getHostActivity(ip, range).then((payload) => ({ payload, range }))
+        ? getHostActivity(ip, win.range === '7d' ? '7d' : '24h', win.query()).then((payload) => ({
+            payload,
+            win,
+          }))
         : Promise.resolve(null),
-    [ip, range],
+    [ip, win.key],
   );
   const shown = activity.data?.payload ?? null;
-  const shownRange = activity.data?.range ?? range;
+  const shownWin = activity.data?.win ?? win;
   const state = activityState(shown, activity.error);
 
   // The recorded grid gaps of the window. The Connections rate leaves out
@@ -420,8 +404,8 @@ export function HostDetail() {
   // The gap strip of the page shows the same read, and it polls at the pace
   // of the strip (host page speed, 2026-11-24).
   const windowGaps = useAsync(
-    () => getGridGaps(rangeToSinceUntil(shownRange)),
-    [shownRange],
+    () => getGridGaps(shownWin.query()),
+    [shownWin.key],
     { refetchInterval: GRID_GAPS_REFETCH_MS },
   );
 
@@ -461,8 +445,8 @@ export function HostDetail() {
   // machine, before its row limit. The page read the newest 50 leads of the
   // estate and kept the ones on this host, so an older host lead never
   // reached the hero (2026-10-14). The count is the true total of the open
-  // leads, and each line states its scope in words: the 24h and 7d buttons
-  // do not change these lines.
+  // leads, and each line states its scope in words: the time filter does
+  // not change these lines.
   const situationKey = dossier?.found ? ip : '';
   const leadsRead = useAsync(
     () =>
@@ -495,17 +479,18 @@ export function HostDetail() {
   // The verdict lines and the Alerts card read the observations of the page
   // window (dogfood 2026-11-17, AB1). The lead lines keep their own scope:
   // an open lead is work that waits, whatever its age.
-  const verdictScope = verdictWindow(range);
+  const verdictScope = { days: win.days, scope: win.label };
   const observationsRead = useAsync(
     () =>
       situationKey
-        ? getObservations(situationKey, verdictScope.days).then((res) => ({
+        ? getObservations(situationKey, win.days, win.query()).then((res) => ({
             key: situationKey,
-            days: verdictScope.days,
+            days: win.days,
+            win,
             rows: res.observations,
           }))
         : Promise.resolve(null),
-    [situationKey, verdictScope.days],
+    [situationKey, win.key],
     { refetchInterval: 300_000 },
   );
   const hostLeads = leadsRead.data && leadsRead.data.key === situationKey ? leadsRead.data.rows : [];
@@ -520,12 +505,14 @@ export function HostDetail() {
   const observationsShared: ObservationsRead = {
     data:
       observationsRead.data && observationsRead.data.key === situationKey
-        ? { days: observationsRead.data.days, observations: observationsRead.data.rows }
+        ? { days: observationsRead.data.days, observations: observationsRead.data.rows, win: observationsRead.data.win }
         : null,
     error: observationsRead.error,
   };
-  const hostObservationsScope =
-    observationsRead.data?.days === VERDICT_DAYS ? verdictWindow('7d').scope : verdictWindow('24h').scope;
+  const hostObservationsScope = observationsRead.data?.win.label ?? win.label;
+  // The observations of the window on screen answer for the window of the page.
+  const observationsOfWindow =
+    observationsRead.data?.key === situationKey && observationsRead.data.win.key === win.key;
   const verdictCount = alertVerdicts(hostObservations).length;
   // A window with an alert verdict on this host is not empty, even when the
   // grid read holds nothing (system-19).
@@ -533,12 +520,12 @@ export function HostDetail() {
   // Whether the machine behaves as usual in the window of the page. The line
   // states no result while the read of the observations is in work. The live
   // read of another window does not count (walk O3).
-  const windowActivity = activity.data && activity.data.range === range ? activity.data.payload : null;
+  const windowActivity = activity.data && activity.data.win.key === win.key ? activity.data.payload : null;
   const behavior = behaviorOf(
     hostObservations,
     dossier?.profile,
     verdictScope.scope,
-    observationsRead.data?.key === situationKey && observationsRead.data.days === verdictScope.days,
+    observationsOfWindow,
     observationsRead.error !== null,
     windowEventsOf(windowActivity, activity.error === null),
   );
@@ -565,7 +552,7 @@ export function HostDetail() {
   // The Investigations block counts and lists the investigations whose event
   // falls in the page window (dogfood 2026-11-17, AB1). The hero line above
   // keeps the read of all time and says so.
-  const windowInvestigations = useHostInvestigations(investigationKey, shownRange);
+  const windowInvestigations = useHostInvestigations(investigationKey, shownWin);
   // A quiet window with no investigation and no observation is one line.
   // Three bordered strips each said "nothing" under a Work part that said it
   // too (walk 2026-12-06, objects-w13). Each read must have answered for the
@@ -574,7 +561,7 @@ export function HostDetail() {
   const windowList =
     windowInvestigations.data &&
     windowInvestigations.data.key === investigationKey &&
-    windowInvestigations.data.range === shownRange
+    windowInvestigations.data.windowKey === shownWin.key
       ? windowInvestigations.data.list
       : null;
   const nothingElse =
@@ -582,23 +569,23 @@ export function HostDetail() {
     windowList !== null &&
     windowList.total === 0 &&
     observationsShared.data !== null &&
-    observationsShared.data.days === verdictScope.days &&
+    observationsOfWindow &&
     observationsShared.data.observations.length === 0;
   // The confirmed threats of this host in the page window: the same route
   // and the same row the Dashboard panel lists for it. The strip under the
   // header shows nothing when the host has no row. It read 30 days under a
   // 24h toggle (dogfood 2026-11-17, AB1).
-  const threatsKey = `host|${shownRange}|${investigationKey}`;
+  const threatsKey = `host|${shownWin.key}|${investigationKey}`;
   const hostThreats = useThreats(
     threatsKey,
-    () => (investigationKey ? { since: windowSince(shownRange), host: investigationKey } : null),
+    () => (investigationKey ? { ...shownWin.query(), host: investigationKey } : null),
     300_000,
   );
   const investigationList =
     investigations.data && investigations.data.key === investigationKey ? investigations.data.list : null;
   const investigationsTo = investigationsHref(investigationKey, hostname ?? ip);
   const situation: SituationLine[] = [
-    ...leadLines(hostLeads, hostLeadTotal),
+    ...leadLines(hostLeads, hostLeadTotal, demo),
     ...verdictLines(hostObservations, Date.now(), hostObservationsScope),
     ...(investigationList
       ? investigationLines(
@@ -633,8 +620,7 @@ export function HostDetail() {
   // failed read, and the row then claimed that nothing was on record.
   const readState = (settled: boolean, error: Error | null): ReadState =>
     settled ? 'read' : error ? 'failed' : 'loading';
-  const observationsSettled =
-    observationsRead.data?.key === situationKey && observationsRead.data.days === verdictScope.days;
+  const observationsSettled = observationsOfWindow;
   const noWork = noWorkLine({
     leads: readState(leadsRead.data?.key === situationKey, leadsRead.error),
     investigations: readState(investigationList !== null, investigations.error),
@@ -923,7 +909,11 @@ export function HostDetail() {
         <div className="flex-1" />
         {showActivityControls && (
           <div data-testid="host-back-row-controls" className="-my-1.5 flex items-center gap-3">
-            <WindowSegment range={range} onChange={setRange} />
+            {/* The time filter of the console (decision 45). It scopes the
+                activity, the alerts, the investigations, the observations
+                and the threats of the page. The facts and the profile state
+                the machine now. */}
+            <TimeRangeFilter {...page.filterProps} />
             <Button
               onClick={() => {
                 // BOTH halves of the page. This re-read the activity charts
@@ -1341,9 +1331,9 @@ export function HostDetail() {
             <HostThreatStrip
               read={hostThreats}
               readKey={threatsKey}
-              windowLabel={`last ${windowWords(shownRange)}`}
+              windowLabel={shownWin.label}
             />
-            <GridGapStrip range={shownRange} className="mb-3" read={windowGaps} />
+            <GridGapStrip range={shownWin.range} custom={shownWin.custom} className="mb-3" read={windowGaps} />
 
             {/* The picture follows the header (design refresh 2026-11-22): the
                 peers of the machine and its volume, with a mark for each
@@ -1356,9 +1346,9 @@ export function HostDetail() {
               <div className={cn('mb-3 grid grid-cols-1 gap-3', servicesView(dossier).services != null && 'lg:grid-cols-4')}>
                 <HostQuietWindow
                   ip={dossier.ip}
-                  range={shownRange}
+                  win={shownWin}
                   lastSeen={newerStamp(machine?.last_seen, dossier.last_seen)}
-                  onShowWeek={() => setRange('7d')}
+                  onShowWeek={() => page.set('7d')}
                   beside={servicesView(dossier).services != null}
                   nothingElse={nothingElse}
                 />
@@ -1372,7 +1362,7 @@ export function HostDetail() {
                   servicesWindowDays={dossier.profile?.[0]?.window_days}
                   activity={shown}
                   state={state}
-                  range={shownRange}
+                  win={shownWin}
                 />}
               </div>
             ) : (
@@ -1382,7 +1372,7 @@ export function HostDetail() {
                 state={state}
                 error={activity.error}
                 loading={activity.loading}
-                range={shownRange}
+                win={shownWin}
                 onRetry={activity.refetch}
                 departures={behavior.departures}
                 noAgent={machine ? !machine.agent : false}
@@ -1402,7 +1392,7 @@ export function HostDetail() {
               servicesWindowDays={dossier.profile?.[0]?.window_days}
               activity={shown}
               state={state}
-              range={shownRange}
+              win={shownWin}
               alertVerdicts={verdictCount}
               gaps={windowGaps.data?.gaps ?? undefined}
             />}
@@ -1439,6 +1429,7 @@ export function HostDetail() {
                     entityKey={ip}
                     className="mb-3"
                     days={verdictScope.days}
+                    win={win}
                     read={observationsShared}
                   />
                 )}

@@ -103,7 +103,8 @@ describe('staleHuntSentence', () => {
       'The hunt ran 17 days ago. 2 observations are newer than the hunt. Hunt again to read them.',
     );
     expect(staleHuntSentence(hunt, [obs[0]], NOW)).toBe(
-      'The hunt ran 17 days ago. 1 observation is newer than the hunt. Hunt again to read them.',
+      // Final review F15: "it" for one observation.
+      'The hunt ran 17 days ago. 1 observation is newer than the hunt. Hunt again to read it.',
     );
   });
 
@@ -472,6 +473,10 @@ describe('leadWaitSentence', () => {
     );
     expect(leadWaitSentence({ state: 'new', queued: true })).toBe(
       'The lead waits on auto-hunt. Its hunt starts within a minute.',
+    );
+    // The demo starts no hunt, so it promises none.
+    expect(leadWaitSentence({ state: 'new', queued: true, demo: true })).toBe(
+      'The lead waits on auto-hunt. The demo starts no hunt.',
     );
     expect(leadWaitSentence({ state: 'in_progress' })).toBe('The lead waits on the hunt.');
     expect(leadWaitSentence({ state: 'hunted' })).toBe(

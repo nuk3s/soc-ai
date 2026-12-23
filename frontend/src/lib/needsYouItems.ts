@@ -14,8 +14,22 @@
 // 30 investigations of 134 days (dogfood 2026-11-17, a09).
 // ---------------------------------------------------------------------------
 
-import type { LeadObservation, NeedsYouItem, NeedsYouItemType } from './api';
+import {
+  getNeedsYouItems,
+  type ListWindowOpts,
+  type NeedsYouAutoAckFailed,
+  type NeedsYouCountKey,
+  type NeedsYouItems,
+  type NeedsYouOlder,
+  type NeedsYouRuleFacts,
+  type LeadObservation,
+  withListWindow,
+  type NeedsYouItem,
+  type NeedsYouItemType,
+} from './api';
+import type { BulkTarget, Verb } from './bulkApi';
 import { kindLabel } from './kinds';
+import { EVIDENCE_WEAK } from './tooltips';
 import { utcStamp } from './timeRange';
 
 /** The most items the server sends. */
@@ -91,6 +105,27 @@ export const NEEDS_YOU_SCOPE_STEPS: readonly string[] = [
 /** The order of the list in one text. */
 export const NEEDS_YOU_SCOPE = NEEDS_YOU_SCOPE_STEPS.join(' ');
 
+/** The tag of an investigation row beyond its authorization, and its hover
+ *  (review 2 B4). The row showed no tag, and only its hidden detail named the
+ *  fact. */
+export const BEYOND_AUTHORIZATION_TAG = 'Beyond the authorization';
+export function beyondAuthorizationTitle(label: string): string {
+  return `This investigation is beyond the authorization of ${label}. The authorization does not cover it.`;
+}
+
+/** The neutral tag of an investigation row inside its authorization, as
+ *  Alerts shows it, and its hover (review 2 B4). */
+export const AUTHORIZED_TAG = 'Authorized';
+export function authorizedTitle(label: string): string {
+  return `The authorization of ${label} covers this investigation.`;
+}
+
+/** The type filter in the header sentence: "8 of 20 items, of the type
+ *  investigation." */
+export function needsYouTypeWords(t: NeedsYouItemType): string {
+  return `of the type ${t === 'alerts' ? 'alert group' : needsYouTypeLabel(t).toLowerCase()}`;
+}
+
 export function needsYouTypeLabel(t: NeedsYouItemType): string {
   return NEEDS_YOU_TYPE_LABEL[t] ?? String(t);
 }
@@ -105,6 +140,22 @@ export function needsYouTotalWords(n: number, floor = false): string {
   if (floor && n === 0) return 'soc-ai could not count what needs you.';
   const words = n === 1 ? '1 decision waits on you.' : `${n.toLocaleString()} decisions wait on you.`;
   return floor ? `At least ${words}` : words;
+}
+
+/** "36 threat decisions and at least 106 housekeeping decisions wait on
+ *  you." The header states both parts when both hold items. It stated the
+ *  sum only, and the parts stood in the count block (dogfood 2026-12-16). */
+export function needsYouHeaderWords(
+  threat: number,
+  housekeeping: number,
+  floors: { threat?: boolean; housekeeping?: boolean } = {},
+): string {
+  const part = (count: number, floor: boolean | undefined, one: string, many: string) =>
+    `${floor ? 'at least ' : ''}${count.toLocaleString()} ${count === 1 ? one : many}`;
+  const words =
+    `${part(threat, floors.threat, 'threat decision', 'threat decisions')} and ` +
+    `${part(housekeeping, floors.housekeeping, 'housekeeping decision', 'housekeeping decisions')} wait on you.`;
+  return words[0].toUpperCase() + words.slice(1);
 }
 
 const UNREAD_WORDS: Record<NeedsYouItemType, string> = {
@@ -234,6 +285,19 @@ export const NEEDS_YOU_SINGLE_AGE: Record<NeedsYouAge, string> = {
   older: 'soc-ai holds no event of the last 7 days for these items.',
 };
 
+/** The sentence of a part with one age group under the window of the page.
+ *  A window of 7 days or less names its own span: in the 24 hour window the
+ *  heading read "Each item has an event in the last 7 days." (recheck of
+ *  round 2, WALK-21). */
+export function needsYouSingleAgeWords(age: NeedsYouAge, range: string): string {
+  const m = /^(\d+)([mhd])$/.exec(range);
+  if (age === 'week' && m) {
+    const ms = Number(m[1]) * (m[2] === 'm' ? 60_000 : m[2] === 'h' ? 3_600_000 : 86_400_000);
+    if (ms <= 7 * 86_400_000) return `Each item has an event ${needsYouWindowWords(range)}.`;
+  }
+  return NEEDS_YOU_SINGLE_AGE[age];
+}
+
 const PARTS: readonly NeedsYouPart[] = ['threat', 'housekeeping'];
 const AGES: readonly NeedsYouAge[] = ['week', 'older'];
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -360,8 +424,16 @@ export function needsYouEventWords(eventAt: string | null | undefined): string {
  *  it "Event", and its sentence named an earlier event time (walk 4
  *  2026-12-07, decide-y5). */
 export const CAMPAIGN_TIME_LABEL = 'Last activity';
+
+/** The label of the time of a lead row: the newest sighting of its
+ *  observations, the time that the window of the page reads. The row showed
+ *  the wait from a reopen beside an unnamed time, and a lead of "older than
+ *  30 days" read "Waits for 7 minutes" (dogfood 2026-12-16). */
+export const LEAD_TIME_LABEL = 'Newest observation';
+
 export function needsYouTimeWords(item: { type: string; eventAt?: string | null }): string {
   if (item.type === 'campaign' && item.eventAt) return `${CAMPAIGN_TIME_LABEL} ${utcStamp(item.eventAt)}`;
+  if (item.type === 'lead' && item.eventAt) return `${LEAD_TIME_LABEL} ${utcStamp(item.eventAt)}`;
   return needsYouEventWords(item.eventAt);
 }
 
@@ -376,8 +448,11 @@ export function needsYouShowsImpact(item: Pick<NeedsYouItem, 'verdict'>): boolea
 
 /** "471 investigations: 470 with checked evidence, 1 with weak evidence". The first
  *  number is `count` of the server. A group with none is not named. */
-export function ruleCountWords(item: Pick<NeedsYouItem, 'count' | 'confident' | 'weak'>): string {
+export function ruleCountWords(item: Pick<NeedsYouItem, 'count' | 'confident' | 'weak' | 'heldAlerts'>): string {
   const count = item.count ?? 0;
+  const held = item.heldAlerts ?? 0;
+  // A rule can wait for its held alerts alone.
+  if (count === 0 && held > 0) return nn(held, 'held alert', 'held alerts');
   const head = count === 1 ? '1 investigation' : `${count.toLocaleString()} investigations`;
   const parts: string[] = [];
   if ((item.confident ?? 0) > 0) parts.push(`${(item.confident ?? 0).toLocaleString()} with checked evidence`);
@@ -467,4 +542,223 @@ export function leadFormedWords(
   const labels = [...new Set(observations.map((o) => kindLabel(o.kind, o.kind_label)))];
   const list = labels.length <= 1 ? (labels[0] ?? '') : `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]}`;
   return `Formed from ${n} observation${n === 1 ? '' : 's'}: ${list}.`;
+}
+
+// ---------------------------------------------------------------------------
+// The filter of the page (bulk plan, decisions 45 and 46).
+//
+// GET /needs-you/items takes the window of the page, the reason chips of the
+// rule section, a type, a page and the archive. `matching` and
+// `counts_by_type` count the items under the filter, and `total` stays the
+// whole queue. The page states both: "30 of 137 items, older than 30 days."
+// ---------------------------------------------------------------------------
+
+/** The keys of `counts_by_type`, the facts of the rule section and the line
+ *  of the old items. lib/api.ts holds the types. */
+export type { NeedsYouAutoAckFailed, NeedsYouCountKey, NeedsYouOlder, NeedsYouRuleFacts } from './api';
+
+/** `GET /needs-you/items` with the filter of the page. */
+export type NeedsYouList = NeedsYouItems;
+
+/** The query of one read of the list: the window and the filters of the page. */
+export type NeedsYouListQuery = ListWindowOpts;
+
+/** The path of one read of the list. Each part of the query that is empty
+ *  stays out, so a read with no filter is the read of an older console. */
+export function needsYouListPath(q: NeedsYouListQuery = {}): string {
+  return withListWindow('/needs-you/items', q);
+}
+
+/** One read of the list under the filter of the page, through
+ *  `getNeedsYouItems` of lib/api.ts: the read of every other surface. A read
+ *  with no filter sends no options, so it is the read of an older console. */
+export function getNeedsYouList(q: NeedsYouListQuery = {}): Promise<NeedsYouList> {
+  const any =
+    q.since || q.until || q.archived || q.reason?.length || q.type?.length || q.limit != null || q.offset;
+  return any ? getNeedsYouItems(q) : getNeedsYouItems();
+}
+
+/** The key of `counts_by_type` for a type of the list: `alerts` is `alert_group`. */
+export function needsYouCountKey(type: NeedsYouItemType): NeedsYouCountKey {
+  return type === 'alerts' ? 'alert_group' : type;
+}
+
+/** The reason chips of the rule section, in their order. `weak` is the group
+ *  of weak evidence. */
+export const RULE_REASON_CHIPS: ReadonlyArray<{ value: string; label: string; title?: string }> = [
+  { value: 'high_stakes', label: 'High or critical' },
+  { value: 'auto_ack_failed', label: 'Automatic acknowledge failed' },
+  { value: 'weak', label: 'Weak evidence', title: EVIDENCE_WEAK },
+  { value: 'auto_ack_off', label: 'Automatic acknowledge off' },
+];
+
+/** The words of a reason chip value, for the header sentence. */
+export function ruleReasonLabel(value: string): string {
+  return RULE_REASON_CHIPS.find((c) => c.value === value)?.label ?? value;
+}
+
+const n = (v: number) => v.toLocaleString('en-US');
+const nn = (v: number, one: string, many: string) => `${n(v)} ${v === 1 ? one : many}`;
+
+/** The window of the page in words, for the header: "older than 30 days",
+ *  "in the last 7 days", or "from 2026-11-01 00:00 UTC to ...". Empty for all
+ *  time. */
+export function needsYouWindowWords(range: string, custom?: { from: string; to: string } | null): string {
+  if (range === 'all' || !range) return '';
+  if (range === 'custom') {
+    return custom ? `from ${utcStamp(custom.from)} to ${utcStamp(custom.to)}` : '';
+  }
+  const older = /^older:(\d+)([mhd])$/.exec(range);
+  const m = older ?? /^(\d+)([mhd])$/.exec(range);
+  if (!m) return range;
+  const count = Number(m[1]);
+  const unit = m[2] === 'm' ? 'minute' : m[2] === 'h' ? 'hour' : 'day';
+  const span = `${count} ${unit}${count === 1 ? '' : 's'}`;
+  return older ? `older than ${span}` : `in the last ${span}`;
+}
+
+/** The header under a filter: "30 of 137 items, older than 30 days." With a
+ *  type that soc-ai could not read, both numbers are floors: "At least 9 of
+ *  at least 106 items, older than 30 days." */
+export function needsYouFilterSentence(matching: number, total: number, scope: string, floor = false): string {
+  const head = floor
+    ? `At least ${n(matching)} of at least ${nn(total, 'item', 'items')}`
+    : `${n(matching)} of ${nn(total, 'item', 'items')}`;
+  return scope ? `${head}, ${scope}.` : `${head}.`;
+}
+
+/** The empty list under a time filter or a reason: items can wait outside
+ *  the filter, so the page does not say that nothing waits. */
+export const NEEDS_YOU_FILTER_EMPTY = 'No item matches the filter.';
+/** The control of the empty list under a filter. */
+export const NEEDS_YOU_FILTER_CLEAR = 'Show every item';
+
+/** The old records that the line names under a type filter. */
+function olderCounts(older: NeedsYouOlder, filter: NeedsYouItemType | null) {
+  return {
+    investigations: filter === null || filter === 'investigation' ? older.investigations : 0,
+    falsePositives: filter === null || filter === 'rule' ? older.false_positives : 0,
+  };
+}
+
+/** The control of the line of the old records: "Show it." for one record. */
+export function olderShowWords(
+  older: NeedsYouOlder | null | undefined,
+  filter: NeedsYouItemType | null = null,
+): string {
+  if (!older) return 'Show them.';
+  const { investigations, falsePositives } = olderCounts(older, filter);
+  return investigations + falsePositives === 1 ? 'Show it.' : 'Show them.';
+}
+
+/** The line under the header at all time: "21 investigations and 1,207 open
+ *  false positives are older than 30 days." Null when nothing is older.
+ *  Under a type filter the line names only the part of that type, because
+ *  "Show them." keeps the type: the investigations for Investigations, the
+ *  open false positives for Rules, and nothing for another type. */
+export function olderLineWords(
+  older: NeedsYouOlder | null | undefined,
+  filter: NeedsYouItemType | null = null,
+): string | null {
+  if (!older) return null;
+  const { investigations, falsePositives } = olderCounts(older, filter);
+  const parts = [
+    investigations > 0 ? nn(investigations, 'investigation', 'investigations') : null,
+    falsePositives > 0 ? nn(falsePositives, 'open false positive', 'open false positives') : null,
+  ].filter((p): p is string => p !== null);
+  if (parts.length === 0) return null;
+  const one = parts.length === 1 && (investigations || falsePositives) === 1;
+  return `${parts.join(' and ')} ${one ? 'is' : 'are'} older than ${older.days} days.`;
+}
+
+/** The summary row of the closed rule section: "106 rules, 1,993 open false
+ *  positives. 5 rules hold 56%." The second sentence stands only when more
+ *  rules than the top ones wait. */
+export function ruleSummaryWords(facts: NeedsYouRuleFacts): string {
+  const held = facts.held_alerts ?? 0;
+  const parts = [
+    facts.false_positives > 0 || held === 0
+      ? nn(facts.false_positives, 'open false positive', 'open false positives')
+      : null,
+    held > 0 ? nn(held, 'held alert', 'held alerts') : null,
+  ].filter(Boolean);
+  const head = `${nn(facts.rules, 'rule', 'rules')}, ${parts.join(' and ')}.`;
+  if (facts.rules <= facts.top_rules || facts.top_rules === 0) return head;
+  return `${head} ${nn(facts.top_rules, 'rule holds', 'rules hold')} ${facts.top_share}%.`;
+}
+
+function day(iso: string | null): string {
+  return iso ? utcStamp(iso).slice(0, 10) : '';
+}
+
+/** The banner of the failed automatic acknowledges: "387 automatic
+ *  acknowledges failed from 2026-12-08 to 2026-12-13. The writes to Security
+ *  Onion failed, and nothing tries them again." */
+export function autoAckFailedWords(f: NeedsYouAutoAckFailed): string {
+  const first = day(f.first);
+  const last = day(f.last);
+  const when = !first ? '' : first === last || !last ? ` on ${first}` : ` from ${first} to ${last}`;
+  const them = f.alerts === 1 ? 'it' : 'them';
+  return `${nn(f.alerts, 'automatic acknowledge', 'automatic acknowledges')} failed${when}. soc-ai does not try ${them} again.`;
+}
+
+/** The row button of a rule: "Acknowledge 523 alerts". The row counts the
+ *  false positives of the store, and the grid can hold more open alerts of
+ *  the same machines. The label says "alerts" only for a count of the grid. */
+export function ruleAckLabel(count: number, alertsKnown = true): string {
+  // A count of the store is a count of false positives, as the label of the
+  // bulk bar states it (dogfood 2026-12-16).
+  return alertsKnown
+    ? `Acknowledge ${nn(count, 'alert', 'alerts')}`
+    : `Acknowledge ${nn(count, 'false positive', 'false positives')}`;
+}
+
+/** The alerts that one press of the row button of a rule takes: the count
+ *  of the plan of the server (`acknowledges`). An older server sends none,
+ *  and the row then states the false positives with checked evidence. */
+export function ruleAckCount(item: Pick<NeedsYouItem, 'confident' | 'count' | 'acknowledges'>): number {
+  const sent = item.acknowledges;
+  return typeof sent === 'number' ? sent : (item.confident ?? item.count ?? 0);
+}
+
+/** The line of a row button whose plan takes a count other than its label. */
+export function ruleCountChangedWords(alerts: number): string {
+  return `One press acknowledges ${nn(alerts, 'alert', 'alerts')} in Security Onion. Press again to acknowledge ${alerts === 1 ? 'it' : 'them'}.`;
+}
+
+/** The line under the bulk bar when the selection holds a rule. */
+export const RULE_ALERTS_STAY_OPEN = 'Archive and Dismiss of a rule write nothing to Security Onion. Its alerts stay open there.';
+
+/** The heading of the rule section. */
+export const RULE_SECTION_LABEL = 'Rules with open false positives';
+
+// ---------------------------------------------------------------------------
+// The selection of the page and the bulk bar (bulk plan, decision 19).
+// ---------------------------------------------------------------------------
+
+/** The verbs of the bulk bar of Needs you, in the order of the buttons. */
+export const NEEDS_YOU_BULK_VERBS: readonly Verb[] = ['acknowledge', 'dismiss', 'archive'];
+
+/** The `seen` of a rule row: the window and the reason filter of the page,
+ *  as the rule handler of the server reads it (soc_ai/webui/bulk_handlers/
+ *  rule.py, window_seen). A press on the row then acts on the false
+ *  positives that the row states. */
+export function ruleSeen(query: { since?: string; until?: string }, reasons: readonly string[] = []): string {
+  return ['w', query.since ?? '', query.until ?? '', reasons.join(',')].join('|').slice(0, 128);
+}
+
+/** The target of one row of the list, or null for a row that no bulk verb
+ *  takes: the one item of the alert groups names no group. A rule target is
+ *  the rule name, with the window of the page in `seen`. */
+export function needsYouTarget(item: Pick<NeedsYouItem, 'type' | 'id' | 'title'>, seen: string): BulkTarget | null {
+  switch (item.type) {
+    case 'investigation':
+    case 'lead':
+    case 'campaign':
+      return { type: item.type, id: item.id };
+    case 'rule':
+      return { type: 'rule', id: item.title, seen };
+    default:
+      return null;
+  }
 }

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -109,6 +109,8 @@ class _SecurityOnion:
         # Runs at each create, before the answer: a test reads the store there.
         self.on_create: Any = None
         self.comment_status = 200
+        # The attach raises a transport fault, as a timeout of a slow grid does.
+        self.attach_raises = False
 
     async def request(self, method: str, url: str, **kwargs: Any) -> _Response:
         body = dict(kwargs.get("json") or {})
@@ -124,6 +126,8 @@ class _SecurityOnion:
                 return _Response({"error": "refused"}, self.create_status)
             return _Response({"id": self.case_id} if self.case_id else {})
         if url == "/api/case/events":
+            if self.attach_raises:
+                raise ConnectionError("the attach got no answer")
             return _Response({"count": 1})
         return _Response({})
 
@@ -461,7 +465,6 @@ def test_a_refusal_of_security_onion_leaves_no_decision(client: TestClient) -> N
     _so(client).create_status = 403
     res = _press(client, campaign_id)
     assert (res.status_code, res.json()["detail"]["reason"]) == (502, "security_onion_refused")
-    assert "status 403" in res.json()["detail"]["hint"]
     row = _row(client, campaign_id)
     assert (row.decision, row.case_id) == (None, None)
     rows = _case_rows(client, campaign_id)
@@ -474,6 +477,89 @@ def test_a_refusal_of_security_onion_leaves_no_decision(client: TestClient) -> N
     # The next press runs.
     _so(client).create_status = 200
     assert _press(client, campaign_id).status_code == 200
+
+
+# Review 2026-12-12, round 4: a refused campaign case answered "Security Onion
+# refused the case with the status 403. It answered: {'error': 'refused'}.
+# soc-ai opened no case." The analyst read the status code and the body. The
+# answer now has the words of the action card. The settle record and the audit
+# record keep the raw status and body.
+
+
+def test_a_refused_case_answers_in_the_words_of_the_action_card(client: TestClient) -> None:
+    from soc_ai.tools.write_exec import CAMPAIGN_CASE_TOOL, WriteError, refused_text
+
+    campaign_id = _seed(client)
+    _so(client).create_status = 400
+    res = _press(client, campaign_id)
+    assert (res.status_code, res.json()["detail"]["reason"]) == (502, "security_onion_refused")
+    hint = res.json()["detail"]["hint"]
+    refused = WriteError("open_campaign_case returned 400: x", refused=True)
+    assert hint == refused_text(CAMPAIGN_CASE_TOOL, refused)
+    assert hint == "Security Onion did not open the case. Try to open the case again."
+    assert "400" not in hint
+    assert "refused'" not in hint
+    assert "It answered" not in hint
+
+
+def test_a_forbidden_case_gives_the_step_of_a_cause_that_each_press_meets(
+    client: TestClient,
+) -> None:
+    """Walk 2026-12-13: a 403 repeats on each press, so "Try to open the case
+    again." was no step that can work. The answer names the Status page."""
+    from soc_ai.tools.write_exec import GRID_CHECK
+
+    campaign_id = _seed(client)
+    _so(client).create_status = 403
+    res = _press(client, campaign_id)
+    assert (res.status_code, res.json()["detail"]["reason"]) == (502, "security_onion_refused")
+    assert res.json()["detail"]["hint"] == f"Security Onion did not open the case. {GRID_CHECK}"
+
+
+def test_a_refused_case_keeps_the_raw_answer_in_the_records(client: TestClient) -> None:
+    campaign_id = _seed(client)
+    _so(client).create_status = 403
+    _press(client, campaign_id)
+    failed = _case_rows(client, campaign_id)[-1][1]
+    assert "403" in failed["reason"]
+    assert "refused" in failed["reason"]
+    audit = next(p for k, p, _m in client.app.state.audit.records if k == "campaign_case_failed")
+    assert audit["reason"] == failed["reason"]
+
+
+def test_the_campaign_page_states_the_refusal_in_words(client: TestClient) -> None:
+    """The decision bar and the changes fold read the stored reason too."""
+    campaign_id = _seed(client)
+    _so(client).create_status = 403
+    hint = _press(client, campaign_id).json()["detail"]["hint"]
+    body = _campaign(client, campaign_id)
+    assert body["case"]["state"] == "failed"
+    assert body["case"]["failure"] == hint
+    change = next(c for c in body["changes"] if c["type"] == "case_failed")
+    assert change["detail"]["reason"] == hint
+    # The intent id is a random hex string, so it can hold "403" by chance.
+    words = {k: v for k, v in change["detail"].items() if k != "intentId"}
+    assert "403" not in str(words)
+
+
+def test_an_audit_stop_answers_with_the_text_of_the_action_card(client: TestClient) -> None:
+    from soc_ai.audit.write_health import AUDIT_CHECK
+    from soc_ai.tools.write_exec import audit_stopped_text
+
+    campaign_id = _seed(client)
+    client.app.state.audit.down = {"tool_call"}
+    res = _press(client, campaign_id)
+    assert (res.status_code, res.json()["detail"]["reason"]) == (503, "audit_unavailable")
+    hint = res.json()["detail"]["hint"]
+    assert hint == audit_stopped_text("error")
+    assert AUDIT_CHECK in hint
+    assert "Try again when the grid answers" not in hint
+    # The stored reason keeps its sentence: the record states what happened.
+    assert _case_rows(client, campaign_id)[-1][1]["reason"] == (
+        "soc-ai could not write the audit record of the write, so it made no call."
+    )
+    client.app.state.audit.down = set()
+    assert _campaign(client, campaign_id)["case"]["failure"] == hint
 
 
 def test_a_deployment_whose_writes_cannot_be_audited_writes_nothing(client: TestClient) -> None:
@@ -705,7 +791,11 @@ def test_a_press_with_no_answer_is_pending_and_a_refusal_is_failed(client: TestC
     failed = _campaign(client, campaign_id)
     assert failed["decision"] is None
     assert failed["case"]["state"] == "failed"
-    assert "403" in failed["case"]["failure"]
+    # The failure states the words of the press. The status code stays in the
+    # settle record (review 2026-12-12, round 4).
+    assert failed["case"]["failure"].startswith("Security Onion did not ")
+    assert "403" not in failed["case"]["failure"]
+    assert "403" in _case_rows(client, campaign_id)[-1][1]["reason"]
 
 
 def test_the_rows_the_threats_and_the_link_carry_the_case(client: TestClient) -> None:
@@ -752,3 +842,67 @@ def test_a_new_machine_of_a_campaign_with_a_case_is_a_danger_row(client: TestCli
         c["id"] for c in _campaign(client, campaign_id)["changes"] if c["type"].startswith("case")
     }
     assert not {r["id"] for r in rows} & {f"campaign:{i}" for i in case_ids}
+
+
+# ── The claims of the alerts (cloud review 3, Q6 and Q16c) ─────────────────
+
+
+def _flight(client: TestClient) -> dict[str, bool]:
+    """Each open claim of the ledger, and whether it is in flight."""
+    from soc_ai.store import escalations as esc_svc
+
+    async def work(db: Any) -> dict[str, bool]:
+        now = datetime.now(UTC).replace(tzinfo=None)
+        claims = await esc_svc.open_claims(db, _ALERTS, now=now)
+        return {alert_id: c.in_flight for alert_id, c in claims.items()}
+
+    out: dict[str, bool] = _do(client, work)
+    return out
+
+
+@pytest.mark.parametrize("status", [500, 0])
+def test_a_press_with_no_answer_holds_its_alerts_with_the_title_of_the_case(
+    client: TestClient, status: int
+) -> None:
+    """A 5xx can follow a create that took effect. The claims had no title, so
+    an escalate of an alert found no case link, made no search and opened a
+    second case (audit 2026-12-22, S-escalate-7)."""
+    from soc_ai.store import escalations as esc_svc
+
+    campaign_id = _seed(client)
+    _so(client).create_status = status
+    res = _press(client, campaign_id)
+    assert (res.status_code, res.json()["detail"]["reason"]) == (502, "case_unknown")
+
+    async def work(db: Any) -> list[esc_svc.OpenClaim]:
+        now = datetime.now(UTC).replace(tzinfo=None)
+        return list((await esc_svc.open_claims(db, _ALERTS, now=now)).values())
+
+    title = _case_rows(client, campaign_id)[0][1]["title"]
+    claims = _do(client, work)
+    assert claims, "the press kept no claim"
+    assert {(c.in_flight, c.no_answer, c.no_answer_title) for c in claims} == {(True, True, title)}
+
+    # "Try again": the analyst found no case with the title, so the alerts are
+    # free for the new case.
+    assert client.post(f"/api/v1/campaigns/{campaign_id}/case/retry").status_code == 200
+    assert {c.no_answer for c in _do(client, work)} == {False}
+
+
+def test_an_attach_with_no_answer_keeps_the_claims_in_flight(client: TestClient) -> None:
+    """Each attach raised and can land later. A claim ended now lets the next
+    escalate compare it with a case index that is behind, and open a second
+    case for the alert."""
+    campaign_id = _seed(client)
+    _so(client).attach_raises = True
+    res = _press(client, campaign_id)
+    assert res.status_code == 200, res.text
+    flight = _flight(client)
+    assert flight, "the press kept no claim"
+    assert set(flight.values()) == {True}
+    # Each claim names the case, so a later escalate of the alert names it.
+    from soc_ai.store import escalations as esc_svc
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    claims = _do(client, lambda db: esc_svc.open_claims(db, _ALERTS, now=now))
+    assert None not in {c.no_answer_case_id for c in claims.values()}

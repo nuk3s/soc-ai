@@ -101,3 +101,67 @@ def test_a_long_body_is_cut_on_a_line_with_a_pointer_at_the_full_file(repo: Path
 
 def test_an_unknown_version_still_yields_a_body(repo: Path) -> None:
     assert _body(repo, "3.3.3").strip() == "Release v3.3.3. See CHANGELOG.md."
+
+
+_TRIMMED = """# Changelog
+
+## [2.0.0] - 2026-10-01
+
+Two-oh.
+
+## Older releases
+
+The older sections are in docs/project/changelog-archive.md.
+"""
+
+_ARCHIVE = """# Changelog archive
+
+## [1.9.0] - 2026-09-01
+
+One-nine from the archive.
+
+## [1.8.0] - 2026-08-01
+
+One-eight.
+"""
+
+
+@pytest.fixture
+def archived(repo: Path) -> Path:
+    """Review 1, C5: CHANGELOG.md keeps the newest releases, and the archive the rest."""
+    (repo / "CHANGELOG.md").write_text(_TRIMMED)
+    (repo / "docs" / "project").mkdir(parents=True)
+    (repo / "docs" / "project" / "changelog-archive.md").write_text(_ARCHIVE)
+    return repo
+
+
+def test_an_archived_release_takes_its_section_from_the_archive(archived: Path) -> None:
+    body = _body(archived, "1.9.0")
+
+    assert "One-nine from the archive." in body
+    assert "One-eight" not in body
+    assert "See CHANGELOG.md" not in body
+
+
+def test_the_last_section_of_the_changelog_stops_at_the_older_releases_heading(
+    archived: Path,
+) -> None:
+    body = _body(archived, "2.0.0")
+
+    assert "Two-oh." in body
+    assert "Older releases" not in body
+    assert "changelog-archive" not in body
+
+
+def test_a_cut_archived_body_points_at_the_archive(archived: Path) -> None:
+    (archived / "docs" / "project" / "changelog-archive.md").write_text(
+        "## [1.9.0] - 2026-09-01\n\n"
+        + "".join(f"line {i:04d} of the section\n" for i in range(400))
+    )
+
+    body = _body(archived, "1.9.0", limit=2000)
+
+    last = body.splitlines()[-1]
+    assert last.startswith("_Cut for length.")
+    assert "[changelog-archive.md]" in last
+    assert "https://github.com/acme/soc-ai/blob/v1.9.0/docs/project/changelog-archive.md" in last

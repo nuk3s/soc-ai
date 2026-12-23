@@ -1,7 +1,8 @@
 import { AlertTriangle, X } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  ApiError,
   dismissAction,
   executeAction,
   getActionScope,
@@ -9,23 +10,26 @@ import {
   type ActionScope,
   type ExecuteActionResult,
 } from '../lib/api';
-import { demoBlocked, useDemo } from '../lib/demo';
+import { DEMO_ACTION_NOTE, DEMO_DISMISS_NOTE, DEMO_ESCALATE_RESULT, demoBlocked, useDemo } from '../lib/demo';
 import { dismissScopeNote, useDismissScope } from '../lib/dismissScope';
 import { plainHeadline } from '../lib/headline';
 import { plural } from '../lib/plural';
 import { useToast } from '../lib/toast';
 import type { InvestigationRow, WaitingAction } from '../lib/types';
-import { NO_UNDO } from '../lib/writeWords';
+import { NO_UNDO, failedCauseWords } from '../lib/writeWords';
 import {
   ACK_COUNTING,
   ACK_COUNT_FAILED,
-  ACK_RULE_LABEL,
+  ACK_RULE_WINDOW,
+  ACK_THIS_ALERT,
   ACTION_VERB,
+  AckRuleLabel,
   CasesLine,
   DISMISS_CONFIRM_TEXT,
   FINDING_CASE_COUNTING,
   FINDING_CASE_COUNT_FAILED,
   NO_SECOND_CASE,
+  ackRuleButton,
   confirmLabel,
   writeIconOf,
 } from './ActionCard';
@@ -33,6 +37,7 @@ import { isBacktestReplay } from './BacktestReplayChip';
 import { rationaleWithoutAnyOverride } from './ActionCard';
 import { Button } from './ui/Button';
 import { NavArrow } from './ui/NavArrow';
+import { PressError } from './PressError';
 
 // ---------------------------------------------------------------------------
 // The waiting actions of one row of the pending-action list.
@@ -55,7 +60,57 @@ import { NavArrow } from './ui/NavArrow';
 // The confirm of a Dismiss states when the investigation then leaves Needs
 // you, like the card (lab round 2026-11-22, X13). It reads the answer when
 // it opens: one read per press, never one per row on the list.
+//
+// An Acknowledge asks no question first (bulk-chat round 2, owner decision
+// B). The row shows two buttons that each write at once: "Acknowledge this
+// alert" and "Acknowledge rule · 34 alerts". The count is the scope read of
+// the action, the read that the confirm made before. The row reads it when
+// the row comes into view, so a long list reads the rows on screen only.
 // ---------------------------------------------------------------------------
+
+/** How near the window a row reads its scope, in px. */
+const SEEN_MARGIN = 200;
+
+/** The age of a count after which the pointer or the focus on the rule
+ *  button reads it again, in ms. The label read the count once, when the
+ *  row came into view, and a page that stayed open stated an old count
+ *  (review of the bar 2026-12-19, finding 3). The press also sends the
+ *  count of the label, and the server writes nothing when its plan holds
+ *  another count. */
+export const ACK_COUNT_FRESH_MS = 15_000;
+
+/** The reason of the server for a group ack whose plan holds another count
+ *  than the label stated. The row reads the count again. */
+export const ACK_COUNT_CHANGED = 'ack_count_changed';
+
+/** True once the element came within 200 px of the window. An element that
+ *  is there at mount, and a browser with no IntersectionObserver, read at
+ *  once. */
+function useSeen(ref: RefObject<Element | null>, on: boolean): boolean {
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    if (!on || seen) return;
+    const el = ref.current;
+    const box = el?.getBoundingClientRect();
+    const near = !!box && box.bottom >= -SEEN_MARGIN && box.top <= window.innerHeight + SEEN_MARGIN;
+    if (!el || near || typeof IntersectionObserver === 'undefined') {
+      setSeen(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setSeen(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: `${SEEN_MARGIN}px` },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [on, seen, ref]);
+  return seen;
+}
 
 /** The note on a replay row. The words of the server and the action card. */
 export const REPLAY_ACTION_NOTE = 'Not executable. This investigation is a backtest replay.';
@@ -74,11 +129,6 @@ export const BLOCKED_CASE_LINK = 'Open the investigation';
  *  card of the investigation reads the record and shows the case id as a
  *  link to Security Onion (range walk 2026-11-22, w5). */
 export const RESULT_OPEN_INVESTIGATION = 'Open the investigation';
-
-/** The confirm button of an ack while its count is not known. The card and
- *  the queue row use one constant, so that the two labels cannot differ
- *  (review 2026-11-23, R22 and N3). */
-export { ACK_RULE_LABEL };
 
 /** "The alert of ET X" / "Security Onion case 42" / "The finding X": what
  *  the action acts on. The row called a finding or a lead "The alert of ..."
@@ -216,18 +266,26 @@ export function WaitingActions({
   if (actions.length === 0) return null;
   return (
     <div data-testid={`waiting-actions-${row.id}`} data-waiting-row={row.id} className="flex flex-col gap-2">
-      {actions.map((a) => (
+      {/* One filled button for one row: the first line leads, as on the
+          row of Needs you. The list showed "Escalate to case" and
+          "Acknowledge rule" both filled (recheck of round 2, RC-CON-09). */}
+      {actions.map((a, i) => (
         <WaitingActionLine
           key={a.id}
           row={row}
           action={a}
           onDone={onDone}
           onRestored={onRestored}
+          primary={i === 0}
         />
       ))}
     </div>
   );
 }
+
+/** The event that the key d sends to the Dismiss of a line that asks first
+ *  on a key (`confirmKeyDismiss`). */
+export const KEY_DISMISS_EVENT = 'soc-ai:key-dismiss';
 
 export function WaitingActionLine({
   row,
@@ -239,6 +297,7 @@ export function WaitingActionLine({
   onExecuted,
   toastOnExecute = true,
   confirmDismiss = true,
+  confirmKeyDismiss = false,
   primary = true,
   buttonsFirst = false,
 }: {
@@ -261,6 +320,10 @@ export function WaitingActionLine({
    *  Undo sets false: the Undo makes the confirm a second press for
    *  nothing, as on "Mark as handled" (finding queue-13). */
   confirmDismiss?: boolean;
+  /** The key d opens the confirm of the Dismiss, also when a press of the
+   *  button writes at once. A true positive row of Needs you sets it: the key
+   *  dismissed its escalation with no confirm (review 2 B5). */
+  confirmKeyDismiss?: boolean;
   /** The write button is the one primary of its row. A second action line
    *  of the same row sets false. */
   primary?: boolean;
@@ -276,6 +339,8 @@ export function WaitingActionLine({
   const [error, setError] = useState<string | null>(null);
   const [scope, setScope] = useState<ActionScope | null>(null);
   const [scopeState, setScopeState] = useState<'idle' | 'loading' | 'error'>('idle');
+  // The scope of the press of an ack: the one alert or the rule.
+  const [pressed, setPressed] = useState<'group' | 'alert' | null>(null);
   const executeRef = useRef<HTMLButtonElement>(null);
   const dismissRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -292,12 +357,10 @@ export function WaitingActionLine({
     confirm === 'write' && a.type === 'escalate' && scope?.cases && scope.cases.length > 0
       ? scope.cases
       : null;
-  // The count of an ack is not known: the read is on its way or failed. The
-  // press then writes the alerts of the rule, as the confirm text says.
-  const ackUncounted = a.type === 'ack' && (scopeState !== 'idle' || scope === null);
-  // An ack and the case of a finding write to alerts that the scope read
-  // counts. The confirm states the count, and the press waits for it.
-  const counted = a.type === 'ack' || (a.type === 'escalate' && a.targetType === 'finding');
+  // The case of a finding writes to alerts that the scope read counts. The
+  // confirm states the count, and the press waits for it. An ack opens no
+  // confirm: its rule button states the count (owner decision B).
+  const counted = a.type === 'escalate' && a.targetType === 'finding';
   const rule = row.name;
   // A replay offers no action at all. The server closes every action of a
   // replay and refuses each write, the dismissal too. The client keeps the
@@ -306,8 +369,15 @@ export function WaitingActionLine({
   // A finding escalate that waits on "Try again" offers no write on the row.
   // The card of the investigation holds the retry and its confirm.
   const blockedCase = a.type === 'escalate' && a.retry === true && !replay;
-  const canExecute = a.executable && !replay && !blockedCase;
-  const reason = replay ? REPLAY_ACTION_NOTE : a.executable ? null : a.reason;
+  // The demo shows its main action at work (outside review 2, G2). The
+  // server marks the Escalate of the demo not executable with the demo note.
+  // The row offers the press, and the press shows a recorded result with no
+  // write. Any other block keeps the button off.
+  const demoPress =
+    demo && a.type === 'escalate' && !a.executable && a.reason === DEMO_ACTION_NOTE && !replay && !blockedCase;
+  const [demoResult, setDemoResult] = useState<string | null>(null);
+  const canExecute = (a.executable || demoPress) && !replay && !blockedCase;
+  const reason = replay ? REPLAY_ACTION_NOTE : a.executable || demoPress ? null : a.reason;
   // The word of the action card names the write. "Execute" named nothing.
   const verb = ACTION_VERB[a.type] ?? a.label;
   const what = `${verb} for ${rule}`;
@@ -348,17 +418,18 @@ export function WaitingActionLine({
     </span>
   );
 
-  // An ack states its count before the write, and an escalate names the
-  // cases the alert is already on. The read happens when the confirm opens:
-  // one read per press, never one per row on the list. Until the read of an
-  // alert escalate answers, the confirm states the default write. The execute
-  // route opens no second case whatever the confirm said.
+  // An escalate names the cases the alert is already on. The read happens
+  // when the confirm opens: one read per press, never one per row on the
+  // list. Until the read of an alert escalate answers, the confirm states the
+  // default write. The execute route opens no second case whatever the
+  // confirm said.
   useEffect(() => {
-    if (confirm !== 'write' || (a.type !== 'ack' && a.type !== 'escalate')) return;
+    if (confirm !== 'write' || a.type !== 'escalate') return;
     let live = true;
     setScopeState('loading');
+    // A row that left the page before the read starts sends no read.
     Promise.resolve()
-      .then(() => getActionScope(row.id, a.index))
+      .then(() => (live ? getActionScope(row.id, a.index) : null))
       .then((s) => {
         if (!live) return;
         setScope(s ?? null);
@@ -370,6 +441,54 @@ export function WaitingActionLine({
     };
   }, [confirm, a.type, a.index, row.id]);
 
+  // An ack states its count on the rule button before the press. The row
+  // reads the scope when it comes into view (owner decision B), and again
+  // when the pointer or the focus comes to the rule button after
+  // ACK_COUNT_FRESH_MS, and after the server refused a changed count.
+  const isAck = a.type === 'ack';
+  const lineRef = useRef<HTMLDivElement>(null);
+  const seen = useSeen(lineRef, isAck && canExecute);
+  const [readKey, setReadKey] = useState(0);
+  const readAt = useRef(0);
+  useEffect(() => {
+    if (!isAck || !canExecute || !seen) return;
+    let live = true;
+    // The first read holds the rule button. A read again keeps the old
+    // label until the answer lands, so the button does not turn off under
+    // the pointer.
+    if (readKey === 0) setScopeState('loading');
+    readAt.current = Date.now();
+    // A row that left the page before the read starts sends no read. The
+    // read went out after the unmount of a test, and the run printed
+    // "ECONNREFUSED 127.0.0.1:3000" (round 2 integration, point 4).
+    Promise.resolve()
+      .then(() => (live ? getActionScope(row.id, a.index) : null))
+      .then((s) => {
+        if (!live) return;
+        readAt.current = Date.now();
+        // An answer with no scope gives no count, as a failed read does.
+        setScope(s ?? null);
+        setScopeState(s ? 'idle' : 'error');
+      })
+      .catch(() => {
+        if (!live) return;
+        readAt.current = Date.now();
+        setScopeState('error');
+      });
+    return () => {
+      live = false;
+    };
+  }, [isAck, canExecute, seen, a.index, row.id, readKey]);
+  const readAgainWhenOld = () => {
+    if (!isAck || !canExecute || !seen || busy !== null) return;
+    if (Date.now() - readAt.current < ACK_COUNT_FRESH_MS) return;
+    readAt.current = Date.now();
+    setReadKey((k) => k + 1);
+  };
+  const ruleButton = ackRuleButton(scope, scopeState, canExecute);
+  // The count that the rule button states, or null when it states none.
+  const statedCount = scopeState === 'idle' && scope?.scope === 'group' && scope.count != null ? scope.count : null;
+
   // The focus moves into the confirm, onto Cancel: the button that writes
   // nothing. Enter on the write button then never writes by accident.
   useEffect(() => {
@@ -380,7 +499,6 @@ export function WaitingActionLine({
   // when the focus is on no control at all. The confirm closed only while
   // the focus was inside it (verify 2026-10-20, V3-N9). A key on a control
   // outside the row belongs to that control.
-  const lineRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!confirm) return;
     const onKey = (e: KeyboardEvent) => {
@@ -407,24 +525,52 @@ export function WaitingActionLine({
     setConfirm(null);
     openerRef.current?.focus();
   };
+  // The key d sends KEY_DISMISS_EVENT to the Dismiss button of a line that
+  // asks first on a key.
+  useEffect(() => {
+    const button = dismissRef.current;
+    if (!confirmKeyDismiss || !button) return;
+    const onKeyDismiss = () => {
+      openerRef.current = button;
+      setError(null);
+      setConfirm('dismiss');
+    };
+    button.addEventListener(KEY_DISMISS_EVENT, onKeyDismiss);
+    return () => button.removeEventListener(KEY_DISMISS_EVENT, onKeyDismiss);
+  }, [confirmKeyDismiss]);
 
   const execute = (writeScope: 'group' | 'alert') => {
     setConfirm(null);
+    if (demoPress) {
+      setDemoResult(DEMO_ESCALATE_RESULT);
+      return;
+    }
     const blocked = demoBlocked(demo);
     if (blocked) {
       setError(blocked);
       return;
     }
+    setPressed(writeScope);
     setBusy('executing');
     setError(null);
-    executeAction(row.id, a.index, a.type === 'ack' ? writeScope : undefined)
+    // The rule press sends the count of its label. The server writes nothing
+    // when its plan holds another count.
+    const expected = a.type === 'ack' && writeScope === 'group' ? statedCount : null;
+    (expected != null
+      ? executeAction(row.id, a.index, 'group', false, null, expected)
+      : executeAction(row.id, a.index, a.type === 'ack' ? writeScope : undefined)
+    )
       .then((res) => {
+        // The reason of the failed writes of a group ack, in words (walk
+        // 2026-12-12, state C). The error of one write states its own reason.
+        const why = failedCauseWords(res.failed_cause, 'acknowledge', res.failed_no_answer ?? false);
         if (res.status !== 'executed') {
-          setError(res.error || 'The write to Security Onion failed.');
+          setError([res.error || 'The write to Security Onion failed.', why].filter(Boolean).join(' '));
           return;
         }
         // A press that wrote nothing reads in the info tone. The list asks
         // the server again, and the server decides whether the action waits.
+        // A press with a failed write is a fault.
         const wroteNothing = res.count === 0;
         // An escalate and a comment have a Security Onion case. The row
         // leaves the list after the write, so the toast stays until the
@@ -433,8 +579,8 @@ export function WaitingActionLine({
         const onCase = a.type === 'escalate' || a.type === 'comment';
         onExecuted?.(res);
         if (toastOnExecute) toast({
-          tone: wroteNothing ? 'info' : 'success',
-          message: res.detail || `soc-ai executed ${noun}.`,
+          tone: why ? 'danger' : wroteNothing ? 'info' : 'success',
+          message: [res.detail || `soc-ai executed ${noun}.`, why].filter(Boolean).join(' '),
           ...(onCase
             ? {
                 action: {
@@ -447,7 +593,15 @@ export function WaitingActionLine({
         });
         onDone(key);
       })
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : 'The request failed.'))
+      .catch((e: unknown) => {
+        setError(e instanceof Error ? e.message : 'The request failed.');
+        // The alerts of the rule changed after the count. Nothing was
+        // written. The row reads the new count for the label.
+        if (e instanceof ApiError && e.status === 409 && e.reason === ACK_COUNT_CHANGED) {
+          readAt.current = Date.now();
+          setReadKey((k) => k + 1);
+        }
+      })
       .finally(() => setBusy(null));
   };
 
@@ -469,9 +623,9 @@ export function WaitingActionLine({
 
   const dismiss = () => {
     setConfirm(null);
-    const blocked = demoBlocked(demo);
-    if (blocked) {
-      setError(blocked);
+    if (demo) {
+      setError(null);
+      setDemoResult(DEMO_DISMISS_NOTE);
       return;
     }
     setBusy('dismissing');
@@ -505,7 +659,15 @@ export function WaitingActionLine({
         )}
         {!buttonsFirst && target}
         {!replay && (
-          <span className={buttonsFirst ? 'flex flex-none items-center gap-2' : 'ml-auto flex flex-none items-center gap-2'}>
+          // The buttons wrap on a narrow row. Two Acknowledge buttons ran
+          // past the edge of the Needs you row at 390 px (bulk-chat round 2).
+          <span
+            className={
+              buttonsFirst
+                ? 'flex min-w-0 max-w-full flex-wrap items-center gap-2'
+                : 'ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2'
+            }
+          >
             {blockedCase ? (
               // A navigation is a NavArrow, not a button (finding system-2).
               <NavArrow
@@ -515,6 +677,46 @@ export function WaitingActionLine({
               >
                 {BLOCKED_CASE_LINK}
               </NavArrow>
+            ) : isAck ? (
+              // Two writes with no confirm: the one alert, and the alerts of
+              // the rule with the count of the scope read. The rule button
+              // keeps the key action of the write it replaces.
+              <>
+                <Button
+                  data-key-action="ack-alert"
+                  data-testid="waiting-action-ack-alert"
+                  variant={primary && !ruleButton.shown ? 'primary' : 'secondary'}
+                  icon={writeIcon(a.type)}
+                  aria-describedby={targetId}
+                  disabled={busy !== null || !canExecute}
+                  loading={busy === 'executing' && pressed === 'alert'}
+                  title={reason ?? NO_UNDO}
+                  onClick={() => execute('alert')}
+                >
+                  {ACK_THIS_ALERT}
+                </Button>
+                {ruleButton.shown && (
+                  <Button
+                    ref={executeRef}
+                    data-key-action={a.type}
+                    data-testid="waiting-action-ack-rule"
+                    variant={primary ? 'primary' : 'secondary'}
+                    // The label keeps the width of its longest form. On a narrow row the
+                    // button shrinks to the row, and the label wraps inside its border.
+                    className="wrap-label shrink max-w-full"
+                    icon={writeIcon(a.type)}
+                    aria-describedby={targetId}
+                    disabled={busy !== null || !canExecute || ruleButton.off}
+                    loading={busy === 'executing' && pressed === 'group'}
+                    title={reason ?? `${ruleButton.title} ${NO_UNDO}`}
+                    onPointerEnter={readAgainWhenOld}
+                    onFocus={readAgainWhenOld}
+                    onClick={() => execute('group')}
+                  >
+                    <AckRuleLabel label={ruleButton.label} />
+                  </Button>
+                )}
+              </>
             ) : (
               // The write that leads is the one primary of the line. No
               // button is green (design system, 2026-12-05, finding system-2).
@@ -538,14 +740,15 @@ export function WaitingActionLine({
             <Button
               ref={dismissRef}
               data-key-action="dismiss"
+              data-key-confirm={confirmKeyDismiss ? 'true' : undefined}
               variant={buttonsFirst ? 'quiet' : 'secondary'}
               icon={buttonsFirst ? undefined : <X size={13} />}
               aria-describedby={targetId}
-              aria-expanded={confirmDismiss ? confirm === 'dismiss' : undefined}
+              aria-expanded={confirmDismiss || confirmKeyDismiss ? confirm === 'dismiss' : undefined}
               disabled={busy !== null}
               loading={busy === 'dismissing'}
               onClick={() =>
-                !confirmDismiss ? dismiss() : confirm === 'dismiss' ? close() : open('dismiss', dismissRef.current)
+                confirm === 'dismiss' ? close() : !confirmDismiss ? dismiss() : open('dismiss', dismissRef.current)
               }
             >
               Dismiss
@@ -559,6 +762,13 @@ export function WaitingActionLine({
         )}
         {buttonsFirst && target}
       </div>
+      {/* The row of the Investigations list states the window of the count.
+          A row of Needs you states it in the write sentence of the server. */}
+      {isAck && !replay && !blockedCase && !buttonsFirst && ruleButton.shown && canExecute && (
+        <div data-testid="waiting-action-window" className="text-meta leading-[1.5] text-dim">
+          {ACK_RULE_WINDOW}
+        </div>
+      )}
       {/* The sentence of an override goes: the headline and the chip of
           the row state the verdict (triage-w7). */}
       {a.rationale && !buttonsFirst && rationaleWithoutAnyOverride(a.rationale) && (
@@ -571,14 +781,19 @@ export function WaitingActionLine({
           {BLOCKED_CASE_ROW}
         </div>
       )}
-      {reason && !blockedCase && (
+      {/* The demo note shows once at the top of the list, so the row leaves
+          it out. The button keeps it in its hover (review 2, finding 3). */}
+      {reason && !blockedCase && !(demo && reason === DEMO_ACTION_NOTE) && (
         <div data-testid="waiting-action-reason" className="text-meta leading-[1.5] text-faint">
           {reason}
         </div>
       )}
       {error && (
-        <div role="alert" className="text-meta leading-[1.5] text-danger">
-          {error}
+        <PressError alert text={error} className="text-meta leading-[1.5] text-danger" />
+      )}
+      {demoResult && (
+        <div data-testid="waiting-action-demo-result" role="status" className="text-meta leading-[1.5] text-dim">
+          {demoResult}
         </div>
       )}
       {confirm && (
@@ -627,17 +842,13 @@ export function WaitingActionLine({
                   variant="primary"
                   icon={writeIcon(a.type)}
                   onClick={() => execute('group')}
-                  // The count of an ack and of a finding case is the scope
-                  // of the press. The press waits for it, as the Dismiss
-                  // waits for its scope.
+                  // The count of a finding case is the scope of the press.
+                  // The press waits for it, as the Dismiss waits for its
+                  // scope.
                   disabled={counted && scopeState === 'loading'}
                 >
-                  {ackUncounted ? ACK_RULE_LABEL : confirmLabel(a.type, scope, !!onCases)}
+                  {confirmLabel(a.type, scope, !!onCases)}
                 </Button>
-                {/* A failed scope read offers the buttons of a failed group read. */}
-                {a.type === 'ack' && (scope?.scope === 'group' || scopeState === 'error') && (
-                  <Button onClick={() => execute('alert')}>Acknowledge this alert only</Button>
-                )}
               </>
             ) : (
               // A dismissal has an undo, so it is no red (finding queue-12).

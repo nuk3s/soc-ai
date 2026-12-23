@@ -91,7 +91,14 @@ def test_operator_facing_values_match_the_shipped_default(relpath: str) -> None:
     """No shipped file may hand an operator a narrower pattern than the default."""
     text = (REPO_ROOT / relpath).read_text(encoding="utf-8")
     values = _ASSIGNMENT.findall(text)
-    assert values, f"{relpath} no longer documents EVENTS_INDEX_PATTERN"
+    if relpath == "setup.conf.example":
+        # The example ships the key blank, so setup.sh detects the pattern from
+        # the grid (cloud review 3, I16b). A blank value hands no pattern over.
+        assert re.search(r"(?m)^EVENTS_INDEX_PATTERN=$", text), (
+            f"{relpath} no longer ships EVENTS_INDEX_PATTERN blank"
+        )
+    else:
+        assert values, f"{relpath} no longer documents EVENTS_INDEX_PATTERN"
     default = _shipped_default()
     for value in values:
         bare = value.removeprefix(_CROSS_CLUSTER_PREFIX)

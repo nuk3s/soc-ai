@@ -191,6 +191,24 @@ def _seed_run_events(settings: Settings, inv_id: str, events: list[dict[str, Any
     asyncio.run(_go())
 
 
+def _cite_source(settings: Settings, inv_id: str) -> None:
+    """Give an inheritance source a report that cites what it retrieved.
+
+    The fan-out asks the citation check of the direct path of the stored
+    report (review 2026-12-21, Q4).
+    """
+    from tests.test_analyst_verdict_guard import cite_source
+
+    async def _go() -> None:
+        engine = make_engine(settings)
+        maker = make_sessionmaker(engine)
+        async with maker() as db:
+            await cite_source(db, inv_id)
+        await engine.dispose()
+
+    asyncio.run(_go())
+
+
 def _inherited_ack_total(settings: Settings) -> int:
     async def _go() -> int:
         engine = make_engine(settings)
@@ -488,7 +506,8 @@ class TestInheritedFpAutoAck:
 
     @staticmethod
     def _grounded_source(settings: Settings, inv_id: str) -> None:
-        """Give an inheritance source the one thing the bar asks for."""
+        """Give an inheritance source a retrieval and a cited report."""
+        _cite_source(settings, inv_id)
         _seed_run_events(
             settings,
             inv_id,
@@ -555,7 +574,9 @@ class TestInheritedFpAutoAck:
             asyncio.run(at._ack_inherited_fps(state, ctx, acks, status))
 
         mock_write.assert_awaited_once()
-        assert mock_write.await_args.args[1] == {"alert_id": "ev-low"}
+        # The write targets the alert. Round 2 adds the time of the alert.
+        assert mock_write.await_args.args[1]["alert_id"] == "ev-low"
+        assert set(mock_write.await_args.args[1]) <= {"alert_id", "alert_time"}
         assert status.inherited_acked == 1
         assert status.inherited_refused == {"high_stakes": 1}
 
@@ -623,7 +644,9 @@ class TestInheritedFpAutoAck:
         # The ordinary alert is still acked — otherwise this test would pass on
         # a guard that had simply stopped acknowledging anything.
         mock_write.assert_awaited_once()
-        assert mock_write.await_args.args[1] == {"alert_id": "ev-low"}
+        # The write targets the alert. Round 2 adds the time of the alert.
+        assert mock_write.await_args.args[1]["alert_id"] == "ev-low"
+        assert set(mock_write.await_args.args[1]) <= {"alert_id", "alert_time"}
         assert status.inherited_acked == 1
         assert status.inherited_refused == {"high_stakes": 1}
 
@@ -710,7 +733,8 @@ class TestInheritedAckEvidenceBar:
 
     @staticmethod
     def _grounded(settings: Settings, inv_id: str) -> None:
-        """Give an inheritance source the one thing the bar asks for."""
+        """Give an inheritance source a retrieval and a cited report."""
+        _cite_source(settings, inv_id)
         _seed_run_events(
             settings,
             inv_id,
@@ -855,7 +879,9 @@ class TestInheritedAckEvidenceBar:
         self._grounded(at_settings, source)
         write, status = self._run(at_settings, source)
         write.assert_awaited_once()
-        assert write.await_args.args[1] == {"alert_id": "ev-low"}
+        # The write targets the alert. Round 2 adds the time of the alert.
+        assert write.await_args.args[1]["alert_id"] == "ev-low"
+        assert set(write.await_args.args[1]) <= {"alert_id", "alert_time"}
         assert status.inherited_acked == 1
         assert status.inherited_refused == {}
 
@@ -878,6 +904,7 @@ class TestInheritedAckEvidenceBar:
                 }
             ],
         )
+        _cite_source(at_settings, source)
         write, _status = self._run(at_settings, source)
         write.assert_awaited_once()
 
@@ -894,6 +921,7 @@ class TestInheritedAckEvidenceBar:
                 }
             ],
         )
+        _cite_source(at_settings, source)
         write, _status = self._run(at_settings, source)
         write.assert_awaited_once()
 
@@ -1839,6 +1867,7 @@ class TestMaybeAutoAckFp:
                     emit_ev=_ev,
                     audit_ev=_audit,
                     investigated=True,
+                    ioc_indicators=[],
                 )
             )
 
@@ -1883,6 +1912,7 @@ class TestMaybeAutoAckFp:
                     emit_ev=_ev,
                     audit_ev=_audit,
                     investigated=True,
+                    ioc_indicators=[],
                 )
             )
 
@@ -1911,6 +1941,7 @@ class TestMaybeAutoAckFp:
                     emit_ev=_ev,
                     audit_ev=_audit,
                     investigated=True,
+                    ioc_indicators=[],
                 )
             )
 
@@ -1940,6 +1971,7 @@ class TestMaybeAutoAckFp:
                         emit_ev=_ev,
                         audit_ev=_audit,
                         investigated=True,
+                        ioc_indicators=[],
                     )
                 )
 
@@ -1975,6 +2007,7 @@ class TestMaybeAutoAckFp:
                     emit_ev=_ev,
                     audit_ev=_audit,
                     investigated=True,
+                    ioc_indicators=[],
                 )
             )
 
@@ -2015,6 +2048,7 @@ class TestMaybeAutoAckFp:
                     emit_ev=_ev,
                     audit_ev=_audit,
                     investigated=True,
+                    ioc_indicators=[],
                 )
             )
 
@@ -2067,6 +2101,7 @@ class TestMaybeAutoAckFp:
                         emit_ev=_ev,
                         audit_ev=_audit,
                         investigated=True,
+                        ioc_indicators=[],
                     )
                 )
 
@@ -2125,6 +2160,7 @@ class TestMaybeAutoAckFp:
                         emit_ev=_ev,
                         audit_ev=_audit,
                         investigated=True,
+                        ioc_indicators=[],
                     )
                 )
 
@@ -2182,6 +2218,7 @@ class TestMaybeAutoAckFp:
                         emit_ev=_ev,
                         audit_ev=_audit,
                         investigated=True,
+                        ioc_indicators=[],
                     )
                 )
 
@@ -2228,6 +2265,7 @@ class TestMaybeAutoAckFp:
                         emit_ev=_ev,
                         audit_ev=_audit,
                         investigated=True,
+                        ioc_indicators=[],
                     )
                 )
 
@@ -2265,6 +2303,7 @@ class TestMaybeAutoAckFp:
                     emit_ev=_ev,
                     audit_ev=_audit,
                     investigated=False,
+                    ioc_indicators=[],
                 )
             )
 
@@ -2295,6 +2334,7 @@ class TestMaybeAutoAckFp:
                     emit_ev=_ev,
                     audit_ev=_audit,
                     investigated=True,
+                    ioc_indicators=[],
                 )
             )
 
@@ -2324,6 +2364,7 @@ class TestMaybeAutoAckFp:
                     emit_ev=_ev,
                     audit_ev=_audit,
                     investigated=True,
+                    ioc_indicators=[],
                 )
             )
 
@@ -2356,6 +2397,7 @@ class TestMaybeAutoAckFp:
                     emit_ev=_ev,
                     audit_ev=_audit,
                     investigated=True,
+                    ioc_indicators=[],
                 )
             )
 
@@ -2386,6 +2428,7 @@ class TestMaybeAutoAckFp:
                     emit_ev=_ev,
                     audit_ev=_audit,
                     investigated=True,
+                    ioc_indicators=[],
                 )
             )
 
@@ -2424,6 +2467,7 @@ class TestMaybeAutoAckFp:
                     emit_ev=_ev,
                     audit_ev=_audit,
                     investigated=True,
+                    ioc_indicators=[],
                 )
             )
 
@@ -2462,6 +2506,7 @@ class TestMaybeAutoAckFp:
                     emit_ev=_ev,
                     audit_ev=_audit,
                     investigated=True,
+                    ioc_indicators=[],
                 )
             )
 
@@ -2513,6 +2558,7 @@ class TestAutoAckNeedsTheReportToSupportItself:
                     audit_ev=_audit,
                     investigated=True,
                     citation_coverage=coverage,
+                    ioc_indicators=[],
                 )
             )
         return mock_write, result
@@ -2607,6 +2653,7 @@ class TestMaybeAutoAckFpGated:
                     emit_ev=_ev,
                     audit_ev=_audit,
                     allow_so_writes=False,
+                    ioc_indicators=[],
                 )
             )
 
@@ -2641,6 +2688,7 @@ class TestMaybeAutoAckFpGated:
                     emit_ev=_ev,
                     audit_ev=_audit,
                     investigated=True,
+                    ioc_indicators=[],
                 )
             )
 
@@ -2958,11 +3006,13 @@ class TestStartConfigSweep:
             inherited_acks: Any = None,
             apply_rule_prior: bool = False,
             stop_on_pause: bool = False,
+            ends_write_pause: bool = False,
         ) -> None:
             ran["targets"] = targets
             ran["started_by"] = started_by
             ran["apply_rule_prior"] = apply_rule_prior
             ran["stop_on_pause"] = stop_on_pause
+            ran["ends_write_pause"] = ends_write_pause
 
         with (
             patch("soc_ai.webui.autotriage.plan_targets", _plan),
@@ -2983,6 +3033,9 @@ class TestStartConfigSweep:
         assert ran["apply_rule_prior"] is True
         # The scheduler stops when the pause opens. A press does not.
         assert ran["stop_on_pause"] is True
+        # Only the scheduler's pass sees the whole backlog, so only it may
+        # end the write pause (review 2026-12-12).
+        assert ran["ends_write_pause"] is True
 
 
 class TestResolveRuleNames:

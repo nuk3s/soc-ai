@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from soc_ai.api.bounds import StoreInt
 from soc_ai.api.deps import get_settings_dep
 from soc_ai.api.webui._shared import (
     require_admin_api,
@@ -205,7 +206,7 @@ async def _set_identifier_state(
     dependencies=[Depends(require_admin_api)],
 )
 async def deactivate_internal_identifier(
-    request: Request, ident_id: int
+    request: Request, ident_id: StoreInt
 ) -> InternalIdentifierRowOut:
     return await _set_identifier_state(request, ident_id, "muted")
 
@@ -215,7 +216,9 @@ async def deactivate_internal_identifier(
     response_model=InternalIdentifierRowOut,
     dependencies=[Depends(require_admin_api)],
 )
-async def activate_internal_identifier(request: Request, ident_id: int) -> InternalIdentifierRowOut:
+async def activate_internal_identifier(
+    request: Request, ident_id: StoreInt
+) -> InternalIdentifierRowOut:
     return await _set_identifier_state(request, ident_id, "active")
 
 
@@ -223,7 +226,7 @@ async def activate_internal_identifier(request: Request, ident_id: int) -> Inter
     "/internal-identifiers/{ident_id}/dismiss",
     dependencies=[Depends(require_admin_api)],
 )
-async def dismiss_internal_identifier(request: Request, ident_id: int) -> dict[str, Any]:
+async def dismiss_internal_identifier(request: Request, ident_id: StoreInt) -> dict[str, Any]:
     """Dismiss a DETECTED identifier — a terminal tombstone.
 
     Unlike mute (which keeps the suggestion visible and subtracts it from the
@@ -254,7 +257,7 @@ async def dismiss_internal_identifier(request: Request, ident_id: int) -> dict[s
     "/internal-identifiers/{ident_id}",
     dependencies=[Depends(require_admin_api)],
 )
-async def delete_internal_identifier(request: Request, ident_id: int) -> dict[str, Any]:
+async def delete_internal_identifier(request: Request, ident_id: StoreInt) -> dict[str, Any]:
     """Delete a manual identifier. Unknown id → 404; a detected row → 409 (dismiss it)."""
     async with request.app.state.db_sessionmaker() as db:
         deleted = await ids_store.delete_manual(db, ident_id)

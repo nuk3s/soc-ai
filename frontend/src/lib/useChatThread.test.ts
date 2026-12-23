@@ -305,3 +305,41 @@ describe('useChatThread transport', () => {
     expect(texts(result.current)).toEqual(['proposal applied']);
   });
 });
+
+describe('a send that the server refuses (dogfood 2026-12-15)', () => {
+  const HINT = 'The chat is answering an earlier message. Wait for the answer, then send again.';
+
+  it('shows the hint of a 409 chat_busy and puts the question back in the box', async () => {
+    const { ApiError } = await import('./api');
+    const { result } = mount();
+    await flush();
+
+    sendMessage.mockRejectedValueOnce(new ApiError(HINT, 409, 'chat_busy'));
+    fetchThread.mockResolvedValueOnce(busy('An answer of another analyst.'));
+    act(() => result.current.setDraft('question'));
+    await act(async () => { result.current.send(); });
+    await flush();
+
+    expect(result.current.notice).toBe(HINT);
+    expect(result.current.draft).toBe('question');
+    expect(texts(result.current)).not.toContain('question');
+    expect(texts(result.current)).not.toContain(NET_ERR);
+    // The turn of the other analyst shows as the work in progress.
+    expect(result.current.pending).toBe(true);
+  });
+
+  it('clears the hint on the next send', async () => {
+    const { ApiError } = await import('./api');
+    const { result } = mount();
+    await flush();
+    sendMessage.mockRejectedValueOnce(new ApiError(HINT, 409, 'chat_busy'));
+    act(() => result.current.setDraft('question'));
+    await act(async () => { result.current.send(); });
+    await flush();
+    await tick(POLL_MS);
+    sendMessage.mockResolvedValueOnce(idle('Here.'));
+    await act(async () => { result.current.send(); });
+    await flush();
+    expect(result.current.notice).toBeNull();
+  });
+});

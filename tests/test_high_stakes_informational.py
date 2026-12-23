@@ -164,6 +164,7 @@ def _auto_ack(alert: SoAlert) -> tuple[Any, AsyncMock]:
                 emit_ev=emit,
                 audit_ev=audit,
                 investigated=True,
+                ioc_indicators=[],
             )
         )
     return result, write
@@ -249,7 +250,9 @@ def test_the_inherited_ack_obeys_the_same_function(at_settings: Settings) -> Non
         asyncio.run(at._ack_inherited_fps(state, ctx, acks, status))
 
     write.assert_awaited_once()
-    assert write.await_args is not None and write.await_args.args[1] == {"alert_id": "ev-info"}
+    # The write targets the alert. Round 2 adds the time of the alert.
+    assert write.await_args is not None and write.await_args.args[1]["alert_id"] == "ev-info"
+    assert set(write.await_args.args[1]) <= {"alert_id", "alert_time"}
     assert status.inherited_acked == 1
     assert status.inherited_refused == {"high_stakes": 2}
 

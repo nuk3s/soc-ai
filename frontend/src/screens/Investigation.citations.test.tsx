@@ -178,3 +178,80 @@ describe('a cited document and a cited tool', () => {
     expect(tool.getAttribute('title')).toContain('no step');
   });
 });
+
+// Final review F9, walker D2: an unresolved tool citation had no chip. The
+// count said "9 valid, 1 not resolved." beside 9 chips, while an unresolved
+// field showed as a struck chip on the Emotet page.
+describe('an unresolved tool citation', () => {
+  it('shows as a struck chip, so each counted citation has a chip', () => {
+    mount(
+      inv({
+        citations: [
+          { text: ALERT_ID, kind: 'id', target: ALERT_ID, resolved: true },
+          { text: 'tool t_prevalence', kind: 'tool', target: 't_prevalence', resolved: true },
+          { text: 'tool t_enrich_ip:internal=true', kind: 'tool', target: 't_enrich_ip', resolved: false },
+        ],
+      }),
+    );
+    const box = screen.getByTestId('cited-evidence');
+    const struck = within(box)
+      .getAllByTestId('cited-tool')
+      .filter((el) => el.getAttribute('data-resolved') === 'false');
+    expect(struck).toHaveLength(1);
+    expect(struck[0].className).toContain('line-through');
+    expect(within(box).getByTestId('citation-counts')).toHaveTextContent('2 valid, 1 not resolved.');
+  });
+
+  it('shows beside the plain chip of a resolved citation of the same tool', () => {
+    mount(
+      inv({
+        citations: [
+          { text: 'tool t_prevalence', kind: 'tool', target: 't_prevalence', resolved: true },
+          { text: 'tool t_prevalence:x=1', kind: 'tool', target: 't_prevalence', resolved: false },
+          { text: 'tool t_prevalence:y=2', kind: 'tool', target: 't_prevalence', resolved: false },
+        ],
+      }),
+    );
+    const box = screen.getByTestId('cited-evidence');
+    const tools = within(box).getAllByTestId('cited-tool');
+    expect(tools.map((t) => t.getAttribute('data-resolved'))).toEqual([null, 'false', 'false']);
+    // The resolved citation keeps its plain chip.
+    expect(tools[0].className).not.toContain('line-through');
+    // The part after the tool tells the two struck chips apart.
+    expect(tools[1].textContent).toMatch(/: x=1$/);
+    expect(tools[2].textContent).toMatch(/: y=2$/);
+    expect(within(box).getByTestId('citation-counts')).toHaveTextContent('1 valid, 2 not resolved.');
+  });
+
+  it('gives a struck chip to a citation that names no field, tool or document', () => {
+    mount(
+      inv({
+        citations: [
+          { text: ALERT_ID, kind: 'id', target: ALERT_ID, resolved: true },
+          { text: 'the earlier note of the shift', kind: 'unknown', target: null, resolved: false },
+        ],
+      }),
+    );
+    const other = within(screen.getByTestId('cited-evidence')).getByTestId('cited-other');
+    expect(other.textContent).toBe('the earlier note of the shift');
+    expect(other.className).toContain('line-through');
+  });
+});
+
+// A line-through on the box around a chip drew no strike, because the chip is
+// a button. The chip of an unresolved document was only dimmer.
+describe('an unresolved document citation', () => {
+  it('strikes the chip itself, and a resolved one keeps its plain chip', () => {
+    mount(
+      inv({
+        citations: [
+          { text: ALERT_ID, kind: 'id', target: ALERT_ID, resolved: true },
+          { text: ZEEK_ID, kind: 'id', target: ZEEK_ID, resolved: false },
+        ],
+      }),
+    );
+    const box = screen.getByTestId('cited-evidence');
+    expect(within(box).getByRole('button', { name: ZEEK_ID }).className).toContain('line-through');
+    expect(within(box).getByRole('button', { name: ALERT_ID }).className).not.toContain('line-through');
+  });
+});

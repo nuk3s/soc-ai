@@ -5,6 +5,7 @@ import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { CAMPAIGN_CASE, CAMPAIGN_CASE_PENDING, LINK } from '../../test/campaign';
 import { CampaignStateChip } from './shared';
+import { withLocalTime } from '../../lib/timeRange';
 
 describe('CampaignStateChip', () => {
   it('states the decision in force, and only that', () => {
@@ -77,7 +78,7 @@ describe('CampaignStateChip', () => {
     expect(chip.textContent).toBe('Authorized');
     expect(chip).toHaveAttribute(
       'title',
-      'The authorization of this campaign expired 2026-11-01 09:00 UTC. A later event keeps normal handling.',
+      withLocalTime('The authorization of this campaign expired 2026-11-01 09:00 UTC. A later event keeps normal handling.'),
     );
   });
 
@@ -88,7 +89,7 @@ describe('CampaignStateChip', () => {
     const { unmount } = render(<CampaignStateChip campaign={{ ...base, beyond: 2 }} />);
     expect(screen.getByTestId('campaign-state')).toHaveAttribute(
       'title',
-      'The authorization of this campaign expired 2026-11-01 09:00 UTC. 2 investigations beyond it wait on you.',
+      withLocalTime('The authorization of this campaign expired 2026-11-01 09:00 UTC. 2 investigations beyond it wait on you.'),
     );
     unmount();
     const one = render(<CampaignStateChip campaign={{ ...base, authorization: null, beyond: [{}] }} />);
@@ -109,7 +110,7 @@ describe('CampaignStateChip', () => {
     render(<CampaignStateChip campaign={CAMPAIGN_CASE} />);
     const chip = screen.getByTestId('campaign-state');
     expect(chip.textContent).toBe('Case');
-    expect(chip).toHaveAttribute('title', 'A Security Onion case holds this campaign since 2026-11-15 09:00 UTC.');
+    expect(chip).toHaveAttribute('title', withLocalTime('A Security Onion case holds this campaign since 2026-11-15 09:00 UTC.'));
     // The chip never cuts its word.
     expect(chip.className).not.toMatch(/truncate|line-clamp|text-ellipsis/);
   });

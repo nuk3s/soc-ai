@@ -150,6 +150,39 @@ describe('health pill separates down from degraded', () => {
     expect(panel.textContent).toContain('Grid: Elasticsearch degraded');
     expect(panel.textContent).toContain('Model gateway down');
   });
+
+  // Production 2026-12-12: the grid refused every audit write for five days,
+  // and the pill read "connected" while each acknowledge stopped.
+  it('counts failing audit writes as down and the shard-limit fallback as degraded', async () => {
+    const up = { ok: true, detail: 'ok' };
+    vi.mocked(getHealth).mockResolvedValue({
+      es: up,
+      llm: up,
+      so: up,
+      pcap: null,
+      audit: { ok: false, detail: 'The last 412 audit writes failed.', kind: 'failing' },
+    });
+    const { unmount } = mount();
+    await flush();
+    const pill = screen.getByTitle('Upstream health');
+    expect(pill.textContent).toBe('1 down');
+    act(() => pill.click());
+    const panel = screen.getByRole('dialog', { name: 'Upstream health' });
+    expect(panel.textContent).toContain('Audit trail down');
+    expect(panel.textContent).toContain('The last 412 audit writes failed.');
+    unmount();
+
+    vi.mocked(getHealth).mockResolvedValue({
+      es: up,
+      llm: up,
+      so: up,
+      pcap: null,
+      audit: { ok: false, detail: 'soc-ai writes to an older index.', kind: 'fallback' },
+    });
+    mount();
+    await flush();
+    expect(screen.getByTitle('Upstream health').textContent).toBe('1 degraded');
+  });
 });
 
 // H1-D24. The search box showed the Mac key on Linux.

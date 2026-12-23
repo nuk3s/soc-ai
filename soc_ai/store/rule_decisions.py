@@ -14,8 +14,9 @@ for each alert, and when (:mod:`soc_ai.webui.rule_decisions`).
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
-from datetime import datetime
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import and_, func, not_, or_, select, update
@@ -118,6 +119,8 @@ STATE_FAILED = "failed"
 CAUSE_EXPIRED = "expired"
 CAUSE_ANALYST = "analyst"
 CAUSE_TRUE_POSITIVE = "true_positive"
+# The Undo of the bulk Dismiss that left the rule open ended the decision.
+CAUSE_UNDONE = "undone"
 
 # The most decisions that the history of one rule lists. The lines of the
 # record of a mute have the same limit of their own (:func:`history`).
@@ -135,6 +138,94 @@ def includes_true_positive_pairs(row: RuleDecision) -> bool:
     return detail.get(DETAIL_TP_PAIRS) is True
 
 
+# The keys in ``detail`` of the window of a decision (bulk plan, decision 21).
+# A decision with a window acts on the open false positives whose event time
+# is in the window, and on the hold reasons of ``reasons`` only. The table has
+# no column for them. The background work reads them again
+# (:func:`soc_ai.webui.rule_decisions.execute`), so a decision "older than 30
+# days" never acknowledges an alert of last week.
+DETAIL_SINCE = "since"
+DETAIL_UNTIL = "until"
+DETAIL_REASONS = "reasons"
+# The most alerts that the background work of a decision writes, for a bulk
+# press that holds one budget of alerts over many rules (bulk plan, decision
+# 29). The own alerts of the selection come first, then the inherited cluster.
+DETAIL_MAX_ALERTS = "max_alerts"
+# The alerts that the plan of a bulk press counted for the rule. The work of
+# the decision writes no other alert. The result of the work replaces ``detail``
+# and does not keep the ids: each write has its own audit record.
+DETAIL_COUNTED = "counted_alerts"
+
+
+@dataclass(frozen=True)
+class DecisionWindow:
+    """The window of a decision: naive UTC bounds of the event time, and the hold reasons.
+
+    Each part that is None, or empty for ``reasons``, does not narrow the
+    selection. A decision with no window acts on every age and every reason.
+    """
+
+    since: datetime | None = None
+    until: datetime | None = None
+    reasons: tuple[str, ...] = ()
+
+    @property
+    def narrows(self) -> bool:
+        """True when one part of the window narrows the selection."""
+        return self.since is not None or self.until is not None or bool(self.reasons)
+
+    def to_detail(self) -> dict[str, Any]:
+        """The keys of ``detail`` that hold the window. Empty for no window."""
+        out: dict[str, Any] = {}
+        if self.since is not None:
+            out[DETAIL_SINCE] = self.since.isoformat()
+        if self.until is not None:
+            out[DETAIL_UNTIL] = self.until.isoformat()
+        if self.reasons:
+            out[DETAIL_REASONS] = list(self.reasons)
+        return out
+
+
+def _detail_time(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        found = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if found.tzinfo is None:
+        return found
+    return found.astimezone(UTC).replace(tzinfo=None)
+
+
+def decision_window(row: RuleDecision) -> DecisionWindow:
+    """The window that ``detail`` of a decision holds. No window for an older row."""
+    detail = row.detail if isinstance(row.detail, dict) else {}
+    raw = detail.get(DETAIL_REASONS)
+    reasons = tuple(str(r) for r in raw if r) if isinstance(raw, list) else ()
+    return DecisionWindow(
+        since=_detail_time(detail.get(DETAIL_SINCE)),
+        until=_detail_time(detail.get(DETAIL_UNTIL)),
+        reasons=reasons,
+    )
+
+
+def decision_max_alerts(row: RuleDecision) -> int | None:
+    """The most alerts that the decision writes, or None for no budget."""
+    detail = row.detail if isinstance(row.detail, dict) else {}
+    raw = detail.get(DETAIL_MAX_ALERTS)
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        return None
+    return raw
+
+
+def decision_counted(row: RuleDecision) -> frozenset[str] | None:
+    """The alerts that the decision can write, or None for each alert of its plan."""
+    detail = row.detail if isinstance(row.detail, dict) else {}
+    raw = detail.get(DETAIL_COUNTED)
+    return frozenset(str(i) for i in raw) if isinstance(raw, list) else None
+
+
 def new_decision(
     *,
     rule_name: str,
@@ -145,15 +236,31 @@ def new_decision(
     at: datetime,
     ends_at: datetime | None,
     include_true_positive_pairs: bool = False,
+    window: DecisionWindow | None = None,
+    max_alerts: int | None = None,
+    counted: Sequence[str] | None = None,
 ) -> RuleDecision:
     """A new decision in the state ``acknowledging``. The caller adds and commits it.
 
     ``leave_open`` has no background work, so its state is ``done`` from the
     start: it never holds the next decision of the rule (:func:`running`).
+    ``window`` narrows the selection of a decision ``acknowledge`` by event
+    time and hold reason. ``detail`` keeps it, and the background work reads
+    it again. ``max_alerts`` is the budget of alerts of a bulk press
+    (:func:`decision_max_alerts`), and ``counted`` names the alerts that its
+    plan counted (:func:`decision_counted`). A decision that writes nothing
+    keeps none of them.
     """
     writes = decision in WRITING_DECISIONS
+    detail: dict[str, Any] = {DETAIL_TP_PAIRS: True} if include_true_positive_pairs else {}
+    if window is not None:
+        detail.update(window.to_detail())
+    if writes and max_alerts is not None:
+        detail[DETAIL_MAX_ALERTS] = int(max_alerts)
+    if writes and counted is not None:
+        detail[DETAIL_COUNTED] = list(counted)
     return RuleDecision(
-        detail={DETAIL_TP_PAIRS: True} if include_true_positive_pairs else None,
+        detail=detail or None,
         rule_name=rule_name,
         decision=decision,
         include_weak=include_weak,
@@ -410,11 +517,32 @@ async def left_open(
     return out
 
 
-async def left_open_rows(db: AsyncSession, *, now: datetime) -> list[RuleDecision]:
+def decided_conds(since: datetime | None, until: datetime | None) -> list[Any]:
+    """The SQL of a decision made in the window: ``decided_at`` from ``since`` to ``until``.
+
+    Naive UTC bounds, inclusive. A bound that is None does not narrow.
+    ``GET /rule-decisions`` reads the window of the page with it.
+    """
+    conds: list[Any] = []
+    if since is not None:
+        conds.append(RuleDecision.decided_at >= since)
+    if until is not None:
+        conds.append(RuleDecision.decided_at <= until)
+    return conds
+
+
+async def left_open_rows(
+    db: AsyncSession,
+    *,
+    now: datetime,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> list[RuleDecision]:
     """Every decision ``leave_open`` whose term runs, the newest first.
 
     The list of the console. It reads the term only, as :func:`standing_rows`
     does: :func:`settle` ends the row of a rule that got a true positive.
+    ``since`` and ``until`` bound ``decided_at`` (:func:`decided_conds`).
     """
     return list(
         (
@@ -425,6 +553,7 @@ async def left_open_rows(db: AsyncSession, *, now: datetime) -> list[RuleDecisio
                     RuleDecision.ended_at.is_(None),
                     RuleDecision.ends_at.is_not(None),
                     RuleDecision.ends_at > now,
+                    *decided_conds(since, until),
                 )
                 .order_by(RuleDecision.decided_at.desc(), RuleDecision.id.desc())
             )
@@ -490,21 +619,39 @@ async def last_ended(db: AsyncSession, rule_names: Iterable[str]) -> dict[str, R
     return out
 
 
-async def standing_rows(db: AsyncSession, *, now: datetime) -> list[RuleDecision]:
-    """Every standing decision in force, the newest first."""
+async def standing_rows(
+    db: AsyncSession,
+    *,
+    now: datetime,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> list[RuleDecision]:
+    """Every standing decision in force, the newest first.
+
+    ``since`` and ``until`` bound ``decided_at`` (:func:`decided_conds`).
+    """
     return list(
         (
             await db.scalars(
                 select(RuleDecision)
-                .where(*_in_force_conds(now))
+                .where(*_in_force_conds(now), *decided_conds(since, until))
                 .order_by(RuleDecision.decided_at.desc(), RuleDecision.id.desc())
             )
         ).all()
     )
 
 
-async def ended_rows(db: AsyncSession, *, limit: int = HISTORY_MAX) -> list[RuleDecision]:
-    """The standing decisions that ended, the newest end first."""
+async def ended_rows(
+    db: AsyncSession,
+    *,
+    limit: int = HISTORY_MAX,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> list[RuleDecision]:
+    """The standing decisions that ended, the newest end first.
+
+    ``since`` and ``until`` bound ``decided_at`` (:func:`decided_conds`).
+    """
     return list(
         (
             await db.scalars(
@@ -512,6 +659,7 @@ async def ended_rows(db: AsyncSession, *, limit: int = HISTORY_MAX) -> list[Rule
                 .where(
                     RuleDecision.decision == DECISION_STANDING,
                     RuleDecision.ended_at.is_not(None),
+                    *decided_conds(since, until),
                 )
                 .order_by(RuleDecision.ended_at.desc(), RuleDecision.id.desc())
                 .limit(max(1, limit))
@@ -531,7 +679,11 @@ __all__ = [
     "DECISION_MUTE",
     "DECISION_STANDING",
     "DECISION_UNMUTE",
+    "DETAIL_MAX_ALERTS",
+    "DETAIL_REASONS",
+    "DETAIL_SINCE",
     "DETAIL_TP_PAIRS",
+    "DETAIL_UNTIL",
     "HISTORY_MAX",
     "MUTE_RECORDS",
     "STATES",
@@ -543,8 +695,13 @@ __all__ = [
     "STATE_OPEN",
     "TERM_DECISIONS",
     "WRITING_DECISIONS",
+    "DecisionWindow",
     "closed_state_sql",
     "count_acknowledged",
+    "decided_conds",
+    "decision_counted",
+    "decision_max_alerts",
+    "decision_window",
     "end_decision",
     "ended_rows",
     "finish",

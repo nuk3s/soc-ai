@@ -105,8 +105,9 @@ describe('the bulk bar', () => {
     byTab({ needs_decision: [lead(), lead(), ...Array.from({ length: 6 }, shadow)] });
     mount();
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Select the 8 leads on this list' }));
-    expect(within(bar()).getByTestId('list-toolbar-selection').textContent).toContain('8 leads selected');
-    expect(within(bar()).getByRole('button', { name: 'Dismiss (2)' })).toBeTruthy();
+    expect(within(bar()).getByTestId('list-toolbar-selection').textContent).toContain('8 selected');
+    // Dismiss is a press of the bulk bar, with the count of the server plan.
+    expect(within(bar()).getByTestId('bulk-dismiss')).toBeTruthy();
     expect(within(bar()).getByRole('button', { name: 'Hunt (2)' })).toBeTruthy();
     expect(within(bar()).getByTestId('leads-bulk-excluded').textContent).toBe(
       '6 shadow leads take no bulk action. Decide on a shadow lead from its own row.',

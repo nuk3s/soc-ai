@@ -14,6 +14,20 @@ _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 # Truthy env spellings for the ambient fallback (mirrors pydantic's bool coercion).
 _TRUTHY = {"1", "true", "yes", "on", "t", "y"}
 
+# The hint of each 403 ``demo_mode`` that a write gets. One sentence for the
+# middleware and for the routes that check the flag themselves. An analyst
+# reads it, so it says "investigations", never "runs" (owner rule).
+DEMO_READ_ONLY_HINT = "The demo is read-only. It replays stored investigations. This action is off."
+
+# The hint of the 403 ``demo_mode`` for an alert that the demo holds no
+# recording of. The alert is on the Alerts page, so the 404 "not on the grid"
+# of a live deployment is false here. The page of the alert can show a stored
+# investigation with the chip "recorded investigation", so the hint does not say
+# that the demo has no recording.
+DEMO_NO_RECORDING_HINT = (
+    "The demo cannot replay this investigation. A live deployment starts a new investigation."
+)
+
 
 def _demo_on(settings: Any) -> bool:
     """Whether *settings* carries a genuine demo flag.

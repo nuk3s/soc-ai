@@ -70,7 +70,7 @@ beforeEach(() => {
 // list of 64 other rows. Each badge now counts decisions and is a link to the
 // list it counts. The hits have a grey badge of their own.
 describe('Sidebar needs-you badges', () => {
-  it('counts the leads on the Hunts item, and the hits on a grey badge', async () => {
+  it('counts the leads on the Hunts item, and names the hits in the hover text', async () => {
     vi.mocked(getNeedsYouCount).mockResolvedValue(
       count({ unread_shadow_hits: 236, leads_needing_decision: 1 }),
     );
@@ -83,22 +83,48 @@ describe('Sidebar needs-you badges', () => {
     // QU3: a decision badge opens the queue with its type filter.
     expect(badge.getAttribute('href')).toBe('/needs-you?type=lead');
     expect(badge.getAttribute('data-tone')).toBe('waits');
-    const hits = screen.getByTestId('sidebar-review-hits');
-    expect(hits.textContent).toBe('236');
-    // NEGATIVE CONTROL. The review badge is no decision and keeps the Hunts page.
-    expect(hits.getAttribute('href')).toBe('/hunts?tab=analytics&hits=unread#analytic-hits');
-    expect(hits.getAttribute('aria-label')).toBe('236 shadow hits to review in Hunts');
-    // NEGATIVE CONTROL. The review badge never takes the decision color.
-    expect(hits.getAttribute('data-tone')).toBe('neutral');
+    // Review N2: Hunts showed "1 236" with no words. The hits have no badge.
+    // Their words are in the hover text and in the name of the entry.
+    expect(screen.queryByTestId('sidebar-review-hits')).toBeNull();
+    const link = screen.getByText('Hunts').closest('a')!;
+    expect(link.getAttribute('title')).toBe('Hunts. 236 shadow hits to review.');
+    expect(link).toHaveAccessibleName('Hunts, 1 needs you, 236 shadow hits to review');
     // The badges sit beside the nav link. A link in a link is no link.
-    expect(screen.getByText('Hunts').closest('a')!.contains(badge)).toBe(false);
+    expect(link.contains(badge)).toBe(false);
   });
 
-  it('shows the hits badge alone when no lead waits', async () => {
+  it('shows one badge at most on each entry', async () => {
+    vi.mocked(getNeedsYouCount).mockResolvedValue({
+      ...count({ unread_shadow_hits: 5, leads_needing_decision: 2 }),
+      rules_waiting: 6,
+    });
+    mount();
+    await screen.findByTestId('sidebar-needs-you');
+    for (const label of ['Needs you', 'Campaigns', 'Alerts', 'Investigations', 'Hosts', 'Hunts']) {
+      const row = screen.getByText(label).closest('a')!.parentElement!;
+      expect(row.querySelectorAll('[data-tone]').length).toBeLessThanOrEqual(1);
+    }
+    expect(screen.queryByTestId('sidebar-needs-you-rules')).toBeNull();
+    expect(screen.getByText('Needs you').closest('a')!.getAttribute('title')).toBe(
+      'Needs you. 6 rules with open false positives.',
+    );
+  });
+
+  it('shows no badge on Hunts when only hits wait', async () => {
     vi.mocked(getNeedsYouCount).mockResolvedValue(count({ unread_shadow_hits: 236 }));
     mount();
-    expect((await screen.findByTestId('sidebar-review-hits')).textContent).toBe('236');
+    await waitFor(() =>
+      expect(screen.getByText('Hunts').closest('a')!.getAttribute('title')).toBe('Hunts. 236 shadow hits to review.'),
+    );
+    expect(screen.queryByTestId('sidebar-review-hits')).toBeNull();
     expect(screen.queryByTestId('sidebar-needs-you')).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: an entry with no review count keeps its label as the hover text', async () => {
+    vi.mocked(getNeedsYouCount).mockResolvedValue(count({ leads_needing_decision: 2 }));
+    mount();
+    await screen.findByTestId('sidebar-needs-you');
+    expect(screen.getByText('Hunts').closest('a')!.getAttribute('title')).toBe('Hunts');
   });
 
   it('counts alert groups with no verdict on the Alerts item, with the window', async () => {
@@ -150,9 +176,8 @@ describe('Sidebar needs-you badges', () => {
     mount();
     const badge = await screen.findByTestId('sidebar-needs-you-campaigns');
     expect(badge.textContent).toBe('2');
-    // The Campaigns filter "Waits on you" also holds an authorized campaign
-    // with an investigation beyond its authorization. The badge counts the
-    // campaigns with no decision, the list of the queue.
+    // The badge counts the campaigns with no decision, the list of the queue
+    // and the filter "Waits on you" of the Campaigns list.
     expect(badge.getAttribute('href')).toBe('/needs-you?type=campaign');
     expect(badge.getAttribute('title')).toBe(
       'Campaigns that wait on your decision, at any age. Select the badge to open them in Needs you.',
@@ -213,7 +238,8 @@ describe('Sidebar needs-you badges', () => {
     });
     mount();
     expect((await screen.findByTestId('sidebar-needs-you')).textContent).toBe('?');
-    expect(screen.getByTestId('sidebar-review-hits').textContent).toBe('4');
+    // The read count of hits stays in the hover text (review N2).
+    expect(screen.getByText('Hunts').closest('a')!.getAttribute('title')).toBe('Hunts. 4 shadow hits to review.');
   });
 
   // One part unknown: only its badge says so. The grid was down and the other
@@ -240,7 +266,7 @@ describe('Sidebar needs-you badges', () => {
     );
     emitNeedsYouChanged();
     await waitFor(() => expect(screen.getByTestId('sidebar-needs-you').textContent).toBe('3'));
-    expect(screen.getByTestId('sidebar-review-hits').textContent).toBe('1');
+    expect(screen.getByText('Hunts').closest('a')!.getAttribute('title')).toBe('Hunts. 1 shadow hit to review.');
   });
 });
 

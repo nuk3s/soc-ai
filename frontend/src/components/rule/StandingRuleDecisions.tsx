@@ -10,6 +10,7 @@ import {
 } from '../../lib/ruleDecision';
 import { useAsync } from '../../lib/useAsync';
 import { Fold } from '../campaign/Fold';
+import { TimeText } from '../TimeText';
 
 const REFETCH_MS = 60_000;
 
@@ -22,8 +23,14 @@ const REFETCH_MS = 60_000;
  *
  * A second fold names each rule that an analyst left open (RU1). Such a rule
  * is in no row of Needs you, and this fold is the path to its page.
+ *
+ * A decision in force is a state, not an event of the window. Under a time
+ * filter of the page each fold states "at any age" in its title, so the page
+ * keeps the rule that each list obeys the filter or states its own window.
  */
-export function StandingRuleDecisions() {
+export const ANY_AGE_SUFFIX = ', at any age';
+
+export function StandingRuleDecisions({ windowed = false }: { windowed?: boolean } = {}) {
   const list = useAsync<RuleDecisionList>(() => getRuleDecisions(), [], { refetchInterval: REFETCH_MS });
   const { refetch } = list;
   useEffect(() => onNeedsYouChanged(() => refetch()), [refetch]);
@@ -43,7 +50,7 @@ export function StandingRuleDecisions() {
       {rows.length > 0 && (
     <div className="mt-3">
       <Fold
-        title={STANDING_FOLD_TITLE}
+        title={windowed ? `${STANDING_FOLD_TITLE}${ANY_AGE_SUFFIX}` : STANDING_FOLD_TITLE}
         count={rows.length}
         open={open}
         onToggle={() => setOpen((o) => !o)}
@@ -59,7 +66,7 @@ export function StandingRuleDecisions() {
               <span className="flex min-w-0 flex-[1_1_22rem] flex-col gap-0.5">
                 <span className="break-words text-body font-medium text-text">{rule.name}</span>
                 <span data-testid="needs-you-standing-facts" className="break-words text-meta text-text-2">
-                  {standingEntryWords(entry)}
+                  <TimeText text={standingEntryWords(entry)} />
                 </span>
               </span>
               <NavArrow to={rule.href} className="flex-none whitespace-nowrap">
@@ -74,7 +81,7 @@ export function StandingRuleDecisions() {
       {left.length > 0 && (
         <div className="mt-3">
           <Fold
-            title={LEFT_OPEN_FOLD_TITLE}
+            title={windowed ? `${LEFT_OPEN_FOLD_TITLE}${ANY_AGE_SUFFIX}` : LEFT_OPEN_FOLD_TITLE}
             count={left.length}
             open={leftOpen}
             onToggle={() => setLeftOpen((o) => !o)}
@@ -90,7 +97,7 @@ export function StandingRuleDecisions() {
                   <span className="flex min-w-0 flex-[1_1_22rem] flex-col gap-0.5">
                     <span className="break-words text-body font-medium text-text">{rule.name}</span>
                     <span data-testid="needs-you-left-open-facts" className="break-words text-meta text-text-2">
-                      {leftOpenEntryWords(entry)}
+                      <TimeText text={leftOpenEntryWords(entry)} />
                     </span>
                   </span>
                   <NavArrow to={rule.href} className="flex-none whitespace-nowrap">

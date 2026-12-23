@@ -212,6 +212,13 @@ class Mapping:
             English word. They are not propagated to other fields, and the
             residue net does not search for them as learned values.
         scan_field: the field path the global scan is on, read by ``sources``.
+        realms: the values a realm rule labelled. See :data:`realms` below.
+        folded: ``CATEGORY:casefolded value`` -> label, for the HOST and USER
+            categories. A Windows event names one machine ``filesrv`` in
+            ``host.name`` and ``FILESRV`` in ``winlog.computer_name``; with an
+            exact-string key the two got two labels and the model read a logon
+            between two machines (finding D7). The first form stays in
+            ``reverse``, so a restore writes that form.
     """
 
     forward: dict[str, str] = field(default_factory=dict)
@@ -220,6 +227,11 @@ class Mapping:
     sources: dict[str, str] = field(default_factory=dict)
     in_place_only: set[str] = field(default_factory=set)
     scan_field: str = ""
+    folded: dict[str, str] = field(default_factory=dict)
+    # The values that a realm rule labelled: ``CORP`` in ``TargetDomainName``.
+    # They stay out of the global replace, and a text rule replaces them after
+    # a word such as ``domain:`` only (finding N10 of the recheck).
+    realms: set[str] = field(default_factory=set)
 
     def label_for(self, original: str, category: str, *, text_rule: str = "") -> str:
         """Return (and allocate if needed) the opaque label for *original*.
@@ -237,18 +249,61 @@ class Mapping:
             if not text_rule:
                 self.in_place_only.discard(original)
             return self.forward[original]
+        fold_key = _fold_key(original, category)
+        if fold_key is not None and fold_key in self.folded:
+            # Another casing of a name this mapping already labelled: the same
+            # label, and the first form stays the one a restore writes.
+            label = self.folded[fold_key]
+            self.forward[original] = label
+            first = self.reverse.get(label)
+            if first is not None and first in self.in_place_only and not text_rule:
+                self.in_place_only.discard(first)
+            if text_rule and category == "HOST" and not plausible_learned_host(original):
+                self.in_place_only.add(original)
+            return label
         idx = self.counters.get(category, 0) + 1
         self.counters[category] = idx
         label = f"{category}_{idx:02d}"
         self.forward[original] = label
         self.reverse[label] = original
+        if fold_key is not None:
+            self.folded[fold_key] = label
         if text_rule and category == "HOST" and not plausible_learned_host(original):
             self.in_place_only.add(original)
         return label
 
+    def alias(self, original: str, label: str) -> None:
+        """Give *original* the existing *label* without a new restore form.
+
+        The short name of a host learned as an FQDN (``filesrv`` of
+        ``filesrv.corp.example``) takes the label of the FQDN, so free text
+        that names the short form is replaced too (finding D8). The restore of
+        the label writes the FQDN. A value that already has a label keeps it.
+        """
+        if original in self.forward or label not in self.reverse:
+            return
+        fold_key = _fold_key(original, label.rsplit("_", 1)[0])
+        if fold_key is not None and fold_key in self.folded:
+            return
+        self.forward[original] = label
+        if fold_key is not None:
+            self.folded[fold_key] = label
+
     def learned_values(self) -> tuple[str, ...]:
         """The real values in the learned set: every value but the in-place ones."""
         return tuple(v for v in self.reverse.values() if v not in self.in_place_only)
+
+
+# The categories whose values compare without case: a host name and a user
+# name. An IP, a MAC and an email address keep the exact-string key.
+_FOLDED_CATEGORIES: frozenset[str] = frozenset({"HOST", "USER"})
+
+
+def _fold_key(original: str, category: str) -> str | None:
+    """The key of :attr:`Mapping.folded` for *original*, or None for no fold."""
+    if category not in _FOLDED_CATEGORIES:
+        return None
+    return f"{category}:{original.casefold()}"
 
 
 # ---------------------------------------------------------------------------
@@ -310,6 +365,37 @@ def _build_host_re(suffixes: Iterable[str], extra_hosts: Iterable[str]) -> Patte
     return re.compile("|".join(parts), re.IGNORECASE)
 
 
+# A full reverse DNS name: four octets in reverse order and ``in-addr.arpa``,
+# or 32 nibbles in reverse order and ``ip6.arpa``.
+_REVERSE_DNS_RE = re.compile(
+    r"(?<![\w.-])(?:(?:\d{1,3}\.){4}in-addr|(?:[0-9a-f]\.){32}ip6)\.arpa\.?(?![\w-])",
+    re.IGNORECASE,
+)
+
+
+def reverse_dns_address(name: str) -> str | None:
+    """The address that a full reverse DNS name names, else None.
+
+    ``5.0.0.10.in-addr.arpa`` gives ``10.0.0.5``, and the 32 nibbles of an
+    ``ip6.arpa`` name give the IPv6 address.
+    """
+    low = name.strip().lower().rstrip(".")
+    try:
+        if low.endswith(".in-addr.arpa"):
+            octets = low[: -len(".in-addr.arpa")].split(".")
+            if len(octets) != 4:
+                return None
+            return str(ipaddress.IPv4Address(".".join(reversed(octets))))
+        if low.endswith(".ip6.arpa"):
+            nibbles = low[: -len(".ip6.arpa")].split(".")
+            if len(nibbles) != 32:
+                return None
+            return str(ipaddress.IPv6Address(int("".join(reversed(nibbles)), 16)))
+    except ValueError:
+        return None
+    return None
+
+
 def _sanitize_str(
     text: str,
     mapping: Mapping,
@@ -340,6 +426,20 @@ def _sanitize_str(
     # redaction rule (audit L3). The text is not modified: an unallocated
     # label is inert at desanitize, and the reservation keeps it that way.
     _reserve_planted_labels(text, mapping)
+
+    # 0b. A reverse DNS name of a private address: ``5.0.0.10.in-addr.arpa``
+    # names 10.0.0.5 in reverse order, so the IPv4 rule below never matched it
+    # (finding P16d of review 3). The whole name takes the label of the
+    # address, and a restore writes the address.
+    def _reverse(m: re.Match[str]) -> str:
+        addr = reverse_dns_address(m.group(0))
+        if addr is None or not (_is_private_ipv4(addr) or _is_private_ipv6(addr)):
+            return m.group(0)
+        label = mapping.label_for(addr, "IP")
+        mapping.alias(m.group(0), label)
+        return label
+
+    text = _REVERSE_DNS_RE.sub(_reverse, text)
 
     # 1. IPv4 (private only)
     def _v4(m: re.Match[str]) -> str:
@@ -742,6 +842,15 @@ def unsafe_residue(  # noqa: PLR0915 - one linear sweep, one step per identifier
         addr = mat.group(0)
         if addr not in allow and _private_v4(addr):
             issues.append(f"residual private IPv4: {addr}")
+
+    # --- 1b. Reverse DNS name of a private address (finding P16d) ---------
+    for mat in re.finditer(
+        r"(?<![\w.-])((?:\d{1,3}\.){4})in-addr\.arpa(?![\w-])", text, re.IGNORECASE
+    ):
+        octets = mat.group(1).rstrip(".").split(".")
+        addr = ".".join(reversed(octets))
+        if addr not in allow and _private_v4(addr):
+            issues.append(f"residual reverse DNS name of a private IPv4: {mat.group(0)}")
 
     # --- 2. Private IPv6 ---------------------------------------------------
     _ipv6_re = re.compile(

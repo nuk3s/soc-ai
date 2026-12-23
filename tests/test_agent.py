@@ -4173,7 +4173,11 @@ _LEAK_HOST = "DESKTOP-AB12"
 
 
 def _leaky_enriched(alert_id: str = "alert-001") -> Any:
-    """Enriched context whose host_name survives sanitize but trips residue."""
+    """Enriched context whose host_name trips the residue sweep.
+
+    The guard now replaces a host name in a field (finding P1 of review 3), so
+    the fail-closed test below simulates a sanitize miss to reach the sweep.
+    """
     from soc_ai.tools.get_alert_context import EnrichedAlertContext
 
     return EnrichedAlertContext(
@@ -4210,6 +4214,7 @@ async def test_egress_fail_closed_blocks_and_lands_pipeline_fallback(
     whose sanitized form still carries an internal identifier is BLOCKED: the
     model is never called, the run lands a pipeline_fallback naming the leaked
     COUNT (never the value), and an egress_blocked audit event is emitted."""
+    from soc_ai.agent.egress_guard import EgressGuard
     from soc_ai.triage_models import is_pipeline_fallback
 
     settings_kratos.investigate_when_unsure = False
@@ -4233,6 +4238,8 @@ async def test_egress_fail_closed_blocks_and_lands_pipeline_fallback(
             "soc_ai.agent.orchestrator.build_synth_first_agent",
             return_value=_never_call_synth_agent(),
         ),
+        # A sanitize miss: the sweep exists to catch one.
+        patch.object(EgressGuard, "_case", lambda _self, case: case),
     ):
         events = [ev async for ev in investigate("alert-001", ctx=ctx)]
 
@@ -5285,8 +5292,14 @@ async def test_investigation_loop_skipped_for_trivially_benign(
 
 
 def _non_malware_benign_enriched(alert_id: str = "dns-001") -> Any:
-    """EnrichedAlertContext for a benign informational rule (no malware signal)."""
+    """EnrichedAlertContext for a benign informational rule (no malware signal).
+
+    Each address of the alert has an enrichment record with no hit, as the
+    prefetch gives it. The direct auto-acknowledge holds an address with no
+    record as ``ioc_unread`` (review 2026-12-22, AA-1).
+    """
     from soc_ai.so_client.models import RuleMetadata, SoAlert
+    from soc_ai.tools.enrichment import IndicatorEnrichment
     from soc_ai.tools.get_alert_context import EnrichedAlertContext, TypedZeekFields
 
     return EnrichedAlertContext(
@@ -5305,6 +5318,12 @@ def _non_malware_benign_enriched(alert_id: str = "dns-001") -> Any:
         file_events=[],
         pivot_summary={"community_id": 0, "host": 0, "user": 0, "process": 0, "file": 0},
         typed_zeek=TypedZeekFields(),
+        enrichments={
+            "10.0.0.1": IndicatorEnrichment(
+                indicator="10.0.0.1", indicator_type="ip", internal=True
+            ),
+            "8.8.8.8": IndicatorEnrichment(indicator="8.8.8.8", indicator_type="ip"),
+        },
     )
 
 
@@ -6684,6 +6703,68 @@ async def test_auto_ack_still_fires_when_the_run_did_investigate(
         events = [ev async for ev in investigate("benign-001", ctx=ctx)]
 
     mock_write.assert_awaited_once()
+    ack = next(e for e in events if e.kind == "auto_ack")
+    assert ack.payload["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_the_auto_ack_passes_the_time_of_the_alert_so_the_write_searches_near_it(
+    settings_kratos: Settings,
+) -> None:
+    """Round 2 of the bulk-chat release, lane 2. Each acknowledge sent a 365-day
+    range, and one search over 365 days took 67 s or timed out on the range.
+    The automatic acknowledge passes the ``@timestamp`` of its alert, so
+    ``ack_alert`` sends a narrow range first. The write still lands as before."""
+    from datetime import UTC, datetime
+    from unittest.mock import MagicMock
+
+    settings_kratos.investigate_when_unsure = True
+    settings_kratos.auto_ack_fp_enabled = True
+    settings_kratos.auto_ack_fp_threshold = 0.7
+    ctx = _make_ctx(settings_kratos)
+
+    fake_investigator = _fake_loop_investigator_with_zeek_call()
+    settled = TriageReport(
+        verdict="false_positive",
+        confidence=0.9,
+        summary="Zeek shows the SNI belongs to the vendor's update service.",
+        citations=["(tool t_query_zeek_logs)"],
+    )
+    loop_synth_result = MagicMock()
+    loop_synth_result.output = settled
+    loop_synth_result.usage = MagicMock(side_effect=RuntimeError("no usage in stub"))
+    fake_loop_synth = MagicMock()
+    fake_loop_synth.run = AsyncMock(return_value=loop_synth_result)
+
+    async def _stub_enriched(alert_id: str, **_kw: Any) -> Any:
+        enriched = _non_malware_benign_enriched(alert_id)
+        enriched.alert.timestamp = datetime(2026, 12, 18, 10, 0, 5, 250000, tzinfo=UTC)
+        return enriched
+
+    mock_write = AsyncMock(return_value=({"ok": True}, None))
+    with (
+        patch(
+            "soc_ai.tools.get_alert_context.get_enriched_alert_context",
+            side_effect=_stub_enriched,
+        ),
+        patch(
+            "soc_ai.agent.orchestrator.build_synthesizer_model",
+            return_value=TestModel(call_tools=[]),
+        ),
+        patch("soc_ai.agent.orchestrator.build_investigator", return_value=fake_investigator),
+        patch("soc_ai.agent.orchestrator.build_synthesizer", return_value=fake_loop_synth),
+        patch("soc_ai.agent.orchestrator.execute_write_tool", mock_write),
+        patch(
+            "soc_ai.agent.decision_templates.match_decision_template",
+            return_value=None,
+        ),
+    ):
+        events = [ev async for ev in investigate("benign-001", ctx=ctx)]
+
+    mock_write.assert_awaited_once()
+    tool, args = mock_write.await_args.args[:2]
+    assert tool == "ack_alert"
+    assert args == {"alert_id": "benign-001", "alert_time": "2026-12-18T10:00:05.250000Z"}
     ack = next(e for e in events if e.kind == "auto_ack")
     assert ack.payload["success"] is True
 

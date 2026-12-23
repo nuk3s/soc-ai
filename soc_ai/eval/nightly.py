@@ -87,6 +87,14 @@ NIGHTLY_PLANT_TAG_PREFIX = "nightly-"
 # the day between two scheduled runs.
 _STALE_PLANT_AGE = timedelta(hours=12)
 
+# The run that tries a failed delete again, for each note an operator reads. A
+# run that starts sooner skips the ledger, so "the next run" would be false for
+# a press of Run now one hour later.
+_RETRY_RUN = (
+    f"The first run that starts {_STALE_PLANT_AGE // timedelta(hours=1)} hours or more "
+    "after the write"
+)
+
 
 def nightly_synth_pool(scenarios: Sequence[Scenario]) -> list[Scenario]:
     """The scenarios the nightly may plant, in a stable order.
@@ -563,8 +571,9 @@ async def _remove_documents(
     Security Onion, so a failure here must not pass unseen. It must not fail
     the night either: the measurement is already taken.
 
-    The ledger is rewritten with what is left, so the next run tries those
-    documents again and no other.
+    The ledger is rewritten with what is left, so a later run tries those
+    documents again and no other. That run starts :data:`_STALE_PLANT_AGE` or
+    more after the plant (:func:`_stale_ledgers`).
     """
     from soc_ai.eval import synth_ingest  # noqa: PLC0415 - lazy
 
@@ -588,7 +597,7 @@ async def _remove_documents(
         return None
     note = (
         f"{len(failures)} synthetic documents are still on the grid. "
-        f"The delete failed: {failures[0][2].rstrip('.')}. The next run tries again. "
+        f"The delete failed: {failures[0][2].rstrip('.')}. {_RETRY_RUN} tries again. "
         "To remove them by hand, run `soc-ai synth-clean`."
     )
     emit(note)
@@ -724,6 +733,7 @@ async def run_eval_nightly(
         synth_text,
     )
     from soc_ai.eval.report import build_report, load_index  # noqa: PLC0415 - lazy
+    from soc_ai.eval.synth_ingest import ingest_scenarios  # noqa: PLC0415 - lazy
     from soc_ai.so_client.elastic import ElasticClient  # noqa: PLC0415 - lazy
 
     def _emit(line: str) -> None:
@@ -765,6 +775,15 @@ async def run_eval_nightly(
         synth_plant_tag=plan.tag,
     )
 
+    # True from the moment the batch starts to write synthetic documents. A batch
+    # that stops before that left nothing on the grid.
+    plant_started = False
+
+    async def _plant(*args: Any, **kwargs: Any) -> Any:
+        nonlocal plant_started
+        plant_started = True
+        return await ingest_scenarios(*args, **kwargs)
+
     elastic = ElasticClient(settings)
     try:
         # What an earlier run left on the grid, by the ids in its own ledger.
@@ -779,18 +798,21 @@ async def run_eval_nightly(
                 # grade=False keeps the per-alert oracle call OUT of local
                 # mode — the whole zero-egress contract hangs on this kwarg.
                 runner=functools.partial(_nightly_runner, grade=(eval_mode == "graded")),
+                synth_ingester=_plant,
                 progress=_emit,
             )
         except Exception as e:
             # A batch that died after its plant left a ledger in a directory
-            # this function never learned. The next run removes those documents
-            # from that ledger, and the detail says so.
+            # this function never learned. A later run removes those documents
+            # from that ledger, and the detail says so. A batch that stopped
+            # before its plant, such as one with no gateway key, wrote nothing.
             transport = "" if isinstance(e, RuntimeError) else f" (transport): {type(e).__name__}"
             detail = f"eval-nightly failed{transport}: {e}"
-            if plan.scenarios:
+            if plant_started:
                 detail = (
                     f"{detail.rstrip('.')}. Synthetic documents of this run can still be "
-                    "on the grid. The next run removes them."
+                    f"on the grid. {_RETRY_RUN} removes them. "
+                    "To remove them by hand, run `soc-ai synth-clean`."
                 )
             return NightlyRunResult(exit_code=EXIT_ERROR, mode=eval_mode, detail=detail)
 

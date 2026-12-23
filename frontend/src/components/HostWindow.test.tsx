@@ -158,7 +158,7 @@ describe('the hero event count states the sweep window', () => {
     );
     // The window shows once, in the count; the note states the sentence
     // (review 2026-12-05, system-19).
-    expect(screen.getByTestId('hero-events-window').textContent).toBe('The 24h and 7d buttons do not change it.');
+    expect(screen.getByTestId('hero-events-window').textContent).toBe('The time filter does not change it.');
     expect(screen.getByTestId('hero-facts').textContent?.match(/last 14 days/g)).toHaveLength(1);
     expect(screen.getByTestId('hero-events').getAttribute('title')).not.toContain('buttons');
   });
@@ -191,7 +191,7 @@ describe('the port counts in the Why drawer state the sweep window', () => {
     const payload = screen.getByTestId('why-payload');
     // WI6: the line states that the page filter does not change the counts.
     expect(within(payload).getByTestId('why-payload-window').textContent).toBe(
-      'The connection counts cover the last 14 days. The 24h and 7d buttons do not change it.',
+      'The connection counts cover the last 14 days. The time filter does not change it.',
     );
     expect(within(payload).getByText('· tcp/389 · ldap · 1,200 connections')).toBeTruthy();
   });

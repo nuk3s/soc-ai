@@ -9,8 +9,9 @@ before production points at the candidate.
 
 ## Standing one up
 
-Two paths provide an endpoint. Both paths end at the same OpenAI-compatible
-`LITELLM_BASE_URL` contract.
+The bundled profile below provides an endpoint. A gateway that the operator runs on
+another host works too. Both end at the same OpenAI-compatible `LITELLM_BASE_URL`
+contract.
 
 - **Local, bundled profile:** the profile runs Ollama and a LiteLLM proxy on the app's own
   Docker network. The profile publishes nothing to the host. The order of the steps
@@ -33,11 +34,12 @@ Two paths provide an endpoint. Both paths end at the same OpenAI-compatible
   still downloading. Ollama also runs on system RAM on a host with no GPU. Ollama is
   slower there.
 
-- **Cloud key:** pick route 2 in `./setup.sh`. Supply an OpenRouter key or any other
-  OpenAI-compatible key. The route sets `ANALYST_CLOUD_REDACTION=true` automatically and
-  prints the egress disclosure. There is no local model process.
+- **Cloud key:** `./setup.sh` offers no cloud route in this release. The section
+  [Egress redaction for a cloud model](SAFETY_MODEL.md#egress-redaction-for-a-cloud-model)
+  of the safety model states why. It also names the settings of a cloud provider by hand,
+  and what still leaves the network in clear with the redaction on.
 
-Qualify the backend with `model-probe` on either path. The next section covers the probe.
+Qualify the backend with `model-probe` on each path. The next section covers the probe.
 Do this before production triage goes to the backend.
 
 ## The model probe

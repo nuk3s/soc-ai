@@ -39,7 +39,7 @@ async def test_migration_creates_the_ledger(settings_kratos: Settings) -> None:
         # A SECOND head canary, despite the note in tests/test_hunts_store.py
         # claiming the repo keeps exactly one. Bump both when a migration lands.
         row = await conn.execute(text("SELECT version_num FROM alembic_version"))
-        assert row.scalar_one() == "0077"
+        assert row.scalar_one() == "0082"
     await engine.dispose()
 
 
@@ -256,3 +256,174 @@ async def test_empty_input_touches_nothing(settings_kratos: Settings) -> None:
         assert await esc.claim(db, ["", ""], actor="analyst") == ([], [])
         assert await esc.cases_for_alerts(db, []) == {}
         await esc.release(db, [])
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# A claim in flight (cloud review 3, Q6). A second press released the claim of
+# a press that was still opening its case, and Security Onion got two cases.
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _now() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+async def test_a_fresh_claim_is_in_flight_until_its_press_ends(settings_kratos: Settings) -> None:
+    _engine, maker = await _db(settings_kratos)
+    async with maker() as db:
+        await esc.claim(db, ["a-1", "a-2"], actor="analyst")
+        await esc.record_case(db, "a-2", "case-2")
+        claims = await esc.open_claims(db, ["a-1", "a-2"], now=_now())
+        assert set(claims) == {"a-1"}, "a claim with its case id is not open"
+        assert claims["a-1"].in_flight
+
+        await esc.end_press(db, ["a-1", "a-2"])
+        claims = await esc.open_claims(db, ["a-1"], now=_now())
+        assert not claims["a-1"].in_flight
+        # The case id stays, and the claim with a case id gets no end.
+        assert await esc.cases_for_alerts(db, ["a-2"]) == {"a-2": "case-2"}
+        row = await esc.get_claim(db, "a-2")
+        assert row is not None
+        assert row.press_ended_at is None
+
+
+async def test_a_claim_of_a_press_that_died_leaves_the_flight_after_the_settling_window(
+    settings_kratos: Settings,
+) -> None:
+    _engine, maker = await _db(settings_kratos)
+    async with maker() as db:
+        await esc.claim(db, ["a-1"], actor="died")
+    await _age(maker, "a-1", minutes=14)
+    async with maker() as db:
+        assert (await esc.open_claims(db, ["a-1"], now=_now()))["a-1"].in_flight
+    await _age(maker, "a-1", minutes=16)
+    async with maker() as db:
+        assert not (await esc.open_claims(db, ["a-1"], now=_now()))["a-1"].in_flight
+
+
+async def test_a_claim_in_flight_cannot_be_retaken(settings_kratos: Settings) -> None:
+    """NEGATIVE CONTROL. The takeover repeats the test of a settled claim in
+    its WHERE clause, so a claim read as settled that is in flight again by
+    the time of the write stays with its press."""
+    _engine, maker = await _db(settings_kratos)
+    async with maker() as db:
+        await esc.claim(db, ["a-1"], actor="first")
+        read = await esc.open_claims(db, ["a-1"], now=_now())
+        stale = {"a-1": esc.OpenClaim(row_id=read["a-1"].row_id, in_flight=False)}
+        assert await esc.retake_settled(db, stale, actor="second", now=_now()) == ([], ["a-1"])
+        row = await esc.get_claim(db, "a-1")
+        assert row is not None
+        assert row.escalated_by == "first"
+
+
+async def test_two_concurrent_takeovers_of_a_settled_claim_have_one_winner(
+    settings_kratos: Settings,
+) -> None:
+    """Both presses read the same settled claim. One UPDATE wins, and the
+    other matches no row, so one press opens the case."""
+    _engine, maker = await _db(settings_kratos)
+    async with maker() as db:
+        await esc.claim(db, ["a-1"], actor="earlier")
+        await esc.end_press(db, ["a-1"])
+        read = await esc.open_claims(db, ["a-1"], now=_now())
+
+    async def press(actor: str) -> list[str]:
+        async with maker() as db:
+            taken, _lost = await esc.retake_settled(db, read, actor=actor, now=_now())
+            return taken
+
+    first, second = await asyncio.gather(press("analyst-a"), press("analyst-b"))
+
+    assert sorted(first + second) == ["a-1"], "both presses took the same claim"
+    async with maker() as db:
+        claims = await esc.open_claims(db, ["a-1"], now=_now())
+        assert claims["a-1"].in_flight, "the winner's claim is in flight again"
+        assert claims["a-1"].row_id == read["a-1"].row_id
+
+
+async def test_a_release_by_row_keeps_a_claim_taken_over_after_the_read(
+    settings_kratos: Settings,
+) -> None:
+    """The one-claim check reads an old claim, then reads the grid. A press
+    that took the claim over in that time made it young again, so the
+    release by row matches nothing and the claim stays in flight."""
+    _engine, maker = await _db(settings_kratos)
+    async with maker() as db:
+        await esc.claim(db, ["a-1", "a-2"], actor="earlier")
+    await _age(maker, "a-1", minutes=16)
+    await _age(maker, "a-2", minutes=16)
+    async with maker() as db:
+        read = await esc.open_claims(db, ["a-1", "a-2"], now=_now())
+        await esc.retake_settled(db, {"a-1": read["a-1"]}, actor="press", now=_now())
+
+        assert await esc.release_settled(db, read["a-1"].row_id, now=_now()) is False
+        assert (await esc.open_claims(db, ["a-1"], now=_now()))["a-1"].in_flight
+        assert await esc.release_settled(db, read["a-2"].row_id, now=_now()) is True
+        assert await esc.cases_for_alerts(db, ["a-1", "a-2"]) == {"a-1": None}
+
+
+# Review 2026-12-22, ESC-3. A restart after the claim and before the create
+# left a claim in flight that no press owned. For 15 minutes each Escalate of
+# the alert waited and opened no case. At the start of the app no press is
+# alive, so the start ends the press of each claim with no case id.
+
+
+async def test_the_start_of_the_app_ends_the_press_of_each_open_claim(
+    settings_kratos: Settings,
+) -> None:
+    from soc_ai.main import _reap_orphans_at_startup
+
+    _engine, maker = await _db(settings_kratos)
+    async with maker() as db:
+        await esc.claim(db, ["a-open", "a-case", "a-ended"], actor="analyst")
+        await esc.record_case(db, "a-case", "case-1")
+        await esc.end_press(db, ["a-ended"])
+        ended_at = (await esc.get_claim(db, "a-ended")).press_ended_at  # type: ignore[union-attr]
+        assert (await esc.open_claims(db, ["a-open"], now=_now()))["a-open"].in_flight
+
+    await _reap_orphans_at_startup(maker)
+
+    async with maker() as db:
+        claims = await esc.open_claims(db, ["a-open", "a-case", "a-ended"], now=_now())
+        assert claims["a-open"].in_flight is False, "the claim of a dead press stays in flight"
+        # The negative controls: a case id stays, and an earlier end keeps its time.
+        assert "a-case" not in claims
+        assert (await esc.get_claim(db, "a-case")).case_id == "case-1"  # type: ignore[union-attr]
+        assert (await esc.get_claim(db, "a-ended")).press_ended_at == ended_at  # type: ignore[union-attr]
+
+
+# Audit 2026-12-22, S-escalate-3. The press writes the title of its case on
+# the claim before the create leaves.
+
+
+async def test_a_create_starts_only_on_the_claim_of_its_own_press(
+    settings_kratos: Settings,
+) -> None:
+    """The creates of a group wait for each other, so another press can take a
+    claim over before its create leaves. The first press then sends none."""
+    _engine, maker = await _db(settings_kratos)
+    first_taken_at = _now() - timedelta(minutes=20)
+    async with maker() as db:
+        await esc.claim(db, ["a-1"], actor="first")
+    await _age(maker, "a-1", minutes=20)
+    async with maker() as db:
+        read = await esc.open_claims(db, ["a-1"], now=_now())
+        assert await esc.retake_settled(db, read, actor="second", now=_now()) == (["a-1"], [])
+
+        assert await esc.start_create(db, ["a-1"], title="T", taken_at=first_taken_at) == []
+        assert await esc.start_create(db, ["a-1"], title="T", taken_at=_now()) == ["a-1"]
+        live = (await esc.open_claims(db, ["a-1"], now=_now()))["a-1"]
+        assert (live.in_flight, live.no_answer) == (True, False)
+
+
+async def test_the_claim_time_counts_from_the_create(settings_kratos: Settings) -> None:
+    _engine, maker = await _db(settings_kratos)
+    taken_at = _now() - timedelta(minutes=14)
+    async with maker() as db:
+        await esc.claim(db, ["a-1"], actor="group")
+    await _age(maker, "a-1", minutes=14)
+    async with maker() as db:
+        assert await esc.start_create(db, ["a-1"], title="T", taken_at=taken_at) == ["a-1"]
+        claimed_at = (await esc.open_claims(db, ["a-1"], now=_now()))["a-1"].claimed_at
+        assert claimed_at is not None
+        assert _now() - claimed_at < timedelta(minutes=1)

@@ -102,6 +102,10 @@ def test_an_investigation_beyond_the_authorization_waits_on_its_own(client: Test
     # The row states `why`, and the sentence keeps the count of the actions.
     assert item["why"].startswith("The investigation is beyond the authorization of the campaign ")
     assert item["why"].endswith(" recommended action waits for a person.")
+    # Review 2 B4: the row states the fact in a tag. The detail and the why
+    # of a row with an open action stay hidden.
+    assert item["authorization"]["beyond"] is True
+    assert item["authorization"]["label"].startswith("the campaign ")
 
     # A negative control: the inside investigation stays quiet.
     quiet = client.get(f"/api/v1/investigations/{inside}").json()["campaign"]
@@ -246,3 +250,49 @@ def test_each_loud_case_waits_is_an_item_and_has_its_bell_row(
     # A negative control: the inside investigation stays quiet.
     assert inside not in _waiting(client), case
     assert f"inv-done:{inside}" not in _bell(client), case
+
+
+def test_the_authorization_of_an_item_names_the_mark_or_the_campaign() -> None:
+    """Review 2 B4: the tag of a Needs you row names the authorization."""
+    from datetime import datetime
+
+    from soc_ai.api.webui.routes_meta import _item_authorization
+    from soc_ai.campaigns.service import CampaignLink
+    from soc_ai.store.authorized_activity import Mark
+
+    def link(decision: str | None, beyond: bool) -> CampaignLink:
+        return CampaignLink(
+            id=1,
+            title="host-a against web-1",
+            status="open",
+            stage=None,
+            differs=False,
+            decision=decision,
+            beyond=beyond,
+        )
+
+    def mark(holds: bool) -> Mark:
+        return Mark(
+            id=3,
+            label="Test of web-1",
+            state="active" if holds else "revoked",
+            expires_at=datetime(2030, 1, 1),
+            by="casey",
+            holds=holds,
+        )
+
+    beyond = _item_authorization(link(decisions.DECISION_AUTHORIZED, True), mark(True))
+    assert beyond is not None and beyond.beyond is True
+    assert beyond.label == "the campaign host-a against web-1"
+    own = _item_authorization(None, mark(True))
+    assert own is not None and (own.beyond, own.label) == (False, "Test of web-1")
+    inside = _item_authorization(link(decisions.DECISION_AUTHORIZED, False), None)
+    assert inside is not None and (inside.beyond, inside.label) == (
+        False,
+        "the campaign host-a against web-1",
+    )
+    # NEGATIVE CONTROL: no authorization, a revoked mark, or a campaign with
+    # another decision gives no tag.
+    assert _item_authorization(None, None) is None
+    assert _item_authorization(None, mark(False)) is None
+    assert _item_authorization(link(None, False), None) is None

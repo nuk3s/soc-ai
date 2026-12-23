@@ -27,8 +27,11 @@ or       ::= and ("OR" and)*
 and      ::= not ("AND" not)*
 not      ::= "NOT" atom | atom
 atom     ::= "*" | "(" or ")" | term
-term     ::= field ":" value
+term     ::= field ":" value | field ":" group | field ":~" contains
 value    ::= bare | quoted | wildcard | range
+group    ::= "(" member ("OR" member)* ")"
+member   ::= bare | quoted | wildcard
+contains ::= bare | quoted
 range    ::= "[" bound "TO" bound "]"
 bound    ::= bare | quoted | "*"
 ```
@@ -39,18 +42,40 @@ bound    ::= bare | quoted | "*"
   holds spaces or special characters.
 - **wildcard** values look like `et?probe` and `PSEXESVC*`. `*` matches any sequence.
   `?` matches a single character. **A LEADING wildcard is REJECTED as too expensive.
-  `*foo` and `*foo*` are leading wildcards. Anchor the prefix and write `foo*`.** There
-  is no substring match. If you need one, pick a more specific field or an anchored
-  prefix.
+  `*foo` and `*foo*` are leading wildcards. Anchor the prefix and write `foo*`.** For a
+  substring match, write `field:~value`. The section "Contains match" shows the form.
 - **ranges** look like `[1 TO 100]` and `[now-7d TO now]`. `[* TO 1000]` is open-low.
   `[1024 TO *]` is open-high.
 
-### Two rejections to avoid
+### Value groups
 
-- **Parentheses group whole `field:value` expressions, NOT values.**
-  `source.ip:(203.0.113.10 OR 203.0.113.20)` is INVALID and returns an LPAR parse error.
-  Write `(source.ip:203.0.113.10 OR source.ip:203.0.113.20)`. A range or two separate
-  queries also work.
+Parentheses group whole `field:value` clauses. Parentheses also group the values of one
+field. Join the values of a group with OR:
+
+```oql
+source.ip:(203.0.113.10 OR 203.0.113.20)
+```
+
+This query is the same as `(source.ip:203.0.113.10 OR source.ip:203.0.113.20)`. A group
+holds bare, quoted and wildcard values. A group does not hold AND, NOT or a range.
+
+### Contains match
+
+`field:~value` matches a word or a phrase at any position in the text of the field. A
+bare value matches one word. A quoted value matches the words in that order. Use this
+form for `process.command_line` and `message`. A leading wildcard such as `*backup*` is
+rejected.
+
+```oql
+process.command_line:~backup
+```
+
+```oql
+process.command_line:~"robocopy filesrv"
+```
+
+### Empty datasets
+
 - **Never assume a dataset is empty from a different dataset.** To check a protocol,
   query ITS dataset: `event.dataset:zeek.ssh`, `event.dataset:zeek.kerberos` or
   `event.dataset:zeek.smb_files`. An empty `zeek.conn` slice says nothing about SSH.
@@ -261,7 +286,7 @@ not ship is a gap in that plane only. Name the plane: "this host ships no proces
 events".
 
 ```oql
-host.name:<name> | groupby event.dataset
+host.name:workstation-01 | groupby event.dataset
 ```
 
 Use the address when you do not know the name:

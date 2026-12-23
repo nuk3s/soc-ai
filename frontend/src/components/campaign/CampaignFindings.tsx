@@ -1,11 +1,11 @@
 import { Link } from 'react-router-dom';
 import type { CampaignMember } from '../../lib/api';
 import { VIEW_HUNT, stageLabel } from '../../lib/campaignWords';
-import { utcStamp } from '../../lib/timeRange';
 import { ImpactChip } from '../ConfirmedThreats';
 import { FindingNameNote } from '../FindingNameNote';
 import { UNKNOWN, UNKNOWN_TONE } from '../Kpi';
 import { runHref } from './shared';
+import { UtcTime } from '../UtcTime';
 
 const TH = 'px-2.5 py-2 text-left font-semibold';
 
@@ -60,7 +60,7 @@ export function CampaignFindings({ members }: { members: CampaignMember[] }) {
               className="border-b border-border-faint align-top last:border-b-0"
             >
               <td className="whitespace-nowrap px-4 py-2.5 font-mono text-meta text-text-2">
-                {m.eventAt ? utcStamp(m.eventAt, { seconds: true }) : <span className={UNKNOWN_TONE}>{UNKNOWN}</span>}
+                {m.eventAt ? <UtcTime iso={m.eventAt} /> : <span className={UNKNOWN_TONE}>{UNKNOWN}</span>}
               </td>
               <td className="min-w-[14rem] px-2.5 py-2.5">
                 <Link to={runHref(m.runId)} className="break-words text-accent hover:underline">

@@ -1,8 +1,9 @@
 import { RotateCcw } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { cn } from '../../lib/cn';
-import { utcStamp } from '../../lib/timeRange';
 import { Button } from './Button';
+import { UtcTime } from '../UtcTime';
+import { PressError } from '../PressError';
 
 /**
  * The one closure of a decision: who did what and when, in UTC, and one
@@ -72,7 +73,7 @@ export function Receipt({ children, who, at, undo, error, testId, className }: R
       <span className="min-w-0 max-w-[80ch] break-words text-meta text-text-2">
         {who != null && <span className="font-medium text-text">{who} </span>}
         {children}
-        {at && <span className="ml-2 whitespace-nowrap font-mono text-faint">{utcStamp(at)}</span>}
+        {at && <span className="ml-2 whitespace-nowrap font-mono text-faint"><UtcTime iso={at} seconds={false} /></span>}
       </span>
       {undo && (
         <Button
@@ -90,9 +91,7 @@ export function Receipt({ children, who, at, undo, error, testId, className }: R
         </Button>
       )}
       {shown && (
-        <span role="alert" className="basis-full break-words text-meta text-danger">
-          {shown}
-        </span>
+        <PressError as="span" alert text={shown} className="basis-full break-words text-meta text-danger" />
       )}
     </div>
   );

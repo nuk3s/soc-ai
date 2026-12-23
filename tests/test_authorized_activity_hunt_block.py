@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from soc_ai.agent.hunt import build_hunt_prompt
@@ -256,7 +257,10 @@ async def _run_hunt(ctx: Any) -> tuple[list[Any], list[dict[str, Any]]]:
 
     async def _capture(run_ctx: Any, **kwargs: Any) -> Any:
         captured.append(kwargs)
-        return await real_build(run_ctx, **kwargs)
+        built = await real_build(run_ctx, **kwargs)
+        # The user message the model reads, after the sanitize pass.
+        kwargs["_user_msg"] = built[2]
+        return built
 
     events: list[Any] = []
     with (
@@ -323,18 +327,24 @@ async def test_an_evaluation_hunt_reads_no_block(settings_kratos: Settings) -> N
 async def test_a_block_the_redaction_cannot_clean_is_dropped_and_the_hunt_runs(
     settings_kratos: Settings,
 ) -> None:
-    """A machine name the sanitize pass has no rule for must not reach a cloud model.
+    """A machine name the sanitize pass misses must not reach a cloud model.
 
     The block is dropped, the Objective step says so, and the hunt still runs.
     It then reports the authorized activity as a threat: the safe side.
+
+    Since finding P1 of review 3 the guard replaces ``user=jdoe on
+    DESKTOP-AB12`` (see the next test), so this test simulates a sanitize miss:
+    the residue sweep exists to catch one.
     """
+    from soc_ai.agent.egress_guard import EgressGuard
     from soc_ai.api.webui.routes_hunts import _objective_detail
 
     settings_kratos.analyst_cloud_redaction = True
     settings_kratos.analyst_redaction_fail_closed = True
     maker = await _store_with_one_authorization(settings_kratos, name="user=jdoe on DESKTOP-AB12")
 
-    events, captured = await _run_hunt(_hunt_ctx(settings_kratos, maker))
+    with patch.object(EgressGuard, "_case", lambda _self, case: case):
+        events, captured = await _run_hunt(_hunt_ctx(settings_kratos, maker))
 
     started = events[0]
     assert "authorized" not in started.payload
@@ -344,3 +354,28 @@ async def test_a_block_the_redaction_cannot_clean_is_dropped_and_the_hunt_runs(
     kinds = [e.kind for e in events]
     assert "hunt_report" in kinds
     assert "error" not in kinds
+
+
+@pytest.mark.asyncio
+async def test_a_block_with_a_logon_and_a_netbios_name_is_kept_with_labels(
+    settings_kratos: Settings,
+) -> None:
+    """The guard replaces a logon name and a NetBIOS name, so the block stays.
+
+    Finding P1 of review 3: in strict mode, these names used to drop the block.
+    The model now reads the block with labels in place of the names.
+    """
+    settings_kratos.analyst_cloud_redaction = True
+    settings_kratos.analyst_redaction_fail_closed = True
+    maker = await _store_with_one_authorization(settings_kratos, name="user=jdoe on DESKTOP-AB12")
+
+    events, captured = await _run_hunt(_hunt_ctx(settings_kratos, maker))
+
+    started = events[0]
+    assert "authorized_dropped" not in started.payload
+    assert captured[0]["authorized"] is not None
+    sent = captured[0]["_user_msg"]
+    assert "php2shell test" in sent
+    assert "jdoe" not in sent
+    assert "DESKTOP-AB12" not in sent
+    assert "hunt_report" in [e.kind for e in events]

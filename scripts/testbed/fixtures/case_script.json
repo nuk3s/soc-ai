@@ -1,0 +1,27 @@
+{
+ "jMV2fgOfBH7AIbzBXvRD": {
+  "verdict": "true_positive",
+  "confidence": 0.9,
+  "impact": "attempted",
+  "summary": "The recorded answer asks for a case and for a comment on that case.",
+  "recommended_actions": [
+   {
+    "tool_name": "escalate_to_case",
+    "tool_args": {
+     "alert_id": "jMV2fgOfBH7AIbzBXvRD",
+     "case_title": "ET MALWARE Quasar RAT CnC Checkin",
+     "case_description": "A case of the scripted model."
+    },
+    "rationale": "The recorded answer asks for a case."
+   },
+   {
+    "tool_name": "add_case_comment",
+    "tool_args": {
+     "case_id": "scripted-case",
+     "comment": "A comment of the scripted model."
+    },
+    "rationale": "The recorded answer asks for a comment on the case."
+   }
+  ]
+ }
+}

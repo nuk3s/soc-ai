@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 from pydantic_ai.models.test import TestModel
-from soc_ai.agent.chat_agent import CHAT_SYSTEM_PROMPT
+from soc_ai.agent.chat_agent import HUNT_CHAT_SYSTEM_PROMPT
 from soc_ai.agent.hunt import (
     HUNT_SYSTEM_PROMPT,
     HuntFinding,
@@ -1468,6 +1468,9 @@ def test_hunt_chat_message_runs_a_turn_and_round_trips(
             "role": "user",
             "text": "which host was beaconing?",
             "tools": None,
+            "actions": None,
+            # A user turn holds no read link (dogfood 2026-12-15, 49007bce).
+            "consoleHref": None,
         }
         assert thread["pending"] is True
 
@@ -1530,15 +1533,19 @@ def test_hunt_chat_spec_builds_the_hunt_shape(client: TestClient) -> None:
     assert spec.timeout_s == state.settings.hunt_chat_turn_timeout_s
     assert spec.set_progress is not None  # live tool progress is wired
     assert inputs is not None
-    assert inputs.system_prompt is CHAT_SYSTEM_PROMPT
+    # Its own prompt: the investigation prompt named ONE alert and a
+    # propose_verdict tool that this chat never had.
+    assert inputs.system_prompt is HUNT_CHAT_SYSTEM_PROMPT
     # A hunt follow-up slices telemetry, it does not pivot from an alert.
     assert inputs.oql_flavor == "hunt"
     assert inputs.question == "which host was worst?"
     assert inputs.prior == [("user", "older question"), ("assistant", "older answer")]
-    # There is no proposal on a hunt follow-up (no verdict, no nested sweep):
-    # the engine's default read-only agent is exactly right.
+    # There is no verdict and no hunt proposal on a hunt follow-up: the
+    # engine's default chat agent is right. A turn with no caller has no chat
+    # action either; with a caller the engine adds them (ChatActions).
     assert inputs.build_agent is None
     assert inputs.finalize_meta is None
+    assert inputs.actions is None
     # The seed anchors on what the hunt concluded.
     assert "hunt for beaconing" in inputs.seed_context
 

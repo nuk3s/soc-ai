@@ -17,8 +17,16 @@ SO_HOST=https://your-so-grid
 SO_USERNAME=analyst@example.com
 # SO analyst password
 SO_PASSWORD=
-# your LiteLLM gateway
-LITELLM_BASE_URL=http://localhost:4000
+# your LiteLLM gateway. soc-ai runs in a container, and in the container
+# localhost is the container itself. For a gateway on this host, see
+# docs/DOCKER.md, A gateway on the soc-ai host. setup.sh turns on no
+# redaction by itself. ./setup.sh --auto stops on a gateway outside the network
+# while the redaction is off.
+LITELLM_BASE_URL=http://your-litellm-gateway:4000
+# The redaction of the internal names for a gateway outside the network. Some
+# data still leaves in clear. docs/SAFETY_MODEL.md, Cloud route of the installer,
+# lists that data. Remove the # to turn on the redaction.
+# ANALYST_CLOUD_REDACTION=true
 # a model your gateway serves. GET /v1/models lists them. REQUIRED for hunts to work.
 ANALYST_MODEL=
 
@@ -41,19 +49,22 @@ LITELLM_VERIFY_SSL=true
 WEBUI_ALERTS_QUERY=tags:alert OR event.kind:alert
 # Events are in SO 3.x `logs-*` data streams. During its ES check, setup.sh
 # detects the cluster prefix and writes the concrete value. Leave blank to accept
-# that value. Single-node = logs-* ; multi-node or distributed = *:logs-* .
+# that value. A value here turns off the detection.
+# Single-node = logs-* ; multi-node or distributed = *:logs-* .
 # Keep the `logs-*` form, which is the data-stream name. The `.ds-…` form
 # addresses hidden backing indices and makes you list each Elastic Agent
 # namespace. If you omit `.ds-logs-*-default-*`, system.auth and system.syslog
 # disappear with no error.
-EVENTS_INDEX_PATTERN=logs-*
+EVENTS_INDEX_PATTERN=
 # require a login or token for the API. Recommended.
 API_AUTH_REQUIRED=true
 
 # ── Secrets (leave blank to auto-generate; fill in to pin a value) ────────────
 # Fernet key for encrypted secret overrides. Auto-generated if blank.
+# A reconfigure keeps the value of .env.
 CONFIG_SECRET_KEY=
 # first admin password. Auto-generated and printed if blank.
+# A reconfigure keeps the value of .env.
 BOOTSTRAP_ADMIN_PASSWORD=
 
 # ── Store ─────────────────────────────────────────────────────────────────────

@@ -1,6 +1,6 @@
-// The Status page's dependency block: Security Onion, Elasticsearch and the
-// model gateway, each with its state, the reason in plain words and a link to
-// the connection settings (H1-D14, R5-I4).
+// The Status page's dependency block: Security Onion, Elasticsearch, the
+// model gateway and the audit trail, each with its state, the reason in plain
+// words and a link to its settings (H1-D14, R5-I4).
 //
 // The page showed no dependency state at all, so an operator who opened Status
 // during an outage read green analytics rows and no word about the grid. The
@@ -19,6 +19,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 
 import { getHealth, type Health } from '../lib/api';
 import { StatusDependenciesPanel } from './StatusDependenciesPanel';
+import { AUDIT_NOT_KNOWN } from '../lib/writeWords';
 
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
 
@@ -30,6 +31,7 @@ const ALL_UP = {
   llm: { ok: true, detail: '200 OK. 22 models.', state: 'ok', elapsed_ms: 26 },
   so: { ok: true, detail: 'https://so.example: /api/info 200 OK', state: 'ok', elapsed_ms: 107 },
   pcap: null,
+  audit: { ok: true, detail: 'The last audit write succeeded at 2026-12-12 09:30 UTC.', state: 'ok' },
   checked_at: iso(20_000),
   age_s: 20,
 } as unknown as Health;
@@ -54,19 +56,199 @@ beforeEach(() => {
 });
 
 describe('StatusDependenciesPanel', () => {
-  it('lists the three dependencies in a fixed order, each up with its answer time', async () => {
+  it('lists the four dependencies in a fixed order, each up with its answer time', async () => {
     mount();
     await screen.findAllByTestId('status-dependency');
     const names = screen
       .getAllByTestId('status-dependency')
       .map((r) => within(r).getByText(/./, { selector: '[data-part="name"]' }).textContent);
-    expect(names).toEqual(['Security Onion', 'Elasticsearch', 'Model gateway']);
+    expect(names).toEqual(['Security Onion', 'Elasticsearch', 'Model gateway', 'Audit trail']);
     expect(within(row('Elasticsearch')).getByText('up')).toBeInTheDocument();
     expect(within(row('Elasticsearch')).getByText('It answered in 39 ms.')).toBeInTheDocument();
     expect(within(row('Model gateway')).getByText('It answered in 26 ms.')).toBeInTheDocument();
+    expect(within(row('Audit trail')).getByText('up')).toBeInTheDocument();
+    expect(row('Audit trail')).toHaveTextContent('The last audit write succeeded at 2026-12-12 09:30 UTC.');
+    expect(within(row('Audit trail')).getByTitle(/^Local time: \d{4}-/)).toHaveTextContent('2026-12-12 09:30 UTC');
   });
 
-  it('links each row to the connection settings by the section id', async () => {
+  it('reads failing audit writes as down, and links the row to Diagnostics', async () => {
+    // Production 2026-12-12: the grid refused every audit write for five days,
+    // and this panel showed three rows up.
+    vi.mocked(getHealth).mockResolvedValue({
+      ...ALL_UP,
+      audit: {
+        ok: false,
+        kind: 'failing',
+        state: 'failing',
+        detail: 'The last 412 audit writes failed. The grid has no free shard to create the audit index.',
+      },
+    } as unknown as Health);
+    mount();
+    await screen.findAllByTestId('status-dependency');
+    const audit = row('Audit trail');
+    expect(within(audit).getByText('down')).toBeInTheDocument();
+    // One fact, one sentence on each surface (walk 2026-12-12).
+    expect(within(audit).getByText('soc-ai cannot write the audit trail.')).toBeInTheDocument();
+    expect(within(audit).getByText(/no free shard/)).toBeInTheDocument();
+    // The audit trail settings hold the chain check only, and no setting
+    // there acts on a failing write. Diagnostics holds the check of the audit
+    // writes (range walk 2026-12-12).
+    const link = within(audit).getByRole('link');
+    expect(link).toHaveAttribute('href', '/config#diagnostics');
+    expect(link).toHaveTextContent('Open Diagnostics');
+    expect(link).toHaveAccessibleName('Open Diagnostics in Settings. It checks the audit writes.');
+  });
+
+  it('reads the shard-limit fallback as degraded, not up', async () => {
+    vi.mocked(getHealth).mockResolvedValue({
+      ...ALL_UP,
+      audit: {
+        ok: false,
+        kind: 'fallback',
+        state: 'degraded',
+        detail: 'soc-ai writes the audit records to the older index soc-ai-audit-2026.12.07.',
+      },
+    } as unknown as Health);
+    mount();
+    await screen.findAllByTestId('status-dependency');
+    const audit = row('Audit trail');
+    expect(within(audit).getByText('degraded')).toBeInTheDocument();
+    expect(within(audit).queryByText('up')).toBeNull();
+    // The words of the health leg: soc-ai writes the records (merge 2026-12-12).
+    expect(within(audit).getByText('soc-ai writes the audit records to an older index.')).toBeInTheDocument();
+  });
+
+  // Review 2026-12-12, round 3, state G: the next step of a refused
+  // acknowledge led to a Security Onion row that read green "Up".
+  it('reads a Security Onion that does not accept an acknowledge as degraded', async () => {
+    vi.mocked(getHealth).mockResolvedValue({
+      ...ALL_UP,
+      so: {
+        ok: false,
+        kind: 'writes_refused',
+        state: 'degraded',
+        elapsed_ms: 3,
+        detail: 'Security Onion did not accept an acknowledge at 2026-12-13 01:01 UTC. soc-ai paused automatic acknowledge.',
+      },
+    } as unknown as Health);
+    mount();
+    await screen.findAllByTestId('status-dependency');
+    const so = row('Security Onion');
+    expect(within(so).getByText('degraded')).toBeInTheDocument();
+    expect(within(so).queryByText('up')).toBeNull();
+    expect(within(so).getByText('It answers. A write to it failed.')).toBeInTheDocument();
+    expect(within(so).getByText(/paused automatic acknowledge/)).toBeInTheDocument();
+  });
+
+  // Review 2026-12-12, round 3, F13: a case that Security Onion refused on a
+  // manual press led to the same green row. The server now states each type
+  // of write in the detail, so the reason names no single type.
+  it('reads a Security Onion that did not accept a case write as degraded, with the words of the server', async () => {
+    vi.mocked(getHealth).mockResolvedValue({
+      ...ALL_UP,
+      so: {
+        ok: false,
+        kind: 'writes_refused',
+        state: 'degraded',
+        elapsed_ms: 3,
+        detail: 'Security Onion did not accept a case write at 2026-12-13 01:01 UTC. The API answers the health check.',
+      },
+    } as unknown as Health);
+    mount();
+    await screen.findAllByTestId('status-dependency');
+    const so = row('Security Onion');
+    expect(within(so).getByText('degraded')).toBeInTheDocument();
+    expect(within(so).queryByText(/acknowledge/)).toBeNull();
+    expect(within(so).getByText('It answers. A write to it failed.')).toBeInTheDocument();
+    expect(so).toHaveTextContent(/did not accept a case write at 2026-12-13 01:01 UTC/);
+  });
+
+  // Review 2026-12-13: a case write with a 5xx or no answer can have opened
+  // the case. The card says "did not confirm", and the server states the
+  // record with the same verb. The reason of the row said "It did not accept a
+  // write." above that detail, so the reason now holds for both verbs.
+  it('states a reason that holds beside a case write that Security Onion did not confirm', async () => {
+    vi.mocked(getHealth).mockResolvedValue({
+      ...ALL_UP,
+      so: {
+        ok: false,
+        kind: 'writes_refused',
+        state: 'degraded',
+        elapsed_ms: 3,
+        detail: 'Security Onion did not confirm a case write at 2026-12-13 01:01 UTC. The API answers the health check.',
+      },
+    } as unknown as Health);
+    mount();
+    await screen.findAllByTestId('status-dependency');
+    const so = row('Security Onion');
+    expect(within(so).getByText('It answers. A write to it failed.')).toBeInTheDocument();
+    expect(within(so).getByText(/did not confirm a case write/)).toBeInTheDocument();
+    // NEGATIVE CONTROL: no sentence of the row claims a refusal.
+    expect(within(so).queryByText(/did not accept/)).toBeNull();
+  });
+
+  // Review 2026-12-12, round 3, state F: before the first write, with no
+  // monitor privilege and no audit index, soc-ai does not know whether the
+  // grid takes an audit record. The row read green "Up" over that detail.
+  it('reads an audit trail that soc-ai does not know yet as unknown, never up', async () => {
+    vi.mocked(getHealth).mockResolvedValue({
+      ...ALL_UP,
+      audit: {
+        ok: false,
+        kind: 'unknown',
+        state: 'unknown',
+        detail: 'soc-ai has written no audit record since it started. soc-ai cannot read the shard count of the grid.',
+      },
+    } as unknown as Health);
+    mount();
+    await screen.findAllByTestId('status-dependency');
+    const audit = row('Audit trail');
+    expect(within(audit).getByText('unknown')).toBeInTheDocument();
+    expect(within(audit).queryByText('up')).toBeNull();
+    expect(within(audit).queryByText('down')).toBeNull();
+    expect(within(audit).getByText(AUDIT_NOT_KNOWN)).toBeInTheDocument();
+    expect(within(audit).getByText(/cannot read the shard count/)).toBeInTheDocument();
+  });
+
+  it('states the reason of an unknown audit trail once when the server has no facts', async () => {
+    vi.mocked(getHealth).mockResolvedValue({
+      ...ALL_UP,
+      audit: {
+        ok: false,
+        kind: 'unknown',
+        state: 'unknown',
+        detail: `soc-ai has written no audit record since it started. ${AUDIT_NOT_KNOWN}`,
+      },
+    } as unknown as Health);
+    mount();
+    await screen.findAllByTestId('status-dependency');
+    const audit = row('Audit trail');
+    expect(audit.textContent?.split(AUDIT_NOT_KNOWN).length).toBe(2);
+    expect(within(audit).getByText('soc-ai has written no audit record since it started.')).toBeInTheDocument();
+  });
+
+  // Range walk 2026-12-12: the recovered row said "An audit write failed in
+  // the last hour." and the detail under it said "An audit write failed at
+  // 22:10 UTC.": one fact twice. The reason now states the state of now.
+  it('reads a recovered audit trail as degraded, with no fact of the detail twice', async () => {
+    vi.mocked(getHealth).mockResolvedValue({
+      ...ALL_UP,
+      audit: {
+        ok: false,
+        kind: 'recovered',
+        state: 'degraded',
+        detail: 'An audit write failed at 2026-12-12 22:10 UTC. The grid did not answer the audit write in time.',
+      },
+    } as unknown as Health);
+    mount();
+    await screen.findAllByTestId('status-dependency');
+    const audit = row('Audit trail');
+    expect(within(audit).getByText('degraded')).toBeInTheDocument();
+    expect(within(audit).getByText('The audit writes succeed again.')).toBeInTheDocument();
+    expect(within(audit).queryByText('An audit write failed in the last hour.')).toBeNull();
+  });
+
+  it('links each connection row to the connection settings by the section id', async () => {
     mount();
     await screen.findAllByTestId('status-dependency');
     for (const name of ['Security Onion', 'Elasticsearch', 'Model gateway']) {
@@ -130,7 +312,7 @@ describe('StatusDependenciesPanel', () => {
     vi.mocked(getHealth).mockRejectedValue(new Error('502'));
     mount();
     const rows = await screen.findAllByTestId('status-dependency');
-    expect(rows).toHaveLength(3);
+    expect(rows).toHaveLength(4);
     for (const r of rows) {
       expect(within(r).getByText('unknown')).toBeInTheDocument();
       expect(within(r).queryByText('up')).toBeNull();

@@ -18,30 +18,33 @@ import {
   Wrench,
 } from 'lucide-react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { getAbout, getMe } from '../lib/api';
 import {
   NEEDS_YOU_PAGE,
   alertGroupFloor,
   campaignsWaiting,
-  decisionCount,
-  decisionFloor,
   investigationsWaiting,
   needsYouPart,
   needsYouPartLink,
+  needsYouTypeLink,
   reviewCount,
+  rulesWaiting,
+  threatDecisionCount,
+  threatDecisionFloor,
   scopeOfWindow,
   ANY_AGE,
   useNeedsYouCount,
 } from '../lib/needsYou';
-import { systemStateSentence, systemWarningCount, useSystemState } from '../lib/systemState';
+import { downDeps, systemStateSentence, systemWarningCount, useSystemState } from '../lib/systemState';
 import type { AboutInfo, Me } from '../lib/types';
 import { ScopeMark, Wordmark } from '../components/Logo';
 import { SkeletonBar } from '../components/States';
 import { AccountMenu, AccountPending } from './AccountMenu';
 import { entityNavSection } from './pages';
 import { useSession } from './Session';
-import { useShell } from './ShellContext';
+import { SIDEBAR_ID, useShell } from './ShellContext';
+import { useModalSurface } from '../lib/useModalSurface';
 
 interface NavItem {
   to: string;
@@ -142,8 +145,10 @@ interface NavBadge {
   /** The list the badge counts. The badge is a link to it, so the number on
    *  the badge is the list it opens. */
   to: string;
-  /** A decision badge is amber. A review badge is grey: the unread shadow
-   *  hits are review work, and only a decision takes the color. */
+  /** A decision shows as an amber badge. A review count shows no badge:
+   *  the unread shadow hits and the rules with open false positives are
+   *  review work, and their words go in the hover text and in the name of
+   *  the link (review N2). */
   tone: 'decision' | 'review';
   /** The words after the count in the accessible name: "need you". */
   noun: (n: number) => string;
@@ -193,6 +198,20 @@ function railLinkName(
   return [label, ...words, ...(extra ? [extra] : [])].join(', ');
 }
 
+/** The hover text of a nav entry in the wide sidebar: the label, then each
+ *  review count in words, "Hunts. 236 shadow hits to review." The sidebar
+ *  shows one amber badge for each entry, the decisions. A grey badge beside
+ *  it read as a second decision count: Hunts showed "2 5" with no words
+ *  (review N2). The review count lives in this text, in the name of the
+ *  link and on its page. */
+function entryHover(label: string, badges: NavBadge[] | undefined, failed: boolean, loaded: boolean): string {
+  const words = (badges ?? [])
+    .filter((b) => b.tone === 'review')
+    .map((b) => badgeWords(b, failed, loaded))
+    .filter((w): w is string => !!w);
+  return words.length ? `${label}. ${words.join('. ')}.` : label;
+}
+
 /** The system warnings in words, for the name of the link to Status. */
 function warningWords(count: number | null): string | null {
   if (!count) return null;
@@ -205,6 +224,8 @@ function warningWords(count: number | null): string | null {
 const BADGE_TONE = {
   waits: 'bg-warn/[0.12] text-warn',
   neutral: 'bg-surface-3 text-dim',
+  // A fault: a dependency that is down (walk 2026-12-12).
+  fault: 'bg-danger/[0.08] text-danger',
 };
 
 function NeedsYouBadge({
@@ -272,8 +293,10 @@ function NavBadges({
   // One unknown mark for each item. A failed read made every badge of the
   // item unknown, and Hunts read "? ?" (walk 3, 2026-12-06, shell-x4). The
   // counts that soc-ai did read stay beside the one mark.
+  // Only a decision shows as a badge (review N2). A review count is in the
+  // hover text and in the name of the link (entryHover, railLinkName).
   let unknownShown = false;
-  const shown = badges.filter((b) => {
+  const shown = badges.filter((b) => b.tone === 'decision').filter((b) => {
     const st = badgeState(b, failed, loaded);
     if (st === 'none') return false;
     if (st !== 'unknown') return true;
@@ -302,18 +325,22 @@ function NavBadges({
   );
 }
 
-/** The count of system warnings: a triangle and a number. A system failure
- *  takes no chip and no red: red is a threat that waits on the analyst. The
- *  mark is a link to Status. Nothing shows at zero and before the first read. */
+/** The count of system warnings: a triangle and a number. A dependency that
+ *  is down is a fault, so the mark is red, as the health pill is. Each other
+ *  warning is amber (walk 2026-12-12). The mark is a link to Status. Nothing
+ *  shows at zero and before the first read. */
 function SystemWarningMark({
   count,
   to,
   sentence,
+  down = false,
   compact = false,
 }: {
   count: number | null;
   to: string;
   sentence: string;
+  /** True when a dependency is down. */
+  down?: boolean;
   compact?: boolean;
 }) {
   if (!count) return null;
@@ -331,8 +358,8 @@ function SystemWarningMark({
         // same chip, the same place. A bare triangle and count overlapped the
         // wrench and ran to the edge of the rail (review 2026-12-05, shell-f15).
         compact
-          ? `rounded-chip px-0.5 font-mono text-micro font-semibold leading-[14px] tabular-nums hover:brightness-125 ${BADGE_TONE.waits}`
-          : 'inline-flex items-center gap-1 font-mono text-micro font-semibold tabular-nums text-warn hover:brightness-125'
+          ? `rounded-chip px-0.5 font-mono text-micro font-semibold leading-[14px] tabular-nums hover:brightness-125 ${down ? BADGE_TONE.fault : BADGE_TONE.waits}`
+          : `inline-flex items-center gap-1 font-mono text-micro font-semibold tabular-nums hover:brightness-125 ${down ? 'text-danger' : 'text-warn'}`
       }
     >
       {!compact && <AlertTriangle size={11} aria-hidden />}
@@ -346,8 +373,29 @@ function SystemWarningMark({
 const ME_PLACEHOLDER: Me = { username: 'analyst', role: 'analyst', status: '' };
 
 export function Sidebar() {
-  const { collapsed, toggleNav } = useShell();
+  const { collapsed, toggleNav, drawer, drawerOpen, closeDrawer } = useShell();
   const location = useLocation();
+  // Below 640 px the sidebar is a drawer over the page (review M1). The
+  // drawer counts in the modal stack of the shell, so the page keys do not
+  // act under it, and it keeps the focus inside, closes on Escape and gives
+  // the focus back to the menu button.
+  const panelRef = useRef<HTMLDivElement>(null);
+  // The focus goes back to the menu button, also where a press gave the
+  // button no focus, as in Safari.
+  const menuButton = useMemo(
+    () => ({
+      get current() {
+        return document.querySelector<HTMLElement>(`[aria-controls="${SIDEBAR_ID}"]`);
+      },
+    }),
+    [],
+  );
+  useModalSurface({ open: drawerOpen, onClose: closeDrawer, containerRef: panelRef, returnFocusRef: menuButton });
+  // A route change closes the drawer. The key changes on a press of the
+  // link of the page that shows, too.
+  useEffect(() => {
+    closeDrawer();
+  }, [location.key, closeDrawer]);
   // The label of the rail entry under the pointer or the focus, and the
   // middle of the entry on the screen.
   const [railTip, setRailTip] = useState<{ label: string; y: number } | null>(null);
@@ -397,18 +445,34 @@ export function Sidebar() {
   // decision that waits on the analyst.
   const system = useSystemState();
   const systemWarnings = systemWarningCount(system);
+  const systemDown = downDeps(system.health).some((d) => d.tone === 'danger');
   const link = (key: Parameters<typeof needsYouPartLink>[0]) => needsYouPartLink(key, needsYou.data);
   const verdictScope = scopeWords(needsYou.data?.verdict_window ?? '30d');
   const badges: Record<string, NavBadge[]> = {
+    // The decision badge counts the threat decisions: the campaigns, the
+    // investigations and the leads (bulk plan, decision 41). The rules with
+    // open false positives are housekeeping, in a neutral badge that opens
+    // them. 106 rules in the amber number hid 31 threats (production
+    // 2026-12-15).
     [NEEDS_YOU_PAGE]: [
       {
         testId: 'sidebar-needs-you-total',
-        value: needsYou.data ? decisionCount(needsYou.data) : null,
-        floor: needsYou.data ? decisionFloor(needsYou.data) : false,
-        title: 'Decisions that wait on you: the number of the top bar. Select the badge to open the list.',
+        value: needsYou.data ? threatDecisionCount(needsYou.data) : null,
+        floor: needsYou.data ? threatDecisionFloor(needsYou.data) : false,
+        title:
+          'Decisions on threats that wait on you: campaigns, investigations and leads. Select the badge to open the list.',
         to: NEEDS_YOU_PAGE,
         tone: 'decision',
         noun: (n) => `${n === 1 ? 'decision waits' : 'decisions wait'} on you`,
+      },
+      {
+        testId: 'sidebar-needs-you-rules',
+        // An older server sends no rule part: no badge, and no "?".
+        value: needsYou.data?.rules_waiting === undefined ? 0 : rulesWaiting(needsYou.data),
+        title: 'Rules with open false positives. Select the badge to open them in Needs you.',
+        to: needsYouTypeLink('rule'),
+        tone: 'review',
+        noun: (n) => `${n === 1 ? 'rule' : 'rules'} with open false positives`,
       },
     ],
     '/campaigns': [
@@ -497,9 +561,34 @@ export function Sidebar() {
     });
   };
 
+  // A closed drawer takes no room and draws nothing. The menu button of the
+  // top bar opens it.
+  if (drawer && !drawerOpen) return null;
+
   return (
+    <>
+    {/* The dim under the open drawer. A press on it closes the drawer. */}
+    {drawer && (
+      <div
+        aria-hidden
+        data-testid="sidebar-drawer-dim"
+        className="fixed inset-0 z-[46] bg-black/50"
+        onClick={closeDrawer}
+      />
+    )}
     <div
-      className="flex flex-none flex-col overflow-hidden border-r border-border bg-surface-1 px-3 py-3.5 transition-[width] duration-[180ms] ease-in-out"
+      ref={panelRef}
+      id={SIDEBAR_ID}
+      data-testid="sidebar"
+      data-mode={drawer ? 'drawer' : collapsed ? 'rail' : 'wide'}
+      role={drawer ? 'dialog' : undefined}
+      aria-modal={drawer ? true : undefined}
+      aria-label={drawer ? 'Menu' : undefined}
+      className={
+        drawer
+          ? 'fixed inset-y-0 left-0 z-[47] flex flex-col overflow-y-auto border-r border-border bg-surface-1 px-3 py-3.5 shadow-drawer'
+          : 'flex flex-none flex-col overflow-hidden border-r border-border bg-surface-1 px-3 py-3.5 transition-[width] duration-[180ms] ease-in-out'
+      }
       style={{ width: collapsed ? 64 : 212 }}
     >
       {/* The label of a rail entry on hover and on focus. The rail showed a
@@ -563,7 +652,7 @@ export function Sidebar() {
                       </span>
                     </NavLink>
                     <span className="absolute right-[5px] top-[calc(50%+4px)] flex -translate-y-1/2 items-center gap-1">
-                      <SystemWarningMark count={systemWarnings} to={STATUS_PAGE} sentence={systemStateSentence(system)} />
+                      <SystemWarningMark count={systemWarnings} to={STATUS_PAGE} sentence={systemStateSentence(system)} down={systemDown} />
                       <button
                         type="button"
                         onClick={toggleOperateCollapsed}
@@ -591,14 +680,14 @@ export function Sidebar() {
                     collapsed && n.to === STATUS_PAGE ? warningWords(systemWarnings) : null,
                   );
                   const named = linkName !== n.label ? linkName : undefined;
-                
+
                   return (
                     <div key={n.to} className={`relative ${group.collapsible && !collapsed ? 'ml-3 border-l border-border-faint pl-1' : ''}`}>
                       <NavLink
                         to={n.to}
                         // On the rail the tip holds the name, so the native
                         // title does not show a second label a second later.
-                        title={collapsed ? undefined : n.label}
+                        title={collapsed ? undefined : entryHover(n.label, badges[n.to], badgeFailed, badgeLoaded)}
                         aria-label={collapsed ? linkName : named}
                         onMouseEnter={collapsed ? (e) => showRailTip(linkName, e.currentTarget) : undefined}
                         onMouseLeave={collapsed ? hideRailTip : undefined}
@@ -624,7 +713,7 @@ export function Sidebar() {
                       </NavLink>
                       {collapsed && n.to === STATUS_PAGE && (
                         <span className="absolute left-[calc(50%+3px)] top-0 flex">
-                          <SystemWarningMark count={systemWarnings} to={STATUS_PAGE} sentence={systemStateSentence(system)} compact />
+                          <SystemWarningMark count={systemWarnings} to={STATUS_PAGE} sentence={systemStateSentence(system)} down={systemDown} compact />
                         </span>
                       )}
                       {badges[n.to] && (
@@ -646,18 +735,18 @@ export function Sidebar() {
 
       <div className="flex-1" />
 
-      {/* collapse toggle */}
+      {/* collapse toggle. In drawer mode it closes the drawer. */}
       <button
-        onClick={toggleNav}
-        title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-        aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        onClick={drawer ? closeDrawer : toggleNav}
+        title={drawer ? 'Close the menu' : collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        aria-label={drawer ? 'Close the menu' : collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         className="mb-1.5 flex items-center gap-2.5 rounded-control px-2 py-2 text-faint hover:bg-surface-3 hover:text-text"
         style={{ justifyContent: collapsed ? 'center' : 'flex-start' }}
       >
         <span className="flex w-[17px] flex-none">
           {collapsed ? <ChevronsRight size={16} /> : <ChevronsLeft size={16} />}
         </span>
-        {!collapsed && <span className="flex-1 whitespace-nowrap text-body font-medium">Collapse</span>}
+        {!collapsed && <span className="flex-1 whitespace-nowrap text-body font-medium">{drawer ? 'Close' : 'Collapse'}</span>}
       </button>
 
       {/* version line — quiet, always-visible, deep-links to the About panel */}
@@ -696,5 +785,6 @@ export function Sidebar() {
       {/* account — one menu, reachable in BOTH sidebar states */}
       {me ? <AccountMenu me={me} onMe={setMe} /> : <AccountPending />}
     </div>
+    </>
   );
 }

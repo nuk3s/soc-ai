@@ -335,14 +335,17 @@ async def test_the_group_escalate_cuts_its_title() -> None:
     state = SimpleNamespace(auth=grid, settings=None, audit=None)
     request = SimpleNamespace(app=SimpleNamespace(state=state))
     event = SimpleNamespace(es_id=_ALERT, src="10.0.0.1", dst="10.0.0.2")
-    escalated, failed, case_ids, _empty = await _escalate_many(
-        request,  # type: ignore[arg-type]
-        [event],
-        rule_name=_LONG_RULE,
-        session_id="s",
-        caller="ana",
-    )
-    assert (escalated, failed, case_ids) == (1, 0, {_ALERT: "case-77"})
+    started = AsyncMock(return_value=[_ALERT])
+    with patch("soc_ai.api.webui.routes_alert_actions._start_create", started):
+        out = await _escalate_many(
+            request,  # type: ignore[arg-type]
+            [event],
+            rule_name=_LONG_RULE,
+            session_id="s",
+            caller="ana",
+            taken_at=datetime.now(UTC).replace(tzinfo=None),
+        )
+    assert (out.escalated, out.failed, out.case_ids, out.cause) == (1, 0, {_ALERT: "case-77"}, None)
     assert len(grid.created[0]["title"].encode()) <= 100
 
 

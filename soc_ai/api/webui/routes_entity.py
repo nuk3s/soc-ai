@@ -32,6 +32,7 @@ from pydantic import BaseModel
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from soc_ai.api.bounds import StoreTime, check_window
 from soc_ai.api.deps import get_settings_dep
 from soc_ai.api.webui._errors import api_error
 from soc_ai.api.webui._shared import (
@@ -45,6 +46,7 @@ from soc_ai.config import Settings
 from soc_ai.store import host_machines
 from soc_ai.store import hunts as hunt_svc
 from soc_ai.store import investigations as inv_svc
+from soc_ai.store import leads as leads_store
 from soc_ai.store.models import (
     EntityObservation,
     HostDossierField,
@@ -148,6 +150,11 @@ class EntityOut(BaseModel):
     last_seen: str | None = None
     # For a domain: the machines joined to it. Null for any other type.
     domain_machines: int | None = None
+    # The window of the timeline and the counts, as ISO-8601 UTC. Both are
+    # null for a read at any age. ``window_until`` is null for a window that
+    # ends now. The waiting count reads every age, as Needs you does.
+    window_since: str | None = None
+    window_until: str | None = None
 
 
 def _classify(value: str) -> Literal["ip", "host", "unknown"]:
@@ -176,7 +183,10 @@ def _naive(value: datetime | None) -> datetime | None:
 
 
 async def _investigations(
-    db: AsyncSession, keys: Sequence[str]
+    db: AsyncSession,
+    keys: Sequence[str],
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> tuple[list[Investigation], int, int]:
     """Real investigations that name one of *keys*: either end of the flow for
     an address, the reporting host for a name.
@@ -188,8 +198,16 @@ async def _investigations(
     (:func:`soc_ai.store.investigations.entity_match_sql`), so the two pages
     count the same runs. Synth-eval runs and backtest replays never narrate
     an entity's history.
+
+    ``since`` and ``until`` bound the time of the event, naive UTC. A row with
+    no event time reads its creation time, the time the timeline shows.
     """
-    match = inv_svc.entity_match_sql(keys)
+    match: Any = inv_svc.entity_match_sql(keys)
+    when = func.coalesce(Investigation.event_at, Investigation.created_at)
+    if since is not None:
+        match = and_(match, when >= since)
+    if until is not None:
+        match = and_(match, when <= until)
     # Newest EVENT first, the order of the Investigations list: a run of today
     # on an event of 17 days ago sorts with the events of 17 days ago
     # (dogfood 2026-11-17, AB2). ``created_at`` stands in for a row with no
@@ -280,7 +298,11 @@ def _lead_pairs(lead: Lead) -> list[tuple[str, str]]:
 
 
 async def _leads_naming(
-    db: AsyncSession, value: str, aliases: Sequence[str] = ()
+    db: AsyncSession,
+    value: str,
+    aliases: Sequence[str] = (),
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> list[tuple[Lead, str]]:
     """The newest leads that name *value*, each with the kind the lead records.
 
@@ -289,14 +311,23 @@ async def _leads_naming(
     a host's name is a different thing. The leads route applies the same
     rule (``routes_hunts._lead_names``), so the count and the leads panel
     agree.
+
+    ``since`` and ``until`` read the window rule of ``GET /leads``: the
+    newest observation of the lead, or the dismissal time of a dismissed
+    lead. An archived lead is out, as on the list.
     """
+    from soc_ai.api.webui.routes_hunts import _where_lead_window  # noqa: PLC0415 - cycle
+    from soc_ai.store.archive import not_archived  # noqa: PLC0415 - lazy
+
     folded = value.casefold()
     host_keys = {a.casefold() for a in aliases} | {folded}
-    rows = (
-        await db.scalars(
-            select(Lead).order_by(Lead.formed_at.desc(), Lead.id.desc()).limit(_LEAD_SCAN_LIMIT)
-        )
-    ).all()
+    stmt = (
+        select(Lead)
+        .where(not_archived(Lead))
+        .order_by(Lead.formed_at.desc(), Lead.id.desc())
+        .limit(_LEAD_SCAN_LIMIT)
+    )
+    rows = (await db.scalars(_where_lead_window(stmt, since, until))).all()
     out: list[tuple[Lead, str]] = []
     for lead in rows:
         for kind, key in _lead_pairs(lead):
@@ -308,7 +339,12 @@ async def _leads_naming(
 
 
 async def _observations_naming(
-    db: AsyncSession, value: str, *, since: datetime, aliases: Sequence[str] = ()
+    db: AsyncSession,
+    value: str,
+    *,
+    since: datetime,
+    aliases: Sequence[str] = (),
+    until: datetime | None = None,
 ) -> tuple[int, set[str], datetime | None, datetime | None]:
     """How many observations name *value*, the kinds they record, and the
     first and last time one was written.
@@ -325,13 +361,16 @@ async def _observations_naming(
                 func.lower(EntityObservation.entity_key).in_([a.lower() for a in aliases]),
             ),
         )
+    in_window: list[Any] = [EntityObservation.born_at >= since]
+    if until is not None:
+        in_window.append(EntityObservation.born_at <= until)
     row = (
         await db.execute(
             select(
                 func.count(EntityObservation.id),
                 func.min(EntityObservation.first_seen_at),
                 func.max(EntityObservation.born_at),
-            ).where(keyed, EntityObservation.born_at >= since)
+            ).where(keyed, *in_window)
         )
     ).one()
     kinds = set(
@@ -355,6 +394,14 @@ async def _domain_machines(db: AsyncSession, value: str) -> int:
         )
     )
     return int(count or 0)
+
+
+def _in_window(at: Any, since: datetime | None, until: datetime | None) -> bool:
+    """Whether a stored time is in the window. A record with no time is out of a window."""
+    stamp = _naive(at) if isinstance(at, datetime) else None
+    if stamp is None:
+        return False
+    return (since is None or stamp >= since) and (until is None or stamp <= until)
 
 
 def _open(lead: Lead) -> bool:
@@ -433,6 +480,8 @@ async def get_entity(
     request: Request,
     value: str,
     type_: str | None = Query(None, alias="type", max_length=24),
+    since: StoreTime | None = None,
+    until: StoreTime | None = None,
     settings: Settings = Depends(get_settings_dep),
 ) -> EntityOut:
     """One screen of an entity's history: its investigations + hunt findings,
@@ -453,6 +502,13 @@ async def get_entity(
 
     A blank value is a 400. It used to answer 200 with type "unknown" and an
     empty timeline, which reads as an entity with no history.
+
+    ``since`` and ``until`` bound the timeline and the counts by the time of
+    each record: the event time of an investigation, the time of a hunt
+    finding, the newest observation of a lead and the time of an
+    observation. With no bound the history reads every age, and the
+    observations read 30 days. The waiting count reads every age, as Needs
+    you does. A window that ends before it starts answers 422 ``bad_window``.
     """
     if not value.strip():
         raise api_error(
@@ -463,7 +519,12 @@ async def get_entity(
     kind = _classify(value)
     hint = (type_ or "").strip().lower()
     hint = hint if hint in _HINTS else ""
-    since = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=_OBSERVATION_DAYS)
+    start, end = check_window(since, until)
+    obs_since = (
+        start
+        if start is not None
+        else datetime.now(UTC).replace(tzinfo=None) - timedelta(days=_OBSERVATION_DAYS)
+    )
     async with request.app.state.db_sessionmaker() as db:
         # A user or a domain is not a machine, whatever a machine is called.
         machine = (
@@ -477,11 +538,13 @@ async def get_entity(
         # reads itself only.
         keys = await _machine_keys(db, value, machine)
         aliases = keys[1:]
-        investigations, investigation_total, true_positives = await _investigations(db, keys)
+        investigations, investigation_total, true_positives = await _investigations(
+            db, keys, start, end
+        )
         waiting = await _waiting(request, db, keys)
-        leads = await _leads_naming(db, value, aliases)
+        leads = await _leads_naming(db, value, aliases, since=start, until=end)
         observed, observed_kinds, obs_first, obs_last = await _observations_naming(
-            db, value, since=since, aliases=aliases
+            db, value, since=obs_since, aliases=aliases, until=end
         )
         domain_count = (
             await _domain_machines(db, value)
@@ -504,6 +567,8 @@ async def get_entity(
             aliases=aliases,
             named_in_title=entity_type == "user",
         )
+    if start is not None or end is not None:
+        findings = [f for f in findings if _in_window(f.get("ts"), start, end)]
     host_key = machine.key if machine is not None else None
     host_ip = machine.primary_ip if machine is not None and kind == "host" else None
 
@@ -540,7 +605,9 @@ async def get_entity(
     stamps_first += [f["ts"] for f in findings]
     stamps_first += [lead.formed_at for lead, _ in leads]
     stamps_last = list(stamps_first)
-    stamps_last += [lead.updated_at for lead, _ in leads]
+    # The time of the last change in force: the Undo of a bulk Dismiss moves
+    # ``updated_at``, the change token, and not this time.
+    stamps_last += [leads_store.changed_at(lead) for lead, _ in leads]
     first_seen = _edge([*stamps_first, obs_first], newest=False)
     last_seen = _edge([*stamps_last, obs_last], newest=True)
 
@@ -556,6 +623,8 @@ async def get_entity(
         first_seen=_iso_utc(first_seen) or None,
         last_seen=_iso_utc(last_seen) or None,
         domain_machines=domain_count if entity_type == "domain" else None,
+        window_since=_iso_utc(start) or None,
+        window_until=_iso_utc(end) or None,
         summary=EntitySummaryOut(
             investigationCount=investigation_total,
             huntFindingCount=len(findings),
@@ -703,17 +772,18 @@ def _hunt_outcome_words(hunt: Hunt, verdicts: Any) -> str | None:
     return words or None
 
 
-def _hunt_label(hunt: Hunt) -> str:
+def _hunt_label(hunt: Hunt, names: dict[str, str] | None = None) -> str:
     """The first line of a hunt hit: the plain title of the hunt list.
 
     The palette printed the whole objective. A lead hunt's objective is a
     13-line prompt for the model, and one result filled the panel (review
     2026-11-12). The title is one line: "Lead 49 hunt: 10.20.30.5", or the
-    first line of an analyst's objective.
+    first line of an analyst's objective. ``names`` maps an address to the
+    host name of the Hosts data, as on the hunt list.
     """
     from soc_ai.api.webui.routes_hunts import objective_headline  # noqa: PLC0415 - cycle
 
-    title = " ".join(objective_headline(hunt.objective or "").split())
+    title = " ".join(objective_headline(hunt.objective or "", names).split())
     return title or hunt.id
 
 
@@ -735,6 +805,8 @@ async def search_entities(
     palette and the Hosts list give one answer. Case is ignored. A query under
     two characters answers no hits.
     """
+    from soc_ai.api.webui import routes_hunts  # noqa: PLC0415 - cycle
+
     needle = q.strip()
     if len(needle) < _SEARCH_MIN:
         return EntitySearchOut(q=needle, hits=[])
@@ -865,12 +937,17 @@ async def search_entities(
             )
         ).all()
         verdicts = await hunt_svc.finding_verdicts(db, [h.id for h in found])
+        names = await routes_hunts.host_names_for(
+            db,
+            [h.objective or "" for h in found],
+            min_confidence=routes_hunts.title_confidence(settings),
+        )
         for hunt in found:
             hits.append(
                 EntitySearchHitOut(
                     type="hunt",
                     value=hunt.id,
-                    label=_hunt_label(hunt),
+                    label=_hunt_label(hunt, names),
                     detail=_hunt_detail(hunt, _hunt_outcome_words(hunt, verdicts.get(hunt.id))),
                     href=f"/hunts/{quote(hunt.id, safe='')}",
                 )

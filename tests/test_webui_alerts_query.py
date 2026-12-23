@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from soc_ai.config import DEFAULT_ALERT_LABELS, DEFAULT_ALERTS_QUERY, Settings
-from soc_ai.errors import OqlValidationError
+from soc_ai.errors import OqlValidationError, TimeRangeError
 from soc_ai.so_client.elastic import EsSearchResult
 from soc_ai.so_client.oql import filter_to_dsl, parse_oql
 from soc_ai.tools._synth_scope import synth_scope_must_not
@@ -211,8 +211,11 @@ def test_build_filter_keeps_naive_bounds_in_the_so_zone(settings_kratos: Setting
 
 
 def test_build_filter_clamps_oversized_abs_span(settings_kratos: Settings) -> None:
-    """A century-wide absolute range is clamped to the max window so a stale
-    bookmark can't issue an unbounded aggregation across the shared grid."""
+    """A decades-wide absolute range is clamped to the max window so a stale
+    bookmark can't issue an unbounded aggregation across the shared grid.
+
+    The range starts at 1970, the earliest time a route accepts. A start of
+    1926 is out of range, and the next test pins its refusal."""
     from datetime import datetime
 
     q = aq.build_filter(
@@ -220,15 +223,61 @@ def test_build_filter_clamps_oversized_abs_span(settings_kratos: Settings) -> No
         time_range="24h",
         severity=None,
         oql=None,
-        abs_from="1926-01-01T00:00:00Z",
+        abs_from="1970-01-01T00:00:00Z",
         abs_to="2026-01-01T00:00:00Z",
     )
     ts = _abs_ts_range(q)
     assert ts["lte"] == "2026-01-01T00:00:00Z"  # upper bound preserved
-    assert ts["gte"] != "1926-01-01T00:00:00Z"  # lower bound pulled up
+    assert ts["gte"] != "1970-01-01T00:00:00Z"  # lower bound pulled up
     lo = datetime.fromisoformat(ts["gte"].replace("Z", "+00:00"))
     hi = datetime.fromisoformat(ts["lte"].replace("Z", "+00:00"))
     assert (hi - lo).days <= 366  # retained span is at most the max window
+
+
+@pytest.mark.parametrize(
+    ("abs_from", "abs_to", "time_zone"),
+    [
+        ("1926-01-01T00:00:00Z", "2026-01-01T00:00:00Z", None),
+        ("2026-01-01T00:00:00Z", "9999-12-31T23:59:59-05:00", None),
+        ("0001-01-01T00:00:00+05:00", "2026-01-01T00:00:00Z", None),
+        ("2026-01-01T00:00:00Z", "9999-12-31T23:59:59", "America/New_York"),
+        ("9999-12-31T23:59:59", "2026-01-01T00:00:00Z", "America/New_York"),
+    ],
+)
+def test_build_filter_refuses_a_bound_out_of_range(
+    settings_kratos: Settings, abs_from: str, abs_to: str, time_zone: str | None
+) -> None:
+    """A bound out of range raises TimeRangeError, and the API answers 422 bad_time.
+
+    A bound without an offset is a time in ``time_zone``, as the grid reads
+    it. ``9999-12-31T23:59:59`` in New York passes the end of the calendar
+    once made UTC, and the verdict mix of the route answered 500 for it
+    (review 2026-12-12, round 4).
+    """
+    with pytest.raises(TimeRangeError, match="is out of range"):
+        aq.build_filter(
+            settings_kratos,
+            time_range="24h",
+            severity=None,
+            oql=None,
+            abs_from=abs_from,
+            abs_to=abs_to,
+            time_zone=time_zone,
+        )
+
+
+def test_build_filter_reads_a_bound_without_an_offset_in_its_zone(
+    settings_kratos: Settings,
+) -> None:
+    """The same text is in range in UTC and out of range in a zone west of UTC."""
+    window = {"time_range": "24h", "severity": None, "oql": None}
+    bounds = {"abs_from": "2026-01-01T00:00:00", "abs_to": "9999-12-31T23:59:59"}
+    ts = _abs_ts_range(aq.build_filter(settings_kratos, **window, **bounds, time_zone="UTC"))
+    assert ts["lte"] == "9999-12-31T23:59:59"
+    last = {**bounds, "abs_to": "9999-12-31T18:59:59"}
+    aq.build_filter(settings_kratos, **window, **last, time_zone="America/New_York")
+    with pytest.raises(TimeRangeError):
+        aq.build_filter(settings_kratos, **window, **bounds, time_zone="America/New_York")
 
 
 def _fake_elastic(payload: dict[str, Any]) -> AsyncMock:

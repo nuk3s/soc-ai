@@ -25,6 +25,7 @@ health answer.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -33,7 +34,7 @@ from soc_ai.store import grid_gaps
 from soc_ai.store.auth import utcnow
 from soc_ai.webui.probes import KIND_REFUSED, KIND_TIMEOUT
 
-__all__ = ["CONFIRM", "is_unreadable", "note_probe"]
+__all__ = ["CONFIRM", "PROBE_MAX_AGE_S", "grid_seen_down", "is_unreadable", "note_probe"]
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,6 +44,26 @@ CONFIRM = timedelta(minutes=3)
 
 # The sentinel for "the open row was not read from the store yet".
 _UNREAD = object()
+
+
+# The age of the health probe cache past which it says nothing of the grid now.
+PROBE_MAX_AGE_S = 120.0
+
+
+def grid_seen_down(state: Any, *, max_age_s: float = PROBE_MAX_AGE_S) -> bool:
+    """Whether the last health probe, at most ``max_age_s`` old, found Elasticsearch down.
+
+    It reads the cache of :func:`soc_ai.api.webui.routes_meta._cached_health_probes`
+    and probes nothing, so a route or a plan can ask it on each request.
+    """
+    cached = getattr(state, "_health_probe_cache", None)
+    if not (isinstance(cached, tuple) and len(cached) == 2):
+        return False
+    at, legs = cached
+    if not isinstance(at, int | float) or time.monotonic() - at > max_age_s:
+        return False
+    es = legs.get("es") if isinstance(legs, dict) else None
+    return isinstance(es, dict) and es.get("ok") is False
 
 
 def is_unreadable(result: dict[str, Any]) -> bool:

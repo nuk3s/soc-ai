@@ -63,6 +63,9 @@ def test_needs_you_opens_the_page_of_a_rule_with_its_facts(
     assert days == 3
 
     _open(page, base, "/needs-you")
+    # The rule section is closed by default (bulk plan, decision 44). One
+    # press shows its rows.
+    page.get_by_test_id("needs-you-rules-show").first.click(timeout=_WAIT_MS)
     row = page.get_by_test_id("needs-you-item").filter(has_text=DROPBOX)
     expect(row).to_have_count(1, timeout=_WAIT_MS)
     expect(page.get_by_test_id("needs-you-standing")).to_be_attached(timeout=_WAIT_MS)

@@ -2,7 +2,7 @@
 // was one lead at a time. The Hunts page now selects leads like the Alerts,
 // Investigations and Hosts lists select their rows, and one press dismisses,
 // hunts or reopens the selection.
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,9 +18,14 @@ vi.mock('../lib/api', async (importOriginal) => ({
   bulkDismissLeadsAgain: vi.fn(),
   getLeadBulkHuntPlan: vi.fn(),
 }));
+// Dismiss and Archive go through the bulk bar (bulk plan, decision 19).
+vi.mock('../lib/bulkApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/bulkApi')>()),
+  previewBulk: vi.fn(),
+  executeBulk: vi.fn(),
+}));
 
 import {
-  ApiError,
   bulkDismissLeads,
   bulkDismissLeadsAgain,
   bulkHuntLeads,
@@ -31,16 +36,17 @@ import {
   getNeedsYou,
   type Lead,
 } from '../lib/api';
+import { executeBulk, previewBulk, type BulkPreview } from '../lib/bulkApi';
+import { ToastProvider } from '../lib/toast';
+import { SelectionBarProvider, SelectionBarSlot } from './SelectionBar';
 import { leadCountsOf } from '../test/leadCounts';
 import {
   LEAD_BULK_HUNT_CAP,
-  LEAD_UNDO_WINDOW_MS,
   LeadsStrip,
   dismissConfirmText,
   huntConfirmText,
   reopenConfirmText,
 } from './LeadsStrip';
-import { flushEffects } from '../test/flushEffects';
 
 const HOUR = 3_600_000;
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
@@ -85,8 +91,38 @@ const byTab = (rows: Partial<Record<string, Lead[]>>) => {
 const bar = () => screen.getByTestId('leads-bulk-bar');
 const confirmBox = () => screen.getByRole('dialog');
 
+/** The preview of the server for the selected leads: each verb applies to each lead. */
+function leadPreview(n: number): BulkPreview {
+  const plan = (verb: 'dismiss' | 'archive') => ({
+    verb,
+    applies: n,
+    alerts: null,
+    alerts_known: true,
+    writes_so: false,
+    can_undo: true,
+    skips: [],
+    options: verb === 'dismiss' ? { reasons: [{ value: 'lab_host', label: 'Lab or test host' }] } : {},
+  });
+  return {
+    proposal_id: 1,
+    token: 'tok',
+    expires_at: '2026-12-15T10:15:00Z',
+    count: n,
+    total: n,
+    cap: 2000,
+    by_type: { lead: n },
+    digest: 'd',
+    sample: [],
+    plans: [plan('dismiss'), plan('archive')],
+  };
+}
+
 beforeEach(() => {
   nextId = 1;
+  vi.mocked(previewBulk)
+    .mockReset()
+    .mockImplementation(async (req) => leadPreview(req.ids?.length ?? 0));
+  vi.mocked(executeBulk).mockReset();
   vi.mocked(getNeedsYou).mockReset().mockRejectedValue(new Error('offline'));
   vi.mocked(getLeads).mockReset();
   vi.mocked(getLeadCounts).mockReset();
@@ -113,47 +149,52 @@ describe('the selection on the leads list', () => {
     mount();
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Select lead 1' }));
     expect(within(bar()).getByTestId('list-toolbar-selection').textContent).toContain(
-      '1 lead selected',
+      '1 selected',
     );
-    // hunt-x12 (review 2026-12-06): the strip has the frame of the other
-    // lists. It drew taller and with no shadow.
-    const frame = within(bar()).getByTestId('list-toolbar-selection').className;
-    expect(frame).toContain('py-px');
-    expect(frame).toContain('shadow-dropdown');
-    expect(frame).not.toContain('py-2');
+    // hunt-x12 (review 2026-12-06): the strip of the leads drew taller and
+    // with no shadow. Each list now uses the one bar at the bottom of the
+    // window (bulk-chat round 2).
+    expect(bar().hasAttribute('data-selection-bar')).toBe(true);
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select the 3 leads on this list' }));
     expect(within(bar()).getByTestId('list-toolbar-selection').textContent).toContain(
-      '3 leads selected',
+      '3 selected',
     );
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select the 3 leads on this list' }));
     expect(screen.queryByTestId('leads-bulk-bar')).toBeNull();
   });
 
-  it('holds the bar sticky at the top of the strip while the analyst scrolls', async () => {
-    byTab({ needs_decision: [lead(), lead()] });
-    mount();
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select lead 2' }));
-    // The bar draws over the head row, and the head row sticks (hunt-x12).
-    const head = bar().parentElement!;
-    expect(head.className).toContain('sticky');
-    expect(head.className).toContain('top-0');
-  });
-
   // Review 2026-12-06, hunt-x12: a tick inserted the bar above the list and
-  // moved each row down 75 px under the pointer.
-  it('draws the bar over the head row, so a tick moves no row', async () => {
+  // moved each row down 75 px under the pointer. The bar then lay over the
+  // head row and stuck to the top. It is now the one bar at the bottom of the
+  // window, in the slot of the shell (bulk-chat round 2).
+  it('puts the bar at the bottom of the window, so a tick moves no row', async () => {
     byTab({ needs_decision: [lead(), lead()] });
-    mount();
+    render(
+      <ToastProvider>
+        <SelectionBarProvider>
+          <main data-testid="page">
+            <MemoryRouter initialEntries={['/hunts']}>
+              <Routes>
+                <Route path="/hunts" element={<LeadsStrip paramBound />} />
+              </Routes>
+            </MemoryRouter>
+          </main>
+          <SelectionBarSlot />
+        </SelectionBarProvider>
+      </ToastProvider>,
+    );
     const box = await screen.findByRole('checkbox', { name: 'Select lead 2' });
     const list = box.closest('ul')!;
     const before = list.previousElementSibling;
+    const head = screen.getByTestId('leads-heading').parentElement!;
     fireEvent.click(box);
     expect(await screen.findByTestId('leads-bulk-bar')).toBeTruthy();
-    // The bar is out of the flow, inside the head row, and the list keeps
-    // the element before it.
-    expect(bar().className).toContain('absolute');
-    expect(bar().parentElement!.contains(screen.getByTestId('leads-heading'))).toBe(true);
+    // The bar is out of the page, in the slot, and the list keeps the
+    // element before it. The head row does not stick.
+    expect(screen.getByTestId('selection-bar-slot')).toContainElement(bar());
+    expect(screen.getByTestId('page')).not.toContainElement(bar());
     expect(list.previousElementSibling).toBe(before);
+    expect(head.className).not.toContain('sticky');
     // The bulk buttons are the one Button of the console, with no literal colour.
     const dismiss = within(bar()).getByRole('button', { name: /^Dismiss/ });
     expect(dismiss.getAttribute('style')).toBeNull();
@@ -177,18 +218,23 @@ describe('the selection on the leads list', () => {
     });
     mount();
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Select lead 1' }));
-    expect(within(bar()).getByRole('button', { name: 'Dismiss (1)' })).toBeTruthy();
+    // Dismiss and Archive are the verbs of the bulk bar, with the counts of the server.
+    expect(await within(bar()).findByRole('button', { name: 'Dismiss 1 lead' })).toBeTruthy();
+    expect(within(bar()).getByRole('button', { name: 'Archive 1 lead' })).toBeTruthy();
     expect(within(bar()).getByRole('button', { name: 'Hunt (1)' })).toBeTruthy();
     expect(within(bar()).queryByRole('button', { name: /^Reopen/ })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /^Closed/ }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Select lead 2' }));
     expect(within(bar()).getByRole('button', { name: 'Reopen (1)' })).toBeTruthy();
-    expect(within(bar()).queryByRole('button', { name: /^Dismiss/ })).toBeNull();
+    expect(within(bar()).queryByRole('button', { name: /^Hunt/ })).toBeNull();
 
+    // A lead under a running hunt takes no Hunt and no Reopen. The server
+    // plan of the bulk bar skips its dismissal.
     fireEvent.click(screen.getByRole('button', { name: /^In progress/ }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Select lead 3' }));
-    expect(bar().textContent).toContain('A lead under a running hunt takes no bulk decision.');
+    expect(within(bar()).queryByRole('button', { name: /^Hunt/ })).toBeNull();
+    expect(within(bar()).getByTestId('bulk-archive')).toBeTruthy();
   });
 
   it('has no checkboxes on a host page', async () => {
@@ -210,217 +256,72 @@ describe('the keyboard', () => {
     byTab({ needs_decision: [lead(), lead()] });
     mount();
     await screen.findByRole('checkbox', { name: 'Select the 2 leads on this list' });
-    // The select-all box and the tabs sit in the head of the list. The next
-    // stop after the last tab is the checkbox of the first row.
-    screen.getByRole('button', { name: /^All\b/ }).focus();
+    // The select-all box, the tabs and the chip of the Archived view sit in
+    // the head of the list. The next stop after the chip is the checkbox of
+    // the first row.
+    screen.getByTestId('leads-archived-chip').focus();
     await user.tab();
     const first = screen.getByRole('checkbox', { name: 'Select lead 1' });
     expect(document.activeElement).toBe(first);
     await user.keyboard(' ');
     expect(first.getAttribute('aria-checked')).toBe('true');
     // The bar is in the tab order too.
-    expect(within(bar()).getByRole('button', { name: 'Dismiss (1)' }).tabIndex).toBe(0);
+    expect(within(bar()).getByTestId('bulk-dismiss').tabIndex).toBe(0);
     await user.keyboard(' ');
     expect(first.getAttribute('aria-checked')).toBe('false');
   });
 });
 
 describe('the bulk Dismiss', () => {
-  const rows = () => [
-    lead(),
-    lead(),
-    lead({ shadow: true }),
-    lead({
-      status: 'hunting',
-      hunt_id: 'h-4',
-      hunt_status: 'complete',
-      hunt_outcome: 'threats',
-      hunt_threat_count: 1,
-    }),
-  ];
-
-  it('states the count, the skips, the threat, the effect and the Undo window', async () => {
-    byTab({ needs_decision: rows() });
+  // Bulk plan, decision 19: Dismiss of leads is a press of the bulk bar. The
+  // reason sits in the bar, the press opens no dialog, and the server replays
+  // the bulk dismiss of the leads.
+  it('sends the selected leads with their change tokens and the reason, and opens no dialog', async () => {
+    const rows = [lead(), lead()];
+    byTab({ needs_decision: rows });
+    vi.mocked(executeBulk).mockResolvedValue({
+      press_id: 9,
+      state: 'done',
+      verb: 'dismiss',
+      by: 'casey',
+      at: '2026-12-15T10:00:00Z',
+      reason: 'lab_host',
+      note: '',
+      done: 2,
+      skipped: [],
+      failed: [],
+      held_back: 0,
+      unconfirmed: 0,
+      cause: null,
+      remaining: 0,
+      count: 2,
+      total: 2,
+      alerts: 0,
+      alerts_planned: null,
+      can_undo: true,
+      undo_of: null,
+      undone_at: null,
+      undone_by: null,
+    });
     mount();
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select the 4 leads on this list' }));
-    fireEvent.click(within(bar()).getByRole('button', { name: 'Dismiss (3)' }));
-    const text = confirmBox().textContent ?? '';
-    expect(text).toContain('Dismiss 3 leads. Each lead gets the reason and the note below.');
-    expect(text).toContain('The press skips 1 shadow lead. Decide on a shadow lead from its own row.');
-    // The confirm names the lead whose hunt found the threat (V3 STE).
-    expect(text).toContain('An earlier hunt of lead 4 found a threat.');
-    expect(text).toContain('The threat finding stays open on the hunt.');
-    expect(text).toContain('The observations on these leads and their repeats form no new lead.');
-    expect(text).toContain('You can undo the dismissal from the result line for 2 minutes.');
-    // No reason is chosen when the confirm opens.
-    const go = within(confirmBox()).getByRole('button', { name: 'Dismiss 3 leads' }) as HTMLButtonElement;
-    expect(go.disabled).toBe(true);
-  });
-
-  it('closes the confirm on Escape and writes nothing', async () => {
-    byTab({ needs_decision: rows() });
-    mount();
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select lead 1' }));
-    fireEvent.click(within(bar()).getByRole('button', { name: 'Dismiss (1)' }));
-    expect(screen.getByRole('dialog')).toBeTruthy();
-    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select the 2 leads on this list' }));
+    const press = await within(bar()).findByRole('button', { name: 'Dismiss 2 leads' });
+    expect(vi.mocked(previewBulk).mock.lastCall?.[0]).toEqual({
+      scope: 'leads',
+      ids: rows.map((r) => ({ type: 'lead', id: String(r.id), seen: r.updated_at })),
+    });
+    // The reason of the plan is the list of the server, and Dismiss waits on it.
+    expect((press as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(within(bar()).getByTestId('bulk-dismiss-reason'), { target: { value: 'lab_host' } });
+    fireEvent.click(within(bar()).getByRole('button', { name: 'Dismiss 2 leads' }));
+    await waitFor(() =>
+      expect(executeBulk).toHaveBeenCalledWith(
+        expect.objectContaining({ token: 'tok', verb: 'dismiss', expected: 2, reason: 'lab_host' }),
+      ),
+    );
     expect(screen.queryByRole('dialog')).toBeNull();
+    // The old route of the strip is not called.
     expect(bulkDismissLeads).not.toHaveBeenCalled();
-  });
-
-  it('sends the ids, the count and the change tokens, names each outcome, and Undo reopens', async () => {
-    const shown = rows();
-    byTab({ needs_decision: shown });
-    vi.mocked(bulkDismissLeads).mockResolvedValue({
-      action: 'dismiss',
-      done: [
-        { id: 1, updated_at: '2026-10-20T09:00:01Z' },
-        { id: 2, updated_at: '2026-10-20T09:00:02Z' },
-      ],
-      skipped: [
-        { id: 3, reason: 'shadow', hint: 'This is a shadow lead.' },
-        { id: 4, reason: 'changed', hint: 'The lead changed after the page loaded.' },
-      ],
-      failed: [],
-    });
-    vi.mocked(bulkReopenLeads).mockResolvedValue({
-      action: 'reopen',
-      done: [{ id: 1 }, { id: 2 }],
-      skipped: [],
-      failed: [],
-    });
-    mount();
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select the 4 leads on this list' }));
-    fireEvent.click(within(bar()).getByRole('button', { name: 'Dismiss (3)' }));
-    fireEvent.change(within(confirmBox()).getByLabelText('Reason'), {
-      target: { value: 'benign_repeat' },
-    });
-    fireEvent.change(within(confirmBox()).getByPlaceholderText('Note, optional'), {
-      target: { value: 'patch window' },
-    });
-    fireEvent.click(within(confirmBox()).getByRole('button', { name: 'Dismiss 3 leads' }));
-
-    await waitFor(() => expect(bulkDismissLeads).toHaveBeenCalledTimes(1));
-    const [press, reason, note] = vi.mocked(bulkDismissLeads).mock.calls[0];
-    expect(press.ids).toEqual([1, 2, 3, 4]);
-    expect(press.expected).toBe(4);
-    expect(press.seen).toEqual(
-      Object.fromEntries(shown.map((l) => [String(l.id), l.updated_at])),
-    );
-    expect(reason).toBe('benign_repeat');
-    expect(note).toBe('patch window');
-
-    const line = await screen.findByTestId('leads-bulk-result');
-    expect(line.textContent).toContain('Dismissed 2 of 4 leads as "A benign repeat".');
-    expect(line.textContent).toContain(
-      'Skipped 1 shadow lead and 1 lead that changed after the page loaded.',
-    );
-    // The frame takes the surface token, not a hex value (hunt-x12).
-    expect(line.className).toContain('bg-surface-3');
-    expect(line.className).not.toMatch(/#[0-9a-f]{6}/i);
-    // The detail names each lead.
-    fireEvent.click(within(line).getByRole('button', { name: 'Show detail' }));
-    expect(line.textContent).toContain('Lead 4: The lead changed after the page loaded.');
-    // The result line stays in the sticky bar after the selection clears.
-    expect(bar().contains(line)).toBe(true);
-
-    fireEvent.click(within(line).getByRole('button', { name: 'Undo (2)' }));
-    await waitFor(() => expect(bulkReopenLeads).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(bulkReopenLeads).mock.calls[0][0]).toEqual({
-      ids: [1, 2],
-      expected: 2,
-      seen: { '1': '2026-10-20T09:00:01Z', '2': '2026-10-20T09:00:02Z' },
-    });
-    await waitFor(() =>
-      expect(screen.getByTestId('leads-bulk-result').textContent).toContain(
-        'Undid the dismissal of 2 leads.',
-      ),
-    );
-    expect(within(screen.getByTestId('leads-bulk-result')).queryByRole('button', { name: /^Undo/ })).toBeNull();
-  });
-
-  // Verify 2026-10-20, V3-N8. A failed Undo read "The console got no
-  // answer. Read the list again to see what changed." with no word that the
-  // Undo failed, and the Undo stayed on offer.
-  it('says the undo did not complete, takes Undo away and reads the list again', async () => {
-    byTab({ needs_decision: [lead(), lead()] });
-    vi.mocked(bulkDismissLeads).mockResolvedValue({
-      action: 'dismiss',
-      done: [
-        { id: 1, updated_at: '2026-10-20T09:00:01Z' },
-        { id: 2, updated_at: '2026-10-20T09:00:02Z' },
-      ],
-      skipped: [],
-      failed: [],
-    });
-    vi.mocked(bulkReopenLeads).mockRejectedValue(new TypeError('Failed to fetch'));
-    mount();
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select the 2 leads on this list' }));
-    fireEvent.click(within(bar()).getByRole('button', { name: 'Dismiss (2)' }));
-    fireEvent.change(within(confirmBox()).getByLabelText('Reason'), { target: { value: 'lab_host' } });
-    fireEvent.click(within(confirmBox()).getByRole('button', { name: 'Dismiss 2 leads' }));
-    const line = await screen.findByTestId('leads-bulk-result');
-    const reads = vi.mocked(getLeads).mock.calls.length;
-    fireEvent.click(within(line).getByRole('button', { name: 'Undo (2)' }));
-    await waitFor(() =>
-      expect(screen.getByTestId('leads-bulk-result').textContent).toContain(
-        'The undo did not complete.',
-      ),
-    );
-    const text = screen.getByTestId('leads-bulk-result').textContent ?? '';
-    expect(text).toContain('Dismissed 2 leads');
-    expect(text).toContain('The list below shows the state of each lead now.');
-    expect(within(screen.getByTestId('leads-bulk-result')).queryByRole('button', { name: /^Undo/ })).toBeNull();
-    // The list reads the leads again, so it shows the state.
-    await waitFor(() => expect(vi.mocked(getLeads).mock.calls.length).toBeGreaterThan(reads));
-  });
-
-  it('takes Undo away when the window ends', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    byTab({ needs_decision: [lead()] });
-    vi.mocked(bulkDismissLeads).mockResolvedValue({
-      action: 'dismiss',
-      done: [{ id: 1, updated_at: '2026-10-20T09:00:01Z' }],
-      skipped: [],
-      failed: [],
-    });
-    mount();
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select lead 1' }));
-    fireEvent.click(within(bar()).getByRole('button', { name: 'Dismiss (1)' }));
-    fireEvent.change(within(confirmBox()).getByLabelText('Reason'), { target: { value: 'lab_host' } });
-    fireEvent.click(within(confirmBox()).getByRole('button', { name: 'Dismiss 1 lead' }));
-    const line = await screen.findByTestId('leads-bulk-result');
-    expect(within(line).getByRole('button', { name: 'Undo (1)' })).toBeTruthy();
-    // The window timer starts in an effect of the result render. Run that
-    // effect before the clock moves. A loaded runner failed here (2026-10-22).
-    flushEffects();
-    act(() => {
-      vi.advanceTimersByTime(LEAD_UNDO_WINDOW_MS + 1_000);
-    });
-    expect(within(screen.getByTestId('leads-bulk-result')).queryByRole('button', { name: /^Undo/ })).toBeNull();
-    // The line itself stays until the analyst closes it.
-    expect(screen.getByTestId('leads-bulk-result').textContent).toContain('Dismissed 1 lead');
-  });
-
-  it('states a changed selection and keeps the leads selected', async () => {
-    byTab({ needs_decision: [lead(), lead()] });
-    vi.mocked(bulkDismissLeads).mockRejectedValue(
-      new ApiError(
-        'The confirm named 2 leads. The request names 3. Select the leads again and confirm the new count.',
-        409,
-        'lead_selection_changed',
-      ),
-    );
-    mount();
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select the 2 leads on this list' }));
-    fireEvent.click(within(bar()).getByRole('button', { name: 'Dismiss (2)' }));
-    fireEvent.change(within(confirmBox()).getByLabelText('Reason'), { target: { value: 'lab_host' } });
-    fireEvent.click(within(confirmBox()).getByRole('button', { name: 'Dismiss 2 leads' }));
-    const line = await screen.findByTestId('leads-bulk-result');
-    expect(line.textContent).toContain('The confirm named 2 leads.');
-    expect(within(bar()).getByTestId('list-toolbar-selection').textContent).toContain(
-      '2 leads selected',
-    );
   });
 });
 

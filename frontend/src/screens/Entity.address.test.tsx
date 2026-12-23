@@ -178,9 +178,10 @@ describe('Entity: the page of an external address', () => {
     expect(within(picture).getAllByTestId('record-timeline-mark')).toHaveLength(2);
     // The machines that talked with the address, from the grid.
     await within(picture).findByTestId('address-peer-graph');
-    expect(getHostActivity).toHaveBeenCalledWith(ADDRESS, '7d');
+    // The page opens on 24 hours (decision 45). It opened on 7 days.
+    expect(getHostActivity).toHaveBeenCalledWith(ADDRESS, '24h', expect.objectContaining({ since: expect.any(String) }));
     expect(screen.getByTestId('address-talkers-line').textContent).toBe(
-      '2 addresses exchanged traffic with this address in the last 7 days.',
+      '2 addresses exchanged traffic with this address in the last 24 hours.',
     );
     expect(within(picture).getByTestId('address-volume')).toBeTruthy();
   });
@@ -199,9 +200,9 @@ describe('Entity: the page of an external address', () => {
   it('states the count of the alerts of the window and links to them', async () => {
     mount();
     const line = await screen.findByTestId('entity-alerts');
-    await waitFor(() => expect(line.textContent).toBe('4 alerts name this address in the last 7 days. Open the alerts.'));
+    await waitFor(() => expect(line.textContent).toBe('4 alerts name this address in the last 24 hours. Open the alerts.'));
     const href = within(line).getByRole('link', { name: 'Open the alerts.' }).getAttribute('href') ?? '';
-    expect(href).toMatch(/^\/alerts\?range=7d&hide_acked=false&q=/);
+    expect(href).toMatch(/^\/alerts\?range=24h&hide_acked=false&q=/);
     expect(decodeURIComponent(href)).toContain(`(source.ip:${ADDRESS} OR destination.ip:${ADDRESS})`);
   });
 
@@ -209,7 +210,7 @@ describe('Entity: the page of an external address', () => {
     vi.mocked(getHostActivity).mockResolvedValue(activity({ alerts: 0 }));
     mount();
     const line = await screen.findByTestId('entity-alerts');
-    await waitFor(() => expect(line.textContent).toBe('No alert names this address in the last 7 days.'));
+    await waitFor(() => expect(line.textContent).toBe('No alert names this address in the last 24 hours.'));
     expect(within(line).queryByRole('link')).toBeNull();
   });
 
@@ -227,25 +228,26 @@ describe('Entity: the page of an external address', () => {
     expect((toggle.parentElement as HTMLElement).className).toContain('-my-1.5');
     // Walk 4, shell-y4: the time segment of the list pages, 30 px segments
     // in a 32 px frame at weight 500. It was 22 px at weight 600.
+    // The time filter of the console (decision 45) in place of the 24h and
+    // 7d toggle: the segments of the list pages.
+    expect(within(toggle).getByTestId('time-segments')).toBeTruthy();
     for (const b of within(toggle).getAllByRole('button')) {
-      expect(b.className).toContain('h-[30px]');
-      expect(b.className).toContain('font-medium');
       expect(b.className).not.toContain('font-semibold');
     }
   });
 
-  it('reads the window of 24 hours from its button, and states that window', async () => {
+  it('reads the window of 7 days from its button, and states that window', async () => {
     mount();
     await screen.findByTestId('address-peer-graph');
     vi.mocked(getHostActivity).mockResolvedValue(activity({ alerts: 1, peers: [] }));
-    fireEvent.click(within(screen.getByTestId('entity-range')).getByRole('button', { name: '24h' }));
-    await waitFor(() => expect(getHostActivity).toHaveBeenLastCalledWith(ADDRESS, '24h'));
+    fireEvent.click(within(screen.getByTestId('entity-range')).getByRole('button', { name: '7d' }));
+    await waitFor(() => expect(getHostActivity).toHaveBeenLastCalledWith(ADDRESS, '7d', expect.objectContaining({ since: expect.any(String) })));
     await waitFor(() =>
-      expect(screen.getByTestId('entity-alerts').textContent).toBe('1 alert names this address in the last 24 hours. Open the alerts.'),
+      expect(screen.getByTestId('entity-alerts').textContent).toBe('1 alert names this address in the last 7 days. Open the alerts.'),
     );
     // The read holds records and no peer: no other machine (walk K4).
     expect(screen.getByTestId('address-talkers-line').textContent).toBe(
-      'No other machine exchanged traffic with this address in the last 24 hours.',
+      'No other machine exchanged traffic with this address in the last 7 days.',
     );
     expect(screen.queryByTestId('address-peer-graph')).toBeNull();
   });
@@ -255,7 +257,7 @@ describe('Entity: the page of an external address', () => {
     vi.mocked(getHostActivity).mockReturnValue(new Promise(() => {}));
     mount();
     const line = await screen.findByTestId('entity-alerts');
-    expect(line.textContent).toBe('Open the alerts that name this address in the last 7 days.');
+    expect(line.textContent).toBe('Open the alerts that name this address in the last 24 hours.');
     expect(screen.getByTestId('address-activity-loading')).toBeTruthy();
     expect(screen.queryByTestId('address-talkers-line')).toBeNull();
   });
@@ -271,7 +273,8 @@ describe('Entity: the page of an external address', () => {
   });
 });
 
-// NEGATIVE CONTROL. A user and a domain have no traffic read and no window.
+// NEGATIVE CONTROL. A user and a domain have no traffic read. The time
+// filter stays: the timeline and the counts read the window (lane D2).
 describe('Entity: the page of a user', () => {
   it('asks the grid nothing, and keeps the record timeline', async () => {
     vi.mocked(getEntity).mockResolvedValue(entity({ value: 'alice', kind: 'unknown', type: 'user' }));
@@ -279,7 +282,8 @@ describe('Entity: the page of a user', () => {
     await screen.findByTestId('entity-header');
     expect(screen.getByTestId('entity-type').textContent).toMatch(/user/i);
     expect(screen.getAllByTestId('record-timeline-mark')).toHaveLength(2);
-    expect(screen.queryByTestId('entity-range')).toBeNull();
+    expect(screen.getByTestId('entity-range')).toBeTruthy();
+    expect(getEntity).toHaveBeenCalledWith('alice', 'user', expect.objectContaining({ since: expect.any(String) }));
     expect(screen.queryByTestId('entity-alerts')).toBeNull();
     expect(screen.queryByTestId('address-activity')).toBeNull();
     expect(getHostActivity).not.toHaveBeenCalled();

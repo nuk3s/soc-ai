@@ -25,6 +25,12 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getThreats: vi.fn().mockResolvedValue({ window: { since: '', until: '' }, rows: [], authorized: [], total: 0 }),
 }));
 
+const session = vi.hoisted(() => ({ me: null as null | { role: string } }));
+vi.mock('../shell/Session', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../shell/Session')>()),
+  useSession: () => ({ me: session.me }),
+}));
+
 import { ListToolbar } from '../components/ListToolbar';
 import { ShellProvider } from '../shell/ShellContext';
 import { Hunts, splitVerdictsShort } from './Hunts';
@@ -138,8 +144,32 @@ describe('the catalog hunts that could not run (hunt-13)', () => {
     renderHunts([row({}), idle(1), idle(2), idle(3)]);
     await screen.findByText('Hosts beaconing to rare external IPs');
     fireEvent.click(screen.getByTitle('Select all'));
-    expect(screen.getByRole('button', { name: /Delete selected \(1\)/ })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Delete selected \(4\)/ })).toBeNull();
+    // The bar states the count. Delete has no count (dogfood round 2, R2-BAR-08).
+    expect(screen.getByTestId('list-toolbar-selection').textContent).toContain('1 selected');
+    expect(screen.getByTestId('list-toolbar-selection').textContent).not.toContain('4 selected');
+  });
+
+  // Dogfood round 2, R2-BAR-08: an analyst saw an enabled "Delete selected
+  // (1)" whose hover said that it needs the admin role. Investigations shows
+  // no Delete to an analyst.
+  it('shows no Delete to an analyst', async () => {
+    session.me = { role: 'analyst' };
+    try {
+      renderHunts([row({})]);
+      await screen.findByText('Hosts beaconing to rare external IPs');
+      fireEvent.click(screen.getByTitle('Select all'));
+      expect(screen.getByTestId('list-toolbar-selection').textContent).toContain('1 selected');
+      expect(within(screen.getByTestId('hunts-bulk')).queryByRole('button', { name: /^Delete/ })).toBeNull();
+    } finally {
+      session.me = null;
+    }
+  });
+
+  it('control: an admin sees Delete in the bar', async () => {
+    renderHunts([row({})]);
+    await screen.findByText('Hosts beaconing to rare external IPs');
+    fireEvent.click(screen.getByTitle('Select all'));
+    expect(within(screen.getByTestId('hunts-bulk')).getByRole('button', { name: 'Delete' })).toBeTruthy();
   });
 
   it('NEGATIVE CONTROL: with the fold open, select-all takes the catalog hunts too (hunt-r3)', async () => {
@@ -147,7 +177,7 @@ describe('the catalog hunts that could not run (hunt-13)', () => {
     await screen.findByText('Hosts beaconing to rare external IPs');
     fireEvent.click(screen.getByRole('button', { name: 'Show them' }));
     fireEvent.click(screen.getByTitle('Select all'));
-    expect(screen.getByRole('button', { name: /Delete selected \(4\)/ })).toBeTruthy();
+    expect(screen.getByTestId('list-toolbar-selection').textContent).toContain('4 selected');
   });
 
   it('NEGATIVE CONTROL: a table of idle hunts alone shows them, with no fold', async () => {

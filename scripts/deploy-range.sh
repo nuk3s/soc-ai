@@ -90,16 +90,46 @@ uv export --extra postgres --extra ml --no-dev --no-hashes --no-emit-project \
   -o /tmp/soc-ai-range-requirements.txt --quiet
 rsync -az /tmp/soc-ai-range-requirements.txt "${TARGET}:${DEST}/requirements-range.txt"
 
+# pip alone lets the range venv drift, and scripts/range_venv.py holds the
+# repairs and the proof. Its docstring records the two drifts of 2026-12-12:
+# four soc-ai metadata versions behind a pip stash, and 113 packages that the
+# lock no longer named. The comments inside the remote block below must not
+# hold a dollar sign, a backquote, a double quote or a backslash, because the
+# local shell expands the block before ssh sends it.
 ssh "${TARGET}" "set -e
   chown -R ${SVC_USER}:${SVC_USER} ${DEST}
-  cd ${DEST} && .venv/bin/python -m pip install -q -r requirements-range.txt
-  cd ${DEST} && .venv/bin/python -m pip install -e . --no-deps -q
+  cd ${DEST}
+  # A stash that an interrupted pip uninstall left hides that project from
+  # pip 23, and pip then never uninstalls it.
+  .venv/bin/python scripts/range_venv.py clean .venv
+  .venv/bin/python -m pip install -q -r requirements-range.txt
+  # pip install -r removes nothing. A package that left the lock stays
+  # importable otherwise: a stale opentelemetry-sdk broke the logfire plugin.
+  extras=\$(.venv/bin/python scripts/range_venv.py extras .venv requirements-range.txt)
+  if [ -n \"\$extras\" ]; then
+    echo \"The deploy removes the packages that the lock does not name:\" \$extras
+    .venv/bin/python -m pip uninstall -y -q \$extras
+  fi
+  # Every older soc-ai metadata directory goes, so that the editable install
+  # leaves exactly one and the app cannot read an older version. A wheel copy
+  # from a plain pip install goes with the files its RECORD lists, as pip
+  # uninstall removes them. Else its package directory stays with no RECORD,
+  # and the guard below stops every later deploy.
+  .venv/bin/python scripts/range_venv.py drop .venv soc-ai
+  .venv/bin/python -m pip install -e . --no-deps -q
   # An editable install must be the only soc_ai on the path.
   test ! -d .venv/lib/python3.12/site-packages/soc_ai || { echo 'a non-editable soc_ai copy sits in site-packages' >&2; exit 1; }
+  # The proof, before the restart. A failed check stops here, and the old
+  # process keeps the port. The checks: no stash, one soc-ai at the tree
+  # version, only the locked packages at the locked versions, consistent
+  # requirements, and an app that imports.
+  .venv/bin/python scripts/range_venv.py verify .venv requirements-range.txt pyproject.toml
+  .venv/bin/python -m pip check
+  PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -c 'import soc_ai.main' >/dev/null
   systemctl restart soc-ai
   ok=0
   for i in \$(seq 1 20); do
-    if curl -ksf https://127.0.0.1:8443/healthz >/dev/null || curl -sf http://127.0.0.1:8443/healthz >/dev/null; then ok=1; break; fi
+    if body=\$(curl -ksf https://127.0.0.1:8443/healthz) || body=\$(curl -sf http://127.0.0.1:8443/healthz); then ok=1; break; fi
     sleep 3
   done
   if [ \"\$ok\" != 1 ]; then
@@ -107,4 +137,7 @@ ssh "${TARGET}" "set -e
     journalctl -u soc-ai -n 20 --no-pager >&2 || true
     exit 1
   fi
+  # An answer is not proof of the new code. The range answered 1.6.0 for
+  # 1.6.1 code. The version must equal the tree, and the commit the stamp.
+  printf '%s' \"\$body\" | .venv/bin/python scripts/range_venv.py healthz pyproject.toml ${COMMIT}
   echo 'healthy'"

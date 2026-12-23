@@ -65,7 +65,10 @@ CHANGE_PARTY = "party"
 CHANGE_REOPENED = "reopened"
 CHANGE_BEYOND = "beyond"
 TRIGGERS: tuple[str, ...] = (CHANGE_STAGE, CHANGE_PARTY, CHANGE_REOPENED, CHANGE_BEYOND)
-_ANALYST_CAUSES: frozenset[str] = frozenset({"analyst", "revoked"})
+# The reopen of the Undo of a bulk press is no new activity either: it gives
+# the state before the press back, and it starts no hunt (owner decision
+# 2026-12-19). soc_ai.campaigns.decisions.ANALYST_CAUSES holds the same words.
+_ANALYST_CAUSES: frozenset[str] = frozenset({"analyst", "revoked", "undo"})
 # A decision of the analyst stops a hunt for these changes only. Activity
 # beyond an authorization is no activity that the analyst decided on.
 _DECIDED_TYPES: frozenset[str] = frozenset({CHANGE_STAGE, CHANGE_PARTY})

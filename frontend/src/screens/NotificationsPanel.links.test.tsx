@@ -36,6 +36,9 @@ describe('NotificationsPanel section links', () => {
     );
     await screen.findByRole('button', { name: 'Set' });
     expect(container.textContent).not.toMatch(/\babove\b/);
+    // The panel has no row for two paths, so this text cannot say "every path".
+    expect(container.textContent).not.toContain('every path');
+    expect(container.textContent).toContain('Settings > Egress policy lists this path and its state.');
     const links = within(container)
       .getAllByRole('link')
       .map((a) => [a.textContent, a.getAttribute('href')]);

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from soc_ai.config import Settings
-from soc_ai.so_client.elastic import ElasticClient
+from soc_ai.so_client.elastic import ElasticClient, GridPartialResultsError
 from soc_ai.so_client.models import CaseReadError, SoCase
 from soc_ai.tools._registry import tool
 
@@ -21,6 +22,39 @@ _CASE_DOCUMENT: dict[str, Any] = {
         "minimum_should_match": 1,
     }
 }
+
+
+# The creation time of a case, in the nested and in the flat shape.
+_CREATE_TIME_FIELDS = ("so_case.createTime", "createTime")
+
+
+def _created_between(start: datetime, end: datetime) -> dict[str, Any]:
+    """The filter of the cases created from ``start`` to ``end``, both aware.
+
+    Each update of a case moves its ``@timestamp``, so that field gives a
+    lower bound only. It decides for a document with no creation time that the
+    index can search. A document with neither time matches.
+    """
+    since, until = (at.astimezone(UTC).isoformat() for at in (start, end))
+    return {
+        "bool": {
+            "should": [
+                *(
+                    {"range": {field: {"gte": since, "lte": until}}}
+                    for field in _CREATE_TIME_FIELDS
+                ),
+                {
+                    "bool": {
+                        "must_not": [
+                            *({"exists": {"field": field}} for field in _CREATE_TIME_FIELDS),
+                            {"range": {"@timestamp": {"lt": since}}},
+                        ]
+                    }
+                },
+            ],
+            "minimum_should_match": 1,
+        }
+    }
 
 
 def _is_case_document(source: dict[str, Any]) -> bool:
@@ -47,6 +81,9 @@ async def query_cases(
     settings: Settings,
     status: str | None = None,
     max_results: int = 25,
+    require_complete: bool = False,
+    created_between: tuple[datetime, datetime] | None = None,
+    case_ids: list[str] | None = None,
 ) -> list[SoCase | CaseReadError]:
     """Full-text search across case titles, descriptions, and tags.
 
@@ -58,6 +95,11 @@ async def query_cases(
         status: optional exact-match status filter (e.g. ``"new"``, ``"in progress"``,
             ``"closed"``).
         max_results: hard cap on returned cases.
+        require_complete: raise on a partial read, and when more than
+            ``max_results`` documents match. For a caller that reads "no case"
+            as a fact (:func:`soc_ai.webui.no_answer.lost_cases`).
+        created_between: only the cases created in this time, both ends aware.
+        case_ids: only the cases with these ids.
     """
     if max_results <= 0:
         raise ValueError(f"max_results must be positive, got {max_results}")
@@ -96,6 +138,22 @@ async def query_cases(
             }
         )
 
+    if created_between is not None:
+        filters.append(_created_between(*created_between))
+    if case_ids is not None:
+        filters.append(
+            {
+                "bool": {
+                    "should": [
+                        {"ids": {"values": case_ids}},
+                        {"terms": {"so_case.id": case_ids}},
+                        {"terms": {"id": case_ids}},
+                    ],
+                    "minimum_should_match": 1,
+                }
+            }
+        )
+
     es_query: dict[str, Any] = {"bool": {"must": must, "filter": filters}}
 
     # SO 3.0.0's `so-case-*` mapping only carries `@timestamp` for case docs;
@@ -107,7 +165,12 @@ async def query_cases(
         es_query,
         size=max_results,
         sort=[{"@timestamp": {"order": "desc", "unmapped_type": "date"}}],
+        require_complete=require_complete,
     )
+    if require_complete and result.total > len(result.hits):
+        raise GridPartialResultsError(
+            f"the case search matched {result.total} documents and read {len(result.hits)}"
+        )
     out: list[SoCase | CaseReadError] = []
     for hit in result.hits:
         hit_id = hit.get("_id")

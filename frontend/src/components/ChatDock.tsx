@@ -1,8 +1,10 @@
 import { Send, Wrench } from 'lucide-react';
 import { Button } from './ui/Button';
 import { type ReactNode, useEffect, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { DocumentChip } from './DocumentDrawer';
 import { Markdown } from './Markdown';
+import { safeConsolePath } from '../lib/chatActions';
 import { linkifyChatAnswer } from '../lib/chatLinks';
 import { findEventIds } from '../lib/eventIds';
 
@@ -18,6 +20,11 @@ export interface ChatDockMessage {
   role: 'user' | 'assistant';
   text?: string | null;
   tools?: string | null;
+  /** The chat action cards of an answer. The panel renders them through
+   *  `renderSpecial` (AskPanel.tsx, ActionProposalCard). */
+  actions?: { id: number; token?: string }[] | null;
+  /** The console list of the last list that the answer read. */
+  consoleHref?: string | null;
 }
 
 interface ChatThreadViewProps<M extends ChatDockMessage> {
@@ -97,6 +104,12 @@ const TOOL_LABELS: Record<string, string> = {
   t_crawl_page: 'Reading a page',
   propose_verdict: 'Drafting a verdict',
   propose_hunt: 'Drafting a hunt',
+  // The store tools of the chat actions.
+  t_soc_list: 'Reading the soc-ai lists',
+  t_soc_get: 'Reading a soc-ai record',
+  t_action_catalog: 'Finding the action',
+  propose_bulk: 'Drafting a card',
+  propose_action: 'Drafting a card',
   // The server's step when the time ran out and the model writes an answer
   // from the results so far (chat_turn.PARTIAL_ANSWER_STEP).
   partial_answer: 'Writing an answer from the results so far',
@@ -140,6 +153,11 @@ const TOOL_NOUNS: Record<string, [string, string]> = {
   t_web_search: ['web search', 'web searches'],
   t_crawl_page: ['page read', 'page reads'],
   propose_verdict: ['verdict draft', 'verdict drafts'],
+  t_soc_list: ['list read', 'list reads'],
+  t_soc_get: ['record read', 'record reads'],
+  t_action_catalog: ['action lookup', 'action lookups'],
+  propose_bulk: ['card draft', 'card drafts'],
+  propose_action: ['card draft', 'card drafts'],
 };
 
 /** "Tools used: 14 event queries, 2 IP lookups" from the stored tool list. */
@@ -181,14 +199,19 @@ export function AssistantBubble({
   tools,
   linkIds,
   linkEntities = false,
+  consoleHref,
 }: {
   text?: string | null;
   tools?: string | null;
   linkIds?: string[];
   /** Render addresses, leads and investigation ids as links to their pages. */
   linkEntities?: boolean;
+  /** The console list of the last list that the answer read. The server
+   *  writes it, as a card holds its own link (dogfood 2026-12-15, F3). */
+  consoleHref?: string | null;
 }) {
   const summary = toolsSummary(tools);
+  const listPath = safeConsolePath(consoleHref);
   // Ids only when the caller asked for them: the Dashboard chat has no scope
   // to cite, and its answers name datasets that can share the id shape.
   const ids = linkIds && text ? findEventIds(text, linkIds) : [];
@@ -208,6 +231,13 @@ export function AssistantBubble({
           {ids.map((id) => (
             <DocumentChip key={id} id={id} />
           ))}
+        </div>
+      ) : null}
+      {listPath ? (
+        <div className="text-meta">
+          <Link data-testid="chat-answer-console" to={listPath} className="text-accent hover:underline">
+            Open the list with this filter
+          </Link>
         </div>
       ) : null}
       {summary ? (
@@ -308,7 +338,13 @@ export function ChatThreadView<M extends ChatDockMessage>({
               key={i}
               className={`flex min-w-0 max-w-[88%] flex-col gap-1.5 self-start${isNew ? ' animate-fadeUp' : ''}`}
             >
-              <AssistantBubble text={m.text} tools={m.tools} linkIds={linkIds} linkEntities={linkEntities} />
+              <AssistantBubble
+                text={m.text}
+                tools={m.tools}
+                linkIds={linkIds}
+                linkEntities={linkEntities}
+                consoleHref={m.consoleHref}
+              />
             </div>
           );
         })}

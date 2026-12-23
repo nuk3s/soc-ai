@@ -13,6 +13,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
+import subprocess
 import time
 from argparse import Namespace
 from pathlib import Path
@@ -116,7 +118,20 @@ class _StubElastic:
         self._search_exc = search_exc
         self._total = total
         self.closed = False
-        self._client = SimpleNamespace(security=_StubSecurity(has_all_requested))
+        # The audit index of this month exists, so the audit writes row
+        # passes with no read of the shard count.
+        # The head search of the audit chain head row finds no record, and
+        # the privilege read grants read.
+        self._client = SimpleNamespace(
+            security=_StubSecurity(has_all_requested),
+            indices=SimpleNamespace(exists=AsyncMock(return_value=True)),
+            search=AsyncMock(
+                return_value={
+                    "_shards": {"total": 1, "successful": 1, "failed": 0},
+                    "hits": {"hits": []},
+                }
+            ),
+        )
 
     async def ping(self) -> dict[str, Any]:
         if self._ping_exc is not None:
@@ -622,6 +637,21 @@ async def test_check_gateway_down_fails(tmp_path: Path) -> None:
     assert "LITELLM_BASE_URL" in gw.hint
 
 
+async def test_check_gateway_row_holds_no_user_and_no_password(tmp_path: Path) -> None:
+    """setup.sh prints the doctor, so the row can go to a pasted report."""
+    base = "http://svc:changeme@gw.example.com:4000/tenant"
+    settings = _settings(tmp_path, litellm_base_url=base)
+    listing = AsyncMock(return_value=(["m"], None))
+    with patch("soc_ai.doctor.list_gateway_models", listing):
+        results = await doctor.check_gateway(settings)
+    row = _by_name(results, "gateway")
+    assert row.status == "PASS"
+    assert row.detail == "http://gw.example.com:4000/tenant serves 1 models"
+    assert not [r for r in results if "changeme" in f"{r.detail} {r.hint}"]
+    # The calls keep the user and the password.
+    assert "svc:changeme@" in str(settings.litellm_base_url)
+
+
 async def test_check_gateway_analyst_model_missing_warns(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     listing = AsyncMock(return_value=(["some-other-model"], None))
@@ -809,6 +839,162 @@ def test_doctor_egress_lists_every_row_the_egress_policy_page_lists(tmp_path: Pa
     doctor_ids = {r.name.removeprefix("egress: ") for r in results if r.name != "egress"}
     assert doctor_ids == page_ids
     assert not any(".." in r.detail for r in results)
+
+
+# ── check 6b: a gateway outside the network with the redaction off ───────────
+
+
+def _gateway_row(tmp_path: Path, url: str, *, redaction: bool = False, **over: Any) -> CheckResult:
+    """The row, with each name lookup and each connection made an error."""
+    settings = _settings(tmp_path, litellm_base_url=url, analyst_cloud_redaction=redaction, **over)
+    refuse = AssertionError("the row must not touch the network")
+    with (
+        patch("socket.getaddrinfo", side_effect=refuse) as lookup,
+        patch("socket.create_connection", side_effect=refuse) as connect,
+    ):
+        [row] = doctor.check_gateway_redaction(settings)
+    lookup.assert_not_called()
+    connect.assert_not_called()
+    assert row.name == "gateway redaction"
+    return row
+
+
+_INTERNAL_GATEWAYS = [
+    "http://10.1.2.3:4000",
+    "http://172.20.0.5:4000",
+    "http://192.168.1.9:4000",
+    "http://100.64.0.9:4000",
+    "http://169.254.1.1:4000",
+    "http://[fd00::1]:4000",
+    "http://[fe80::1]:4000",
+    "http://127.0.0.1:4000",
+    "http://localhost:4000",
+    "http://gw.localhost:4000",
+    "http://[::1]:4000",
+    "http://litellm:4000",
+    "https://litellm.test.lan",
+    "https://litellm.local",
+    "https://litellm.internal",
+    "https://litellm.home.arpa",
+    "http://llm.lan.:4000",
+]
+_OUTSIDE_GATEWAYS = [
+    "https://api.example.com",
+    "https://api.example.com/v1",
+    "http://203.0.113.7:4000",
+    "http://198.51.100.7:4000",
+    "http://172.32.0.1:4000",
+    "http://100.128.0.1:4000",
+    "http://[2001:db8::1]:4000",
+    "https://lan.example.com",
+    "https://litellm.notlan",
+    "http://10.example.com:4000",
+    # A number is an IPv4 address in another form, not a single-label name.
+    "http://3405803783:4000",
+    "http://0xcb00710b:4000",
+]
+
+
+@pytest.mark.parametrize("url", _INTERNAL_GATEWAYS)
+def test_gateway_redaction_passes_on_an_internal_gateway(tmp_path: Path, url: str) -> None:
+    row = _gateway_row(tmp_path, url)
+    assert row.status == "PASS", row.detail
+    assert "is internal" in row.detail
+    assert "only if that gateway routes to a cloud provider" in row.detail
+
+
+@pytest.mark.parametrize("url", _OUTSIDE_GATEWAYS)
+def test_gateway_redaction_warns_on_an_outside_gateway_in_clear(tmp_path: Path, url: str) -> None:
+    row = _gateway_row(tmp_path, url)
+    assert row.status == "WARN", row.detail
+    assert "ANALYST_CLOUD_REDACTION is off" in row.detail
+    assert "leave the network with no redaction" in row.detail
+    assert "set ANALYST_CLOUD_REDACTION=true in .env" in row.hint
+    # A warning, not a failure.
+    assert exit_code([row]) == 0
+
+
+@pytest.mark.parametrize("url", _OUTSIDE_GATEWAYS)
+def test_gateway_redaction_passes_with_the_redaction_on(tmp_path: Path, url: str) -> None:
+    row = _gateway_row(tmp_path, url, redaction=True)
+    assert row.status == "PASS", row.detail
+    assert "outside the network" in row.detail
+    assert "Some data still leaves in clear" in row.detail
+
+
+def test_gateway_redaction_reads_the_internal_settings_of_the_operator(tmp_path: Path) -> None:
+    """A split-horizon name and a public range that the operator owns are internal."""
+    name, address = "https://llm.example.com", "http://203.0.113.7:4000"
+    assert _gateway_row(tmp_path, name).status == "WARN"
+    warning = _gateway_row(tmp_path, address)
+    assert warning.status == "WARN"
+    assert "If the name is internal, add its suffix to ORACLE_INTERNAL_SUFFIXES." in warning.hint
+    assert "If the address is internal, add its range to INTERNAL_CIDRS." in warning.hint
+    suffixes = {"oracle_internal_suffixes": ".example.com"}
+    assert _gateway_row(tmp_path, name, **suffixes).status == "PASS"
+    assert _gateway_row(tmp_path, address, internal_cidrs="203.0.113.0/24").status == "PASS"
+    # A custom suffix list does not turn a .lan gateway into an outside one.
+    assert _gateway_row(tmp_path, "https://litellm.test.lan", **suffixes).status == "PASS"
+
+
+async def test_gateway_redaction_names_the_console_when_a_saved_value_wins(tmp_path: Path) -> None:
+    """.env holds true and the console holds false: the hint names the console."""
+    from soc_ai.store.config_overrides import WHITELIST_BY_KEY, set_override
+    from soc_ai.store.db import make_engine, make_sessionmaker, run_migrations
+
+    settings = _settings(
+        tmp_path, litellm_base_url="https://api.example.com", analyst_cloud_redaction=True
+    )
+    assert doctor.check_gateway_redaction(settings)[0].status == "PASS"
+    engine = make_engine(settings)
+    await run_migrations(engine)
+    async with make_sessionmaker(engine)() as db:
+        await set_override(db, "analyst_cloud_redaction", False, updated_by=None)
+    await engine.dispose()
+
+    assert await doctor.apply_persisted_overrides(settings) == ["analyst_cloud_redaction"]
+    [row] = doctor.check_gateway_redaction(settings)
+    assert row.status == "WARN"
+    spec = WHITELIST_BY_KEY["analyst_cloud_redaction"]
+    assert f'"{spec.label}" in Settings > {spec.section} of the config console' in row.hint
+    assert "A value saved in the console overrides .env." in row.hint
+
+
+def test_gateway_redaction_never_prints_the_credentials_of_the_url(tmp_path: Path) -> None:
+    row = _gateway_row(tmp_path, "https://someone:changeme@api.example.com")
+    assert row.status == "WARN"
+    assert "changeme" not in row.detail + row.hint
+
+
+def test_gateway_redaction_states_an_unset_gateway(tmp_path: Path) -> None:
+    settings = _settings(tmp_path).model_copy(update={"litellm_base_url": ""})
+    [row] = doctor.check_gateway_redaction(settings)
+    assert row.status == "INFO"
+    assert "no model gateway is set" in row.detail
+
+
+def test_setup_sh_and_the_doctor_use_one_rule_for_an_internal_gateway(tmp_path: Path) -> None:
+    """The functions of setup.sh give each address the answer of the doctor."""
+    script = (Path(__file__).resolve().parents[1] / "setup.sh").read_text(encoding="utf-8")
+    parts = []
+    for func in ("gateway_host", "ipv4_host", "loopback_host", "internal_host"):
+        match = re.search(rf"(?ms)^{func}\(\)\{{\n.*?^\}}$", script)
+        assert match, f"setup.sh has no function {func}"
+        parts.append(match.group(0))
+    parts.append(
+        'for u in "$@"; do internal_host "$(gateway_host "$u")" && echo in || echo out; done'
+    )
+    urls = _INTERNAL_GATEWAYS + _OUTSIDE_GATEWAYS
+    proc = subprocess.run(
+        ["bash", "-c", "\n".join(parts), "bash", *urls],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    shell = dict(zip(urls, proc.stdout.split(), strict=True))
+    row = {u: "in" if _gateway_row(tmp_path, u).status == "PASS" else "out" for u in urls}
+    assert shell == row
 
 
 # ── check 5c: audit chain (last 24 h) ────────────────────────────────────────
@@ -1114,6 +1300,15 @@ async def test_admin_password_row_is_info_with_auth_off(tmp_path: Path) -> None:
     assert row.status == "INFO"
 
 
+async def test_admin_password_row_is_absent_on_a_store_with_no_schema(tmp_path: Path) -> None:
+    """A doctor before the first start read a raw SQL error into a FAIL row.
+
+    The store row names a store that is not migrated. This row adds no second FAIL.
+    """
+    settings = _settings(tmp_path, api_auth_required=True)
+    assert await doctor.check_admin_password(settings) == []
+
+
 # ── backups (dogfood 2026-10-19, R5-D14) ─────────────────────────────────────
 
 
@@ -1167,6 +1362,32 @@ def test_backup_row_warns_on_an_old_archive_and_passes_a_fresh_one(tmp_path: Pat
     assert fresh.status == "PASS"
 
 
+def test_backup_row_states_the_age_of_a_fresh_archive_in_minutes(tmp_path: Path) -> None:
+    """An archive of one minute ago is not "1 h old".
+
+    The row said "is 1 h old." for each archive younger than one hour, because
+    the count of hours had a minimum of 1 (review 2026-12-13). Under one hour
+    the row now gives the age in minutes.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    settings = _settings(tmp_path)
+    archive = _touch_backup(settings, age_h=0)
+    made = datetime.fromtimestamp(archive.stat().st_mtime, tz=UTC)
+    head = f"the newest backup archive in {settings.soc_ai_data_dir / 'backups'} is"
+
+    def detail(age: timedelta) -> str:
+        [row] = doctor.check_backups(settings, now=made + age)
+        assert row.status == "PASS"
+        return row.detail
+
+    assert detail(timedelta(seconds=20)) == f"{head} less than 1 min old."
+    assert detail(timedelta(minutes=1)) == f"{head} 1 min old."
+    assert detail(timedelta(minutes=59, seconds=59)) == f"{head} 59 min old."
+    assert detail(timedelta(hours=1)) == f"{head} 1 h old."
+    assert detail(timedelta(hours=5, minutes=30)) == f"{head} 5 h old."
+
+
 def test_backup_row_is_info_on_a_postgres_store(tmp_path: Path) -> None:
     settings = _settings(
         tmp_path, soc_ai_database_url=SecretStr("postgresql+asyncpg://u:p@db.example.test/soc")
@@ -1210,6 +1431,8 @@ async def test_run_doctor_all_green(tmp_path: Path) -> None:
         "security onion",
         "elasticsearch",
         "audit write grant",
+        "audit chain head",
+        "audit writes",
         "index pattern coverage",
         "alerts feed filter",
         "audit chain",
@@ -1218,6 +1441,7 @@ async def test_run_doctor_all_green(tmp_path: Path) -> None:
         "model fitness",
         "egress",
         "egress: web_search",
+        "gateway redaction",
         "authentication",
         "blocklists",
         "backups",

@@ -1,0 +1,11 @@
+/* The colors and the fonts of the brand pictures. Dark and light. */
+@font-face{font-family:S;font-weight:400;src:url(../../../assets/fonts/ibm-plex-sans-latin-400-normal.woff2)}
+@font-face{font-family:S;font-weight:500;src:url(../../../assets/fonts/ibm-plex-sans-latin-500-normal.woff2)}
+@font-face{font-family:S;font-weight:600;src:url(../../../assets/fonts/ibm-plex-sans-latin-600-normal.woff2)}
+@font-face{font-family:S;font-weight:700;src:url(../../../assets/fonts/ibm-plex-sans-latin-700-normal.woff2)}
+@font-face{font-family:M;font-weight:500;src:url(../../../assets/fonts/ibm-plex-mono-latin-500-normal.woff2)}
+@font-face{font-family:M;font-weight:600;src:url(../../../assets/fonts/ibm-plex-mono-latin-600-normal.woff2)}
+*{box-sizing:border-box;margin:0}
+.dark{--bg:#080a0e;--bg2:#0e1420;--card:#0e1117;--line:#1f2937;--ln2:#2a3a55;--fg:#e6e9ef;--fg2:#b8c1cf;--dim:#8792a3;--ac:#4b8bf5;--ac2:#7fadff;--glow:rgba(75,139,245,.20);--ring:rgba(75,139,245,.16);--am:#f5a623;--gr:#3fb950;--rd:#f04438;--tint:rgba(75,139,245,.09);--amt:rgba(245,166,35,.09)}
+.light{--bg:#f7f9fc;--bg2:#e6eefc;--card:#fff;--line:#d7deea;--ln2:#b6c6e2;--fg:#0f1724;--fg2:#3b475a;--dim:#5c6980;--ac:#2c5fd0;--ac2:#2c5fd0;--glow:rgba(75,139,245,.20);--ring:rgba(44,95,208,.13);--am:#b86e00;--gr:#1a7f37;--rd:#cf222e;--tint:rgba(44,95,208,.06);--amt:rgba(245,166,35,.12)}
+body{font-family:S;color:var(--fg);-webkit-font-smoothing:antialiased}

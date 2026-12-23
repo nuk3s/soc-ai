@@ -78,13 +78,20 @@ from soc_ai.agent.context import (
     StepEvent,
     _DedupTracker,
 )
-from soc_ai.agent.egress_guard import EgressGuard, EgressResidueError
+from soc_ai.agent.egress_guard import (
+    EgressGuard,
+    EgressResidueError,
+    egress_ledger,
+    subject_identifiers,
+    teach_egress_guard,
+)
 
 # Backward-compat re-exports — evidence helpers now live in soc_ai.agent.evidence;
 # tests and callers reach these via orchestrator.
 from soc_ai.agent.evidence import (  # noqa: F401
     _NON_EVIDENCE_RESULT_KEYS,
     _PIVOT_DECISIVE_ATTRS,
+    REFUSED_ERROR,
     _beacon_profile_bullet,
     _bundle_dump_text,
     _classify_citation,
@@ -127,7 +134,11 @@ from soc_ai.agent.gates import (  # noqa: F401
     _verdict_cites_decisive_pivot_value,
     _verdict_grounded_in_pivot,
     enforce_session_verdict_consistency,
+    flow_unread,
     impact_change_from_audit,
+    ioc_hit_feeds,
+    ioc_hit_indicators,
+    ioc_unread_indicators,
     oracle_view,
     report_text,
     verdict_change_from_audit,
@@ -191,13 +202,16 @@ from soc_ai.event_time import context_documents
 from soc_ai.oracle import breaker as _oracle_breaker
 from soc_ai.oracle import client as _oracle_client
 from soc_ai.oracle.identifiers import EffectiveIdentifiers, effective_internal_identifiers
+from soc_ai.so_client import id_lookup
 from soc_ai.so_client.inventory import inventory_prompt_block
 from soc_ai.so_client.models import SoAlert
 from soc_ai.store import first_line as first_line_svc
 from soc_ai.store import relay as relay_svc
+from soc_ai.store.investigations import FLOW_UNREAD
+from soc_ai.tools._so_api import alert_time_text
 from soc_ai.tools.enrichment import build_local_enrichment_context
 from soc_ai.tools.get_alert_context import ENDPOINT_COVERAGE_GAP_KEY
-from soc_ai.tools.write_exec import execute_write_tool
+from soc_ai.tools.write_exec import execute_write_tool, systemic_failure
 from soc_ai.triage_models import is_pipeline_fallback, settled_impact, settled_stage
 
 _LOGGER = logging.getLogger(__name__)
@@ -1347,6 +1361,84 @@ async def _standing_rule_decision(ctx: InvestigationContext, rule_name: str | No
     return (found or {}).get(rule_name)
 
 
+def auto_ack_verdict_hold(
+    *,
+    confidence: float | None,
+    threshold: float,
+    investigated: bool,
+    citations: int,
+    coverage: float | None,
+    oracle_dissent: bool,
+    ioc_hit: bool,
+    ioc_unread: bool,
+) -> str | None:
+    """The hold that the verdict itself puts on an unattended acknowledge, or None.
+
+    ONE function for the two writers: the direct auto-ack
+    (:func:`maybe_auto_ack_fp`) asks it of its own report, and the inheritance
+    fan-out (:func:`soc_ai.webui.autotriage._ack_inherited_fps`) asks it of
+    the stored report that it lends. The fan-out had no citation check, so a
+    verdict whose own alert was held as ``uncited`` still closed every alert
+    of its group (review 2026-12-21, Q4). One function keeps the two writers
+    from drifting apart again. The fan-out did not read the Oracle either, so
+    a verdict that the Oracle disputed closed its group too.
+
+    The checks come in the order of the direct path, and the answer is the
+    ``reason`` of its ``auto_ack_skipped`` event: an Oracle dissent, a
+    confidence below the threshold, no retrieval, a report that cites nothing
+    or none of whose citations resolved, and a blocklist or MISP hit on an
+    indicator of the alert (``ioc_hit``). ``ioc_unread`` comes before the
+    hit: soc-ai could not read the blocklist and MISP results, so it cannot
+    say that no indicator matched. ``coverage`` None skips the zero-coverage
+    check only.
+
+    A hit is evidence for escalation and never for clearing
+    (:func:`soc_ai.agent.gates._has_ioc_hit`). A false positive over a hit
+    keeps its verdict, and a person decides the acknowledge.
+    """
+    if oracle_dissent:
+        return "oracle_dissent"
+    if (confidence or 0.0) < threshold:
+        return "below_threshold"
+    if not investigated:
+        return "no_investigation"
+    if citations <= 0 or (coverage is not None and coverage <= 0.0):
+        return "uncited"
+    if ioc_unread:
+        return "ioc_unread"
+    if ioc_hit:
+        return "ioc_hit"
+    return None
+
+
+def _other_verdict_hold(
+    emit_ev: Any,
+    es_id: str,
+    reason: str,
+    confidence: float | None,
+    settings: Any,
+    cause: str | None = None,
+    feeds: Sequence[dict[str, Any]] = (),
+    indicators: Sequence[str] = (),
+) -> StepEvent:
+    """The ``auto_ack_skipped`` event of a hold that no branch of the direct path names."""
+    _LOGGER.info("auto-ack suppressed for alert %s: %s", es_id, reason)
+    payload: dict[str, Any] = {
+        "es_id": es_id,
+        "reason": reason,
+        "confidence": confidence,
+        "threshold": settings.auto_ack_fp_threshold,
+    }
+    if cause is not None:
+        payload["cause"] = cause
+    if feeds:
+        payload["indicator_feeds"] = list(feeds)
+    if indicators:
+        payload["indicators"] = list(indicators)
+    event: StepEvent = emit_ev("auto_ack_skipped", payload)
+    return event
+
+
 async def maybe_auto_ack_fp(
     report: TriageReport,
     es_id: str,
@@ -1358,6 +1450,10 @@ async def maybe_auto_ack_fp(
     investigated: bool,
     citation_coverage: float | None = None,
     oracle_dissent: bool = False,
+    ioc_indicators: Sequence[str] | None = None,
+    ioc_unread_cause: str | None = None,
+    ioc_feeds: Sequence[dict[str, Any]] = (),
+    ioc_unread: Sequence[str] = (),
 ) -> StepEvent | None:
     """Auto-acknowledge a high-confidence FP alert in Security Onion.
 
@@ -1371,6 +1467,12 @@ async def maybe_auto_ack_fp(
     - ``investigated`` — the run retrieved something
     - the report SUPPORTS ITSELF — it cites something, and what it cites
       resolved (see ``citation_coverage`` below)
+    - no indicator of the alert carries a blocklist or MISP hit
+      (``ioc_indicators``, from :func:`soc_ai.agent.gates.ioc_hit_indicators`).
+      None means soc-ai could not read the hits, and holds as ``ioc_unread``.
+      None is the default, so a caller that omits the argument cannot write
+      by omission (review 2026-12-22, AA-3). An empty list is a read with
+      no hit
     - the alert is NOT high-stakes (see :func:`_is_high_stakes_alert`), or
       a standing rule decision of the analyst is in force for its rule
       (:func:`_standing_rule_decision`); the decision lifts this hold only
@@ -1378,6 +1480,12 @@ async def maybe_auto_ack_fp(
       this run or on any earlier run of it (see :func:`_analyst_verdict_holds_ack`)
     - no earlier run of the alert leaned true positive
       (see :func:`_earlier_true_positive_holds_ack`)
+
+    ``ioc_unread_cause`` is the cause that the event of an ``ioc_unread`` hold
+    names (:func:`_ioc_unread_cause`). It decides no hold. ``ioc_feeds`` is
+    the feeds of each hit for the event
+    (:func:`soc_ai.agent.gates.ioc_hit_feeds`), and ``ioc_unread`` the
+    indicators with no result (:func:`_ioc_unread`). They decide no hold.
 
     ``citation_coverage`` is the resolved share of the report's citations, as
     :func:`soc_ai.agent.gates._resolve_citations` measured them, or ``None``
@@ -1432,7 +1540,8 @@ async def maybe_auto_ack_fp(
     when the write was attempted; an ``auto_ack_skipped`` StepEvent (with
     ``reason`` = ``analyst_verdict`` | ``analyst_verdict_unknown`` |
     ``below_threshold`` | ``no_investigation`` | ``uncited`` |
-    ``high_stakes`` | ``oracle_dissent`` | ``earlier_true_positive`` |
+    ``ioc_hit`` | ``ioc_unread`` | ``high_stakes`` | ``oracle_dissent`` |
+    ``earlier_true_positive`` |
     ``earlier_runs_unread``)
     when auto-ack was armed for this FP but a guard held it back — recorded so
     the drawer can explain why the pending ack needs a human; or ``None`` when
@@ -1446,7 +1555,18 @@ async def maybe_auto_ack_fp(
     analyst_ev = await _analyst_verdict_holds_ack(report, es_id, ctx=ctx, emit_ev=emit_ev)
     if analyst_ev is not None:
         return analyst_ev
-    if oracle_dissent:
+    n_citations = len(report.citations or [])
+    verdict_hold = auto_ack_verdict_hold(
+        confidence=report.confidence,
+        threshold=settings.auto_ack_fp_threshold,
+        investigated=investigated,
+        citations=n_citations,
+        coverage=citation_coverage,
+        oracle_dissent=oracle_dissent,
+        ioc_hit=bool(ioc_indicators),
+        ioc_unread=ioc_indicators is None,
+    )
+    if verdict_hold == "oracle_dissent":
         # The Oracle answered another class with no evidence that resolves.
         # Its answer is an opinion on the run and the local verdict stands,
         # but a verdict the second opinion disputes is not written back to
@@ -1462,7 +1582,7 @@ async def maybe_auto_ack_fp(
             },
         )
         return dissent_ev
-    if (report.confidence or 0.0) < settings.auto_ack_fp_threshold:
+    if verdict_hold == "below_threshold":
         # Record WHY this FP wasn't auto-acked so the drawer can explain the
         # pending ack instead of leaving the analyst to guess (two identical-
         # looking ack cards behaved differently in dogfood 2026-07-15).
@@ -1476,7 +1596,7 @@ async def maybe_auto_ack_fp(
             },
         )
         return skipped_ev
-    if not investigated:
+    if verdict_hold == "no_investigation":
         # Nothing was retrieved this run. The verdict may well be right, and it
         # stands, but it is not something to write back to the analyst's grid
         # unattended.
@@ -1496,13 +1616,12 @@ async def maybe_auto_ack_fp(
             },
         )
         return uninvestigated_ev
-    n_citations = len(report.citations or [])
-    uncited_reason = None
-    if n_citations == 0:
-        uncited_reason = "the report cited nothing"
-    elif citation_coverage is not None and citation_coverage <= 0.0:
-        uncited_reason = "none of the report's citations resolved"
-    if uncited_reason is not None:
+    if verdict_hold == "uncited":
+        uncited_reason = (
+            "the report cited nothing"
+            if n_citations == 0
+            else "none of the report's citations resolved"
+        )
         # Retrieval and support are different questions and this one has never
         # been asked on the way to an unattended write. A run can call tools and
         # still hand the analyst a verdict with nothing under it; on the
@@ -1529,6 +1648,40 @@ async def maybe_auto_ack_fp(
             },
         )
         return uncited_ev
+    if verdict_hold == "ioc_hit":
+        # A blocklist or MISP hit is evidence for escalation, never for
+        # clearing. The verdict stands, and a person decides the write.
+        _LOGGER.info(
+            "auto-ack suppressed for alert %s: an indicator matched a blocklist or MISP (%s)",
+            es_id,
+            ", ".join(ioc_indicators or ()),
+        )
+        ioc_ev: StepEvent = emit_ev(
+            "auto_ack_skipped",
+            {
+                "es_id": es_id,
+                "reason": "ioc_hit",
+                "confidence": report.confidence,
+                "threshold": settings.auto_ack_fp_threshold,
+                "indicators": list(ioc_indicators or ()),
+                "indicator_feeds": list(ioc_feeds),
+            },
+        )
+        return ioc_ev
+    if verdict_hold is not None:
+        # A reason of the shared function that no branch above names. The
+        # fan-out holds on it, so this path holds too: the two writers must
+        # not drift apart, and a hold never falls through to the write.
+        return _other_verdict_hold(
+            emit_ev,
+            es_id,
+            verdict_hold,
+            report.confidence,
+            settings,
+            cause=ioc_unread_cause if verdict_hold == "ioc_unread" else None,
+            feeds=ioc_feeds if verdict_hold == "ioc_unread" else (),
+            indicators=ioc_unread if verdict_hold == "ioc_unread" else (),
+        )
     rule_decision: int | None = None
     high_stakes = _is_high_stakes_alert(alert)
     if high_stakes:
@@ -1564,32 +1717,43 @@ async def maybe_auto_ack_fp(
         report.confidence or 0.0,
         settings.auto_ack_fp_threshold,
     )
-    success: bool
+    # A raise of the write leaves this text, so the acknowledge reads failed.
+    error: str | None = "the write raised"
     try:
         # Auto-ack is an unattended write. Route the audit logger through so the
         # ack is recorded as a mutating tool_call intent BEFORE the SO write
         # (fail-closed under audit_fail_closed) and a result record after — an
         # analyst-review-free write must always land in the audit trail.
+        # The time of the alert narrows the search of the write
+        # (soc_ai.tools.ack_alert): one day on each side, and the wide range
+        # once when the narrow one matches nothing.
+        ack_args: dict[str, Any] = {"alert_id": es_id}
+        alert_time = alert_time_text(alert.timestamp)
+        if alert_time is not None:
+            ack_args["alert_time"] = alert_time
         _result, error = await execute_write_tool(
             "ack_alert",
-            {"alert_id": es_id},
+            ack_args,
             auth=ctx.auth,
             settings=settings,
             audit=ctx.audit,
             session_id=f"auto-ack:{es_id}",
             user="auto-ack",
+            grid_record=ctx.grid_record,
         )
         if error:
             _LOGGER.warning("auto-ack write failed for alert %s: %s", es_id, error)
-            success = False
-        else:
-            success = True
     except Exception as exc:
         _LOGGER.warning("auto-ack unexpected error for alert %s: %s", es_id, exc)
-        success = False
 
     ack_payload = await _auto_ack_payload(
-        report, es_id, ctx=ctx, success=success, rule_decision=rule_decision, alert=alert
+        report,
+        es_id,
+        ctx=ctx,
+        success=not error,
+        rule_decision=rule_decision,
+        alert=alert,
+        cause=systemic_failure(error),
     )
     ack_ev: StepEvent = emit_ev("auto_ack", ack_payload)
     try:
@@ -1609,11 +1773,18 @@ async def _auto_ack_payload(
     success: bool,
     rule_decision: int | None,
     alert: SoAlert,
+    cause: str | None = None,
 ) -> dict[str, Any]:
     """The payload of the ``auto_ack`` event.
 
     An acknowledge that rests on a standing rule decision of the analyst
     names the decision, and the decision counts it (round 3, RS5).
+
+    ``cause`` is the cause of a failed write that every next write meets
+    too (:func:`~soc_ai.tools.write_exec.systemic_failure`): "audit" when the
+    audit trail stopped the write. The doctor counts these rows as the
+    evidence of failed audit writes, because the CLI cannot read the record
+    of the server (soc_ai.doctor, the audit chain row).
     """
     payload: dict[str, Any] = {
         "es_id": es_id,
@@ -1621,6 +1792,8 @@ async def _auto_ack_payload(
         "threshold": ctx.settings.auto_ack_fp_threshold,
         "success": success,
     }
+    if cause is not None:
+        payload["cause"] = cause
     if rule_decision is None:
         return payload
     from soc_ai.webui import rule_decisions as rule_decisions_svc  # noqa: PLC0415
@@ -1630,6 +1803,83 @@ async def _auto_ack_payload(
     if success:
         await rule_decisions_svc.count_under(ctx.db_sessionmaker, {rule_decision: 1})
     return payload
+
+
+def _enrichment_dump(enriched: Any) -> dict[str, Any]:
+    """The enrichment map of the context as a dump. Empty when it does not dump."""
+    try:
+        dump = enriched.model_dump(mode="json", include={"enrichments"})
+    except Exception:
+        return {}
+    found = dump.get("enrichments") if isinstance(dump, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
+def _unread_in(dump: Any) -> list[str]:
+    """The indicators whose lookup failed, and each address of the alert with no record."""
+    unread = set(ioc_unread_indicators(dump))
+    enrichments = dump.get("enrichments") if isinstance(dump, dict) else None
+    alert = dump.get("alert") if isinstance(dump, dict) else None
+    read = set(enrichments) if isinstance(enrichments, dict) else set()
+    for field in ("source_ip", "destination_ip"):
+        address = alert.get(field) if isinstance(alert, dict) else None
+        if address and str(address) not in read:
+            unread.add(str(address))
+    return sorted(unread)
+
+
+def _ioc_unread(enriched: Any) -> list[str]:
+    """The indicators that the event of an ``ioc_unread`` hold names. Empty with no dump."""
+    try:
+        return _unread_in(enriched.model_dump(mode="json"))
+    except Exception:
+        return []
+
+
+def _ioc_indicators(enriched: Any) -> list[str] | None:
+    """The indicators of the enriched context with a blocklist or MISP hit.
+
+    None when soc-ai cannot say that no indicator matched, so the direct path
+    holds the write as ``ioc_unread``:
+
+    * the context does not dump;
+    * a blocklist or MISP lookup of an indicator failed
+      (:func:`soc_ai.agent.gates.ioc_unread_indicators`). The enrichment
+      catches the failure and leaves the hit lists empty;
+    * an address of the alert has no enrichment record. An enrichment task
+      that raised leaves a ``lookup_failed`` record for each indicator, so
+      the point above holds for it
+      (:func:`soc_ai.tools.get_alert_context.get_enriched_alert_context`);
+    * the grid query for the records of the flow failed
+      (:func:`soc_ai.agent.gates.flow_unread`).
+
+    A failed lookup read as no hit before (review 2026-12-22, AA-1).
+    """
+    try:
+        dump = enriched.model_dump(mode="json")
+    except Exception:
+        _LOGGER.warning("auto-ack: soc-ai cannot read the blocklist and MISP results")
+        return None
+    if flow_unread(dump):
+        _LOGGER.warning("auto-ack: soc-ai cannot read the records of the flow of the alert")
+        return None
+    unread = _unread_in(dump)
+    if unread:
+        _LOGGER.warning(
+            "auto-ack: soc-ai cannot read the blocklist and MISP results of %s",
+            ", ".join(unread),
+        )
+        return None
+    return ioc_hit_indicators(dump)
+
+
+def _ioc_unread_cause(enriched: Any) -> str | None:
+    """``flow_unread`` when the grid gave no records of the flow, else None.
+
+    The card of the alert then names the grid. The blocklist and MISP answered,
+    so a sentence about them sends the analyst to the wrong system.
+    """
+    return FLOW_UNREAD if flow_unread({"prefetch_gaps": enriched.prefetch_gaps}) else None
 
 
 async def _maybe_auto_ack_fp_gated(
@@ -1644,6 +1894,10 @@ async def _maybe_auto_ack_fp_gated(
     citation_coverage: float | None = None,
     allow_so_writes: bool = True,
     oracle_dissent: bool = False,
+    ioc_indicators: Sequence[str] | None = None,
+    ioc_unread_cause: str | None = None,
+    ioc_feeds: Sequence[dict[str, Any]] = (),
+    ioc_unread: Sequence[str] = (),
 ) -> StepEvent | None:
     """Call-site guard in front of :func:`maybe_auto_ack_fp` (Task 6, finding
     promotion): a promoted hunt finding's ``alert_es_id`` is a cited telemetry
@@ -1657,6 +1911,8 @@ async def _maybe_auto_ack_fp_gated(
 
     ``investigated`` defaults False so a caller that has not worked out whether
     the run retrieved anything cannot write to Security Onion by omission.
+    ``ioc_indicators`` defaults None for the same reason: None holds the write
+    as ``ioc_unread`` (review 2026-12-22, AA-3).
     ``citation_coverage`` defaults None, which is the safe default for the other
     reason: the empty-citation refusal applies regardless, and only the
     stricter zero-coverage refusal needs a number to stand on.
@@ -1677,6 +1933,10 @@ async def _maybe_auto_ack_fp_gated(
         investigated=investigated,
         citation_coverage=citation_coverage,
         oracle_dissent=oracle_dissent,
+        ioc_indicators=ioc_indicators,
+        ioc_unread_cause=ioc_unread_cause,
+        ioc_feeds=ioc_feeds,
+        ioc_unread=ioc_unread,
     )
 
 
@@ -2068,6 +2328,32 @@ def _synth_reasoning_payload(run_result: Any) -> dict[str, Any] | None:
     return {"content": "\n\n".join(texts), "reasoning_trace": "\n\n".join(traces)}
 
 
+# The names of a write to Security Onion, with and without the prefix of a tool.
+_WRITE_CALLS: frozenset[str] = frozenset({"ack_alert", "escalate_to_case", "add_case_comment"})
+
+
+def refused_call_result(tool_name: str, content: Any) -> dict[str, Any]:
+    """The recorded result of a tool call that soc-ai refused before the tool ran.
+
+    The framework answers the model with a retry prompt and no tool result, so
+    the step of the call read "running" on a complete investigation. The text
+    here is fixed: the retry prompt can quote the arguments of the model, and
+    a gate must not read them as evidence. ``error`` keeps the record out of
+    the gathered evidence (:func:`soc_ai.agent.evidence.tool_return_is_evidence`).
+    :func:`soc_ai.agent.evidence.is_refused_call` recognizes the record.
+    """
+    if tool_name.removeprefix("t_") in _WRITE_CALLS:
+        reason = "write_not_allowed"
+        message = (
+            "The agent cannot write to Security Onion. An analyst carries out a recommended action."
+        )
+    elif isinstance(content, str) and content.startswith("Unknown tool name"):
+        reason, message = "unknown_tool", "The agent has no tool with this name."
+    else:
+        reason, message = "bad_arguments", "The arguments of the call are not valid."
+    return {"error": REFUSED_ERROR, "refused": True, "reason": reason, "message": message}
+
+
 async def _walk_message(
     msg: Any,
     ev_factory: Any,
@@ -2134,6 +2420,24 @@ async def _walk_message(
                     {
                         "tool_name": getattr(part, "tool_name", ""),
                         "result": getattr(part, "content", None),
+                        "tool_call_id": getattr(part, "tool_call_id", ""),
+                    }
+                ),
+            )
+        # A retry prompt with a tool name answers one tool call that did not
+        # run. The output tool has no step, and a prompt with no tool name
+        # answers no call.
+        elif (
+            ptype == "RetryPromptPart"
+            and (name := str(getattr(part, "tool_name", None) or ""))
+            and name != "final_result"
+        ):
+            yield ev_factory(
+                "tool_result",
+                _stamp(
+                    {
+                        "tool_name": name,
+                        "result": refused_call_result(name, getattr(part, "content", None)),
                         "tool_call_id": getattr(part, "tool_call_id", ""),
                     }
                 ),
@@ -2746,6 +3050,16 @@ def _desanitize_report(report: TriageReport, guard: EgressGuard) -> TriageReport
     """
     try:
         restored = guard.desanitize_obj(report.model_dump(mode="json"))
+        unknown = guard.unknown_labels(restored)
+        if unknown:
+            # A label the model invented (``HOST_99``) stays as text in the
+            # stored report (finding D14). Record the count. The tokens are
+            # the model's own text, never a real value.
+            _LOGGER.warning(
+                "egress guard: the report holds %d label(s) that name no value "
+                "of this investigation",
+                len(unknown),
+            )
         return TriageReport.model_validate(restored)
     except Exception:
         _LOGGER.warning(
@@ -3173,6 +3487,56 @@ def _inject_subject_block(message: str, block: str) -> str:
     return _inject_dossier_block(message, block)
 
 
+async def _prefetch_time(ctx: InvestigationContext, alert_id: str) -> datetime | None:
+    """The time around which the prefetch looks up the alert, or None.
+
+    The lookup by id searches a window around it (soc_ai.so_client.id_lookup).
+    The first source is the ``@timestamp`` that the sweep planner read for the
+    target (``ctx.alert_time_hint``). It is the field that the window filters
+    on, and a new alert has no other time. The second source is the event time
+    that an earlier run of the alert stored. With neither, the lookup searches
+    every shard. Review 2026-12-12: the prefetch read the store only, so the
+    first investigation of each swept alert searched every shard.
+    """
+    hint = id_lookup.as_utc(getattr(ctx, "alert_time_hint", None))
+    if hint is not None:
+        return hint
+    from soc_ai.store.investigations import lookup_times  # noqa: PLC0415 - lazy, as the others
+
+    return (await lookup_times(ctx.db_sessionmaker, [alert_id])).get(alert_id)
+
+
+def _desanitize_messages(messages: list[Any] | None, guard: EgressGuard) -> list[Any] | None:
+    """A copy of the loop *messages* with each analyst label restored.
+
+    Each part of a message is a dataclass. Its ``content`` (a prompt, a tool
+    result, the model text) and its ``args`` (a tool call) go through
+    :meth:`EgressGuard.desanitize_obj`. A part or a message of another shape
+    stays as it is.
+    """
+    if messages is None:
+        return None
+    out: list[Any] = []
+    for msg in messages:
+        parts = getattr(msg, "parts", None)
+        if not parts or not dataclasses.is_dataclass(msg) or isinstance(msg, type):
+            out.append(msg)
+            continue
+        new_parts: list[Any] = []
+        for part in parts:
+            changes: dict[str, Any] = {}
+            if dataclasses.is_dataclass(part) and not isinstance(part, type):
+                for attr in ("content", "args"):
+                    value = getattr(part, attr, None)
+                    if isinstance(value, (str, dict, list)):
+                        restored = guard.desanitize_obj(value)
+                        if restored != value:
+                            changes[attr] = restored
+            new_parts.append(dataclasses.replace(part, **changes) if changes else part)
+        out.append(dataclasses.replace(msg, parts=new_parts))
+    return out
+
+
 async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pipeline is inherently long
     *,
     alert_id: str,
@@ -3410,6 +3774,7 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
         maxmind=ctx.maxmind,
         cloud=ctx.cloud,
     )
+    known_at = await _prefetch_time(ctx, alert_id)
     try:
         enriched = await retry_prefetch(
             lambda: get_enriched_alert_context(
@@ -3426,6 +3791,7 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
                 # path. No active cidr rows / no DB ⇒ classification_cidrs ==
                 # settings.internal_cidrs (unchanged).
                 internal_cidrs=classification_cidrs,
+                at=known_at,
             ),
             max_retries=ctx.settings.prefetch_max_retries,
             base_delay_s=ctx.settings.prefetch_retry_base_delay_s,
@@ -3453,7 +3819,14 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
         enriched.subject_focus_document_ids = subject.promoted_document_ids()
         enriched.subject_focus_hosts = subject.promoted_hosts()
         subject_block = subject.render_block()
+        # The block names the hosts of each finding and the entities of the
+        # related leads in prose. The guard learns them from the structure
+        # first (finding N3 of the recheck).
+        for identifiers in subject_identifiers(subject):
+            teach_egress_guard(ctx, identifiers)
     enriched_payload = enriched.model_dump(mode="json")
+    if enriched.hashes_checked:
+        enriched_payload["hashes_checked"] = list(enriched.hashes_checked)
     if subject is not None:
         # What this step loaded. The timeline titles the step from these two
         # keys plus the document list, so a hunt subject does not read
@@ -3561,7 +3934,20 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
         # sanitize it ONCE here, after trimming, so all consumers share the
         # same labeled text. The raw `enriched_alert_context` event above is
         # deliberately untouched: it is local storage, never egress.
+        # The host coverage names the hosts soc-ai resolved for a network
+        # alert that holds no ``host.name``. Learn them from the structure
+        # first: the budget trim can drop the coverage from the JSON, and the
+        # coverage block of the investigation prompt names them in prose
+        # (finding D3).
+        coverage = getattr(enriched, "host_coverage", None) or []
+        if coverage:
+            guard.learn({"host_coverage": [c.model_dump(mode="json") for c in coverage]})
         enriched_json = guard.sanitize_text(enriched_json)
+    elif (ledger := egress_ledger(ctx)) is not None:
+        # The redaction is off and the web search or the page fetch is on. The
+        # model reads the raw alert, and the ledger learns its names, so the
+        # two tools remove them from what they send out (finding P7 of review 3).
+        ledger.learn(enriched.model_dump(mode="json"))
     if _trim_note is not None:
         trim_ev = _ev("context_trimmed", _trim_note)
         await _audit(trim_ev)
@@ -4973,6 +5359,17 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
             if _targeted_result_has_data(targeted_result):
                 targeted_tool_with_data = gap.tool_name
 
+            # The builder writes the result as fenced JSON text. A text pass
+            # over the composed message gives no field a role, so a host name
+            # in ``host.name`` or ``WorkstationName`` that the alert does not
+            # hold went out in clear. Sanitize the result as a structure first,
+            # the way the tool boundary does. The local event above keeps the
+            # raw result.
+            prompt_targeted_result = (
+                guard.sanitize_obj(targeted_result, tool_name=gap.tool_name)
+                if guard is not None
+                else targeted_result
+            )
             # Re-synthesize with the targeted result. On a non-final round the
             # message permits ONE more gap; the final round demands closure.
             user_msg_round2 = build_synth_first_round2_user_message(
@@ -4981,7 +5378,7 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
                 materialized_evidence=materialized,
                 candidate=candidate,
                 round1_gap=gap,
-                targeted_tool_result=targeted_result,
+                targeted_tool_result=prompt_targeted_result,
                 focus_hint=focus_hint,
                 allow_further_gap=rounds_left > 0,
                 focus_origin=focus_origin,
@@ -5584,15 +5981,29 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
         # contract but names WHY, so the failed-adjudication event below can
         # carry a reason instead of a shrug.
         oracle_failure: dict[str, Any] = {}
+        oracle_transcript_text = transcript_text
+        oracle_loop_messages = loop_messages
+        oracle_evidence_bullets = loop_evidence_bullets
+        if guard is not None:
+            # The loop ran in the analyst guard's label space, but the alert
+            # of the case is raw. The Oracle's pass reserves the analyst labels
+            # and labels the raw alert values anew, so one machine had two
+            # labels and the Oracle could not link the alert to the loop
+            # evidence (finding D6). Give the Oracle real values only; its own
+            # pass then labels each value once. Pass 0 still reserves a label
+            # that the alert data itself holds.
+            oracle_transcript_text = str(guard.desanitize_obj(transcript_text))
+            oracle_loop_messages = _desanitize_messages(loop_messages, guard)
+            oracle_evidence_bullets = guard.desanitize_obj(loop_evidence_bullets)
         oracle_result = await _oracle_client.adjudicate(
             ctx,
             enriched=enriched,
             # The copy for the Oracle opens its summary with the verdict
             # change of a gate (B2). The stored report keeps the model text.
             local_report=oracle_view(triage_final, verdict_change),
-            transcript_text=transcript_text,
-            loop_messages=loop_messages,
-            evidence_bullets=loop_evidence_bullets,
+            transcript_text=oracle_transcript_text,
+            loop_messages=oracle_loop_messages,
+            evidence_bullets=oracle_evidence_bullets,
             extra_hosts=oracle_hosts,
             extra_suffixes=oracle_suffixes,
             failure_out=oracle_failure,
@@ -6036,6 +6447,12 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
         citation_coverage=ack_coverage,
         allow_so_writes=allow_so_writes,
         oracle_dissent=oracle_opinion_withheld,
+        # A blocklist or MISP hit on an indicator of the alert holds the
+        # unattended write (review 2026-12-21, Q4).
+        ioc_indicators=_ioc_indicators(enriched),
+        ioc_unread_cause=_ioc_unread_cause(enriched),
+        ioc_feeds=ioc_hit_feeds({"enrichments": _enrichment_dump(enriched)}),
+        ioc_unread=_ioc_unread(enriched),
     )
     if auto_ack_ev is not None:
         yield auto_ack_ev

@@ -134,7 +134,7 @@ describe('Bulk Investigate names its window', () => {
     );
     await mount();
     startSweep();
-    expect(await screen.findByText('Last 24 hours: 2 investigated')).toBeTruthy();
+    expect(await screen.findByText('The sweep of the last 24 hours investigated 2 alerts.')).toBeTruthy();
   });
 
   it('says last 24 hours when a sweep finds nothing', async () => {

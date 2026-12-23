@@ -10,7 +10,8 @@ import { Activity, Network, ShieldAlert, Users } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { ActivityState } from '../lib/hostActivity';
 import { plural } from '../lib/plural';
-import type { GridGap, HostActivity, HostActivityRange, VolumePoint } from '../lib/types';
+import type { GridGap, HostActivity, VolumePoint } from '../lib/types';
+import { hostWindowOf, intervalMs, type HostWindow, type VolumeInterval } from '../lib/hostWindow';
 // The card chrome and the dash live in Kpi.tsx, shared with the host list's
 // strip: the two are one component at two altitudes, not two that look alike.
 import { Kpi, UNKNOWN, UNKNOWN_TONE } from './Kpi';
@@ -43,9 +44,12 @@ import { sparklinePoints } from './QualityCard';
  *   the count can honestly exceed the click-through's rows — the count is
  *   right and the list is the narrower read, not the other way round.
  */
-export function alertsHref(ip: string, range: HostActivityRange = '7d'): string {
+export function alertsHref(ip: string, range: string | HostWindow = '7d'): string {
   const clause = `(source.ip:${ip} OR destination.ip:${ip})`;
-  return `/alerts?range=${range}&hide_acked=false&q=${encodeURIComponent(clause)}`;
+  // The window of the page: a preset, or the two bounds of a custom window
+  // (lane D2).
+  const window = typeof range === 'string' ? `range=${range}` : new URLSearchParams(range.params).toString();
+  return `/alerts?${window}&hide_acked=false&q=${encodeURIComponent(clause)}`;
 }
 
 /** The window of a panel or a card on the host page: "Last 24h", "Last 7d".
@@ -53,19 +57,22 @@ export function alertsHref(ip: string, range: HostActivityRange = '7d'): string 
  *  states it in this one form. The cards read "· 24h" and the investigations
  *  read "· 24h · 0" beside the "Last 24h" of the panels (review 2026-12-06,
  *  shell-w10). */
-export function windowNote(range: HostActivityRange): string {
+export function windowNote(range: string): string {
   return `Last ${range}`;
 }
 
 /** The words of a window for a sentence: "24 hours", "7 days". */
-export function windowWords(range: HostActivityRange): string {
-  return range === '7d' ? '7 days' : '24 hours';
+export function windowWords(range: string): string {
+  return range === '7d' ? '7 days' : range === '30d' ? '30 days' : '24 hours';
 }
 
 /** How many ports fit under the count before the rest becomes a number. Three
  *  is what a two-line sub holds at this width without wrapping a fourth onto a
  *  line of its own. */
 const PORTS_SHOWN = 3;
+
+/** The fixed 7 days of the alert count of an older server. */
+const SEVEN_DAYS = hostWindowOf('7d');
 
 /**
  * The Events card's in-card sparkline: the volume panel's shape, at card scale.
@@ -79,7 +86,7 @@ const PORTS_SHOWN = 3;
  * Returns nothing over an empty or all-zero series: a flat line would claim a
  * measured quiet day where the sub-line already says "silent on the wire".
  */
-function EventsSparkline({ volume, range }: { volume: VolumePoint[]; range: HostActivityRange }) {
+function EventsSparkline({ volume, win }: { volume: VolumePoint[]; win: HostWindow }) {
   const W = 120;
   const H = 40;
   const peak = volume.reduce((max, point) => Math.max(max, point.events), 0);
@@ -88,7 +95,7 @@ function EventsSparkline({ volume, range }: { volume: VolumePoint[]; range: Host
   return (
     <div
       data-testid="kpi-events-spark"
-      title={`Connection volume over the last ${range}. The top of the chart is the busiest interval, with ${peak.toLocaleString()} connection events.`}
+      title={`Connection volume over the ${win.short}. The top of the chart is the busiest interval, with ${peak.toLocaleString()} connection events.`}
       className="mt-2"
     >
       <svg
@@ -96,7 +103,7 @@ function EventsSparkline({ volume, range }: { volume: VolumePoint[]; range: Host
         preserveAspectRatio="none"
         className="h-[40px] w-full text-mono-green opacity-70"
         role="img"
-        aria-label={`connection volume over the last ${range}`}
+        aria-label={`connection volume over the ${win.short}`}
       >
         <polyline
           points={points}
@@ -182,11 +189,19 @@ function covered(spans: readonly [number, number][], a: number, b: number): numb
  */
 export function connectionRate(
   volume: readonly VolumePoint[],
-  range: HostActivityRange,
-  { end = Date.now(), gaps = [] }: { end?: number; gaps?: readonly GridGap[] } = {},
+  range: string | HostWindow,
+  {
+    end = Date.now(),
+    gaps = [],
+    interval,
+  }: { end?: number; gaps?: readonly GridGap[]; interval?: VolumeInterval | null } = {},
 ): ConnectionRate {
-  const windowHours = range === '7d' ? 168 : 24;
-  const step = range === '7d' ? 24 * HOUR_MS : HOUR_MS;
+  // The window of the page: a preset such as "7d", or the window of the page
+  // (lane D2). The bucket is the one the server names, else the bucket of
+  // the window.
+  const win = typeof range === 'string' ? hostWindowOf(range) : range;
+  const windowHours = Math.round((win.spanMs() / HOUR_MS) * 100) / 100;
+  const step = intervalMs(interval ?? win.interval);
   const start = end - windowHours * HOUR_MS;
   const spans = gapSpans(gaps, start, end);
   let records = 0;
@@ -257,7 +272,8 @@ export interface HostKpisProps {
   /** The one discriminant, shared with the activity row so the strip and the row
    *  can never describe the live half differently. */
   state: ActivityState;
-  range: HostActivityRange;
+  /** The window of the page (lib/hostWindow.ts). */
+  win: HostWindow;
   /** The alert verdicts the observations of the page window hold for this
    *  host. The grid count and the verdicts are two systems: the tile read "0,
    *  nothing fired" over six verdicts (dogfood 2026-10-06, S3). */
@@ -283,13 +299,13 @@ export function HostKpis({
   servicesStale = null,
   activity,
   state,
-  range,
+  win,
   alertVerdicts = 0,
   gaps,
   only,
   besidePanels = false,
 }: HostKpisProps) {
-  // The three counts follow the 24h and 7d buttons. The Services card is a
+  // The three counts follow the time filter. The Services card is a
   // fact of the machine and names its source (dogfood 2026-11-17, AB1).
   const profileDays = servicesWindowDays && servicesWindowDays > 0 ? servicesWindowDays : 30;
   // One sentence for the state the live numbers are in, reused by all three so
@@ -317,11 +333,13 @@ export function HostKpis({
   const windowEnd = activity?.window_end ? Date.parse(activity.window_end) : Number.NaN;
   // The Alerts card counts the page window. An older server sends the
   // 7-day count alone.
-  const alertRange: HostActivityRange = activity?.alerts == null ? '7d' : range;
+  const fixedWeek = activity?.alerts == null;
+  const alertWin = fixedWeek ? SEVEN_DAYS : win;
   const alertCount = activity == null ? null : (activity.alerts ?? activity.alerts_7d);
-  const rate = connectionRate(activity?.volume ?? [], range, {
+  const rate = connectionRate(activity?.volume ?? [], win, {
     end: Number.isFinite(windowEnd) ? windowEnd : Date.now(),
     gaps: gaps ?? [],
+    interval: activity?.interval,
   });
 
   const servicesCard = (
@@ -334,8 +352,8 @@ export function HostKpis({
       fact
       title={
         servicesSource === 'profile'
-          ? `The ports this host serves, from the profile of up to ${profileDays} days. This is a fact of the machine. The 24h and 7d buttons do not change it.`
-          : 'The ports this host serves, from the last sweep. This is a fact of the machine. The 24h and 7d buttons do not change it.'
+          ? `The ports this host serves, from the profile of up to ${profileDays} days. This is a fact of the machine now. The time filter does not change it.`
+          : 'The ports this host serves, from the last sweep. This is a fact of the machine now. The time filter does not change it.'
       }
       value={services == null ? UNKNOWN : services.length.toLocaleString()}
       sub={
@@ -387,7 +405,7 @@ export function HostKpis({
     <div className={`mb-3 grid grid-cols-2 gap-3 ${cards === 4 ? 'lg:grid-cols-4' : cards === 3 ? 'lg:grid-cols-3' : ''}`}>
       {showUsers && <Kpi
         testId="kpi-users"
-        label={`Users · ${windowNote(range)}`}
+        label={`Users · ${win.note}`}
         value={users == null ? UNKNOWN : users.length.toLocaleString()}
         sub={
           liveSub ??
@@ -404,7 +422,7 @@ export function HostKpis({
       />}
       {showEvents && <Kpi
         testId="kpi-events"
-        label={`Connections · ${windowNote(range)}`}
+        label={`Connections · ${win.note}`}
         value={events == null ? UNKNOWN : events.toLocaleString()}
         sub={
           liveSub ??
@@ -428,16 +446,16 @@ export function HostKpis({
         // Only under a number the grid answered: a sparkline beside a dash
         // would draw a reading that does not exist.
         chart={
-          activity != null ? <EventsSparkline volume={activity.volume} range={range} /> : undefined
+          activity != null ? <EventsSparkline volume={activity.volume} win={win} /> : undefined
         }
       />}
       <Kpi
         testId="kpi-alerts"
-        label={`Alerts raised · ${windowNote(alertRange)}`}
-        // The card follows the 24h and 7d buttons like the cards beside it
+        label={`Alerts raised · ${alertWin.note}`}
+        // The card follows the time filter like the cards beside it
         // (dogfood 2026-11-17, AB1). An older server sends the 7-day count
         // alone, and the card then names 7 days.
-        title={`Alerts the grid raised on this host in the last ${windowWords(alertRange)}.`}
+        title={`Alerts the grid raised on this host in the ${alertWin.label}.`}
         value={alertCount == null ? UNKNOWN : alertCount.toLocaleString()}
         sub={
           <>
@@ -453,13 +471,13 @@ export function HostKpis({
               <div
                 data-testid="kpi-alert-verdicts"
                 className="font-semibold text-text-2"
-                title={`Triage verdicts on alerts that name this host, from the observations of the last ${windowWords(range)}. The panel below lists them.`}
+                title={`Triage verdicts on alerts that name this host, from the observations of the ${win.label}. The panel below lists them.`}
               >
                 {alertVerdicts.toLocaleString()} alert verdict{alertVerdicts === 1 ? '' : 's'} on this
                 host
               </div>
             )}
-            {alertRange !== range && (
+            {fixedWeek && win.key !== '7d' && (
               <div data-testid="kpi-alerts-fixed" className="text-faint">
                 This card counts the last 7 days.
               </div>
@@ -468,11 +486,11 @@ export function HostKpis({
                 dash invites a click on a figure that does not exist. */}
             {activity != null && (
               <Link
-                to={alertsHref(ip, alertRange)}
-                title={`This link opens the alerts console for this host over the same ${windowWords(alertRange)}. It includes acknowledged detections. Detections from the agent on this machine carry no address the filter can match.`}
+                to={alertsHref(ip, alertWin)}
+                title={`This link opens the alerts console for this host over the same window, the ${alertWin.label}. It includes acknowledged detections. Detections from the agent on this machine carry no address the filter can match.`}
                 className="mt-0.5 inline-block underline decoration-dim/50 underline-offset-2 hover:text-text hover:decoration-dim"
               >
-                alerts for this host · {alertRange}
+                alerts for this host · {alertWin.range === 'custom' ? 'this window' : alertWin.range}
               </Link>
             )}
           </>

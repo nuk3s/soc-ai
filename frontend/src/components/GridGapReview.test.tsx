@@ -231,8 +231,8 @@ describe('GridGapReviewDrawer', () => {
     const list = await screen.findByTestId('gap-hits');
     expect(getGridGapHits).toHaveBeenCalledWith(7);
     expect(
-      screen.getByText('The grid held no data from 2026-10-15 13:36 to 2026-10-19 10:15 UTC.'),
-    ).toBeTruthy();
+      screen.getByText(/^The grid held no data from/).textContent,
+    ).toBe('The grid held no data from 2026-10-15 13:36 to 2026-10-19 10:15 UTC.');
     expect(
       screen.getByText(
         'The list holds the hits that measure a count or a silence. Their events overlap the gap or the 60 minutes after it.',
@@ -452,6 +452,8 @@ describe('the strip link', () => {
       </MemoryRouter>,
     );
     await settle();
+    // Three gaps fold into one line (range R2C-03). The press shows each one.
+    fireEvent.click(screen.getByTestId('grid-gap-toggle'));
     expect(screen.getAllByTestId('grid-gap')).toHaveLength(3);
     expect(screen.queryByTestId('grid-gap-review')).toBeNull();
   });

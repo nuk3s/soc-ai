@@ -445,3 +445,72 @@ def test_a_bad_after_is_refused(client: TestClient) -> None:
     res = client.get("/api/v1/notifications", params={"after": "last week"})
     assert res.status_code == 422
     assert res.json()["detail"]["reason"] == "bad_after"
+
+
+# ── A cap of a source cut a row (range 2026-12-21, R2C-01) ─────────────────
+
+
+def _seed_hunts(client: TestClient) -> str:
+    """21 finished hunts: one old single hunt, two catalog sweeps of 9, two newer single hunts.
+
+    The cap of the hunts at limit 12 is 20, so it cuts the oldest hunt. The
+    two sweeps fold into one row each, so the list holds 4 rows. The id of
+    the hunt that the cap cuts is the value.
+    """
+    from soc_ai.store import hunts as hunts_svc
+    from soc_ai.store.models import Hunt
+    from sqlalchemy import update
+
+    plan: list[tuple[float, str, str]] = [(6.0, "analyst", "chat")]
+    plan += [(5.0 - i / 100, "hunt-catalog", "triggered") for i in range(9)]
+    plan += [(3.0 - i / 100, "hunt-catalog", "triggered") for i in range(9)]
+    plan += [(1.0, "analyst", "chat"), (0.5, "analyst", "chat")]
+
+    async def go() -> str:
+        ids: list[str] = []
+        async with client.app.state.db_sessionmaker() as db:
+            for n, (hours, by, kind) in enumerate(plan):
+                hunt = await hunts_svc.create(
+                    db, objective=f"Hunt {n} for a decoy service", started_by=by, kind=kind
+                )
+                await hunts_svc.finalize(
+                    db, hunt.id, status="complete", narrative="No threat.", report={}
+                )
+                await db.execute(
+                    update(Hunt).where(Hunt.id == hunt.id).values(finished_at=_ago(hours))
+                )
+                ids.append(str(hunt.id))
+            await db.commit()
+        return ids[0]
+
+    return asyncio.run(go())
+
+
+def test_a_cap_that_cuts_a_hunt_states_more_under_the_limit(client: TestClient) -> None:
+    oldest = _seed_hunts(client)
+    res = client.get("/api/v1/notifications", params={"events_only": "true", "limit": 12})
+    assert res.status_code == 200, res.text
+    rows = [r for r in res.json() if _prefix(r) in ("hunt-done", "hunt-sweep")]
+    # Fewer rows than the limit, and the cut hunt is not in the list.
+    assert len(res.json()) < 12
+    assert f"hunt-done:{oldest}" not in {r["id"] for r in rows}
+    assert res.headers.get("X-Notifications-More") == "1"
+    # Show more asks for 32 rows: the cap grows, and the cut hunt comes back.
+    more = client.get("/api/v1/notifications", params={"events_only": "true", "limit": 32})
+    assert f"hunt-done:{oldest}" in {r["id"] for r in more.json()}
+    assert more.headers.get("X-Notifications-More") is None
+
+
+def test_a_list_that_no_cap_cuts_states_no_more(client: TestClient) -> None:
+    """NEGATIVE CONTROL: 5 rows at limit 12 and no cap cut: no header."""
+    _seed_completed_runs(client, 5)
+    res = client.get("/api/v1/notifications", params={"events_only": "true", "limit": 12})
+    assert res.status_code == 200, res.text
+    assert res.headers.get("X-Notifications-More") is None
+
+
+def test_a_list_that_the_limit_cuts_states_more(client: TestClient) -> None:
+    _seed_completed_runs(client, 14)
+    res = client.get("/api/v1/notifications", params={"events_only": "true", "limit": 12})
+    assert len(res.json()) == 12
+    assert res.headers.get("X-Notifications-More") == "1"

@@ -74,6 +74,50 @@ def test_client_ip_walks_past_every_trusted_hop_in_the_block() -> None:
     )
 
 
+# A CDN in front of the proxy of the host: visitor, CDN, host proxy, soc-ai. Each
+# proxy adds the address that it saw, so the CDN address is the last value and the
+# host proxy is the socket peer.
+CDN_RANGE = "198.51.100.0/24"
+HOST_PROXY_RANGE = "10.20.0.0/16"
+VISITOR = "203.0.113.10"
+CDN_HOP = "198.51.100.7"
+HOST_PROXY = "10.20.30.40"
+
+
+def test_a_chain_of_two_trusted_ranges_gives_the_visitor() -> None:
+    settings = SimpleNamespace(proxy_trusted_ips=[CDN_RANGE, HOST_PROXY_RANGE])
+    req = _req(HOST_PROXY, headers={"x-forwarded-for": f"{VISITOR}, {CDN_HOP}"})
+    assert client_ip(req, settings) == VISITOR
+
+
+def test_with_only_the_nearest_proxy_trusted_the_visitors_share_the_cdn_address() -> None:
+    """The trap of a half-filled list: two visitors get one key, the CDN address."""
+    settings = SimpleNamespace(proxy_trusted_ips=[HOST_PROXY_RANGE])
+    keys = {
+        client_ip(_req(HOST_PROXY, headers={"x-forwarded-for": f"{v}, {CDN_HOP}"}), settings)
+        for v in (VISITOR, "203.0.113.20")
+    }
+    assert keys == {CDN_HOP}
+
+
+def test_a_forged_left_most_value_does_not_win_behind_two_proxies() -> None:
+    settings = SimpleNamespace(proxy_trusted_ips=[CDN_RANGE, HOST_PROXY_RANGE])
+    for forged in ("192.0.2.66", "10.20.0.1", "not-an-address"):
+        req = _req(HOST_PROXY, headers={"x-forwarded-for": f"{forged}, {VISITOR}, {CDN_HOP}"})
+        assert client_ip(req, settings) == VISITOR
+
+
+def test_a_forged_first_header_line_does_not_win() -> None:
+    """A proxy can send its hop as a line of its own after the line of the client."""
+    settings = SimpleNamespace(proxy_trusted_ips=[CDN_RANGE, HOST_PROXY_RANGE])
+    req = _req(HOST_PROXY)
+    req.scope["headers"] = [
+        (b"x-forwarded-for", b"192.0.2.66"),
+        (b"x-forwarded-for", f"{VISITOR}, {CDN_HOP}".encode()),
+    ]
+    assert client_ip(req, settings) == VISITOR
+
+
 def _app_client(settings: Settings, peer: str) -> Iterator[TestClient]:
     with (
         patch("soc_ai.so_client.elastic.AsyncElasticsearch", return_value=AsyncMock()),

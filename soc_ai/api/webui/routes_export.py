@@ -147,7 +147,9 @@ async def oracle_redaction_preview(
             "Oracle call. The labels look like IP_01 and HOST_01. The same real value "
             "always maps to the same label. The model's reasoning stays coherent. "
             "Public addresses pass through, so the Oracle can reason about real "
-            "infrastructure. soc-ai sends nothing unless you enable the Oracle."
+            "infrastructure. With the Oracle off, no investigation sends a case to it. "
+            "An eval command, such as soc-ai validate, sends a redacted case with the "
+            "Oracle off too."
         ),
     )
 

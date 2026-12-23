@@ -98,7 +98,7 @@ describe('CampaignChanges', () => {
       'soc-ai added a comment to the case case-0c41 for a higher stage.',
       'analyst-2 opened the case case-0c41 in Security Onion with 21 alerts.',
       'analyst-2 asked Security Onion for one case.',
-      'Security Onion refused the case. Reason: Security Onion answered 503.',
+      'Security Onion answered 503.',
     ]);
     const dots = rows.map((r) => (within(r).getByTestId('campaign-change-dot') as HTMLElement).style.background);
     expect(dots[2]).toBe('rgb(var(--accent))');
@@ -120,8 +120,29 @@ describe('CampaignChanges', () => {
       'An analyst opened a case in Security Onion with no alert.',
       'admin opened the case c-1 in Security Onion with 1 alert.',
       'soc-ai asked Security Onion for one case.',
-      'Security Onion refused the case.',
+      'Security Onion opened no case.',
     ]);
+  });
+});
+
+// Review and walk 2026-12-13: a failed case read "Security Onion refused the
+// case." in front of each reason. After an audit stop no call reached
+// Security Onion, and after a cleared press the case can exist. The change
+// states the answer that the analyst read on the press.
+describe('CampaignChanges: a failed case states the answer of the press', () => {
+  it('states an audit stop and a cleared press with no refusal of Security Onion', () => {
+    const stopped =
+      'soc-ai could not write the audit record of this action, so it stopped the action. ' +
+      'Nothing changed in Security Onion. Check the Audit trail row on the Status page.';
+    const cleared = 'An analyst cleared the earlier press. Look in Security Onion before a new press.';
+    const changes: CampaignChange[] = [
+      { id: 2, type: 'case_failed', at: '2026-11-15T09:40:00Z', detail: { reason: cleared } },
+      { id: 1, type: 'case_failed', at: '2026-11-15T08:40:00Z', detail: { reason: stopped } },
+    ];
+    render(<CampaignChanges changes={changes} />);
+    const words = screen.getAllByTestId('campaign-change-words').map((w) => w.textContent);
+    expect(words).toEqual([cleared, stopped]);
+    expect(words.join(' ')).not.toMatch(/Security Onion refused/);
   });
 });
 

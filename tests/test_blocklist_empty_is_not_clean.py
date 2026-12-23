@@ -218,7 +218,7 @@ def test_the_entity_graph_says_its_nodes_were_never_checked() -> None:
     inv = SimpleNamespace(src_ip="10.0.0.1", dest_ip=EXTERNAL, verdict="false_positive")
     _, _, note = _entity_graph(alert, enrichments, inv)
     assert note is not None
-    assert "checked none of them" in note
+    assert "checked no indicator in this graph against threat intel" in note
 
 
 def test_the_entity_graph_note_is_unchanged_with_loaded_feeds() -> None:
@@ -232,6 +232,108 @@ def test_the_entity_graph_note_is_unchanged_with_loaded_feeds() -> None:
     _, _, note = _entity_graph(alert, {EXTERNAL: _enrich_result()}, inv)
     assert note is not None
     assert "blocklist" not in note
+
+
+LISTED_PEER = "198.51.100.7"
+SOURCE = "10.20.10.50"
+
+
+def _record(ip: str, status: str, reason: str | None = None, **over: Any) -> dict[str, Any]:
+    """An enrichment of the current shape."""
+    return {
+        "indicator": ip,
+        "indicator_type": "ip",
+        "internal": False,
+        "blocklist_hits": [],
+        "misp_hits": [],
+        "reputation_status": status,
+        "not_checked_reason": reason,
+        "feeds_checked": [],
+        **over,
+    }
+
+
+def _scope_note(enrichments: dict[str, Any]) -> str:
+    from types import SimpleNamespace
+
+    from soc_ai.api.webui._timeline import _entity_graph
+
+    alert = {"source_ip": SOURCE, "destination_ip": LISTED_PEER}
+    inv = SimpleNamespace(src_ip=SOURCE, dest_ip=LISTED_PEER, verdict="true_positive", kind=None)
+    _, _, note = _entity_graph(alert, enrichments, inv)
+    assert note is not None
+    return note
+
+
+def test_the_scope_note_with_a_hit_does_not_say_that_nothing_was_checked() -> None:
+    """The internal seed list alone was loaded, and it held the peer. The note
+    flagged the peer and then said "It checked none of them against intel."."""
+    listed = _record(LISTED_PEER, "listed", blocklist_hits=[{"source": "internal_seed"}])
+    source = _record(SOURCE, "not_checked", "no_feed", feeds_checked=["internal_seed"])
+    note = _scope_note({SOURCE: source, LISTED_PEER: listed})
+    assert note == (
+        f"{SOURCE} contacted 1 peer. Enrichment flagged 1 of them as malicious: {LISTED_PEER}. "
+        "soc-ai could not check 1 of the 2 indicators in this graph against a malware feed. "
+        "soc-ai loaded no malware feed for it."
+    )
+
+
+@pytest.mark.parametrize(
+    ("reason", "feeds", "gap"),
+    [
+        (
+            "no_feed",
+            [],
+            "soc-ai loaded no blocklist feed. It checked no indicator in this graph against "
+            "threat intel.",
+        ),
+        (
+            "no_feed",
+            ["tor"],
+            "soc-ai checked no indicator in this graph against a malware feed. soc-ai loaded no "
+            "malware feed for them.",
+        ),
+        (
+            "stale_feed",
+            [],
+            "soc-ai checked no indicator in this graph against a malware feed. The malware feed "
+            "files are stale.",
+        ),
+        (
+            "lookup_failed",
+            [],
+            "soc-ai checked no indicator in this graph against a malware feed. The lookup failed.",
+        ),
+    ],
+)
+def test_the_scope_note_names_the_cause_of_the_gap(reason: str, feeds: list[str], gap: str) -> None:
+    records = {
+        ip: _record(ip, "not_checked", reason, feeds_checked=feeds) for ip in (SOURCE, LISTED_PEER)
+    }
+    assert _scope_note(records) == f"{SOURCE} contacted 1 peer. {gap}"
+
+
+def test_the_scope_note_ignores_an_internal_address_beside_a_real_check() -> None:
+    """Negative control: an internal address is not a gap in the feeds."""
+    records = {
+        SOURCE: _record(SOURCE, "not_checked", "internal_address", internal=True),
+        LISTED_PEER: _record(LISTED_PEER, "not_listed", feeds_checked=["feodo"]),
+    }
+    assert _scope_note(records) == f"{SOURCE} contacted 1 peer."
+
+
+def test_the_prefetch_line_counts_the_unchecked_part_of_a_mix() -> None:
+    from soc_ai.api.webui._timeline import _detail_for
+
+    enrichments = {
+        LISTED_PEER: _record(LISTED_PEER, "not_listed", feeds_checked=["feodo"]),
+        EXTERNAL: _record(EXTERNAL, "not_checked", "lookup_failed"),
+    }
+    line = _detail_for("enriched_alert_context", {"enrichments": enrichments})
+    assert line == (
+        "soc-ai loaded the alert. soc-ai enriched 2 indicators. soc-ai could not check 1 of the "
+        "2 indicators against a malware feed. The lookup failed."
+    )
 
 
 def test_the_prefetch_line_does_not_imply_a_reputation_check() -> None:

@@ -6,10 +6,9 @@ import asyncio
 import logging
 import re
 from collections import Counter
-from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta, tzinfo
-from typing import Any, Literal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from collections.abc import Iterable, Mapping
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any, Literal
 
 from elastic_transport import TransportError
 from elasticsearch import ApiError
@@ -17,6 +16,7 @@ from fastapi import Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import and_, case, func, select
 
+from soc_ai.api.bounds import StoreInt, time_in_range, zone_of
 from soc_ai.api.deps import get_elastic, get_settings_dep
 from soc_ai.api.webui._campaign_link import CampaignLinkOut, link_for
 from soc_ai.api.webui._errors import api_error, oql_refusal
@@ -51,6 +51,7 @@ from soc_ai.store.models import Investigation
 from soc_ai.triage_models import is_pipeline_fallback
 from soc_ai.webui import alert_siblings as sib
 from soc_ai.webui import alerts_query as aq
+from soc_ai.webui import rule_decisions as rd
 from soc_ai.webui.case_links import case_ids_for_alerts, case_url
 
 _LOGGER = logging.getLogger(__name__)
@@ -297,6 +298,12 @@ class AlertEventOut(BaseModel):
     # the button for it.
     acknowledged: bool = False
     escalated: bool = False
+    # Why soc-ai leaves this alert open under the false positive that it
+    # inherits: a blocklist lists an indicator of the alert, or soc-ai holds
+    # no result for one. The sentence ends with the step of the analyst. None
+    # on every other event, and on an event that Security Onion acknowledged.
+    holdReason: str | None = None
+    holdNote: str | None = None
 
 
 class LastAttemptOut(BaseModel):
@@ -473,6 +480,21 @@ class AlertGroupOut(BaseModel):
     verdictDst: str | None = None
     windowSrc: str | None = None
     windowDst: str | None = None
+    # The alerts of the group in the page window that inherit a false positive
+    # and that soc-ai leaves open for a blocklist or MISP fact of their own:
+    # their count, whether an indicator is on a blocklist, and the sentence
+    # that names the indicators. The row read "False positive" with no word on
+    # them.
+    heldAlerts: int = 0
+    heldHit: bool = False
+    heldNote: str | None = None
+    # "escalated" or "acknowledged" when the alert of the run behind ``invId``
+    # or ``windowInvId`` is hidden by ``hide_acked``. The row names the flow
+    # and the reason of that run, and the open group did not list its event
+    # (verify of 2026-12-22, v-first9-6). None when the event is in the list,
+    # outside the window, or not read. Sent when the request asks for links.
+    verdictClosed: Literal["escalated", "acknowledged"] | None = None
+    windowClosed: Literal["escalated", "acknowledged"] | None = None
 
 
 # The siblings one row lists. The count names the rest.
@@ -609,17 +631,19 @@ def _naive_utc(value: str, zone_name: str) -> datetime | None:
 
     A bound without an offset is a wall time in ``so_timezone``. The grid
     query reads it in that zone, so the mix reads it the same way. None for a
-    value that is not ISO 8601. The grid query refuses such a value first.
+    value that is not ISO 8601, and for a time out of range. The grid query
+    refuses such a value first. ``9999-12-31T23:59:59`` in a zone west of UTC
+    passed the end of the calendar here, and the route answered 500 (review
+    2026-12-12, round 4).
     """
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+    zone = zone_of(zone_name)
+    if not time_in_range(parsed, zone):
+        return None
     if parsed.tzinfo is None:
-        try:
-            zone: tzinfo = ZoneInfo(zone_name)
-        except (ZoneInfoNotFoundError, ValueError):
-            zone = UTC
         parsed = parsed.replace(tzinfo=zone)
     return parsed.astimezone(UTC).replace(tzinfo=None)
 
@@ -756,6 +780,16 @@ async def _verdict_mix(
 def _run_ends(run: Investigation | None) -> tuple[str | None, str | None]:
     """The source and the target of one run of a row, or two Nones."""
     return first_line.run_ends(run) if run is not None else (None, None)
+
+
+def _closed_of(
+    run: Investigation | None, closed: dict[str, str]
+) -> Literal["escalated", "acknowledged"] | None:
+    """The state of the alert of a run that the list hides, or None."""
+    state = closed.get(run.alert_es_id) if run is not None else None
+    if state == "escalated":
+        return "escalated"
+    return "acknowledged" if state == "acknowledged" else None
 
 
 def _worse_than(
@@ -1021,6 +1055,27 @@ def _siblings_of(
     return out[:_SIBLINGS_SHOWN], len(out)
 
 
+# The bound of the read of the hidden alerts. The list waits for it, and the
+# row without it lacks one sentence only.
+_CLOSED_READ_S = 3.0
+
+
+async def _closed_alerts(
+    elastic: ElasticClient,
+    settings: Settings,
+    runs: Iterable[Investigation],
+    **window: Any,
+) -> dict[str, str]:
+    """The alerts of ``runs`` that the list hides, by id. Best-effort."""
+    ids = [i for i in (inv_svc.alert_group_id(run) for run in runs) if i]
+    try:
+        async with asyncio.timeout(min(_CLOSED_READ_S, settings.webui_grid_timeout_s)):
+            return await aq.closed_states(elastic, settings, ids, **window)
+    except Exception as exc:
+        _LOGGER.info("alerts: the hidden alerts were not read (%s)", type(exc).__name__)
+        return {}
+
+
 async def _case_links(
     request: Request,
     elastic: ElasticClient,
@@ -1163,7 +1218,11 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
     analyst_by_alert: dict[str, inv_svc.AnalystVerdict] = {}
     waiting_by_rule: dict[str, int] = {}
     campaigns: dict[str, campaign_svc.CampaignLink] = {}
+    held_by_rule: dict[str, list[inv_svc.HeldInheritedAlert]] = {}
+    beyond_waits: frozenset[str] = frozenset()
     if groups:
+        from soc_ai.api.webui.routes_meta import beyond_waiting  # noqa: PLC0415 - cycle
+
         page_names = [g.rule_name for g in groups]
         rule_names = page_names + sorted(sibling_names - set(page_names))
         async with request.app.state.db_sessionmaker() as db:
@@ -1180,6 +1239,10 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
                 db, request.app.state, verdicts, mix_since, mix_until
             )
             campaigns = await campaign_svc.links_of(db, [inv.id for inv in verdicts.values()])
+            for held in await rd.held_alerts(db, settings, rule_names=page_names, with_action=True):
+                if rd.in_window(held, mix_since, mix_until):
+                    held_by_rule.setdefault(held.rule_name, []).append(held)
+            beyond_waits = await beyond_waiting(db, campaigns, state=request.app.state)
             marks = await authorized_svc.marks_for(
                 db,
                 [
@@ -1197,6 +1260,26 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
             inherited = inv.alert_es_id != latest_ids.get(rule)
             pair = f"{inv.src_ip or '?'} → {inv.dest_ip or '?'}"
             badges[rule] = (_verdict(inv.verdict), inv.confidence, inherited, inv.id, pair)
+
+    closed: dict[str, str] = {}
+    if links and hide_acked and verdicts:
+        # The newest alert of a group is in the list, so its run needs no read.
+        newest = {g.latest_id for g in groups}
+        on_rows = {g.rule_name for g in groups}
+        closed = await _closed_alerts(
+            elastic,
+            settings,
+            [
+                run
+                for shown in (verdicts, worst_runs)
+                for rule, run in shown.items()
+                if rule in on_rows and run.alert_es_id not in newest
+            ],
+            time_range=range_,
+            abs_from=from_,
+            abs_to=to,
+            time_zone=settings.so_timezone,
+        )
 
     out: list[AlertGroupOut] = []
     muted_hidden: set[str] = set()
@@ -1308,11 +1391,16 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
                 waitingActions=waiting_by_rule.get(g.rule_name, 0),
                 headline=_headline(_inv, marks),
                 windowHeadline=_headline(window_run, marks),
-                campaign=link_for(campaigns, inv_id),
+                campaign=link_for(campaigns, inv_id, beyond_waits),
                 verdictSrc=verdict_ends[0],
                 verdictDst=verdict_ends[1],
                 windowSrc=window_ends[0],
                 windowDst=window_ends[1],
+                heldAlerts=len(held_by_rule.get(g.rule_name, [])),
+                heldHit=any(a.reason == "ioc_hit" for a in held_by_rule.get(g.rule_name, [])),
+                heldNote=rd.held_alerts_sentence(held_by_rule.get(g.rule_name, [])) or None,
+                verdictClosed=_closed_of(_inv, closed),
+                windowClosed=_closed_of(window_run, closed),
             )
         )
     return AlertQueueOut(
@@ -1618,6 +1706,13 @@ async def alerts_empty_reason(
     )
 
 
+def _state_hold(row: AlertEventOut, hold: inv_svc.HeldInheritedAlert | None) -> None:
+    """Put the hold of an inheriting alert on its row, unless the alert is acknowledged."""
+    if hold is not None and not row.acknowledged:
+        row.holdReason = hold.reason
+        row.holdNote = rd.held_alert_note(hold)
+
+
 @router.get("/alerts/events", response_model=list[AlertEventOut])
 async def list_group_events(
     request: Request,
@@ -1628,7 +1723,7 @@ async def list_group_events(
     q: str | None = Query(None, max_length=_OQL_Q_MAXLEN),
     hide_acked: bool = Query(False),
     size: int = Query(aq.EVENTS_PER_GROUP, ge=1, le=aq.MAX_EVENTS),
-    offset: int = Query(0, ge=0),
+    offset: Annotated[StoreInt, Query(ge=0)] = 0,
     from_: str | None = Query(None, alias="from"),
     to: str | None = None,
     settings: Settings = Depends(get_settings_dep),
@@ -1691,6 +1786,10 @@ async def list_group_events(
         rule_map = await inv_svc.latest_complete_for_rules(
             db, [rule_name], window_days=settings.webui_inherit_window_days
         )
+        held = {
+            a.alert_es_id: a
+            for a in await rd.held_alerts(db, settings, rule_names=[rule_name], with_action=True)
+        }
     rule_inv = rule_map.get(rule_name)
 
     out: list[AlertEventOut] = []
@@ -1746,6 +1845,7 @@ async def list_group_events(
         if source is not None and source.verdict:
             base.verdict = _verdict(source.verdict)
             base.conf = source.confidence
+        _state_hold(base, held.get(e.es_id))
         out.append(base)
     return out
 
@@ -1897,9 +1997,45 @@ async def get_representative(
 # so the number on the badge is the number the list shows.
 NEEDS_YOU_ALERT_RANGE = "7d"
 
+# The longest window of the alert groups item of Needs you under a page
+# window. A grid read of the alert groups over months is slow, and the Alerts
+# presets end at 30 days (bulk plan, design-analyst section 4).
+NEEDS_YOU_ALERT_CAP = timedelta(days=30)
+# The page computes the bounds of a preset a moment before the server reads
+# them. A window of 30 days and a few seconds is the preset of 30 days, and
+# the cap does not cut it.
+_ALERT_CAP_MARGIN = timedelta(minutes=5)
+
+
+def needs_you_alert_window(
+    since: datetime | None, until: datetime | None, now: datetime
+) -> tuple[datetime, datetime, bool]:
+    """The window of the alert groups item for a page window, and whether the cap cut it.
+
+    All bounds are naive UTC. A window with no end ends at ``now``. A window
+    with no start, or a window longer than :data:`NEEDS_YOU_ALERT_CAP`, keeps
+    the last 30 days before its end. The end is the anchor of the window, as
+    on the Alerts list.
+    """
+    end = until if until is not None else now
+    floor = end - NEEDS_YOU_ALERT_CAP
+    if since is None or since < floor - _ALERT_CAP_MARGIN:
+        return floor, end, True
+    return since, end, False
+
+
+def _grid_bound(value: datetime) -> str:
+    """A naive UTC bound as ISO text with a ``Z``: the grid reads it in UTC."""
+    aware = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    return aware.astimezone(UTC).replace(tzinfo=None).isoformat() + "Z"
+
 
 async def untriaged_group_count(
-    request: Request, *, range_: str = NEEDS_YOU_ALERT_RANGE
+    request: Request,
+    *,
+    range_: str = NEEDS_YOU_ALERT_RANGE,
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> tuple[int, bool]:
     """Alert groups with no verdict in the window, and whether that is a floor.
 
@@ -1909,18 +2045,27 @@ async def untriaged_group_count(
     list the console opens. A group with a run in flight counts, because the
     list shows it under the "Untriaged" filter too.
 
+    ``since`` and ``until`` read an absolute window, naive UTC, in place of
+    ``range_``: the page window of Needs you. The window keeps at most its
+    last 30 days (:func:`needs_you_alert_window`).
+
     A grid failure raises, like the list does. The caller decides how to say
     that one part of the count is unknown.
     """
     settings = request.app.state.settings
+    from_: str | None = None
+    to: str | None = None
+    if since is not None or until is not None:
+        start, end, _ = needs_you_alert_window(since, until, datetime.now(UTC).replace(tzinfo=None))
+        range_, from_, to = "custom", _grid_bound(start), _grid_bound(end)
     queue = await list_alerts(
         request,
         range_=range_,
         severity=None,
         q=None,
         sort="count",
-        from_=None,
-        to=None,
+        from_=from_,
+        to=to,
         hide_acked=True,
         include_muted=False,
         settings=settings,

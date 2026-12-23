@@ -16,7 +16,7 @@ import logging
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any, cast
 
 import yaml
 from fastapi import Depends, HTTPException, Query, Request
@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, func, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from soc_ai.api.bounds import TIME_HINT, StoreInt, StoreTime, check_window, time_in_range
 from soc_ai.api.deps import get_elastic, get_settings_dep
 from soc_ai.api.security import identify_caller
 from soc_ai.api.webui._errors import api_error
@@ -690,15 +691,27 @@ async def _ledgers_for(
 
 
 @router.get("/analytics", response_model=AnalyticsListOut)
-async def list_analytics(request: Request) -> AnalyticsListOut:
-    """Every analytic the app lists, with its tier, its status and a week of outcomes."""
-    now = datetime.now(UTC)
+async def list_analytics(
+    request: Request,
+    since: StoreTime | None = Query(default=None),
+    until: StoreTime | None = Query(default=None),
+) -> AnalyticsListOut:
+    """Every analytic the app lists, with its tier, its status and a week of outcomes.
+
+    ``since`` and ``until`` set the window of the outcomes by the time of
+    each hit (bulk plan, decision 45). The default is the last 7 days.
+    Refusal: 422 ``bad_window``.
+    """
+    start, end = check_window(since, until)
+    now = end.replace(tzinfo=UTC) if end is not None else datetime.now(UTC)
     async with request.app.state.db_sessionmaker() as db:
         cat = await effective_catalog(db)
         ledgers = await _ledgers_for(
             db,
             list(cat.listed),
-            since=now - timedelta(days=_LEDGER_DAYS_LIST),
+            since=start.replace(tzinfo=UTC)
+            if start is not None
+            else now - timedelta(days=_LEDGER_DAYS_LIST),
             now=now,
         )
         pinned = await analytics_store.pinned_analytics(db)
@@ -1283,19 +1296,34 @@ def _hit_document_ids(observation: EntityObservation) -> list[str]:
 
 
 @router.get("/hunts/shadow-hits", response_model=ShadowHitsOut)
-async def list_shadow_hits(request: Request, limit: int = 50) -> ShadowHitsOut:
+async def list_shadow_hits(
+    request: Request,
+    limit: StoreInt = 50,
+    since: StoreTime | None = Query(default=None),
+    until: StoreTime | None = Query(default=None),
+) -> ShadowHitsOut:
     """Shadow hits, unread first and then newest first.
 
     A hit without complete receipts reads ``could_not_run`` and names the
     missing part. It is still listed: the analyst must be able to see that an
     analytic fired and could not prove it.
+
+    ``since`` and ``until`` keep the hits born in the window (bulk plan,
+    decision 45). ``unread`` still counts every unread hit: the bell and the
+    sidebar state that number. Refusal: 422 ``bad_window``.
     """
+    start, end = check_window(since, until)
+    window: list[Any] = []
+    if start is not None:
+        window.append(EntityObservation.born_at >= start)
+    if end is not None:
+        window.append(EntityObservation.born_at <= end)
     async with request.app.state.db_sessionmaker() as db:
         cat = await effective_catalog(db)
         rows = (
             await db.scalars(
                 select(EntityObservation)
-                .where(*shadow_hits_where(cat))
+                .where(*shadow_hits_where(cat), *window)
                 .order_by(
                     EntityObservation.read_at.is_not(None),
                     EntityObservation.born_at.desc(),
@@ -1342,7 +1370,7 @@ async def list_shadow_hits(request: Request, limit: int = 50) -> ShadowHitsOut:
 
 
 @router.post("/hunts/shadow-hits/{obs_id}/read")
-async def mark_shadow_hit_read(request: Request, obs_id: int) -> dict[str, bool]:
+async def mark_shadow_hit_read(request: Request, obs_id: StoreInt) -> dict[str, bool]:
     """Mark one shadow hit read. Opening the receipts is what reads it."""
     async with request.app.state.db_sessionmaker() as db:
         row = await db.get(EntityObservation, obs_id)
@@ -1392,6 +1420,10 @@ def _read_all_mark(raw: str) -> datetime:
             "Send 'before' as an ISO-8601 time, such as 2026-10-14T09:30:00Z. "
             "The console sends the time it loaded the count.",
         )
+    # A time before 1970 or past the calendar in UTC overflowed when the
+    # route made it UTC, and the bell answered 500 (review 2026-12-12, round 2).
+    if not time_in_range(mark):
+        raise api_error(422, "bad_before", f"'before' is out of range. {TIME_HINT}")
     if mark.tzinfo is not None:
         mark = mark.astimezone(UTC).replace(tzinfo=None)
     return mark
@@ -1664,16 +1696,18 @@ def _hit_row(
 @router.get("/hunts/hits", response_model=AnalyticHitsOut)
 async def list_analytic_hits(
     request: Request,
-    days: int = Query(default=7, description="How many days the section covers. 1 to 30."),
+    days: Annotated[StoreInt, Query(description="How many days the section covers. 1 to 30.")] = 7,
     hit_filter: str = Query(default="all", alias="filter"),
-    limit: int = Query(default=50),
-    offset: int = Query(default=0, description="How many hits of the order to skip."),
-    since: datetime | None = Query(
-        default=None, description="The start of the window, an ISO time. It replaces days."
-    ),
-    until: datetime | None = Query(
-        default=None, description="The end of the window, an ISO time. Leave it out for now."
-    ),
+    limit: StoreInt = 50,
+    offset: Annotated[StoreInt, Query(description="How many hits of the order to skip.")] = 0,
+    since: Annotated[
+        StoreTime | None,
+        Query(description="The start of the window, an ISO time. It replaces days."),
+    ] = None,
+    until: Annotated[
+        StoreTime | None,
+        Query(description="The end of the window, an ISO time. Leave it out for now."),
+    ] = None,
 ) -> AnalyticHitsOut:
     """Every analytic hit from the last ``days`` days, live and shadow, and
     every unread shadow hit at any age.
@@ -2120,6 +2154,8 @@ async def list_observations(
     request: Request,
     entity: str = Query(default="", description="The entity key. One entity per call."),
     days: int = Query(default=7, ge=1, le=_MAX_OBSERVATION_DAYS),
+    since: StoreTime | None = Query(default=None),
+    until: StoreTime | None = Query(default=None),
 ) -> EntityObservationsOut:
     """Every observation on one entity from every source, newest first.
 
@@ -2135,7 +2171,12 @@ async def list_observations(
     docstring gives. ``/hunts/{hunt_id}`` in ``routes_hunts`` matches one path
     segment and is registered first, so the same route defined there answers
     404 with ``hunt_id`` set to ``observations``.
+
+    ``since`` and ``until`` set the window of the page (bulk plan, decision
+    45). ``since`` replaces the span of ``days``, and ``until`` leaves out
+    each observation born after it. Refusal: 422 ``bad_window``.
     """
+    start, end = check_window(since, until)
     entity = entity.strip()
     if not entity:
         raise api_error(
@@ -2144,7 +2185,10 @@ async def list_observations(
             "Name the entity in the 'entity' parameter. One call reads one entity.",
         )
     now = datetime.now(UTC)
-    since = (now - timedelta(days=days)).replace(tzinfo=None)
+    born_since = start if start is not None else (now - timedelta(days=days)).replace(tzinfo=None)
+    born: list[Any] = [EntityObservation.born_at >= born_since]
+    if end is not None:
+        born.append(EntityObservation.born_at <= end)
     async with request.app.state.db_sessionmaker() as db:
         cat = await effective_catalog(db)
         # Every address and every name of the entity's machine. A value that
@@ -2169,7 +2213,7 @@ async def list_observations(
         rows = (
             await db.scalars(
                 select(EntityObservation)
-                .where(keyed, EntityObservation.born_at >= since)
+                .where(keyed, *born)
                 .order_by(EntityObservation.born_at.desc(), EntityObservation.id.desc())
                 .limit(_MAX_ENTITY_OBSERVATIONS)
             )

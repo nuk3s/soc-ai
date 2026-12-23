@@ -367,8 +367,8 @@ describe('HostDetail: the machine header', () => {
       </MemoryRouter>,
     );
     await screen.findByTestId('host-addresses');
-    await waitFor(() => expect(getHostActivity).toHaveBeenCalledWith(PRIMARY, '24h'));
-    await waitFor(() => expect(getObservations).toHaveBeenCalledWith(PRIMARY, expect.anything()));
+    await waitFor(() => expect(getHostActivity).toHaveBeenCalledWith(PRIMARY, '24h', expect.objectContaining({ since: expect.any(String) })));
+    await waitFor(() => expect(getObservations).toHaveBeenCalledWith(PRIMARY, expect.anything(), expect.objectContaining({ since: expect.any(String) })));
     // A closed panel reads no thread.
     expect(getHostChat).not.toHaveBeenCalled();
     // The page registers its chat scope in an effect. Wait for the button.

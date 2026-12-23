@@ -6,6 +6,7 @@ import { cancelHunt, deleteInvestigation, getInvestigation, isNotFound } from '.
 import { useDemo } from '../lib/demo';
 import { useToast } from '../lib/toast';
 import { useAsync } from '../lib/useAsync';
+import { useChatActionRefresh } from '../lib/chatActions';
 import { useTabTitle } from '../lib/useTabTitle';
 import { TOPBAR_NAME_CHARS } from '../lib/huntBrief';
 import { NextWaitsBar } from '../components/NextWaitsBar';
@@ -17,6 +18,7 @@ import { Button } from '../components/ui/Button';
 import { DataToken } from '../components/ui/Chip';
 import { Investigation, type MoreItem } from './Investigation';
 import { pageFrame } from '../components/ui/PageFrame';
+import { PressError } from '../components/PressError';
 
 /** What the Delete confirm states (walk 2026-11-23, Q9). The route removes
  *  the investigation, its events and its chat messages from the store. */
@@ -89,6 +91,9 @@ export function InvestigationPage() {
     stripAtWrite.current = null;
     return reload();
   };
+  // A press, an undo or a discard of a chat card changes this record. The
+  // page reads it again, as the lists do (dogfood 2026-12-15, F11).
+  useChatActionRefresh(() => void refresh());
   const frozenStrip = inv && stripAtWrite.current?.id === inv.id ? stripAtWrite.current : null;
   const stripCampaign = frozenStrip && !frozenStrip.shown ? null : inv?.campaign;
   // The tab names the rule, as the title does. Every investigation tab read
@@ -256,7 +261,7 @@ export function InvestigationPage() {
         </div>
       )}
       {delErr && (
-        <div className="mx-auto mb-3 max-w-workstation text-meta text-danger">{delErr}</div>
+        <PressError text={delErr} className="mx-auto mb-3 max-w-workstation text-meta text-danger" />
       )}
       {/* The campaign leads the page: the campaign is the unit of work, and
           this investigation is one part of it (owner, 2026-11-14). */}

@@ -62,6 +62,12 @@ describe('the paging helpers', () => {
     expect(hasMoreNotifications(11, 12)).toBe(false);
     expect(hasMoreNotifications(200, NOTIFICATIONS_MAX)).toBe(false);
   });
+
+  it('offers more under the limit when the server states that a cap cut a row (R2C-01)', () => {
+    expect(hasMoreNotifications(7, 12, true)).toBe(true);
+    expect(hasMoreNotifications(7, 12, false)).toBe(false);
+    expect(hasMoreNotifications(7, NOTIFICATIONS_MAX, true)).toBe(false);
+  });
 });
 
 describe('dismissAll', () => {

@@ -7,6 +7,7 @@ import { anchoredSummary } from '../lib/observationWords';
 import { plural } from '../lib/plural';
 import { isZScore, statisticSentence } from '../lib/statistics';
 import { ago, timeTitle } from '../lib/timeRange';
+import type { HostWindow } from '../lib/hostWindow';
 import {
   CHIP_IN_LEAD,
   CHIP_NO_LEAD,
@@ -22,6 +23,7 @@ import { useAsync } from '../lib/useAsync';
 import { Panel } from './Panel';
 import { SectionHead } from './ui/SectionHead';
 import { LoadingState } from './States';
+import { TimeText } from './TimeText';
 
 // ---------------------------------------------------------------------------
 // Observations on one host, from every source.
@@ -77,8 +79,10 @@ function Row({ observation }: { observation: EntityObservation }) {
       >
         {kindLabel(observation.kind, observation.kind_label)}
       </span>
-      <span className="min-w-0 flex-1 text-text-2">
-        {plainEvidence(anchoredSummary(observation.summary ?? '', observation.born_at))}
+      {/* Under the lg width the sentence has a line of its own. It was 10 px
+          wide beside the chips and the weight at 390 px. */}
+      <span data-testid={`observation-text-${observation.id}`} className="min-w-0 flex-1 text-text-2 max-lg:basis-full">
+        <TimeText text={plainEvidence(anchoredSummary(observation.summary ?? '', observation.born_at))} />
         {/* The statistic the row carries. A row written before it existed
             states none. */}
         {/* A z score stays out of the line: the summary states the count and
@@ -147,8 +151,9 @@ function windowLabel(days: number): string {
 
 /** A read of the observations that the page already holds. */
 export interface ObservationsRead {
-  /** The rows and the days they answer for. Null while the read is in work. */
-  data: { days: number; observations: EntityObservation[] } | null;
+  /** The rows and the days they answer for. Null while the read is in work.
+   *  `win` is the page window of the rows, when the page has one. */
+  data: { days: number; observations: EntityObservation[]; win?: HostWindow | null } | null;
   error: Error | null;
 }
 
@@ -157,6 +162,7 @@ export function HostObservations({
   noun = 'host',
   className = 'mt-4',
   days = DAYS,
+  win,
   read,
 }: {
   entityKey: string;
@@ -167,22 +173,31 @@ export function HostObservations({
   /** The days the panel reads. The host page passes the window of its 24h
    *  and 7d buttons (dogfood 2026-11-17, AB1). */
   days?: number;
+  /** The window of the page (lib/hostWindow.ts). With it the panel reads the
+   *  observations of the window and names it (lane D2). */
+  win?: HostWindow;
   /** The read of the page, when the page holds the same rows. The panel then
    *  sends no read of its own. The host page sent the same read twice. */
   read?: ObservationsRead;
 }) {
+  const readDays = win ? win.days : days;
   const own = useAsync(
     () =>
       read
         ? Promise.resolve(null)
-        : getObservations(entityKey, days).then((res) => ({ days, observations: res.observations })),
-    [entityKey, days, read === undefined],
+        : (win ? getObservations(entityKey, win.days, win.query()) : getObservations(entityKey, days)).then(
+            (res) => ({ days: readDays, observations: res.observations, win: win ?? null }),
+          ),
+    [entityKey, win ? win.key : days, read === undefined],
     { refetchInterval: read ? undefined : 300_000 },
   );
   const data = read ?? own;
   // The label states the window of the rows it shows, not the one just asked
   // for while the read is in flight.
-  const shownDays = data.data?.days ?? days;
+  const shownDays = data.data?.days ?? readDays;
+  const shownWin = data.data ? (data.data.win ?? null) : (win ?? null);
+  const note = shownWin ? shownWin.note : `Last ${shortWindow(shownDays)}`;
+  const label = shownWin ? shownWin.label : windowLabel(shownDays);
   const rows = data.data?.observations ?? [];
   // The head is the framed SectionHead: the title, the count of the rows and
   // the window in the note role (review 2026-12-06, round 4, fC). The title
@@ -196,7 +211,7 @@ export function HostObservations({
       // The form of the notes of the other panels of the page: "Peers  Last
       // 24h". The panel said "Last 24 hours" for the same window (walk
       // 2026-12-06, shell-w10).
-      note={`Last ${shortWindow(shownDays)}`}
+      note={note}
       actions={
         divider ? (
           <span data-testid="observations-weight-note" className="text-micro text-dim" title={WEIGHT_TITLE}>
@@ -214,7 +229,7 @@ export function HostObservations({
         {head(false)}
         <div data-testid="observations-empty" className="-mt-1 px-4 pb-3">
           <span className="min-w-0 break-words text-body text-dim">
-            No observations on this {noun} in the {windowLabel(shownDays)}.{' '}
+            No observations on this {noun} in the {label}.{' '}
             <Link to="/operate#catalog" className="text-accent hover:underline">
               The Status page shows the analytics that could not score it.
             </Link>
@@ -236,7 +251,7 @@ export function HostObservations({
         )
       ) : rows.length === 0 ? (
         <div className="px-4 py-3 text-body text-dim">
-          No observations on this {noun} in the {windowLabel(shownDays)}.{' '}
+          No observations on this {noun} in the {label}.{' '}
           <Link to="/operate#catalog" className="text-accent hover:underline">
             The Status page shows the analytics that could not score it.
           </Link>

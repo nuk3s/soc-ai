@@ -1,5 +1,5 @@
-import { Fragment } from 'react';
 import { toolSegments } from '../lib/headline';
+import { TimeText } from './TimeText';
 
 /** Prose with each tool id that it names in the words of the one label map
  *  (lib/toolLabels). The tooltip keeps what the model wrote: a finding read
@@ -18,7 +18,7 @@ export function ToolText({ text }: { text: string }) {
             {seg.text}
           </span>
         ) : (
-          <Fragment key={i}>{seg.text}</Fragment>
+          <TimeText key={i} text={seg.text} />
         ),
       )}
     </>

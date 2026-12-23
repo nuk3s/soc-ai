@@ -184,6 +184,29 @@ describe('Status setup-health card', () => {
     expect(getPreflightDetail).not.toHaveBeenCalled();
   });
 
+  it('states the local time of each time in a check, and keeps a command as code', async () => {
+    vi.mocked(getMe).mockResolvedValue(ADMIN);
+    vi.mocked(getPreflight).mockResolvedValue(DEGRADED);
+    vi.mocked(getPreflightDetail).mockResolvedValue({
+      rows: [
+        {
+          name: 'audit write grant',
+          status: 'FAIL',
+          detail: 'soc-ai started at 2026-12-23 00:12 UTC. Run `soc-ai doctor`.',
+          hint: 'Read the log from 2026-12-23 00:12 UTC.',
+        },
+      ],
+      checked_at: DEGRADED.checked_at,
+    });
+    mount();
+    const row = await screen.findByTestId('setup-health-row');
+    expect(row).toHaveTextContent('soc-ai started at 2026-12-23 00:12 UTC. Run soc-ai doctor.');
+    expect(row.querySelector('code')).toHaveTextContent('soc-ai doctor');
+    const times = [...row.querySelectorAll('time')];
+    expect(times).toHaveLength(2);
+    for (const t of times) expect(t.title).toMatch(/^Local time: \d{4}-\d{2}-\d{2} \d{2}:\d{2} \S+$/);
+  });
+
   it('degraded + admin shows rows with hints', async () => {
     vi.mocked(getMe).mockResolvedValue(ADMIN);
     vi.mocked(getPreflight).mockResolvedValue(DEGRADED);
@@ -197,6 +220,43 @@ describe('Status setup-health card', () => {
     expect(fold.open).toBe(false);
     expect(fold.querySelector('summary')!.textContent).toBe('How to fix');
     expect(screen.getAllByTestId('setup-health-hint')).toHaveLength(1);
+  });
+
+  // Walk 2026-12-12, state C: the card said "2 checks failing · 6 warning"
+  // over eight rows in one style and in the order of the server. Nothing
+  // marked the two that fail.
+  it('lists the failing checks first, and marks each row with its state', async () => {
+    vi.mocked(getMe).mockResolvedValue(ADMIN);
+    vi.mocked(getPreflight).mockResolvedValue({ ...DEGRADED, failing: 2, warned: 2 });
+    vi.mocked(getPreflightDetail).mockResolvedValue({
+      rows: [
+        { name: 'elasticsearch', status: 'WARN', detail: 'no documents', hint: '' },
+        { name: 'audit writes', status: 'FAIL', detail: 'the writes fail', hint: '' },
+        { name: 'backups', status: 'WARN', detail: 'no archive', hint: '' },
+        { name: 'audit chain', status: 'FAIL', detail: 'no record', hint: '' },
+        { name: 'grid', status: 'PASS', detail: 'ok', hint: '' },
+      ],
+      checked_at: DEGRADED.checked_at,
+    });
+    mount();
+    const list = await screen.findByTestId('setup-health-checks');
+    await waitFor(() => expect(list.querySelectorAll('[data-testid="setup-health-row"]').length).toBe(4));
+    const rows = [...list.querySelectorAll<HTMLElement>('[data-testid="setup-health-row"]')];
+    expect(rows.map((r) => r.dataset.status)).toEqual(['FAIL', 'FAIL', 'WARN', 'WARN']);
+    // The order of the server holds inside each state.
+    expect(rows.map((r) => r.querySelector('[data-part="name"]')?.textContent)).toEqual([
+      'audit writes',
+      'audit chain',
+      'elasticsearch',
+      'backups',
+    ]);
+    const chip = (r: HTMLElement) => r.querySelector('[data-tone]');
+    expect(rows.map((r) => [chip(r)?.getAttribute('data-tone'), chip(r)?.textContent])).toEqual([
+      ['threat', 'Failing'],
+      ['threat', 'Failing'],
+      ['waits', 'Warning'],
+      ['waits', 'Warning'],
+    ]);
   });
 
   it('degraded + analyst shows counts, never internals', async () => {

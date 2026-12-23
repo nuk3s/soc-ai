@@ -11,6 +11,8 @@ import { useAsync } from '../lib/useAsync';
 import { Drawer } from './Drawer';
 import { LoadingInline } from './States';
 import { UtcTime } from './UtcTime';
+import { TimeText } from './TimeText';
+import { PressError } from './PressError';
 
 // ---------------------------------------------------------------------------
 // The review of one grid gap.
@@ -107,7 +109,7 @@ export function ReturnToLive({ hold, onDone }: { hold: GridGapHold; onDone?: () 
       >
         Return to live
       </button>
-      {failed && <div className="text-meta text-warn">{failed}</div>}
+      {failed && <PressError text={failed} className="text-meta text-warn" />}
     </div>
   );
 }
@@ -116,7 +118,7 @@ function HoldRow({ hold, onChanged }: { hold: GridGapHold; onChanged: () => void
   return (
     <li data-testid={`gap-hold-${hold.analytic_id}`} className="flex flex-col gap-1 py-2 text-meta">
       <span className="font-semibold">{hold.title}</span>
-      <span className="text-text-2">{gapHoldLine(hold)}</span>
+      <span className="text-text-2"><TimeText text={gapHoldLine(hold)} /></span>
       <span className="text-dim">{gapHoldOffer(hold)}</span>
       {hold.return_offered && <ReturnToLive hold={hold} onDone={onChanged} />}
     </li>
@@ -218,7 +220,7 @@ function MarkControl({
           Cancel
         </button>
       </div>
-      {failed && <div className="text-meta text-warn">{failed}</div>}
+      {failed && <PressError text={failed} className="text-meta text-warn" />}
     </div>
   );
 }
@@ -249,7 +251,7 @@ function ReviewBody({
   return (
     <div className="flex flex-col gap-4 p-4 text-body">
       <div className="flex flex-col gap-1">
-        <div className="font-semibold">{gapWords(review)}</div>
+        <div className="font-semibold"><TimeText text={gapWords(review)} /></div>
         <div className="text-text-2">
           {'The list holds the hits that measure a count or a silence. Their events overlap the ' +
             `gap or the ${plural(review.settle_minutes, 'minute')} after it.`}
@@ -409,7 +411,7 @@ export function GapHoldNote({ hold, onChanged }: { hold: GridGapHold; onChanged?
   const gapId = hold.gap_ids[0] ?? null;
   return (
     <div data-testid="analytic-held-gap" className="mt-1.5 flex flex-col gap-1">
-      <div className="text-text-2">{gapHoldLine(hold)}</div>
+      <div className="text-text-2"><TimeText text={gapHoldLine(hold)} /></div>
       <div className="text-dim">{gapHoldOffer(hold)}</div>
       <div className="flex flex-wrap items-center gap-2">
         {hold.return_offered && <ReturnToLive hold={hold} onDone={onChanged} />}

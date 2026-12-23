@@ -388,6 +388,9 @@ class _Guard:
     def residue(self, text: str) -> list[str]:
         return [self.secret] if self.secret in text else []
 
+    def learn(self, obj: object) -> None:
+        """The real guard learns the names of the structure. This one cannot."""
+
     def check_or_raise(self, text: str, *, fail_closed: bool) -> None:
         if self.secret in text:
             raise AssertionError("residue reached the prompt")

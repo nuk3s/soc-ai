@@ -2023,10 +2023,96 @@ def _has_ioc_hit(enriched_ctx: Any) -> bool:
         d = enriched_ctx.model_dump(mode="json")
     except Exception:
         return False
-    for e in (d.get("enrichments") or {}).values():
-        if isinstance(e, dict) and (e.get("blocklist_hits") or e.get("misp_hits")):
-            return True
-    return False
+    return bool(ioc_hit_indicators(d))
+
+
+def ioc_hit_indicators(dump: Any) -> list[str]:
+    """The indicators of an enrichment dump that carry a blocklist or MISP hit.
+
+    The one reading of :func:`_has_ioc_hit`, on a dump: the live context
+    dumps to this shape, and the ``enriched_alert_context`` event of a run
+    stores it. The unattended acknowledge holds on a hit on both of its paths
+    (review 2026-12-21, Q4). Sorted, so a record reads the same each time.
+    """
+    enrichments = dump.get("enrichments") if isinstance(dump, dict) else None
+    if not isinstance(enrichments, dict):
+        return []
+    return sorted(
+        str(indicator)
+        for indicator, e in enrichments.items()
+        if isinstance(e, dict) and (e.get("blocklist_hits") or e.get("misp_hits"))
+    )
+
+
+# The name of MISP in a list of feeds. A MISP hit names its events and no feed.
+MISP_FEED = "MISP"
+
+
+def ioc_hit_feeds(dump: Any) -> list[dict[str, Any]]:
+    """The feeds of each hit of :func:`ioc_hit_indicators`, for a hold record.
+
+    One ``{"indicator", "feeds"}`` for each indicator, in the same order. A
+    list, because an indicator as a key makes a new field in the audit index
+    for each address. The record answers which feed causes the holds (answer 15
+    of the owner).
+    """
+    enrichments = dump.get("enrichments") if isinstance(dump, dict) else None
+    out: list[dict[str, Any]] = []
+    for indicator in ioc_hit_indicators(dump):
+        entry = (enrichments or {}).get(indicator) or {}
+        feeds = {
+            str(hit.get("source") or "unknown") if isinstance(hit, dict) else "unknown"
+            for hit in entry.get("blocklist_hits") or []
+        }
+        if entry.get("misp_hits"):
+            feeds.add(MISP_FEED)
+        out.append({"indicator": indicator, "feeds": sorted(feeds)})
+    return out
+
+
+# The start of the ``errors`` entry of a blocklist or MISP lookup that raised
+# (:mod:`soc_ai.tools.enrichment`). The enrichment catches the failure and
+# leaves both hit lists empty, so a failed lookup reads as no hit there.
+_FAILED_LOOKUP_PREFIXES = ("blocklist lookup failed", "misp lookup failed")
+
+
+def ioc_unread_indicators(dump: Any) -> list[str]:
+    """The indicators of an enrichment dump whose blocklist or MISP lookup failed.
+
+    The partner of :func:`ioc_hit_indicators`. A failed lookup leaves the hit
+    lists empty, so soc-ai cannot say that the indicator matched nothing. The
+    unattended acknowledge holds such an indicator as ``ioc_unread`` on both
+    of its paths (review 2026-12-22, AA-1). An entry that is not a record is
+    unread too. Sorted, so a record reads the same each time.
+    """
+    enrichments = dump.get("enrichments") if isinstance(dump, dict) else None
+    if not isinstance(enrichments, dict):
+        return []
+    unread: list[str] = []
+    for indicator, e in enrichments.items():
+        if not isinstance(e, dict):
+            unread.append(str(indicator))
+            continue
+        errors = e.get("errors") or []
+        if e.get("not_checked_reason") == "lookup_failed" or any(
+            isinstance(err, str) and err.startswith(_FAILED_LOOKUP_PREFIXES) for err in errors
+        ):
+            unread.append(str(indicator))
+    return sorted(unread)
+
+
+def flow_unread(dump: Any) -> bool:
+    """Whether the grid query for the records of the flow of the alert failed.
+
+    The DNS names, the DNS answers, the TLS names, the HTTP hosts and the file
+    hashes of the connection come from these records. After a failed query,
+    soc-ai cannot say that none of them matched a blocklist or MISP, so the
+    unattended acknowledge holds as ``ioc_unread`` on both of its paths. A
+    query that ran and found no record is no failure, and an alert with no
+    community id has no such query.
+    """
+    gaps = dump.get("prefetch_gaps") if isinstance(dump, dict) else None
+    return isinstance(gaps, dict) and "network.community_id" in gaps
 
 
 # Pivot event attributes whose values are distinctive enough to prove a verdict was

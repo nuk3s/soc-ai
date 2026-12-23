@@ -33,6 +33,7 @@ import { Panel, PanelHeader } from './Panel';
 import { LoadingInline, StaleNotice } from './States';
 import { UtcTime } from './UtcTime';
 import { StateChip, type StateTone } from './ui/Chip';
+import { TimeText } from './TimeText';
 
 // ---------------------------------------------------------------------------
 // Confirmed threats: is anything bad happening, on which host, how bad, and
@@ -416,7 +417,7 @@ export function ThreatCampaignRow({ c }: { c: ThreatCampaign }) {
             investigations (SD3). */}
         {c.sinceDecision && (
           <span data-testid="threat-campaign-since" className="mt-1 block break-words text-meta font-semibold text-warn">
-            {sinceThreatLine(c.sinceDecision)}
+            <TimeText text={sinceThreatLine(c.sinceDecision)} />
           </span>
         )}
       </span>
@@ -574,7 +575,7 @@ export function ConfirmedThreats({
                       title={THREAT_AUTHORIZED}
                       className="text-meta text-faint hover:text-text-2 hover:underline"
                     >
-                      {authorizedLine(g)}
+                      <TimeText text={authorizedLine(g)} />
                     </Link>
                   </li>
                 ))}
@@ -593,7 +594,7 @@ export function ConfirmedThreats({
                 campaign covered: they left the count that waits (W2). */}
             {(list.earlier?.investigations ?? 0) > 0 && list.earlier && (
               <p data-testid="threat-earlier" className="px-4 pb-1.5 text-meta text-faint">
-                {earlierPartWords(list.earlier)}
+                <TimeText text={earlierPartWords(list.earlier)} />
               </p>
             )}
             {(list.decided?.investigations ?? 0) > 0 && list.decided && (

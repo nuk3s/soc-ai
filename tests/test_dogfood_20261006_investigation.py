@@ -255,6 +255,27 @@ def test_the_group_ack_writes_the_plan_and_reports_the_count(client: TestClient)
     assert "e3" not in {c["alert_id"] for c in calls}
 
 
+@pytest.mark.parametrize("verdict", ["true_positive", "needs_more_info"])
+@pytest.mark.parametrize("later", ["running", "error", "cancelled"])
+def test_a_later_attempt_does_not_end_the_hold_of_the_group_ack(
+    client: TestClient, later: str, verdict: str
+) -> None:
+    """The newest investigation of any status hid the verdict of the alert."""
+    inv_id = asyncio.run(_seed(client, alert_es_id="own", rule_name="R", actions=[_ACK]))
+    asyncio.run(_seed(client, alert_es_id="e3", rule_name="R", actions=[], verdict=verdict))
+    asyncio.run(_seed(client, alert_es_id="e3", rule_name="R", actions=[], status=later))
+    calls: list[dict[str, Any]] = []
+    with (
+        patch("soc_ai.webui.alerts_query.fetch_group_events", AsyncMock(return_value=_GROUP)),
+        patch("soc_ai.api.webui._timeline._alert_ack_state", AsyncMock(return_value=False)),
+        patch("soc_ai.tools.write_exec.get_tool", return_value=_write_tool(calls, {"ok": True})),
+    ):
+        scope = client.get(f"/api/v1/investigations/{inv_id}/actions/0/scope").json()
+        client.post(f"/api/v1/investigations/{inv_id}/actions/0/execute")
+    assert (scope["count"], scope["held"]) == (3, 1)
+    assert sorted(c["alert_id"] for c in calls) == ["e1", "e2", "own"]
+
+
 def test_acknowledge_this_alert_only_writes_one_alert(client: TestClient) -> None:
     inv_id = _ack_fixture(client)
     calls: list[dict[str, Any]] = []
@@ -301,6 +322,8 @@ def test_the_escalate_scope_is_one_case_for_this_alert(client: TestClient) -> No
         # Only the case of a finding with a press that has no result sets these.
         "retry": False,
         "retrySentence": None,
+        # Only an ack of an alert that the grid no longer holds sets it (ACK2-1).
+        "alertGone": False,
     }
 
 
@@ -321,9 +344,9 @@ def test_an_ack_with_no_group_falls_back_to_this_alert(client: TestClient) -> No
 # The same words as ACK_COUNT_FAILED in frontend/src/components/ActionCard.tsx.
 # frontend/src/components/ActionCard.test.tsx pins the same literal.
 _UNREAD_SCOPE = (
-    "soc-ai could not count the alerts. The ack covers the unacknowledged alerts "
+    "soc-ai could not count the alerts. The acknowledge covers the unacknowledged alerts "
     "of this rule from the last 7 days. If the grid does not answer again, the "
-    "ack covers this alert only."
+    "acknowledge covers this alert only."
 )
 _OTHERS_UNREAD = (
     "soc-ai could not read the other alerts of this rule from the last 7 days. "
@@ -372,6 +395,7 @@ def test_the_ack_scope_names_the_rule_when_the_group_read_fails(client: TestClie
         "casesComplete": False,
         "retry": False,
         "retrySentence": None,
+        "alertGone": False,
     }
 
 
@@ -541,7 +565,25 @@ def test_a_real_group_ack_states_that_it_covered_the_group(client: TestClient) -
         again = client.post(f"/api/v1/investigations/{inv_id}/actions/0/execute").json()
     assert body["covered"] == "group"
     assert body["count"] == 3
-    assert set(body) == {"status", "title", "detail", "error", "count", "covered"}
+    assert set(body) == {
+        "status",
+        "title",
+        "detail",
+        "error",
+        "count",
+        "covered",
+        "failed_cause",
+        "failed_no_answer",
+        "failed",
+        "write_cause",
+        "unconfirmed",
+        "case_unconfirmed",
+    }
+    assert body["case_unconfirmed"] is False
+    assert body["failed"] == 0
+    assert body["failed_cause"] is None
+    assert body["failed_no_answer"] is False
+    assert body["write_cause"] is None
     assert again["detail"] == "Already executed. soc-ai did not repeat it."
     assert again["covered"] is None
     assert len(calls) == 3

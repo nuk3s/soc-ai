@@ -226,7 +226,10 @@ async def test_host_dossier_absence_is_an_answer(
 
     monkeypatch.setattr(store, "get_dossier", _none)
     agent = _agent_with("chat", _dossier_settings(settings_kratos), db_sessionmaker=_sessionmaker())
-    result = await agent._function_toolset.tools["t_host_dossier"].function(ip="8.8.8.8")
+    wrapped = await agent._function_toolset.tools["t_host_dossier"].function(ip="8.8.8.8")
+    # The chat role puts each result in the untrusted envelope.
+    assert wrapped["untrusted"] is True
+    result = wrapped["data"]
 
     assert result["found"] is False
     assert "not evidence" in result["note"].lower()
@@ -364,7 +367,10 @@ async def test_host_dossier_says_when_it_could_not_read_coverage(
         db_sessionmaker=_sessionmaker(),
     )
     register_read_tools(agent, ctx, role="chat")
-    result = await agent._function_toolset.tools["t_host_dossier"].function(ip=_COVERED_IP)
+    wrapped = await agent._function_toolset.tools["t_host_dossier"].function(ip=_COVERED_IP)
+    # The chat role puts each result in the untrusted envelope.
+    assert wrapped["untrusted"] is True
+    result = wrapped["data"]
 
     assert result["found"] is False
     assert result["coverage"]["read_ok"] is False
@@ -415,10 +421,16 @@ async def test_web_search_closure_threads_effective_idents(
     captured: dict[str, Any] = {}
 
     async def _fake_web_search(
-        query: str, *, settings: Any, suffixes: Any = None, extra_hosts: Any = None
+        query: str,
+        *,
+        settings: Any,
+        suffixes: Any = None,
+        extra_hosts: Any = None,
+        known: Any = (),
     ) -> dict[str, Any]:
         captured["suffixes"] = suffixes
         captured["extra_hosts"] = extra_hosts
+        captured["known"] = known
         return {"ok": True}
 
     monkeypatch.setattr("soc_ai.agent.toolset.web_search", _fake_web_search)
@@ -434,6 +446,8 @@ async def test_web_search_closure_threads_effective_idents(
     await fn("some query")
     assert captured["suffixes"] == (".disc.example",)
     assert captured["extra_hosts"] == ("jumpbox",)
+    # The learned names of the run go to the tool too (finding P7 of review 3).
+    assert isinstance(captured["known"], tuple)
 
 
 # ---------------------------------------------------------------------------

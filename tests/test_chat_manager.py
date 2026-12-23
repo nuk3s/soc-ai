@@ -929,3 +929,57 @@ def test_chat_seed_block_reaches_the_engines_egress_sweep(settings_kratos: Any) 
     assert HEADING in built_with
     assert "role: hypervisor" in built_with
     assert CHAT_SRC not in built_with
+
+
+def test_investigation_chat_hands_its_alert_to_the_egress_guard(settings_kratos: Any) -> None:
+    """The seed names the alert's user in prose, where no field marks it.
+
+    The investigation chat gives the guard its alert first (finding P1 of
+    review 3), so the user name of the alert is replaced in the stored
+    rationale of the system prompt too.
+    """
+    from soc_ai.so_client.models import SoAlert
+    from soc_ai.tools.get_alert_context import EnrichedAlertContext
+    from soc_ai.webui.chat_manager import _investigation_spec
+    from soc_ai.webui.chat_turn import run_chat_turn
+
+    settings_kratos.analyst_cloud_redaction = True
+    alert_context = EnrichedAlertContext(
+        alert=SoAlert(id="es-1", rule_name="ET INFO", source_ip=CHAT_SRC, user_name="jdoe"),
+    )
+    inv = _chat_investigation()
+    inv.rationale = "jdoe opened the session."
+
+    async def _go() -> str:
+        engine, state = await _seeded_state(settings_kratos)
+        try:
+            agent_mock = MagicMock()
+            agent_mock.run = AsyncMock(return_value=MagicMock(output="ok", all_messages=list))
+            with (
+                patch(
+                    "soc_ai.webui.chat_manager.inv_svc.get_with_events",
+                    AsyncMock(return_value=(inv, [])),
+                ),
+                patch(
+                    "soc_ai.webui.chat_manager.chat_svc.history_for_agent",
+                    AsyncMock(return_value=[("user", "who opened the session?")]),
+                ),
+                patch(
+                    "soc_ai.webui.chat_manager.get_alert_context",
+                    AsyncMock(return_value=alert_context),
+                ),
+                patch("soc_ai.webui.chat_manager.chat_svc.finish_assistant", AsyncMock()),
+                patch("soc_ai.webui.chat_manager.chat_svc.set_progress", AsyncMock()),
+                patch("soc_ai.webui.chat_turn.build_investigator_model", MagicMock()),
+                patch("soc_ai.webui.chat_turn.inventory_prompt_block", AsyncMock(return_value="")),
+                patch("soc_ai.webui.chat_manager.build_chat_agent") as mock_build,
+            ):
+                mock_build.return_value = agent_mock
+                await run_chat_turn(state, _investigation_spec(state, "inv-dossier", 1))
+                return str(mock_build.call_args.kwargs["system_prompt"])
+        finally:
+            await engine.dispose()
+
+    built_with = asyncio.run(_go())
+    assert "opened the session" in built_with
+    assert "jdoe" not in built_with

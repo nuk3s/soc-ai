@@ -52,9 +52,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import or_, select
 
 from soc_ai.oracle import breaker, failures
+from soc_ai.store import investigations as inv_svc
 from soc_ai.store.models import Investigation, InvestigationEvent
 
 _LOGGER = logging.getLogger(__name__)
@@ -186,18 +187,11 @@ async def drop_from_queue(maker: Any, investigation_id: str, reason: str) -> Non
     """
     try:
         async with maker() as db:
-            last = await db.scalar(
-                select(func.max(InvestigationEvent.sequence)).where(
-                    InvestigationEvent.investigation_id == investigation_id
-                )
-            )
-            db.add(
-                InvestigationEvent(
-                    investigation_id=investigation_id,
-                    sequence=int(last or 0) + 1,
-                    kind=DROPPED_KIND,
-                    payload={"reason": reason, "at": breaker.iso(breaker._now())},
-                )
+            await inv_svc.add_event(
+                db,
+                investigation_id,
+                DROPPED_KIND,
+                {"reason": reason, "at": breaker.iso(breaker._now())},
             )
             await db.commit()
     except Exception:

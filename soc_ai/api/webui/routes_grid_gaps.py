@@ -23,6 +23,7 @@ from typing import Any
 from fastapi import Depends, Request, Response
 from pydantic import BaseModel, Field
 
+from soc_ai.api.bounds import StoreInt
 from soc_ai.api.security import identify_caller
 from soc_ai.api.webui._errors import api_error
 from soc_ai.api.webui._shared import require_admin_api, router
@@ -181,7 +182,7 @@ async def record_grid_gap(request: Request, body: GridGapIn, response: Response)
 
 
 @router.get("/grid/gaps/{gap_id}/hits", response_model=GridGapHitsOut)
-async def review_grid_gap_hits(request: Request, gap_id: int) -> GridGapHitsOut:
+async def review_grid_gap_hits(request: Request, gap_id: StoreInt) -> GridGapHitsOut:
     """The hits one gap wrote, and the holds of the daily hit limit they caused.
 
     A hit of the gap comes from an analytic, measures a count or a silence,
@@ -242,7 +243,7 @@ async def review_grid_gap_hits(request: Request, gap_id: int) -> GridGapHitsOut:
 
 @router.post("/grid/gaps/{gap_id}/hits/benign", response_model=GridGapBenignOut)
 async def mark_grid_gap_hits_benign(
-    request: Request, gap_id: int, body: GridGapBenignIn
+    request: Request, gap_id: StoreInt, body: GridGapBenignIn
 ) -> GridGapBenignOut:
     """Mark the selected hits of a closed gap benign, with one reason and the gap as the note.
 

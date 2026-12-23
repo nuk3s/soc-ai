@@ -5,9 +5,9 @@
 // states that window in this one form, and the sentence that the hover held
 // is visible text (lab round 2026-11-22, WI6; study 2026-11-22, C23).
 
-export const FIXED_WINDOW_SENTENCE = 'The 24h and 7d buttons do not change it.';
+export const FIXED_WINDOW_SENTENCE = 'The time filter does not change it.';
 
-/** "Fixed window: last 14 days. The 24h and 7d buttons do not change it." */
+/** "Fixed window: last 14 days. The time filter does not change it." */
 export function fixedWindowWords(window: string): string {
   return `Fixed window: ${window}. ${FIXED_WINDOW_SENTENCE}`;
 }

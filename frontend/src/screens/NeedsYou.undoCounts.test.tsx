@@ -38,6 +38,14 @@ import { readReceipts, writeReceipts, type StoredReceipt } from '../lib/sessionR
 import { ToastProvider } from '../lib/toast';
 import { ShellProvider } from '../shell/ShellContext';
 
+/** The key d on a true positive row opens the confirm of the Dismiss (review
+ *  2 B5). The test confirms it. */
+async function confirmKeyDismiss() {
+  const confirm = await screen.findByRole('button', { name: 'Confirm dismiss' });
+  await waitFor(() => expect(confirm).toBeEnabled());
+  fireEvent.click(confirm);
+}
+
 const ESCALATE = {
   investigationId: 'run-tp',
   index: 0,
@@ -202,6 +210,7 @@ describe('every count moves in the frame of an undo by the key u (Q1)', () => {
     await waitFor(() => expect(counts()).toEqual(WAITS_TWO));
     press('j');
     press('d');
+    await confirmKeyDismiss();
     await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-tp', 0));
     const row = screen.getAllByTestId('needs-you-item')[0];
     await within(row).findByTestId('needs-you-item-dismissed');

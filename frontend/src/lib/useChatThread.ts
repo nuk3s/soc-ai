@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { clearChatDraft, loadChatDraft, saveChatDraft } from './chatDraft';
-import type { ChatThread } from './api';
+import { ApiError, type ChatThread } from './api';
 import type { ChatMessage } from './types';
 
 // Every chat scope (investigation, host, lead, hunt and the general thread)
@@ -74,6 +74,9 @@ export interface ChatThreadState {
    * error bubble.
    */
   refresh: () => Promise<void>;
+  /** The hint of a send that the server refused and stored nothing for, for
+   *  example a 409 chat_busy. The question is back in the box. Null otherwise. */
+  notice: string | null;
 }
 
 /**
@@ -98,6 +101,9 @@ export function useChatThread({
   const [pending, setPending] = useState(false);
   const [progressTools, setProgressTools] = useState<string[]>([]);
   const [synced, setSynced] = useState(false);
+  // The hint of a send that the server refused and stored nothing for, for
+  // example a 409 chat_busy while another analyst's turn works.
+  const [notice, setNotice] = useState<string | null>(null);
   // Restore any draft saved before this surface last unmounted (drawer close,
   // or navigating off the Dashboard and back).
   const [draft, setDraft] = useState(() => loadChatDraft(subject));
@@ -155,6 +161,7 @@ export function useChatThread({
     setMessages(seed);
     setPending(false);
     setSynced(false);
+    setNotice(null);
     // Restore this subject's saved draft (a reused surface must not bleed the
     // previous conversation's text through) — but ONLY on a real subject
     // change. The initial draft is already loaded by useState above, so on
@@ -264,18 +271,37 @@ export function useChatThread({
     // Block double-submit while a turn is in flight — the backend answers one
     // turn per thread and would 409 the second.
     if (!t || pending) return;
+    setNotice(null);
     setMessages((c) => [...c, { role: 'user', text: t }]);
     setDraft('');
     clearChatDraft(subject); // sent — drop the persisted draft
     setPending(true);
-    sendRef.current(subject, t).then(applyThread).catch(() => {
+    sendRef.current(subject, t).then(applyThread).catch((e: unknown) => {
       if (currentSubjectRef.current !== subject) return; // screen moved on — don't clobber the new thread
       setPending(false);
+      if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+        // The server answered and stored nothing: the question goes back in
+        // the box, and the hint of the server stands above it. A 409
+        // chat_busy read "Could not reach the server" and showed the
+        // question as sent (dogfood 2026-12-15).
+        setMessages((c) => {
+          const at = c.length - 1;
+          return at >= 0 && c[at].role === 'user' && c[at].text === t ? c.slice(0, at) : c;
+        });
+        setDraft(t);
+        saveChatDraft(subject, t);
+        setNotice(e.message);
+        if (e.reason === 'chat_busy') {
+          // Show the turn that works now, with its progress.
+          fetchRef.current(subject).then(applyThread).catch(() => undefined);
+        }
+        return;
+      }
       setMessages((c) => [...c, { role: 'assistant', text: NET_ERR_TEXT }]);
     });
   };
 
   const refresh = () => fetchRef.current(subject).then(applyThread);
 
-  return { messages, pending, progressTools, synced, draft, setDraft, send, refresh };
+  return { messages, pending, progressTools, synced, draft, setDraft, send, refresh, notice };
 }

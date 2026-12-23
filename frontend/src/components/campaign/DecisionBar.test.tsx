@@ -194,7 +194,7 @@ describe('Acknowledge the remaining alerts', () => {
     vi.mocked(acknowledgeCampaign).mockReset();
     mountRest(closedWith(true), { demo: true });
     fireEvent.click(await screen.findByTestId('campaign-acknowledge-rest'));
-    expect(screen.getByRole('alert')).toHaveTextContent(DEMO_ACTION_NOTE);
+    expect(screen.getByTestId('demo-refusal')).toHaveTextContent(DEMO_ACTION_NOTE);
     expect(acknowledgeCampaign).not.toHaveBeenCalled();
   });
 });
@@ -268,7 +268,7 @@ describe('DecisionBar', () => {
     mount(CAMPAIGN_CLOSED, { demo: true });
     fireEvent.click(screen.getByRole('button', { name: 'Open again' }));
     fireEvent.click(within(screen.getByTestId('campaign-reopen-confirm')).getByRole('button', { name: 'Open again' }));
-    expect(screen.getByRole('alert')).toHaveTextContent(DEMO_ACTION_NOTE);
+    expect(screen.getByTestId('demo-refusal')).toHaveTextContent(DEMO_ACTION_NOTE);
     expect(reopenCampaign).not.toHaveBeenCalled();
   });
 
@@ -361,7 +361,7 @@ describe('DecisionBar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
     fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Done.' } });
     fireEvent.click(within(screen.getByTestId('campaign-revoke-confirm')).getByRole('button', { name: 'Revoke' }));
-    expect(screen.getByRole('alert')).toHaveTextContent(DEMO_ACTION_NOTE);
+    expect(screen.getByTestId('demo-refusal')).toHaveTextContent(DEMO_ACTION_NOTE);
     expect(revokeCampaignAuthorization).not.toHaveBeenCalled();
   });
 
@@ -527,7 +527,7 @@ describe('The case of a campaign', () => {
     mount(CAMPAIGN_CASE_PENDING, { demo: true });
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     fireEvent.click(within(screen.getByTestId('campaign-case-retry-confirm')).getByRole('button', { name: 'Try again' }));
-    expect(screen.getByRole('alert')).toHaveTextContent(DEMO_ACTION_NOTE);
+    expect(screen.getByTestId('demo-refusal')).toHaveTextContent(DEMO_ACTION_NOTE);
     expect(retryCampaignCase).not.toHaveBeenCalled();
   });
 
@@ -536,11 +536,42 @@ describe('The case of a campaign', () => {
     const bar = screen.getByTestId('campaign-decision');
     expect(bar).toHaveAttribute('data-state', 'waits');
     expect(within(bar).getByTestId('campaign-case-failed')).toHaveTextContent(
-      'Security Onion refused the case. soc-ai holds no case for this campaign. Reason: Security Onion answered 503.',
+      'soc-ai holds no case for this campaign. Security Onion answered 503.',
     );
     fireEvent.click(within(bar).getByRole('button', { name: 'Open one case' }));
     expect(onCaseRequest).toHaveBeenCalledTimes(1);
     expect(banned(bar)).toEqual([]);
+  });
+
+  // Review and walk 2026-12-13: the bar opened with "Security Onion refused
+  // the case." for each failed case. After an audit stop that head was false,
+  // and the reason after it said "Nothing changed in Security Onion." After a
+  // 4xx the bar stated the refusal twice in two wordings. The bar now states
+  // what soc-ai holds, then the answer that the analyst read on the press.
+  const failedWith = (failure: string): CampaignDetail => ({
+    ...CAMPAIGN_CASE_FAILED,
+    case: { ...CAMPAIGN_CASE_FAILED.case!, failure },
+  });
+
+  it('states a case that Security Onion did not open once, with the step of the card', () => {
+    mount(failedWith('Security Onion did not open the case. Try to open the case again.'));
+    const failed = screen.getByTestId('campaign-case-failed');
+    expect(failed.textContent).toBe(
+      'soc-ai holds no case for this campaign. Security Onion did not open the case. Try to open the case again.',
+    );
+    expect(failed.textContent).not.toMatch(/refused/);
+  });
+
+  it('claims no refusal of Security Onion after an audit stop', () => {
+    const stopped =
+      'soc-ai could not write the audit record of this action, so it stopped the action. ' +
+      'Nothing changed in Security Onion. The grid refused the audit record. ' +
+      'Check the Audit trail row on the Status page. Then run soc-ai doctor on the soc-ai host.';
+    mount(failedWith(stopped));
+    const failed = screen.getByTestId('campaign-case-failed');
+    expect(failed.textContent).toBe(`soc-ai holds no case for this campaign. ${stopped}`);
+    // NEGATIVE CONTROL: no sentence says that Security Onion refused the case.
+    expect(failed.textContent).not.toMatch(/Security Onion refused/);
   });
 
   it('states no refusal for a campaign with no case', () => {

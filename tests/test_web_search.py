@@ -79,7 +79,10 @@ async def test_privacy_guard_refuses_internal_ip() -> None:
         r = await web_search("what is 10.4.4.4 doing", settings=_settings())
     assert r["ok"] is False
     assert "internal" in r["error"].lower()
-    assert "10.4.4.4" in r["error"]
+    # soc-ai removed the address; no external indicator was left (finding P7
+    # of review 3). The refusal does not repeat the address.
+    assert r["removed"] == 1
+    assert "10.4.4.4" not in r["error"]
     assert calls["n"] == 0  # never reached the network
 
 

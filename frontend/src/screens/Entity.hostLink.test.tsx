@@ -79,6 +79,43 @@ describe('Entity: a value a machine holds', () => {
     );
   });
 
+  // Dogfood 2026-12-15: the move to the machine page dropped the window.
+  // /entity/10.1.10.40?range=30d opened the machine page at 24 hours.
+  it('keeps the window of the page on the move to the machine page', async () => {
+    vi.mocked(resolveMachine).mockResolvedValue({
+      key: 'agent:ea2d',
+      primary_ip: '192.0.2.129',
+      matched: 'address',
+    });
+    mount('/entity/192.0.2.130?range=7d');
+    expect((await screen.findByTestId('here')).textContent).toBe(
+      '/hosts/agent%3Aea2d?range=7d&address=192.0.2.130',
+    );
+  });
+
+  it('keeps a custom window on the move to the machine page', async () => {
+    vi.mocked(resolveMachine).mockResolvedValue({
+      key: 'agent:ea2d',
+      primary_ip: '192.0.2.129',
+      matched: 'name',
+    });
+    mount('/entity/files01?range=custom&from=2026-12-01T00:00:00.000Z&to=2026-12-02T00:00:00.000Z&q=x');
+    expect((await screen.findByTestId('here')).textContent).toBe(
+      '/hosts/agent%3Aea2d?range=custom&from=2026-12-01T00%3A00%3A00.000Z&to=2026-12-02T00%3A00%3A00.000Z',
+    );
+  });
+
+  it('keeps the window on the link to the machine', async () => {
+    vi.mocked(resolveMachine).mockResolvedValue({
+      key: 'agent:ea2d',
+      primary_ip: '192.0.2.129',
+      matched: 'name',
+    });
+    mount('/entity/files01?view=entity&range=7d');
+    const link = await screen.findByTestId('entity-host-link');
+    expect(link.getAttribute('href')).toBe('/hosts/agent%3Aea2d?range=7d');
+  });
+
   it('keeps the entity page with view=entity, and links the machine', async () => {
     vi.mocked(resolveMachine).mockResolvedValue({
       key: 'agent:ea2d',
@@ -105,7 +142,7 @@ describe('Entity: a value a machine holds', () => {
       'backup is a user account.',
     );
     expect(resolveMachine).not.toHaveBeenCalled();
-    expect(getEntity).toHaveBeenCalledWith('backup', 'user');
+    expect(getEntity).toHaveBeenCalledWith('backup', 'user', expect.objectContaining({ since: expect.any(String) }));
     expect(screen.queryByTestId('here')).toBeNull();
   });
 

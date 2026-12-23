@@ -25,7 +25,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 BASELINE_PATH = REPO_ROOT / "tests" / "prose_style_baseline.json"
 DASHES = re.compile("[—–]")
 
-PROSE_FILES = ("README.md", "CONTRIBUTING.md", "CHANGELOG.md", ".env.example", "setup.conf.example")
+PROSE_FILES = (
+    "README.md",
+    "CONTRIBUTING.md",
+    "CHANGELOG.md",
+    ".env.example",
+    "setup.conf.example",
+    "scripts/testbed/README.md",
+)
 PROSE_GLOBS = ("docs/**/*.md",)
 FRONTEND_GLOB = "frontend/src/**/*.ts*"
 BACKEND_GLOB = "soc_ai/**/*.py"
@@ -108,7 +115,8 @@ def test_no_prose_surface_gains_a_dash() -> None:
 # or external. The target is zero, so this check has no baseline.
 #
 # Scope: the published docs (the publish allowlist of
-# scripts/build-public-mirror.sh, README, CONTRIBUTING), the Unreleased
+# scripts/build-public-mirror.sh, README, CONTRIBUTING), the guide of the
+# test harness, the Unreleased
 # section of the changelog, the two example config files, the analytic
 # catalog that the model and the analyst read, the demo fixture file, the
 # console source outside comments and tests, and the backend string literals.
@@ -119,7 +127,13 @@ def test_no_prose_surface_gains_a_dash() -> None:
 RETIRED_WORD = re.compile(r"(?<![\w/-])estates?(?![\w])", re.IGNORECASE)
 CODE_SPAN = re.compile(r"`[^`\n]*`")
 MIRROR_SCRIPT = REPO_ROOT / "scripts" / "build-public-mirror.sh"
-RETIRED_WORD_FILES = ("README.md", "CONTRIBUTING.md", ".env.example", "setup.conf.example")
+RETIRED_WORD_FILES = (
+    "README.md",
+    "CONTRIBUTING.md",
+    ".env.example",
+    "setup.conf.example",
+    "scripts/testbed/README.md",
+)
 RETIRED_WORD_GLOBS = ("soc_ai/hunting/catalog/*.yaml", "soc_ai/demo/fixtures.json")
 
 

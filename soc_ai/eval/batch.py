@@ -538,9 +538,8 @@ async def run_batch(  # noqa: PLR0912, PLR0915 - one place that wires the whole 
     """
     if not settings.litellm_api_key:
         raise RuntimeError(
-            "LITELLM_API_KEY not set; can't run batch (the per-alert "
-            "oracle call would 401 against the gateway). Set it in "
-            "/opt/soc-ai/.env."
+            "LITELLM_API_KEY is not set. The gateway refuses each call of the model "
+            "with no key. Set the key in /opt/soc-ai/.env."
         )
 
     batch_dir = cfg.out_dir if cfg.resume and cfg.out_dir.exists() else _new_batch_dir(cfg.out_dir)

@@ -59,7 +59,9 @@ def test_the_inventory_header_names_host_logs_and_osquery() -> None:
 def test_the_primer_resolves_a_hosts_coverage_in_both_flavors() -> None:
     for flavor in ("triage", "hunt"):
         primer = oql_primer_block(flavor)
-        assert "host.name:<name> | groupby event.dataset" in primer, flavor
+        # The example names a host. Each fenced example of the primer must
+        # parse (tests/test_oql_primer_examples.py), and "<name>" does not.
+        assert "host.name:workstation-01 | groupby event.dataset" in primer, flavor
         assert _RULE in primer, flavor
 
 

@@ -369,10 +369,9 @@ def test_an_inherited_false_positive_never_acks_a_sibling_an_earlier_run_called_
     with patch.object(inv_svc, "earlier_true_positive_runs", _spy):
         write, status = _fan_out(settings_kratos, maker, source, ["ev-held", "ev-one", "ev-two"])
 
-    assert [c.args[1] for c in write.await_args_list] == [
-        {"alert_id": "ev-one"},
-        {"alert_id": "ev-two"},
-    ]
+    # The writes target the alerts. Round 2 adds the time of each alert.
+    assert [c.args[1]["alert_id"] for c in write.await_args_list] == ["ev-one", "ev-two"]
+    assert all(set(c.args[1]) <= {"alert_id", "alert_time"} for c in write.await_args_list)
     assert status.inherited_acked == 2
     assert status.inherited_refused == {"earlier_true_positive": 1}
     assert len(calls) == 1

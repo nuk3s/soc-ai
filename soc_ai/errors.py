@@ -34,6 +34,19 @@ class SoNotFoundError(SoApiError):
     """A requested SO resource (alert, case, detection) does not exist."""
 
 
+class SoWriteRefusedError(SocAiError):
+    """A read-only context tried to write to Security Onion. No request went out.
+
+    Not a :class:`SoApiError`: Security Onion never saw the write, so no caller
+    may report it as an answer of the grid.
+    """
+
+    def __init__(self, method: str, url: str) -> None:
+        super().__init__(
+            f"This context cannot write to Security Onion. soc-ai did not send {method} {url}."
+        )
+
+
 class OqlValidationError(SocAiError):
     """The OQL parser/validator rejected a query before it reached Elasticsearch.
 
@@ -52,6 +65,16 @@ class TimeBoundError(OqlValidationError):
     A subclass so every caller that already turns an OQL refusal into a 400
     keeps doing so; the API answers it with reason ``bad_time`` because the
     query itself was fine.
+    """
+
+
+class TimeRangeError(TimeBoundError):
+    """An absolute time bound is ISO 8601, and it names a time out of range.
+
+    The API answers it with 422 and reason ``bad_time``. The text is a time,
+    and the time is out of range, so the status is the status of a value out
+    of range. Such a bound passed an end of the calendar once the route made
+    it UTC, and the route answered 500 (review 2026-12-12, round 4).
     """
 
 

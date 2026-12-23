@@ -145,7 +145,7 @@ describe('Operate escalation-ledger panel', () => {
     // Two sentences: what is not there, and what that means. The settling
     // window used to follow them and was machinery the reader never asked for.
     expect(await screen.findByText(/nothing is waiting/i)).toBeInTheDocument();
-    expect(screen.getByText(/all escalations have an answer/i)).toBeInTheDocument();
+    expect(screen.getByText(/all escalations of the last 30 days have an answer/i)).toBeInTheDocument();
     expect(screen.queryByText(/last 15 minutes/i)).toBeNull();
   });
 
@@ -155,7 +155,7 @@ describe('Operate escalation-ledger panel', () => {
     // The distinction the whole panel exists for, applied to the panel itself:
     // an absence must not be reported as an all-clear.
     expect(await screen.findByText(/could not read the escalation ledger/i)).toBeInTheDocument();
-    expect(screen.queryByText(/all escalations have an answer/i)).toBeNull();
+    expect(screen.queryByText(/all escalations of the last 30 days have an answer/i)).toBeNull();
   });
 });
 

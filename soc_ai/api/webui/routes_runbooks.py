@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from soc_ai.api.bounds import StoreInt
 from soc_ai.api.security import identify_caller
 from soc_ai.api.webui._shared import (
     _iso_utc,
@@ -230,7 +231,7 @@ async def install_starter_pack(request: Request) -> StarterPackOut:
     response_model=RunbookOut,
     dependencies=[Depends(require_admin_api)],
 )
-async def update_runbook(request: Request, runbook_id: int, body: RunbookPatch) -> RunbookOut:
+async def update_runbook(request: Request, runbook_id: StoreInt, body: RunbookPatch) -> RunbookOut:
     """Update a runbook's fields. 404 if it doesn't exist."""
     rag_model = _rag_model(request.app.state.settings)
     embed_models: dict[int, str] = {}
@@ -265,7 +266,7 @@ async def update_runbook(request: Request, runbook_id: int, body: RunbookPatch) 
     "/runbooks/{runbook_id}",
     dependencies=[Depends(require_admin_api)],
 )
-async def delete_runbook(request: Request, runbook_id: int) -> dict[str, bool]:
+async def delete_runbook(request: Request, runbook_id: StoreInt) -> dict[str, bool]:
     """Delete a runbook. 404 if it doesn't exist."""
     async with request.app.state.db_sessionmaker() as db:
         ok = await runbooks_svc.delete(db, runbook_id)
@@ -408,7 +409,7 @@ async def promote_runbook(request: Request, body: PromoteIn) -> RunbookOut:
     response_model=RunbookOut,
     dependencies=[Depends(require_admin_api)],
 )
-async def approve_runbook(request: Request, runbook_id: int) -> RunbookOut:
+async def approve_runbook(request: Request, runbook_id: StoreInt) -> RunbookOut:
     """Approve a draft: flip ``draft=False`` and embed it (tier on, fail-soft).
 
     THE single gate where a promotion draft becomes retrievable — the store's

@@ -7,12 +7,15 @@
 // asynchronously (loading / empty / error states) and never import ./mock.
 // ---------------------------------------------------------------------------
 
+import { noteFailedCall } from './lastError';
 import { hadSession, markSignedOut } from './loginReason';
 import { wireBound } from './timeRange';
 import type { ToursState } from '../tours/types';
+import type { WriteCause } from './writeWords';
 import type {
   AboutInfo,
   AdminUser,
+  ArchivedState,
   AlertEvent,
   AlertGroup,
   AlertSibling,
@@ -71,6 +74,7 @@ import type {
   SavedViewScreen,
   SigmaDraft,
   SortDir,
+  SweepHealth,
   StartBacktestOpts,
   TriageState,
   UpdateCheckResult,
@@ -80,12 +84,19 @@ import type {
 
 /** JSON-body POST helper. */
 function post<T>(path: string, body?: unknown, opts?: RequestOpts): Promise<T> {
-  return request<T>(path, {
+  const { healthAfter, ...rest } = opts ?? {};
+  const answer = request<T>(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
-    ...opts,
+    ...rest,
   });
+  // A refused write opens the record of refused writes on the server, and a
+  // landed write closes it. The header pill kept "connected" beside a red
+  // card for up to its 60 s poll (walk 2026-12-13, state 4b). The derived
+  // promise settles on both paths, so a failed write raises no second error.
+  if (healthAfter) void answer.then(emitHealthChanged, emitHealthChanged);
+  return answer;
 }
 
 /** JSON-body PUT helper. */
@@ -110,6 +121,50 @@ function del<T>(path: string, opts?: RequestOpts): Promise<T> {
 // cookie flows; a VITE_API_TOKEN bearer is used in cross-origin dev.
 // ---------------------------------------------------------------------------
 const API_BASE = '/api/v1';
+
+/**
+ * The optional trailing argument of a list getter (decision 45 of the bulk
+ * plan): the page window and the Archived view. `since` and `until` are ISO
+ * times with a zone. `archived: 'only'` asks for the archived records. A
+ * getter with no options sends the same request as before.
+ */
+export interface ListWindowOpts {
+  since?: string;
+  until?: string;
+  /** The hold reasons or groups of the rule section of Needs you. A reason
+   *  keeps the rule items only. Each value is one `reason` param. */
+  reason?: string[];
+  /** The item types of Needs you. Each value is one `type` param. */
+  type?: string[];
+  /** A page of the list: at most `limit` items from `offset`. */
+  limit?: number;
+  offset?: number;
+  archived?: 'only';
+}
+
+/** `path` with the window and archive params of `opts`. A param of `opts`
+ *  replaces a param of the same name that the path holds. */
+export function withListWindow(path: string, opts?: ListWindowOpts): string {
+  if (!opts) return path;
+  const at = path.indexOf('?');
+  const base = at < 0 ? path : path.slice(0, at);
+  const p = new URLSearchParams(at < 0 ? '' : path.slice(at + 1));
+  if (opts.since) p.set('since', opts.since);
+  if (opts.until) p.set('until', opts.until);
+  if (opts.reason?.length) {
+    p.delete('reason');
+    for (const r of opts.reason) p.append('reason', r);
+  }
+  if (opts.type?.length) {
+    p.delete('type');
+    for (const t of opts.type) p.append('type', t);
+  }
+  if (opts.limit != null) p.set('limit', String(opts.limit));
+  if (opts.offset) p.set('offset', String(opts.offset));
+  if (opts.archived) p.set('archived', opts.archived);
+  const qs = p.toString();
+  return qs ? `${base}?${qs}` : base;
+}
 
 /** Where the analyst was when their session expired — login reads this to
  *  return them to their deep link instead of always landing on the dashboard.
@@ -301,6 +356,29 @@ interface RequestOpts {
   /** The sentence after "The request did not return in N s." on an abort. */
   timeoutNote?: string;
   skipLoginRedirect?: boolean;
+  /** A write to Security Onion: its answer tells the health readers to read
+   *  again (emitHealthChanged). Only post() reads it. */
+  healthAfter?: boolean;
+  /** Reads the headers of a successful answer. */
+  onHeaders?: (headers: Headers) => void;
+  /** False for a read that the help menu makes for itself. Its failure must not
+   *  replace the last error that "Copy test report" states (lib/lastError.ts). */
+  noteFailure?: boolean;
+}
+
+/** One call below /api/v1 that request() does not make. It notes a failure for
+ *  "Copy test report" and leaves the answer to the caller. */
+async function directFetch(path: string, init: RequestInit): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetch(API_BASE + path, { credentials: 'include', ...init });
+  } catch (e) {
+    const timedOut = e instanceof DOMException && e.name === 'TimeoutError';
+    noteFailedCall(init.method, path, null, timedOut ? 'client_timeout' : 'network_error');
+    throw e;
+  }
+  if (!res.ok) noteFailedCall(init.method, path, res.status);
+  return res;
 }
 
 async function request<T>(path: string, init?: RequestInit & RequestOpts): Promise<T> {
@@ -310,6 +388,9 @@ async function request<T>(path: string, init?: RequestInit & RequestOpts): Promi
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const timeoutMs = init?.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const note = (status: number | null, code?: string) => {
+    if (init?.noteFailure !== false) noteFailedCall(init?.method, path, status, code);
+  };
   let res: Response;
   try {
     res = await fetch(API_BASE + path, {
@@ -320,12 +401,15 @@ async function request<T>(path: string, init?: RequestInit & RequestOpts): Promi
     });
   } catch (e) {
     if (e instanceof DOMException && e.name === 'TimeoutError') {
+      note(null, 'client_timeout');
       throw new RequestTimeoutError(timeoutMs, init?.timeoutNote);
     }
+    note(null, 'network_error');
     throw new Error('Network error. Check that the soc-ai API is reachable.');
   }
 
   if (res.status === 401 && !init?.skipLoginRedirect) {
+    note(401);
     // Not authenticated / session expired — hand off to the login page,
     // preserving the analyst's current deep link (see redirectToLogin).
     // Opted-out callers fall through to the ApiError below instead, so they
@@ -360,8 +444,12 @@ async function request<T>(path: string, init?: RequestInit & RequestOpts): Promi
     } catch {
       /* non-JSON error body — keep the status line */
     }
+    // A caller that opts out of the login page takes a 401 as an answer and
+    // shows no error (saved views with sign-in off), so the 401 is no error.
+    if (res.status !== 401) note(res.status, reason);
     throw new ApiError(detail, res.status, reason);
   }
+  init?.onHeaders?.(res.headers);
   return (await res.json()) as T;
 }
 
@@ -665,6 +753,8 @@ export interface CampaignPartyBrief {
 
 /** One row of `GET /campaigns`. */
 export interface CampaignRow {
+  /** The archive state. Null for a live record. Absent on an older server. */
+  archived?: ArchivedState | null;
   id: number;
   title: string;
   status: CampaignStatus;
@@ -839,7 +929,9 @@ export type CampaignChangeType =
 /** The state of the Security Onion case of a campaign. `open`: Security
  *  Onion holds the case. `pending`: soc-ai asked for the case and could not
  *  read the answer, so the request stays open until "Try again". `failed`:
- *  Security Onion refused the case, and the campaign holds no decision. */
+ *  the press opened no case that soc-ai holds, and the campaign holds no
+ *  decision. The cause is a refusal of Security Onion, an audit stop or a
+ *  press that an analyst cleared. */
 export type CampaignCaseState = 'open' | 'pending' | 'failed';
 
 /** The one Security Onion case of a campaign, on `GET /campaigns/{id}`. A
@@ -856,7 +948,7 @@ export interface CampaignCase {
   /** The comments that soc-ai added to the case after a change. */
   comments?: number | null;
   state: CampaignCaseState;
-  /** Why Security Onion refused the case. */
+  /** Why the press opened no case: the answer that the analyst read on the press. */
   failure?: string | null;
 }
 
@@ -878,7 +970,9 @@ export interface CampaignCaseScope {
 /** Why a campaign opened again: a later event, a higher stage, a machine
  *  that the close did not cover, an analyst, or the revoke of the
  *  authorization. */
-export type CampaignReopenCause = 'activity' | 'stage' | 'party' | 'analyst' | 'revoked';
+/** Why a campaign opened again. `undo`: the Undo of a bulk Dismiss ended the
+ *  close of the press, and the campaign reads as before the press. */
+export type CampaignReopenCause = 'activity' | 'stage' | 'party' | 'analyst' | 'revoked' | 'undo';
 
 /** Why an investigation is outside the authorization of its campaign. `source`:
  *  its source is not a listed machine. `target`: its target is not a listed
@@ -1046,8 +1140,8 @@ export interface CampaignChangeDetail {
   names?: string[];
   /** `decided`: the decision, its reason and the analyst. */
   decision?: CampaignDecisionType;
-  /** `decided`: the reason of a close. `case_failed`: why Security Onion
-   *  refused the case, in words. */
+  /** `decided`: the reason of a close. `case_failed`: why the press
+   *  opened no case, in the words that the analyst read on the press. */
   reason?: CampaignCloseReason | (string & {}) | null;
   /** `decided` and `reopened` by an analyst. `case`: the analyst who opened it. */
   by?: string | null;
@@ -1061,6 +1155,10 @@ export interface CampaignChangeDetail {
   acknowledge?: boolean;
   /** `reopened`: why. */
   cause?: CampaignReopenCause;
+  /** `reopened` with the cause `undo`: the bulk press that the Undo
+   *  reversed, and the id of the `decided` change of its close. */
+  pressId?: number;
+  undoes?: number;
   /** `acknowledged`: the alerts that soc-ai acknowledged, and the ones it
    *  could not. `case`: the alerts that soc-ai attached to the case. */
   alerts?: number;
@@ -1087,6 +1185,10 @@ export interface CampaignChange {
   type: CampaignChangeType;
   at: string;
   detail: CampaignChangeDetail;
+  /** True on both changes of an undone pair: the close of a bulk Dismiss and
+   *  the reopen of its Undo. No wait time and no reason counts them. An
+   *  older server sends no field. */
+  undone?: boolean;
 }
 
 /** `GET /campaigns/{id}/close-scope`: the alert events that a close would
@@ -1136,10 +1238,14 @@ export interface InvestigationCampaign {
   /** When the analyst made the decision in force, ISO-8601 UTC. Null with no
    *  decision. An earlier server sends none. */
   decidedAt?: string | null;
-  /** True when the campaign page lists the investigation as activity beyond
-   *  the authorization. Only the investigation payload sends it, with the
-   *  reason and the machine behind the reason. */
+  /** True when the authorization of the campaign does not cover the
+   *  investigation. Each list row sends it for the chip (final review F6).
+   *  The investigation payload sends the answer of the campaign page, with
+   *  the reason and the machine behind the reason. */
   beyondAuthorization?: boolean;
+  /** True while an investigation beyond the authorization waits on the
+   *  analyst: the rule of the campaign page. */
+  beyondWaits?: boolean;
   beyondWhy?: CampaignBeyondWhy | null;
   beyondMachine?: CampaignBeyondMachine | null;
 }
@@ -1353,6 +1459,8 @@ export type CampaignRuleVerdict = 'true_positive' | 'false_positive' | 'needs_mo
 /** The alert events of one rule between two machines. */
 export interface CampaignRuleEvents {
   name: string;
+  /** The grid field that names the rule: a Zeek notice has no `rule.name`. */
+  nameField?: 'rule.name' | 'notice.note';
   alerts: number;
   firstAt: string;
   lastAt: string;
@@ -1424,6 +1532,8 @@ export interface CampaignEvents {
 
 /** `GET /campaigns/{id}`. A merged or a withdrawn campaign has empty lists. */
 export interface CampaignDetail {
+  /** The archive state. Null for a live record. Absent on an older server. */
+  archived?: ArchivedState | null;
   graph: { edges: CampaignEdge[] };
   id: number;
   title: string;
@@ -1486,8 +1596,8 @@ export interface CampaignDetail {
 }
 
 /** The active campaigns. */
-export function getCampaigns(): Promise<CampaignList> {
-  return request<CampaignList>('/campaigns');
+export function getCampaigns(opts?: ListWindowOpts): Promise<CampaignList> {
+  return request<CampaignList>(withListWindow('/campaigns', opts));
 }
 
 /** One campaign. An unknown id answers 404 with `campaign_not_found`. */
@@ -1560,7 +1670,7 @@ export function getCampaignCaseScope(id: number): Promise<CampaignCaseScope> {
  *  campaign after the write. A campaign that holds a case already gets no
  *  second one. */
 export function openCampaignCase(id: number, body: { note: string }): Promise<CampaignDetail> {
-  return post<CampaignDetail>(`/campaigns/${id}/case`, body).then((answer) => {
+  return post<CampaignDetail>(`/campaigns/${id}/case`, body, { healthAfter: true }).then((answer) => {
     // A case takes the campaign out of the needs-you count.
     emitNeedsYouChanged();
     return answer;
@@ -1732,7 +1842,10 @@ export interface InvestigationListQuery {
 }
 
 /** One filtered, counted, paged slice of the investigations list. */
-export function listInvestigations(q: InvestigationListQuery = {}): Promise<InvestigationList> {
+export function listInvestigations(
+  q: InvestigationListQuery = {},
+  opts?: ListWindowOpts,
+): Promise<InvestigationList> {
   const p = new URLSearchParams();
   if (q.since) p.set('since', q.since);
   if (q.until) p.set('until', q.until);
@@ -1753,7 +1866,7 @@ export function listInvestigations(q: InvestigationListQuery = {}): Promise<Inve
   if (q.tpParts) p.set('tp_parts', 'true');
   if (q.sort) p.set('sort', q.sort);
   const qs = p.toString();
-  return request<InvestigationList>(`/investigations${qs ? `?${qs}` : ''}`);
+  return request<InvestigationList>(withListWindow(`/investigations${qs ? `?${qs}` : ''}`, opts));
 }
 
 /** The newest rows, unfiltered (first page) — for the two consumers that want a
@@ -1776,8 +1889,7 @@ export function getInvestigation(idOrGroupId: string): Promise<Investigation> {
 
 /** Download the audit-grade decision record (JSON with a sha256 integrity checksum). */
 export async function downloadInvestigationExport(invId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/investigations/${encodeURIComponent(invId)}/export`, {
-    credentials: 'include',
+  const res = await directFetch(`/investigations/${encodeURIComponent(invId)}/export`, {
     signal: AbortSignal.timeout(60_000),
     headers: { Accept: 'application/json' },
   });
@@ -1810,13 +1922,13 @@ export interface HuntsQuery {
   kind?: HuntKind | 'campaign';
 }
 
-export function getHunts(query: HuntsQuery = {}): Promise<HuntRow[]> {
+export function getHunts(query: HuntsQuery = {}, opts?: ListWindowOpts): Promise<HuntRow[]> {
   const p = new URLSearchParams();
   if (query.since) p.set('since', query.since);
   if (query.until) p.set('until', query.until);
   if (query.kind) p.set('kind', query.kind);
   const qs = p.toString();
-  return request<HuntRow[]>('/hunts' + (qs ? `?${qs}` : ''));
+  return request<HuntRow[]>(withListWindow('/hunts' + (qs ? `?${qs}` : ''), opts));
 }
 
 /** The rows GET /hunts answers when the caller names no limit. */
@@ -1919,9 +2031,13 @@ export function draftInvestigationDetection(invId: string): Promise<SigmaDraft> 
  * unknown entity resolves with an empty timeline (200), not an error.
  * ``value`` may contain dots (IPs) — encoded so the path param captures it whole.
  */
-export function getEntity(value: string, type?: string | null): Promise<EntityDetail> {
+export function getEntity(
+  value: string,
+  type?: string | null,
+  opts?: ListWindowOpts,
+): Promise<EntityDetail> {
   const hint = type ? `?type=${encodeURIComponent(type)}` : '';
-  return request<EntityDetail>(`/entity/${encodeURIComponent(value)}${hint}`);
+  return request<EntityDetail>(withListWindow(`/entity/${encodeURIComponent(value)}${hint}`, opts));
 }
 
 /** The palette's server half: users, domains, addresses no machine holds,
@@ -2012,6 +2128,11 @@ export interface HuntChatMessage {
   role: 'user' | 'assistant';
   text: string;
   tools?: string | null;
+  /** The cards of a chat action in the answer. `token` only for the
+   *  operator who asked. Absent on an older server. */
+  actions?: { id: number; token?: string }[] | null;
+  /** The console list of the last list that the answer read. */
+  consoleHref?: string | null;
 }
 
 export interface HuntChatThread {
@@ -2214,6 +2335,11 @@ export interface EgressPolicy {
   destinations: EgressDestination[];
   /** True iff EVERY destination is disabled — "zero egress" is inspectable. */
   zero_egress: boolean;
+  /** The host of the model gateway. The investigation model gets each
+   * investigation there. Absent on an older backend. */
+  gateway_host?: string;
+  /** True when the gateway host is on this network by its address. */
+  gateway_local?: boolean;
 }
 
 /** Every possible egress destination, its enable state + redaction posture, and
@@ -2558,8 +2684,7 @@ export async function getAnalystRedactionPreview(
   const token = import.meta.env.VITE_API_TOKEN as string | undefined;
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`${API_BASE}/analyst/redaction-preview/${encodeURIComponent(invId)}`, {
-    credentials: 'include',
+  const res = await directFetch(`/analyst/redaction-preview/${encodeURIComponent(invId)}`, {
     headers,
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
@@ -3010,13 +3135,28 @@ export interface NotificationQuery {
   after?: string | null;
 }
 
-export function getNotifications(query: NotificationQuery = {}): Promise<Notification[]> {
+/** The rows of GET /notifications. `more` is true when the server states
+ *  that a cap of one source or the limit cut a row (`X-Notifications-More`).
+ *  An older server sends no header. */
+export type NotificationList = Notification[] & { more?: boolean };
+
+export async function getNotifications(
+  query: NotificationQuery = {},
+  opts?: ListWindowOpts,
+): Promise<NotificationList> {
   const params = new URLSearchParams();
   if (query.limit !== undefined) params.set('limit', String(query.limit));
   if (query.eventsOnly) params.set('events_only', 'true');
   if (query.after) params.set('after', query.after);
   const qs = params.toString();
-  return request<Notification[]>(qs ? `/notifications?${qs}` : '/notifications');
+  let more = false;
+  const rows = await request<Notification[]>(withListWindow(qs ? `/notifications?${qs}` : '/notifications', opts), {
+    onHeaders: (headers) => {
+      // A stand-in answer of a test can carry no headers.
+      more = headers?.get('X-Notifications-More') === '1';
+    },
+  });
+  return Object.assign(rows, { more });
 }
 
 export interface HealthComponent {
@@ -3025,6 +3165,9 @@ export interface HealthComponent {
   /** Which failure, when `ok` is false: 'partial' | 'overloaded' | 'timeout' |
    *  'refused'. Absent means the probe did not classify it. */
   kind?: string;
+  /** The audit leg only: the value of audit_fail_closed. Absent on an older
+   *  server and on the other legs. */
+  fail_closed?: boolean;
 }
 export interface Health {
   es: HealthComponent;
@@ -3034,10 +3177,18 @@ export interface Health {
    *  build degrades to "not reported" instead of throwing on `.ok`. */
   so?: HealthComponent | null;
   pcap?: HealthComponent | null;
+  /** The audit writes of the server, from its own record. `kind` is
+   *  'failing' when the latest write failed, 'fallback' while the records go
+   *  to an older index, 'recovered' after a recent failure, and 'unknown'
+   *  before the first write when soc-ai cannot read the facts of the grid.
+   *  Under
+   *  fail-closed a failing leg stops each acknowledge, escalation and
+   *  comment. Absent on an older build. */
+  audit?: HealthComponent | null;
 }
 
-/** Live upstream status (ES / model gateway / Security Onion API / PCAP) for
- *  the header indicator. */
+/** Live upstream status (ES / model gateway / Security Onion API / PCAP) and
+ *  the audit writes, for the header indicator. */
 export function getHealth(): Promise<Health> {
   return request<Health>('/health');
 }
@@ -3092,9 +3243,9 @@ export function invalidateSessionProbes(): void {
 /** Build metadata (version, repo, license) plus the feature flags a screen needs
  *  before it renders — see `AboutInfo`, which is the whole contract. Cached for
  *  the session; a config apply invalidates it (see `invalidateSessionProbes`). */
-export function getAbout(): Promise<AboutInfo> {
+export function getAbout(opts?: Pick<RequestOpts, 'noteFailure'>): Promise<AboutInfo> {
   if (aboutPromise === null) {
-    const p: Promise<AboutInfo> = request<AboutInfo>('/about').catch((e: unknown) => {
+    const p: Promise<AboutInfo> = request<AboutInfo>('/about', opts).catch((e: unknown) => {
       // Clear only our own entry — an invalidation while this was in flight
       // may already have installed a fresh probe we must not discard.
       if (aboutPromise === p) aboutPromise = null;
@@ -3327,15 +3478,39 @@ export function clearLeadChat(id: string | number): Promise<ChatThread> {
   return del<ChatThread>(`/hunts/leads/${encodeURIComponent(String(id))}/chat`);
 }
 
-/** Apply a validated chat verdict proposal. */
-export function resolveInvestigation(invId: string, messageId: number, token: string): Promise<unknown> {
-  return post(`/investigations/${encodeURIComponent(invId)}/resolve`, { message_id: messageId, token }).then(
-    (answer) => {
-      // A new verdict moves the needs-you count.
-      emitNeedsYouChanged();
-      return answer;
-    },
-  );
+/** Apply a validated chat verdict proposal. `seen` is the `verdictState` of
+ *  the card that the operator read: the server refuses the press with 409
+ *  `card_changed` when the investigation changed after that read. */
+export function resolveInvestigation(
+  invId: string,
+  messageId: number,
+  token: string,
+  seen?: string,
+): Promise<unknown> {
+  const body = seen ? { message_id: messageId, token, seen } : { message_id: messageId, token };
+  return post(`/investigations/${encodeURIComponent(invId)}/resolve`, body).then((answer) => {
+    // A new verdict moves the needs-you count.
+    emitNeedsYouChanged();
+    return answer;
+  });
+}
+
+/** Undo the apply of a chat verdict card: the earlier verdict comes back.
+ *  `token` is the `undoToken` of the card. Only the operator who pressed Apply
+ *  and an admin get it. */
+export function undoResolveInvestigation(
+  invId: string,
+  messageId: number,
+  token: string,
+): Promise<{ ok: boolean; verdict: string | null; undoneBy: string; undoneAt: string }> {
+  return post<{ ok: boolean; verdict: string | null; undoneBy: string; undoneAt: string }>(
+    `/investigations/${encodeURIComponent(invId)}/resolve/undo`,
+    { message_id: messageId, token },
+  ).then((answer) => {
+    // The earlier verdict moves the needs-you count back.
+    emitNeedsYouChanged();
+    return answer;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -3444,8 +3619,13 @@ export interface AuthorizedActivityList {
 
 /** The authorized activity records: the active ones, then the ones that ended
  *  in the last 7 days. */
-export function getAuthorizedActivity(ended = true): Promise<AuthorizedActivityList> {
-  return request<AuthorizedActivityList>(`/authorized-activity${ended ? '' : '?ended=false'}`);
+export function getAuthorizedActivity(
+  ended = true,
+  opts?: ListWindowOpts,
+): Promise<AuthorizedActivityList> {
+  return request<AuthorizedActivityList>(
+    withListWindow(`/authorized-activity${ended ? '' : '?ended=false'}`, opts),
+  );
 }
 
 /** What the run allows, and the count of earlier runs for a choice of rules
@@ -3524,6 +3704,19 @@ export interface ExecuteActionResult {
    *  'alert' for the one alert. A press of the group scope can fall back to
    *  the one alert. Null for every other result. */
   covered?: 'group' | 'alert' | null;
+  /** The cause of the failed writes of a group ack: `audit` or `grid`. Null
+   *  for every other result. An older server sends none. */
+  failed_cause?: WriteCause | null;
+  /** True when the write that stopped a group ack got no answer. An older
+   *  server sends none. */
+  failed_no_answer?: boolean;
+  /** The count of the failed writes of a group ack. A failure of one alert
+   *  names no shared cause, so this count is the fact of a failed write. 0
+   *  for every other result. An older server sends none. */
+  failed?: number;
+  /** The cause on the error of one write that each next write meets too:
+   *  `audit` or `grid`. Null else. An older server sends none. */
+  write_cause?: WriteCause | null;
 }
 
 /** Execute one advisory (report-recommended) write action against Security Onion.
@@ -3540,16 +3733,29 @@ export function executeAction(
   /** A comment only: the case that the card named. The server binds the case
    *  from its own records, and refuses a press when the two differ. */
   caseId?: string | null,
+  /** A group ack only: the count of alerts that the rule button stated. The
+   *  server writes nothing when its plan holds another count, and answers
+   *  409 `ack_count_changed` (review of the bar 2026-12-19, finding 3). */
+  expected?: number | null,
 ): Promise<ExecuteActionResult> {
+  const counted = expected != null;
   return post<ExecuteActionResult>(
     `/investigations/${encodeURIComponent(invId)}/actions/${index}/execute`,
-    scope || retry || caseId
-      ? { ...(scope ? { scope } : {}), ...(retry ? { retry: true } : {}), ...(caseId ? { caseId } : {}) }
+    scope || retry || caseId || counted
+      ? {
+          ...(scope ? { scope } : {}),
+          ...(retry ? { retry: true } : {}),
+          ...(caseId ? { caseId } : {}),
+          ...(counted ? { expected } : {}),
+        }
       : undefined,
     SO_WRITE_OPTS,
   ).then((answer) => {
     // An executed action leaves the pending-action part of the needs-you count.
-    emitNeedsYouChanged();
+    // A failed write changed nothing, and an announce opened the bar "Next
+    // that waits on you" over the error of the card (review 2026-12-12,
+    // round 3, states C and G).
+    if (answer.status === 'executed') emitNeedsYouChanged();
     return answer;
   });
 }
@@ -3577,6 +3783,10 @@ export interface ActionScope {
    *  reads `retrySentence`. */
   retry?: boolean;
   retrySentence?: string | null;
+  /** An ack only: the grid no longer holds the alert. The card offers no
+   *  write, and the server refuses a press with no write. An older server
+   *  sends none. */
+  alertGone?: boolean;
 }
 
 export function getActionScope(invId: string, index: number): Promise<ActionScope> {
@@ -3715,12 +3925,19 @@ export function setUserRole(id: number, role: string): Promise<{ ok: boolean }> 
   });
 }
 
+/** The names of the settings that differ from their default. Names only: the
+ *  answer has no value. Read fresh each time, because a setting can change. Only
+ *  the test report reads it, so its failure is no error of the page. */
+export function getChangedSettings(): Promise<string[]> {
+  return request<{ names: string[] }>('/about/changed-settings', { noteFailure: false }).then((r) => r.names);
+}
+
 /** Return the currently-logged-in user's username, role, and status. Cached for
  *  the session (see `invalidateSessionProbes`); login/logout/status changes
  *  invalidate it. */
-export function getMe(): Promise<Me> {
+export function getMe(opts?: Pick<RequestOpts, 'noteFailure'>): Promise<Me> {
   if (mePromise === null) {
-    const p: Promise<Me> = request<Me>('/me').catch((e: unknown) => {
+    const p: Promise<Me> = request<Me>('/me', opts).catch((e: unknown) => {
       if (mePromise === p) mePromise = null;
       throw e;
     });
@@ -3795,10 +4012,9 @@ export function testConnection(
 /** Whether this server asks for a sign-in. Open, so the sign-in page can read
  *  it before any session exists. Plain fetch: a 401 here must not redirect. */
 export async function getAuthStatus(): Promise<{ auth_required: boolean }> {
-  const res = await fetch(API_BASE + '/auth-status', {
+  const res = await directFetch('/auth-status', {
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     headers: { Accept: 'application/json' },
-    credentials: 'include',
   });
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   return (await res.json()) as { auth_required: boolean };
@@ -3837,6 +4053,12 @@ export interface AutoTriageStatus {
   tool_calls: number;
   // Per-reason breakdown of `skipped` (reason code → count); sums to `skipped`.
   skipped_reasons?: Record<string, number>;
+  /** The alerts of the planned rules that the plan did not read: it reads the
+   *  newest 20 of each rule (review 3, Q11). An older server sends none. */
+  events_not_read?: number;
+  /** The alert pairs that the cap of one sweep left out. The next sweep can
+   *  take them. An older server sends none. */
+  pairs_over_cap?: number;
   /**
    * True when the sweep could not read part (or all) of the grid. The counters
    * cannot express this on their own: a sweep that read NOTHING and a sweep that
@@ -3857,6 +4079,15 @@ export interface AutoTriageStatus {
   alarm_error?: string | null;
   /** The failed runs of the open alarm. 0 when no alarm is open. */
   alarm_failures?: number;
+  /** Why inherited acknowledges were held back in the last batch (reason code to count).
+   *  `ack_paused` counts the alerts that wait while automatic acknowledge is paused. */
+  inherited_refused?: Record<string, number>;
+  /** The start of the pause of automatic acknowledge (ISO). Null when no pause is open. */
+  ack_paused_since?: string | null;
+  /** The time of the next test acknowledge (ISO). Null when no pause is open. */
+  ack_paused_until?: string | null;
+  /** The cause of the pause: `audit` (the audit trail cannot be written) or `grid`. */
+  ack_pause_cause?: string | null;
 }
 
 const _SEV_LADDER = ['critical', 'high', 'medium', 'low'] as const;
@@ -3939,8 +4170,21 @@ export function cancelBacktest(id: string): Promise<Backtest> {
 }
 
 /** The stored backtest runs, newest first, one summary each. */
-export function getBacktestRuns(limit = 20): Promise<{ runs: BacktestRunSummary[] }> {
-  return request<{ runs: BacktestRunSummary[] }>(`/backtests?limit=${limit}`);
+export function getBacktestRuns(
+  limit = 20,
+  opts?: ListWindowOpts,
+): Promise<BacktestRunList> {
+  return request<BacktestRunList>(withListWindow(`/backtests?limit=${limit}`, opts));
+}
+
+/** `GET /backtests`: the newest runs, at most `limit`. `total` counts every
+ *  run of the window, and the window bounds are ISO UTC. Each field after
+ *  `runs` is absent on an older server. */
+export interface BacktestRunList {
+  runs: BacktestRunSummary[];
+  total?: number;
+  window_since?: string | null;
+  window_until?: string | null;
 }
 
 export interface AckGroupResult {
@@ -3955,6 +4199,19 @@ export interface AckGroupResult {
   /** Events in the group this press did not write. `> 0` means another press
    *  has something left to do. */
   remaining?: number;
+  /** The cause of the failed writes: `audit` or `grid`. Null when no write
+   *  failed, or when each failure belongs to its own alert. An older server
+   *  sends none. */
+  failed_cause?: WriteCause | null;
+  /** True when the write that stopped the acknowledge got no answer of
+   *  Security Onion. An older server sends none. */
+  failed_no_answer?: boolean;
+  /** The alerts that got no write after the acknowledge stopped on a cause
+   *  that each next write meets too. An older server sends none. */
+  held_back?: number;
+  /** The writes that Security Onion did not confirm. An older server sends
+   *  none. */
+  unconfirmed?: number;
 }
 
 export interface EscalateGroupResult {
@@ -3979,6 +4236,23 @@ export interface EscalateGroupResult {
    *  not in `escalated`, because the alert is on no case, and each is an empty
    *  case now sitting in the queue for the operator to close or reuse. */
   empty_cases?: string[];
+  /** Cases Security Onion created where the attach of the alert got no
+   *  answer. The attach can still land, so the case is not called empty.
+   *  Each alert is counted in `failed`. Absent from an older server. */
+  unconfirmed_cases?: string[];
+  /** Alerts of this press whose case create got no answer. A case can exist
+   *  for each, with the title `case_title`. Each alert is counted in
+   *  `failed`. Absent from an older server. */
+  unconfirmed_creates?: number;
+  case_title?: string | null;
+  /** Of `unresolved`: alerts that an earlier escalate with no answer holds.
+   *  `held_cases` are the cases that can hold the alert, because the attach
+   *  got no answer. `found_cases` are the open cases that do not hold it.
+   *  `held_titles` are the titles to look for. Absent from an older server. */
+  held?: number;
+  held_cases?: string[];
+  found_cases?: string[];
+  held_titles?: string[];
   remaining?: number;
   /** The cases this press opened, one per distinct case id. `url` is the case
    *  in Security Onion's console, null when the settings name no host. */
@@ -3986,6 +4260,12 @@ export interface EscalateGroupResult {
   /** The cases the already-escalated alerts are on, from soc-ai's own ledger.
    *  A case opened outside soc-ai has no entry. Absent from an older server. */
   existing_cases?: Array<{ id: string; url: string | null }>;
+  /** The cause of the failed writes, as AckGroupResult.failed_cause states it. */
+  failed_cause?: WriteCause | null;
+  /** Alerts whose claim another press held while this press waited, and
+   *  whose press freed the claim or ended with no case id. This press opened
+   *  no case for them, and a new press can. Absent from an older server. */
+  retry_now?: number;
 }
 
 /** One escalate the ledger claimed and never got an answer for. The claim is
@@ -4023,8 +4303,8 @@ export interface StrandedClaims {
 }
 
 /** Escalate claims that never came back with a case id (analyst-readable). */
-export function getStrandedEscalations(): Promise<StrandedClaims> {
-  return request<StrandedClaims>('/escalations/stranded');
+export function getStrandedEscalations(opts?: ListWindowOpts): Promise<StrandedClaims> {
+  return request<StrandedClaims>(withListWindow('/escalations/stranded', opts));
 }
 
 /** The outcome of one claim check. `case_found` and `no_case` settled the
@@ -4082,7 +4362,11 @@ export function assignAlert(
 
 /** Every Security Onion write waits SO_WRITE_TIMEOUT_MS, and its abort says
  *  the change may still land. */
-const SO_WRITE_OPTS: RequestOpts = { timeoutMs: SO_WRITE_TIMEOUT_MS, timeoutNote: WRITE_TIMEOUT_NOTE };
+const SO_WRITE_OPTS: RequestOpts = {
+  timeoutMs: SO_WRITE_TIMEOUT_MS,
+  timeoutNote: WRITE_TIMEOUT_NOTE,
+  healthAfter: true,
+};
 
 /**
  * The request body both group-scoped writes send. One builder, so the two can
@@ -4119,14 +4403,23 @@ export function ackGroup(
 ): Promise<AckGroupResult> {
   const body = { ...groupActionBody(group, query), investigation_id: investigationId };
   return post<AckGroupResult>('/alerts/ack-group', body, SO_WRITE_OPTS).then((answer) => {
-    if (investigationId) emitNeedsYouChanged();
+    // The server records the decision of the card only when Security Onion
+    // holds an alert of the group acknowledged after the press. A press with
+    // no such alert changed nothing that Needs you counts.
+    if (investigationId && answer.acked + (answer.already_acked ?? 0) > 0) emitNeedsYouChanged();
     return answer;
   });
 }
 
-/** Acknowledge a specific set of events by ES id (per-event selection). */
-export function ackEvents(esIds: string[]): Promise<AckGroupResult> {
-  return post<AckGroupResult>('/alerts/ack-events', { es_ids: esIds }, SO_WRITE_OPTS);
+/** Acknowledge a specific set of events by ES id (per-event selection).
+ *  `times` holds the `@timestamp` of each event as its row holds it. The
+ *  server then asks Security Onion to search two days around each event. With
+ *  no time, a write of an alert that no investigation judged searched 365
+ *  days (Fable review of round 2, lane 2). */
+export function ackEvents(esIds: string[], times?: Record<string, string>): Promise<AckGroupResult> {
+  const body: { es_ids: string[]; times?: Record<string, string> } = { es_ids: esIds };
+  if (times && Object.keys(times).length > 0) body.times = times;
+  return post<AckGroupResult>('/alerts/ack-events', body, SO_WRITE_OPTS);
 }
 
 /**
@@ -4141,7 +4434,9 @@ export function escalateGroup(
 ): Promise<EscalateGroupResult> {
   const body = { ...groupActionBody(group, query), investigation_id: investigationId };
   return post<EscalateGroupResult>('/alerts/escalate-group', body, SO_WRITE_OPTS).then((answer) => {
-    if (investigationId) emitNeedsYouChanged();
+    // The same rule as ackGroup: the decision is recorded only when an alert
+    // of the group is on a case after the press.
+    if (investigationId && answer.escalated + (answer.already_escalated ?? 0) > 0) emitNeedsYouChanged();
     return answer;
   });
 }
@@ -4457,6 +4752,13 @@ export function getDossierRefreshStatus(): Promise<DossierRefreshStatus> {
   return request<DossierRefreshStatus>('/dossiers/refresh');
 }
 
+/** The sweep state for each signed-in user: four fields, and no error text. A
+ *  401 is a failed read here, because the other calls of the page hand off to
+ *  the login page. */
+export function getSweepHealth(): Promise<SweepHealth> {
+  return request<SweepHealth>('/dossiers/sweep-health', { skipLoginRedirect: true });
+}
+
 /**
  * One host's LIVE activity: peers, connection volume, users, alert count.
  *
@@ -4473,9 +4775,13 @@ export function getDossierRefreshStatus(): Promise<DossierRefreshStatus> {
 export function getHostActivity(
   ip: string,
   range: HostActivityRange = '24h',
+  opts?: ListWindowOpts,
 ): Promise<HostActivity> {
   return request<HostActivity>(
-    `/dossiers/${encodeURIComponent(ip)}/activity?range=${encodeURIComponent(range)}`,
+    withListWindow(
+      `/dossiers/${encodeURIComponent(ip)}/activity?range=${encodeURIComponent(range)}`,
+      opts,
+    ),
   );
 }
 
@@ -4508,7 +4814,7 @@ export interface MachineQuery {
 }
 
 /** One page of machines. `total` counts every machine that matches. */
-export function listMachines(query: MachineQuery = {}): Promise<MachineList> {
+export function listMachines(query: MachineQuery = {}, opts?: ListWindowOpts): Promise<MachineList> {
   const p = new URLSearchParams();
   if (query.q) p.set('q', query.q);
   if (query.sort) p.set('sort', query.sort);
@@ -4523,14 +4829,19 @@ export function listMachines(query: MachineQuery = {}): Promise<MachineList> {
   if (query.limit != null) p.set('limit', String(query.limit));
   if (query.offset != null) p.set('offset', String(query.offset));
   const qs = p.toString();
-  return request<MachineList>('/hosts' + (qs ? `?${qs}` : ''));
+  return request<MachineList>(withListWindow('/hosts' + (qs ? `?${qs}` : ''), opts));
 }
 
 /** The counts above the machine list. Each count is a list filter. With no
  *  activity the server counts every machine: the cards read that. The header
  *  menus send the activity of the list, so each count matches its rows. */
-export function getMachineSummary(activity?: 'active' | 'all'): Promise<MachineSummary> {
-  return request<MachineSummary>('/hosts/summary' + (activity ? `?activity=${activity}` : ''));
+export function getMachineSummary(
+  activity?: 'active' | 'all',
+  opts?: ListWindowOpts,
+): Promise<MachineSummary> {
+  return request<MachineSummary>(
+    withListWindow('/hosts/summary' + (activity ? `?activity=${activity}` : ''), opts),
+  );
 }
 
 /** The newest grid event of each address, in one request for a page of the
@@ -4591,15 +4902,14 @@ export interface LoginResult {
  * Throws on network error or bad credentials (401).
  */
 export async function login(username: string, password: string): Promise<LoginResult> {
-  // Use fetch directly — not request() — so a 401 here does NOT redirect to
+  // Use directFetch — not request() — so a 401 here does NOT redirect to
   // /app/login (we're already on the login page and want to surface the error).
   let res: Response;
   try {
-    res = await fetch(API_BASE + '/login', {
+    res = await directFetch('/login', {
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      credentials: 'include',
       body: JSON.stringify({ username, password }),
     });
   } catch {
@@ -4643,11 +4953,10 @@ export async function logout(): Promise<void> {
     // Same budget as request(): a backend stalled behind a hung upstream would
     // otherwise hold the Sign out click open indefinitely — with the menu
     // already closed and the session cookie still alive.
-    await fetch(API_BASE + '/logout', {
+    await directFetch('/logout', {
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       method: 'POST',
       headers: { Accept: 'application/json' },
-      credentials: 'include',
     });
   } catch {
     // Best-effort — if the request fails we still navigate to login.
@@ -4732,9 +5041,10 @@ export function deleteDashboardLayout(): Promise<{ ok: boolean; removed: boolean
 // keeps the state in the browser (tours/TourProvider.tsx). The opt-out keeps
 // that answer from sending the page to a login form.
 
-/** This user's tour state: the opt-out and the version of each tour seen. */
+/** This user's tour state: the opt-out and the version of each tour seen. The
+ *  help menu can start this read when it opens, so a failure is not noted. */
 export function getMyTours(): Promise<ToursState> {
-  return request<ToursState>('/me/tours', { skipLoginRedirect: true });
+  return request<ToursState>('/me/tours', { skipLoginRedirect: true, noteFailure: false });
 }
 
 /** Replace this user's tour state whole. */
@@ -4766,11 +5076,16 @@ export interface LeadObservation {
 }
 
 export interface Lead {
+  /** The archive state. Null for a live record. Absent on an older server. */
+  archived?: ArchivedState | null;
   id: number;
   status: string;
   formed_at: string | null;
   updated_at: string | null;
   entities: string[][];
+  /** The host name of each machine entity that the Hosts data names, keyed
+   *  by the stored value. Absent on an older server (review 2 E3). */
+  machine_names?: Record<string, string>;
   kinds: string[];
   /** One label per entry in `kinds`, in the same order. Absent on a route that
    *  sends none, and the table in lib/kinds.ts answers instead. */
@@ -4885,6 +5200,9 @@ export interface LeadHunt {
 export interface RelatedLead {
   lead_id: number;
   entities: [string, string][];
+  /** The host name of each machine entity, keyed by the stored value. Absent
+   *  on an older server. */
+  machine_names?: Record<string, string>;
   /** What the two leads share, in the server's words. */
   reason: string;
   formed_at: string | null;
@@ -5079,8 +5397,12 @@ function leadQueryString(status: LeadStatusFilter, query?: LeadQuery): string {
   return p.toString();
 }
 
-export function getLeads(status: LeadStatusFilter = 'open', query?: LeadQuery): Promise<Lead[]> {
-  return request<Lead[]>(`/leads?${leadQueryString(status, query)}`);
+export function getLeads(
+  status: LeadStatusFilter = 'open',
+  query?: LeadQuery,
+  opts?: ListWindowOpts,
+): Promise<Lead[]> {
+  return request<Lead[]>(withListWindow(`/leads?${leadQueryString(status, query)}`, opts));
 }
 
 /** What GET /leads/count answers: the whole match set of one filter. */
@@ -5116,13 +5438,16 @@ export interface LeadCounts {
 
 /** The count of every status in one read. The lead tabs sent one count for
  *  each tab, and the server expanded the entity again for each one. */
-export function getLeadCounts(query?: Pick<LeadQuery, 'entity' | 'since' | 'until'>): Promise<LeadCounts> {
+export function getLeadCounts(
+  query?: Pick<LeadQuery, 'entity' | 'since' | 'until'>,
+  opts?: ListWindowOpts,
+): Promise<LeadCounts> {
   const p = new URLSearchParams();
   if (query?.entity) p.set('entity', query.entity);
   if (query?.since) p.set('since', query.since);
   if (query?.until) p.set('until', query.until);
   const qs = p.toString();
-  return request<LeadCounts>(qs ? `/leads/counts?${qs}` : '/leads/counts');
+  return request<LeadCounts>(withListWindow(qs ? `/leads/counts?${qs}` : '/leads/counts', opts));
 }
 
 /** One lead with its timeline and its live weight. */
@@ -5831,8 +6156,8 @@ export interface EntityObservations {
 }
 
 /** Shadow hits, unread first and then newest first. */
-export function getShadowHits(limit = 50): Promise<ShadowHits> {
-  return request<ShadowHits>(`/hunts/shadow-hits?limit=${limit}`);
+export function getShadowHits(limit = 50, opts?: ListWindowOpts): Promise<ShadowHits> {
+  return request<ShadowHits>(withListWindow(`/hunts/shadow-hits?limit=${limit}`, opts));
 }
 
 /** Every analytic hit of the window. Under `all` the unread shadow hits come
@@ -5905,8 +6230,8 @@ export interface NeedsYouCount {
 }
 
 /** The needs-you count: every part and the total. */
-export function getNeedsYouCount(): Promise<NeedsYouCount> {
-  return request<NeedsYouCount>('/needs-you');
+export function getNeedsYouCount(opts?: ListWindowOpts): Promise<NeedsYouCount> {
+  return request<NeedsYouCount>(withListWindow('/needs-you', opts));
 }
 
 /** The type of one item of the Needs you list. `alerts` is one item for
@@ -6004,27 +6329,94 @@ export interface NeedsYouItem {
    *  write. The row then offers "Mark as handled". Absent on an older
    *  server. */
   canMarkHandled?: boolean;
+  /** The authorization of an investigation item: `beyond` for a row that
+   *  goes beyond the authorization of its campaign. `label` names the
+   *  authorization. Null with no authorization. Absent on an older server
+   *  (review 2 B4). */
+  authorization?: { beyond: boolean; label: string } | null;
+}
+
+export interface NeedsYouItem {
+  /** The alerts that one press of the row button of a rule acknowledges:
+   *  the count of the plan of the server. Null or absent for the other
+   *  types and on an older server. */
+  acknowledges?: number | null;
+  /** The false positives of a rule with checked evidence on the machines of
+   *  a true positive that stands. The row button leaves them out. Absent on
+   *  the other types and on an older server. */
+  onTruePositive?: number | null;
+  /** A rule: the alerts that inherit a false positive of the rule and that
+   *  soc-ai leaves open, because a blocklist lists an indicator of the alert
+   *  or soc-ai holds no result for one. `why` names the indicators. */
+  heldAlerts?: number | null;
 }
 
 export interface NeedsYouCount {
   /** The two parts of `decisions` (QU2). Absent on an older server. */
   threat_decisions?: number;
   housekeeping_decisions?: number;
+  /** The same count as `housekeeping_decisions`. Absent on an older server. */
+  housekeeping?: number;
+}
+
+/** The keys of `counts_by_type`: the item types of the bulk verbs. */
+export type NeedsYouCountKey = 'investigation' | 'rule' | 'lead' | 'campaign' | 'alert_group';
+
+/** The open false positives whose automatic acknowledge failed, in the window. */
+export interface NeedsYouAutoAckFailed {
+  alerts: number;
+  rules: number;
+  first: string | null;
+  last: string | null;
+}
+
+/** The facts of the section "Rules with open false positives", under the filter. */
+export interface NeedsYouRuleFacts {
+  rules: number;
+  false_positives: number;
+  top_rules: number;
+  top_share: number;
+  /** The open false positives of each hold reason and of each group, under
+   *  the window and before the reason filter. */
+  reasons: Record<string, number>;
+  auto_ack_failed: NeedsYouAutoAckFailed | null;
+  /** False when the last health probe found the grid down: the row button
+   *  then counts the false positives of the store. Absent on an older server. */
+  alerts_known?: boolean;
+  /** The held alerts of the rule items. Absent on an older server. */
+  held_alerts?: number;
+}
+
+/** The items older than `days` days. Null under a time window. */
+export interface NeedsYouOlder {
+  days: number;
+  until: string;
+  investigations: number;
+  false_positives: number;
 }
 
 /** `GET /needs-you/items`: the most important first, at most 200. `total` is the count
  *  that the top bar states: `decisions` of `GET /needs-you`, with each alert
- *  group counted. */
+ *  group counted. Each field after `unknown` is absent on an older server. */
 export interface NeedsYouItems {
   items: NeedsYouItem[];
   total: number;
   /** Each type that the server could not read. `total` is then a floor.
    *  Absent on an older server. */
   unknown?: NeedsYouItemType[];
+  /** The items that match the filter of the read. */
+  matching?: number;
+  /** The whole of the header under a time window: `total` with the alert
+   *  groups of the window in place of the groups of 7 days. `matching` is a
+   *  part of it. Null at all time and when the server read no window groups. */
+  window_total?: number | null;
+  counts_by_type?: Partial<Record<NeedsYouCountKey, number>>;
+  rule_facts?: NeedsYouRuleFacts | null;
+  older?: NeedsYouOlder | null;
 }
 
-export function getNeedsYouItems(): Promise<NeedsYouItems> {
-  return request<NeedsYouItems>('/needs-you/items');
+export function getNeedsYouItems(opts?: ListWindowOpts): Promise<NeedsYouItems> {
+  return request<NeedsYouItems>(withListWindow('/needs-you/items', opts));
 }
 
 /** Mark one shadow hit read. Opening its receipts is what reads it. */
@@ -6071,8 +6463,8 @@ export function markAnalyticShadowHitsRead(
 }
 
 /** Every analytic the app lists, with a week of outcomes on each. */
-export function getAnalytics(): Promise<AnalyticsList> {
-  return request<AnalyticsList>('/analytics');
+export function getAnalytics(opts?: ListWindowOpts): Promise<AnalyticsList> {
+  return request<AnalyticsList>(withListWindow('/analytics', opts));
 }
 
 /** One analytic with its ledger, its versions and its recent observations. */
@@ -6106,9 +6498,13 @@ export function setAnalyticStatus(
 }
 
 /** Every observation on one entity from every source, newest first. */
-export function getObservations(entity: string, days = 7): Promise<EntityObservations> {
+export function getObservations(
+  entity: string,
+  days = 7,
+  opts?: ListWindowOpts,
+): Promise<EntityObservations> {
   return request<EntityObservations>(
-    `/hunts/observations?entity=${encodeURIComponent(entity)}&days=${days}`,
+    withListWindow(`/hunts/observations?entity=${encodeURIComponent(entity)}&days=${days}`, opts),
   );
 }
 
@@ -6121,10 +6517,30 @@ export interface EventDocument {
   source: Record<string, unknown>;
 }
 
+/** The record that cites a document: the observation or the hunt. The server
+ *  reads the span of time that the documents of the record can come from. */
+export interface EventScope {
+  observation?: number | null;
+  hunt?: string | null;
+}
+
 /** One document by its id. The evidence ids on a hit, a lead and a finding all
- *  read through this, so one id opens the same document everywhere. */
-export function getEvent(id: string): Promise<EventDocument> {
-  return request<EventDocument>(`/events/${encodeURIComponent(id)}`);
+ *  read through this, so one id opens the same document everywhere. `at` is a
+ *  time near the time of the document, such as the time of the observation or
+ *  of the hunt. The grid then searches a window around it and not every shard.
+ *  `scope` names the record that cites the document. The server then searches
+ *  the whole span of that record (round 3 of review 2026-12-12). */
+export function getEvent(
+  id: string,
+  at?: string | null,
+  scope?: EventScope,
+): Promise<EventDocument> {
+  const params = new URLSearchParams();
+  if (at) params.set('at', at);
+  if (scope?.observation != null) params.set('observation', String(scope.observation));
+  if (scope?.hunt) params.set('hunt', scope.hunt);
+  const query = params.toString() ? `?${params.toString()}` : '';
+  return request<EventDocument>(`/events/${encodeURIComponent(id)}${query}`);
 }
 
 // ── Shadow-hit read events ──────────────────────────────────────────────────
@@ -6175,6 +6591,28 @@ export function onNeedsYouChanged(listener: ShadowHitsListener): () => void {
   };
 }
 
+// ── Health events ───────────────────────────────────────────────────────────
+//
+// The header pill and the shared system state read GET /health on their own
+// timers. A write to Security Onion changes the Security Onion leg at once:
+// a refused write opens the record of the server, and a landed write closes
+// it. Each answer of such a write tells the readers to read again.
+
+const healthListeners = new Set<() => void>();
+
+/** Tell every reader of GET /health to read it again. */
+export function emitHealthChanged(): void {
+  for (const listener of [...healthListeners]) listener();
+}
+
+/** Listen for a write that can change GET /health. Call the result to stop. */
+export function onHealthChanged(listener: () => void): () => void {
+  healthListeners.add(listener);
+  return () => {
+    healthListeners.delete(listener);
+  };
+}
+
 // ── Status page: the unattended jobs ────────────────────────────────────────
 //
 // The Status page lists each job that runs with no operator. Most of them read
@@ -6215,8 +6653,10 @@ export interface AuditVerifySchedule {
   /** The census sentence the bell shows for the break. */
   detail: string | null;
   /** What the last run found. 'not_checked' = it could not read the audit
-   *  index. Null before the first run. Absent on an older server. */
-  last_outcome?: 'intact' | 'broken' | 'not_checked' | null;
+   *  index. 'writes_failing' = the window held no record and the audit
+   *  writes failed in it, so the check could not call the trail intact.
+   *  Null before the first run. Absent on an older server. */
+  last_outcome?: 'intact' | 'broken' | 'not_checked' | 'writes_failing' | 'empty' | null;
 }
 
 export function getAuditVerifySchedule(): Promise<AuditVerifySchedule> {
@@ -6247,6 +6687,10 @@ export interface NeedsYouCount {
 export interface NeedsYouItem {
   /** A rule: its open false positives. Absent on the other types. */
   count?: number;
+  /** The item of the alert groups under a page window: true when the read
+   *  of the window stopped at the group limit of the grid, so `count` is a
+   *  floor. Absent or null on every other item. */
+  floor?: boolean | null;
   /** A rule: the open false positives of the group `confident`. */
   confident?: number;
   /** A rule: the open false positives of the group `weak`. */
@@ -6278,6 +6722,20 @@ export interface RuleDecisionRecord {
   failed: number | null;
   endedAt: string | null;
   endCause: string | null;
+  /** The window of an `acknowledge` from a bulk press: the bounds of the
+   *  event time, ISO-8601 UTC, and the hold reasons or groups. Null and
+   *  empty for a decision on the whole rule. Absent on an older server. */
+  since?: string | null;
+  until?: string | null;
+  reasons?: string[];
+  /** The alerts that the decision left open for a feed hit, and the words of
+   *  the fact. Absent on an older server. */
+  heldFeed?: number;
+  heldFeedNote?: string;
+  /** The open alerts that the decision left open because the button did not
+   *  count them, and the words of the fact. Absent on an older server. */
+  notCounted?: number;
+  notCountedNote?: string;
 }
 
 /** One entry of `GET /rule-decisions`: a record with its rule. */
@@ -6299,8 +6757,8 @@ export interface RuleDecisionList {
   leftOpen?: RuleDecisionListEntry[];
 }
 
-export function getRuleDecisions(): Promise<RuleDecisionList> {
-  return request<RuleDecisionList>('/rule-decisions');
+export function getRuleDecisions(opts?: ListWindowOpts): Promise<RuleDecisionList> {
+  return request<RuleDecisionList>(withListWindow('/rule-decisions', opts));
 }
 
 /** The key of a rule in a path: the rule name as UTF-8 in base64url with no
@@ -6449,6 +6907,29 @@ export interface RuleDecisionDetail {
   /** The open false positives on the machine pair of a true positive of the
    *  rule, by group. The main choice leaves them out. */
   truePositivePairs?: { confident: number; weak: number };
+  /** The alerts that inherit a false positive of the rule and that soc-ai
+   *  leaves open, at most 50, with their whole count and the sentence that
+   *  names the indicators. Absent on an older server. */
+  heldAlerts?: RuleHeldAlert[];
+  heldAlertsTotal?: number;
+  heldAlertsWhy?: string;
+}
+
+/** One alert that inherits a false positive and stays open. */
+export interface RuleHeldAlert {
+  alertId: string;
+  eventAt: string | null;
+  src: string | null;
+  dst: string | null;
+  severity: string | null;
+  reason: string;
+  indicators: string[];
+  /** The feeds that list the indicators, and MISP. Absent on an older server. */
+  feeds?: string[];
+  /** The fact and the step of the analyst, in words. */
+  note: string;
+  /** The investigation whose verdict the alert inherits. */
+  investigationId: string;
 }
 
 /** What the press of one choice writes in Security Onion. */
@@ -6468,6 +6949,15 @@ export interface RuleDecisionPlan {
   /** The alerts of `alerts` whose event is older than the window of
    *  `openAlerts`. The write exceeds the count of the grid by this number. */
   older?: number;
+  /** The alerts of the rule that the choice leaves open, because a blocklist
+   *  or a MISP event lists an indicator. `held` does not count them. Absent
+   *  on an older server. */
+  heldFeed?: number;
+  /** The fact and the way to acknowledge one of them, in words. */
+  heldFeedNote?: string;
+  /** The alerts of `alerts` and `inherit` by id. The press sends them back,
+   *  so it writes no other alert. Absent on an older server. */
+  countedAlerts?: string[];
 }
 
 /** soc-ai acknowledges the false positives of a rule by itself since a date. */
@@ -6490,7 +6980,14 @@ export function getRuleDecision(ruleKey: string): Promise<RuleDecisionDetail> {
  *  state `acknowledging`. A decision moves the needs-you count. */
 export function postRuleDecision(
   ruleKey: string,
-  body: { decision: RuleDecisionChoice; includeWeak: boolean; note: string; includeTruePositivePairs?: boolean },
+  body: {
+    decision: RuleDecisionChoice;
+    includeWeak: boolean;
+    note: string;
+    includeTruePositivePairs?: boolean;
+    /** The alerts of the plan of the button. The decision writes no other alert. */
+    countedAlerts?: string[];
+  },
 ): Promise<RuleDecisionRecord> {
   return post<RuleDecisionRecord>(`/rule-decisions/${encodeURIComponent(ruleKey)}`, body).then((answer) => {
     emitNeedsYouChanged();
@@ -6575,3 +7072,11 @@ export interface NeedsYouItem {
   /** Equal for the items of one related set. */
   relatedGroupId?: string | null;
 }
+
+/**
+ * The GET and POST helpers of this file, for a client file of its own: the
+ * bulk calls (`lib/bulkApi.ts`), the chat cards and the notifications. A
+ * new client call goes in the file of its lane, and the error, the timeout
+ * and the login handoff stay the same for every call.
+ */
+export { request as apiRequest, post as apiPost };

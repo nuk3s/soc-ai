@@ -41,7 +41,7 @@ export const SCOPE_OPEN_LEADS = 'all open leads';
 export const VERDICT_DAYS = 7;
 export const SCOPE_VERDICTS = `last ${VERDICT_DAYS} days`;
 /** The days and the scope words of the verdict lines for a page window. The
- *  host page reads the observations of its 24h and 7d buttons (dogfood
+ *  host page read the observations of its old 24h and 7d buttons (dogfood
  *  2026-11-17, AB1). */
 export function verdictWindow(range: '24h' | '7d'): { days: number; scope: string } {
   return range === '7d' ? { days: VERDICT_DAYS, scope: SCOPE_VERDICTS } : { days: 1, scope: 'last 24 hours' };
@@ -125,8 +125,10 @@ export function huntOutcomeSentence(
   return `Its hunt finished: ${text}.`;
 }
 
-/** The sentence for one open lead. */
-export function leadLine(lead: Lead): SituationLine {
+/** The sentence for one open lead. `demo` is true in the public demo, which
+ *  starts no hunt: the line then promises none, as the lead page does
+ *  (lib/leadWords leadWaitSentence). */
+export function leadLine(lead: Lead, demo = false): SituationLine {
   const to = `/leads/${lead.id}`;
   switch (openState(lead)) {
     case 'decision': {
@@ -146,7 +148,13 @@ export function leadLine(lead: Lead): SituationLine {
       return { text: `Lead ${lead.id} waits on campaign ${id}.`, to: `/campaigns/${id}`, tone: 'info' };
     }
     case 'queued':
-      return { text: `Lead ${lead.id} is new. soc-ai starts its hunt within a minute.`, to, tone: 'info' };
+      return {
+        text: demo
+          ? `Lead ${lead.id} waits on auto-hunt. The demo starts no hunt.`
+          : `Lead ${lead.id} is new. soc-ai starts its hunt within a minute.`,
+        to,
+        tone: 'info',
+      };
     case 'hunting':
       return { text: `Lead ${lead.id} is under a hunt now.`, to, tone: 'info' };
     default:
@@ -168,10 +176,10 @@ export function openLeads(leads: readonly Lead[]): Lead[] {
  *
  *  `total` is the server's count of the open leads on the host. The rows
  *  stop at a limit, and the count does not. Without it the rows count. */
-export function leadLines(leads: readonly Lead[], total?: number | null): SituationLine[] {
+export function leadLines(leads: readonly Lead[], total?: number | null, demo = false): SituationLine[] {
   const open = openLeads(leads);
   if (open.length === 0) return [];
-  const lines = [{ ...leadLine(open[0]), scope: SCOPE_OPEN_LEADS }];
+  const lines = [{ ...leadLine(open[0], demo), scope: SCOPE_OPEN_LEADS }];
   const all = typeof total === 'number' ? Math.max(total, open.length) : open.length;
   if (all > 1) {
     const rest = all - 1;

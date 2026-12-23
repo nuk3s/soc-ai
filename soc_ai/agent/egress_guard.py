@@ -39,21 +39,40 @@ also cloud there are two mappings alive at once, and the orchestrator's
 cross-restore already handles that seam. So the "do NOT refactor onto this
 guard" rule stands — the tool-running Oracle mirrors the shape, it does not
 share the object.
+
+Update (2026-12-21, finding P1 of review 3): the guard no longer uses the plain
+shape-based :func:`~soc_ai.oracle.sanitize.sanitize`. That function has no rule
+for a bare user name, a host name that sits in a field, or a NetBIOS name, so
+``user.name: jdoe`` and ``host.name: filesrv`` reached the cloud model in clear.
+The guard now runs the Oracle's field-aware pass
+(:func:`~soc_ai.oracle.redact.sanitize_case`) on its ONE lifetime mapping, for
+dicts, lists and JSON text. A plain string goes through the same pass, so a name
+the guard learned from a field earlier in the run is replaced in later free text
+(prompts, chat turns, text tool results). The Oracle's allow-known-safe backstop
+is NOT applied here: it masks every unclassified scalar, which the analyst loop
+cannot afford, and the analyst path keeps its best-effort default.
 """
 
 from __future__ import annotations
 
+import ipaddress
+import json
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 
+from soc_ai.oracle.client import _ORACLE_REKEY_KEY, _oracle_rekey_identifiers
 from soc_ai.oracle.identifiers import effective_internal_identifiers
+from soc_ai.oracle.redact import sanitize_case
 from soc_ai.oracle.sanitize import (
     Mapping,
+    OracleUnknownLabelError,
     Replacement,
+    _resolve_suffixes,
     desanitize,
+    find_unknown_oracle_labels,
     redaction_replacements,
     redaction_summary,
-    sanitize,
     unsafe_residue,
 )
 
@@ -63,6 +82,182 @@ if TYPE_CHECKING:
     from soc_ai.config import Settings
 
 _LOGGER = logging.getLogger(__name__)
+
+# The key a non-dict payload is wrapped under so the field-aware harvest can walk
+# it (the same wrapper the Oracle tool guard uses). Never on the wire.
+_WRAP_KEY = "result"
+
+# The JSON layouts the analyst path serializes with: pydantic's
+# ``model_dump_json`` (compact), ``json.dumps`` defaults, and an indented dump.
+# A JSON payload is written back in the layout it arrived in, so the redaction
+# changes the values and nothing else.
+_JSON_LAYOUTS: tuple[dict[str, Any], ...] = (
+    {"separators": (",", ":")},
+    {},
+    {"indent": 2},
+)
+
+
+# How deep a JSON text inside a string field is opened: an EVE ``message`` that
+# holds JSON, and a JSON text inside that. A deeper one takes the plain pass.
+# Level 4 took the plain pass, so a host name in it left (the D4 part of the
+# recheck); 6 levels cover each layout the grid writes.
+_MAX_JSON_TEXT_DEPTH = 6
+
+# The most labels that :meth:`EgressGuard.export_labels` writes into the meta
+# of one chat answer. A chat that names more names keeps the first ones.
+_MAX_EXPORTED_LABELS = 2000
+
+# A label of the mapping: its category and its number.
+_LABEL_RE = re.compile(r"(USER|HOST|IP|MAC|EMAIL)_(\d+)")
+# A label as a token of a text.
+_LABEL_TOKEN_RE = re.compile(r"\b(USER|HOST|IP|MAC|EMAIL)_(\d+)\b")
+
+# The private keys of a JSON text that :meth:`EgressGuard.sanitize_obj` opened
+# inside a dict or a list. The NUL bytes keep them apart from any real key. The
+# pass reads the parsed value under ``_JSON_VALUE_KEY``, so a field inside the
+# text keeps its role (``message.http.hostname`` ends in ``hostname``). The
+# layout key holds the text around the JSON and the ``json.dumps`` options, so
+# the text is written back as it arrived. Never on the wire.
+_JSON_VALUE_KEY = "\x00json_text\x00"
+_JSON_LAYOUT_KEY = "\x00json_layout\x00"
+# The private key of a text of JSON lines: one JSON value on each line.
+_JSON_LINES_KEY = "\x00json_lines\x00"
+
+
+def _prefixed_json(text: str) -> tuple[int, dict[str, Any] | list[Any]] | None:
+    """(the start, the parsed value) of a JSON container after a text prefix.
+
+    ``EVE: {"http": ...}`` holds one JSON object after a label. The text after
+    the JSON may hold white space only.
+    """
+    starts = [i for i in (text.find("{"), text.find("[")) if i > 0]
+    if not starts:
+        return None
+    start = min(starts)
+    parsed = _json_container(text[start:])
+    return (start, parsed) if parsed is not None else None
+
+
+def _json_lines(text: str) -> list[str] | None:
+    """The lines of *text* when each line that holds text is one JSON container."""
+    if "\n" not in text:
+        return None
+    lines = text.split("\n")
+    filled = [line for line in lines if line.strip()]
+    if len(filled) < 2 or any(_json_container(line) is None for line in filled):
+        return None
+    return lines
+
+
+def _json_container(text: str) -> dict[str, Any] | list[Any] | None:
+    """The parsed object when *text* is one JSON object or array, else None."""
+    stripped = text.strip()
+    if not stripped or stripped[0] not in "{[":
+        return None
+    try:
+        parsed = json.loads(stripped)
+    except (ValueError, RecursionError):
+        # A deeply nested text raises RecursionError in the parser (finding
+        # D12). It then takes the plain pass, like any text that is no JSON.
+        return None
+    if not isinstance(parsed, (dict, list)) or not _nesting_within(parsed, _MAX_JSON_NESTING):
+        # A text the parser reads but the recursive passes cannot walk takes
+        # the plain pass too. Its values still meet each text rule.
+        return None
+    return parsed
+
+
+# The deepest JSON value the field-aware pass walks. Its walkers recurse once a
+# level, so a text of 3,000 brackets raised RecursionError (finding D12).
+_MAX_JSON_NESTING = 64
+
+
+def _nesting_within(value: Any, limit: int) -> bool:
+    """True when *value* nests no deeper than *limit* dicts and lists."""
+    stack: list[tuple[Any, int]] = [(value, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > limit:
+            return False
+        if isinstance(node, dict):
+            stack.extend((v, depth + 1) for v in node.values())
+        elif isinstance(node, list):
+            stack.extend((v, depth + 1) for v in node)
+    return True
+
+
+def _open_json_texts(obj: Any, depth: int = 0) -> Any:
+    """A copy of *obj* in which each string that holds one JSON object or
+    array is replaced by its parsed value under the private keys.
+
+    The field-aware pass gives a field role to a key inside a dict only. A
+    Suricata alert keeps its whole EVE record as JSON text in ``message``, so
+    ``http.hostname`` and ``smb.ntlmssp.host`` inside it went out in clear
+    (finding D4). :func:`_close_json_texts` writes each one back as text.
+    """
+    if isinstance(obj, str):
+        if depth >= _MAX_JSON_TEXT_DEPTH:
+            return obj
+        parsed = _json_container(obj)
+        if parsed is None:
+            # Two forms the plain pass read as text (the D4 part of the
+            # recheck): JSON after a text prefix, and JSON lines.
+            prefixed = _prefixed_json(obj)
+            if prefixed is not None:
+                start, value = prefixed
+                body = obj[start:].strip()
+                return {
+                    _JSON_VALUE_KEY: _open_json_texts(value, depth + 1),
+                    _JSON_LAYOUT_KEY: [
+                        obj[:start],
+                        obj[start + len(body) :],
+                        _json_layout(value, body),
+                    ],
+                }
+            lines = _json_lines(obj)
+            if lines is not None:
+                return {_JSON_LINES_KEY: [_open_json_texts(line, depth) for line in lines]}
+            return obj
+        body = obj.strip()
+        start = obj.index(body[0])
+        return {
+            _JSON_VALUE_KEY: _open_json_texts(parsed, depth + 1),
+            _JSON_LAYOUT_KEY: [obj[:start], obj[start + len(body) :], _json_layout(parsed, body)],
+        }
+    if isinstance(obj, dict):
+        return {k: _open_json_texts(v, depth) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_open_json_texts(v, depth) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_open_json_texts(v, depth) for v in obj)
+    return obj
+
+
+def _close_json_texts(obj: Any) -> Any:
+    """The inverse of :func:`_open_json_texts`, on the sanitized copy."""
+    if isinstance(obj, dict):
+        if set(obj) == {_JSON_VALUE_KEY, _JSON_LAYOUT_KEY}:
+            lead, trail, layout = obj[_JSON_LAYOUT_KEY]
+            value = _close_json_texts(obj[_JSON_VALUE_KEY])
+            return f"{lead}{json.dumps(value, **layout)}{trail}"
+        if set(obj) == {_JSON_LINES_KEY}:
+            return "\n".join(str(_close_json_texts(line)) for line in obj[_JSON_LINES_KEY])
+        return {k: _close_json_texts(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_close_json_texts(v) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_close_json_texts(v) for v in obj)
+    return obj
+
+
+def _json_layout(parsed: Any, text: str) -> dict[str, Any]:
+    """The ``json.dumps`` options that reproduce *text*, compact when none does."""
+    for ascii_only in (False, True):
+        for layout in _JSON_LAYOUTS:
+            if json.dumps(parsed, ensure_ascii=ascii_only, **layout) == text:
+                return {"ensure_ascii": ascii_only, **layout}
+    return {"ensure_ascii": False, **_JSON_LAYOUTS[0]}
 
 
 class EgressResidueError(Exception):
@@ -124,30 +319,94 @@ class EgressGuard:
         self._extra_hosts = extra_hosts
         self._extra_suffixes = extra_suffixes
         self._allowlist = allowlist
+        # The values the field-aware pass declined to propagate into free text
+        # (an AD realm, a short single-label name), for the guard's lifetime.
+        # Fed back into every later pass so a later payload does not propagate
+        # them either, and kept out of the residue sweep's learned set, exactly
+        # as the Oracle client does for one case.
+        self._no_propagate: set[str] = set()
+        # The DNS domains the guard learned from the labelled host names, for
+        # its lifetime (finding N6 of the recheck). Each later pass reads them
+        # as internal suffixes, so an email or an FQDN of the domain in a later
+        # payload is replaced too.
+        self._learned_suffixes: set[str] = set()
+
+    def _case(self, case: dict[str, Any]) -> dict[str, Any]:
+        """One field-aware pass over *case* on the lifetime mapping.
+
+        Each JSON text inside the case is opened first, so its fields keep
+        their roles, and written back after the pass.
+        """
+        opened: dict[str, Any] = _open_json_texts(case)
+        sanitized = sanitize_case(
+            opened,
+            self._mapping,
+            allowlist=self._allowlist,
+            extra_hosts=self._extra_hosts,
+            extra_suffixes=(*self._extra_suffixes, *sorted(self._learned_suffixes)),
+            no_propagate_out=self._no_propagate,
+            no_propagate_in=tuple(self._no_propagate),
+            analyst=True,
+            learned_suffixes_out=self._learned_suffixes,
+        )
+        closed: dict[str, Any] = _close_json_texts(sanitized)
+        return closed
 
     def sanitize_obj(self, obj: Any, *, tool_name: str | None = None) -> Any:
         """Recursively redact internal identifiers in *obj* (str/dict/list/tuple).
 
-        ``tool_name`` is accepted for signature parity with the Oracle's
-        :class:`~soc_ai.oracle.client.OracleToolGuard` (which the shared
-        ``_guarded`` wrapper threads it into for tool-aware re-keying) and is
-        deliberately UNUSED here: the analyst path uses plain shape-based
-        :func:`~soc_ai.oracle.sanitize.sanitize`, not the field-aware
-        ``sanitize_case``, so there is no envelope to re-key.
+        Field-aware, through :func:`~soc_ai.oracle.redact.sanitize_case`: a value
+        in a host or user field (``host.name``, ``user.name``,
+        ``TargetUserName``, ``WorkstationName`` and the like) is labelled by its
+        field role, and every value the guard has learned so far is replaced
+        wherever it appears in free text. A string that holds one JSON object or
+        array is parsed, redacted field-aware and written back in its own layout.
+
+        ``tool_name`` re-keys a known tool envelope (``t_field_values`` lists
+        bare values under one ``field`` name) onto classifiable paths before the
+        harvest, the same re-key the Oracle tool guard applies.
         """
-        return sanitize(
-            obj,
-            self._mapping,
-            allowlist=self._allowlist,
-            extra_hosts=self._extra_hosts,
-            extra_suffixes=self._extra_suffixes,
-        )
+        if isinstance(obj, str):
+            parsed = _json_container(obj)
+            if parsed is not None:
+                redacted = self.sanitize_obj(parsed, tool_name=tool_name)
+                body = obj.strip()
+                start = obj.index(body[0])
+                return (
+                    obj[:start]
+                    + json.dumps(redacted, **_json_layout(parsed, body))
+                    + obj[start + len(body) :]
+                )
+            return self._case({_WRAP_KEY: obj})[_WRAP_KEY]
+        if isinstance(obj, dict):
+            rekey = _oracle_rekey_identifiers(tool_name, obj)
+            if rekey:
+                # A re-keyed VIEW of obj's own identifiers rides under a private
+                # key so the harvest learns them; it is dropped after.
+                wrapped = self._case({_ORACLE_REKEY_KEY: rekey, **obj})
+                wrapped.pop(_ORACLE_REKEY_KEY, None)
+                return wrapped
+            return self._case(obj)
+        if isinstance(obj, list):
+            return self._case({_WRAP_KEY: obj})[_WRAP_KEY]
+        if isinstance(obj, tuple):
+            # Walked as a list, so the harvest reads its fields (finding D13).
+            return tuple(self._case({_WRAP_KEY: list(obj)})[_WRAP_KEY])
+        return obj
 
     def sanitize_text(self, text: str) -> str:
         """Redact internal identifiers in a single string (prompt/JSON blob)."""
-        # sanitize() returns the same type it was given for a str input; the
-        # str() is a type-narrowing no-op that keeps the signature honest.
         return str(self.sanitize_obj(text))
+
+    def learn(self, obj: Any, *, tool_name: str | None = None) -> None:
+        """Learn the identifiers of *obj* without sending it anywhere.
+
+        A chat turn calls this with the alert of its investigation before it
+        sanitizes the system prompt. The prompt names the alert's users and
+        hosts in prose, where no field role marks them, so the guard must know
+        them first. ``tool_name`` applies the re-key of a known tool result.
+        """
+        self.sanitize_obj(obj, tool_name=tool_name)
 
     def residue(self, text: str) -> list[str]:
         """Independent leak sweep over a FINAL composed outbound string.
@@ -170,10 +429,15 @@ class EgressGuard:
             text,
             allowlist=self._allowlist,
             extra_hosts=self._extra_hosts,
-            extra_suffixes=self._extra_suffixes,
+            extra_suffixes=(*self._extra_suffixes, *sorted(self._learned_suffixes)),
             # The learned set: a host name a text rule labelled in place only
             # (a 2-letter token, a common word) is not searched for elsewhere.
-            known_values=self._mapping.learned_values(),
+            # The values held back from propagation are excluded: they are
+            # replaced only where a whole field equals them, so the same
+            # substring inside a public name is not residue.
+            known_values=tuple(
+                v for v in self._mapping.learned_values() if v not in self._no_propagate
+            ),
         )
 
     def check_or_raise(self, text: str, *, fail_closed: bool) -> None:
@@ -194,6 +458,25 @@ class EgressGuard:
     def desanitize_obj(self, obj: Any) -> Any:
         """Recursively restore opaque labels in *obj* to their real values."""
         return desanitize(obj, self._mapping)
+
+    def desanitize_args(self, obj: Any) -> Any:
+        """Restore the labels of a tool argument, and refuse a label this guard
+        never allocated.
+
+        A label the model invented (``HOST_99``) stayed as text, so the query
+        ran against a placeholder and returned nothing, which reads as "no
+        data" (finding D14). The tool boundary turns the
+        :class:`~soc_ai.oracle.sanitize.OracleUnknownLabelError` into a tool
+        error the model can correct, the same rule as the Oracle tool guard.
+        """
+        unknown = find_unknown_oracle_labels(obj, self._mapping)
+        if unknown:
+            raise OracleUnknownLabelError(unknown)
+        return desanitize(obj, self._mapping)
+
+    def unknown_labels(self, obj: Any) -> list[str]:
+        """The label-shaped tokens of *obj* that this guard never allocated."""
+        return find_unknown_oracle_labels(obj, self._mapping)
 
     def redaction_summary(self) -> dict[str, int]:
         """Per-category redaction counts for this guard's lifetime mapping.
@@ -216,6 +499,146 @@ class EgressGuard:
         never let it ride an egress payload.
         """
         return redaction_replacements(self._mapping)
+
+    def known_names(self) -> list[tuple[str, str]]:
+        """Each real value this guard learned, with its category.
+
+        The web search and the page fetch remove these values from what they
+        send out (finding P7 of review 3). The list carries real values: never
+        log it and never let it ride a payload.
+
+        The list leaves out a name that a free-text rule labelled in place
+        only, the same rule as the residue sweep. It adds each learned DNS
+        domain as a ``SUFFIX`` entry, so a name of that domain counts as
+        internal in a search too.
+
+        A HOST label whose value is a public dotted name (see
+        :meth:`_is_public_host`) is left out with its short name: the
+        ``http.hostname`` of an outbound request names the far end, which is
+        the indicator that the search is for.
+        """
+        out: list[tuple[str, str]] = []
+        m = self._mapping
+        for value, label in m.forward.items():
+            match = _LABEL_RE.fullmatch(label)
+            if match is None or value in m.in_place_only:
+                continue
+            if match.group(1) == "HOST" and self._is_public_host(m.reverse.get(label, value)):
+                continue
+            out.append((match.group(1), value))
+        out.extend(("SUFFIX", s) for s in sorted(self._learned_suffixes))
+        return out
+
+    def _is_public_host(self, value: str) -> bool:
+        """True for a dotted name that is not internal by the rule of a TLS server name.
+
+        Internal: an address, a name of one label, a name on an internal or a
+        learned suffix, and a name with a listed host as a label.
+        """
+        low = value.strip().lower().rstrip(".")
+        if "." not in low or _is_ip(low):
+            return False
+        suffixes = _resolve_suffixes((*self._extra_suffixes, *self._learned_suffixes))
+        if any(low.endswith(sfx) or low == sfx.lstrip(".") for sfx in suffixes):
+            return False
+        hosts = {h.strip().lower() for h in self._extra_hosts}
+        return not any(label in hosts for label in low.split("."))
+
+    def restore_public_names(self, obj: Any) -> Any:
+        """Restore each HOST label of *obj* whose value is a public dotted name.
+
+        The web search and the page fetch never restore a label in their
+        argument, so no internal name leaves. A public name of an alert, such
+        as the ``http.hostname`` of an outbound request, gets a HOST label too,
+        and it is the external indicator that the search is for. Each other
+        label stays as it is, and the tool removes it.
+        """
+        if isinstance(obj, str):
+
+            def _one(m: re.Match[str]) -> str:
+                if m.group(1) != "HOST":
+                    return m.group(0)
+                value = self._mapping.reverse.get(m.group(0))
+                if value is None or not self._is_public_host(value):
+                    return m.group(0)
+                return value
+
+            return _LABEL_TOKEN_RE.sub(_one, obj)
+        if isinstance(obj, dict):
+            return {k: self.restore_public_names(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [self.restore_public_names(v) for v in obj]
+        if isinstance(obj, tuple):
+            return tuple(self.restore_public_names(v) for v in obj)
+        return obj
+
+    # ----- The label map of a chat (finding D9) -----
+
+    def export_labels(self) -> dict[str, Any]:
+        """The label map of this guard, for the meta of a stored chat answer.
+
+        Each chat turn builds a new guard. A name that a tool result of turn 1
+        taught the guard stood in clear in the stored answer, and turn 2 sent
+        it in clear in the earlier answer (finding D9). The next turn of the
+        same chat seeds its guard from this map with :meth:`seed_labels`. The
+        map holds real values, so it stays in the local store and never goes
+        into a payload. At most :data:`_MAX_EXPORTED_LABELS` labels.
+        """
+        m = self._mapping
+        labels = list(m.reverse.items())[:_MAX_EXPORTED_LABELS]
+        kept = {label for label, _ in labels}
+        aliases = [
+            [value, label]
+            for value, label in m.forward.items()
+            if label in kept and m.reverse.get(label) != value
+        ][:_MAX_EXPORTED_LABELS]
+        return {
+            "version": 1,
+            "labels": [[label, value] for label, value in labels],
+            "aliases": aliases,
+            "in_place": sorted(v for v in m.in_place_only if v in m.forward),
+            "held": sorted(self._no_propagate)[:_MAX_EXPORTED_LABELS],
+            "suffixes": sorted(self._learned_suffixes),
+        }
+
+    def seed_labels(self, data: Any) -> None:
+        """Seed this guard from the map of an earlier turn of the same chat.
+
+        Each value keeps the label it had, so the earlier answers of the chat
+        read with the labels the model saw. A malformed entry is skipped. Call
+        it before the guard reads anything else, so no new label takes a
+        number of the map.
+        """
+        if not isinstance(data, dict) or data.get("version") != 1:
+            return
+        m = self._mapping
+        for entry in data.get("labels") or ():
+            if not (isinstance(entry, list) and len(entry) == 2):
+                continue
+            label, value = entry
+            match = _LABEL_RE.fullmatch(label) if isinstance(label, str) else None
+            if match is None or not isinstance(value, str) or not value:
+                continue
+            if label in m.reverse or value in m.forward:
+                continue
+            category, number = match.group(1), int(match.group(2))
+            m.forward[value] = label
+            m.reverse[label] = value
+            m.counters[category] = max(m.counters.get(category, 0), number)
+            if category in ("HOST", "USER"):
+                m.folded.setdefault(f"{category}:{value.casefold()}", label)
+        for entry in data.get("aliases") or ():
+            if isinstance(entry, list) and len(entry) == 2:
+                value, label = entry
+                if isinstance(value, str) and isinstance(label, str):
+                    m.alias(value, label)
+        for value in data.get("in_place") or ():
+            if isinstance(value, str) and value in m.forward:
+                m.in_place_only.add(value)
+        self._no_propagate.update(v for v in data.get("held") or () if isinstance(v, str))
+        self._learned_suffixes.update(
+            s for s in data.get("suffixes") or () if isinstance(s, str) and s.startswith(".")
+        )
 
     @classmethod
     async def for_settings(
@@ -254,4 +677,208 @@ class EgressGuard:
         return cls(extra_hosts=hosts, extra_suffixes=suffixes)
 
 
-__all__ = ["EgressGuard", "EgressResidueError"]
+def _is_ip(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value.strip())
+    except ValueError:
+        return False
+    return True
+
+
+def entity_identifiers(entities: Any) -> dict[str, Any]:
+    """The field-aware form of ``[kind, value]`` entity pairs, for :meth:`EgressGuard.learn`.
+
+    A lead, a hunt subject and a lead chat name their entities as pairs, and a
+    prompt names them in prose where no field role marks them (finding N3 of
+    the recheck). A host that is an address goes under ``related.ip``, any
+    other host under ``host.name``. A user goes under ``user.name``. A logon
+    name ``CORP\\jdoe`` or ``jdoe@corp`` also teaches the bare account, and its
+    realm under the realm rule.
+    """
+    hosts: list[str] = []
+    users: list[str] = []
+    ips: list[str] = []
+    realms: list[str] = []
+    for pair in entities or ():
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            continue
+        kind, value = pair
+        if not isinstance(value, str) or not value.strip():
+            continue
+        value = value.strip()
+        if kind in {"host", "ip"}:
+            (ips if _is_ip(value) else hosts).append(value)
+        elif kind == "user":
+            users.append(value)
+            realm, account = "", ""
+            if "\\" in value:
+                realm, account = value.split("\\", 1)
+            elif "@" in value:
+                account, realm = value.rsplit("@", 1)
+            if account.strip():
+                users.append(account.strip())
+            if realm.strip():
+                realms.append(realm.strip())
+    out: dict[str, Any] = {}
+    if hosts:
+        out["host"] = {"name": hosts}
+    if users:
+        out["user"] = {"name": users}
+    if ips:
+        out["related"] = {"ip": ips}
+    if realms:
+        out["winlog"] = {"event_data": {"TargetDomainName": realms}}
+    return out
+
+
+def record_identifiers(row: Any, record_type: str) -> dict[str, Any]:
+    """The names a soc-ai record holds as structure, in the field-aware form.
+
+    The chat store tools project each record onto ``{type, id, title, time}``.
+    For a machine the title is its name, and a campaign title names its
+    machines in prose, so the guard must learn them from the record first
+    (finding N1 of the recheck). A record type with no such structure gives
+    an empty dict.
+    """
+    if not isinstance(row, dict):
+        return {}
+    hosts: list[str] = []
+    ips: list[str] = []
+    entities: list[Any] = []
+    if record_type == "host":
+        for key in ("name", "hostname"):
+            if isinstance(row.get(key), str):
+                hosts.append(row[key])
+        for item in row.get("names") or ():
+            if isinstance(item, dict) and isinstance(item.get("value"), str):
+                hosts.append(item["value"])
+        agent = row.get("agent")
+        if isinstance(agent, dict) and isinstance(agent.get("name"), str):
+            hosts.append(agent["name"])
+        for key in ("primary_ip", "ip"):
+            if isinstance(row.get(key), str):
+                ips.append(row[key])
+        ips.extend(a for a in row.get("addresses") or () if isinstance(a, str))
+    for key in ("actors", "targets", "parties", "machines"):
+        for party in row.get(key) or ():
+            if not isinstance(party, dict):
+                continue
+            if isinstance(party.get("name"), str):
+                hosts.append(party["name"])
+            if isinstance(party.get("address"), str):
+                ips.append(party["address"])
+    raw_entities = row.get("entities")
+    if isinstance(raw_entities, list):
+        entities.extend(raw_entities)
+    pairs = [*(["host", h] for h in hosts), *(["host", i] for i in ips), *entities]
+    return entity_identifiers(pairs)
+
+
+def claim_host_identifiers(hosts: Any) -> dict[str, Any]:
+    """The field-aware form of finding hosts: ``filesrv (file server, 10.0.0.9)``.
+
+    A hunt writes each host of a finding as an address, a bare name or
+    ``name (role, ip)``. The ``subject_claim.hosts`` rule of the pass reads
+    each form. Pass the result to :meth:`EgressGuard.learn` as it is: the rule
+    reads that path at the top of the payload only.
+    """
+    names = [h for h in hosts or () if isinstance(h, str) and h.strip()]
+    return {"subject_claim": {"hosts": names}} if names else {}
+
+
+def report_host_identifiers(report: Any) -> dict[str, Any]:
+    """The hosts of each finding of a stored hunt report, for the guard."""
+    findings = report.get("findings") if isinstance(report, dict) else None
+    hosts: list[str] = []
+    for finding in findings or ():
+        if isinstance(finding, dict):
+            hosts.extend(h for h in finding.get("hosts") or () if isinstance(h, str))
+    return claim_host_identifiers(hosts)
+
+
+def subject_identifiers(subject: Any) -> list[dict[str, Any]]:
+    """The names a hunt subject holds as structure: finding hosts and lead entities.
+
+    The subject block of an investigation of a hunt finding names them in
+    prose (finding N3 of the recheck). Each dict goes to
+    :meth:`EgressGuard.learn` alone.
+    """
+    hosts: list[str] = []
+    for finding in getattr(subject, "findings", None) or ():
+        hosts.extend(h for h in getattr(finding, "hosts", None) or () if isinstance(h, str))
+    entities: list[Any] = []
+    for lead in getattr(subject, "related_leads", None) or ():
+        entities.extend(getattr(lead, "entities", None) or ())
+    out = [claim_host_identifiers(hosts), entity_identifiers(entities)]
+    return [o for o in out if o]
+
+
+def egress_ledger(ctx: Any) -> EgressGuard | None:
+    """The guard whose names the web search and the page fetch remove, or None.
+
+    With the cloud redaction on, it is the egress guard of *ctx*. With it off
+    and the web search or the page fetch on, it is a guard that only learns:
+    the model reads the raw data, and the two tools still carry no learned
+    name out (finding P7 of review 3, owner decision of 2026-12-21). None
+    when both tools are off, so the default path learns nothing.
+    """
+    guard = getattr(ctx, "egress_guard", None)
+    if isinstance(guard, EgressGuard):
+        return guard
+    settings = getattr(ctx, "settings", None)
+    if not (
+        getattr(settings, "web_search_enabled", False) is True
+        or getattr(settings, "crawl4ai_enabled", False) is True
+    ):
+        return None
+    ledger = getattr(ctx, "egress_ledger", None)
+    if isinstance(ledger, EgressGuard):
+        return ledger
+    hosts = getattr(ctx, "effective_internal_hosts", None)
+    suffixes = getattr(ctx, "effective_internal_suffixes", None)
+    if hosts is None:
+        hosts = getattr(settings, "oracle_extra_hosts", None) or ()
+    if suffixes is None:
+        suffixes = getattr(settings, "oracle_internal_suffixes", None) or ()
+    ledger = EgressGuard(extra_hosts=tuple(hosts), extra_suffixes=tuple(suffixes))
+    for obj in getattr(ctx, "egress_teach", None) or ():
+        ledger.learn(obj)
+    try:
+        ctx.egress_ledger = ledger
+    except AttributeError:
+        return ledger
+    return ledger
+
+
+def teach_egress_guard(ctx: Any, obj: Any) -> None:
+    """Teach the guard of *ctx* the identifiers of *obj*, now or later.
+
+    soc-ai resolves some names itself: the host coverage of a network alert,
+    the hostname of a dossier. They reach a prompt as prose, where no field
+    role marks them, so the guard must learn them from the structure first
+    (finding D3). The guard of *ctx* learns *obj* at once. The object is also
+    kept on ``ctx.egress_teach``, so a guard that a chat turn builds after its
+    seed was composed learns it too.
+    """
+    pending = getattr(ctx, "egress_teach", None)
+    if isinstance(pending, list):
+        pending.append(obj)
+    guard = getattr(ctx, "egress_guard", None)
+    if isinstance(guard, EgressGuard):
+        guard.learn(obj)
+    ledger = getattr(ctx, "egress_ledger", None)
+    if isinstance(ledger, EgressGuard) and ledger is not guard:
+        ledger.learn(obj)
+
+
+__all__ = [
+    "EgressGuard",
+    "EgressResidueError",
+    "claim_host_identifiers",
+    "egress_ledger",
+    "entity_identifiers",
+    "record_identifiers",
+    "report_host_identifiers",
+    "subject_identifiers",
+    "teach_egress_guard",
+]

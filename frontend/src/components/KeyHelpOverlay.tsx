@@ -34,6 +34,7 @@ export const GLOBAL_KEY_HELP: KeyHelp[] = [
   { keys: '/', alt: PALETTE_KEY, label: 'Open the command palette to search' },
   { keys: '?', label: 'Show this shortcut help' },
   { keys: 'c', label: 'Open Ask soc-ai, the chat about this page' },
+  { keys: 'b', label: 'Go to the selection bar' },
   { keys: 'esc', label: 'Close help / palette / drawer / Ask soc-ai' },
 ];
 

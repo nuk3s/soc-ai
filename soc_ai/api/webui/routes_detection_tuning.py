@@ -11,6 +11,7 @@ from elasticsearch import ApiError
 from fastapi import Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from soc_ai.api.bounds import StoreInt
 from soc_ai.api.deps import get_settings_dep
 from soc_ai.api.security import identify_caller
 from soc_ai.api.webui._shared import (
@@ -353,7 +354,7 @@ async def create_detection_override(
     "/detection-tuning/override/{override_id}/remove",
     dependencies=[Depends(require_admin_api)],
 )
-async def remove_detection_override(request: Request, override_id: int) -> dict[str, bool]:
+async def remove_detection_override(request: Request, override_id: StoreInt) -> dict[str, bool]:
     """Un-mute: deactivate an override (kept for audit). 404 if not active.
 
     The unmute is one line of the decisions of the rule, with the person.

@@ -194,14 +194,16 @@ describe('the lines of the sheet', () => {
     // The arrows and the palette key share a line with their twin.
     expect(caps).toContain('↓ / ↑');
     expect(caps).toContain('/');
-    // Six keys of the page, six page keys and four global keys: 16 lines
-    // fit a window of 800 px with the head and the note. There were 18.
-    expect(labels.length).toBe(16);
+    // Six keys of the page, six page keys and five global keys: 17 lines
+    // of 24 px fit a window of 800 px with the head and the note. There were
+    // 18 lines of 28 px. The key b of the selection bar is the fifth global
+    // key (dogfood round 2, R2-BAR-07).
+    expect(labels.length).toBe(17);
     // A line is 24 px: 4 px above and below a key cap of 16 px. At 28 px the
     // body of the Needs you sheet scrolled by 12 px at 1100x800, after the
     // label of "d" took two lines (round 4, R3-S5).
     const keyLines = screen.getAllByTestId('key-line');
-    expect(keyLines).toHaveLength(16);
+    expect(keyLines).toHaveLength(17);
     for (const line of keyLines) {
       expect(line.classList.contains('py-1')).toBe(true);
       expect(line.classList.contains('py-1.5')).toBe(false);

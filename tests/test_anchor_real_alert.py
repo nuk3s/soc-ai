@@ -179,7 +179,7 @@ def test_one_search_checks_a_page_of_thirty_rows(client: TestClient) -> None:  #
 
 def _ack_events(client: TestClient, ids: list[str]) -> tuple[Any, AsyncMock]:  # noqa: F811
     with patch(
-        "soc_ai.api.webui.routes_alert_actions.execute_write_tool",
+        "soc_ai.tools.write_exec.execute_write_tool",
         new=AsyncMock(return_value=({}, None)),
     ) as write_spy:
         res = client.post("/api/v1/alerts/ack-events", json={"es_ids": ids})

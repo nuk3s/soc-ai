@@ -66,6 +66,9 @@ def get_dotted(d: Mapping[str, Any], path: str) -> Any:
 # --- DNS ---
 DNS_QUERY: tuple[str, ...] = ("dns.query.name", "dns.question.name", "zeek.dns.query")
 DNS_RESOLVED_IP: tuple[str, ...] = ("dns.resolved_ip", "zeek.dns.answers")
+# Each name that can hold an answer of a DNS record: the addresses, and the
+# address or alias text. Read them all, because they do not hold one set.
+DNS_ANSWERS: tuple[str, ...] = ("dns.resolved_ip", "dns.answers.name", "zeek.dns.answers")
 # The names with an ip mapping. Elasticsearch refuses a host name or a wildcard
 # on such a field, and it fails the whole search on each shard. A filter is
 # widened to one of these names only for an address value.
@@ -133,6 +136,9 @@ HTTP_USER_AGENT: tuple[str, ...] = (
 ZEEK_FILE_DATASETS: tuple[str, ...] = ("zeek.file", "zeek.files")
 FILE_MIME: tuple[str, ...] = ("file.mime_type", "zeek.files.mime_type")
 FILE_MD5: tuple[str, ...] = ("file.hash.md5", "hash.md5", "zeek.files.md5")
+# Read it on a file record only: on a zeek.ssl document ``hash.sha1`` is the
+# hash of a certificate.
+FILE_SHA1: tuple[str, ...] = ("file.hash.sha1", "hash.sha1", "zeek.files.sha1")
 FILE_SHA256: tuple[str, ...] = ("file.hash.sha256", "zeek.files.sha256")
 FILE_SIZE: tuple[str, ...] = ("file.size", "file.bytes.total", "zeek.files.total_bytes")
 FILE_NAME: tuple[str, ...] = ("file.name", "zeek.files.filename")

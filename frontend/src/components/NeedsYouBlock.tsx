@@ -4,10 +4,10 @@ import {
   NEEDS_YOU_PAGE,
   REVIEW_APART,
   type NeedsYouState,
-  decisionCount,
-  decisionFloor,
   needsYouLines,
   needsYouReviewLine,
+  threatDecisionCount,
+  threatDecisionFloor,
 } from '../lib/needsYou';
 import { LoadingInline } from './States';
 
@@ -28,8 +28,53 @@ import { LoadingInline } from './States';
  * "+" does. `onFollow` runs when a link is followed, so the bell can close.
  *
  * The heading links to the Needs you page, the one list of every decision,
- * and states the decision count of the bell badge.
+ * and states the number of the bell badge: the threat decisions (campaigns,
+ * investigations and leads, bulk plan decision 41). The lines under it name
+ * each threat part. The rules and the alert groups stand under the heading
+ * "Housekeeping" with their own count.
  */
+
+/** The parts of the housekeeping decisions: the rules and the alert groups. */
+const HOUSEKEEPING_KEYS: ReadonlyArray<string> = ['rules_waiting', 'untriaged_groups'];
+
+/** The lines of one part of the decisions, each with its link and scope. */
+function PartLines({
+  lines,
+  onFollow,
+  testId,
+}: {
+  lines: ReturnType<typeof needsYouLines>;
+  onFollow?: () => void;
+  testId?: string;
+}) {
+  return (
+    <ul data-testid={testId} className="flex flex-col gap-0.5">
+      {lines.map((line) => (
+        <li key={line.key} data-testid={`needs-you-part-${line.key}`}>
+          {line.count === null ? (
+            <span className="text-faint">{line.unknown}</span>
+          ) : (
+            <>
+              <Link to={line.to} onClick={onFollow} className="text-accent hover:underline">
+                {line.text}
+              </Link>
+              <span className="text-faint">
+                ,{' '}
+                <span data-testid="scope-of-part" className="whitespace-nowrap">
+                  {line.scope}
+                </span>
+              </span>
+            </>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The hover of the heading: what its number counts. */
+export const NEEDS_YOU_HEADING_TITLE =
+  'Open the Needs you page. The number counts the threat decisions: campaigns, investigations and leads.';
 export function NeedsYouBlock({
   state,
   onFollow,
@@ -46,6 +91,11 @@ export function NeedsYouBlock({
 }) {
   const { data, failed } = state;
   const lines = needsYouLines(data);
+  // The rules and the alert groups are housekeeping. Under "Needs you 10"
+  // the five lines added up to 19 (final review F13). They stand under their
+  // own heading, as the Needs you page states the two parts.
+  const threatLines = lines.filter((line) => !HOUSEKEEPING_KEYS.includes(line.key));
+  const houseLines = lines.filter((line) => HOUSEKEEPING_KEYS.includes(line.key));
   const review = needsYouReviewLine(data);
   return (
     <div data-testid="needs-you-block" className={className}>
@@ -53,13 +103,13 @@ export function NeedsYouBlock({
         to={NEEDS_YOU_PAGE}
         onClick={onFollow}
         data-testid="needs-you-page-link"
-        title="Open the Needs you page"
+        title={NEEDS_YOU_HEADING_TITLE}
         className="inline-flex items-baseline gap-1.5 text-meta text-dim hover:text-accent"
       >
         Needs you
         {data && showTotal && (
           <span className="font-mono normal-case tracking-normal text-text-2">
-            {`${decisionCount(data).toLocaleString()}${decisionFloor(data) ? '+' : ''}`}
+            {`${threatDecisionCount(data).toLocaleString()}${threatDecisionFloor(data) ? '+' : ''}`}
           </span>
         )}
       </Link>
@@ -79,27 +129,24 @@ export function NeedsYouBlock({
         ) : lines.length === 0 ? (
           'Nothing needs you.'
         ) : (
-          <ul className="flex flex-col gap-0.5">
-            {lines.map((line) => (
-              <li key={line.key} data-testid={`needs-you-part-${line.key}`}>
-                {line.count === null ? (
-                  <span className="text-faint">{line.unknown}</span>
-                ) : (
-                  <>
-                    <Link to={line.to} onClick={onFollow} className="text-accent hover:underline">
-                      {line.text}
-                    </Link>
-                    <span className="text-faint">
-                      ,{' '}
-                      <span data-testid="scope-of-part" className="whitespace-nowrap">
-                        {line.scope}
-                      </span>
+          <>
+            {threatLines.length > 0 && (
+              <PartLines testId="needs-you-threat-lines" lines={threatLines} onFollow={onFollow} />
+            )}
+            {houseLines.length > 0 && (
+              <div data-testid="needs-you-housekeeping" className={threatLines.length > 0 ? 'mt-1.5' : undefined}>
+                <div data-testid="needs-you-housekeeping-heading" className="inline-flex items-baseline gap-1.5">
+                  Housekeeping
+                  {showTotal && data && (
+                    <span className="font-mono text-text-2">
+                      {(data.housekeeping_decisions ?? houseLines.reduce((n, line) => n + (line.count ?? 0), 0)).toLocaleString()}
                     </span>
-                  </>
-                )}
-              </li>
-            ))}
-          </ul>
+                  )}
+                </div>
+                <PartLines lines={houseLines} onFollow={onFollow} />
+              </div>
+            )}
+          </>
         )}
         {/* The review line, set apart under its caption: it is not in the
             number of the heading (SH2). */}

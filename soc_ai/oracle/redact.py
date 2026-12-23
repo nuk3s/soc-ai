@@ -82,23 +82,29 @@ dict is fully covered.
 
 from __future__ import annotations
 
+import functools
 import ipaddress
 import re
 from collections.abc import Iterable
 from typing import Any
+from urllib.parse import urlsplit
 
 from soc_ai.oracle._cred_data import (
+    COMMON_ENGLISH_WORDS,
     CRED_KEYS,
     CRED_VALUE_STOPSET,
     plausible_credential_value,
+    plausible_learned_host,
     plausible_netbios_domain,
 )
+from soc_ai.oracle.credentials import mask_credentials
 from soc_ai.oracle.sanitize import (
     _DEFANG_DOT_RE,
     _DEFANG_HXXP_RE,
     Mapping,
     _is_private_ipv4,
     _is_private_ipv6,
+    _reserve_planted_labels,
     _resolve_suffixes,
     _sanitize_str,
 )
@@ -120,6 +126,19 @@ _HOST_FIELDS: frozenset[str] = frozenset(
         "observer.name",
         "observer_name",
         "beat.hostname",
+        # The agent that wrote a host's documents, as the host coverage of an
+        # enriched alert names it (``host_coverage[].coverage.agents[].name``).
+        # soc-ai resolves it for a network alert that holds no ``host.name``,
+        # so nothing else taught the guard the name (finding D3).
+        "agents.name",
+        # Suricata EVE NTLMSSP inside an SMB event: the client host.
+        "ntlmssp.host",
+        # The name the RDP client sends, and the FQDN of a DHCP client or of
+        # an NTLM server: each names an internal machine (finding N5 of the
+        # recheck). A dotted value also teaches its short name.
+        "rdp.client_name",
+        "dhcp.client_fqdn",
+        "ntlm.server_dns_computer_name",
     }
 )
 
@@ -132,8 +151,62 @@ _USER_FIELDS: frozenset[str] = frozenset(
         "related.user",
         "source.user.name",
         "destination.user.name",
+        # The other ECS user leaves the OQL whitelist lets the model query
+        # (finding D5 of the review of item 3). ``user.name`` alone was known,
+        # so the target of a privilege change or a ``runas`` went out in clear.
+        "user.target.name",
+        "user.effective.name",
+        "user.changes.name",
+        "user.full_name",
+        # Zeek RDP: the user name the client sent in the connection cookie.
+        "rdp.cookie",
+        # osquery result rows that name the account in a ``user`` column.
+        "osquery.user",
+        # Suricata EVE NTLMSSP inside an SMB event: the account.
+        "ntlmssp.user",
+        # The account of a log in, in the fields of the SSH, FTP and system
+        # modules, and the client of a Suricata EVE Kerberos record (finding N5
+        # of the recheck).
+        "ssh.user",
+        "ftp.user",
+        "system.auth.user",
+        "system.auth.ssh.user",
+        "krb5.cname",
     }
 )
+
+# The email address of an internal account (finding N5 of the recheck). The
+# whole address gets an EMAIL label, and its local part a USER label, so the
+# account name in free text is replaced too.
+_USER_EMAIL_FIELDS: frozenset[str] = frozenset({"user.email"})
+
+# USER fields whose value is an account id: a SID or a uid number. The value
+# gets its label where the whole field equals it, and it is never written into
+# free text: a uid of ``1000`` would otherwise replace every 1000 in a message.
+_USER_ID_FIELDS: frozenset[str] = frozenset({"user.id", "user.target.id", "user.effective.id"})
+
+# The account ids every host has (LocalSystem, LocalService, NetworkService,
+# the builtin groups, a low uid). The analyst path leaves them readable, the
+# same rule as the credential stopset for a name.
+_BUILTIN_USER_ID_RE = re.compile(r"^(?:\d{1,3}|S-1-5-(?:18|19|20|32-\d+))$", re.IGNORECASE)
+
+# Winlog leaves whose value is an LDAP distinguished name of an account
+# (``CN=jdoe,OU=Staff,DC=corp,DC=example``). The whole DN and its first CN are
+# USER values, matched case-insensitively on the last path segment.
+_WINLOG_DN_USER_LEAF_KEYS: frozenset[str] = frozenset({"membername", "objectdn"})
+
+# The same rule on a full path: the object of an LDAP operation (finding N5 of
+# the recheck).
+_DN_USER_FIELDS: frozenset[str] = frozenset({"ldap.object"})
+
+# Fields whose value is the subject of a certificate, ``CN=filesrv,O=Example``.
+# The common name takes the DOMAIN_LIKE rule: a single-label name or one on an
+# internal suffix gets a host label, and a public name passes (finding N5 of
+# the recheck).
+_CERT_SUBJECT_FIELDS: frozenset[str] = frozenset(
+    {"ssl.subject", "tls.subject", "x509.certificate.subject", "x509.subject.common_name"}
+)
+_DN_CN_RE = re.compile(r"^\s*CN=((?:[^,\\]|\\.)+)", re.IGNORECASE)
 
 # USER fields that go through the credential-stopset gate instead of the
 # unconditional route above.  Zeek's ``kerberos.client`` carries a ``user/REALM``
@@ -143,7 +216,16 @@ _USER_FIELDS: frozenset[str] = frozenset(
 # share of ``kerberos.log`` records, and an unconditional USER label for ``-``
 # would propagate into every hyphen of free text (``logon type 3 - see details``).
 # Matched as a dotted-path suffix, so ``zeek.kerberos.client`` is covered too.
-_GATED_USER_FIELDS: frozenset[str] = frozenset({"kerberos.client"})
+# ``kerberos.service`` joins it: its value is a service principal such as
+# ``cifs/filesrv``, which names an internal host and the account of a service.
+_GATED_USER_FIELDS: frozenset[str] = frozenset(
+    {"kerberos.client", "kerberos.service", "krb5.sname"}
+)
+
+# The gated fields whose value is a service principal: ``cifs/filesrv``. The
+# host part also takes the DOMAIN_LIKE rule, so a single-label host or one on
+# an internal suffix gets a host label of its own.
+_SPN_FIELDS: frozenset[str] = frozenset({"kerberos.service", "krb5.sname"})
 
 # Winlog/EVTX credential LEAF keys — matched case-insensitively against the last
 # path segment, wherever they nest (``winlog.event_data.TargetUserName``). These
@@ -156,8 +238,20 @@ _WINLOG_USER_LEAF_KEYS: frozenset[str] = frozenset(
     # Left unclassified it reached the backstop and came back an opaque mask, which
     # is safe but loses Kerberoast attribution entirely; harvested as USER it
     # tokenises, correlates with the same account elsewhere, and desanitises back.
-    {"targetusername", "subjectusername", "samaccountname", "accountname", "servicename"}
+    {
+        "targetusername",
+        "subjectusername",
+        "samaccountname",
+        "accountname",
+        "servicename",
+        # The account of an outbound logon (event 4648): finding N5 of the recheck.
+        "targetoutboundusername",
+    }
 )
+
+# Winlog leaves whose value is a user principal name, ``jdoe@corp.example``.
+# The whole value and the account part are USER values.
+_WINLOG_UPN_LEAF_KEYS: frozenset[str] = frozenset({"userprincipalname"})
 
 # Winlog/EVTX HOST LEAF keys — the parallel of ``_WINLOG_USER_LEAF_KEYS`` for
 # hostnames.  Matched case-insensitively against the last path segment, wherever
@@ -205,6 +299,15 @@ _WINLOG_HOST_LEAF_KEYS: frozenset[str] = frozenset(
     }
 )
 
+# Winlog leaves whose value names a host that can be internal or external:
+# the Sysmon network event names the other end, and ``ServerName`` can be a
+# public server. They take the DOMAIN_LIKE rule: a single-label name or one on
+# an internal suffix gets a host label, and a public FQDN passes (finding N5
+# of the recheck).
+_WINLOG_DOMAIN_LIKE_LEAF_KEYS: frozenset[str] = frozenset(
+    {"destinationhostname", "sourcehostname", "servername"}
+)
+
 # IP fields: tokenised only when the value is a private/internal address.
 _IP_FIELDS: frozenset[str] = frozenset(
     {
@@ -230,9 +333,22 @@ _DOMAIN_FIELDS: frozenset[str] = frozenset(
     {
         "dns.question.name",
         "dns.query.name",
+        # Suricata EVE: the query name of a DNS record, at the top of the
+        # record and in each query (finding N5 of the recheck).
+        "dns.rrname",
+        "query.rrname",
         "domain",
         "host.domain",
     }
+)
+
+# The DNS spellings of ``_DOMAIN_FIELDS``. A single-label value there is a host
+# (an LLMNR or a NetBIOS query for ``filesrv``), the same rule as DOMAIN_LIKE,
+# so it gets a HOST label that also replaces it in free text (finding D5). A
+# single-label value of the other DOMAIN fields is a realm (``CORP``) and gets
+# the realm rule: a label in its field, no propagation.
+_DNS_DOMAIN_FIELDS: frozenset[str] = frozenset(
+    {"dns.question.name", "dns.query.name", "dns.rrname", "query.rrname"}
 )
 
 # Winlog/EVTX DOMAIN LEAF keys. Matched case-insensitively against the last path
@@ -248,7 +364,10 @@ _WINLOG_DOMAIN_LEAF_KEYS: frozenset[str] = frozenset(
 )
 
 # List-valued HOST fields: every element of the list is tokenised.
-_HOST_LIST_FIELDS: frozenset[str] = frozenset({"related.hosts"})
+# ``coverage.names`` and ``searched.names`` are the names a host coverage read
+# searched for: the enriched alert's ``host_coverage[].coverage.names`` and the
+# ``coverage.searched.names`` of a ``t_host_dossier`` result (finding D3).
+_HOST_LIST_FIELDS: frozenset[str] = frozenset({"related.hosts", "coverage.names", "searched.names"})
 
 # List-valued IP fields: every element of the list is tokenised (if private).
 _IP_LIST_FIELDS: frozenset[str] = frozenset({"related.ip", "host.ip"})
@@ -290,8 +409,62 @@ _DOMAIN_LIKE_FIELDS: frozenset[str] = frozenset(
         # internal identifier under a generic ``value`` key the harvest could not
         # otherwise classify.
         "top_dns.value",
+        # The ECS and protocol spellings the OQL whitelist exposes (finding D5):
+        # the TLS SNI, the HTTP Host of a virtual host, and the destination or
+        # server name of a connection. A single-label value or one on an
+        # internal suffix is a host. A public FQDN passes.
+        "ssl.server_name",
+        "tls.client.server_name",
+        "tls.server_name",
+        "http.virtual_host",
+        "destination.domain",
+        "source.domain",
+        "server.domain",
+        "client.domain",
+        "url.domain",
+        # ``*.address`` holds an IP literal or a name. An IP literal takes the
+        # IP rule, see :func:`_try_harvest_scalar`.
+        "destination.address",
+        "source.address",
+        "server.address",
+        "client.address",
+        # Suricata EVE: the SNI of a TLS record (finding N5 of the recheck).
+        "tls.sni",
+        # The name and the data of a DNS answer. The data can be an address,
+        # and an address takes the IP rule.
+        "dns.answers.name",
+        "dns.answers.data",
+        "x509.san.dns",
     }
 )
+
+# DOMAIN_LIKE fields whose value is a URL. The host of the URL takes the
+# DOMAIN_LIKE rule, and an address host the IP rule (finding N5 of the
+# recheck: ``http://hrdb/portal`` in a referrer went out in clear).
+_URL_FIELDS: frozenset[str] = frozenset(
+    {
+        "url.full",
+        "url.original",
+        "http.request.referrer",
+        "http.http_refer",
+        "http.referrer",
+    }
+)
+
+# DOMAIN_LIKE fields whose value can also be an IP literal.
+_ADDRESS_FIELDS: frozenset[str] = frozenset(
+    {
+        "destination.address",
+        "source.address",
+        "server.address",
+        "client.address",
+        "dns.answers.data",
+    }
+)
+
+# Suricata EVE NTLMSSP domain: a realm, so the realm rule of the winlog domain
+# leaves applies (a label in its field, no propagation).
+_REALM_FIELDS: frozenset[str] = frozenset({"ntlmssp.domain", "krb5.realm"})
 
 # List-valued DOMAIN_LIKE fields — typed_zeek collections; each element is gated.
 _DOMAIN_LIKE_LIST_FIELDS: frozenset[str] = frozenset(
@@ -611,6 +784,7 @@ def _harvest_pass(
     *,
     suffixes: tuple[str, ...],
     no_propagate: set[str],
+    analyst: bool = False,
     _path: str = "",
     _parent_key: str = "",
 ) -> None:
@@ -624,6 +798,10 @@ def _harvest_pass(
     that are ≤3 chars are added here so ``sanitize_case`` can exclude them
     from the global-replace regex (Pass 2) to prevent short host tokens from
     corrupting public FQDNs containing the same substring.
+
+    *analyst* selects the field rules of the analyst egress guard: a built-in
+    account in a user field stays readable, and a field value with the shape of
+    a common word is labelled in its field only (finding D11).
 
     This function ONLY learns values into *mapping* — it does not modify *obj*.
     """
@@ -641,16 +819,19 @@ def _harvest_pass(
                 mapping,
                 suffixes=suffixes,
                 no_propagate=no_propagate,
+                analyst=analyst,
                 _path=leaf_path,
                 _parent_key=k,
             )
-    elif isinstance(obj, list):
+    elif isinstance(obj, (list, tuple)):
+        # A tuple walks as a list: a tuple payload skipped the harvest, so
+        # ``({"user.name": "jdoe"},)`` went out in clear (finding D13).
         # When the parent key is a known list field, iterate and harvest each.
         # Otherwise recurse into each element with the same parent context.
         if _path in _HOST_LIST_FIELDS or _path.endswith(tuple(f".{f}" for f in _HOST_LIST_FIELDS)):
             for item in obj:
                 if isinstance(item, str) and item:
-                    mapping.label_for(item, "HOST")
+                    _label_field_host(item, mapping, no_propagate, analyst=analyst)
         elif _path in _IP_LIST_FIELDS or _path.endswith(tuple(f".{f}" for f in _IP_LIST_FIELDS)):
             for item in obj:
                 if isinstance(item, str) and item and _is_internal_ip(item):
@@ -675,6 +856,7 @@ def _harvest_pass(
                     mapping,
                     suffixes=suffixes,
                     no_propagate=no_propagate,
+                    analyst=analyst,
                     _path=_path,
                     _parent_key=_parent_key,
                 )
@@ -683,7 +865,13 @@ def _harvest_pass(
         # E.g. full path "alert_summary.source.ip" → suffixes we test:
         #   "source.ip", "ip", "alert_summary.source.ip"
         _try_harvest_scalar(
-            _path, _parent_key, obj, mapping, suffixes=suffixes, no_propagate=no_propagate
+            _path,
+            _parent_key,
+            obj,
+            mapping,
+            suffixes=suffixes,
+            no_propagate=no_propagate,
+            analyst=analyst,
         )
     # Non-string scalars (int, float, bool, None): skip.
 
@@ -741,7 +929,94 @@ def _path_suffixes(path: str) -> list[str]:
     return [".".join(parts[i:]) for i in range(len(parts))]
 
 
-def _try_harvest_scalar(
+def _hold_in_field(value: str, no_propagate: set[str]) -> None:
+    """Label *value* where its whole field equals it, and nowhere else."""
+    no_propagate.add(value)
+    no_propagate.add(value.lower())
+
+
+def _label_field_host(
+    value: str, mapping: Mapping, no_propagate: set[str], *, analyst: bool
+) -> None:
+    """Label a host name read from a host field.
+
+    A dotted name also teaches its first label: ``filesrv`` of
+    ``filesrv.corp.example`` gets the label of the FQDN, so free text that
+    names the short form is replaced too (finding D8). The first label must
+    be longer than 3 characters and pass :func:`plausible_learned_host`, so
+    ``www`` of ``www.example.com`` is not learned. On the analyst path a value
+    that fails the same rule (a common word such as ``after``, a two-letter
+    token) is labelled in its field only, so it does not rewrite the prompt
+    text (finding D11).
+    """
+    label = mapping.label_for(value, "HOST")
+    if analyst and not plausible_learned_host(value):
+        _hold_in_field(value, no_propagate)
+    if "." in value and not _is_ip_literal(value):
+        short = value.split(".", 1)[0]
+        # More than 3 characters, the DOMAIN_LIKE rule: a global replace of
+        # ``www`` or ``dc`` would rewrite public names.
+        if len(short) > 3 and plausible_learned_host(short):
+            mapping.alias(short, label)
+
+
+def _label_field_user(
+    value: str, mapping: Mapping, no_propagate: set[str], *, analyst: bool
+) -> None:
+    """Label a user name read from a user field.
+
+    A value with no letter or digit is no name, and is left as it is. On the
+    analyst path a built-in account of the credential stopset (``SYSTEM``,
+    ``root``) stays readable, so the model can see that a process ran as
+    SYSTEM. A value with the shape of a common word is labelled in its field
+    only (finding D11).
+    """
+    if not any(c.isalnum() for c in value):
+        return
+    if analyst and value.strip().lower() in CRED_VALUE_STOPSET:
+        return
+    mapping.label_for(value, "USER")
+    if analyst and (len(value) < 3 or value.strip().lower() in COMMON_ENGLISH_WORDS):
+        _hold_in_field(value, no_propagate)
+
+
+def _label_domain_like_host(
+    value: str, mapping: Mapping, no_propagate: set[str], *, analyst: bool
+) -> None:
+    """Label an internal value of a DOMAIN_LIKE field as a HOST.
+
+    A value of 3 characters or fewer is labelled in its field only: a global
+    replace of ``dc`` would turn ``dc.evil.com`` into an internal name.
+    """
+    _label_field_host(value, mapping, no_propagate, analyst=analyst)
+    if len(value) <= 3:
+        _hold_in_field(value, no_propagate)
+
+
+def _harvest_url_host(
+    value: str,
+    mapping: Mapping,
+    *,
+    suffixes: tuple[str, ...],
+    no_propagate: set[str],
+    analyst: bool,
+) -> None:
+    """Label the host of a URL when it is internal. A public host passes."""
+    try:
+        host = urlsplit(value.strip()).hostname or ""
+    except ValueError:
+        return
+    if not host:
+        return
+    if _is_ip_literal(host):
+        if _is_internal_ip(host):
+            mapping.label_for(host, "IP")
+        return
+    if _is_internal_domain_like(host, suffixes):
+        _label_domain_like_host(host, mapping, no_propagate, analyst=analyst)
+
+
+def _try_harvest_scalar(  # noqa: PLR0912, PLR0915 - one ordered list of field rules
     path: str,
     parent_key: str,
     value: str,
@@ -749,6 +1024,7 @@ def _try_harvest_scalar(
     *,
     suffixes: tuple[str, ...],
     no_propagate: set[str],
+    analyst: bool = False,
 ) -> None:
     """Decide which category (HOST/USER/IP/DOMAIN) a scalar string falls into
     based on its field path and parent key, then register it with *mapping*.
@@ -757,15 +1033,72 @@ def _try_harvest_scalar(
     *no_propagate* to prevent them from corrupting public FQDNs in Pass 2.
     """
     suffixes_of_path = _path_suffixes(path)
+    leaf_lower = path.rsplit(".", maxsplit=1)[-1].lower()
 
     # HOST fields — unconditional.
     if any(s in _HOST_FIELDS for s in suffixes_of_path):
-        mapping.label_for(value, "HOST")
+        _label_field_host(value, mapping, no_propagate, analyst=analyst)
         return
 
-    # USER fields — unconditional.
+    # USER fields — unconditional on the Oracle path. A value with no letter
+    # or digit (``-`` for an absent account) is no name: its label would
+    # replace every hyphen of free text.
     if any(s in _USER_FIELDS for s in suffixes_of_path):
-        mapping.label_for(value, "USER")
+        _label_field_user(value, mapping, no_propagate, analyst=analyst)
+        return
+
+    # The email address of an internal account: the whole address, then the
+    # account name.
+    if any(s in _USER_EMAIL_FIELDS for s in suffixes_of_path):
+        if "@" in value:
+            mapping.label_for(value, "EMAIL")
+            local = value.split("@", 1)[0].strip()
+            if local and not _is_nonusername_token(local):
+                _label_field_user(local, mapping, no_propagate, analyst=analyst)
+        else:
+            _label_field_user(value, mapping, no_propagate, analyst=analyst)
+        return
+
+    # Account ids: labelled where the whole field equals them, never
+    # propagated. The analyst path leaves a built-in id readable.
+    if any(s in _USER_ID_FIELDS for s in suffixes_of_path):
+        if any(c.isalnum() for c in value) and not (
+            analyst and _BUILTIN_USER_ID_RE.match(value.strip())
+        ):
+            mapping.label_for(value, "USER")
+            no_propagate.add(value)
+            no_propagate.add(value.lower())
+        return
+
+    # An LDAP distinguished name of an account (``MemberName``): the whole DN
+    # and its first CN are USER values.
+    # The common name of a certificate subject: the DOMAIN_LIKE rule.
+    if any(s in _CERT_SUBJECT_FIELDS for s in suffixes_of_path):
+        cn = _DN_CN_RE.match(value)
+        name = (cn.group(1) if cn is not None else value).replace("\\,", ",").strip()
+        if name and "=" not in name and _is_internal_domain_like(name, suffixes):
+            _label_domain_like_host(name, mapping, no_propagate, analyst=analyst)
+        return
+
+    if leaf_lower in _WINLOG_DN_USER_LEAF_KEYS or any(
+        s in _DN_USER_FIELDS for s in suffixes_of_path
+    ):
+        if any(c.isalnum() for c in value):
+            mapping.label_for(value, "USER")
+            cn = _DN_CN_RE.match(value)
+            if cn is not None:
+                name = cn.group(1).replace("\\,", ",").strip()
+                if name and not _is_nonusername_token(name):
+                    _label_field_user(name, mapping, no_propagate, analyst=analyst)
+        return
+
+    # A realm outside winlog (Suricata NTLMSSP): the realm rule below.
+    if any(s in _REALM_FIELDS for s in suffixes_of_path):
+        if any(c.isalnum() for c in value):
+            mapping.label_for(value, "HOST")
+            mapping.realms.add(value)
+            no_propagate.add(value)
+            no_propagate.add(value.lower())
         return
 
     # Gated USER fields (``kerberos.client``) — honour the credential stopset so
@@ -773,15 +1106,39 @@ def _try_harvest_scalar(
     if any(s in _GATED_USER_FIELDS for s in suffixes_of_path):
         if not _is_nonusername_token(value):
             mapping.label_for(value, "USER")
+        if any(s in _SPN_FIELDS for s in suffixes_of_path) and "/" in value:
+            # ``cifs/filesrv``, ``HTTP/web01.corp.lan:443@CORP``: the host part.
+            spn_host = value.split("/", 1)[1].split("@", 1)[0].rsplit(":", 1)[0].strip()
+            if spn_host and _is_internal_domain_like(spn_host, suffixes):
+                _label_domain_like_host(spn_host, mapping, no_propagate, analyst=analyst)
         return
 
     # Winlog/EVTX credential leaf keys (TargetUserName / SubjectUserName /
     # SamAccountName / AccountName) — case-insensitive LEAF match, wherever they
     # nest.  Honour the credential stopset so a built-in (SYSTEM / "-") is left
     # verbatim rather than over-redacted.
-    if path.rsplit(".", maxsplit=1)[-1].lower() in _WINLOG_USER_LEAF_KEYS:
+    if leaf_lower in _WINLOG_USER_LEAF_KEYS:
         if not _is_nonusername_token(value):
             mapping.label_for(value, "USER")
+        return
+
+    # A user principal name: the whole value, then the account part.
+    if leaf_lower in _WINLOG_UPN_LEAF_KEYS:
+        if any(c.isalnum() for c in value):
+            mapping.label_for(value, "USER")
+            account = value.split("@", 1)[0].strip()
+            if account and account != value and not _is_nonusername_token(account):
+                _label_field_user(account, mapping, no_propagate, analyst=analyst)
+        return
+
+    # A host leaf that can name an external host: the DOMAIN_LIKE rule.
+    if leaf_lower in _WINLOG_DOMAIN_LIKE_LEAF_KEYS:
+        host_val = value.lstrip("\\").strip()
+        if _is_ip_literal(host_val):
+            if _is_internal_ip(host_val):
+                mapping.label_for(host_val, "IP")
+        elif any(c.isalnum() for c in host_val) and _is_internal_domain_like(host_val, suffixes):
+            _label_domain_like_host(host_val, mapping, no_propagate, analyst=analyst)
         return
 
     # Winlog/EVTX HOST leaf keys (TargetServerName / Workstation / WorkstationName
@@ -790,7 +1147,7 @@ def _try_harvest_scalar(
     # ``host.name``: a bare internal hostname here has no shape the wire gate can
     # catch, and internal hosts named ``MAIL`` / ``PROXY`` (in the username stopset)
     # mean a credential-style gate would re-open the leak.
-    if path.rsplit(".", maxsplit=1)[-1].lower() in _WINLOG_HOST_LEAF_KEYS:
+    if leaf_lower in _WINLOG_HOST_LEAF_KEYS:
         # ``CallerComputerName`` often carries a leading ``\\`` (``\\WIN-DC01``); a
         # hostname never contains a backslash, so strip the down-level prefix and
         # learn the BARE name.  Otherwise the mapping keys the ``\\``-prefixed form
@@ -806,7 +1163,7 @@ def _try_harvest_scalar(
         # the no-alphanumeric case is skipped — a real host like ``MAIL`` / ``PROXY``
         # still has an alnum char and is routed, so the prior fix's leak stays shut.
         if any(c.isalnum() for c in host_val):
-            mapping.label_for(host_val, "HOST")
+            _label_field_host(host_val, mapping, no_propagate, analyst=analyst)
         return
 
     # Winlog/EVTX DOMAIN leaf keys (SubjectDomainName / TargetDomainName / …) —
@@ -830,12 +1187,13 @@ def _try_harvest_scalar(
     # by the backstop on the way out and would not desanitise on the way back, so
     # minting one costs the round-trip and buys only a nicer label. Reviving the
     # kind is a three-regex change and its own decision.
-    if path.rsplit(".", maxsplit=1)[-1].lower() in _WINLOG_DOMAIN_LEAF_KEYS:
+    if leaf_lower in _WINLOG_DOMAIN_LEAF_KEYS:
         # Same degenerate-value guard as the HOST route, for the same reason: an
         # absent domain is logged as ``-``, and tokenising that would propagate a
         # label into every hyphen in free text.
         if any(c.isalnum() for c in value):
             mapping.label_for(value, "HOST")
+            mapping.realms.add(value)
             # ALWAYS no-propagate, at any length, unlike the ≤3-char carve-out
             # the DOMAIN_LIKE route uses. An AD realm is a dictionary word by
             # nature — CORP, RANGE, LAB, HOME — and Pass 2's alternation
@@ -861,21 +1219,39 @@ def _try_harvest_scalar(
             mapping.label_for(value, "IP")
         return
 
-    # DOMAIN fields — internal suffix only.  Match the FULL dotted suffix so the
-    # label boundary is enforced (``.lan`` must not match ``…milan``).
-    if any(s in _DOMAIN_FIELDS for s in suffixes_of_path):
-        v_lower = value.lower()
-        if any(v_lower.endswith(s) for s in suffixes):
-            mapping.label_for(value, "HOST")
+    # A URL: its host takes the DOMAIN_LIKE rule, an address host the IP rule.
+    if any(s in _URL_FIELDS for s in suffixes_of_path):
+        _harvest_url_host(
+            value, mapping, suffixes=suffixes, no_propagate=no_propagate, analyst=analyst
+        )
         return
 
     # DOMAIN_LIKE fields (SNI / HTTP Host / DNS query) — per-value gating:
-    # single-label or internal suffix → tokenise; public FQDN → PASS.
+    # single-label or internal suffix → tokenise; public FQDN → PASS. Checked
+    # before the DOMAIN fields: ``destination.domain`` is DOMAIN_LIKE, and its
+    # last segment ``domain`` alone is a DOMAIN field.
     if any(s in _DOMAIN_LIKE_FIELDS for s in suffixes_of_path):
+        if any(s in _ADDRESS_FIELDS for s in suffixes_of_path) and _is_ip_literal(value):
+            if _is_internal_ip(value):
+                mapping.label_for(value, "IP")
+            return
         if _is_internal_domain_like(value, suffixes):
+            _label_domain_like_host(value, mapping, no_propagate, analyst=analyst)
+        return
+
+    # DOMAIN fields — internal suffix only.  Match the FULL dotted suffix so the
+    # label boundary is enforced (``.lan`` must not match ``…milan``). A
+    # single-label DNS name is a host; another single-label value is a realm.
+    if any(s in _DOMAIN_FIELDS for s in suffixes_of_path):
+        v_lower = value.lower().rstrip(".")
+        if any(v_lower.endswith(s) for s in suffixes):
             mapping.label_for(value, "HOST")
-            # Guard short values from corrupting public FQDNs in Pass 2.
-            if len(value) <= 3:
+        elif v_lower and "." not in v_lower and any(c.isalnum() for c in v_lower):
+            if any(s in _DNS_DOMAIN_FIELDS for s in suffixes_of_path):
+                _label_domain_like_host(value, mapping, no_propagate, analyst=analyst)
+            else:
+                mapping.label_for(value, "HOST")
+                mapping.realms.add(value)
                 no_propagate.add(value)
                 no_propagate.add(value.lower())
         return
@@ -884,10 +1260,10 @@ def _try_harvest_scalar(
     leaf = path.rsplit(".", maxsplit=1)[-1]
     if leaf == "name":
         if parent_key in _HOST_PARENT_KEYS:
-            mapping.label_for(value, "HOST")
+            _label_field_host(value, mapping, no_propagate, analyst=analyst)
             return
         if parent_key in _USER_PARENT_KEYS:
-            mapping.label_for(value, "USER")
+            _label_field_user(value, mapping, no_propagate, analyst=analyst)
             return
 
     # Unrecognised field — do not harvest (let Pass 2 shape-based rules handle).
@@ -1044,6 +1420,9 @@ def _global_scan_pass(
                 return label
         # (a.2) Replace learned real values (word-boundary, case-insensitive).
         text = _replace_learned(obj, mapping, learned_re)
+        text = _drop_internal_domain_after_label(text, suffixes)
+        text = _replace_realm_after_word(text, mapping)
+        text = _label_http_host_header(text, mapping, suffixes)
         # (a.3) Pattern-based NetBIOS/Windows bare-hostname catch — conservative;
         # only fires on structurally-shaped computer names in free text (a name
         # that appears here but in no structured host field would otherwise leak).
@@ -1064,16 +1443,26 @@ def _global_scan_pass(
         )
         return text
     if isinstance(obj, dict):
+        # A key takes no whole-value replace: a user named ``user`` or a realm
+        # named ``winlog`` turned the key itself into a label, so the field
+        # lost its role for the model (finding N9 of the recheck). The rule
+        # exists for a value that equals a name held in its field.
+        # A key that is a segment of a field rule (``user``, ``host``,
+        # ``event_data``) is structure, and stays as it is.
         return {
-            _global_scan_pass(
-                k,
-                mapping,
-                suffixes=suffixes,
-                extra_hosts=extra_hosts,
-                orig_to_ph=orig_to_ph,
-                learned_re=learned_re,
-                direct_replace=direct_replace,
-                _path=_path,
+            (
+                k
+                if isinstance(k, str) and k.lower() in _structural_keys()
+                else _global_scan_pass(
+                    k,
+                    mapping,
+                    suffixes=suffixes,
+                    extra_hosts=extra_hosts,
+                    orig_to_ph=orig_to_ph,
+                    learned_re=learned_re,
+                    direct_replace=frozenset(),
+                    _path=_path,
+                )
             ): _global_scan_pass(
                 v,
                 mapping,
@@ -1117,6 +1506,217 @@ def _global_scan_pass(
     return obj
 
 
+# The fields that name a machine of the network, matched on the end of the
+# dotted path without case. Only these teach a DNS domain (finding N6 of the
+# recheck). ``http.hostname``, a URL host, a TLS server name and a DNS query
+# name the far end of a connection, which is often a public site, so they never
+# teach one (review of N6, R4): one event to ``www.google.com`` made
+# ``.google.com`` internal for the life of the guard.
+_MACHINE_NAME_PATHS: tuple[str, ...] = (
+    "host.name",
+    "host.hostname",
+    "host_hostname",
+    "host_name",
+    "agent.name",
+    "agent.hostname",
+    "agent_name",
+    "agents.name",
+    "observer.name",
+    "observer.hostname",
+    "observer_name",
+    "beat.hostname",
+    "winlog.computer_name",
+    "rdp.client_name",
+    "dhcp.client_fqdn",
+    "ntlm.server_dns_computer_name",
+    "ntlmssp.host",
+    "coverage.names",
+)
+
+
+def _machine_names(obj: Any, path: str = "") -> list[str]:
+    """Each string of *obj* in a field that names a machine of the network."""
+    out: list[str] = []
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            out.extend(_machine_names(value, f"{path}.{key}".lower() if path else str(key).lower()))
+        return out
+    if isinstance(obj, (list, tuple)):
+        for item in obj:
+            out.extend(_machine_names(item, path))
+        return out
+    if not isinstance(obj, str) or not path:
+        return out
+    parts = path.split(".")
+    if any(path == p or path.endswith("." + p) for p in _MACHINE_NAME_PATHS) or (
+        parts[-1] in _WINLOG_HOST_LEAF_KEYS and ("event_data" in parts or "winlog" in parts)
+    ):
+        out.append(obj)
+    return out
+
+
+def _learned_domains(case: Any, mapping: Mapping, realms: set[str]) -> set[str]:
+    """The DNS domains that the machine names of *case* and the realms name.
+
+    A field that names a machine of the network (``host.name``,
+    ``winlog.computer_name``, the dossier) holds an internal name. For a
+    dotted value the parent domain is internal too: ``corp.example.com`` of
+    ``filesrv.corp.example.com``. A dotted realm (``corp.example.com`` in
+    ``TargetDomainName``) gives itself and its parent. A domain of one label
+    (``com``, ``corp``) is never learned: it would cover every public name of
+    that top-level domain.
+    """
+    out: set[str] = set()
+
+    def _add(value: str, *, realm: bool) -> None:
+        name = value.strip().lower().rstrip(".")
+        if "." not in name or _is_ip_literal(name) or not _DNS_NAME_RE.fullmatch(name):
+            return
+        candidates = [name.split(".", 1)[1]]
+        if realm:
+            candidates.append(name)
+        out.update("." + c for c in candidates if "." in c)
+
+    for value in _machine_names(case):
+        _add(value, realm=False)
+    for label, value in mapping.reverse.items():
+        if label.startswith("HOST_") and (value in realms or value.lower() in realms):
+            _add(value, realm=True)
+    return out
+
+
+# A DNS name: labels of letters, digits, ``-`` and ``_``, joined by dots.
+_DNS_NAME_RE = re.compile(
+    r"[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?)+"
+)
+
+
+# The words that name a realm in prose: ``domain: CORP``, ``realm CORP``,
+# ``workgroup=CORP``. The dossier block writes ``domain: CORP [kerberos]``.
+_REALM_WORDS = r"(?:domain(?:[ \t]+membership)?|realm|workgroup|nt[ \t]+domain)"
+
+
+def _replace_realm_after_word(text: str, mapping: Mapping) -> str:
+    """Replace a learned realm where a realm word names it.
+
+    A realm is a word by nature (``CORP``, ``LAB``), so it never takes the
+    global replace: ``corp.example.com`` must stay public. After a realm word
+    the token is the realm, so it gets its label there (finding N10 of the
+    recheck).
+    """
+    if not mapping.realms or not text:
+        return text
+    names = sorted({r for r in mapping.realms if r}, key=len, reverse=True)
+    pattern = re.compile(
+        r"(?P<word>(?<![\w-])" + _REALM_WORDS + r"[ \t]*[:=]?[ \t]*)"
+        r"(?P<realm>" + "|".join(re.escape(n) for n in names) + r")(?![\w.-])",
+        re.IGNORECASE,
+    )
+
+    def _sub(m: re.Match[str]) -> str:
+        found = m.group("realm")
+        label = mapping.forward.get(found) or next(
+            (mapping.forward[r] for r in names if r.lower() == found.lower()), None
+        )
+        return m.group("word") + label if label else m.group(0)
+
+    return pattern.sub(_sub, text)
+
+
+# The Host header of a raw HTTP request, at the start of a line.
+_HTTP_HOST_RE = re.compile(
+    r"(?:^|(?<=[\r\n]))(?P<key>Host[ \t]*:[ \t]*)(?P<host>[A-Za-z0-9_][A-Za-z0-9._-]{0,252})"
+    r"(?=[:\s]|$)",
+    re.IGNORECASE,
+)
+
+
+def _label_http_host_header(text: str, mapping: Mapping, suffixes: tuple[str, ...]) -> str:
+    """Label the Host header of a raw request when it names an internal host.
+
+    A Suricata ``payload_printable`` holds the raw request, and its
+    ``Host: filesrv`` named the internal server in clear: the field rule of
+    ``http.hostname`` reads a field, never this text. The SNI rule applies: a
+    name of one label or on an internal suffix gets a host label, and a public
+    name passes. A common word stays, because a line such as ``Host: the
+    server`` is prose.
+    """
+    if "ost" not in text:
+        return text
+
+    def _sub(m: re.Match[str]) -> str:
+        host = m.group("host").rstrip(".")
+        if (
+            _OPAQUE_LABEL_FULL_RE.match(host)
+            or _is_ip_literal(host)
+            or host.lower() in COMMON_ENGLISH_WORDS
+            or not _is_internal_domain_like(host, suffixes)
+        ):
+            return m.group(0)
+        return m.group("key") + mapping.label_for(host, "HOST", text_rule="HTTP Host header")
+
+    return _HTTP_HOST_RE.sub(_sub, text)
+
+
+@functools.cache
+def _structural_keys() -> frozenset[str]:
+    """Each key segment of the field rules of this module, lower case."""
+    keys: set[str] = {"result", "hits", "alert", "message"}
+    for name, value in globals().items():
+        if isinstance(value, frozenset) and (name.endswith("_FIELDS") or name.endswith("_KEYS")):
+            for path in value:
+                if isinstance(path, str):
+                    keys.update(seg.lower() for seg in path.split(".") if seg)
+    return frozenset(keys)
+
+
+@functools.lru_cache(maxsize=64)
+def _label_domain_re(suffixes: tuple[str, ...]) -> re.Pattern[str] | None:
+    """A label followed by an internal domain: ``HOST_01.corp.example.com``."""
+    domains = sorted({s.lstrip(".") for s in suffixes if s.strip(".")}, key=len, reverse=True)
+    if not domains:
+        return None
+    return re.compile(
+        r"\b((?:HOST|USER)_\d+)(?:\.[A-Za-z0-9_-]+)*\.(?:"
+        + "|".join(re.escape(d) for d in domains)
+        + r")(?![\w-]|\.[\w-])",
+        re.IGNORECASE,
+    )
+
+
+def _drop_internal_domain_after_label(text: str, suffixes: tuple[str, ...]) -> str:
+    """``HOST_01.corp.example.com`` becomes ``HOST_01``, for each internal suffix.
+
+    The learned replace turns ``filesrv`` of ``filesrv.corp.example.com`` into
+    ``HOST_01.corp.example.com`` before the suffix rule reads the name. The
+    domain then stayed in clear, or the suffix rule gave the whole text a
+    second label (finding N6 of the recheck). The domain goes, and the label of
+    the host stays.
+    """
+    if "_" not in text:
+        return text
+    pattern = _label_domain_re(suffixes)
+    return pattern.sub(r"\1", text) if pattern is not None else text
+
+
+def _reserve_case_labels(obj: Any, mapping: Mapping) -> None:
+    """Reserve each label-shaped token in *obj* that *mapping* did not allocate.
+
+    Scan-only (see :func:`~soc_ai.oracle.sanitize._reserve_planted_labels`):
+    walks str keys and values of dicts, lists and tuples, and never modifies
+    *obj*.
+    """
+    if isinstance(obj, str):
+        _reserve_planted_labels(obj, mapping)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            _reserve_case_labels(k, mapping)
+            _reserve_case_labels(v, mapping)
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            _reserve_case_labels(item, mapping)
+
+
 # ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
@@ -1133,6 +1733,9 @@ def sanitize_case(
     extra_hosts: Iterable[str] = (),
     extra_suffixes: Iterable[str] = (),
     no_propagate_out: set[str] | None = None,
+    no_propagate_in: Iterable[str] = (),
+    analyst: bool = False,
+    learned_suffixes_out: set[str] | None = None,
 ) -> dict[str, Any]:
     """Field-aware, learning redacter for a structured SO/ECS case dict.
 
@@ -1161,6 +1764,21 @@ def sanitize_case(
             excludes these from ``known_values`` when running the residue gate —
             otherwise the gate flags the same substring inside a legitimate public
             FQDN and refuses by construction (finding oracle-refuse-by-design).
+        no_propagate_in: Values an EARLIER call on the same *mapping* declined
+            to propagate (the ``no_propagate_out`` of that call).  A caller that
+            reuses one mapping across many payloads (the analyst
+            :class:`~soc_ai.agent.egress_guard.EgressGuard`) passes them back,
+            so a realm or a short name learned in one payload is not propagated
+            into the free text of a later one either.
+        analyst: The field rules of the analyst egress guard. A built-in
+            account in a user field (``SYSTEM``, ``root``) stays readable, and
+            a field value with the shape of a common word is labelled in its
+            field only. The Oracle path keeps the default, so its harvest does
+            not change.
+        learned_suffixes_out: Optional mutable set. It gets the DNS domains
+            that this call learned from the labelled host names, each with a
+            leading dot (see :func:`_learned_domains`). A caller that reuses
+            one mapping passes them back in ``extra_suffixes``.
 
     Returns:
         A sanitized copy of *case* with the same structure.
@@ -1168,17 +1786,45 @@ def sanitize_case(
     suffixes: tuple[str, ...] = _resolve_suffixes(extra_suffixes)
     hosts: tuple[str, ...] = tuple(extra_hosts)
 
+    # ----- Credentials of captured traffic -----
+    # A cookie, an Authorization value, a password in a URL or a form body and
+    # an API key leave as a marker that keeps the length (finding P16b of
+    # review 3). First, so no pass below learns a password as a name.
+    case = mask_credentials(case)
+
     # Build allowlist placeholder map (same mechanics as sanitize()).
     _ALLOW_PH = "\x00ALLOW{}\x00"
     allow_tokens = tuple(t for t in allowlist if t)
     orig_to_ph: dict[str, str] = {tok: _ALLOW_PH.format(i) for i, tok in enumerate(allow_tokens)}
 
+    # ----- Pass 0: reserve the labels already in the case -----
+    # A case can carry labels another mapping allocated: the Oracle case holds
+    # the analyst loop's tool results and transcript, which are in the analyst
+    # guard's label space when the cloud analyst redaction is on. Pass 2
+    # reserves such a label in each string it scans, but Pass 1 allocates
+    # first, so the harvest could mint the same ``IP_01`` for a different
+    # value and one label then meant two machines (finding P16c of review 3).
+    # Reserve every label-shaped token of the whole case before the harvest.
+    _reserve_case_labels(case, mapping)
+
     # ----- Pass 1: field-aware harvest -----
     # ``no_propagate`` collects short (≤3 char) DOMAIN_LIKE values that must
     # NOT be globally propagated in Pass 2 — they're tokenised in their own
     # structured field but would corrupt public FQDNs if globally replaced.
-    no_propagate: set[str] = set()
-    _harvest_pass(case, mapping, suffixes=suffixes, no_propagate=no_propagate)
+    no_propagate: set[str] = set(no_propagate_in)
+    _harvest_pass(case, mapping, suffixes=suffixes, no_propagate=no_propagate, analyst=analyst)
+
+    # ----- Pass 1b: the domains of the labelled host names -----
+    # A host field that holds ``filesrv.corp.example.com`` names the internal
+    # domain. On a network whose domain is not on a configured suffix, every
+    # other FQDN, email and UPN of that domain left in clear (finding N6 of
+    # the recheck). The parent domain of each labelled host name joins the
+    # suffixes of Pass 2.
+    learned = _learned_domains(case, mapping, no_propagate)
+    if learned:
+        suffixes = _resolve_suffixes((*suffixes, *learned))
+    if learned_suffixes_out is not None:
+        learned_suffixes_out.update(learned)
 
     # ----- Pass 2: global scan + shape rules -----
     _np = frozenset(no_propagate)

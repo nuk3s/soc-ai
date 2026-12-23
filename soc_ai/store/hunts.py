@@ -19,6 +19,7 @@ from typing import Any, NamedTuple
 from sqlalchemy import and_, case, func, not_, or_, select
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import update as sa_update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from ulid import ULID
 
@@ -37,6 +38,7 @@ from soc_ai.secret_scrub import (
 )
 from soc_ai.store import chat_memory
 from soc_ai.store import investigations as inv_svc
+from soc_ai.store.archive import ArchivedMode, archived_cond
 from soc_ai.store.auth import utcnow
 from soc_ai.store.models import (
     Hunt,
@@ -54,6 +56,16 @@ STATUS_COMPLETE = "complete"
 STATUS_INVESTIGATING = "investigating"
 # The statuses of a hunt that has not ended.
 OPEN_STATUSES: tuple[str, ...] = (STATUS_RUNNING, STATUS_INVESTIGATING)
+# The status words of the filter of ``GET /hunts``. The route drops another
+# word, and the chat list refuses it (soc_ai.webui.chat_actions.views).
+LIST_STATUSES: tuple[str, ...] = (
+    STATUS_RUNNING,
+    STATUS_INVESTIGATING,
+    STATUS_COMPLETE,
+    "error",
+    "cancelled",
+    "interrupted",
+)
 
 # The state of one subject finding on the hunt (``finding_investigations``).
 LINK_QUEUED = "queued"
@@ -365,21 +377,111 @@ async def recent_reasoning_seen(db: AsyncSession, *, limit: int = REASONING_LOOK
     return found is not None
 
 
+def _event_row(hunt_id: str, sequence: int, kind: str, payload: Any) -> HuntEvent:
+    return HuntEvent(
+        hunt_id=hunt_id,
+        sequence=sequence,
+        kind=kind[:40],
+        payload=scrub_value(payload or {}) if kind in MODEL_TEXT_EVENT_KINDS else payload or {},
+    )
+
+
 async def append_events(db: AsyncSession, hunt_id: str, events: list[dict[str, Any]]) -> None:
-    for ev in events:
-        db.add(
-            HuntEvent(
-                hunt_id=hunt_id,
-                sequence=int(ev.get("sequence", 0)),
-                kind=str(ev.get("kind", ""))[:40],
-                payload=(
-                    scrub_value(ev.get("payload") or {})
-                    if str(ev.get("kind", "")) in MODEL_TEXT_EVENT_KINDS
-                    else ev.get("payload") or {}
-                ),
-            )
-        )
+    """Store the events of a stream at the sequences that the stream gave them. Commits.
+
+    The stream of a hunt numbers its own events, and the recorder writes
+    through here. The unique index on (hunt_id, sequence) of migration 0079
+    refuses a batch when another writer took one of its numbers first. Each
+    event of the batch then goes to the next free sequence through
+    :func:`add_event`, in the order of the batch, so no event is lost. The
+    shape of :func:`soc_ai.store.investigations.append_events`.
+    """
+    rows = [
+        _event_row(hunt_id, int(ev.get("sequence", 0)), str(ev.get("kind", "")), ev.get("payload"))
+        for ev in events
+    ]
+    if rows:
+        # The pending writes of the caller flush outside the savepoint, so
+        # an error of theirs is not read as a taken sequence.
+        await db.flush()
+        try:
+            async with db.begin_nested():
+                db.add_all(rows)
+        except IntegrityError:
+            for ev in events:
+                await add_event(db, hunt_id, str(ev.get("kind", "")), ev.get("payload"))
     await db.commit()
+
+
+# How many times :func:`add_event` tries a sequence. A writer loses at most once
+# for each writer beside it on the same hunt. No path of the console runs eight
+# writers on the chat of one hunt at once.
+ADD_EVENT_ATTEMPTS = 8
+
+
+async def _top_sequence(db: AsyncSession, hunt_id: str) -> int:
+    """The highest stored sequence of the hunt, or 0 when it has no event."""
+    top = await db.scalar(select(func.max(HuntEvent.sequence)).where(HuntEvent.hunt_id == hunt_id))
+    return int(top or 0)
+
+
+async def _sequence_taken(db: AsyncSession, hunt_id: str, sequence: int) -> bool:
+    found = await db.scalar(
+        select(HuntEvent.id)
+        .where(HuntEvent.hunt_id == hunt_id, HuntEvent.sequence == sequence)
+        .limit(1)
+    )
+    return found is not None
+
+
+async def add_event(db: AsyncSession, hunt_id: str, kind: str, payload: Any) -> HuntEvent:
+    """Store one event of a hunt at the next free sequence. Returns the stored row.
+
+    The one owner of "the next sequence" of a hunt event with no number of its
+    own: each message of the chat of a hunt comes through here. The caller
+    commits. The design of :func:`soc_ai.store.investigations.add_event`
+    (review 2026-12-12, finding 9).
+
+    The read of the top sequence and the insert are two statements, so two
+    writers on one hunt can read the same top. The unique index on
+    (hunt_id, sequence) of migration 0079 refuses the second insert. The
+    writer that lost reads the top again and takes the next sequence. The
+    insert runs in a SAVEPOINT, so a refused insert takes back that insert
+    alone and keeps the pending writes of the caller. The pending writes
+    flush before the SAVEPOINT, so an error of theirs is not read as a taken
+    sequence.
+
+    PostgreSQL in READ COMMITTED: while the winner has not committed, the
+    insert of the loser waits on the index entry of the winner. A commit of
+    the winner gives the loser a unique violation. After ROLLBACK TO
+    SAVEPOINT the next read is a new statement with a new snapshot, so it
+    sees the event of the winner. A rollback of the winner frees the entry,
+    and the insert of the loser then succeeds.
+
+    SQLite: one connection holds the write lock at a time. The insert of the
+    loser waits for the lock (busy_timeout), takes a snapshot of the latest
+    commit and fails on the index. Its transaction keeps the write lock, so
+    its next read is final and the retry succeeds.
+
+    Each refused attempt means that another writer stored an event, so the
+    loop makes progress, and :data:`ADD_EVENT_ATTEMPTS` bounds it. An
+    integrity error with no event at the chosen sequence is no lost race,
+    for example a hunt that does not exist. It is raised at once.
+    """
+    await db.flush()
+    attempt = 1
+    while True:
+        sequence = await _top_sequence(db, hunt_id) + 1
+        row = _event_row(hunt_id, sequence, kind, payload)
+        try:
+            async with db.begin_nested():
+                db.add(row)
+        except IntegrityError:
+            if attempt >= ADD_EVENT_ATTEMPTS or not await _sequence_taken(db, hunt_id, sequence):
+                raise
+            attempt += 1
+        else:
+            return row
 
 
 async def finalize(
@@ -808,6 +910,7 @@ async def list_recent(
     limit: int = 100,
     since: datetime | None = None,
     until: datetime | None = None,
+    archived: ArchivedMode = "exclude",
 ) -> list[Hunt]:
     """Return hunts ordered by created_at desc, with optional status/kind filters.
 
@@ -822,8 +925,15 @@ async def list_recent(
     out the catalog runs recorded before 1.5.0. It is a SQL clause rather than
     a filter over the page, because dropping rows AFTER a LIMIT is how a
     bounded query comes back short while matching rows sit past the cut.
+
+    ``archived`` keeps the live hunts (``exclude``, the default), the
+    archived hunts (``only``) or both (``include``). A SQL clause too, for the
+    same reason.
     """
     q = select(Hunt).order_by(Hunt.created_at.desc(), Hunt.id.desc())
+    archive_cond = archived_cond(Hunt, archived)
+    if archive_cond is not None:
+        q = q.where(archive_cond)
     if status is not None:
         q = q.where(Hunt.status == status)
     if kind is not None:
@@ -852,6 +962,7 @@ async def window_totals(
     *,
     since: datetime | None = None,
     until: datetime | None = None,
+    archived: ArchivedMode = "exclude",
 ) -> dict[str, WindowTotals]:
     """The counts of every hunt in a window, per stored ``kind``.
 
@@ -873,8 +984,15 @@ async def window_totals(
     finding is read from its report, and its outcome decides. A hunt that
     stopped states no count either. ``running`` counts every hunt that has not
     ended, an investigating hunt included (R3-D7).
+
+    ``archived`` reads the archive as the list does (migration 0080). The
+    default leaves out an archived hunt, so the header and the type chips
+    count the hunts that the list shows.
     """
     window: list[Any] = []
+    cond = archived_cond(Hunt, archived)
+    if cond is not None:
+        window.append(cond)
     if since is not None:
         window.append(Hunt.created_at >= since)
     if until is not None:
@@ -966,6 +1084,8 @@ async def list_recent_notifications(
     statuses: Sequence[str] | None = None,
     limit: int = 100,
     finished_since: datetime | None = None,
+    finished_until: datetime | None = None,
+    archived: ArchivedMode = "include",
 ) -> list[HuntNotifRow]:
     """Lightweight hunt rows for the notifications bell — scalar columns only.
 
@@ -978,6 +1098,10 @@ async def list_recent_notifications(
     the window but FINISHED inside it (a long-queued backlog hunt) was silently
     dropped. NULL ``finished_at`` (a running row) is excluded by the ``>=`` bound,
     which is correct: this query is only ever the completed half.
+
+    ``finished_until`` keeps the hunts that finished at or before the end of
+    the window of the page, and ``archived`` reads the archive (migration
+    0080). Both apply in SQL, before the limit.
     """
     q = select(
         Hunt.id,
@@ -997,6 +1121,11 @@ async def list_recent_notifications(
         q = q.where(Hunt.status == status)
     if statuses:
         q = q.where(Hunt.status.in_(tuple(statuses)))
+    if finished_until is not None:
+        q = q.where(Hunt.finished_at <= finished_until)
+    archive_cond = archived_cond(Hunt, archived)
+    if archive_cond is not None:
+        q = q.where(archive_cond)
     if finished_since is not None:
         q = q.where(Hunt.finished_at >= finished_since).order_by(
             Hunt.finished_at.desc(), Hunt.id.desc()
@@ -1118,7 +1247,9 @@ async def findings_for_entity(
     if not value:
         return []
     wanted = {k.strip().casefold() for k in (value, *aliases) if k and k.strip()}
-    recent = await list_recent(db, status=STATUS_COMPLETE, limit=scan_limit)
+    # An archived hunt stays: the archive takes a hunt out of the lists, and
+    # the timeline of an entity is its history.
+    recent = await list_recent(db, status=STATUS_COMPLETE, limit=scan_limit, archived="include")
     out: list[dict[str, Any]] = []
     for hunt in recent:
         if hunt.is_synth_eval:
@@ -1240,22 +1371,19 @@ CHAT_USER = "chat_user"
 CHAT_ASSISTANT = "chat_assistant"
 
 
-async def _next_chat_sequence(db: AsyncSession, hunt_id: str) -> int:
-    """One past the hunt's max event sequence — chat rows append after the trace."""
-    top = (
-        await db.execute(select(func.max(HuntEvent.sequence)).where(HuntEvent.hunt_id == hunt_id))
-    ).scalar()
-    return int(top or 0) + 1
-
-
-async def add_chat_user_message(db: AsyncSession, hunt_id: str, content: str) -> HuntEvent:
-    ev = HuntEvent(
-        hunt_id=hunt_id,
-        sequence=await _next_chat_sequence(db, hunt_id),
-        kind=CHAT_USER,
-        payload={"content": content, "status": "done"},
-    )
-    db.add(ev)
+async def add_chat_user_message(
+    db: AsyncSession, hunt_id: str, content: str, *, author: str | None = None
+) -> HuntEvent:
+    # The chat rows append after the trace, at the next free sequence of the
+    # hunt (add_event). Two questions at once took one sequence before.
+    payload: dict[str, Any] = {"content": content, "status": "done"}
+    if author:
+        # The author of the question, in the same commit as the question: a
+        # hunt thread is shared, and the gate of a chat action reads the
+        # earlier messages of the same author only. The form of
+        # soc_ai.store.chat.author_key.
+        payload["author"] = author[:64]
+    ev = await add_event(db, hunt_id, CHAT_USER, payload)
     # Dual-write into the chat_memory projection (same transaction — atomic).
     # App-level rather than a SQL trigger because content/status live inside
     # the JSON payload here; see soc_ai.store.chat_memory.
@@ -1272,13 +1400,7 @@ async def add_chat_user_message(db: AsyncSession, hunt_id: str, content: str) ->
 
 
 async def create_pending_chat_assistant(db: AsyncSession, hunt_id: str) -> HuntEvent:
-    ev = HuntEvent(
-        hunt_id=hunt_id,
-        sequence=await _next_chat_sequence(db, hunt_id),
-        kind=CHAT_ASSISTANT,
-        payload={"content": "", "status": "pending"},
-    )
-    db.add(ev)
+    ev = await add_event(db, hunt_id, CHAT_ASSISTANT, {"content": "", "status": "pending"})
     await db.commit()
     await db.refresh(ev)
     return ev
@@ -1369,7 +1491,16 @@ async def set_progress(db: AsyncSession, event_id: int, tools: list[str]) -> Non
     meta = dict(payload.get("meta") or {})
     meta["progress_tools"] = tools[-12:]
     payload["meta"] = meta
-    ev.payload = payload
+    # One UPDATE on the condition that the event is still pending. The answer
+    # of the turn can commit between the read above and this write, and a
+    # plain write of the payload then put the answered event back to pending
+    # with no content (review 2026-12-15). The twin of
+    # soc_ai.store.general_chat.set_progress.
+    await db.execute(
+        sa_update(HuntEvent)
+        .where(HuntEvent.id == event_id, HuntEvent.payload["status"].as_string() == "pending")
+        .values(payload=payload)
+    )
     await db.commit()
 
 

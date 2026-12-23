@@ -7,7 +7,24 @@ import { consoleTimeZone } from './clock';
 
 const UNIT_MS: Record<string, number> = { m: 60_000, h: 3_600_000, d: 86_400_000 };
 
-/** Resolve a range preset (or custom) to an inclusive [from, to] in epoch ms. */
+/** The preset with no bounds: every record, at any age. */
+export const ALL_TIME_RANGE = 'all';
+/** The prefix of an "older than" preset: `older:30d` is every record older than 30 days. */
+export const OLDER_PREFIX = 'older:';
+/** The lower bound that a window with no lower edge states to a block that
+ *  needs one: the earliest time the server accepts. */
+export const EPOCH_ISO = '1970-01-01T00:00:00.000Z';
+
+const OLDER = /^older:(\d+)([mhd])$/;
+
+/** The span in ms of an "older than" preset, or null for any other range. */
+export function olderSpan(range: string): number | null {
+  const m = OLDER.exec(range);
+  return m ? Number(m[1]) * (UNIT_MS[m[2]] ?? UNIT_MS.d) : null;
+}
+
+/** Resolve a range preset (or custom) to an inclusive [from, to] in epoch ms.
+ *  `all` is every time up to now. `older:30d` ends 30 days before now. */
 export function rangeBounds(range: string, custom?: CustomRange | null, now = Date.now()): {
   from: number;
   to: number;
@@ -15,6 +32,9 @@ export function rangeBounds(range: string, custom?: CustomRange | null, now = Da
   if (range === 'custom' && custom?.from && custom?.to) {
     return { from: new Date(custom.from).getTime(), to: new Date(custom.to).getTime() };
   }
+  if (range === ALL_TIME_RANGE) return { from: 0, to: now };
+  const older = olderSpan(range);
+  if (older != null) return { from: 0, to: now - older };
   const m = /^(\d+)([mhd])$/.exec(range);
   const span = m ? Number(m[1]) * (UNIT_MS[m[2]] ?? UNIT_MS.h) : 24 * UNIT_MS.h;
   return { from: now - span, to: now };
@@ -49,12 +69,13 @@ export function wireBound(value: string): string {
   return Number.isNaN(t) ? value : new Date(t).toISOString();
 }
 
-const PRESET = /^\d+[mhd]$/;
+const PRESET = /^(?:\d+[mhd]|all|older:\d+[mhd])$/;
 
 /**
- * The page window a URL names: `?range=7d`, or `?range=custom&from=…&to=…`.
- * Anything else is `fallback`. A page that keeps its window in the URL opens
- * on the same window after Back and from a link (R1-D22).
+ * The page window a URL names: `?range=7d`, `?range=all`, `?range=older:30d`,
+ * or `?range=custom&from=…&to=…`. Anything else is `fallback`. A page that
+ * keeps its window in the URL opens on the same window after Back and from a
+ * link (R1-D22).
  */
 export function windowFromSearch(
   search: URLSearchParams | string,
@@ -71,6 +92,12 @@ export function windowFromSearch(
     return { range: fallback, custom: null };
   }
   return { range: PRESET.test(range) ? range : fallback, custom: null };
+}
+
+/** The label of a preset on its segment: "24h", "all", "older than 30d". */
+export function presetLabel(range: string): string {
+  const m = OLDER.exec(range);
+  return m ? `older than ${m[1]}${m[2]}` : range;
 }
 
 /** The URL params of a page window: the inverse of `windowFromSearch`. */
@@ -111,8 +138,70 @@ export interface PageWindow {
   bounds: () => { since: string; until?: string };
 }
 
-/** "last 24 hours", "last 7 days", "last 15 minutes". */
+/** The query bounds of a page window: `all` sends no bounds, `older:30d` sends
+ *  `until` only, a preset sends `since`, and a custom window sends both.
+ *  `rangeToSinceUntil` keeps its form for the reads that need a lower bound. */
+export function windowQuery(
+  range: string,
+  custom?: CustomRange | null,
+  now = Date.now(),
+): { since?: string; until?: string } {
+  if (range === ALL_TIME_RANGE) return {};
+  const older = olderSpan(range);
+  if (older != null) return { until: new Date(now - older).toISOString() };
+  return rangeToSinceUntil(range, custom, now);
+}
+
+/** The window of a bulk filter. Each form has its own fields (decisions 45 and 47 of the
+ *  bulk plan). */
+export interface BulkWindow {
+  since?: string;
+  until?: string;
+  older_than_days?: number;
+  newer_than_minutes?: number;
+}
+
+/**
+ * The window of a bulk filter for a page window, in the form that the server
+ * freezes at the preview.
+ *
+ * A preset stays relative: `older:30d` sends `older_than_days`, and `24h`
+ * sends `newer_than_minutes`. The preview turns the span into an absolute
+ * bound from the server clock. A page that stays open for days then presses
+ * the window that its label states, and the value is the same at each render,
+ * so the bulk bar does not ask for a preview again. `all` sends nothing, and
+ * a custom window sends its two bounds. An older span that is no whole
+ * number of days has no relative field: it sends `until` from `now`.
+ */
+export function bulkWindow(range: string, custom?: CustomRange | null, now = Date.now()): BulkWindow {
+  if (range === 'custom' && custom?.from && custom?.to) {
+    return { since: wireBound(custom.from), until: wireBound(custom.to) };
+  }
+  if (range === ALL_TIME_RANGE) return {};
+  const older = olderSpan(range);
+  if (older != null) {
+    if (older % UNIT_MS.d === 0) return { older_than_days: older / UNIT_MS.d };
+    return { until: new Date(now - older).toISOString() };
+  }
+  const { from, to } = rangeBounds(range, custom, now);
+  return { newer_than_minutes: Math.max(1, Math.round((to - from) / UNIT_MS.m)) };
+}
+
+/** "older than 30 days", "older than 1 day". */
+function olderWords(range: string): string | null {
+  const m = OLDER.exec(range);
+  if (!m) return null;
+  const n = Number(m[1]);
+  const unit = m[2] === 'm' ? 'minute' : m[2] === 'h' ? 'hour' : 'day';
+  return `older than ${n} ${unit}${n === 1 ? '' : 's'}`;
+}
+
+/** "last 24 hours", "last 7 days", "last 15 minutes", "all time",
+ *  "older than 30 days". */
 export function lastWindowWords(range: string): string {
+  if (range === ALL_TIME_RANGE) return 'all time';
+  const older = olderWords(range);
+  if (older) return older;
   const m = range.match(/^(\d+)([mhd])$/);
   if (!m) return 'last 24 hours';
   const n = Number(m[1]);
@@ -120,11 +209,15 @@ export function lastWindowWords(range: string): string {
   return n === 1 ? `last ${unit}` : `last ${n} ${unit}s`;
 }
 
-/** The page window of a range preset or a custom range. */
+/** The page window of a range preset or a custom range. A window with no lower
+ *  edge (`all`, `older:30d`) gives a block the earliest time the server takes. */
 export function pageWindow(range: string, custom: CustomRange | null): PageWindow {
   const isCustom = range === 'custom' && !!custom?.from && !!custom?.to;
   const key = isCustom && custom ? `custom|${custom.from}|${custom.to}` : range;
-  const bounds = () => rangeToSinceUntil(range, custom);
+  const bounds = () => {
+    const q = windowQuery(range, custom);
+    return { ...q, since: q.since ?? EPOCH_ISO };
+  };
   if (!isCustom) return { key, label: lastWindowWords(range), bounds };
   const w = bounds();
   return { key, label: `window ${utcWindow(w.since, w.until ?? w.since)}`, bounds };
@@ -376,4 +469,65 @@ export function localInput(ms: number): string {
   const d = new Date(ms);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// An absolute time as the console writes it into a sentence: one instant,
+// "2026-10-05 04:12 UTC", or a window, "2026-10-05 04:00 to 05:00 UTC".
+const DAY = '\\d{4}-\\d{2}-\\d{2}';
+const CLOCK = '\\d{2}:\\d{2}(?::\\d{2})?';
+const UTC_IN_TEXT = new RegExp(`\\b(${DAY}) (${CLOCK})(?: to (?:(${DAY}) )?(${CLOCK}))? UTC\\b`, 'g');
+
+/** One part of a sentence: plain text, or an absolute time with its ISO
+ *  start and, for a window, its ISO end. */
+export interface TimeTextPart {
+  text: string;
+  iso?: string;
+  to?: string;
+}
+
+/** A sentence in parts, each absolute time in UTC a part of its own. The
+ *  parts joined give the sentence. A date that the calendar does not hold
+ *  stays plain text. */
+export function splitUtcTimes(text: string): TimeTextPart[] {
+  const out: TimeTextPart[] = [];
+  let end = 0;
+  for (const m of text.matchAll(UTC_IN_TEXT)) {
+    const [whole, day, clock, toDay, toClock] = m;
+    const iso = `${day}T${clock}Z`;
+    const to = toClock ? `${toDay ?? day}T${toClock}Z` : undefined;
+    if (Number.isNaN(Date.parse(iso)) || (to && Number.isNaN(Date.parse(to)))) continue;
+    if (m.index > end) out.push({ text: text.slice(end, m.index) });
+    out.push({ text: whole, iso, ...(to ? { to } : {}) });
+    end = m.index + whole.length;
+  }
+  if (end < text.length) out.push({ text: text.slice(end) });
+  return out;
+}
+
+/** The local time of each absolute time that the words state: "Local time:
+ *  2026-10-05 00:12 EDT". Undefined for words with no absolute time. */
+export function localTimesOf(words: string, opts: { timeZone?: string } = {}): string | undefined {
+  const local = new Set(
+    splitUtcTimes(words).flatMap((p) =>
+      p.iso ? [p.to ? `${absoluteTime(p.iso, opts)} to ${absoluteTime(p.to, opts)}` : absoluteTime(p.iso, opts)] : [],
+    ),
+  );
+  if (local.size === 0) return undefined;
+  return `Local time${local.size === 1 ? '' : 's'}: ${[...local].join(', ')}`;
+}
+
+/** The words of a tooltip with the local time of each absolute time that
+ *  they state: "Event 2026-10-05 04:12 UTC. Local time: 2026-10-05 00:12
+ *  EDT". Each line of the words keeps its own local times. Words with no
+ *  absolute time come back as they are. An element that states its time in
+ *  its text uses `UtcTime` or `TimeText`, and this helper is for a mark of a
+ *  chart and for a tooltip that names the time. */
+export function withLocalTime(words: string, opts: { timeZone?: string } = {}): string {
+  return words
+    .split('\n')
+    .map((line) => {
+      const local = localTimesOf(line, opts);
+      return local ? `${line}${/[.!?]$/.test(line) ? '' : '.'} ${local}` : line;
+    })
+    .join('\n');
 }

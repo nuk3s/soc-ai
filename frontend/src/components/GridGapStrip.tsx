@@ -8,7 +8,9 @@ import { rangeToSinceUntil, utcStamp } from '../lib/timeRange';
 import type { GridGap, GridGaps } from '../lib/types';
 import { useAsync, type UseAsyncResult } from '../lib/useAsync';
 import { GridGapReviewDrawer } from './GridGapReview';
+import { Button } from './ui/Button';
 import type { CustomRange } from './TimeRangeFilter';
+import { TimeText } from './TimeText';
 
 // ---------------------------------------------------------------------------
 // The grid gap strip.
@@ -83,13 +85,16 @@ function gapSeconds(gap: GridGap, now: number): number {
  *  Each line ends "Counts in this window are incomplete." An open gap reads
  *  "since A (93 h so far)". A source this build does not know reads "No
  *  grid data from A to B". */
-export function gapSentence(gap: GridGap, now: number = Date.now()): string {
+export function gapSentence(gap: GridGap, now: number = Date.now(), windowWords?: string): string {
   const length = gapDuration(gapSeconds(gap, now));
   const open = gap.open || gap.ended_at == null;
   const span = open
     ? `since ${gapTime(gap.started_at)} (${length} so far)`
     : `from ${gapTime(gap.started_at)} to ${gapTime(gap.ended_at as string)} (${length})`;
-  const tail = ' Counts in this window are incomplete.';
+  // A strip with its own window states it: "Counts of the last 24 hours are
+  // incomplete." On a page with another window, "this window" read as the
+  // window of the page (dogfood 2026-12-16).
+  const tail = windowWords ? ` Counts of ${windowWords} are incomplete.` : ' Counts in this window are incomplete.';
   switch (gap.source) {
     case 'probe':
       return `The grid ${open ? 'is' : 'was'} unreadable ${span}.${tail}`;
@@ -102,6 +107,27 @@ export function gapSentence(gap: GridGap, now: number = Date.now()): string {
   }
 }
 
+/** The most gaps that the strip states one line each. More gaps fold into one
+ *  line with "Show the gaps". The range grid held 29 gaps in 7 days, and 29
+ *  lines of about 590 px put the list below a window of 900 px (range
+ *  2026-12-21, R2C-03). */
+export const MAX_GAP_LINES = 2;
+
+/** The one line of more than :data:`MAX_GAP_LINES` gaps: the count, the span
+ *  from the first start to the last end, and the hits that wait for review. */
+export function gapsFoldSentence(gaps: readonly GridGap[], windowWords?: string): string {
+  const starts = gaps.map((g) => g.started_at).sort();
+  const open = gaps.some((g) => g.open || g.ended_at == null);
+  const ends = gaps.flatMap((g) => (g.ended_at ? [g.ended_at] : [])).sort();
+  const span = open
+    ? `from ${gapTime(starts[0])} to now`
+    : `from ${gapTime(starts[0])} to ${gapTime(ends[ends.length - 1])}`;
+  const hits = gaps.reduce((n, g) => n + (g.open ? 0 : (g.hits_to_review ?? 0)), 0);
+  const tail = windowWords ? ` Counts of ${windowWords} are incomplete.` : ' Counts in this window are incomplete.';
+  const review = hits > 0 ? ` ${plural(hits, 'hit')} in these gaps ${hits === 1 ? 'waits' : 'wait'} for review.` : '';
+  return `The grid has ${gaps.length} gaps ${span}.${tail}${review}`;
+}
+
 interface Props {
   /** The page window: a preset such as "24h", or "custom". */
   range: string;
@@ -110,9 +136,13 @@ interface Props {
   /** The read of the page, when the page reads the same window. The strip
    *  then sends no read of its own. The host page sent the same read twice. */
   read?: UseAsyncResult<GridGaps>;
+  /** The words of the window of the strip when it differs from the window
+   *  of the page, such as "the last 24 hours" on Needs you. Optional; with
+   *  none each line ends "Counts in this window are incomplete." */
+  windowWords?: string;
 }
 
-export function GridGapStrip({ range, custom, className, read }: Props) {
+export function GridGapStrip({ range, custom, className, read, windowWords }: Props) {
   // The window converts INSIDE the loader. A preset then keeps the same deps
   // on every render, and each poll re-anchors "now".
   const own = useAsync(
@@ -124,6 +154,8 @@ export function GridGapStrip({ range, custom, className, read }: Props) {
   // The gap whose review drawer is open. The drawer sits outside the strip, so
   // a read of the ledger after a mark does not close it.
   const [reviewing, setReviewing] = useState<number | null>(null);
+  // More than MAX_GAP_LINES gaps fold into one line until the operator opens them.
+  const [showAll, setShowAll] = useState(false);
   // A test double or an older server can answer with another shape.
   const served = ledger.data?.gaps;
   const gaps = Array.isArray(served) ? served : [];
@@ -145,11 +177,24 @@ export function GridGapStrip({ range, custom, className, read }: Props) {
         >
           <AlertTriangle size={14} className="mt-1 flex-none text-dim" />
           <div className="min-w-0 flex-1">
-            {gaps.map((gap) => {
+            {gaps.length > MAX_GAP_LINES && (
+              <div data-testid="grid-gap-fold">
+                <TimeText text={gapsFoldSentence(gaps, windowWords)} />{' '}
+                <Button
+                  variant="quiet"
+                  data-testid="grid-gap-toggle"
+                  aria-expanded={showAll}
+                  onClick={() => setShowAll((v) => !v)}
+                >
+                  {showAll ? 'Hide the gaps' : `Show the ${gaps.length} gaps`}
+                </Button>
+              </div>
+            )}
+            {(gaps.length <= MAX_GAP_LINES || showAll) && gaps.map((gap) => {
               const toReview = gap.open ? 0 : (gap.hits_to_review ?? 0);
               return (
                 <div key={gap.id} data-testid="grid-gap" title={gap.detail}>
-                  {gapSentence(gap)}
+                  <TimeText text={gapSentence(gap, Date.now(), windowWords)} />
                   {toReview > 0 && (
                     <>
                       {' '}

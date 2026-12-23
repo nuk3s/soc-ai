@@ -24,7 +24,8 @@ vi.mock('../../lib/api', async (importOriginal) => ({
   getQualityTrend: vi.fn(),
   getDetectionTuningSummary: vi.fn().mockResolvedValue(null),
   startQualityEval: vi.fn(),
-  getMe: vi.fn().mockResolvedValue({ username: 'ana', role: 'analyst', status: '' }),
+  // The trend is an admin read, which the console sends for an admin only.
+  getMe: vi.fn().mockResolvedValue({ username: 'ana', role: 'admin', status: '' }),
   getPreflight: vi.fn().mockResolvedValue({ status: 'green', failing: 0, warned: 0, checked_at: '2026-11-22T00:00:00+00:00' }),
   getPreflightDetail: vi.fn().mockResolvedValue({ rows: [], checked_at: '2026-11-22T00:00:00+00:00' }),
 }));

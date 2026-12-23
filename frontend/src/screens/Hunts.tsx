@@ -18,6 +18,7 @@ import {
 import { Button } from '../components/ui/Button';
 import { CountBadge, StateChip, stateTone } from '../components/ui/Chip';
 import { PageHeader } from '../components/ui/PageHeader';
+import { SidewaysScroll } from '../components/ui/SidewaysScroll';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Checkbox } from '../components/Controls';
@@ -34,8 +35,10 @@ import { CollapseChevron, Panel } from '../components/Panel';
 import { RowTags, TagsHeader } from '../components/RowTags';
 import { EmptyState, ErrorState, Freshness, LoadingState, PendingCount, SkeletonRows, StaleNotice } from '../components/States';
 import { TimeRangeFilter, type CustomRange } from '../components/TimeRangeFilter';
-import { demoBlocked, useDemo } from '../lib/demo';
-import { pageWindow, rangeToSinceUntil } from '../lib/timeRange';
+import { STARTED_HUNT, demoBlocked, demoRefusal, useDemo } from '../lib/demo';
+import { usePageWindow } from '../lib/usePageWindow';
+import { BulkBar, pressClearsSelection } from '../components/BulkBar';
+import { useSession } from '../shell/Session';
 import { RelTime } from '../components/RelTime';
 import { UtcTime } from '../components/UtcTime';
 import {
@@ -80,6 +83,8 @@ import { needsYouPart, useNeedsYouCount } from '../lib/needsYou';
 import { NewHuntDrawer } from '../components/NewHuntDrawer';
 import { getAnalytics, getHuntCatalog, type AnalyticsList, type HuntCatalog } from '../lib/api';
 import { liveCoverage, liveCoverageWords } from '../lib/analyticRuns';
+import { useChatActionRefresh } from '../lib/chatActions';
+import { PressError } from '../components/PressError';
 
 // The three tabs of this screen, one for each job (design refresh
 // 2026-11-22). Leads: decide on what the analytics put together. Hunts: start
@@ -144,17 +149,17 @@ export function analyticsCountLine(
 const WINDOW_NOTE: Record<HuntsTab, string> = {
   leads:
     'The leads that need a decision or are in progress show at any age. ' +
-    'The filter sets the window of the tabs Closed and Fleet condition.',
+    'The filter sets the window of the tabs Closed, Fleet condition and All.',
   hunts: 'The filter sets the window of the hunt list and of the counts above.',
   analytics:
-    'The filter sets the window of the hits. An unread shadow hit shows at any age. The table of the analytics states its own windows.',
+    'The filter sets the window of the hits and of the table of the analytics. An unread shadow hit shows at any age.',
 };
 
 /**
  * What the time filter scopes on the Leads tab. The note read "The filter
  * sets the window of the closed leads." on each tab of the strip (review
  * R19). The tab Fleet condition reads the window too, and a host filter
- * reads no window. The All tab reads every age (O6). The rule is the rule of LeadsStrip: a host filter
+ * reads no window. The All tab reads the window too (decision 45). The rule is the rule of LeadsStrip: a host filter
  * sets no window, and WINDOWED_LEAD_TABS read the window.
  */
 export function leadsWindowNote(params: URLSearchParams): string {
@@ -165,7 +170,7 @@ export function leadsWindowNote(params: URLSearchParams): string {
   if (!WINDOWED_LEAD_TABS.has(wanted)) return WINDOW_NOTE.leads;
   return (
     'The filter sets the window of this tab. A lead shows when its newest observation or its dismissal is in the window. ' +
-    'The tabs Needs decision, In progress and All show each lead at any age.'
+    'The tabs Needs decision and In progress show each lead at any age.'
   );
 }
 
@@ -261,6 +266,22 @@ const GRID_MIN_WIDTH = 830;
 // "0 hunts" directly under three leads that each offered Read hunt, over a
 // database holding 17 hunts. `?range=` still overrides it.
 const DEFAULT_RANGE = '7d';
+
+// The presets of the filter, as before the hook (bulk plan, decision 45:
+// Hunts "as now"). The hook offers 24h, 7d and 30d by default, and it reads
+// a preset that the page does not offer as the default. A link or a saved
+// view with range=3d then read 7 days (review of lane D, finding 3).
+const HUNTS_PRESETS = ['15m', '1h', '4h', '24h', '3d', '7d', '30d'];
+
+/** The chip of the Archived view of the hunt list, and its hover. The list
+ *  had no path to an archived hunt after the Undo toast closed (review of
+ *  lane D, finding 10). */
+export const HUNTS_ARCHIVED_CHIP = 'Archived';
+export const HUNTS_ARCHIVED_TITLE =
+  'Show the archived hunts of this window. Select a hunt and press Restore to put it back on the list.';
+/** The line over the Archived view. */
+export const HUNTS_ARCHIVED_NOTE =
+  'The list shows the archived hunts of this window. Restore puts a hunt back on the list.';
 
 /** The window in words, for a sentence. A custom window has no short name, so
  *  it stays "this window". */
@@ -849,7 +870,7 @@ function ScheduledHunts() {
               </Button>
             )}
           </div>
-          {formErr && <div className="px-4 pb-3 text-meta text-danger">{formErr}</div>}
+          {formErr && <PressError text={formErr} className="px-4 pb-3 text-meta text-danger" />}
         </>
       )}
         </div>
@@ -862,6 +883,8 @@ export function Hunts() {
   const navigate = useNavigate();
   const location = useLocation();
   const [reloadKey, setReloadKey] = useState(0);
+  // A chat card changed records: read the hunts again (lib/chatActions.ts).
+  useChatActionRefresh(() => setReloadKey((k) => k + 1));
   // Per-row delete: a trash icon arms an inline confirm in the row, then deletes
   // just that hunt. A running hunt returns 409 (cancel it first).
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
@@ -873,6 +896,11 @@ export function Hunts() {
   const [rehunting, setRehunting] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // Only an admin can delete, so only an admin sees Delete in the bar, as on
+  // Investigations. An analyst saw an enabled "Delete selected (1)" whose
+  // hover said that it needs the admin role (dogfood round 2, R2-BAR-08).
+  const { me } = useSession();
+  const canDelete = !me || me.role === 'admin';
   const [bulkMsg, setBulkMsg] = useState<string | null>(null);
   // Structured bulk-rehunt outcome: the collapsed "Started N · M skipped" header
   // auto-dismisses, but once expanded it PERSISTS until collapsed/dismissed so a
@@ -881,39 +909,19 @@ export function Hunts() {
   const [rehuntExpanded, setRehuntExpanded] = useState(false);
 
   const [searchParams, setSearchParams] = useSearchParams();
-  // The tab names the page. Every tab read "soc·ai: SOC alert triage".
+  // The tab names the page. Every tab read the one title of index.html.
   useTabTitle('Hunts');
 
-  // Time filter, the same pattern as Alerts and Investigations: a preset
-  // (default 7d) or a custom from/to, held in plain component state. Unlike
-  // those screens the range feeds the FETCH (GET /hunts?since=&until=, filtered
-  // server-side); bounds are recomputed inside the loader so every 8s poll
+  // Time filter: one hook keeps the window in the address (decision 45 of
+  // the bulk plan). A preset, `range=30d` from a link of Operate, and a
+  // custom window with `from` and `to` all survive a reload, Back and a
+  // shared link. The custom window was component state and a reload lost it.
+  // The range feeds the FETCH (GET /hunts?since=&until=, filtered
+  // server-side), and each read calls `page.query()`, so every 8s poll
   // re-anchors "now".
-  // A link may name the window it counted over (`/hunts?range=30d` from
-  // Operate), so the page opens on the rows the link promised.
-  const [range, setRange] = useState(() => {
-    const wanted = searchParams.get('range');
-    return wanted && /^\d+[mhd]$/.test(wanted) ? wanted : DEFAULT_RANGE;
-  });
-  const [custom, setCustom] = useState<CustomRange | null>(null);
-  // The chip writes the window back, so a reload and a shared link keep it
-  // (R3-D12). The default window and a custom range are the plain address.
-  // The functional form reads the newest address, so a saved view that sets
-  // the window and the type in one handler keeps both.
-  useEffect(() => {
-    const want = range === DEFAULT_RANGE || range === 'custom' ? null : range;
-    if ((searchParams.get('range') ?? null) === want) return;
-    setSearchParams(
-      (prev) => {
-        const next = new URLSearchParams(prev);
-        if (want) next.set('range', want);
-        else next.delete('range');
-        return next;
-      },
-      { replace: true },
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [range]);
+  const page = usePageWindow(DEFAULT_RANGE, { presets: HUNTS_PRESETS });
+  const range = page.range;
+  const custom: CustomRange | null = page.custom ?? null;
   // Kind filter — the list's second facet, and like the window it is applied
   // SERVER-SIDE. It used to slice the page the window fetched, but the backend
   // caps that page at 100 rows, so any kind the newest hundred crowded out
@@ -929,11 +937,32 @@ export function Hunts() {
   // address bar always describes the table on screen.
   const kindParam = searchParams.get('kind');
   const kind: HuntKindFilter = isKindFilter(kindParam) ? kindParam : DEFAULT_KIND;
+  // The Archived view of the list (`?archived=only`). It lives in the address
+  // as the type does, so a reload keeps it.
+  const archivedOnly = searchParams.get('archived') === 'only';
+  const setArchivedOnly = (on: boolean) => {
+    setSearchParams(
+      (prev) => {
+        const params = new URLSearchParams(prev);
+        if (on) params.set('archived', 'only');
+        else params.delete('archived');
+        return params;
+      },
+      { replace: true },
+    );
+  };
+  // The functional form reads the newest address, so a saved view that sets
+  // the window and the type in one handler keeps both.
   const setKind = (next: HuntKindFilter) => {
-    const params = new URLSearchParams(searchParams);
-    if (next === DEFAULT_KIND) params.delete('kind');
-    else params.set('kind', next);
-    setSearchParams(params, { replace: true });
+    setSearchParams(
+      (prev) => {
+        const params = new URLSearchParams(prev);
+        if (next === DEFAULT_KIND) params.delete('kind');
+        else params.set('kind', next);
+        return params;
+      },
+      { replace: true },
+    );
   };
 
   // The tab lives in the address bar for the reason the kind chip does: a
@@ -1022,7 +1051,11 @@ export function Hunts() {
   // two could disagree for a poll. The count is refreshed on the slow cadence:
   // the catalog moves when an analyst changes a status.
   const [analyticsReload, setAnalyticsReload] = useState(0);
-  const analytics = useAsync(getAnalytics, [analyticsReload], { refetchInterval: 300_000 });
+  // The table of the analytics counts the hits of the page window
+  // (decision 45), so it reads with the window.
+  const analytics = useAsync(() => getAnalytics(page.query()), [analyticsReload, page.window.key], {
+    refetchInterval: 300_000,
+  });
   // The run state of each analytic, for the live coverage of the tab label.
   // The panel reads the same catalog, so the label and the rows agree.
   const huntCatalog = useAsync(getHuntCatalog, [analyticsReload], { refetchInterval: 300_000 });
@@ -1074,12 +1107,12 @@ export function Hunts() {
   // `kind` is sent only when a chip other than All is active, so the default
   // request keeps its shape (api.hunts.test.ts pins it).
   const { data, loading, error, lastUpdated, failCount } = useAsync<HuntRow[]>(
-    () =>
-      getHunts({
-        ...rangeToSinceUntil(range, custom),
-        ...(kind === 'all' ? {} : { kind }),
-      }),
-    [reloadKey, range, custom, kind],
+    () => {
+      const query = { ...page.query(), ...(kind === 'all' ? {} : { kind }) };
+      // The live list keeps the shape of its call: one argument.
+      return archivedOnly ? getHunts(query, { archived: 'only' }) : getHunts(query);
+    },
+    [reloadKey, page.window.key, kind, archivedOnly],
     {
       refetchInterval: 8000, // live status (running → complete) without a reload
       pauseWhen: () => !activeRef.current,
@@ -1093,13 +1126,13 @@ export function Hunts() {
   // The time filter scopes each block of each tab: the leads that hold
   // history, the hunt list and the analytic hits. Each block states the
   // window in its heading (lab round 2026-11-22, WI1).
-  const blockWindow = useMemo(() => pageWindow(range, custom), [range, custom]);
+  const blockWindow = page.window;
   const totalsRead = useAsync(
     async () => ({
-      totals: await getHuntTotals(rangeToSinceUntil(range, custom)),
+      totals: await getHuntTotals(page.query()),
       key: huntWindowKey,
     }),
-    [reloadKey, range, custom],
+    [reloadKey, page.window.key],
     {
       refetchInterval: 8000,
       pauseWhen: () => !activeRef.current,
@@ -1177,7 +1210,9 @@ export function Hunts() {
   // for. Under a kind chip the chip names the kind and the breakdown would
   // only repeat it. Kinds come in chip order, spelled as the badges and the
   // detail page spell them, and a kind with no rows is not listed.
-  const windowTotals = totalsRead.data?.key === huntWindowKey ? totalsRead.data.totals : null;
+  // The totals count the live hunts. The Archived view counts its own rows.
+  const windowTotals =
+    !archivedOnly && totalsRead.data?.key === huntWindowKey ? totalsRead.data.totals : null;
   // The totals of the type on screen. A type with no hunt in the window is
   // absent from `by_kind`, and it counts zero.
   // A campaign hunt is counted under its stored kind, so the Campaign type
@@ -1311,9 +1346,9 @@ export function Hunts() {
           })
         : console_();
     start
-      .then((r) => navigate(`/hunts/${r.hunt_id}`))
+      .then((r) => navigate(`/hunts/${r.hunt_id}`, STARTED_HUNT))
       .catch((e: unknown) => {
-        setBulkMsg(`Hunt again failed: ${e instanceof Error ? e.message : String(e)}`);
+        setBulkMsg(demoRefusal(e) ?? `Hunt again failed: ${e instanceof Error ? e.message : String(e)}`);
         setRehuntingId(null);
       });
   };
@@ -1326,6 +1361,12 @@ export function Hunts() {
   // selected counts as off page (review hunt-r3).
   const sel = useListSelection(tableRows.map((h) => h.id));
   const selCount = sel.count;
+  // The selected hunts for the bulk bar. `seen` is the status that the page
+  // showed: the server skips a hunt whose status changed since.
+  const huntTargets = useMemo(() => {
+    const status = new Map((data ?? []).map((h) => [h.id, h.status]));
+    return sel.ids.map((id) => ({ type: 'hunt' as const, id, seen: status.get(id) }));
+  }, [sel.ids, data]);
 
   // Saved views for the hunt list: the window and the kind chip — "the window
   // I keep coming back to", and for a catalog-heavy grid, "just the hunts a
@@ -1336,9 +1377,29 @@ export function Hunts() {
   // clicking an active chip applies the empty query, which is this screen
   // unfiltered.
   const views = useSavedViews('hunts', savedQuery, (saved) => {
-    setRange(typeof saved.range === 'string' ? saved.range : DEFAULT_RANGE);
-    setCustom((saved.custom as CustomRange | null) ?? null);
-    setKind(isKindFilter(saved.kind) ? saved.kind : DEFAULT_KIND);
+    // One write of the address for the window and the type: two writes in one
+    // handler read the same address, and the second dropped the first. The
+    // window takes the params of usePageWindow: `range`, `from` and `to`.
+    const savedRange = typeof saved.range === 'string' ? saved.range : DEFAULT_RANGE;
+    const savedCustom = (saved.custom as CustomRange | null) ?? null;
+    const savedKind = isKindFilter(saved.kind) ? saved.kind : DEFAULT_KIND;
+    setSearchParams(
+      (prev) => {
+        const params = new URLSearchParams(prev);
+        params.delete('from');
+        params.delete('to');
+        if (savedRange === DEFAULT_RANGE) params.delete('range');
+        else if (savedRange === 'custom' && savedCustom) {
+          params.set('range', 'custom');
+          params.set('from', savedCustom.from);
+          params.set('to', savedCustom.to);
+        } else params.set('range', savedRange);
+        if (savedKind === DEFAULT_KIND) params.delete('kind');
+        else params.set('kind', savedKind);
+        return params;
+      },
+      { replace: true },
+    );
   });
 
   const handleBulkRehunt = async () => {
@@ -1355,7 +1416,7 @@ export function Hunts() {
       sel.clear();
       setReloadKey((k) => k + 1);
     } catch (err) {
-      setBulkMsg(`Hunt again failed: ${err instanceof Error ? err.message : String(err)}`);
+      setBulkMsg(demoRefusal(err) ?? `Hunt again failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setRehunting(false);
     }
@@ -1452,12 +1513,9 @@ export function Hunts() {
               The page showed the 12-hour clock of the browser zone (review
               2026-12-06, hunt-x9). */}
           <TimeRangeFilter
-            utc
-            value={range}
-            custom={custom}
+            {...page.filterProps}
             onChange={(v, r) => {
-              setRange(v);
-              if (r) setCustom(r);
+              page.set(v, r);
               views.clearActive();
             }}
           />
@@ -1585,7 +1643,12 @@ export function Hunts() {
           </div>
           {/* The panel owns `?open=` and mounts the drawer itself, so one
               parameter opens one drawer whichever surface asked for it. */}
-          <AnalyticsPanel shared={analytics} sharedCatalog={huntCatalog} onChanged={analyticsChanged} />
+          <AnalyticsPanel
+            shared={analytics}
+            sharedCatalog={huntCatalog}
+            onChanged={analyticsChanged}
+            window={blockWindow}
+          />
         </div>
       ) : tab === 'leads' ? (
         <div role="tabpanel" aria-label="Leads" data-testid="hunts-panel-leads" data-tour="hunts-leads">
@@ -1602,7 +1665,7 @@ export function Hunts() {
           times). The catalog sweep writes an observation, and its hit is on
           the Analytics tab. */}
       <div id="hunts-body">
-      {deleteMsg && <div className="mb-2 text-meta text-danger">{deleteMsg}</div>}
+      {deleteMsg && <PressError text={deleteMsg} className="mb-2 text-meta text-danger" />}
 
       {/* The shared list toolbar — same placement as the other lists: directly
           above the table. The kind chips are its presets; the header line
@@ -1639,55 +1702,95 @@ export function Hunts() {
         // The Hunts tab has no search and no facet: an empty row of 37 px
         // stood between the type chips and the table (review 2026-12-06, N7).
         collapseEmptyFacets
-        note={bulkMsg}
+        // The chip of the Archived view sits on the row of the views, so the
+        // facet row stays collapsed.
+        viewsTrailing={
+          <Button
+            size="sm"
+            variant={archivedOnly ? 'secondary' : 'quiet'}
+            data-testid="hunts-archived-chip"
+            aria-pressed={archivedOnly}
+            title={HUNTS_ARCHIVED_TITLE}
+            onClick={() => {
+              sel.clear();
+              setArchivedOnly(!archivedOnly);
+            }}
+          >
+            {HUNTS_ARCHIVED_CHIP}
+          </Button>
+        }
+        note={archivedOnly ? (bulkMsg ? `${HUNTS_ARCHIVED_NOTE} ${bulkMsg}` : HUNTS_ARCHIVED_NOTE) : bulkMsg}
+      />
+
+      {/* The one bar at the bottom of the window: the count, Archive or
+          Restore with the count of the server, Hunt again, Delete and Clear.
+          Archive is the bulk verb of a hunt (decision 19 of the bulk plan).
+          The bar skips a hunt that still runs. The press opens no dialog,
+          and the result toast holds Undo. The strip lay over the head row
+          and, under 1024 px, over the first hunt row (recheck 2026-12-16,
+          finding 15). The bar moves no row and covers no row (bulk-chat
+          round 2). */}
+      <BulkBar
+        testId="hunts-bulk"
+        scope="hunts"
+        targets={huntTargets}
+        allMatching={null}
+        matchingTotal={selCount}
+        verbs={archivedOnly ? ['restore'] : ['archive']}
+        armed={confirmDelete ? { onCancel: () => setConfirmDelete(false) } : null}
+        onDone={(press) => {
+          if (pressClearsSelection(press)) sel.clear();
+          setReloadKey((k) => k + 1);
+        }}
         selection={{
           count: selCount,
           offPageCount: sel.offPageCount,
           onClearOffPage: sel.clearOffPage,
           onClear: sel.clear,
-          actions: (
-            <>
-              {/* The bulk buttons of the two lists share one recipe: a
-                  secondary Button with the count (review 2026-12-06,
-                  hunt-x12). The strip states the selected count. */}
-              <Button
-                variant="secondary"
-                loading={rehunting}
-                onClick={() => { void handleBulkRehunt(); }}
-                title="Re-run the selected objectives as fresh hunts. The batch is throttled. A few hunts start and the rest queue."
-                icon={<RefreshCw size={12} />}
-              >
-                {rehunting ? 'Starting' : `Hunt again (${selCount})`}
-              </Button>
-              {confirmDelete ? (
-                <>
-                  <Button
-                    variant="danger"
-                    loading={bulkDeleting}
-                    onClick={() => { void handleBulkDelete(); }}
-                    icon={<Trash2 size={12} />}
-                  >
-                    {bulkDeleting ? 'Deleting' : `Confirm delete (${selCount})`}
-                  </Button>
-                  <Button variant="quiet" onClick={() => setConfirmDelete(false)}>
-                    Cancel
-                  </Button>
-                </>
-              ) : (
+        }}
+        extra={
+          <>
+            {/* The bulk buttons of the two lists share one recipe: a
+                secondary Button with the count (review 2026-12-06,
+                hunt-x12). The bar states the selected count. */}
+            <Button
+              variant="secondary"
+              loading={rehunting}
+              onClick={() => { void handleBulkRehunt(); }}
+              title="Re-run the selected objectives as fresh hunts. The batch is throttled. A few hunts start and the rest queue."
+              icon={<RefreshCw size={12} />}
+            >
+              {rehunting ? 'Starting' : `Hunt again (${selCount})`}
+            </Button>
+            {canDelete && (confirmDelete ? (
+              <>
                 <Button
-                  variant="quiet"
-                  onClick={() => setConfirmDelete(true)}
-                  title="Delete the selected hunts. This action needs the admin role."
+                  variant="danger"
+                  loading={bulkDeleting}
+                  onClick={() => { void handleBulkDelete(); }}
                   icon={<Trash2 size={12} />}
                 >
-                  Delete selected ({selCount})
+                  {bulkDeleting ? 'Deleting' : `Confirm delete (${selCount})`}
                 </Button>
-              )}
-            </>
-          ),
-        }}
+                <Button variant="quiet" onClick={() => setConfirmDelete(false)}>
+                  Cancel
+                </Button>
+              </>
+            ) : (
+              // One word for the same control on each page: "Delete", as on
+              // Investigations. The bar states the count.
+              <Button
+                variant="quiet"
+                onClick={() => setConfirmDelete(true)}
+                title="Delete the selected hunts. Only an admin can delete. A delete has no undo."
+                icon={<Trash2 size={12} />}
+              >
+                Delete
+              </Button>
+            ))}
+          </>
+        }
       />
-
       {/* Bulk re-hunt result: a collapsed "Started N · M skipped" header expands
           to the per-id detail the API returns — WHICH objectives re-ran and WHY
           each skip happened (throttle "queued", running, not found) — so a mixed
@@ -1765,7 +1868,8 @@ export function Hunts() {
       )}
       <GridGapStrip range={range} custom={custom} className="mb-3" />
       <Panel>
-        <div className="overflow-x-auto" data-tour="hunts-list">
+        <div data-tour="hunts-list">
+        <SidewaysScroll label="Hunts" testId="hunts-list-scroll">
         <div
           className="grid items-center gap-2.5 border-b border-border px-4 py-2.5 text-micro font-semibold uppercase tracking-caps text-dim"
           data-testid="hunts-table-head"
@@ -1841,7 +1945,9 @@ export function Hunts() {
               style={{ gridTemplateColumns: GRID, minWidth: GRID_MIN_WIDTH }}
             >
               <div className="flex h-5 items-center" onClick={() => sel.toggle(h.id)}>
-                <Checkbox checked={sel.isSelected(h.id)} title="Select" />
+                {/* The objective of the row is the name of the box. Each box
+                    was "Select" (review F4). */}
+                <Checkbox checked={sel.isSelected(h.id)} title="Select" aria-label={`Select ${rowTitle(h)}`} />
               </div>
               {/* The objective is the link, and it is the only link to the
                   hunt in the row. No row is clickable as a whole: the whole
@@ -1984,6 +2090,7 @@ export function Hunts() {
             </Button>
           </div>
         )}
+        </SidewaysScroll>
         </div>
       </Panel>
       {/* The counts above state the window. The table holds the newest page

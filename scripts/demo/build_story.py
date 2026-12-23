@@ -14,7 +14,8 @@ Inputs:
   replays, the two recorded hunts, the backtest and the canned chats.
 * ``scripts/demo/story.py``: the estate, the label map and the timeline.
 
-The build gives every sanitized label a machine of the estate, places each
+The build gives every sanitized label a machine of the estate, in the text and
+in the captured frames (``scripts/demo/frames.py``). It places each
 recorded run on the timeline, and adds what the recorded runs never held:
 the host estate (written through the store's own sweep functions), profiles,
 observations, leads in every state, a closed grid gap with its review hits, a
@@ -25,7 +26,8 @@ Every timestamp is written against ``story.ANCHOR``. The app and the mock
 move the anchor to the seed instant at startup (``soc_ai/demo/fixtures.py``).
 
 The output passes two leak gates before it is written: the mirror patterns of
-``scripts/build-public-mirror.sh`` and the residue sweep of
+``scripts/build-public-mirror.sh``, on the text and on each decoded base64 or hex
+value (``scripts/encoded_leaks.py``), and the residue sweep of
 ``soc_ai.oracle.sanitize.unsafe_residue``, with the story's own synthetic
 addresses and names allowed. A hit writes nothing and exits non-zero.
 """
@@ -55,7 +57,9 @@ from scripts.demo.build_fixtures import (  # noqa: E402
     leak_patterns,
     scan_for_leaks,
 )
+from scripts.demo.frames import story_frames  # noqa: E402
 from soc_ai.demo.fixtures import FIXTURES_VERSION, SEEDED_TABLES, shift_tree  # noqa: E402
+from soc_ai.so_client.fields import detection_kind_of_alert_payload  # noqa: E402
 
 RECORDED = REPO / "scripts" / "demo" / "recorded_runs.json"
 OUT = REPO / "soc_ai" / "demo" / "fixtures.json"
@@ -105,7 +109,7 @@ _LABEL = re.compile(r"\b(?:IP|HOST)_\d+\b")
 
 
 def relabel(doc: dict[str, Any]) -> dict[str, Any]:
-    """Give every sanitized label its machine. Keys and values alike."""
+    """Give every sanitized label its machine: keys, values and captured frames."""
     text = json.dumps(doc, ensure_ascii=False)
     text = re.sub(st.HOST_FLAG_PATTERN, st.HOST_FLAG_TEXT, text)
 
@@ -117,11 +121,74 @@ def relabel(doc: dict[str, Any]) -> dict[str, Any]:
         return table[label]
 
     text = _LABEL.sub(_sub, text)
+    macs = {m.ip: mac for m in st.MACHINES if (mac := st.mac_of(m))}
+    text = story_frames(text, st.IP_LABELS, st.HOST_LABELS, macs)
     out: dict[str, Any] = json.loads(text)
     left = _LABEL.findall(json.dumps(out))
     if left:
         sys.exit(f"labels left after the relabel: {sorted(set(left))}")
     return out
+
+
+# ---------------------------------------------------------------------------
+# The detector of a recorded alert
+# ---------------------------------------------------------------------------
+
+# The test grid fed its synthetic alerts through one pipeline, so each recorded
+# alert names Suricata: a BZAR alert and a Sigma alert too. BZAR is a Zeek
+# package, and a real grid holds its alert as a Zeek notice. The name of the
+# rule names the detector here.
+NOTICE_DATASET = "zeek.notice"
+_NOTICE_NOTE = "ATTACK::"
+_SIGMA_RULE = "SIGMA "
+# The recorded name put the package in front of the note. ``notice.note`` holds
+# the note alone, and the Alerts page reads the notes that start with ATTACK.
+_PACKAGE_AND_NOTE = f"BZAR {_NOTICE_NOTE}"
+
+
+def rule_dataset(rule: str) -> str | None:
+    """The dataset of an alert of *rule*, or None when the name states no detector."""
+    if rule.startswith(_NOTICE_NOTE):
+        return NOTICE_DATASET
+    return "sigma.alert" if rule.startswith(_SIGMA_RULE) else None
+
+
+def type_recorded_alerts(node: Any) -> Any:
+    """Return *node* with each alert record under the detector of its rule.
+
+    A record is the flat alert of the prefetch (``rule_name``) or the raw
+    document of a tool result (``rule.name``).
+    """
+    if isinstance(node, str):
+        return node.replace(_PACKAGE_AND_NOTE, _NOTICE_NOTE)
+    if isinstance(node, list):
+        return [type_recorded_alerts(v) for v in node]
+    if not isinstance(node, dict):
+        return node
+    # The keys too: the alert profile of a host counts by rule name.
+    out = {type_recorded_alerts(k): type_recorded_alerts(v) for k, v in node.items()}
+    for name, dataset, module in (
+        ("rule_name", "event_dataset", "event_module"),
+        ("rule.name", "event.dataset", "event.module"),
+    ):
+        named = rule_dataset(str(out.get(name) or ""))
+        if named and out.get(dataset):
+            out[dataset], out[module] = named, named.split(".", maxsplit=1)[0]
+    return out
+
+
+def _state_kinds(records: list[dict[str, Any]]) -> None:
+    """Give each investigation the type of its alert, as the recorder does.
+
+    The column takes "suricata" when a row states no type. The server corrects
+    it when a page reads the row, but the pages that read the column first
+    would show the wrong type.
+    """
+    for record in records:
+        alert = _alert_of(record)
+        kind = detection_kind_of_alert_payload(alert) if alert else None
+        if record.get("kind") is None and kind not in (None, "suricata"):
+            record["kind"] = kind
 
 
 # Hours before the anchor at which each recorded investigation started. The
@@ -768,19 +835,73 @@ def rule_decision_rows() -> list[dict[str, Any]]:
 # The mock grid: alert documents
 # ---------------------------------------------------------------------------
 
-# Severity label per rule, where the recorded alert carried none.
+# Severity label per rule, where the recorded alert carried none. The backtest
+# investigations read it too, because no alert document exists for them.
 _SEVERITY: dict[str, str] = {
     "ETPRO TROJAN Win32/Emotet CnC Activity (POST)": "high",
     "ET DROP urlhaus.abuse.ch malware distribution URL": "high",
-    "BZAR ATTACK::Execution_Service_Creation": "high",
+    "ATTACK::Execution_Service_Creation": "high",
     "ET MALWARE Quasar RAT CnC Checkin": "high",
     "ET MALWARE Possible Cobalt Strike Beacon (GET)": "high",
     "SOC-AI ANALYTIC Long Connection Asymmetric Bytes First-Seen FQDN": "medium",
     "ET WEB_SPECIFIC_APPS Possible SQL Injection UNION SELECT": "medium",
-    "ET MALWARE Potential DNS Command and Control via TXT queries": "medium",
+    "ET MALWARE Potential DNS Command and Control via TXT queries": "high",
     "SIGMA Kerberos Network Traffic RC4 Ticket Encryption": "high",
     SMB_RULE: "low",
 }
+
+
+_SEVERITY_SCORE = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+
+
+def _fill_severity(records: list[dict[str, Any]]) -> None:
+    """Give each recorded alert with no label the label of its mock grid document.
+
+    The Alerts row read the label of the mock document, and the investigation
+    page read the context alert: "High" in the list and "Alert severity
+    Unknown" on the page (cloud review D1). The score follows the label, as in
+    ``alert_doc``.
+    """
+    for record in records:
+        alert = _alert_of(record)
+        if alert is None or alert.get("severity_label"):
+            continue
+        label = _SEVERITY.get(str(alert.get("rule_name") or ""), "low")
+        alert["severity_label"] = label
+        alert["severity_score"] = _SEVERITY_SCORE[label]
+
+
+# The model quoted the signature_severity of the rule metadata as "severity
+# Major", next to an alert severity of High (cloud review D1). The demo text
+# names the field, so a reader does not see a third severity.
+_BARE_MAJOR = re.compile(r"(?<!signature )(?<!signature_)\bseverity ('?)Major")
+
+
+def _name_signature_severity(node: Any) -> Any:
+    """Return *node* with each bare "severity Major" named as the signature severity."""
+    if isinstance(node, str):
+        return _BARE_MAJOR.sub(r"signature severity \1Major", node)
+    if isinstance(node, dict):
+        return {k: _name_signature_severity(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_name_signature_severity(v) for v in node]
+    return node
+
+
+def _as_grid_alert(source: dict[str, Any]) -> dict[str, Any]:
+    """Return the document as the grid holds an alert of its dataset.
+
+    A Zeek notice has its name in ``notice.note``. Security Onion gives it no
+    ``rule`` block, no ``alert`` tag and no ``event.kind``, so the Alerts page
+    reads it by its dataset (``alerts_query.NOTICE_SOURCE_OQL``). A document
+    with both forms would count two times.
+    """
+    if source["event"]["dataset"] != NOTICE_DATASET:
+        return source
+    out = {k: v for k, v in source.items() if k not in ("rule", "tags")}
+    out["event"] = {k: v for k, v in source["event"].items() if k != "kind"}
+    out["notice"] = {"note": source["rule"]["name"]}
+    return out
 
 
 def alert_doc(
@@ -806,7 +927,7 @@ def alert_doc(
             "dataset": dataset,
             "module": dataset.split(".", maxsplit=1)[0],
             "category": "network",
-            "severity": {"low": 1, "medium": 2, "high": 3, "critical": 4}.get(str(label), 1),
+            "severity": _SEVERITY_SCORE.get(str(label), 1),
             "severity_label": label,
             "acknowledged": acked,
             "escalated": escalated,
@@ -827,7 +948,7 @@ def alert_doc(
     return {
         "_index": f"logs-{dataset}-default",
         "_id": doc_id or str(flat["id"]),
-        "_source": source,
+        "_source": _as_grid_alert(source),
     }
 
 
@@ -926,12 +1047,13 @@ def alert_documents(
     older = _flat_alert(
         "yd6cTp8BwxVkvmc70vpY",
         ago(hours=20, minutes=30),
-        "BZAR ATTACK::Execution_Service_Creation",
+        "ATTACK::Execution_Service_Creation",
         st.ip_of("ws-it-02"),
         st.ip_of("app01"),
         445,
         sport=49882,
         flow=community_id("bzar-ws-it-02"),
+        dataset=NOTICE_DATASET,
     )
     docs.append(alert_doc(older))
     # The SMB write on the PsExec flow, with its own run (see SMB_INV).
@@ -1002,6 +1124,7 @@ def _flat_to_doc(flat: dict[str, Any]) -> dict[str, Any]:
         source["rule"] = {"name": flat["rule_name"]}
         source["event"]["kind"] = "alert"
         source["tags"] = ["alert"]
+        source = _as_grid_alert(source)
     if flat.get("user_name"):
         source["user"] = {"name": flat["user_name"]}
     zeek: dict[str, Any] = {}
@@ -2141,8 +2264,8 @@ def observation_rows(alert_ids: dict[str, str]) -> list[dict[str, Any]]:
             0.85,
             29.0,
         ),
-        (24, BZAR_INV, "jump01", "BZAR ATTACK::Execution_Service_Creation", 0.92, 13.5),
-        (25, BZAR_INV, "fs01", "BZAR ATTACK::Execution_Service_Creation", 0.92, 13.5),
+        (24, BZAR_INV, "jump01", "ATTACK::Execution_Service_Creation", 0.92, 13.5),
+        (25, BZAR_INV, "fs01", "ATTACK::Execution_Service_Creation", 0.92, 13.5),
         (
             26,
             FOLLOWUP_INV,
@@ -3008,7 +3131,8 @@ def backtest_rows(
             443,
             sport=52000 + n,
             flow=community_id(f"backtest:{n}"),
-            severity=1,
+            # The level that the Alerts rows of the same rule hold.
+            severity=_SEVERITY_SCORE[_SEVERITY.get(rule, "low")],
         )
         action = (
             {
@@ -3163,7 +3287,7 @@ def assignment_rows() -> list[dict[str, Any]]:
     return [
         {
             "id": 1,
-            "rule_name": "BZAR ATTACK::Execution_Service_Creation",
+            "rule_name": "ATTACK::Execution_Service_Creation",
             "owner": st.ANALYSTS[1],
             "state": "in_review",
             "assigned_at": iso(ago(hours=13, minutes=10)),
@@ -3172,7 +3296,11 @@ def assignment_rows() -> list[dict[str, Any]]:
             "id": 2,
             "rule_name": "ETPRO TROJAN Win32/Emotet CnC Activity (POST)",
             "owner": st.ANALYSTS[0],
-            "state": "done",
+            # The Escalate of the Emotet investigation waits in Needs you, so
+            # its group is in review. "Done" stood on the Alerts row over that
+            # wait (outside review 1, F2). The state "done" is on the rule
+            # that an analyst left open (story_states.LEFT_OPEN_RULE).
+            "state": "in_review",
             "assigned_at": iso(ago(hours=18)),
         },
         {
@@ -3190,7 +3318,7 @@ def runbook_rows() -> list[dict[str, Any]]:
         (
             "Lateral movement with PsExec",
             ["lateral-movement", "smb", "windows"],
-            ["BZAR ATTACK::Execution_Service_Creation", SMB_RULE],
+            ["ATTACK::Execution_Service_Creation", SMB_RULE],
             False,
             "## When it fires\n\nA host maps ADMIN$ on another host, writes PSEXESVC.exe and "
             "starts it as a service.\n\n## What is normal here\n\nThe IT team runs PsExec from "
@@ -3264,6 +3392,23 @@ def runbook_rows() -> list[dict[str, Any]]:
             }
         )
     return out
+
+
+_OLD_LEAD = "Recorded demo answer. "
+
+
+def _sample_labels(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Start each scripted answer with the label of a recorded sample (cloud review 1, D3)."""
+    from scripts.demo.demo_answers import SAMPLE_LEAD
+
+    for entry in entries:
+        for msg in entry.get("messages") or []:
+            if msg.get("role") != "assistant":
+                continue
+            text = str(msg.get("content") or "").removeprefix(_OLD_LEAD)
+            if not text.startswith(SAMPLE_LEAD):
+                msg["content"] = f"{SAMPLE_LEAD} {text}"
+    return entries
 
 
 def chat_entries(recorded_chats: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -3388,6 +3533,33 @@ def _analyst_note(inv: dict[str, Any]) -> None:
     )
 
 
+# The row headline of each recorded run that stored no rationale. With no
+# rationale, the headline was the first sentence of the summary: long model
+# prose with addresses, a port and the rule metadata, next to the short
+# headlines of the authored rows (cloud review D4). The recorded action
+# rationales hold field paths, so they cannot stand in.
+_HEADLINES = {
+    "01DEMOW495Q7GD3D8WTEJ934AY": (
+        "ws-mkt-01 asked a public lookup service for its own public address, as many apps do."
+    ),
+    CTL_INV: "ws-fin-02 downloaded the certificate trust list of Microsoft, a normal Windows update.",
+    "01DEMOQ4AEYPXS2WFB1DGEAD7G": "The scanner scan01 sent an SQL injection probe to web01 in a scan.",
+    EMOTET_INV: "ws-sales-04 sent Emotet check-ins to an external command server.",
+    URLHAUS_INV: "ws-sales-02 downloaded a Windows program with an image name from a listed address.",
+    BZAR_INV: "jump01 ran PsExec on fs01 over SMB and started a service there.",
+    NMI_INV: "bkp01 sent 4.2 GB to an external cloud storage bucket in one connection of 9 hours.",
+}
+
+
+def _headline_rationales(by_id: dict[str, dict[str, Any]]) -> None:
+    """Give each recorded run in _HEADLINES its one sentence."""
+    for inv_id, sentence in _HEADLINES.items():
+        inv = by_id[inv_id]
+        if inv.get("rationale"):
+            sys.exit(f"{inv_id}: the recorded run has a rationale; drop its headline")
+        inv["rationale"] = sentence
+
+
 # What the hostile action of each true positive of the story did. The
 # Confirmed threats panel orders its rows by this impact, so the demo shows a
 # row for a threat that worked and a row for one that was only sent. A true
@@ -3412,7 +3584,7 @@ def build(recorded_path: Path = RECORDED) -> dict[str, Any]:
     raw = json.loads(recorded_path.read_text())
     if raw.get("version") != 1:
         sys.exit(f"{recorded_path}: expected the version 1 recorded set")
-    rec = relabel(raw)
+    rec = type_recorded_alerts(relabel(raw))
 
     investigations = [place_investigation(inv) for inv in rec["investigations"]]
     by_id = {inv["id"]: inv for inv in investigations}
@@ -3428,6 +3600,7 @@ def build(recorded_path: Path = RECORDED) -> dict[str, Any]:
     _executed_escalate(by_id[BZAR_INV])
     _analyst_note(by_id[BONJOUR_INV])
     _state_impacts(by_id)
+    _headline_rationales(by_id)
     replays = [place_replay(r) for r in rec["replays"]]
     all_runs = investigations + authored
     alert_ids = {inv["id"]: str(inv["alert_es_id"]) for inv in all_runs if inv.get("alert_es_id")}
@@ -3441,6 +3614,11 @@ def build(recorded_path: Path = RECORDED) -> dict[str, Any]:
     all_runs += states.investigations
 
     backtests, bt_replays = backtest_rows(rec.get("backtests") or [])
+    _fill_severity(all_runs + bt_replays + replays)
+    all_runs = _name_signature_severity(all_runs)
+    bt_replays = _name_signature_severity(bt_replays)
+    replays = _name_signature_severity(replays)
+    _state_kinds(all_runs + bt_replays)
     alerts = alert_documents(all_runs, replays)
     known = {d["_id"] for d in alerts}
     documents = cited_documents(all_runs, known) + windows_documents() + network_documents()
@@ -3480,8 +3658,13 @@ def build(recorded_path: Path = RECORDED) -> dict[str, Any]:
         "documents": documents,
         "traffic": flows,
         "replays": replays,
-        "chats": chat_entries(rec.get("chats") or []),
+        "chats": _sample_labels(chat_entries(rec.get("chats") or [])),
     }
+    # One recorded sample answer for each suggested question of each page
+    # (cloud review 1, D3). The answers read the records above.
+    from scripts.demo.demo_answers import starter_chats
+
+    fixtures["chats"] += starter_chats(fixtures, st.ANCHOR)
     return fixtures
 
 

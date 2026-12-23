@@ -1310,7 +1310,12 @@ def test_every_activity_field_reaches_the_wire() -> None:
     from soc_ai.api.webui.routes_dossier import HostActivityOut
     from soc_ai.webui.host_activity import HostActivity
 
-    assert {f.name for f in dataclass_fields(HostActivity)} == set(HostActivityOut.model_fields)
+    # The route adds two fields of its own: the start of the window and the
+    # bucket of the chart, which the route knows from the request.
+    route_only = {"window_start", "interval"}
+    assert {f.name for f in dataclass_fields(HostActivity)} == (
+        set(HostActivityOut.model_fields) - route_only
+    )
 
 
 def test_activity_names_peers_from_the_dossier(activity_client: TestClient) -> None:

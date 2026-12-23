@@ -2,7 +2,7 @@
 """Generate the soc-ai install walkthrough asciicast (asciinema v2).
 
 Reproducible + public-safe: no live environment, no real hosts/creds. Renders the
-documented flow — clone -> ./setup.sh (Wave-1 local/cloud route fork, day-1
+documented flow — clone -> ./setup.sh (the gateway of the local route, day-1
 automation prompts, doctor preflight, starter-pack install) -> healthz -> sign in
 -> triage first alert.
 
@@ -15,14 +15,36 @@ Y/n-vs-y/N shape changes in setup.sh, this file drifts and must be updated
 alongside it. Same for the doctor's check names (soc_ai/doctor.py) and the
 `soc-ai triage` event rendering (soc_ai/cli.py's _render_event) — keep this in
 sync with all three if they change.
+
+The /healthz body shows the version of pyproject.toml, so run both commands
+after a version bump. tests/test_walkthrough_cast.py holds the .cast against this
+script, apart from that version.
 """
+
 from __future__ import annotations
 
 import json
+import tomllib
 from pathlib import Path
 
 WIDTH, HEIGHT = 112, 32
 CAST = Path(__file__).parent / "install-walkthrough.cast"
+
+# The release that the recording installs, from pyproject.toml.
+_PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
+VERSION = tomllib.loads(_PYPROJECT.read_text(encoding="utf-8"))["project"]["version"]
+# The one gateway: the operator types it, and the doctor reads it back.
+GATEWAY = "http://litellm.internal:4000"
+# The body of GET /healthz (soc_ai/api/schemas.py, LivenessResponse).
+HEALTHZ = {
+    "status": "alive",
+    "checks": "None. This is a liveness probe only. It probes no dependency. "
+    "For a health verdict use GET /api/v1/health or `soc-ai doctor`.",
+    "version": VERSION,
+    "commit": None,
+    "so_auth": "kratos",
+    "misp_configured": False,
+}
 
 # ── ANSI ─────────────────────────────────────────────────────────────────────
 R = "\x1b[0m"
@@ -36,18 +58,20 @@ MAG = "\x1b[38;5;176m"
 BOLD = "\x1b[1m"
 PROMPT = f"{GRN}analyst@workstation{R}:{BLU}~/soc-ai{R}$ "
 HR = f"{DIM}{'─' * 60}{R}"  # setup.sh's hr() — 60 box-drawing dashes, dimmed
+# setup.sh's info() marker. The cast shows the same character as the script.
+INFO = f"{CYN}›{R}"  # noqa: RUF001 - the single angle quote is the intended output
 
 events: list[list] = []
-t = 0.0
+# The time of the next event, in seconds. A list, so sleep() needs no global.
+clock = [0.0]
 
 
 def emit(data: str) -> None:
-    events.append([round(t, 3), "o", data])
+    events.append([round(clock[0], 3), "o", data])
 
 
 def sleep(dt: float) -> None:
-    global t
-    t += dt
+    clock[0] += dt
 
 
 def type_cmd(cmd: str, first: bool = False) -> None:
@@ -122,16 +146,16 @@ comment("2 — Guided setup (builds + starts the Docker stack)")
 type_cmd("./setup.sh")
 out(f"{BOLD}soc-ai setup{R} — guided Docker install", 0.2)
 out(HR, 0.2)
-out(f"{CYN}›{R} Interactive mode — press Enter to accept [defaults].", 0.3)
+out(f"{INFO} Interactive mode — press Enter to accept [defaults].", 0.3)
 out(HR, 0.2)
 
 # --- 1. prerequisites --------------------------------------------------------
-out(f"{CYN}›{R} Checking prerequisites…", 0.4)
+out(f"{INFO} Checking prerequisites…", 0.4)
 out(f"{GRN}✓{R} Docker ready — Docker version 27.2.0, build 3ab5b0d", 0.5)
 out(HR, 0.2)
 
 # --- 2. configuration (.env) -------------------------------------------------
-out(f"{CYN}›{R} Security Onion connection:", 0.3)
+out(f"{INFO} Security Onion connection:", 0.3)
 field("    Security Onion URL [https://your-so-grid]: ", "https://soc.example.com")
 field(
     "    Verify the grid's TLS cert? (No for a self-signed SO) (y/N): ",
@@ -143,31 +167,25 @@ field("    SO analyst username: ", "analyst@example.com")
 secret("    SO analyst password: ")
 # Detected from SO_HOST just entered — operator just accepts it.
 accept_default("    Elasticsearch URL [https://soc.example.com:9200]: ", pre=0.3)
-out(f"{CYN}›{R} Checking the grid…", 0.5)
+out(f"{INFO} Checking the grid…", 0.5)
 out(f"{GRN}✓{R} Security Onion reachable (HTTP 200).", 0.4)
 out(f"{GRN}✓{R} Elasticsearch credentials OK.", 0.5)
 beat(0.4)
 
 out("", 0.15)
-out(f"{CYN}›{R} AI model — how will soc-ai reach one?", 0.4)
 out(
-    "      1) Local / self-hosted endpoint you run (LiteLLM gateway, vLLM, Ollama) "
-    "— nothing leaves your network",
-    0.2,
-)
-out(
-    "      2) Cloud API key (OpenRouter or another OpenAI-compatible provider) "
-    "— no local infra, redacted egress",
+    f"{INFO} AI model: soc-ai reaches it through a gateway that you run, "
+    "such as LiteLLM, vLLM or Ollama.",
     0.3,
 )
-field("    Route [1]: ", "1", cps=0.06, pre=0.5)
-
 out(
-    f"{CYN}›{R} LLM gateway (local / self-hosted; no backend yet? see "
-    "docs/LESSER_MODELS.md → 'Standing one up'):",
+    f"{INFO} For an install with no backend, see docs/LESSER_MODELS.md, section Standing one up.",
     0.4,
 )
-field("    Gateway URL [http://localhost:4000]: ", "https://llm.example.com:8000")
+field(
+    "    Gateway URL, for example http://your-litellm-gateway:4000: ",
+    GATEWAY,
+)
 secret("    Gateway API key (blank if none): ")
 field(
     "    Verify the gateway's TLS cert? (No for a self-signed gateway) (Y/n): ",
@@ -187,7 +205,7 @@ out(f"{GRN}✓{R} Analyst model: {BOLD}llama-3.3-70b-instruct{R}", 0.5)
 beat(0.4)
 
 out("", 0.15)
-out(f"{CYN}›{R} Day-1 automation:", 0.3)
+out(f"{INFO} Day-1 automation:", 0.3)
 field(
     "    Auto-triage the alert backlog on a schedule? (every 5 min, "
     "≤25 targets/sweep, high-severity+) (Y/n): ",
@@ -196,8 +214,7 @@ field(
     pre=0.5,
 )
 field(
-    "    Install the 10-runbook starter pack after start? (grounds verdicts; "
-    "idempotent) (Y/n): ",
+    "    Install the 10-runbook starter pack after start? (grounds verdicts; idempotent) (Y/n): ",
     "y",
     cps=0.06,
     pre=0.5,
@@ -208,44 +225,55 @@ beat(0.4)
 
 # --- 4. build + start ---------------------------------------------------------
 out(
-    f"{CYN}›{R} Building and starting the stack "
-    f"{DIM}(first build pulls deps — ~3 min)…{R}",
+    f"{INFO} Building and starting the stack {DIM}(first build pulls deps — ~3 min)…{R}",
     0.6,
 )
 out(f"{DIM}[+] Building 184.6s (13/13) FINISHED{R}", 0.5)
 out(f"[+] Running 1/1  {GRN}✓{R} Container soc-ai  Started", 0.5)
-out(f"{CYN}›{R} Waiting for the service to report healthy…", 0.7)
-out(
-    f'{GRN}✓{R} Healthy — {{"status":"ok","version":"1.2.8",'
-    '"so_auth":"kratos","misp_configured":false}',
-    0.5,
-)
+out(f"{INFO} Waiting for the service to answer…", 0.7)
+out(f"{GRN}✓{R} Up — {json.dumps(HEALTHZ, separators=(',', ':'))}", 0.5)
 out(HR, 0.2)
 beat(0.4)
 
 # --- doctor preflight (soc_ai/doctor.py check names, soc_ai/cli.py's table) --
 out(
-    f"{CYN}›{R} Preflight — the doctor checks every dependency, the "
+    f"{INFO} Preflight — the doctor checks every dependency, the "
     "model's fitness, and the audit grant…",
     0.6,
 )
+# Eight rows of the doctor of a fresh install, in the order of the doctor. The
+# real table is longer, and the line below the rows says so. A fresh install
+# always holds the admin password row as WARN, so setup.sh prints its WARN line.
 _doctor_rows = [
-    ("config", "settings loaded from env/.env"),
-    ("SO reachability", "soc.example.com reachable"),
-    ("ES reachability", "soc.example.com:9200 reachable"),
-    ("audit write grant", "soc-ai-audit-* is writable by the ES identity"),
-    ("gateway", "https://llm.example.com:8000 serves 6 models"),
-    ("analyst model", "'llama-3.3-70b-instruct' is served by the gateway"),
+    ("PASS", "config", "settings loaded from env/.env.", ""),
+    ("PASS", "SO reachability", "soc.example.com:443 resolves and connects", ""),
+    ("PASS", "ES reachability", "soc.example.com:9200 resolves and connects", ""),
+    ("PASS", "audit write grant", "the ES identity can write to soc-ai-audit-*.", ""),
+    ("PASS", "gateway", f"{GATEWAY} serves 6 models", ""),
+    ("PASS", "analyst model", "'llama-3.3-70b-instruct' is served by the gateway", ""),
+    (
+        "WARN",
+        "admin password",
+        "the admin account still uses the generated password. The password is in "
+        "BOOTSTRAP_ADMIN_PASSWORD in .env. A reader of that file can sign in as admin.",
+        "Sign in as admin. Open the account menu and select Change password.",
+    ),
+    ("PASS", "model fitness", "llama-3.3-70b-instruct passed all fitness checks", ""),
 ]
-_name_w = max(len(name) for name, _ in _doctor_rows)
-for name, detail in _doctor_rows:
-    out(f"{GRN}PASS{R}  {name:<{_name_w}}  {detail}", 0.15)
-out(f"\r\n{GRN}{len(_doctor_rows)} passed, 0 warning(s), 0 failure(s){R}", 0.3)
-out(f"{GRN}✓{R} Preflight clean.", 0.5)
+_name_w = max(len(name) for _, name, _, _ in _doctor_rows)
+for status, name, detail, fix in _doctor_rows:
+    out(f"{GRN if status == 'PASS' else YEL}{status}{R}  {name:<{_name_w}}  {detail}", 0.15)
+    if fix:
+        out(f"{' ' * (_name_w + 8)}{YEL}fix: {fix}{R}", 0.15)
+comment(
+    f"The recording shows {len(_doctor_rows)} rows of the table. The doctor prints more "
+    "rows and the totals."
+)
+out(f"{YEL}!{R} The doctor found no FAIL line. Read each WARN line above.", 0.5)
 beat(0.4)
 
 # --- starter pack -------------------------------------------------------------
-out(f"{CYN}›{R} Installing the runbook starter pack (idempotent)…", 0.5)
+out(f"{INFO} Installing the runbook starter pack (idempotent)…", 0.5)
 out(f'{GRN}✓{R} Runbook starter pack: {{"created":10,"skipped":0}}', 0.5)
 out(HR, 0.2)
 beat(0.5)
@@ -254,14 +282,13 @@ beat(0.5)
 out("", 0.15)
 out(f"{GRN}{BOLD}✓ soc-ai is running.{R}", 0.3)
 out(
-    f"    Open:     {CYN}https://192.0.2.10:8443/app{R}   (accept the self-signed "
-    "cert on first visit)",
+    f"    Open:     {CYN}https://192.0.2.10:8443/app{R}   Accept the self-signed "
+    "cert on the first visit.",
     0.25,
 )
 out("    Sign in:  admin", 0.25)
 out(
-    f"    Password: {BOLD}{YEL}Kx7mR9pQ2wL4nF{R}    ← save this now; change it "
-    "after first login",
+    f"    Password: {BOLD}{YEL}Kx7mR9pQ2wL4nF{R}    ← save this now; change it after first login",
     0.3,
 )
 out("", 0.15)
@@ -273,12 +300,11 @@ out(
 out("", 0.15)
 out(f"    {BOLD}Recommended next steps:{R}", 0.2)
 out(
-    "      • Auto-triage is ON — a sweep runs every 5 min "
-    "(≤25 alerts, high-severity+).",
+    "      • Auto-triage is ON — a sweep runs every 5 min (≤25 alerts, high-severity+).",
     0.18,
 )
 out(
-    "        Turn it off in Config → Triage automation, or set "
+    "        Turn it off in Settings, Triage automation, or set "
     "AUTO_TRIAGE_SCHEDULE_ENABLED=false in .env.",
     0.2,
 )
@@ -293,12 +319,8 @@ beat()
 # ── 3. healthz ───────────────────────────────────────────────────────────────
 comment("3 — Confirm it's up")
 type_cmd("curl -sk https://192.0.2.10:8443/healthz | jq")
-out("{", 0.12)
-out('  "status": "ok",', 0.08)
-out('  "version": "1.2.8",', 0.08)
-out('  "so_auth": "kratos",', 0.08)
-out('  "misp_configured": false', 0.08)
-out("}", 0.1)
+for _line in json.dumps(HEALTHZ, indent=2).splitlines():
+    out(_line, 0.08)
 beat()
 
 # ── 4. sign in ───────────────────────────────────────────────────────────────
@@ -325,14 +347,12 @@ out(
 )
 out(f"{BLU}tool_call{R}   query_zeek_logs(community_id=1:EJY2WE2P…)", 0.7)
 out(
-    f"{DIM}tool_result{R} query_zeek_logs → 1 conn: pc-012 → "
-    "a-us.storyblok.com  (443/tcp, 6.1 KB)",
+    f"{DIM}tool_result{R} query_zeek_logs → 1 conn: pc-012 → a-us.storyblok.com  (443/tcp, 6.1 KB)",
     0.6,
 )
 out(f"{BLU}tool_call{R}   enrich_ip(203.0.113.10)", 0.7)
 out(
-    f"{DIM}tool_result{R} enrich_ip → ASN 15169 Google LLC · cloud · "
-    "urlhaus:no abuse.ch:no",
+    f"{DIM}tool_result{R} enrich_ip → ASN 15169 Google LLC · cloud · urlhaus:no abuse.ch:no",
     0.6,
 )
 out(f"{CYN}investigation_transcript{R} round=1 evidence=2 open_questions=0", 0.18)
@@ -361,9 +381,13 @@ emit(f"{GRN}analyst@workstation{R}:{BLU}~/soc-ai{R}$ ")
 sleep(2.5)
 
 # ── write cast ───────────────────────────────────────────────────────────────
-header = {"version": 2, "width": WIDTH, "height": HEIGHT,
-          "env": {"TERM": "xterm-256color", "SHELL": "/bin/bash"},
-          "title": "soc-ai — install & triage your first alert"}
+header = {
+    "version": 2,
+    "width": WIDTH,
+    "height": HEIGHT,
+    "env": {"TERM": "xterm-256color", "SHELL": "/bin/bash"},
+    "title": "soc-ai — install & triage your first alert",
+}
 with CAST.open("w", encoding="utf-8") as f:
     f.write(json.dumps(header) + "\n")
     for ev in events:

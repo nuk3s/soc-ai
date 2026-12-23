@@ -120,7 +120,7 @@ describe('the window of the campaigns block', () => {
   // title, with the rule in its hover: the sentence repeated the fixed-window
   // rule of the facts line of the header (review 2026-12-06, objects-r5).
   const RULE =
-    'Every campaign of this host that is not withdrawn or merged. The 24h and 7d buttons do not change this list.';
+    'Every campaign of this host that is not withdrawn or merged. The time filter does not change this list.';
 
   it('states its fixed window in visible text, with the rule in the hover', () => {
     mount(<HostCampaigns campaigns={HOST_CAMPAIGNS} />);

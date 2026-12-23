@@ -1789,6 +1789,11 @@ def test_oracle_redaction_preview(client: TestClient) -> None:
     values = {r["value"] for r in repl}
     assert "10.0.0.15" in values  # the internal IP is a highlightable pair …
     assert "8.8.8.8" not in values  # … the preserved public address is not
+    # `soc-ai validate` sends a redacted case with the Oracle off, so the note
+    # limits its claim to investigations.
+    assert "sends nothing unless" not in body["note"]
+    assert "With the Oracle off, no investigation sends a case to it." in body["note"]
+    assert "An eval command, such as soc-ai validate, sends a redacted case" in body["note"]
 
 
 def test_config_set_setting_rejects_danger(client: TestClient) -> None:
@@ -2021,6 +2026,40 @@ def test_egress_policy_notify_needs_toggle_and_webhook(settings_kratos: Settings
         assert body["zero_egress"] is False
 
 
+def test_egress_policy_webhook_posture_states_the_real_body(settings_kratos: Settings) -> None:
+    """Review 3 S13i: the webhook row said the bodies were synthetic. Only the
+    test send is. A true positive notice carries the summary of the
+    investigation, and a hunt notice carries the title of a threat finding, with
+    no redaction. The row must say so."""
+    from soc_ai import notify
+
+    cfg = settings_kratos.model_copy(
+        update={
+            "notify_enabled": True,
+            "notify_webhook_url": SecretStr("https://hooks.example.com/x"),
+        }
+    )
+    event = notify.event_for_investigation(
+        investigation_id="01TEST",
+        report={
+            "verdict": "true_positive",
+            "confidence": 0.95,
+            "summary": "jdoe on filesrv.corp.example reached 198.51.100.7.",
+        },
+        settings=cfg,
+    )
+    assert event is not None
+    assert "filesrv.corp.example" in notify._build_payload(event, "slack")["text"]
+    for client in _egress_client(cfg):
+        row = _egress_dest(client, "notifications")
+        text = f"{row['redaction']} {row['detail']}"
+        assert "synthetic" not in row["redaction"]
+        assert "no internal identifier" not in text
+        assert row["redaction"].startswith("none")
+        assert "summary of the investigation" in text
+        assert "title of a threat finding" in text
+
+
 def test_egress_policy_rag_gateway_tracks_model_config(settings_kratos: Settings) -> None:
     """E4.1: the runbook-retrieval destination reads enabled iff EITHER rag model
     id is configured (each one independently makes retrieval call the gateway),
@@ -2064,7 +2103,8 @@ def test_egress_policy_analyst_redaction_posture_is_honest(settings_kratos: Sett
     )
     for client in _egress_client(fail_closed):
         assert _egress_dest(client, "analyst_cloud")["redaction"] == (
-            "pseudonymized. soc-ai blocks a payload that still holds an internal identifier."
+            "pseudonymized. soc-ai blocks a payload in which the residue check finds "
+            "an internal identifier. A name that no rule finds still goes out."
         )
 
 
@@ -3030,10 +3070,11 @@ def test_execute_ack_action_group_already_clear(client: TestClient) -> None:
         )
     )
     calls: list[dict] = []
+    # The execute route reads the three answers of the probe (ACK2-1).
     with (
         patch("soc_ai.api.webui_api.aq.fetch_group_events", AsyncMock(return_value=[])),
         patch(
-            "soc_ai.api.webui._timeline._alert_currently_acked",
+            "soc_ai.api.webui._timeline._alert_ack_state",
             AsyncMock(return_value=True),
         ),
         patch(
@@ -3143,7 +3184,13 @@ def test_execute_action_surfaces_tool_error(client: TestClient) -> None:
     with patch("soc_ai.tools.write_exec.get_tool", return_value=spec):
         body = client.post(f"/api/v1/investigations/{inv_id}/actions/0/execute").json()
     assert body["status"] == "error"
-    assert "503" in body["error"]
+    # The analyst reads the words of the console. The status code and the body
+    # stay in the log (review 2026-12-12, round 3).
+    assert body["error"] == (
+        "Security Onion did not accept the acknowledge. "
+        "Open Status to see the state of Security Onion."
+    )
+    assert "503" not in body["error"]
 
 
 def test_execute_action_rejects_non_write_tool(client: TestClient) -> None:
@@ -3965,7 +4012,7 @@ def test_ack_group_calls_write_tool_per_event(client: TestClient) -> None:
             AsyncMock(return_value=fake_events),
         ),
         patch(
-            "soc_ai.api.webui.routes_alert_actions.execute_write_tool",
+            "soc_ai.tools.write_exec.execute_write_tool",
             fake_execute_write_tool,
         ),
     ):
@@ -4011,7 +4058,7 @@ def test_ack_group_notice_kind_threads_kind_to_fetch(client: TestClient) -> None
     with (
         patch("soc_ai.api.webui_api.aq.fetch_group_events", mock_fetch),
         patch(
-            "soc_ai.api.webui.routes_alert_actions.execute_write_tool",
+            "soc_ai.tools.write_exec.execute_write_tool",
             AsyncMock(return_value=(None, None)),
         ),
     ):
@@ -4031,7 +4078,7 @@ def test_ack_group_passes_hide_acked_true(client: TestClient) -> None:
     with (
         patch("soc_ai.api.webui_api.aq.fetch_group_events", mock_fetch),
         patch(
-            "soc_ai.api.webui.routes_alert_actions.execute_write_tool",
+            "soc_ai.tools.write_exec.execute_write_tool",
             AsyncMock(return_value=(None, None)),
         ),
     ):
@@ -4209,7 +4256,7 @@ def test_ack_events_success(client: TestClient) -> None:
     ):
         return (None, None)  # success
 
-    with patch("soc_ai.api.webui.routes_alert_actions.execute_write_tool", fake_write):
+    with patch("soc_ai.tools.write_exec.execute_write_tool", fake_write):
         resp = client.post(
             "/api/v1/alerts/ack-events",
             json={"es_ids": ["a", "b", "b", "c"]},
@@ -4233,7 +4280,7 @@ def test_ack_events_rejects_oversized_es_ids_at_validation(client: TestClient) -
         write_calls.append(tool_args)
         return (None, None)
 
-    with patch("soc_ai.api.webui.routes_alert_actions.execute_write_tool", fake_write):
+    with patch("soc_ai.tools.write_exec.execute_write_tool", fake_write):
         resp = client.post(
             "/api/v1/alerts/ack-events",
             json={"es_ids": [f"e{i}" for i in range(_ACK_CAP + 1)]},
@@ -4257,7 +4304,7 @@ def test_ack_events_partial_failure(client: TestClient) -> None:
             return (None, "boom")
         return (None, None)
 
-    with patch("soc_ai.api.webui.routes_alert_actions.execute_write_tool", fake_write):
+    with patch("soc_ai.tools.write_exec.execute_write_tool", fake_write):
         resp = client.post(
             "/api/v1/alerts/ack-events",
             json={"es_ids": ["a", "b", "c"]},
@@ -4269,36 +4316,34 @@ def test_ack_events_partial_failure(client: TestClient) -> None:
     assert data["total"] == 3
 
 
-def test_ack_events_fans_out_concurrently_under_semaphore_bound(client: TestClient) -> None:
-    """Bulk ack runs writes concurrently but never exceeds the semaphore bound.
+def test_ack_events_writes_one_alert_at_a_time(client: TestClient) -> None:
+    """Bulk ack writes one alert at a time (round 2 of the bulk-chat release, lane 2).
 
-    Each write blocks on an event until released; we record the peak number of
-    in-flight writes. With a serial loop the peak would be 1; with the bounded
-    fan-out it climbs to _ACK_CONCURRENCY (8) and is capped there even though
-    more events are queued.
+    The test pinned a fan-out of up to 8 writes in flight. The auth client
+    holds one write lock for each write, so the writes waited in a queue, and
+    each queued write had passed the check of the stop already. On the range
+    a press of 6 alerts gave 6 read timeouts of 30 s in a row. The fan-out is
+    now serial: each write ends before the next one starts. The first part of
+    the old intent stays: every queued alert still gets its write.
     """
     import asyncio as _asyncio
 
     from soc_ai.api.webui_api import _ACK_CONCURRENCY
 
-    n_events = _ACK_CONCURRENCY + 5  # more than the bound so the cap is exercised
+    n_events = _ACK_CONCURRENCY + 5
     in_flight = 0
     peak = 0
-    gate = _asyncio.Event()
 
     async def fake_write(tool_name, tool_args, *, auth, settings, **_kwargs):
         nonlocal in_flight, peak
         in_flight += 1
         peak = max(peak, in_flight)
-        # Once the bound's worth of writes are in flight, release everyone so the
-        # test can't deadlock; the cap has been observed by then.
-        if in_flight >= _ACK_CONCURRENCY:
-            gate.set()
-        await gate.wait()
+        # Yield, so a second write in flight would show in the peak.
+        await _asyncio.sleep(0)
         in_flight -= 1
         return (None, None)
 
-    with patch("soc_ai.api.webui.routes_alert_actions.execute_write_tool", fake_write):
+    with patch("soc_ai.tools.write_exec.execute_write_tool", fake_write):
         resp = client.post(
             "/api/v1/alerts/ack-events",
             json={"es_ids": [f"e{i}" for i in range(n_events)]},
@@ -4308,8 +4353,7 @@ def test_ack_events_fans_out_concurrently_under_semaphore_bound(client: TestClie
     data = resp.json()
     assert data["acked"] == n_events
     assert data["failed"] == 0
-    # Concurrency happened (peak > 1) AND was bounded (peak never exceeds the cap).
-    assert peak == _ACK_CONCURRENCY, f"expected peak in-flight == bound, got {peak}"
+    assert peak == 1, f"expected one write in flight at a time, got {peak}"
 
 
 def test_ack_events_swallows_raised_exceptions_as_failures(client: TestClient) -> None:
@@ -4321,7 +4365,7 @@ def test_ack_events_swallows_raised_exceptions_as_failures(client: TestClient) -
             raise RuntimeError("upstream blew up")
         return (None, None)
 
-    with patch("soc_ai.api.webui.routes_alert_actions.execute_write_tool", fake_write):
+    with patch("soc_ai.tools.write_exec.execute_write_tool", fake_write):
         resp = client.post(
             "/api/v1/alerts/ack-events",
             json={"es_ids": ["a", "boom", "c"]},
@@ -4359,7 +4403,7 @@ def test_ack_group_fans_out_and_counts_mixed_results(client: TestClient) -> None
 
     with (
         patch("soc_ai.api.webui_api.aq.fetch_group_events", AsyncMock(return_value=events)),
-        patch("soc_ai.api.webui.routes_alert_actions.execute_write_tool", fake_write),
+        patch("soc_ai.tools.write_exec.execute_write_tool", fake_write),
     ):
         resp = client.post(
             "/api/v1/alerts/ack-group",
@@ -6988,9 +7032,10 @@ def test_client_ip_proxy_awareness() -> None:
     """client_ip: peer IP by default; trust X-Forwarded-For ONLY from an
     allowlisted proxy peer (never from an untrusted client)."""
     from soc_ai.api.webui_api import client_ip
+    from starlette.datastructures import Headers
 
     def _req(peer: str, xff: str | None) -> SimpleNamespace:
-        headers = {} if xff is None else {"x-forwarded-for": xff}
+        headers = Headers({} if xff is None else {"x-forwarded-for": xff})
         return SimpleNamespace(client=SimpleNamespace(host=peer), headers=headers)
 
     no_proxy = SimpleNamespace(proxy_trusted_ips=[])

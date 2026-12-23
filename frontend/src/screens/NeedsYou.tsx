@@ -12,10 +12,24 @@ import { GridGapStrip } from '../components/GridGapStrip';
 import { FlowLink } from '../components/HowThisFlows';
 import { Panel } from '../components/Panel';
 import { filterChipClass, filterChipCountClass } from '../components/ListToolbar';
+import { BulkBar, pressClearsSelection } from '../components/BulkBar';
+import { TimeRangeFilter } from '../components/TimeRangeFilter';
+import { BulkPressFold } from '../components/queue/BulkPressFold';
+import { RuleAckButton, RuleBanner, RuleStrip } from '../components/queue/NeedsYouRules';
+import type { BulkFilter, BulkPress, BulkTarget } from '../lib/bulkApi';
+import { usePageWindow } from '../lib/usePageWindow';
+import { useListSelection } from '../lib/useListSelection';
 import { QueueTimeline, queueAgeId, queueRowId } from '../components/queue/QueueTimeline';
-import { SITUATION_RANGE, SituationStrip } from '../components/queue/SituationStrip';
+import { SITUATION_RANGE, SITUATION_WINDOW, SituationStrip } from '../components/queue/SituationStrip';
 import { EmptyState, ErrorState, LoadingInline, PendingCount, SkeletonRows } from '../components/States';
-import { RESULT_OPEN_INVESTIGATION, WaitingActionLine, actionNoun, dismissedByWords, waitingKey } from '../components/WaitingActions';
+import {
+  KEY_DISMISS_EVENT,
+  RESULT_OPEN_INVESTIGATION,
+  WaitingActionLine,
+  actionNoun,
+  dismissedByWords,
+  waitingKey,
+} from '../components/WaitingActions';
 import { DataToken } from '../components/ui/Chip';
 // The lead state and the pill come from their own files, so the Needs you
 // chunk does not pull the whole leads list (seams Y11).
@@ -37,7 +51,6 @@ import { isEditableTarget, NEEDS_YOU_ROW_KEY_HELP, nextFocusIndex, queueKeyMiss,
 import {
   getInvestigation,
   getLeads,
-  getNeedsYouItems,
   onNeedsYouChanged,
   putBackInNeedsYou,
   reopenLead,
@@ -48,11 +61,12 @@ import {
   type Lead,
   type NeedsYouItem,
   type NeedsYouItems,
+  type NeedsYouItemType,
   type NeedsYouRowAction,
 } from '../lib/api';
 import { fieldChipTitle, fieldWords } from '../lib/citations';
 import { confidenceText } from '../lib/labels';
-import { demoBlocked, useDemo } from '../lib/demo';
+import { DEMO_ACTION_NOTE, DemoListNote, demoBlocked, useDemo } from '../lib/demo';
 import { plainHeadline, plainText, splitHeadline } from '../lib/headline';
 import { toolLabel } from '../lib/toolLabels';
 import { citedEventIds } from '../lib/eventIds';
@@ -61,7 +75,6 @@ import {
   campaignsWaiting,
   investigationsWaiting,
   needsYouPart,
-  needsYouTypeLink,
   useNeedsYouCount,
   type MarkPart,
   type NeedsYouFilter,
@@ -70,13 +83,16 @@ import {
 import {
   NEEDS_YOU_AGE_LABEL,
   NEEDS_YOU_EMPTY,
-  NEEDS_YOU_SINGLE_AGE,
+  NEEDS_YOU_FILTER_CLEAR,
+  NEEDS_YOU_FILTER_EMPTY,
   NEEDS_YOU_GROUP_LABEL,
   NEEDS_YOU_PART_LABEL,
   NO_MACHINE,
   needsYouAgeHeading,
+  needsYouSingleAgeWords,
   needsYouAgeOf,
   CAMPAIGN_TIME_LABEL,
+  LEAD_TIME_LABEL,
   needsYouTimeWords,
   leadFormedWords,
   needsYouGroupOf,
@@ -98,9 +114,28 @@ import {
   needsYouFilterOf,
   NEEDS_YOU_SCOPE_STEPS,
   needsYouPartOf,
+  needsYouHeaderWords,
   needsYouTotalWords,
   needsYouUnreadWords,
   waitAge,
+  getNeedsYouList,
+  NEEDS_YOU_BULK_VERBS,
+  needsYouCountKey,
+  needsYouFilterSentence,
+  needsYouTarget,
+  needsYouTypeWords,
+  BEYOND_AUTHORIZATION_TAG,
+  beyondAuthorizationTitle,
+  AUTHORIZED_TAG,
+  authorizedTitle,
+  needsYouWindowWords,
+  olderLineWords,
+  olderShowWords,
+  ruleReasonLabel,
+  ruleAckCount,
+  ruleSeen,
+  RULE_ALERTS_STAY_OPEN,
+  type NeedsYouList,
 } from '../lib/needsYouItems';
 import {
   endedReceipts,
@@ -114,12 +149,16 @@ import {
   type StoredReceipt,
   type StoredUndo,
 } from '../lib/sessionReceipts';
-import { timeTitle, utcStamp } from '../lib/timeRange';
+import { timeTitle, utcStamp, withLocalTime } from '../lib/timeRange';
 import type { Investigation, Severity, Verdict, WaitingAction } from '../lib/types';
+import { EVIDENCE_GROUPS, HOLDS_ACKNOWLEDGE } from '../lib/tooltips';
 import { useAsync } from '../lib/useAsync';
 import { useTabTitle } from '../lib/useTabTitle';
 import { RuleRowFacts } from '../components/rule/RuleRowFacts';
 import { StandingRuleDecisions } from '../components/rule/StandingRuleDecisions';
+import { TimeText } from '../components/TimeText';
+import { UtcTime } from '../components/UtcTime';
+import { useConsoleTimeZone } from '../lib/clock';
 
 // ---------------------------------------------------------------------------
 // Needs you: the home page of the console, and the place of decision.
@@ -155,6 +194,15 @@ import { StandingRuleDecisions } from '../components/rule/StandingRuleDecisions'
 
 const REFETCH_MS = 60_000;
 
+/** The time filter of Needs you (bulk plan, decision 46): all time by
+ *  default, so no threat decision hides behind a window, and the preset
+ *  "older than 30 days" for the old items. */
+const NEEDS_YOU_WINDOW = { allTime: true, olderThan: ['30d'] };
+
+/** The noun of "All N … that match the filter are selected." when the
+ *  header counts alert groups that the press does not take. */
+export const MATCHING_NOUN_CHECKED = 'items with a check box';
+
 /** Where the page keeps the place of the list for the Back button. */
 const SCROLL_KEY = 'soc-ai.needsYou.scroll';
 
@@ -182,10 +230,11 @@ function reveal(target: HTMLElement, block: 'center' | 'start') {
 
 /** A press on a link to a row or a part of this page. The page scrolls
  *  inside the shell, so a hash link alone moves the router and no row. A
- *  type filter can hide the target: the press then shows every type and
- *  goes to the target. The press did nothing and wrote a hash to the
- *  address (review 2026-11-23, R26). */
-function useQueueJump(filtered: boolean): (id: string, block?: 'center' | 'start') => void {
+ *  type filter or a reason can hide the target: the press then shows every
+ *  type at the same time filter (`widened`) and goes to the target. The
+ *  press did nothing and wrote a hash to the address (review 2026-11-23,
+ *  R26). The press dropped the time filter too (lane B review 2026-12-15). */
+function useQueueJump(filtered: boolean, widened: string): (id: string, block?: 'center' | 'start') => void {
   const navigate = useNavigate();
   const [pending, setPending] = useState<{ id: string; block: 'center' | 'start' } | null>(null);
   useEffect(() => {
@@ -201,10 +250,10 @@ function useQueueJump(filtered: boolean): (id: string, block?: 'center' | 'start
         reveal(target, block);
       } else if (filtered) {
         setPending({ id, block });
-        navigate('/needs-you');
+        navigate(widened);
       }
     },
-    [filtered, navigate],
+    [filtered, navigate, widened],
   );
 }
 
@@ -213,12 +262,26 @@ export function NeedsYou() {
   // The number of list reads that started. Each answer carries the number of
   // its read.
   const reads = useRef(0);
-  const list = useAsync<NeedsYouItems & { read: number }>(
+  // The time filter of the page keeps its window in the URL (lib/
+  // usePageWindow), and the reason chip of the rule section is `reason`.
+  // Each count and each list of the page reads the filtered answer.
+  const page = usePageWindow('all', NEEDS_YOU_WINDOW);
+  const [params, setParams] = useSearchParams();
+  const reason = params.get('reason') || null;
+  const reasons = useMemo(() => (reason ? [reason] : []), [reason]);
+  const { query: pageQuery } = page;
+  // The key of the filter of a read. An answer of another key is the list of
+  // an earlier filter: the page shows no row of it and no count, so a row
+  // button never acts on a window that its count does not state (lane B
+  // review 2026-12-15).
+  const listKey = `${page.window.key}|${reason ?? ''}`;
+  const list = useAsync<NeedsYouList & { read: number; key: string; query: { since?: string; until?: string } }>(
     () => {
       const read = ++reads.current;
-      return getNeedsYouItems().then((answer) => ({ ...answer, read }));
+      const query = pageQuery();
+      return getNeedsYouList({ ...query, reason: reasons }).then((answer) => ({ ...answer, read, key: listKey, query }));
     },
-    [],
+    [page.window.key, reason],
     { refetchInterval: REFETCH_MS },
   );
   const { refetch } = list;
@@ -266,7 +329,7 @@ export function NeedsYou() {
       const place = Math.max(shownRef.current.findIndex((other) => closedKey(other) === closedKey(item)), 0);
       setDismissed((cur) => new Map(cur).set(key, { item, index: place, action, before, restored: null, at: when }));
       putReceipt(
-        storedReceipt(item, key, `${atWords(dismissedByWords(waitingActionOf(action), item.title, who), when)} ${DISMISS_LEFT_NEEDS_YOU}`, when, {
+        storedReceipt(item, key, `${atWords(dismissedByWords(waitingActionOf(action), item.title, who), when)} ${item.verdict === 'true_positive' ? `${TP_DISMISS_STAYS} ` : ''}${DISMISS_LEFT_NEEDS_YOU}`, when, {
           kind: 'restore',
           investigationId: action.investigationId,
           index: action.index,
@@ -422,8 +485,25 @@ export function NeedsYou() {
   }, [list.data]); // eslint-disable-line react-hooks/exhaustive-deps
   // The type filter of a badge of the sidebar or of a line of the bell. An
   // unknown value shows every item.
-  const [params] = useSearchParams();
   const filter = needsYouFilterOf(params.get('type'));
+  // The rule section is closed by default (bulk plan, decision 44): its
+  // summary row states the rules, and one press shows them. The filter
+  // Rules and a reason chip show them at once.
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const rulesShown = rulesOpen || filter === 'rule' || reason !== null;
+  const setReason = useCallback(
+    (value: string | null) =>
+      setParams(
+        (prev) => {
+          const out = new URLSearchParams(prev);
+          if (value) out.set('reason', value);
+          else out.delete('reason');
+          return out;
+        },
+        { replace: true },
+      ),
+    [setParams],
+  );
   // The counts of the header and of the chips are the parts of the one
   // count that the top bar states.
   const count = useNeedsYouCount();
@@ -474,11 +554,33 @@ export function NeedsYou() {
     });
   }, [list.data]);
   const rootRef = useScrollMemory(!!list.data);
-  const jump = useQueueJump(filter !== null);
+  const jumpTo = useQueueJump(filter !== null || reason !== null, jumpLink(params));
+  // A jump to a row of the closed rule section opens the section, then
+  // goes to the row. A hidden row has no box: the mark of a rule scrolled
+  // nowhere (lane B review 2026-12-15).
+  const [afterOpen, setAfterOpen] = useState<{ id: string; block: 'center' | 'start' } | null>(null);
+  const jump = useCallback(
+    (id: string, block: 'center' | 'start' = 'center') => {
+      const target = document.getElementById(id);
+      if (target?.closest('[hidden]')) {
+        setRulesOpen(true);
+        setAfterOpen({ id, block });
+        return;
+      }
+      jumpTo(id, block);
+    },
+    [jumpTo],
+  );
+  useEffect(() => {
+    if (!afterOpen || !rulesShown) return;
+    setAfterOpen(null);
+    const target = document.getElementById(afterOpen.id);
+    if (target && !target.closest('[hidden]')) reveal(target, afterOpen.block);
+  }, [afterOpen, rulesShown]);
   // One clock for a render pass of the list: the ages and the timeline agree.
   const now = useMemo(() => Date.now(), [list.data]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const data = list.data;
+  const data = list.data && list.data.key === listKey ? list.data : null;
   // The items of the read, with the row of each close and of each Dismiss at
   // its place.
   const heldRows = new Map<string, Pick<ClosedRow, 'item' | 'index'>>(closedRows);
@@ -510,20 +612,162 @@ export function NeedsYou() {
         (!group || needsYouGroupOf(place) === group),
     ).length;
   useCountMarks(listRows, decidedKeys, count.mark);
+  // The header sentence of both parts, at all time with no reason: "36
+  // threat decisions and at least 106 housekeeping decisions wait on you."
+  // Each part holds the same changes of this tab as the total. Null when one
+  // part holds no item, when a part is not read at all, or on an older
+  // server: the sentence of the total then stays (dogfood 2026-12-16).
+  const headerParts = (read: NeedsYouItems): string | null => {
+    const byType = read.counts_by_type;
+    if (!byType) return null;
+    const typePart = (type: string): NeedsYouPart => (type === 'rule' || type === 'alerts' ? 'housekeeping' : 'threat');
+    const changes = (part: NeedsYouPart) =>
+      back.filter((r) => typePart(r.place?.type ?? r.row.split(':')[0]) === part).length -
+      read.items.filter(
+        (item) => item.type !== 'alerts' && needsYouPartOf(item) === part && decidedKeys.has(closedKey(item)),
+      ).length +
+      listRows.filter(
+        (item) =>
+          held.has(item) && item.type !== 'alerts' && needsYouPartOf(item) === part && !decidedKeys.has(closedKey(item)),
+      ).length;
+    const threat = Math.max(0, (byType.campaign ?? 0) + (byType.investigation ?? 0) + (byType.lead ?? 0) + changes('threat'));
+    const housekeeping = Math.max(0, (byType.rule ?? 0) + (byType.alert_group ?? 0) + changes('housekeeping'));
+    if (threat === 0 || housekeeping === 0) return null;
+    const unknown = read.unknown ?? [];
+    const unreadOf = (part: NeedsYouPart) => unknown.filter((t) => typePart(t) === part).length;
+    // A part with no type read states no count: the sentence of the total
+    // and its line of the types that soc-ai could not read stay.
+    if (unreadOf('threat') === 3 || unreadOf('housekeeping') === 2) return null;
+    return needsYouHeaderWords(threat, housekeeping, {
+      threat: unreadOf('threat') > 0,
+      housekeeping: unreadOf('housekeeping') > 0 || floorOf(read.items),
+    });
+  };
   // The list in the order of the screen: parts, age groups and groups.
   const sections = data && items.length > 0 ? needsYouSections(items, now) : [];
-  const ordered = sections.flatMap(({ ages }) =>
-    ages.flatMap(({ items: aged }) => needsYouGroups(aged).flatMap(({ items: grouped }) => grouped)),
-  );
+  const ordered = sections
+    .flatMap(({ ages }) =>
+      ages.flatMap(({ items: aged }) => needsYouGroups(aged).flatMap(({ items: grouped }) => grouped)),
+    )
+    .filter((item) => rulesShown || item.type !== 'rule');
   const { active, keyNote } = useQueueKeys(ordered);
+  // The selection of the page and the bulk bar (bulk plan, decision 19).
+  // Each row of a campaign, an investigation, a lead and a rule takes a
+  // checkbox. The one item of the alert groups names no group, so it takes
+  // none: "Select all that match the filter" takes the groups. A rule row
+  // sends the window of the page in `seen`, so a press acts on the false
+  // positives that the row states.
+  const filtering = page.range !== 'all' || reason !== null;
+  // The header sentence counts the list under each filter, the type filter
+  // too. It read "11 threat decisions and 9 housekeeping decisions" over a
+  // list of 8 investigations, and "15 of 20 items" over 5 rows (review 2
+  // E4). The two part counts at the right keep the whole queue, so a press
+  // on one still opens a part that the type filter hides.
+  const headerFiltered = filtering || filter !== null;
+  // The window of a rule row is the window of the read that listed it: the
+  // row states the false positives of that read (lane B review 2026-12-15).
+  const readQuery = data?.query;
+  const seen = useMemo(() => ruleSeen(readQuery ?? {}, reasons), [readQuery, reasons]);
+  const selectable = ordered.filter((item) => item.type !== 'alerts' && !decidedKeys.has(closedKey(item)));
+  const selection = useListSelection(
+    selectable.map(closedKey),
+    `${page.window.key}|${filter ?? ''}|${reason ?? ''}`,
+  );
+  const rowByKey = new Map(listRows.map((item) => [closedKey(item), item]));
+  const targets = selection.ids.flatMap((key) => {
+    const item = rowByKey.get(key);
+    const target = item ? needsYouTarget(item, seen) : null;
+    return target ? [target] : [];
+  });
+  // The filter of "Select all that match". A reason keeps the rules only:
+  // the other handlers read no reason. The filter never names the type
+  // `alert_group`: the handler of the groups then takes every group of the
+  // Alerts page, and the item of Needs you counts other groups (lane C,
+  // review 2026-12-15). With no type, the press takes no group.
+  const matchFilter = useMemo<BulkFilter>(
+    () => ({
+      ...page.bulkWindow,
+      ...(reason
+        ? { types: ['rule'], reasons: [reason] }
+        : filter && filter !== 'alerts'
+          ? { types: [needsYouCountKey(filter)] }
+          : {}),
+    }),
+    [page.bulkWindow, reason, filter],
+  );
+  // The count that the strip states: the items that the filter press takes.
+  // The alert groups are no part of it.
+  const matchingTotal = data
+    ? filter && data.counts_by_type
+      ? (data.counts_by_type[needsYouCountKey(filter)] ?? 0)
+      : Math.max(0, (data.matching ?? data.total) - (data.counts_by_type?.alert_group ?? 0))
+    : 0;
+  // The alert groups have no checkbox and no filter press.
+  const offerMatching = filter !== 'alerts';
+  // Under a page window the header counts the alert groups of the window
+  // (lane H), and the press takes none. The strip then names its scope, so
+  // "All 4" beside "5 of 137 items" states why the counts differ.
+  const matchingNoun =
+    !filter && (data?.counts_by_type?.alert_group ?? 0) > 0 ? MATCHING_NOUN_CHECKED : undefined;
+  const ruleSelected = selection.matching
+    ? reason !== null || filter === null || filter === 'rule'
+    : targets.some((t: BulkTarget) => t.type === 'rule');
+  const { clear: clearSelection } = selection;
+  // The bulk bar announces the change of Needs you after each press, so
+  // every list and count of the page reads again.
+  const onBulkDone = useCallback(
+    (press: BulkPress) => {
+      if (pressClearsSelection(press)) clearSelection();
+    },
+    [clearSelection],
+  );
+  const groupSelect = (rows: readonly NeedsYouItem[]) => {
+    const keys = rows.filter((item) => item.type !== 'alerts' && !decidedKeys.has(closedKey(item))).map(closedKey);
+    if (keys.length === 0) return null;
+    const every = keys.every((key) => selection.isSelected(key));
+    return (
+      <input
+        type="checkbox"
+        data-testid="needs-you-group-select"
+        aria-label="Select every row of the group"
+        className="mr-2 align-middle"
+        checked={every}
+        onChange={() => {
+          for (const key of keys) if (selection.isSelected(key) === every) selection.toggle(key);
+        }}
+      />
+    );
+  };
   // A type that the server could not read leaves the total a floor. The top
   // bar marks the same number with "+". The group limit of the alert read is
   // a floor of the total too: the total counts the alert groups (Y3).
   const unread = data ? needsYouUnreadWords(data.unknown) : null;
   // The alert read stopped at the group limit: each count that sums the item
-  // of the alert groups is a floor.
-  const alertFloor = alertFloorOf(count.data);
+  // of the alert groups is a floor. Under a filter the list counts the item
+  // that it holds, and under a page window that item counts its own window
+  // with its own floor (review of lane H 2026-12-15). The total keeps the
+  // whole queue with the 7 days of the badge, so it keeps the floor of that
+  // read.
+  const weekFloor = alertFloorOf(count.data);
+  const alertFloor = filtering && data ? listAlertFloor(data.items, count.data) : weekFloor;
   const floorOf = (rows: readonly NeedsYouItem[]) => alertFloor && rows.some((item) => item.type === 'alerts');
+  // The facts of the rule strip, when the strip is on screen.
+  const stripFacts =
+    data?.rule_facts &&
+    (filter === null || filter === 'rule') &&
+    (data.rule_facts.rules > 0 || reason !== null || data.rule_facts.auto_ack_failed)
+      ? data.rule_facts
+      : null;
+  // Show every item: the time filter all, no reason, the same type.
+  const clearFilter = () =>
+    setParams(
+      (prev) => {
+        const out = new URLSearchParams(prev);
+        for (const key of ['range', 'from', 'to', 'reason']) out.delete(key);
+        return out;
+      },
+      { replace: true },
+    );
 
   return (
     <div ref={rootRef} className="px-6 pb-12 pt-5">
@@ -535,12 +779,51 @@ export function NeedsYou() {
         title="Needs you"
         tour="queue-header"
         className="mb-4"
-        actions={<PartCounts data={count.data} items={data?.items ?? null} onJump={jump} />}
+        actions={
+          filtering ? (
+            data?.counts_by_type ? (
+              <PartCounts
+                data={count.data}
+                items={data.items}
+                onJump={jump}
+                filtered={{ counts: data.counts_by_type, unknown: data.unknown ?? [], alertFloor }}
+              />
+            ) : null
+          ) : (
+            <PartCounts data={count.data} items={data?.items ?? null} onJump={jump} />
+          )
+        }
         sentence={
-          data ? (
+          data && headerFiltered ? (
             <>
               <span data-testid="needs-you-total">
-                {needsYouTotalWords(
+                {filterSentenceWords(
+                  filter ? typeMatching(data, filter, items.length) : (data.matching ?? data.items.length),
+                  data.window_total ?? data.total,
+                  [
+                    filter ? needsYouTypeWords(filter) : '',
+                    needsYouWindowWords(page.range, page.custom),
+                    reason ? `with the hold reason ${ruleReasonLabel(reason).toLowerCase()}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(', '),
+                  unread !== null || floorOf(data.items),
+                  // The whole of a window holds the groups of the window, so
+                  // it has the floor of the list.
+                  unread !== null || (typeof data.window_total === 'number' ? floorOf(data.items) : weekFloor),
+                )}
+              </span>
+              {unread && (
+                <span data-testid="needs-you-unread" className="ml-2 text-warn">
+                  {unread}
+                </span>
+              )}
+            </>
+          ) : data ? (
+            <>
+              <span data-testid="needs-you-total">
+                {headerParts(data) ??
+                  needsYouTotalWords(
                   // A row that this tab decided leaves the total at the
                   // press, as it leaves the sidebar and the bell. The total
                   // changed only when the read dropped the row (finding
@@ -580,14 +863,20 @@ export function NeedsYou() {
 
       <SituationStrip />
       {/* A gap in the grid data makes each count of the window short. */}
-      <GridGapStrip range={SITUATION_RANGE} custom={null} className="mt-3" />
+      <GridGapStrip range={SITUATION_RANGE} custom={null} className="mt-3" windowWords={`the ${SITUATION_WINDOW}`} />
 
       {/* The filter line stands while the list loads, so the list does not
           move down 37 px when it lands (walk 3 2026-12-06, decide-x8). The
           chips take the counts of the count read. */}
       {!(list.error && !data) && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <FilterChips filter={filter} counts={partCounts(count.data)} alertFloor={alertFloor} />
+          <FilterChips
+            filter={filter}
+            counts={filtering && data?.counts_by_type ? listCounts(data.counts_by_type) : partCounts(count.data)}
+            alertFloor={filtering && data?.counts_by_type ? alertFloor : weekFloor}
+            search={params}
+          />
+          <TimeRangeFilter {...page.filterProps} />
           {/* The fold of the session receipts closes the list, about
               1,700 px down: two cold reviewers missed it after a reload
               (walk 3 2026-12-06, decide-x1). The line names the count of
@@ -601,6 +890,71 @@ export function NeedsYou() {
           </div>
         </div>
       )}
+      {data && page.range === 'all' && !reason && olderLineWords(data.older, filter) && (
+        <p data-testid="needs-you-older" className="mt-2 text-meta text-text-2">
+          {olderLineWords(data.older, filter)}{' '}
+          <Button variant="quiet" data-testid="needs-you-older-show" onClick={() => page.set('older:30d')}>
+            {olderShowWords(data.older, filter)}
+          </Button>
+        </p>
+      )}
+      {/* The rule section leads the rules: a type filter of another type hides it. */}
+      {stripFacts && (
+        <RuleStrip
+          facts={stripFacts}
+          reason={reason}
+          onReason={setReason}
+          open={rulesShown}
+          onToggle={() => setRulesOpen((o) => !o)}
+        />
+      )}
+      {/* The banner keeps one place for the life of the page: a press of
+          its bar keeps its poll, its progress line and Stop when the strip
+          leaves the screen. */}
+      <RuleBanner
+        failed={stripFacts?.auto_ack_failed ?? null}
+        bulkWindow={page.bulkWindow}
+        onDone={onBulkDone}
+      />
+      {/* The one bar at the bottom of the window: the count, "Select all
+          that match the filter", the verbs and Clear. It stays mounted: a
+          press that works in the background shows its progress and Stop
+          after the selection is clear. The tick moves no row (bulk-chat
+          round 2). */}
+      <BulkBar
+        testId="needs-you-bulk"
+        scope="needs_you"
+        targets={targets}
+        allMatching={selection.matching ? matchFilter : null}
+        matchingTotal={matchingTotal}
+        verbs={[...NEEDS_YOU_BULK_VERBS]}
+        onDone={onBulkDone}
+        selection={{
+          count: selection.count,
+          onClear: selection.clear,
+          offPageCount: selection.offPageCount,
+          onClearOffPage: selection.clearOffPage,
+          matching: offerMatching
+            ? {
+                total: matchingTotal,
+                noun: matchingNoun,
+                active: selection.matching,
+                // Needs you has no box in a head line that selects each row,
+                // so the offer comes after the first tick. It came only after
+                // the sixth group box (recheck of round 2, WALK-08).
+                allVisibleSelected: selection.count > 0,
+                onSelectAll: selection.selectMatching,
+              }
+            : undefined,
+        }}
+        foot={
+          ruleSelected ? (
+            <p data-testid="needs-you-bulk-note" className="max-w-[80ch] text-meta text-dim">
+              {RULE_ALERTS_STAY_OPEN}
+            </p>
+          ) : null
+        }
+      />
       {list.loading && !data ? (
         <div className="mt-2 rounded-panel border border-border bg-surface-1">
           <SkeletonRows label="Reading what needs you" />
@@ -616,13 +970,20 @@ export function NeedsYou() {
               <EmptyState>
                 {unread && (!filter || (data.unknown ?? []).includes(filter))
                   ? NEEDS_YOU_EMPTY_FLOOR
-                  : filter
-                    ? needsYouFilterEmpty(filter)
-                    : NEEDS_YOU_EMPTY}
+                  : filtering
+                    ? NEEDS_YOU_FILTER_EMPTY
+                    : filter
+                      ? needsYouFilterEmpty(filter)
+                      : NEEDS_YOU_EMPTY}
+                {filtering && (
+                  <Button variant="quiet" data-testid="needs-you-filter-clear" className="ml-1" onClick={clearFilter}>
+                    {NEEDS_YOU_FILTER_CLEAR}
+                  </Button>
+                )}
                 {/* The time of the read: "nothing" is true at a time
                     (walk 3 2026-12-06, decide-x9). */}
                 <span data-testid="needs-you-empty-read" className="ml-1 text-faint">
-                  {`Read at ${utcStamp(new Date(now).toISOString())}.`}
+                  <TimeText text={`Read at ${utcStamp(new Date(now).toISOString())}.`} />
                 </span>
               </EmptyState>
             ) : (
@@ -633,6 +994,11 @@ export function NeedsYou() {
               // group one heading for each group with its count, in the order
               // of the server (OW5): the eye finds where the campaigns end.
               <div data-testid="needs-you-list" data-tour="queue-list">
+                {/* The demo note, once above the rows (review 2, finding 3). */}
+                <DemoListNote
+                  className="px-4 py-2"
+                  show={items.some((item) => (item.actions ?? []).some((a) => a.reason === DEMO_ACTION_NOTE))}
+                />
                 {sections.map(({ part, ages }, p) => {
                   // The part heading names the part. The header states the
                   // count of each part: the count showed five times in the
@@ -667,7 +1033,7 @@ export function NeedsYou() {
                               className={single ? 'text-meta text-dim' : 'text-meta font-medium text-dim'}
                             >
                               {single
-                                ? NEEDS_YOU_SINGLE_AGE[age]
+                                ? needsYouSingleAgeWords(age, page.range)
                                 : needsYouAgeHeading(
                                     age,
                                     plusBack(itemsCount(waiting(aged), count.data), backIn(part, age)),
@@ -687,20 +1053,68 @@ export function NeedsYou() {
                             const floor = floorOf(grouped);
                             const n =
                               decidedHere > 0 || floor
-                                ? groupCount(group, waiting(grouped).length + backIn(part, age, group), count.data)
+                                ? groupCount(
+                                    group,
+                                    waiting(grouped).length + backIn(part, age, group),
+                                    count.data,
+                                    grouped.find((item) => item.type === 'alerts'),
+                                  )
                                 : null;
                             return (
                             <section key={group} aria-label={NEEDS_YOU_GROUP_LABEL[group]} data-group={group}>
-                              <h4
-                                data-testid="needs-you-group-heading"
-                                className="px-4 pb-0.5 pt-1.5 text-meta font-medium text-text-2"
-                              >
-                                {needsYouGroupHeading(group, n, floor, decidedHere)}
-                              </h4>
-                              <ol>
+                              <div className="flex items-baseline px-4 pb-0.5 pt-1.5">
+                                {(group !== 'rule' || rulesShown) && groupSelect(grouped)}
+                                <h4
+                                  data-testid="needs-you-group-heading"
+                                  className="text-meta font-medium text-text-2"
+                                >
+                                  {needsYouGroupHeading(group, n, floor, decidedHere)}
+                                </h4>
+                                {group === 'rule' && !rulesShown && (
+                                  <Button
+                                    variant="quiet"
+                                    data-testid="needs-you-rules-show"
+                                    className="ml-3"
+                                    onClick={() => setRulesOpen(true)}
+                                  >
+                                    Show the rules
+                                  </Button>
+                                )}
+                              </div>
+                              <ol hidden={group === 'rule' && !rulesShown}>
                                 {grouped.map((item) => (
                                   <NeedsYouRow
                                     key={`${item.type}:${item.id}`}
+                                    select={
+                                      item.type === 'alerts' ? (
+                                        <span />
+                                      ) : (
+                                        <input
+                                          type="checkbox"
+                                          data-testid="needs-you-select"
+                                          aria-label={`Select ${item.title}`}
+                                          checked={selection.isSelected(closedKey(item))}
+                                          disabled={decidedKeys.has(closedKey(item))}
+                                          onChange={() => selection.toggle(closedKey(item))}
+                                        />
+                                      )
+                                    }
+                                    selected={selection.isSelected(closedKey(item))}
+                                    ruleAck={
+                                      // A rule of held alerts alone has nothing that this press
+                                      // takes. Its step opens the rule.
+                                      item.type === 'rule' && !((item.count ?? 0) === 0 && (item.heldAlerts ?? 0) > 0) ? (
+                                        <RuleAckButton
+                                          ruleName={item.title}
+                                          count={ruleAckCount(item)}
+                                          confident={item.confident ?? 0}
+                                          bulkWindow={page.bulkWindow}
+                                          reasons={reasons}
+                                          alertsKnown={data?.rule_facts?.alerts_known !== false}
+                                          onTruePositive={item.onTruePositive ?? 0}
+                                        />
+                                      ) : undefined
+                                    }
                                     item={item}
                                     now={now}
                                     siblings={activitySiblings(item, listRows)}
@@ -744,6 +1158,9 @@ export function NeedsYou() {
               back={foldBack}
               onPutBack={putBackFromFold}
             />
+            {/* The bulk presses of 7 days, with Undo: the toast is no
+                longer the only undo of a press (dogfood 2026-12-16). */}
+            <BulkPressFold onDone={onBulkDone} />
           </Panel>
           {/* The picture holds the items of the list: a type filter
               narrows both. With the rules filter the list said that no rule
@@ -759,7 +1176,7 @@ export function NeedsYou() {
             now={now}
             onGo={jump}
           />
-          <StandingRuleDecisions />
+          <StandingRuleDecisions windowed={page.range !== 'all'} />
           {/* The order of the list explains a list: an empty list has no
               order to explain (walk 3 2026-12-06, decide-x9). */}
           {items.length > 0 && (
@@ -1001,7 +1418,10 @@ function useQueueKeys(ordered: readonly NeedsYouItem[]) {
       // A key with no step on the row states so on the row, in one polite
       // line. It did nothing and gave no sign (review 2026-12-06, decide-f2).
       if (!button) return setKeyNote({ row: closedKey(item), text: queueKeyMiss(action.kind, item.type) });
-      button.click();
+      // The key d on a true positive opens the confirm of the Dismiss. A
+      // press of the button keeps one press (review 2 B5).
+      if (button.dataset.keyConfirm === 'true') button.dispatchEvent(new CustomEvent(KEY_DISMISS_EVENT));
+      else button.click();
       // The receipt and its undo stay clear of the lower edge of the
       // screen: after the key h the undo was cut by the edge (walk 3
       // 2026-12-06, decide-x14). The row has a lower scroll margin.
@@ -1022,12 +1442,63 @@ const PART_KEYS: Record<NeedsYouPart, readonly string[]> = {
   housekeeping: ['untriaged_groups', 'rules_waiting'],
 };
 
+/** The key of the count read for a type that the list read could not read. */
+const UNREAD_COUNT_KEY: Record<NeedsYouItem['type'], string> = {
+  campaign: 'campaigns',
+  investigation: 'investigations_waiting',
+  lead: 'leads_needing_decision',
+  alerts: 'untriaged_groups',
+  rule: 'rules_waiting',
+};
+
 /** True when the Alerts read of the needs-you window stopped at the group
  *  limit of the grid: the alert part, and each count that sums it, is a
  *  floor. The bell marked "200+ alert groups", and the header, the headings
  *  and the chip of this page stated 200 (review 2026-11-23, X1). */
 function alertFloorOf(data: ReturnType<typeof useNeedsYouCount>['data']): boolean {
   return data?.alert_floor === true && typeof data.untriaged_groups === 'number';
+}
+
+/** True when the count of the alert groups in a filtered list is a floor.
+ *  An item that counts its own window states its own floor. The floor of
+ *  the 7 day read marked an exact count of the window, and an exact 7 day
+ *  read left a floor of the window unmarked (review of lane H 2026-12-15).
+ *  A list with no item of the alert groups counts none. An item with no
+ *  count states the 7 days of the one needs-you count. */
+function listAlertFloor(items: readonly NeedsYouItem[], data: ReturnType<typeof useNeedsYouCount>['data']): boolean {
+  const item = items.find((i) => i.type === 'alerts');
+  if (!item) return false;
+  if (typeof item.count === 'number') return item.floor === true;
+  return alertFloorOf(data);
+}
+
+/** The count of the list under a type filter. The one item of the alert
+ *  groups counts as one row. The other types read the count of the server,
+ *  because the list can stop at its limit. */
+function typeMatching(data: NeedsYouItems, filter: NeedsYouItemType, rows: number): number {
+  if (filter === 'alerts') return rows;
+  return data.counts_by_type?.[needsYouCountKey(filter)] ?? rows;
+}
+
+/** The header sentence under a filter. The count of the list and the total
+ *  of the queue can differ in their floor: under a reason filter the list
+ *  counts no alert group, and the total counts the 7 days of the badge.
+ *  Under a page window the whole is `window_total`, with the groups of the
+ *  window, so the part is never larger than the whole (integrated review
+ *  2026-12-15). */
+function filterSentenceWords(
+  matching: number,
+  total: number,
+  scope: string,
+  matchingFloor: boolean,
+  totalFloor: boolean,
+): string {
+  if (matchingFloor === totalFloor) return needsYouFilterSentence(matching, total, scope, matchingFloor);
+  const n = (v: number) => v.toLocaleString('en-US');
+  const head = `${matchingFloor ? 'At least ' : ''}${n(matching)} of ${totalFloor ? 'at least ' : ''}${n(total)} ${
+    total === 1 ? 'item' : 'items'
+  }`;
+  return scope ? `${head}, ${scope}.` : `${head}.`;
 }
 
 /** "74", "74+" when the server could not read a part of the count, and "?"
@@ -1059,20 +1530,44 @@ function PartCounts({
   data,
   items,
   onJump,
+  filtered,
 }: {
   data: ReturnType<typeof useNeedsYouCount>['data'];
   /** Every item of the list, also under a type filter. Null before the read. */
   items: readonly NeedsYouItem[] | null;
   onJump: (id: string, block?: 'center' | 'start') => void;
+  /** Under a time filter or a reason: the counts of the filtered list. The
+   *  two parts then count the items under the filter, as the header does.
+   *  The parts stated the whole queue (lane B review 2026-12-15). */
+  filtered?: {
+    counts: Partial<Record<string, number>>;
+    unknown: readonly NeedsYouItem['type'][];
+    /** The floor of the alert groups of the filtered list (listAlertFloor). */
+    alertFloor: boolean;
+  };
 }) {
+  const c = filtered?.counts;
   const parts: { part: NeedsYouPart; n: number | undefined; sub: string }[] = [
-    { part: 'threat', n: data?.threat_decisions, sub: 'Campaigns, investigations and leads.' },
-    { part: 'housekeeping', n: data?.housekeeping_decisions, sub: 'Rules and alert groups with no verdict.' },
+    {
+      part: 'threat',
+      n: c ? (c.campaign ?? 0) + (c.investigation ?? 0) + (c.lead ?? 0) : data?.threat_decisions,
+      sub: 'Campaigns, investigations and leads.',
+    },
+    {
+      part: 'housekeeping',
+      n: c ? (c.rule ?? 0) + (c.alert_group ?? 0) : data?.housekeeping_decisions,
+      sub: 'Rules and alert groups with no verdict.',
+    },
   ];
   // An older server sends no part count. The sentence of the total stays.
   if (parts.some((p) => typeof p.n !== 'number')) return null;
   const words = parts.map(({ part, n }) =>
-    partCountWords(n ?? 0, part, data?.unknown ?? [], alertFloorOf(data)),
+    partCountWords(
+      n ?? 0,
+      part,
+      filtered ? filtered.unknown.map((t) => UNREAD_COUNT_KEY[t]) : (data?.unknown ?? []),
+      filtered ? filtered.alertFloor && (c?.alert_group ?? 0) > 0 : alertFloorOf(data),
+    ),
   );
   // With items in one part only, the part count repeats the total of the
   // sentence under the title, so the counts hide. The total showed five
@@ -1121,21 +1616,26 @@ function PartCounts({
 }
 
 /** The count of a group heading. The one item of the alert groups counts
- *  its groups, from the one needs-you count; null when that is not read.
- *  Each other group counts its items. */
+ *  its groups: under a page window the item states the groups of its own
+ *  window in `count` (lane D2), and with no window the count is the one
+ *  needs-you count; null when that is not read. Each other group counts its
+ *  items. */
 function groupCount(
   group: NeedsYouGroup,
   items: number,
   data: ReturnType<typeof useNeedsYouCount>['data'],
+  alertItem?: NeedsYouItem,
 ): number | null {
-  return group === 'alerts' ? needsYouPart(data, 'untriaged_groups') : items;
+  if (group !== 'alerts') return items;
+  return typeof alertItem?.count === 'number' ? alertItem.count : needsYouPart(data, 'untriaged_groups');
 }
 
 /** The count of an age group: each item once, and the item of the alert
  *  groups counts its groups. Null when that count is not read. */
 function itemsCount(items: readonly NeedsYouItem[], data: ReturnType<typeof useNeedsYouCount>['data']): number | null {
   const others = items.filter((item) => item.type !== 'alerts').length;
-  return items.some((item) => item.type === 'alerts') ? sumCounts([others, groupCount('alerts', 1, data)]) : others;
+  const alertItem = items.find((item) => item.type === 'alerts');
+  return alertItem ? sumCounts([others, groupCount('alerts', 1, data, alertItem)]) : others;
 }
 
 /** A count with the items that a put back from the fold sent back. */
@@ -1173,15 +1673,52 @@ export function activitySiblings(item: NeedsYouItem, all: readonly NeedsYouItem[
 
 /** One chip for each type and one for every item. Each chip is a link to
  *  the page with its filter, and the chip of the filter in force is lit. */
+/** The chip counts from the filtered list: the keys of `counts_by_type`. */
+function listCounts(counts: Partial<Record<string, number>>): Record<NeedsYouFilter, number | null> {
+  return {
+    campaign: counts.campaign ?? 0,
+    investigation: counts.investigation ?? 0,
+    lead: counts.lead ?? 0,
+    alerts: counts.alert_group ?? 0,
+    rule: counts.rule ?? 0,
+  };
+}
+
+/** The link of a type chip. It keeps the time filter of the page: a chip
+ *  dropped the window of the page. It keeps the reason for every type and
+ *  for Rules. A reason keeps the rule items only, so a chip of another type
+ *  drops it, and its list is not empty for that cause. */
+function chipLink(search: URLSearchParams | undefined, type: NeedsYouFilter | null): string {
+  const out = new URLSearchParams(search);
+  if (type) out.set('type', type);
+  else out.delete('type');
+  if (type !== null && type !== 'rule') out.delete('reason');
+  const qs = out.toString();
+  return qs ? `/needs-you?${qs}` : '/needs-you';
+}
+
+/** The page with every type at the same time filter: the target of a jump
+ *  that a type filter or a reason hides. */
+function jumpLink(search: URLSearchParams | undefined): string {
+  const out = new URLSearchParams(search);
+  out.delete('type');
+  out.delete('reason');
+  const qs = out.toString();
+  return qs ? `/needs-you?${qs}` : '/needs-you';
+}
+
 function FilterChips({
   filter,
   counts,
   alertFloor,
+  search,
 }: {
   filter: NeedsYouFilter | null;
   counts: Record<NeedsYouFilter, number | null>;
   /** The count of the alert groups is a floor: the grid stopped at its group limit. */
   alertFloor: boolean;
+  /** The params of the page, so a chip keeps the time filter. */
+  search?: URLSearchParams;
 }) {
   // A filter is a selection: the one filter chip of the console
   // (ListToolbar filterChipClass). The lit chip took an accent wash here,
@@ -1189,7 +1726,7 @@ function FilterChips({
   const chip = filterChipClass;
   return (
     <nav aria-label="Filter the list by type" data-testid="needs-you-filters" className="flex flex-wrap gap-1">
-      <Link to="/needs-you" aria-current={filter === null ? 'page' : undefined} className={chip(filter === null)}>
+      <Link to={chipLink(search, null)} aria-current={filter === null ? 'page' : undefined} className={chip(filter === null)}>
         Every type
       </Link>
       {NEEDS_YOU_FILTERS.map(({ type, label }) => {
@@ -1197,7 +1734,7 @@ function FilterChips({
         return (
           <Link
             key={type}
-            to={needsYouTypeLink(type)}
+            to={chipLink(search, type)}
             data-testid={`needs-you-filter-${type}`}
             aria-current={filter === type ? 'page' : undefined}
             className={chip(filter === type)}
@@ -1321,6 +1858,10 @@ const RESTORE_FAILED = 'soc-ai did not store the change. Try again.';
  *  of the Dismiss stated it before the press. The press now writes at once,
  *  so the receipt states it (finding queue-13). */
 export const DISMISS_LEFT_NEEDS_YOU = 'The investigation left Needs you.';
+
+/** The receipt of a Dismiss on a true positive row: the verdict stays and no
+ *  case opens (review 2 B5). */
+export const TP_DISMISS_STAYS = 'The true positive verdict stays, and no case opens.';
 
 /** "anonymous dismissed the escalate." with its time: "... at 2026-12-05
  *  04:28 UTC." */
@@ -1685,7 +2226,10 @@ function DismissedReceipt({
     <Receipt testId="needs-you-item-dismissed" undo={{ label: 'Undo the dismissal', title: UNDO_KEY_TITLE, onUndo: undo }}>
       {/* The time stands in the sentence, as in the line of the server
           after a mark or a close: one form for each receipt. */}
-      {atWords(dismissedByWords(waitingActionOf(action), item.title, who), line.at)}
+      <TimeText text={atWords(dismissedByWords(waitingActionOf(action), item.title, who), line.at)} />
+      {/* A dismissed action of a true positive changes no verdict and opens
+          no case (review 2 B5). */}
+      {item.verdict === 'true_positive' && ` ${TP_DISMISS_STAYS}`}
       {/* The receipt is whole at the press. The sentence "The investigation
           left Needs you." came with the next read, about 1 s later, and the
           undo moved 113 px under the pointer (walk 4 2026-12-07,
@@ -1881,7 +2425,7 @@ function ClosedReceipt({
           : undefined
       }
     >
-      {closed.line}
+      <TimeText text={closed.line} />
     </Receipt>
   );
 }
@@ -1915,7 +2459,16 @@ function NeedsYouRow({
   keyNote = null,
   lead = null,
   who = null,
+  select,
+  selected = false,
+  ruleAck,
 }: {
+  /** The checkbox of the bulk selection (Row `select`). */
+  select?: ReactNode;
+  /** The row is in the bulk selection. */
+  selected?: boolean;
+  /** The row button of a rule: "Acknowledge 523 alerts". */
+  ruleAck?: ReactNode;
   /** The user name of the session, for the receipt lines of a lead. */
   who?: string | null;
   item: NeedsYouItem;
@@ -1954,6 +2507,7 @@ function NeedsYouRow({
   lead?: Lead | null;
 }) {
   const [open, setOpen] = useState(false);
+  const timeZone = useConsoleTimeZone();
   const navigate = useNavigate();
   // A press on the empty part of a row opens the item, as the headline
   // does. A press on a control, on a link, on line 3 or in the expanded
@@ -2063,10 +2617,13 @@ function NeedsYouRow({
               onDismissed={() => onDismissed(item, l.a)}
               onExecuted={(res) => onWritten(item, l.a, res)}
               // The row keeps the receipt with its undo: no toast, and no
-              // confirm before a Dismiss (findings queue-3 and queue-13).
+              // confirm before a Dismiss (findings queue-3 and queue-13). The
+              // key d on a true positive asks first, as on the investigation
+              // page: it dismissed the escalation at once (review 2 B5).
               toastOnDismiss={false}
               toastOnExecute={false}
               confirmDismiss={false}
+              confirmKeyDismiss={item.verdict === 'true_positive'}
               primary={l === firstOpen}
               buttonsFirst
             />
@@ -2104,6 +2661,18 @@ function NeedsYouRow({
           <span className="min-w-0 max-w-[80ch] flex-[1_1_16rem] break-words pt-1.5 text-meta text-dim">
             {HANDLED_ROW_WRITES}
           </span>
+        </span>
+      );
+    } else if (item.type === 'rule' && ruleAck) {
+      // A rule row gets its own Acknowledge (bulk plan, decision 44): one
+      // press acknowledges its open false positives in the window of the
+      // page. The page of the rule holds the other decisions.
+      decision = (
+        <span className="flex flex-wrap items-start gap-2">
+          {ruleAck}
+          <ButtonLink to={item.href} variant="secondary" size="sm" title={item.action.writes} data-testid="needs-you-item-action">
+            {item.action.label}
+          </ButtonLink>
         </span>
       );
     } else if (item.type === 'campaign' || item.type === 'rule') {
@@ -2163,11 +2732,19 @@ function NeedsYouRow({
   // The verdict line leads, as the investigation page states it (QU1). The
   // rule name follows in the dim line. A lead reads as on the lead list of
   // Hunts: the first entity in mono, then "Lead N" dim (shell-f6).
+  // The host name comes before the address, as on that list.
   const leadPrimary = lead?.entities[0]?.[1];
+  const leadMachine = leadPrimary ? lead?.machine_names?.[leadPrimary] : undefined;
   const headline = leadPrimary ? (
     <>
       <span className={`mr-2 font-mono text-body font-medium group-hover:text-accent ${decided ? 'text-dim' : 'text-text'}`}>
-        {leadPrimary}
+        {leadMachine ? (
+          <>
+            {leadMachine} <span className="font-normal text-faint">{leadPrimary}</span>
+          </>
+        ) : (
+          leadPrimary
+        )}
       </span>
       Lead {item.id}
     </>
@@ -2185,6 +2762,8 @@ function NeedsYouRow({
       // receipt. Tests wait on it: the receipt no longer changes then.
       data-held={heldOut || undefined}
       data-open={open}
+      select={select}
+      selected={selected}
       className={`scroll-mb-12 scroll-mt-4 outline-none focus:bg-surface-3/40 ${decided ? '' : 'cursor-pointer'}`}
       onClick={decided ? undefined : openFromRow}
       to={item.href}
@@ -2222,8 +2801,34 @@ function NeedsYouRow({
           </span>
         ) : (
         <span data-testid="needs-you-item-marks" className="flex flex-col items-start gap-1.5">
-          <VerdictPill verdict={(item.verdict ?? null) as Verdict} showConf={false} />
+          {/* A rule of held alerts alone sends no verdict, and "No verdict" is
+              false for alerts that inherit one. */}
+          {!(item.type === 'rule' && !item.verdict) && (
+            <VerdictPill verdict={(item.verdict ?? null) as Verdict} showConf={false} />
+          )}
           {needsYouShowsImpact(item) && <ImpactChip impact={item.impact ?? 'unknown'} />}
+          {/* The authorization of the row in a tag. The why sentence that
+              named it hides on a row with an open action (review 2 B4). */}
+          {item.authorization?.beyond && (
+            <span
+              data-testid="needs-you-item-beyond"
+              title={beyondAuthorizationTitle(item.authorization.label)}
+              // The column is 128 px wide and the words are 149 px, so the tag
+              // takes two lines. It ran under the machine chip beside it.
+              className="max-w-full rounded-chip bg-danger/10 px-1.5 text-meta text-danger"
+            >
+              {BEYOND_AUTHORIZATION_TAG}
+            </span>
+          )}
+          {item.authorization && !item.authorization.beyond && (
+            <span
+              data-testid="needs-you-item-authorized"
+              title={authorizedTitle(item.authorization.label)}
+              className="whitespace-nowrap rounded-chip bg-surface-3 px-1.5 text-meta text-text-2"
+            >
+              {AUTHORIZED_TAG}
+            </span>
+          )}
           {/* A severity that soc-ai does not hold shows no mark, as on the
               rule page (finding queue-14). "Impact unknown" over a bare
               "Unknown" stated nothing (walk 3 2026-12-06, decide-x6). */}
@@ -2256,12 +2861,13 @@ function NeedsYouRow({
             </span>
           )}
           {/* A lead headline names its first entity. A machine token that
-              repeats only that address states nothing more. */}
+              repeats only that address, or its host name, states nothing
+              more. */}
           {!(
             leadPrimary &&
             !item.machinesMore &&
             (item.machines ?? []).length > 0 &&
-            (item.machines ?? []).every((m) => !m.name && m.address === leadPrimary)
+            (item.machines ?? []).every((m) => m.address === leadPrimary && (!m.name || m.name === leadMachine))
           ) && <MachineChips item={item} />}
           {/* Why the item waits, and the fact that the detail adds, in one
               line: the lead rows were five lines tall. */}
@@ -2269,14 +2875,20 @@ function NeedsYouRow({
             <span className="min-w-0 basis-full">
               <span className={`block max-w-[80ch] break-words text-meta ${marksHandled ? 'text-dim' : 'text-text-2'}`}>
                 {showWhy && !decided && (
-                  <span data-testid="needs-you-item-detail" className="break-words">
-                    {leadSentence ? <ToolText text={leadSentence} /> : why}
+                  // The line of a rule names the hold and the two groups.
+                  // The hover states what they mean (review F3).
+                  <span
+                    data-testid="needs-you-item-detail"
+                    className="break-words"
+                    title={item.type === 'rule' ? `${HOLDS_ACKNOWLEDGE} ${EVIDENCE_GROUPS}` : undefined}
+                  >
+                    {leadSentence ? <ToolText text={leadSentence} /> : <TimeText text={why} />}
                   </span>
                 )}
                 {showWhy && !decided && extra && ' '}
                 {extra && !(decided && item.type === 'lead') && (
                   <span data-testid="needs-you-item-extra" className="text-dim">
-                    {extra}
+                    <TimeText text={extra} />
                   </span>
                 )}
               </span>
@@ -2324,11 +2936,12 @@ function NeedsYouRow({
           {item.type !== 'alerts' && !(item.type === 'lead' && !item.eventAt) && (
             <span
               data-testid="needs-you-item-event"
-              title={needsYouTimeWords(item)}
+              title={withLocalTime(needsYouTimeWords(item), { timeZone })}
               className="whitespace-nowrap text-meta text-faint"
             >
               {item.type === 'campaign' && item.eventAt && <span className="block">{CAMPAIGN_TIME_LABEL}</span>}
-              {item.eventAt ? <span className="font-mono">{utcStamp(item.eventAt)}</span> : 'Event time unknown'}
+              {item.type === 'lead' && item.eventAt && <span className="block">{LEAD_TIME_LABEL}</span>}
+              {item.eventAt ? <span className="font-mono"><UtcTime iso={item.eventAt} seconds={false} /></span> : 'Event time unknown'}
             </span>
           )}
           {expandable && (
@@ -2569,7 +3182,7 @@ function RowDetail({
     >
       {reasoning.text && (
         <p data-testid="needs-you-item-rest" className="max-w-[80ch] break-words text-body text-text-2">
-          {reasoning.text}
+          <TimeText text={reasoning.text} />
           {reasoning.more && (
             <>
               {' '}

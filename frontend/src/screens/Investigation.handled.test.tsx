@@ -197,7 +197,7 @@ describe('a press of Mark as handled', () => {
   it('NEGATIVE CONTROL: the demo sends no request and states the demo note', async () => {
     mount(inv('A'), { demo: true });
     fireEvent.click(within(card()).getByRole('button', { name: 'Mark as handled' }));
-    expect(await within(card()).findByRole('alert')).toHaveTextContent(DEMO_ACTION_NOTE);
+    expect(await within(card()).findByTestId('demo-refusal')).toHaveTextContent(DEMO_ACTION_NOTE);
     expect(markHandled).not.toHaveBeenCalled();
   });
 });

@@ -41,6 +41,8 @@ vi.mock('../lib/notifications', async (importOriginal) => ({
 }));
 
 import {
+  ackGroup,
+  escalateGroup,
   getAlertGroupEvents,
   getAlerts,
   getAutoTriageStatus,
@@ -132,5 +134,48 @@ describe('the open key on a row with no investigation', () => {
     await press('i');
     await waitFor(() => expect(getRepresentative).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(startHunt).toHaveBeenCalledWith('rep'));
+  });
+});
+
+// Review of the bar 2026-12-19, finding 8: with a highlighted row, Enter on a
+// control of the bulk bar opened the drawer of the row and did not press the
+// control. A key on a control outside the row belongs to the control.
+describe('a key on a control outside the highlighted row', () => {
+  it.each(['Enter', 'o', 'a', 'e', 'i', 'x'])('%s on a button of the page leaves the row alone', async (key) => {
+    renderAlerts();
+    await screen.findByText(GROUP.name);
+    flushEffects();
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'j' });
+    });
+    const control = screen.getByRole('button', { name: 'Hide acknowledged' });
+    control.focus();
+    let event: KeyboardEvent | null = null;
+    await act(async () => {
+      event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      control.dispatchEvent(event);
+    });
+    flushEffects();
+    expect(screen.queryByTestId('group-peek-investigate')).toBeNull();
+    expect(getRepresentative).not.toHaveBeenCalled();
+    expect(vi.mocked(ackGroup)).not.toHaveBeenCalled();
+    expect(vi.mocked(escalateGroup)).not.toHaveBeenCalled();
+    // The browser presses the button on Enter: the key stays unmarked.
+    expect(event!.defaultPrevented).toBe(false);
+  });
+
+  it('NEGATIVE CONTROL: j still moves the highlight from a control', async () => {
+    renderAlerts();
+    await screen.findByText(GROUP.name);
+    flushEffects();
+    const control = screen.getByRole('button', { name: 'Hide acknowledged' });
+    control.focus();
+    await act(async () => {
+      fireEvent.keyDown(control, { key: 'j' });
+    });
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Enter' });
+    });
+    expect(await screen.findByTestId('group-peek-investigate')).toBeInTheDocument();
   });
 });

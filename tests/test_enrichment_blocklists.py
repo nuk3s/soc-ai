@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,31 @@ def test_blocklistdb_lookup_ip_no_hits(tmp_path: Path) -> None:
     )
     db = BlocklistDB.from_dir(tmp_path, sources=["urlhaus"])
     assert db.lookup_ip("8.8.8.8") == []
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
+        "# id,dateadded,url,url_status,threat,tags,urlhaus_link,reporter\n",
+        '"id","dateadded","url","url_status","threat","tags","urlhaus_link","reporter"\n',
+        "",
+    ],
+)
+def test_urlhaus_keeps_the_first_indicator_for_each_column_line(
+    tmp_path: Path, columns: str
+) -> None:
+    """With the column line in a comment, the loader read the first indicator as the header."""
+    (tmp_path / "urlhaus.csv").write_text(
+        "# URLhaus sample\n" + columns + '"1","2026-04-01 12:00:00","http://198.51.100.5/a",'
+        '"online","malware_download","emotet","https://urlhaus.abuse.ch/url/1/","abuse_ch"\n'
+        '"2","2026-04-01 12:00:00","http://listed.example.com/b",'
+        '"online","malware_download","trickbot","https://urlhaus.abuse.ch/url/2/","abuse_ch"\n',
+        encoding="utf-8",
+    )
+    db = BlocklistDB.from_dir(tmp_path, sources=["urlhaus"])
+    assert db.entry_counts == {"urlhaus": 2}
+    assert db.lookup_ip("198.51.100.5")
+    assert db.lookup_domain("listed.example.com")
 
 
 def test_blocklistdb_lookup_domain_from_urlhaus(tmp_path: Path) -> None:
@@ -521,3 +547,31 @@ def test_all_feeds_empty_fires_the_startup_warning(
     ctx = build_local_enrichment_context(settings)  # type: ignore[arg-type]
     assert ctx.blocklist.loaded_sources == []
     assert any("local IOC reputation is DISABLED" in rec.message for rec in caplog.records)
+
+
+def test_a_name_with_a_trailing_dot_matches_with_and_without_the_dot(tmp_path: Path) -> None:
+    """A feed or a record can write the root dot of a name. Both spellings are one name."""
+    rows = [
+        {"ioc_value": "Dotted.example.test.", "ioc_type": "domain"},
+        {"ioc_value": "plain.example.test", "ioc_type": "domain"},
+    ]
+    (tmp_path / "threatfox.json").write_text(json.dumps({"1": rows}), encoding="utf-8")
+    (tmp_path / "urlhaus.csv").write_text(
+        "id,dateadded,url,url_status,threat,tags,urlhaus_link,reporter\n"
+        '"1","2026-05-01 00:00:00","http://url.example.test./x","online","t","test","l","r"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "internal_seed.yaml").write_text(
+        "domains:\n  - indicator: seed.example.test.\n", encoding="utf-8"
+    )
+    db = BlocklistDB.from_dir(tmp_path, sources=["threatfox", "urlhaus", "internal_seed"])
+    for name in (
+        "dotted.example.test",
+        "plain.example.test",
+        "url.example.test",
+        "seed.example.test",
+    ):
+        assert len(db.lookup_domain(name)) == 1
+        assert len(db.lookup_domain(f"{name}.")) == 1
+        assert db.lookup_domain(f"sub.{name}") == []
+    assert db.lookup_domain("") == db.lookup_domain(".") == []

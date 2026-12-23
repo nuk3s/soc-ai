@@ -14,6 +14,7 @@ import { utcStamp } from '../../lib/timeRange';
 import { Panel, PanelHeader } from '../Panel';
 import { runHref } from './shared';
 import { UtcTime } from '../UtcTime';
+import { TimeText } from '../TimeText';
 
 /** The five stages as one row of steps, lowest first. A reached step wears
  *  the color of its stage and states what happened, its first time, the
@@ -37,9 +38,13 @@ export function StageLadder({ ladder }: { ladder: CampaignLadderStep[] }) {
           one style of section title (review 2026-12-05, R6). */}
       <PanelHeader title="Stage ladder" />
       <div className="px-4 pb-3 pt-3">
-        <ol data-testid="stage-ladder" className="relative grid grid-cols-5 gap-x-3">
-          {/* The rail behind the five steps. */}
-          <span aria-hidden className="absolute left-[9px] right-[9px] top-[9px] h-px bg-border-strong" />
+        {/* Under 1024 px the five steps stack in one column. Five columns of
+            about 50 px broke "Reconnaissance" inside the word, and a time ran
+            past its column, up to a window of 820 px (final review F11). */}
+        <ol data-testid="stage-ladder" className="relative grid grid-cols-1 gap-y-3 lg:grid-cols-5 lg:gap-x-3 lg:gap-y-0">
+          {/* The rail behind the five steps: across a row, or down a column. */}
+          <span aria-hidden className="absolute left-[9px] right-[9px] top-[9px] hidden h-px bg-border-strong lg:block" />
+          <span aria-hidden className="absolute bottom-[9px] left-[9px] top-[9px] w-px bg-border-strong lg:hidden" />
           {STAGE_ORDER.map((stage, i) => {
             const step = byStage.get(stage);
             const reached = Boolean(step?.reached);
@@ -52,11 +57,11 @@ export function StageLadder({ ladder }: { ladder: CampaignLadderStep[] }) {
                 data-testid={`ladder-${stage}`}
                 data-reached={reached}
                 data-implied={implied}
-                className="relative min-w-0"
+                className="relative flex min-w-0 gap-3 lg:block"
               >
                 <span
                   aria-hidden
-                  className={`flex h-[19px] w-[19px] items-center justify-center rounded-full font-mono text-micro font-semibold ${
+                  className={`flex h-[19px] w-[19px] flex-none items-center justify-center rounded-full font-mono text-micro font-semibold ${
                     reached ? '' : implied ? 'border-2 bg-surface-1 text-text-2' : 'border border-ghost bg-surface-1 text-faint'
                   }`}
                   style={
@@ -73,63 +78,65 @@ export function StageLadder({ ladder }: { ladder: CampaignLadderStep[] }) {
                 >
                   {i + 1}
                 </span>
-                <div
-                  className={`mt-1.5 break-words text-body leading-tight ${
-                    reached ? 'font-semibold text-text' : implied ? 'text-text-2' : 'text-dim'
-                  }`}
-                >
-                  {stageLabel(stage)}
-                </div>
-                {reached && step ? (
-                  <div className="mt-1 text-micro leading-snug text-dim">
-                    {step.headline?.trim() && (
-                      <p data-testid="ladder-headline" className="break-words text-meta leading-snug text-text-2">
-                        {step.headline.trim()}
-                      </p>
-                    )}
-                    {held ? (
-                      <>
-                        <div data-testid="ladder-time" className="mt-0.5 font-mono text-micro text-text-2">
-                          by <UtcTime iso={held.at} />
-                        </div>
-                        <p data-testid="ladder-held" className="mt-0.5 break-words text-micro leading-snug text-faint">
-                          {heldByWords(held.stage)} {ownProofWords(utcStamp(step.firstAt, { seconds: true }))}
+                <div className="min-w-0 flex-1">
+                  <div
+                    className={`mt-0.5 break-words text-body leading-tight lg:mt-1.5 ${
+                      reached ? 'font-semibold text-text' : implied ? 'text-text-2' : 'text-dim'
+                    }`}
+                  >
+                    {stageLabel(stage)}
+                  </div>
+                  {reached && step ? (
+                    <div className="mt-1 text-micro leading-snug text-dim">
+                      {step.headline?.trim() && (
+                        <p data-testid="ladder-headline" className="break-words text-meta leading-snug text-text-2">
+                          {step.headline.trim()}
                         </p>
-                      </>
-                    ) : (
-                      <div data-testid="ladder-time" className="mt-0.5 whitespace-nowrap font-mono text-micro text-text-2">
-                        <UtcTime iso={step.firstAt} />
-                      </div>
-                    )}
-                    {step.evidence?.label?.trim() && (
-                      <div
-                        data-testid="ladder-evidence"
-                        className="mt-0.5 break-words font-mono text-micro leading-snug text-faint"
-                      >
-                        {step.evidence.label.trim()}
-                      </div>
-                    )}
-                    {step.proofRunId && (
-                      <Link
-                        to={runHref(step.proofRunId)}
-                        className="mt-0.5 inline-block font-semibold text-accent hover:underline"
-                      >
-                        {VIEW_EVIDENCE}
-                      </Link>
-                    )}
-                  </div>
-                ) : held ? (
-                  <div className="mt-1 text-micro leading-snug text-dim">
-                    <div data-testid="ladder-time" className="font-mono text-micro text-text-2">
-                      by <UtcTime iso={held.at} />
+                      )}
+                      {held ? (
+                        <>
+                          <div data-testid="ladder-time" className="mt-0.5 font-mono text-micro text-text-2">
+                            by <UtcTime iso={held.at} />
+                          </div>
+                          <p data-testid="ladder-held" className="mt-0.5 break-words text-micro leading-snug text-faint">
+                            {heldByWords(held.stage)} <TimeText text={ownProofWords(utcStamp(step.firstAt, { seconds: true }))} />
+                          </p>
+                        </>
+                      ) : (
+                        <div data-testid="ladder-time" className="mt-0.5 whitespace-nowrap font-mono text-micro text-text-2 lg:whitespace-normal xl:whitespace-nowrap">
+                          <UtcTime iso={step.firstAt} />
+                        </div>
+                      )}
+                      {step.evidence?.label?.trim() && (
+                        <div
+                          data-testid="ladder-evidence"
+                          className="mt-0.5 break-words font-mono text-micro leading-snug text-faint"
+                        >
+                          {step.evidence.label.trim()}
+                        </div>
+                      )}
+                      {step.proofRunId && (
+                        <Link
+                          to={runHref(step.proofRunId)}
+                          className="mt-0.5 inline-block font-semibold text-accent hover:underline"
+                        >
+                          {VIEW_EVIDENCE}
+                        </Link>
+                      )}
                     </div>
-                    <p data-testid="ladder-held" className="mt-0.5 break-words text-micro leading-snug text-faint">
-                      {NO_OWN_PROOF} {heldByWords(held.stage)}
-                    </p>
-                  </div>
-                ) : (
-                  <div className="mt-1 text-micro text-faint">{NOT_SEEN}</div>
-                )}
+                  ) : held ? (
+                    <div className="mt-1 text-micro leading-snug text-dim">
+                      <div data-testid="ladder-time" className="font-mono text-micro text-text-2">
+                        by <UtcTime iso={held.at} />
+                      </div>
+                      <p data-testid="ladder-held" className="mt-0.5 break-words text-micro leading-snug text-faint">
+                        {NO_OWN_PROOF} {heldByWords(held.stage)}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="mt-1 text-micro text-faint">{NOT_SEEN}</div>
+                  )}
+                </div>
               </li>
             );
           })}

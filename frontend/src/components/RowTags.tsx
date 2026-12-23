@@ -10,6 +10,8 @@ import { HuntKindBadge, KindBadge, RunClassChip, SyntheticEvalBadge } from './Ba
 import { BacktestReplayChip } from './BacktestReplayChip';
 import { CampaignChip } from './campaign/CampaignChip';
 import { DataToken } from './ui/Chip';
+import { withLocalTime } from '../lib/timeRange';
+import { useConsoleTimeZone } from '../lib/clock';
 
 // ---------------------------------------------------------------------------
 // The tags column.
@@ -113,6 +115,7 @@ export function RowTags({
   links,
   chatCount,
 }: RowTagsProps) {
+  const timeZone = useConsoleTimeZone();
   return (
     <div data-testid={testId} className="flex min-w-0 flex-wrap items-center gap-1">
       {kind && <KindBadge kind={kind} />}
@@ -148,7 +151,7 @@ export function RowTags({
       {counts}
       {dismissed && (
         <span
-          title={errorDismissedTitle(dismissedAt, dismissedBy)}
+          title={withLocalTime(errorDismissedTitle(dismissedAt, dismissedBy), { timeZone })}
           className={`${CHIP} text-faint`}
         >
           Dismissed

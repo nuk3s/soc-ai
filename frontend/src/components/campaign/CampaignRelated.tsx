@@ -26,6 +26,7 @@ import { RowConfirm } from './RowWrite';
 import { Button } from '../ui/Button';
 import { PartyLink, runHref } from './shared';
 import { UtcTime } from '../UtcTime';
+import { TimeText } from '../TimeText';
 
 const ROW = 'px-4 py-2.5 text-body';
 
@@ -90,7 +91,7 @@ export function CampaignRelated({
               title={s.dataset || undefined}
             >
               <PartyLink party={s.source} /> to <PartyLink party={s.target} />
-              {sessionTail(s)}
+              <TimeText text={sessionTail(s)} />
             </li>
           ))}
           {named.map((n) => (

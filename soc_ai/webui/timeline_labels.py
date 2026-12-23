@@ -14,6 +14,8 @@ import json
 from collections.abc import Callable
 from typing import Any
 
+from soc_ai.agent.evidence import is_refused_call
+
 # What each tool "checks", for "Checking X" / "Checked X" phrasing. Keys are
 # bare tool names (any leading ``t_`` is stripped first). Cover every registered
 # tool (soc_ai.tools) so the _humanize fallthrough is rare.
@@ -116,6 +118,7 @@ _ICON: dict[str, str] = {
     "investigation_transcript": "📝",
     "auto_ack": "☑",
     "inherited_ack": "☑",
+    "inherited_ack_hold": "☑",
     "triage_report": "📋",
     "approval_request": "⏸",
     "approval_required": "⏸",
@@ -324,6 +327,8 @@ def _tool_result_title(p: dict[str, Any]) -> str:
     skip = _skip_reason(result)
     if skip is not None:  # neutral, not an error: "GreyNoise: skipped (…)"
         return f"{_tool_label(name)}: skipped, {skip}"
+    if is_refused_call(result):
+        return f"{_tool_label(name)}: refused"
     err = _error_phrase(result)
     if err is not None:
         return f"{_tool_label(name)} failed: {err}"
@@ -497,11 +502,51 @@ def _t_chat_memory(p: dict[str, Any]) -> str:
     return f"{base}. Context only."
 
 
+def distinct_citation_check(p: dict[str, Any]) -> dict[str, Any]:
+    """The payload of a citation check with each distinct citation counted once.
+
+    The check counts a citation each time that the report repeats it. The page
+    lists it once, so the step said "9 valid, 2 not resolved" on a page that
+    named 1 unresolved citation (final review F9). A payload with no list, or
+    with no repeat, returns as it is.
+    """
+    per = p.get("per_citation")
+    if not isinstance(per, list):
+        return p
+    by_text: dict[str, dict[str, Any]] = {}
+    listed = 0
+    for item in per:
+        if isinstance(item, dict) and item.get("citation"):
+            listed += 1
+            by_text[str(item["citation"])] = item
+    if len(by_text) == listed or not by_text:
+        return p
+    valid = sum(1 for item in by_text.values() if item.get("resolved"))
+    counts = {**(p.get("counts") or {}), "valid": valid, "unresolved": len(by_text) - valid}
+    return {
+        **p,
+        "counts": counts,
+        "total": len(by_text),
+        "coverage_ratio": valid / len(by_text),
+        "per_citation": list(by_text.values()),
+    }
+
+
 def _t_citation_validation(p: dict[str, Any]) -> str:
+    p = distinct_citation_check(p)
     if p.get("vacuous") or p.get("total") == 0:
         return "No evidence citations were offered"
-    valid = (p.get("counts") or {}).get("valid")
-    return "Validated evidence citations" + (f": {valid} valid" if valid is not None else "")
+    counts = p.get("counts") or {}
+    valid = counts.get("valid")
+    unresolved = counts.get("unresolved")
+    # The title states the citations that did not resolve beside the valid
+    # ones. "15 valid" read as all valid when 2 of 17 did not resolve (B1).
+    missed = ""
+    if isinstance(unresolved, int) and unresolved > 0:
+        missed = f", {unresolved} not resolved"
+    if valid is None:
+        return "Validated evidence citations"
+    return f"Validated evidence citations: {valid} valid{missed}"
 
 
 def _t_template_grounds_adopted(p: dict[str, Any]) -> str:
@@ -668,6 +713,17 @@ def _t_inherited_ack(p: dict[str, Any]) -> str:
     return f"Acknowledged {n} sibling {plural} from this verdict"
 
 
+def _t_inherited_ack_hold(p: dict[str, Any]) -> str:
+    """The alerts that inherit this verdict and that soc-ai leaves open."""
+    alerts = p.get("alerts")
+    n = len(alerts) if isinstance(alerts, list) else 0
+    if n == 0:
+        return "Left alerts that inherit this verdict open"
+    least = "at least " if p.get("more") else ""
+    alerts_words = "alert that inherits" if n == 1 else "alerts that inherit"
+    return f"Left {least}{n} {alerts_words} this verdict open"
+
+
 def _t_triage_report(p: dict[str, Any]) -> str:
     c = p.get("confidence")
     return f"Verdict: {_humanize(p.get('verdict') or '?')}" + (f" ({c})" if c is not None else "")
@@ -806,6 +862,7 @@ _DYNAMIC_TITLES: dict[str, Callable[[dict[str, Any]], str]] = {
     "oracle_retry_dropped": _t_oracle_retry_dropped,
     "auto_ack": _t_auto_ack,
     "inherited_ack": _t_inherited_ack,
+    "inherited_ack_hold": _t_inherited_ack_hold,
     "triage_report": _t_triage_report,
     "approval_request": _t_awaiting_approval,
     "approval_required": _t_awaiting_approval,

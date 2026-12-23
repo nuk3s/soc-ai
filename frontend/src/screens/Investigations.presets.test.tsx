@@ -60,6 +60,7 @@ const COUNT: NeedsYouCount = {
 const listInvestigations = vi.hoisted(() => vi.fn());
 const listSavedViews = vi.hoisted(() => vi.fn());
 const getNeedsYouCount = vi.hoisted(() => vi.fn());
+const countWaitingInWindow = vi.hoisted(() => vi.fn());
 
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
@@ -67,6 +68,8 @@ vi.mock('../lib/api', async (importOriginal) => ({
   listSavedViews,
   getNeedsYouCount,
 }));
+
+vi.mock('../lib/investigationCounts', () => ({ countWaitingInWindow }));
 
 import { activePreset, filtersFromSearch, impactOrder, Investigations, presetFromSearch } from './Investigations';
 
@@ -96,16 +99,65 @@ beforeEach(() => {
   listSavedViews.mockResolvedValue([]);
   getNeedsYouCount.mockReset();
   getNeedsYouCount.mockResolvedValue(COUNT);
+  countWaitingInWindow.mockReset();
+  countWaitingInWindow.mockResolvedValue(1);
 });
 
 describe('the preset views', () => {
-  it('offers Needs you with the badge count, True positives, Failed and All', async () => {
+  it('offers Needs you with the count of the window, True positives, Failed and All', async () => {
+    // The chip obeys the window of the page (bulk plan, decision 45): one
+    // read of the Needs you view in the window. The badge counts every age.
     mount('/investigations');
     await screen.findByTestId('inv-name-INV-X');
-    await waitFor(() => expect(chip(/^Needs you/).textContent).toBe('Needs you2'));
+    await waitFor(() => expect(chip(/^Needs you/).textContent).toBe('Needs you1 in 24 hours · 2 in 30 days'));
+    expect(countWaitingInWindow).toHaveBeenCalled();
+    expect(countWaitingInWindow.mock.calls[0][0].since).toBeTruthy();
     expect(chip(/^True positives/)).toBeTruthy();
     expect(chip(/^Failed/)).toBeTruthy();
     expect(chip(/^All/).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  // Review N3 and range R2C-04: the chip read "Needs you 0" beside a badge
+  // of 5 at any age, and only the hovers named the windows. The chip states
+  // both counts with their windows on screen.
+  it('states the count of the window and the count of the badge at any age on the chip', async () => {
+    getNeedsYouCount.mockResolvedValue({ ...COUNT, investigations_waiting: 5, verdict_window: 'all' });
+    countWaitingInWindow.mockResolvedValue(0);
+    mount('/investigations?range=30d');
+    await screen.findByTestId('inv-name-INV-X');
+    await waitFor(() => expect(chip(/^Needs you/).textContent).toBe('Needs you0 in 30 days · 5 at any age'));
+  });
+
+  it('states the badge number with no bound on the window', async () => {
+    mount('/investigations?range=all');
+    await screen.findByTestId('inv-name-INV-X');
+    await waitFor(() => expect(chip(/^Needs you/).textContent).toBe('Needs you2'));
+    expect(countWaitingInWindow).not.toHaveBeenCalled();
+  });
+
+  it('names the window of the page in the hover of the chip under a bounded window', async () => {
+    mount('/investigations?range=24h');
+    await screen.findByTestId('inv-name-INV-X');
+    await waitFor(() => expect(chip(/^Needs you/).textContent).toBe('Needs you1 in 24 hours · 2 in 30 days'));
+    const title = chip(/^Needs you/).getAttribute('title') ?? '';
+    expect(title).toContain('with an event in the last 24 hours');
+    expect(title).toContain('A press opens the Needs you view for the last 30 days.');
+    // NEGATIVE CONTROL: the words of the badge are for a count at any age.
+    expect(title).not.toContain('at any age');
+    expect(title).not.toContain('The badge on Investigations counts');
+  });
+
+  it('keeps the old total of the list out of the chip while the read of the view runs', async () => {
+    listInvestigations.mockResolvedValue(list([row({})], { total: 4812 }));
+    mount('/investigations?range=24h');
+    await screen.findByTestId('inv-name-INV-X');
+    await waitFor(() => expect(chip(/^Needs you/).textContent).toBe('Needs you1 in 24 hours · 2 in 30 days'));
+    // The read of the Needs you view does not answer yet.
+    listInvestigations.mockImplementation(() => new Promise(() => {}));
+    fireEvent.click(chip(/^Needs you/));
+    await waitFor(() => expect(params().get('view')).toBe('needs_you'));
+    await waitFor(() => expect(chip(/^Needs you/).textContent).toBe('Needs you2'));
+    expect(chip(/^Needs you/).textContent).not.toContain('4812');
   });
 
   it('opens Needs you in one press, with the query and the window of the badge', async () => {

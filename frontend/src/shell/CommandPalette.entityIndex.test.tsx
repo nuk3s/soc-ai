@@ -210,7 +210,11 @@ describe('CommandPalette: the order of the results', () => {
     const groups = screen.getAllByRole('option').map((o) => o.textContent ?? '');
     const at = (word: string) => groups.findIndex((g) => g.endsWith(word));
     expect(at('Hosts')).toBeGreaterThanOrEqual(0);
-    expect(at('Investigations')).toBeGreaterThan(at('Hosts'));
-    expect(at('Hunts')).toBeGreaterThan(at('Investigations'));
+    // The investigation showed first, before the host answer, and the
+    // selected row holds its place (review 2, finding 14, A4). The late host
+    // goes under it, and the hunt ranks after both.
+    expect(at('Investigations')).toBe(0);
+    expect(at('Hosts')).toBe(1);
+    expect(at('Hunts')).toBeGreaterThan(at('Hosts'));
   });
 });

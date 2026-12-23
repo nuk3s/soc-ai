@@ -270,6 +270,7 @@ async def test_a_withheld_dissent_on_a_local_false_positive_blocks_the_auto_ack(
             investigated=True,
             citation_coverage=1.0,
             oracle_dissent=True,
+            ioc_indicators=[],
         )
     write.assert_not_awaited()
     assert ev is not None

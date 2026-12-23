@@ -166,10 +166,10 @@ describe('a failing poll names the age of the rows (RL12)', () => {
 
     // The date and the zone of the read (dogfood 2026-10-19, R2-D17), in UTC
     // with the label (round 3, T3).
-    const line = await screen.findByText(
+    const line = await screen.findByText(/^Showing the last good read from/);
+    expect(line.textContent).toMatch(
       /^Showing the last good read from \d{4}-\d{2}-\d{2} \d\d:\d\d UTC\. The grid did not answer\.$/,
     );
-    expect(line).toBeTruthy();
     expect(screen.getByText('ET SCAN Test Detection')).toBeTruthy();
   });
 

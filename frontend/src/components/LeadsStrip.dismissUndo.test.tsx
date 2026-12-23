@@ -127,18 +127,19 @@ describe('the receipt after a Dismiss on the Leads list', () => {
 });
 
 describe('the counts of the Leads tabs under a page window', () => {
-  it('never counts All below another tab', async () => {
+  it('reads the window on the All tab, and states "at any age" on the tabs of open work', async () => {
+    // Bulk plan, decision 45: the All tab obeys the window of the page. The
+    // two tabs of open work count every age, and each states it on screen, so
+    // the All count beside them reads as a count of the window.
     countsOfTheWalk();
     mount('/hunts?leads=all');
-    const all = await screen.findByTestId('leads-tab-count-all');
     await waitFor(() => expect(screen.getByTestId('leads-tab-count-needs_decision')).toHaveTextContent('5'));
-    const others = ['needs_decision', 'in_progress', 'closed', 'fleet_condition'].map((t) =>
-      Number(screen.getByTestId(`leads-tab-count-${t}`).textContent),
-    );
-    expect(Number(all.textContent)).toBeGreaterThanOrEqual(Math.max(...others));
-    // The All tab reads every age, and it says so.
-    expect(getLeads).toHaveBeenCalledWith('all');
-    await waitFor(() => expect(screen.getByTestId('leads-scope').textContent).toBe('at any age'));
+    await waitFor(() => expect(getLeads).toHaveBeenCalled());
+    expect(vi.mocked(getLeads).mock.calls[0][0]).toBe('all');
+    expect(vi.mocked(getLeads).mock.calls[0][1]?.since).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId('leads-scope').textContent).toBe('last 7 days'));
+    expect(screen.getByTestId('leads-tab-anyage-needs_decision')).toHaveTextContent('at any age');
+    expect(screen.getByTestId('leads-tab-anyage-in_progress')).toHaveTextContent('at any age');
   });
 
   it('keeps the window on the tabs Closed and Fleet condition', async () => {
@@ -164,14 +165,17 @@ describe('the counts of the Leads tabs under a page window', () => {
     await waitFor(() => expect(screen.getByTestId('leads-tab-count-closed')).toBeInTheDocument());
     expect(screen.getByTestId('leads-tab-window-closed')).toHaveTextContent('· 7d');
     expect(screen.getByTestId('leads-tab-window-fleet_condition')).toHaveTextContent('· 7d');
-    // NEGATIVE CONTROL: the pills of open work and All read every age.
-    for (const t of ['needs_decision', 'in_progress', 'all']) {
+    expect(screen.getByTestId('leads-tab-window-all')).toHaveTextContent('· 7d');
+    // NEGATIVE CONTROL: the pills of open work read every age, and say so.
+    for (const t of ['needs_decision', 'in_progress']) {
       expect(screen.queryByTestId(`leads-tab-window-${t}`)).toBeNull();
+      expect(screen.getByTestId(`leads-tab-anyage-${t}`)).toHaveTextContent('· at any age');
     }
     const pill = (label: string) =>
       screen.getAllByRole('button').find((b) => b.getAttribute('aria-pressed') !== null && b.textContent?.startsWith(label))!;
     expect(pill('Closed').title).toMatch(/The count reads the last 7 days\.$/);
-    expect(pill('All').title).toMatch(/The count reads every age\.$/);
+    expect(pill('All').title).toMatch(/The count reads the last 7 days\.$/);
+    expect(pill('Needs decision').title).toMatch(/The count reads every age\.$/);
   });
 
   it('states the closed leads at any age under an empty Closed tab', async () => {
@@ -182,7 +186,7 @@ describe('the counts of the Leads tabs under a page window', () => {
     mount('/hunts?leads=closed');
     await waitFor(() =>
       expect(screen.getByText(/^No lead closed in the last 7 days\./)).toHaveTextContent(
-        'No lead closed in the last 7 days. At any age, 16 leads are closed. The All tab shows each lead at any age.',
+        'No lead closed in the last 7 days. At any age, 16 leads are closed. A wider window on the time filter shows the older closed leads.',
       ),
     );
   });
@@ -194,7 +198,7 @@ describe('the counts of the Leads tabs under a page window', () => {
       expect(screen.getByText(/^No lead closed in the last 7 days\./)).toHaveTextContent(
         // The rule of the window is in the hover of the time filter (N8).
         // The count at any age follows when the read holds one (hunt-x2).
-        /^No lead closed in the last 7 days\.( At any age, \d+ leads? (is|are) closed\.)? The All tab shows each lead at any age\.$/,
+        /^No lead closed in the last 7 days\.( At any age, \d+ leads? (is|are) closed\.)? A wider window on the time filter shows the older closed leads\.$/,
       ),
     );
   });

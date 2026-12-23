@@ -96,9 +96,10 @@ export const TONE: Record<Tone, ToneMeta> = {
   },
   none: {
     token: 'verdict-untriaged',
-    color: '#6b7484',
-    bg: 'rgba(107,116,132,.08)',
-    border: 'rgba(107,116,132,.25)',
+    // The value of --verdict-untriaged (index.css, colorContrast.test.ts).
+    color: '#778090',
+    bg: 'rgba(119,128,144,.08)',
+    border: 'rgba(119,128,144,.25)',
     chipClass: 'text-verdict-untriaged bg-verdict-untriaged/10 border-verdict-untriaged/25',
   },
 };

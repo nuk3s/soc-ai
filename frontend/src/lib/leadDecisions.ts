@@ -19,6 +19,22 @@ export interface LeadDecision {
   note: string | null;
   hunt_id: string | null;
   investigation_id: string | null;
+  /** True on both entries of an undone pair: the dismissal of a bulk press
+   *  and the reopen of its Undo. No state, wait time or reason counts them.
+   *  An older server sends no field. */
+  undone?: boolean;
+}
+
+/** The mark of both entries of an undone pair on the timeline. */
+export const UNDONE_MARK = 'Undone';
+
+/** The sentence of the reopen of an Undo of a bulk Dismiss. */
+export const UNDO_REOPEN_SENTENCE = (by: string): string =>
+  `Reopened by ${by} with the Undo of the bulk press. The lead waits as before the press.`;
+
+/** The decisions that are in force: the undone pairs left out. */
+export function liveDecisions<D extends { undone?: boolean }>(decisions: readonly D[] | null | undefined): D[] {
+  return (decisions ?? []).filter((d) => d.undone !== true);
 }
 
 /** The lead fields this file reads. An older server sends none of them. */

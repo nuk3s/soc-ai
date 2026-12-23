@@ -19,6 +19,7 @@ import asyncio
 import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -58,6 +59,30 @@ class Down:
         raise RuntimeError("the audit index did not answer")
 
 
+def _ids_in(query: Any) -> list[str] | None:
+    """The ids of an ``ids`` query, bare or inside the time window of an id lookup.
+
+    The id lookup puts the ids query in a ``bool`` filter with the window of
+    each alert (``so_client.id_lookup.windowed``). A stand-in that answered
+    the bare form only gave no hit for an alert that it held, and a miss in a
+    complete answer now reads as an alert that the grid no longer holds
+    (ACK2-1).
+    """
+    if isinstance(query, dict):
+        if "ids" in query and isinstance(query["ids"], dict):
+            return [str(i) for i in query["ids"].get("values") or []]
+        for value in query.values():
+            found = _ids_in(value)
+            if found is not None:
+                return found
+    elif isinstance(query, list):
+        for value in query:
+            found = _ids_in(value)
+            if found is not None:
+                return found
+    return None
+
+
 class Grid:
     """The grid: alert documents by id, or down. A write marks a document acknowledged."""
 
@@ -85,8 +110,8 @@ class Grid:
     async def search(self, index: str, query: dict[str, Any], **kw: Any) -> EsSearchResult:
         if self.down:
             raise ConnectionError("the grid refused the connection")
-        if "ids" in query:
-            ids = query["ids"]["values"]
+        ids = _ids_in(query)
+        if ids is not None:
             hits = [{"_id": i, "_source": self.docs[i]} for i in ids if i in self.docs]
             return EsSearchResult(total=len(hits), took_ms=1, hits=hits)
         if f'"rule.name": {json.dumps(RULE)}' not in json.dumps(query):
@@ -304,6 +329,7 @@ def test_the_decision_never_acknowledges_an_alert_that_a_verdict_holds(
     assert decision_row(client, 1).detail == {
         "selected": 1,
         "held": 3,
+        "held_feed": 0,
         "cluster": 1,
         "already": 0,
         "capped": False,
@@ -474,3 +500,59 @@ def test_with_the_grid_down_the_page_states_the_last_read(client: TestClient) ->
     assert page["readAt"] is None
     assert page["confident"]["count"] == 1
     assert page["openAlerts"] is None
+
+
+# -- the stop of the bulk acknowledge (review 2026-12-12) -----------------------
+#
+# The decision acknowledges each alert through the audited write path. On an
+# audit outage each write aborted, and the decision went on to the next alert:
+# one aborted write for each alert of the decision. The tests below use the
+# real write path (soc_ai.tools.write_exec) with the audit logger and the
+# Security Onion client of tests/test_autotriage_write_pause.py.
+
+MANY = [f"ev-bulk-{i:02d}" for i in range(20)]
+
+
+def _ack_each(settings: Settings, audit: Any, auth: Any) -> dict[str, bool]:
+    app_state = SimpleNamespace(settings=settings, auth=auth, audit=audit)
+    out: dict[str, bool] = asyncio.run(
+        rd._ack_each(app_state, MANY, session_id="rule-decision:1", user="analyst1")
+    )
+    return out
+
+
+@pytest.mark.parametrize("outage", ["audit", "grid"])
+def test_a_failure_of_every_write_stops_the_bulk_acknowledge(
+    settings_kratos: Settings, outage: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    from tests.test_autotriage_write_pause import _Audit, _so
+
+    audit = _Audit(down=outage == "audit")
+    auth = _so(unreachable=outage == "grid")
+
+    got = _ack_each(settings_kratos, audit, auth)
+
+    # The writes stop at the first failure. Only the writes that already ran
+    # at that time can fail too. Before the fix: 20 aborted writes.
+    assert audit.intents() <= rd.ACK_CONCURRENCY
+    assert audit.intents() < len(MANY)
+    # Each alert is in the answer, and none is acknowledged.
+    assert got == dict.fromkeys(MANY, False)
+    stops = [r for r in caplog.records if "each next acknowledge fails too" in r.getMessage()]
+    assert len(stops) == 1
+    assert f"The cause is {outage}" in stops[0].getMessage()
+
+
+def test_a_failure_of_one_alert_does_not_stop_the_bulk_acknowledge(
+    settings_kratos: Settings,
+) -> None:
+    """NEGATIVE CONTROL: a 404 for one alert says nothing of the others."""
+    from tests.test_autotriage_write_pause import _Audit, _so
+
+    audit = _Audit(down=False)
+    auth = _so(missing=MANY[0])
+
+    got = _ack_each(settings_kratos, audit, auth)
+
+    assert audit.intents() == len(MANY)
+    assert got == {a: a != MANY[0] for a in MANY}

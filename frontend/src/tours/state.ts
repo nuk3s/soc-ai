@@ -1,5 +1,7 @@
 // ---------------------------------------------------------------------------
-// The tour state: the global opt-out and the version of each tour seen.
+// The tour state: the opt-out and the version of each tour seen. No tour starts
+// by itself, so the state decides one thing: the first-visit card shows only to
+// an operator with an empty `seen` map and no opt-out.
 //
 // A signed-in user keeps it on the server (GET/PUT /api/v1/me/tours), so the
 // first sign-in holds across browsers. With authentication off, in the demo,
@@ -11,14 +13,21 @@ import type { Tour, ToursState } from './types';
 /** The localStorage key of the tour state, when the browser keeps it. */
 export const STATE_KEY = 'soc-ai.tours';
 
-/** The automation switch. "1" blocks the auto-start in this browser. It is
- *  separate from the stored opt-out: a test harness sets it, an operator
- *  uses "Turn off tours". */
+/** The automation switch. "1" blocks the first-visit card in this browser. It
+ *  is separate from the stored opt-out: a test harness sets it. */
 export const OFF_KEY = 'soc-ai.tours.off';
 
 const TOUR_ID = /^[a-z][a-z0-9-]{0,47}$/;
 const MAX_TOURS = 64;
 const MAX_VERSION = 10_000;
+
+/** The first-visit card (IntroCard.tsx). Its close is an entry of the `seen`
+ *  map, so the store that records a finished tour records the card too. The
+ *  version stays 1: a higher one shows nothing again, see sawNothing(). */
+export const INTRO_CARD = { id: 'intro-card', version: 1 } as const;
+
+/** The part of a tour that the seen map reads. */
+type Seenable = Pick<Tour, 'id' | 'version'>;
 
 export function defaultState(): ToursState {
   return { off: false, seen: {} };
@@ -47,13 +56,13 @@ export function sanitizeState(raw: unknown): ToursState {
   return { off: obj.off === true, seen };
 }
 
-/** True when the operator has not seen this version of the tour. */
-export function isPending(state: ToursState, tour: Tour): boolean {
-  return (state.seen[tour.id] ?? 0) < tour.version;
+/** True when the operator saw no tour and no first-visit card, at any version. */
+export function sawNothing(state: ToursState): boolean {
+  return !Object.values(state.seen).some((version) => version > 0);
 }
 
 /** The state with the tour marked seen at its current version. */
-export function markSeen(state: ToursState, tour: Tour): ToursState {
+export function markSeen(state: ToursState, tour: Seenable): ToursState {
   if ((state.seen[tour.id] ?? 0) >= tour.version) return state;
   return { ...state, seen: { ...state.seen, [tour.id]: tour.version } };
 }

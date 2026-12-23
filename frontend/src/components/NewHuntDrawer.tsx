@@ -11,10 +11,12 @@ import {
   startHuntConsole,
   type HuntTemplate,
 } from '../lib/api';
+import { STARTED_HUNT } from '../lib/demo';
 import { chipNotApplicable } from '../lib/tooltips';
 import { useAsync } from '../lib/useAsync';
 import { Drawer } from './Drawer';
 import { Button } from './ui/Button';
+import { PressError } from './PressError';
 
 // ---------------------------------------------------------------------------
 // New hunt — the composer, in a drawer.
@@ -469,7 +471,7 @@ function TemplatePicker({
           <Button variant="quiet" onClick={resetForm}>
             Cancel
           </Button>
-          {formErr && <div className="w-full text-meta text-danger">{formErr}</div>}
+          {formErr && <PressError text={formErr} className="w-full text-meta text-danger" />}
         </div>
       )}
     </div>
@@ -525,7 +527,7 @@ export function NewHuntDrawer({
       .then((r) => {
         setObjective('');
         setPickedTemplateId(null);
-        navigate(`/hunts/${r.hunt_id}`);
+        navigate(`/hunts/${r.hunt_id}`, STARTED_HUNT);
       })
       .catch((e: unknown) => {
         setStartError(e instanceof Error ? e.message : 'Could not start the hunt.');
@@ -630,7 +632,7 @@ export function NewHuntDrawer({
               }}
             />
           </div>
-          {startError && <div className="mt-2 text-meta text-danger">{startError}</div>}
+          {startError && <PressError text={startError} className="mt-2 text-meta text-danger" />}
         </div>
 
         <div className="flex flex-none flex-wrap items-center gap-3 border-t border-border px-4 py-3">

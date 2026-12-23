@@ -27,6 +27,7 @@ from pydantic_ai.models.test import TestModel
 from soc_ai import doctor
 from soc_ai.agent.orchestrator import investigate
 from soc_ai.config import Settings
+from soc_ai.eval.harness import _build_context
 from soc_ai.oracle import breaker
 from soc_ai.oracle.breaker import BREAKER, parse_reset_time, parse_retry_after, route_key
 from soc_ai.oracle.client import adjudicate
@@ -376,9 +377,11 @@ def test_an_answer_between_500s_resets_the_run(clock: _Clock) -> None:
 # ── The orchestrator ─────────────────────────────────────────────────────────
 
 
-async def _run_escalating(settings: Settings, seen: list[httpx.Request]) -> list[Any]:
+async def _run_escalating(
+    settings: Settings, seen: list[httpx.Request], ctx: Any = None
+) -> list[Any]:
     """A run whose local verdict escalates, with the real Oracle client."""
-    ctx = _make_ctx(settings)
+    ctx = ctx or _make_ctx(settings)
     local_fp = TriageReport(
         verdict="false_positive",
         confidence=0.75,
@@ -444,6 +447,24 @@ async def test_a_pause_skips_the_escalation_and_notifies_once(
     event = fire.await_args.args[0]
     assert event.kind == "oracle_paused"
     assert event.title == "Oracle calls paused until 2026-09-14 05:00:00 UTC"
+
+
+async def test_a_pause_that_an_eval_opens_notifies_with_no_audit_record(
+    settings_kratos: Settings, clock: _Clock
+) -> None:
+    """docs/SAFETY_MODEL.md lists this send among the writes of the quality eval."""
+    settings = settings_kratos.model_copy(
+        update={"investigate_when_unsure": False, "oracle_enabled": True}
+    )
+    ctx = _build_context(settings)
+    ctx.elastic = AsyncMock()
+    fire = AsyncMock()
+    with patch("soc_ai.notify.fire_safe", fire):
+        await _run_escalating(settings, [], ctx)
+    fire.assert_awaited_once()
+    event, _settings_of_run, audit = fire.await_args.args
+    assert event.kind == "oracle_paused"
+    assert audit is None
 
 
 # ── The doctor and the preflight ─────────────────────────────────────────────

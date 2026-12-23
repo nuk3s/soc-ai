@@ -29,12 +29,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.utils import is_body_allowed_for_status_code
+from sqlalchemy.exc import DBAPIError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.types import Scope
 
 from soc_ai import __version__, notify
 from soc_ai.agent.orchestrator import build_local_enrichment_context
+from soc_ai.api.bounds import refused_bind_bits, request_out_of_range
 from soc_ai.api.routes import router
 from soc_ai.api.webui_api import open_router as api_v1_open_router
 from soc_ai.api.webui_api import router as api_v1_router
@@ -44,6 +46,7 @@ from soc_ai.config import SERVE_BIND_ENV, get_settings
 from soc_ai.hunting.window import sweep_window
 from soc_ai.so_client.auth import make_auth
 from soc_ai.so_client.elastic import ElasticClient
+from soc_ai.store import action_proposals, user_tours
 from soc_ai.store import backtests as bt_svc
 from soc_ai.store import chat as chat_svc
 from soc_ai.store import general_chat as general_chat_svc
@@ -51,7 +54,6 @@ from soc_ai.store import hunt_templates as hunt_templates_svc
 from soc_ai.store import hunts as hunt_svc
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store import leads as leads_store
-from soc_ai.store import user_tours
 from soc_ai.store.auth import bootstrap_admin, purge_expired_sessions
 from soc_ai.store.config_overrides import apply_to_settings, load_overrides
 from soc_ai.store.db import describe_store, make_engine, make_sessionmaker, run_migrations
@@ -99,8 +101,28 @@ class SpaStaticFiles(StaticFiles):
         # keep carrying the policy so clients don't regress to heuristics).
         response = super().file_response(full_path, stat_result, scope, status_code)
         if Path(full_path).name == "index.html":
+            if self.demo and response.status_code == 200:
+                response = Response(
+                    _demo_index(Path(full_path).read_bytes()),
+                    status_code=status_code,
+                    media_type="text/html",
+                )
             response.headers["Cache-Control"] = "no-cache"
         return response
+
+    # The public demo marks its page, so the console knows the demo at its
+    # first render. The /demo-status probe answers later, and a list page
+    # opened at 24 hours and moved to 30 days a moment after (outside review
+    # 2, A5). Set by ``create_app``.
+    demo: bool = False
+
+
+_DEMO_META = b'<meta name="soc-ai-demo" content="true" />'
+
+
+def _demo_index(page: bytes) -> bytes:
+    """The page of the console with the mark of the public demo in its head."""
+    return page.replace(b"<head>", b"<head>\n    " + _DEMO_META, 1)
 
 
 def _console_not_found(request: Request, status_code: int) -> bool:
@@ -120,13 +142,37 @@ def _console_not_found(request: Request, status_code: int) -> bool:
     return bool(getattr(request.app.state, "spa_mounted", False))
 
 
-async def _reaper_loop(db_sessionmaker: Any, settings: Any) -> None:
+# The time after the run limit of an investigation that the reaper waits. The
+# runner lands a run that passes its limit as ``error`` in seconds, so a few
+# minutes cover the final write.
+INVESTIGATION_REAP_MARGIN_MIN = 5
+
+
+def investigation_reap_minutes(settings: Any) -> int:
+    """The age in minutes at which the reaper marks a ``running`` investigation ``error``.
+
+    ``investigation_reaper_minutes``, or the run limit
+    ``investigation_run_timeout_s`` plus :data:`INVESTIGATION_REAP_MARGIN_MIN`
+    when that is longer. Review 3, R16c: with a run limit of 3,600 s the reaper
+    marked a live run ``error`` at 30 minutes. The defaults (30 minutes and
+    900 s) keep the age of 30 minutes.
+    """
+    age_min = int(settings.investigation_reaper_minutes)
+    run_s = max(int(getattr(settings, "investigation_run_timeout_s", 900)), 1)
+    return max(age_min, -(-run_s // 60) + INVESTIGATION_REAP_MARGIN_MIN)
+
+
+async def _reaper_loop(db_sessionmaker: Any, settings: Any) -> None:  # noqa: PLR0915 - one sweep per store
     """Periodically mark stale ``running`` investigations + ``pending`` chat
     turns as ``error``.
 
     Runs until cancelled at shutdown. A failed iteration is logged and the loop
     continues — the reaper must never take the app down. Disabled (no-op loop)
     when either investigation knob is <= 0.
+
+    The same cadence prunes the old rows of ``action_proposals``
+    (:func:`soc_ai.store.action_proposals.prune`): each preview of the bulk
+    bar writes one.
 
     The chat sweeps ride the same cadence: they mark ``pending`` assistant rows
     older than ``chat_turn_timeout_s`` as ``error`` (a turn still inside its
@@ -168,6 +214,7 @@ async def _reaper_loop(db_sessionmaker: Any, settings: Any) -> None:
     #     does partial synthesis — budget that plus a synthesis margin (one age_min).
     # ``max(age_min, …)`` keeps each at least as generous as the investigation knob.
     inv_run_min = max(int(getattr(settings, "investigation_run_timeout_s", 900)) // 60, 1)
+    inv_age_min = investigation_reap_minutes(settings)
     hunt_age_min = max(age_min, int(getattr(settings, "hunt_run_timeout_s", 1800)) // 60 + age_min)
     bt_age_min = max(
         age_min, int(getattr(settings, "backtest_max_sample", 50)) * inv_run_min + age_min
@@ -176,7 +223,7 @@ async def _reaper_loop(db_sessionmaker: Any, settings: Any) -> None:
         await asyncio.sleep(interval_min * 60)
         try:
             async with db_sessionmaker() as db:
-                n = await inv_svc.reap_stale_running(db, older_than_minutes=age_min)
+                n = await inv_svc.reap_stale_running(db, older_than_minutes=inv_age_min)
             if n:
                 _LOGGER.info("reaper: marked %d stale 'running' investigation(s) as error", n)
             async with db_sessionmaker() as db:
@@ -211,6 +258,28 @@ async def _reaper_loop(db_sessionmaker: Any, settings: Any) -> None:
             raise
         except Exception:
             _LOGGER.exception("dashboard chat reaper iteration failed; continuing")
+        await _prune_proposals(db_sessionmaker)
+
+
+async def _prune_proposals(db_sessionmaker: Any) -> None:
+    """One prune of ``action_proposals`` for the reaper. A failure is logged, and the loop goes on.
+
+    Each preview of the bulk bar writes one row, on each change of a
+    selection (:func:`soc_ai.store.action_proposals.prune`).
+    """
+    try:
+        async with db_sessionmaker() as db:
+            pruned = await action_proposals.prune(db)
+        if any(pruned.values()):
+            _LOGGER.info(
+                "reaper: deleted %d old bulk previews and emptied the targets of %d proposals",
+                pruned["deleted"],
+                pruned["emptied"],
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _LOGGER.exception("proposal prune iteration failed; continuing")
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -888,6 +957,22 @@ async def _audit_verify_loop(app: FastAPI, settings: Any) -> None:
     - could not run (unreachable or half-read index) — logged, never alarmed.
       A verification that did not happen is not a tamper finding, and treating
       it as one would teach the operator to ignore the alarm that matters.
+    - an empty window while the audit writes of this process failed in it,
+      or while the write record is failing: "writes_failing", never
+      "intact". An index that took no record holds no break, and that proves
+      nothing about the trail. On production the grid refused every audit
+      write for five days, and an empty window read as a clean one
+      (2026-12-12).
+    - an empty window with no failed write: "empty", never "intact". The
+      check ran 300 s after a start on a grid with no audit index, and the
+      jobs row said "intact" for a day (review 2026-12-12, round 3).
+
+    A check that found an empty window runs again at the first wake after an
+    audit write lands, and not at the next interval. The row said "Failed"
+    for a day after the writes landed again.
+
+    The alarm of failed audit writes has its own loop with a shorter wake,
+    :func:`_audit_write_watch_loop`, whatever the schedule toggle.
 
     Until a fix lands for whatever is breaking the chain, this reports the
     break on every run. That is the honest state; it is not suppressed.
@@ -906,7 +991,7 @@ async def _audit_verify_loop(app: FastAPI, settings: Any) -> None:
             status = _get_audit_verify_status(app.state)
             if not _audit_verify_due(
                 status.last_run, settings.audit_verify_schedule_interval_hours
-            ):
+            ) and not _audit_landed_after_empty_check(app, status):
                 continue
             elastic = getattr(app.state, "elastic", None)
             if elastic is None:
@@ -926,6 +1011,28 @@ async def _audit_verify_loop(app: FastAPI, settings: Any) -> None:
                 status.last_outcome = "not_checked"
                 continue
             status.last_run = datetime.now(UTC).isoformat()
+            if result.ok and result.records_verified == 0:
+                # Nothing was verified, so the window holds no break and no
+                # proof. Not intact, and no tamper finding: any standing
+                # alarm stays as it was.
+                if _audit_writes_failed_since(
+                    app, datetime.now(UTC) - timedelta(days=days)
+                ) or _audit_writes_failing(app):
+                    status.last_outcome = "writes_failing"
+                    _LOGGER.warning(
+                        "The audit chain check found no audit record in the last %d days. "
+                        "soc-ai cannot write the audit trail, so the check cannot call the "
+                        "trail intact.",
+                        days,
+                    )
+                else:
+                    status.last_outcome = "empty"
+                    _LOGGER.info(
+                        "The audit chain check verified no record. The audit index holds no "
+                        "record for the window. The window is the last %d days.",
+                        days,
+                    )
+                continue
             status.last_outcome = "intact" if result.ok else "broken"
             if result.ok:
                 status.alarm = None
@@ -941,6 +1048,212 @@ async def _audit_verify_loop(app: FastAPI, settings: Any) -> None:
             raise
         except Exception:
             _LOGGER.exception("audit chain verification scheduler iteration failed; continuing")
+
+
+# Read the grid facts of the audit writes once at the start of the server.
+# tests/conftest.py turns this off, so a test that boots the app for another
+# reason reads no grid. The tests of the start turn it on.
+AUDIT_OUTLOOK_AT_START = True
+_AUDIT_OUTLOOK_TIMEOUT_S = 30.0
+
+
+async def _read_audit_outlook(app: Any, settings: Any) -> None:
+    """Read the facts of the next audit write once, and keep them until the first write.
+
+    After a restart the audit leg read ok with "soc-ai has written no audit
+    record since it started" until the first write. On the range that was at
+    least 5 minutes, on a grid that refused the audit index (walk of
+    2026-12-12). This task runs at the start, out of the request path, and
+    makes the reads of the doctor row "audit writes": does the monthly index
+    exist, and if not, does the grid have a free shard and an older audit
+    index. The reads write nothing. A failed or slow read leaves the outlook
+    unknown, and a write that comes first wins.
+    """
+    from soc_ai.demo.guard import is_demo  # noqa: PLC0415 - lazy
+    from soc_ai.doctor import read_audit_write_facts  # noqa: PLC0415 - lazy
+
+    record = _write_health_of(app)
+    if record is None or is_demo(settings):
+        return
+    # The whole read is inside the try block. A defect in the outlook stayed
+    # in the task, and the shutdown await raised it inside the cleanup of
+    # the lifespan (review 2026-12-12, round 3).
+    try:
+        facts = await asyncio.wait_for(
+            read_audit_write_facts(settings), timeout=_AUDIT_OUTLOOK_TIMEOUT_S
+        )
+        if record.tried():
+            return
+        outlook, detail = facts.outlook()
+        record.note_outlook(outlook, detail)
+        if outlook in ("blocked", "fallback"):
+            _LOGGER.warning("The audit writes at the start: %s", detail)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _LOGGER.info(
+            "soc-ai could not read the facts of the audit writes at the start. The audit "
+            "leg says so until the first audit write.",
+            exc_info=True,
+        )
+
+
+async def _audit_outlook_at_start(app: Any, settings: Any) -> None:
+    """The task of the start: :func:`_read_audit_outlook`, unless the tests turn it off."""
+    if AUDIT_OUTLOOK_AT_START:
+        await _read_audit_outlook(app, settings)
+
+
+def _write_health_of(app: Any) -> Any:
+    """The audit write record of this process, or None."""
+    from soc_ai.audit.write_health import AuditWriteHealth  # noqa: PLC0415 - lazy
+
+    record = getattr(getattr(app.state, "audit", None), "write_health", None)
+    return record if isinstance(record, AuditWriteHealth) else None
+
+
+def _audit_writes_failed_since(app: Any, since: datetime) -> bool:
+    record = _write_health_of(app)
+    return record is not None and bool(record.failed_since(since))
+
+
+def _audit_writes_failing(app: Any) -> bool:
+    """True while the write record is failing: a failed latest write, or the blocked outlook."""
+    record = _write_health_of(app)
+    return record is not None and record.state() == "failing"
+
+
+def _audit_landed_after_empty_check(app: Any, status: Any) -> bool:
+    """True when the last check found an empty window and an audit write landed after it.
+
+    The check then runs again at once. The index now holds a record, so the
+    check can give a result with substance.
+    """
+    if status.last_outcome not in ("writes_failing", "empty") or not status.last_run:
+        return False
+    record = _write_health_of(app)
+    if record is None or record.last_ok_at is None:
+        return False
+    try:
+        last_run = datetime.fromisoformat(str(status.last_run))
+    except ValueError:
+        return False
+    return bool(record.last_ok_at > last_run)
+
+
+# The wake of the watcher of failed audit writes. It reads process memory
+# only, so a short wake costs nothing. The chain check keeps its own wake of
+# 300 s, because each of its runs reads the grid.
+_AUDIT_WRITE_WATCH_S = 30
+
+
+async def _audit_write_watch_loop(app: FastAPI, settings: Any) -> None:
+    """Run :func:`_watch_audit_writes` at each wake, so a sustained failure shows soon.
+
+    The watcher woke with the chain check, each 300 s. The hermetic walk of
+    2026-12-12 measured 9 min 46 s from the first failed write to the bell
+    row, while the health pill was red. With this wake and the thresholds of
+    :data:`~soc_ai.audit.write_health.SUSTAINED_FOR_S`, the row comes about
+    90 s after the first failure.
+    """
+    while True:
+        await asyncio.sleep(_AUDIT_WRITE_WATCH_S)
+        try:
+            await _watch_audit_writes(app, settings, notify)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("The watch of the audit writes failed. The next wake tries again.")
+
+
+def _end_write_alarm(app: Any) -> None:
+    """Clear the alarm of failed audit writes when a write landed. Quick, and never raises.
+
+    The write record calls this at once, from inside the write that landed
+    (:meth:`~soc_ai.audit.write_health.AuditWriteHealth.subscribe`). The
+    bell row then leaves with the first write that lands. The walk of
+    2026-12-12 saw the row for up to 5 minutes after the writes landed,
+    because only the next wake of the watcher cleared it.
+    """
+    from soc_ai.api.webui.routes_config import _get_audit_verify_status  # noqa: PLC0415
+    from soc_ai.audit.write_health import AUDIT_RECOVERED  # noqa: PLC0415 - lazy
+
+    record = _write_health_of(app)
+    if record is None or record.consecutive_failures:
+        return
+    status = _get_audit_verify_status(app.state)
+    standing = status.write_alarm if isinstance(status.write_alarm, dict) else None
+    if standing is None:
+        return
+    status.write_alarm = None
+    _LOGGER.info(
+        "%s The series of failures began at %s.",
+        AUDIT_RECOVERED,
+        standing.get("since"),
+    )
+
+
+async def _watch_audit_writes(app: Any, settings: Any, notify: Any) -> None:
+    """One alarm for each sustained series of failed audit writes.
+
+    Each failed write logs its own line, and on production 125,843 of those
+    lines told no one that auto-acknowledge and each analyst write had
+    stopped (2026-12-12). This turns a series into one fact: one ERROR line,
+    one webhook through the audit-chain toggle, and one bell row that stands
+    until a write lands. A series is "sustained" by
+    :meth:`~soc_ai.audit.write_health.AuditWriteHealth.sustained_failure`.
+
+    Rate-limited by the series: a new alarm needs a new series, which needs a
+    write that landed in between. The first write that lands clears the
+    alarm and logs one INFO line, at once: the alarm subscribes
+    :func:`_end_write_alarm` to the write record. A wake clears it too, for
+    a record that took no listener.
+    """
+    from soc_ai.api.webui.routes_config import _get_audit_verify_status  # noqa: PLC0415
+    from soc_ai.demo.guard import is_demo  # noqa: PLC0415 - lazy
+
+    if is_demo(settings):
+        # The demo has no grid to write to. Its failed writes are the demo
+        # working as designed, as the audit leg of /health says.
+        return
+    record = _write_health_of(app)
+    if record is None:
+        return
+    status = _get_audit_verify_status(app.state)
+    now = datetime.now(UTC)
+    standing = status.write_alarm if isinstance(status.write_alarm, dict) else None
+    if record.sustained_failure(now):
+        since = (record.failing_since or now).isoformat()
+        detail = record.describe(now)
+        if standing is not None and standing.get("since") == since:
+            standing.update(detail=detail, failures=record.consecutive_failures)
+            return
+        failure = record.failure_sentence()
+        status.write_alarm = {
+            "since": since,
+            "failure": failure,
+            "detail": detail,
+            "failures": record.consecutive_failures,
+            "detected_at": now.isoformat(),
+        }
+        record.subscribe("write_alarm", lambda: _end_write_alarm(app))
+        _LOGGER.error(
+            "AUDIT WRITES FAILING: %s Fail-closed is %s. This line repeats only for a "
+            "new series of failures.",
+            detail,
+            "on" if bool(getattr(settings, "audit_fail_closed", True)) else "off",
+        )
+        event = notify.event_for_audit_writes_failing(
+            since=since,
+            failure=failure,
+            detail=detail,
+            fail_closed=bool(getattr(settings, "audit_fail_closed", True)),
+            settings=settings,
+        )
+        if event is not None:
+            await notify.fire_safe(event, settings, getattr(app.state, "audit", None))
+        return
+    _end_write_alarm(app)
 
 
 async def _raise_audit_chain_alarm(
@@ -1750,6 +2063,60 @@ def _require_prompt_assets() -> None:
     )
 
 
+async def _end_bulk_presses(db_sessionmaker: Any) -> None:
+    """End each bulk press that the last process left ``running``.
+
+    The press lost its work. It ends as ``stopped`` with the cause
+    ``restart``, and an undo press gives the undo back to its press
+    (:func:`soc_ai.webui.bulk_verbs.end_orphans`). Never fatal: the next
+    read of each press ends it too.
+    """
+    from types import SimpleNamespace  # noqa: PLC0415 - startup step
+
+    from soc_ai.webui import bulk_verbs  # noqa: PLC0415 - startup step
+
+    try:
+        ended = await bulk_verbs.end_orphans(SimpleNamespace(db_sessionmaker=db_sessionmaker))
+    except Exception:
+        _LOGGER.warning(
+            "soc-ai could not end the bulk presses of the last process at startup. "
+            "The next read of each press ends it.",
+            exc_info=True,
+        )
+        return
+    if ended:
+        _LOGGER.info(
+            "soc-ai ended the bulk presses that the restart interrupted. Count: %d.", ended
+        )
+
+
+async def _end_escalate_presses(db_sessionmaker: Any) -> None:
+    """End the press of each escalate claim that the last process left open.
+
+    No press survives a restart, so a claim with no case id and no end has no
+    owner. Without this step, each Escalate of its alert waited 15 minutes
+    and opened no case (review 2026-12-22, ESC-3). The rule needs one app
+    process for each store (:func:`soc_ai.store.escalations.end_presses_at_start`).
+    Never fatal: the claim then leaves the in-flight state after 15 minutes.
+    """
+    from soc_ai.store import escalations as esc_svc  # noqa: PLC0415 - startup step
+
+    try:
+        async with db_sessionmaker() as db:
+            ended = await esc_svc.end_presses_at_start(db)
+    except Exception:
+        _LOGGER.warning(
+            "soc-ai could not end the escalate presses of the last process at startup. "
+            "Each such claim waits 15 minutes before a new press can use it.",
+            exc_info=True,
+        )
+        return
+    if ended:
+        _LOGGER.info(
+            "soc-ai ended the escalate presses that the restart interrupted. Count: %d.", ended
+        )
+
+
 async def _reap_orphans_at_startup(db_sessionmaker: Any) -> None:
     """Resolve every row the previous process left mid-flight.
 
@@ -1814,6 +2181,9 @@ async def _reap_orphans_at_startup(db_sessionmaker: Any) -> None:
             "The pages show no answer for those hunts.",
             exc_info=True,
         )
+
+    await _end_bulk_presses(db_sessionmaker)
+    await _end_escalate_presses(db_sessionmaker)
 
     # Backtests: mark 'error' — a backtest is a one-shot measurement whose replay
     # task died, not a re-huntable target.
@@ -2091,6 +2461,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: PLR0915 — li
     elastic = ElasticClient(settings)
     misp = MispClient(settings) if settings.misp_url is not None else None
     audit = AuditLogger(settings, elastic)
+    # The state of the feed files before the load: a file that changes during
+    # the load reads as a change at the first check of the feed watch.
+    from soc_ai.enrichment import feed_reload  # noqa: PLC0415
+
+    feed_signature_at_start = feed_reload.feed_signature(settings)
     enrichment = build_local_enrichment_context(settings)
     # Ed25519 signer for decision-record exports (load-or-generate the key).
     # Best-effort: a signing failure must not block startup — exports then carry
@@ -2111,6 +2486,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: PLR0915 — li
     app.state.misp = misp
     app.state.audit = audit
     app.state.enrichment = enrichment
+    app.state.feed_reloader = feed_reload.FeedReloader(app.state, signature=feed_signature_at_start)
     app.state.decision_signer = decision_signer
     app.state.db_engine = db_engine
     app.state.db_sessionmaker = db_sessionmaker
@@ -2154,9 +2530,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: PLR0915 — li
 
     estate_model_task = asyncio.create_task(estate_model_loop(app))
     audit_verify_task = asyncio.create_task(_audit_verify_loop(app, settings))
+    audit_write_watch_task = asyncio.create_task(_audit_write_watch_loop(app, settings))
+    audit_outlook_task = asyncio.create_task(_audit_outlook_at_start(app, settings))
     tls_expiry_task = asyncio.create_task(_tls_expiry_loop(app, settings))
     health_probe_task = asyncio.create_task(_health_probe_loop(app, settings))
     authorized_expiry_task = asyncio.create_task(_authorized_expiry_loop(app))
+    # The threat feeds load again after a change of a file or a setting.
+    feed_watch_task = asyncio.create_task(feed_reload.watch_loop(app.state))
     # The campaigns are rebuilt after a change of the store, with no page read.
     # The demo runs it too: a replayed verdict then shows its campaign.
     from soc_ai.campaigns import refresh as campaign_refresh  # noqa: PLC0415
@@ -2182,6 +2562,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: PLR0915 — li
         authorized_expiry_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await authorized_expiry_task
+        feed_watch_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await feed_watch_task
         reaper_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await reaper_task
@@ -2222,6 +2605,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: PLR0915 — li
         audit_verify_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await audit_verify_task
+        audit_write_watch_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await audit_write_watch_task
+        audit_outlook_task.cancel()
+        # Any exception of the task stays here, so the rest of the cleanup
+        # runs, as the worker drain does.
+        with contextlib.suppress(BaseException):
+            await audit_outlook_task
         tls_expiry_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await tls_expiry_task
@@ -2291,6 +2682,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: PLR0915 — li
         # the DB sessionmaker via the recorder — drain them too, else an in-flight
         # replay can write after db_engine.dispose(). Empty set outside demo.
         _worker_tasks.extend(getattr(app.state, "demo_replay_tasks", set()))
+        # The far search of the anchor check runs in a task of its cache, and
+        # it holds the ES client too.
+        from soc_ai.webui import anchor_check as _ac  # noqa: PLC0415
+
+        _worker_tasks.extend(_ac.background_tasks(app.state))
         for _t in _worker_tasks:
             if not _t.done():
                 _t.cancel()
@@ -2322,6 +2718,12 @@ def _resolve_cors_origins(cors_setting: str, so_host: str) -> list[str]:
         return [so_host]
     return []
 
+
+# The number of different pairs of peer and X-Forwarded-For that a demo logs per
+# start (cloud review 3, T1). Five lines show the edge address without a visitor
+# log. One page load is a dozen requests, so a repeat of a pair logs nothing:
+# otherwise the first visitor used every line and a second network showed none.
+_DEMO_PEER_LINES = 5
 
 # Demo mode (SOC_AI_DEMO): the only mutating routes left open — the replay
 # triggers (Task 6 wires them to recorded fixtures). Mounted paths verified
@@ -2686,7 +3088,7 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - app factory wires many middlewar
         _expose_docs = False
     app = FastAPI(
         title="soc-ai",
-        description="Open, self-hosted LLM-powered triage assistant for Security Onion.",
+        description="AI triage and threat hunting for Security Onion.",
         # Single source of truth: the installed package version (pyproject).
         # Was hardcoded "0.1.0", which drifted from the `__version__` the
         # /healthz and /metrics routes already report.
@@ -2727,6 +3129,72 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - app factory wires many middlewar
             content={"detail": jsonable_encoder({"reason": "bad_request", "hint": hint})},
         )
 
+    def _out_of_range_answer(request: Request, exc: Exception, *, explained: bool) -> JSONResponse:
+        """The 422 of the safety net, and the log line of the refusal.
+
+        A path or query value that explains the error is a fault of the
+        caller, so the line is a warning. A refused bind that no path or query
+        value explains came from a JSON body, or from a number the server
+        computed. The handler cannot tell the two apart, so the line is an
+        error with the traceback, and a defect of the server stays visible.
+        """
+        if explained:
+            _LOGGER.warning(
+                "refused an out-of-range value on %s %s: %s", request.method, request.url.path, exc
+            )
+        else:
+            _LOGGER.error(
+                "the store refused a number on %s %s, and no path or query value explains it",
+                request.method,
+                request.url.path,
+                exc_info=exc,
+            )
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": {
+                    "reason": "out_of_range",
+                    "hint": "A number or a time in the request is out of range. "
+                    "Check the values and send the request again.",
+                }
+            },
+        )
+
+    @app.exception_handler(OverflowError)
+    async def _value_out_of_range(request: Request, exc: OverflowError) -> JSONResponse:
+        """422 for a number or a time of the request that the server cannot hold.
+
+        The safety net behind :data:`soc_ai.api.bounds.StoreInt` and
+        :data:`soc_ai.api.bounds.StoreTime`. Those types refuse an out-of-range
+        path or query value before the route runs. A value that a route parses
+        by itself, or a number in a JSON body, can still reach SQLite or the
+        date arithmetic, and it answered 500 (review 2026-12-12, finding 7).
+        Two causes count. The sqlite3 driver refused to bind a number, or a
+        path or query value is a number or a time out of range. Any other
+        ``OverflowError`` is a defect of the server, and it stays a 500.
+        """
+        bits = refused_bind_bits(exc)
+        explained = request_out_of_range(request, bits or 64)
+        if bits is None and not explained:
+            raise exc
+        return _out_of_range_answer(request, exc, explained=explained)
+
+    @app.exception_handler(DBAPIError)
+    async def _store_refused_a_number(request: Request, exc: DBAPIError) -> JSONResponse:
+        """422 when the PostgreSQL store refused to bind a number of the request.
+
+        An id column of the PostgreSQL store holds 32 bits. An id from 2**31
+        passes the 64-bit bound of :data:`soc_ai.api.bounds.StoreInt`, and the
+        asyncpg driver refuses to bind it. SQLAlchemy raises a ``DBAPIError``
+        for the refusal. The handler above does not see that error, and the
+        route answered 500 (review 2026-12-12, round 2). Every other
+        ``DBAPIError`` is raised again, so it answers as before.
+        """
+        bits = refused_bind_bits(exc)
+        if bits is None:
+            raise exc
+        return _out_of_range_answer(request, exc, explained=request_out_of_range(request, bits))
+
     @app.exception_handler(StarletteHTTPException)
     async def _api_refusal_shape(request: Request, exc: StarletteHTTPException) -> Response:
         """Every refusal under /api/v1 answers ``{"detail": {"reason", "hint"}}``.
@@ -2757,6 +3225,8 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - app factory wires many middlewar
     except Exception:
         _demo = False
     if _demo:
+        from soc_ai.demo.guard import DEMO_READ_ONLY_HINT  # noqa: PLC0415 - lazy
+
         # Demo read-only lock: refuse every mutating request with the structured
         # 403 shape the SPA already renders (detail.reason + detail.hint), except
         # the replay triggers in _DEMO_WRITE_ALLOW, which replay recorded runs
@@ -2778,14 +3248,7 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - app factory wires many middlewar
             if request.method in {"POST", "PUT", "PATCH", "DELETE"} and not _allowed:
                 return JSONResponse(
                     status_code=403,
-                    content={
-                        "detail": {
-                            "reason": "demo_mode",
-                            "hint": (
-                                "The demo is read-only. It replays stored runs. This action is off."
-                            ),
-                        }
-                    },
+                    content={"detail": {"reason": "demo_mode", "hint": DEMO_READ_ONLY_HINT}},
                 )
             response: Response = await call_next(request)
             return response
@@ -2957,6 +3420,46 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - app factory wires many middlewar
             response: Response = await call_next(request)
             return response
 
+    if _demo:
+        # The peer line (cloud review 3, T1). The limiter keys on client_ip(),
+        # which trusts X-Forwarded-For only from a peer in proxy_trusted_ips.
+        # The Render docs name neither the source range of the edge nor the
+        # place of the client in X-Forwarded-For, so render.yaml trusts no
+        # proxy yet. These lines show the owner what the app sees: the socket
+        # peer and the whole forwarded header, and nothing else. %r escapes a
+        # line break in the header. /healthz is left out, because the platform
+        # health check would use a line at boot. A set PROXY_TRUSTED_IPS ends the
+        # check: the free host starts the demo again after each idle period, and
+        # each start would log visitor addresses for ever. When the check has no clear
+        # result, the list stays empty, and SOC_AI_DEMO_PEER_CHECK=false ends the lines.
+        # Registered after the rate limiter, so it wraps it: a visitor that the shared
+        # bucket refuses with a 429 is the case that the check must show.
+        from soc_ai.api.webui._shared import forwarded_for  # noqa: PLC0415
+
+        _peer_check_open = (
+            get_settings().soc_ai_demo_peer_check and not get_settings().proxy_trusted_ips
+        )
+        _peer_seen: set[tuple[str, str]] = set()
+
+        @app.middleware("http")
+        async def _demo_peer_log(request: Any, call_next: Any) -> Response:
+            if (
+                _peer_check_open
+                and len(_peer_seen) < _DEMO_PEER_LINES
+                and request.url.path != "/healthz"
+            ):
+                pair = (request.client.host if request.client else "", forwarded_for(request))
+                if pair not in _peer_seen:
+                    _peer_seen.add(pair)
+                    _LOGGER.info(
+                        "demo peer check %d of %d: peer=%r x-forwarded-for=%r",
+                        len(_peer_seen),
+                        _DEMO_PEER_LINES,
+                        *pair,
+                    )
+            response: Response = await call_next(request)
+            return response
+
     # Added last, so it is the outermost layer and runs before any other
     # middleware reads the body.
     app.add_middleware(_BodySizeCap)
@@ -2970,7 +3473,9 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - app factory wires many middlewar
     # checkouts still boot.
     app.state.spa_mounted = FRONTEND_DIST.is_dir()
     if app.state.spa_mounted:
-        app.mount("/app", SpaStaticFiles(directory=FRONTEND_DIST, html=True), name="app")
+        spa = SpaStaticFiles(directory=FRONTEND_DIST, html=True)
+        spa.demo = bool(_demo)
+        app.mount("/app", spa, name="app")
     else:
         _LOGGER.info("frontend build not found at %s — /app not served", FRONTEND_DIST)
 

@@ -11,7 +11,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DemoProvider } from '../lib/demo';
+import { DEMO_ACTION_NOTE, DEMO_ESCALATE_RESULT, DEMO_LIST_NOTE, DemoListNote, DemoProvider } from '../lib/demo';
 import { ToastProvider } from '../lib/toast';
 import type { InvestigationRow, WaitingAction } from '../lib/types';
 
@@ -30,18 +30,21 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getDismissScope,
 }));
 
-import { emitNeedsYouChanged } from '../lib/api';
+import { ApiError, emitNeedsYouChanged } from '../lib/api';
 import { DISMISS_LEAVES_TEXT, DISMISS_SCOPE_FAILED, DISMISS_SCOPE_READING } from '../lib/dismissScope';
 import { NO_UNDO } from '../lib/writeWords';
 import {
   ACK_COUNTING,
   ACK_COUNT_FAILED,
+  ACK_RULE_COUNTING,
+  ACK_RULE_NOT_KNOWN,
+  ACK_RULE_PLAIN,
+  ACK_RULE_WINDOW,
   ACTION_VERB,
   FINDING_CASE_COUNTING,
   FINDING_CASE_COUNT_FAILED,
 } from './ActionCard';
 import {
-  ACK_RULE_LABEL,
   BLOCKED_CASE_ROW,
   RESULT_OPEN_INVESTIGATION,
   WaitingActionLine,
@@ -143,7 +146,7 @@ describe('the row controls', () => {
       screen.getByRole('button', { name: 'Escalate to case', description: `The alert of ${RULE}` }),
     ).toBeTruthy();
     expect(
-      screen.getByRole('button', { name: 'Acknowledge', description: `The alerts of ${RULE}` }),
+      screen.getByRole('button', { name: 'Acknowledge this alert', description: `The alerts of ${RULE}` }),
     ).toBeTruthy();
     expect(
       screen.getByRole('button', { name: 'Add comment', description: 'Security Onion case case-7' }),
@@ -185,6 +188,49 @@ describe('the row controls', () => {
       'Not executable. This investigation is a backtest replay.',
     );
     expect(executeAction).not.toHaveBeenCalled();
+  });
+});
+
+// Review 2, finding 3: each row of Needs you stated the demo note, 5 times
+// on one screen. The list states it once at its top, so the row leaves it
+// out and the write keeps it in its hover.
+describe('the demo note of a row', () => {
+  it('leaves the demo note out of the row in the demo, and keeps it in the hover of the write', () => {
+    // An Acknowledge: the demo Escalate is a press with a recorded result (G2),
+    // so it carries no block in its hover.
+    mount(row({ waitingActions: [{ ...ack, executable: false, reason: DEMO_ACTION_NOTE }] }), { demo: true });
+    expect(screen.queryByTestId('waiting-action-reason')).toBeNull();
+    const hovers = screen.getAllByRole('button').filter((b) => b.getAttribute('title') === DEMO_ACTION_NOTE);
+    expect(hovers.length).toBeGreaterThan(0);
+    expect(hovers.every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+  });
+
+  it('NEGATIVE CONTROL: another reason stays on the row in the demo', () => {
+    mount(row({ waitingActions: [{ ...escalate, executable: false, reason: 'The alert is already on a case.' }] }), { demo: true });
+    expect(screen.getByTestId('waiting-action-reason').textContent).toBe('The alert is already on a case.');
+  });
+
+  it('states the note of the list once, and only in the demo', () => {
+    const { unmount } = render(
+      <DemoProvider demo>
+        <DemoListNote show />
+      </DemoProvider>,
+    );
+    expect(screen.getByTestId('demo-list-note').textContent).toBe(DEMO_LIST_NOTE);
+    unmount();
+    // NEGATIVE CONTROL: no note outside the demo, and none with no blocked write.
+    render(
+      <DemoProvider demo={false}>
+        <DemoListNote show />
+      </DemoProvider>,
+    );
+    expect(screen.queryByTestId('demo-list-note')).toBeNull();
+    render(
+      <DemoProvider demo>
+        <DemoListNote show={false} />
+      </DemoProvider>,
+    );
+    expect(screen.queryByTestId('demo-list-note')).toBeNull();
   });
 });
 
@@ -270,10 +316,7 @@ describe('the confirm', () => {
       count: 1,
     });
     mount(row({ waitingActions: [ack] }));
-    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
-    const confirm = await screen.findByTestId('waiting-action-confirm');
-    await waitFor(() => expect(within(confirm).getAllByRole('button')[0]).toBeEnabled());
-    fireEvent.click(within(confirm).getAllByRole('button')[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge this alert' }));
     await screen.findByText('Alert acknowledged in Security Onion.');
     expect(screen.queryByRole('button', { name: RESULT_OPEN_INVESTIGATION })).toBeNull();
   });
@@ -296,15 +339,12 @@ describe('the confirm', () => {
       count: 1,
     });
     mount(row({ waitingActions: [ack] }));
-    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
-    await waitFor(() =>
-      expect(screen.getByTestId('waiting-action-confirm').textContent).toContain(
-        `Acknowledge 9 alerts of ${RULE} in Security Onion.`,
-      ),
-    );
+    // The count is on the rule button before any press.
+    await screen.findByRole('button', { name: 'Acknowledge rule · 9 alerts' });
     expect(getActionScope).toHaveBeenCalledWith('INV-1', 1);
-    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge this alert only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge this alert' }));
     await waitFor(() => expect(executeAction).toHaveBeenCalledWith('INV-1', 1, 'alert'));
+    expect(screen.queryByTestId('waiting-action-confirm')).toBeNull();
   });
 
   it('Cancel writes nothing', () => {
@@ -345,14 +385,75 @@ describe('the confirm', () => {
     expect(onDone).not.toHaveBeenCalled();
   });
 
+  // Walk 2026-12-12, state C: the group ack of a row answered "Acknowledged 0
+  // of 5 alerts ... 5 failed." with no reason.
+  it('gives the reason of the failed writes of a group ack', async () => {
+    getActionScope.mockResolvedValue({
+      tool: 'ack_alert',
+      scope: 'group',
+      count: 5,
+      hosts: 1,
+      held: 0,
+      rangeLabel: 'the last 7 days',
+      sentence: 'Acknowledge 5 alerts of this rule from the last 7 days on 1 machine.',
+    });
+    executeAction.mockResolvedValue({
+      status: 'error',
+      title: 'Acknowledge alert',
+      detail: '',
+      error: 'soc-ai acknowledged no alert of this rule from the last 7 days. The acknowledge of 5 alerts failed.',
+      count: 0,
+      failed_cause: 'audit',
+    });
+    const { onDone } = mount(row({ waitingActions: [ack] }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Acknowledge rule · 5 alerts' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('The acknowledge of 5 alerts failed.');
+    expect(alert.textContent).toContain('soc-ai cannot write the audit trail.');
+    expect(alert.textContent).toContain('Check the Audit trail row on the Status page.');
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
   it('NEGATIVE CONTROL: the demo blocks the write before the request', () => {
     mount(row(), { demo: true });
     fireEvent.click(screen.getByRole('button', { name: 'Escalate to case' }));
     fireEvent.click(screen.getByRole('button', { name: 'Open the case' }));
     expect(executeAction).not.toHaveBeenCalled();
-    expect(screen.getByRole('alert').textContent).toBe(
+    expect(screen.getByTestId('demo-refusal').textContent).toBe(
       'The read-only demo blocks this action. A live deployment runs it.',
     );
+  });
+});
+
+// Outside review 2, G2: the demo never showed the main action working. The
+// server marks the Escalate of the demo not executable with the demo note, so
+// the button was off. The demo now offers the press, and the press shows a
+// recorded result that says that the demo changes no record. The demo server
+// still refuses each write, and the row sends none.
+describe('the Escalate of the demo', () => {
+  const demoEscalate: WaitingAction = { ...escalate, executable: false, reason: DEMO_ACTION_NOTE };
+
+  it('offers the press and shows a recorded result with no write', () => {
+    mount(row({ waitingActions: [demoEscalate] }), { demo: true });
+    const button = screen.getByRole('button', { name: 'Escalate to case' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    expect(screen.queryByTestId('waiting-action-reason')).toBeNull();
+    fireEvent.click(button);
+    fireEvent.click(screen.getByRole('button', { name: 'Open the case' }));
+    expect(executeAction).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByTestId('waiting-action-demo-result').textContent).toBe(DEMO_ESCALATE_RESULT);
+  });
+
+  it('keeps the button off outside the demo and for another block', () => {
+    mount(row({ waitingActions: [demoEscalate] }));
+    expect((screen.getByRole('button', { name: 'Escalate to case' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('keeps the button off in the demo when another rule blocks the write', () => {
+    const verdict: WaitingAction = { ...escalate, executable: false, reason: 'An analyst set the verdict.' };
+    mount(row({ waitingActions: [verdict] }), { demo: true });
+    expect((screen.getByRole('button', { name: 'Escalate to case' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
 
@@ -360,7 +461,10 @@ describe('the confirm', () => {
 // "Acknowledge this alert" while the count read was on its way and after it
 // failed. The press sent the group scope, and Security Onion acknowledged
 // every open alert of the rule. The label states what the press writes.
-describe('the label of the ack confirm', () => {
+//
+// Bulk-chat round 2, owner decision B: the row asks no question first. Two
+// buttons each write at once, and each label states what one press writes.
+describe('the two Acknowledge buttons', () => {
   const groupScope = {
     tool: 'ack_alert',
     scope: 'group',
@@ -370,87 +474,206 @@ describe('the label of the ack confirm', () => {
     rangeLabel: 'the last 7 days',
     sentence: 'Acknowledge 34 alerts of this rule from the last 7 days on 3 machines.',
   };
-  const confirmPress = () => within(screen.getByTestId('waiting-action-confirm')).getAllByRole('button')[0];
+  const alertButton = () => screen.getByTestId('waiting-action-ack-alert') as HTMLButtonElement;
+  const ruleButton = () => screen.getByTestId('waiting-action-ack-rule') as HTMLButtonElement;
 
-  it('holds the press while soc-ai counts the alerts, and names no single alert', async () => {
-    let answer: (s: unknown) => void = () => {};
-    getActionScope.mockReturnValue(new Promise((resolve) => (answer = resolve)));
-    mount(row({ waitingActions: [ack] }));
-    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
-    const confirm = await screen.findByTestId('waiting-action-confirm');
-    await waitFor(() => expect(confirm.textContent).toContain(ACK_COUNTING));
-    expect(confirmPress()).toBeDisabled();
-    expect(confirmPress().textContent).toContain(ACK_RULE_LABEL);
-    expect(confirm.textContent).not.toContain('Acknowledge this alert');
-    fireEvent.click(confirmPress());
+  it('writes the alerts of the rule at once, and the label states the count', async () => {
+    getActionScope.mockResolvedValue(groupScope);
+    executeAction.mockResolvedValue({ status: 'executed', title: 'Acknowledge alert', detail: 'Acknowledged 34 alerts.', error: null, count: 34 });
+    const { onDone } = mount(row({ waitingActions: [ack] }));
+    await waitFor(() => expect(ruleButton().textContent).toBe('Acknowledge rule · 34 alerts'));
+    expect(alertButton().textContent).toBe('Acknowledge this alert');
+    // NEGATIVE CONTROL: no write and no confirm before the press.
     expect(executeAction).not.toHaveBeenCalled();
-    // The count arrives: the label states it, and the press writes.
-    await act(async () => answer(groupScope));
-    expect(confirmPress()).toBeEnabled();
-    expect(confirmPress().textContent).toContain('Acknowledge 34 alerts');
+    fireEvent.click(ruleButton());
+    // The press carries the count of the label. The server writes nothing
+    // when its plan holds another count (review of the bar 2026-12-19, 3).
+    await waitFor(() => expect(executeAction).toHaveBeenCalledWith('INV-1', 1, 'group', false, null, 34));
+    expect(screen.queryByTestId('waiting-action-confirm')).toBeNull();
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith('INV-1:1'));
   });
 
-  it('names the alerts of the rule when the count read fails, and the press writes the group', async () => {
+  // Dogfood round 2, R2-RANGE-4: the row of the Investigations list stated
+  // the window of the count in the hover only. The analyst read the press as
+  // each open alert of the rule.
+  it('states the window of the count on a row of the Investigations list', async () => {
+    getActionScope.mockResolvedValue(groupScope);
+    mount(row({ waitingActions: [ack] }));
+    await waitFor(() => expect(ruleButton().textContent).toBe('Acknowledge rule · 34 alerts'));
+    expect(screen.getByTestId('waiting-action-window').textContent).toBe(ACK_RULE_WINDOW);
+  });
+
+  it('control: a row of Needs you states the window in its write sentence, and no second line', async () => {
+    getActionScope.mockResolvedValue(groupScope);
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <WaitingActionLine
+            row={{ id: 'INV-1', name: RULE }}
+            action={{ ...ack, rationale: 'Acknowledges the alerts of this rule from the last 7 days in Security Onion.' }}
+            onDone={vi.fn()}
+            onRestored={vi.fn()}
+            buttonsFirst
+          />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(ruleButton().textContent).toBe('Acknowledge rule · 34 alerts'));
+    expect(screen.queryByTestId('waiting-action-window')).toBeNull();
+  });
+
+  // Review of the bar 2026-12-19, finding 3: the label read the count once,
+  // when the row came into view. On a page that stayed open it stated 12
+  // while one press acknowledged 57, with no undo.
+  it('reads the count again after the server refuses a changed count, and writes nothing', async () => {
+    getActionScope.mockResolvedValueOnce({ ...groupScope, count: 12 });
+    getActionScope.mockResolvedValue({ ...groupScope, count: 57 });
+    const changed = 'The alerts of this rule changed after soc-ai counted them. soc-ai acknowledged no alert. The button now states the new count.';
+    executeAction.mockRejectedValue(new ApiError(changed, 409, 'ack_count_changed'));
+    const { onDone } = mount(row({ waitingActions: [ack] }));
+    await waitFor(() => expect(ruleButton().textContent).toBe('Acknowledge rule · 12 alerts'));
+    fireEvent.click(ruleButton());
+    await waitFor(() => expect(executeAction).toHaveBeenCalledWith('INV-1', 1, 'group', false, null, 12));
+    await waitFor(() => expect(ruleButton().textContent).toBe('Acknowledge rule · 57 alerts'));
+    expect(screen.getByRole('alert').textContent).toBe(changed);
+    expect(getActionScope).toHaveBeenCalledTimes(2);
+    // NEGATIVE CONTROL: the row stays, and the next press sends the new count.
+    expect(onDone).not.toHaveBeenCalled();
+    executeAction.mockResolvedValue({ status: 'executed', title: 'Acknowledge alert', detail: 'Acknowledged 57 alerts.', error: null, count: 57 });
+    fireEvent.click(ruleButton());
+    await waitFor(() => expect(executeAction).toHaveBeenLastCalledWith('INV-1', 1, 'group', false, null, 57));
+  });
+
+  it('reads the count again when the pointer or the focus comes to the rule button after a while', async () => {
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      getActionScope.mockResolvedValueOnce({ ...groupScope, count: 12 });
+      getActionScope.mockResolvedValue({ ...groupScope, count: 57 });
+      mount(row({ waitingActions: [ack] }));
+      await waitFor(() => expect(ruleButton().textContent).toBe('Acknowledge rule · 12 alerts'));
+      // NEGATIVE CONTROL: a fresh count is not read again.
+      fireEvent.pointerEnter(ruleButton());
+      fireEvent.focus(ruleButton());
+      expect(getActionScope).toHaveBeenCalledTimes(1);
+      now += 16_000;
+      fireEvent.pointerEnter(ruleButton());
+      // The old label stays while the read is on its way: the button does
+      // not turn off under the pointer.
+      expect(ruleButton().textContent).toBe('Acknowledge rule · 12 alerts');
+      expect(ruleButton()).toBeEnabled();
+      await waitFor(() => expect(ruleButton().textContent).toBe('Acknowledge rule · 57 alerts'));
+      expect(getActionScope).toHaveBeenCalledTimes(2);
+      now += 16_000;
+      fireEvent.focus(ruleButton());
+      await waitFor(() => expect(getActionScope).toHaveBeenCalledTimes(3));
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  // Review of the bar 2026-12-19, finding 6: a row that cannot execute read
+  // no scope, and its rule button stated "counting alerts" with no end.
+  it('shows the plain rule button, off, with the reason, on a row that cannot execute', async () => {
+    getActionScope.mockResolvedValue(groupScope);
+    mount(row({ waitingActions: [{ ...ack, executable: false, reason: 'The demo changes no record.' }] }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(ruleButton().textContent).toBe(ACK_RULE_PLAIN);
+    expect(ruleButton()).toBeDisabled();
+    expect(ruleButton().title).toBe('The demo changes no record.');
+    expect(alertButton()).toBeDisabled();
+    expect(screen.queryByText(/counting alerts/)).toBeNull();
+    expect(getActionScope).not.toHaveBeenCalled();
+  });
+
+  it('NEGATIVE CONTROL: a rule press with no known count and the alert press send no count', async () => {
     getActionScope.mockRejectedValue(new Error('grid down'));
-    executeAction.mockResolvedValue({ status: 'executed', title: 'Acknowledge alert', detail: 'Done.', error: null, count: 34 });
+    executeAction.mockResolvedValue({ status: 'executed', title: 'Acknowledge alert', detail: 'Done.', error: null, count: 1 });
     mount(row({ waitingActions: [ack] }));
-    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
-    const confirm = await screen.findByTestId('waiting-action-confirm');
-    await waitFor(() => expect(confirm.textContent).toContain(ACK_COUNT_FAILED));
-    expect(confirmPress().textContent).toContain(ACK_RULE_LABEL);
-    expect(confirmPress().textContent).not.toContain('Acknowledge this alert');
-    expect(confirmPress()).toBeEnabled();
-    fireEvent.click(confirmPress());
-    await waitFor(() => expect(executeAction).toHaveBeenCalledWith('INV-1', 1, 'group'));
-  });
-
-  // Owner decision 2026-11-23: both states with no count offer the same
-  // buttons. A failed scope read offered no "Acknowledge this alert only".
-  it('offers "Acknowledge this alert only" when the scope read fails', async () => {
-    getActionScope.mockRejectedValue(new Error('request failed'));
-    executeAction.mockResolvedValue({ status: 'executed', title: 'Acknowledge alert', detail: 'Alert acknowledged in Security Onion.', error: null, count: 1 });
-    mount(row({ waitingActions: [ack] }));
-    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
-    const confirm = await screen.findByTestId('waiting-action-confirm');
-    await waitFor(() => expect(confirm.textContent).toContain(ACK_COUNT_FAILED));
-    fireEvent.click(within(confirm).getByRole('button', { name: 'Acknowledge this alert only' }));
+    await waitFor(() => expect(ruleButton().textContent).toBe(ACK_RULE_NOT_KNOWN));
+    fireEvent.click(alertButton());
     await waitFor(() => expect(executeAction).toHaveBeenCalledWith('INV-1', 1, 'alert'));
   });
 
-  // Owner decision 2026-11-23. The grid did not answer the group read. The
-  // press plans the group again, so the row names the alerts of the rule.
-  it('names the alerts of the rule when the grid did not answer the group read', async () => {
-    getActionScope.mockResolvedValue({ ...groupScope, count: null, hosts: null, sentence: ACK_COUNT_FAILED });
-    executeAction.mockResolvedValue({ status: 'executed', title: 'Acknowledge alert', detail: 'Acknowledged 34 alerts of this rule from the last 7 days.', error: null, count: 34 });
+  it('writes the one alert at once, also while soc-ai counts the alerts', async () => {
+    let answer: (s: unknown) => void = () => {};
+    getActionScope.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    executeAction.mockResolvedValue({ status: 'executed', title: 'Acknowledge alert', detail: 'Alert acknowledged in Security Onion.', error: null, count: 1 });
     mount(row({ waitingActions: [ack] }));
-    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
-    const confirm = await screen.findByTestId('waiting-action-confirm');
-    await waitFor(() => expect(confirmPress()).toBeEnabled());
-    expect(confirm.textContent).toContain(`${ACK_COUNT_FAILED} ${NO_UNDO}`);
-    expect(confirm.textContent).not.toContain('Acknowledge the alert of');
-    expect(confirmPress().textContent).toContain(ACK_RULE_LABEL);
-    expect(within(confirm).getByRole('button', { name: 'Acknowledge this alert only' })).toBeTruthy();
-    fireEvent.click(confirmPress());
-    await waitFor(() => expect(executeAction).toHaveBeenCalledWith('INV-1', 1, 'group'));
-    await screen.findByText('Acknowledged 34 alerts of this rule from the last 7 days.');
+    // The rule button holds its press until the count arrives.
+    await waitFor(() => expect(ruleButton().textContent).toBe(ACK_RULE_COUNTING));
+    expect(ruleButton()).toBeDisabled();
+    expect(ruleButton().title).toContain(ACK_COUNTING);
+    fireEvent.click(ruleButton());
+    expect(executeAction).not.toHaveBeenCalled();
+    await act(async () => answer(groupScope));
+    expect(ruleButton()).toBeEnabled();
+    fireEvent.click(alertButton());
+    await waitFor(() => expect(executeAction).toHaveBeenCalledWith('INV-1', 1, 'alert'));
   });
 
-  it('states that soc-ai has no undo for the write, as the action card does', async () => {
+  it('states that the count is not known when the read fails, and the rule press writes the group', async () => {
+    getActionScope.mockRejectedValue(new Error('grid down'));
+    executeAction.mockResolvedValue({ status: 'executed', title: 'Acknowledge alert', detail: 'Done.', error: null, count: 34 });
+    mount(row({ waitingActions: [ack] }));
+    await waitFor(() => expect(ruleButton().textContent).toBe(ACK_RULE_NOT_KNOWN));
+    expect(ruleButton()).toBeEnabled();
+    expect(ruleButton().title).toContain(ACK_COUNT_FAILED);
+    fireEvent.click(ruleButton());
+    await waitFor(() => expect(executeAction).toHaveBeenCalledWith('INV-1', 1, 'group'));
+  });
+
+  it('states that the count is not known when the grid did not answer the group read', async () => {
+    getActionScope.mockResolvedValue({ ...groupScope, count: null, hosts: null, sentence: ACK_COUNT_FAILED });
+    mount(row({ waitingActions: [ack] }));
+    await waitFor(() => expect(ruleButton().textContent).toBe(ACK_RULE_NOT_KNOWN));
+    expect(ruleButton()).toBeEnabled();
+  });
+
+  it('states that soc-ai has no undo for the write in the hover of each button', async () => {
     getActionScope.mockResolvedValue(groupScope);
     mount(row({ waitingActions: [ack] }));
-    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
-    const confirm = await screen.findByTestId('waiting-action-confirm');
-    await waitFor(() => expect(confirm.textContent).toContain(`${NO_UNDO}`));
+    await waitFor(() => expect(ruleButton().title).toBe(`${groupScope.sentence} ${NO_UNDO}`));
+    expect(alertButton().title).toBe(NO_UNDO);
   });
 
-  it('NEGATIVE CONTROL: an ack of one alert keeps "Acknowledge this alert"', async () => {
+  it('turns the rule button off for a count of 0, and the alert button stays', async () => {
+    getActionScope.mockResolvedValue({ ...groupScope, count: 0, sentence: 'soc-ai has no alert of this rule to acknowledge from the last 7 days.' });
+    mount(row({ waitingActions: [ack] }));
+    await waitFor(() => expect(ruleButton().textContent).toBe('Acknowledge rule · 0 alerts'));
+    expect(ruleButton()).toBeDisabled();
+    expect(alertButton()).toBeEnabled();
+  });
+
+  // At 390 px the rule button ran past the edge of the Needs you row: the
+  // group of the buttons did not wrap.
+  it('lets the buttons of the line wrap on a narrow row', async () => {
+    getActionScope.mockResolvedValue(groupScope);
+    mount(row({ waitingActions: [ack] }));
+    await waitFor(() => expect(ruleButton().textContent).toBe('Acknowledge rule · 34 alerts'));
+    const group = ruleButton().parentElement!;
+    expect(group).toContainElement(alertButton());
+    expect(group.className.split(/\s+/)).toContain('flex-wrap');
+    expect(group.className.split(/\s+/)).not.toContain('flex-none');
+  });
+
+  it('NEGATIVE CONTROL: an ack of one alert shows the alert button only, as the primary', async () => {
     getActionScope.mockResolvedValue({ tool: 'ack_alert', scope: 'alert', count: 1, hosts: 1, held: 0, rangeLabel: '', sentence: '' });
     mount(row({ waitingActions: [ack] }));
-    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
-    await waitFor(() => expect(confirmPress()).toBeEnabled());
-    expect(confirmPress().textContent).toContain('Acknowledge this alert');
-    expect(confirmPress().textContent).not.toContain(ACK_RULE_LABEL);
-    expect(screen.queryByRole('button', { name: 'Acknowledge this alert only' })).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId('waiting-action-ack-rule')).toBeNull());
+    expect(alertButton().getAttribute('data-variant')).toBe('primary');
+  });
+
+  it('NEGATIVE CONTROL: the demo blocks the write before the request', async () => {
+    getActionScope.mockResolvedValue(groupScope);
+    mount(row({ waitingActions: [ack] }), { demo: true });
+    fireEvent.click(alertButton());
+    expect(executeAction).not.toHaveBeenCalled();
+    expect(screen.getByTestId('demo-refusal').textContent).toBe(
+      'The read-only demo blocks this action. A live deployment runs it.',
+    );
   });
 
   it('NEGATIVE CONTROL: an escalate holds no press, and the confirm of an alert on a case states no undo', async () => {
@@ -467,7 +690,8 @@ describe('the label of the ack confirm', () => {
     });
     mount(row());
     fireEvent.click(screen.getByRole('button', { name: 'Escalate to case' }));
-    expect(confirmPress()).toBeEnabled();
+    const press = within(screen.getByTestId('waiting-action-confirm')).getAllByRole('button')[0];
+    expect(press).toBeEnabled();
     await screen.findByTestId('action-cases');
     expect(screen.getByTestId('waiting-action-confirm').textContent).not.toContain(NO_UNDO);
   });
@@ -717,11 +941,12 @@ describe('the line of a row that keeps a receipt', () => {
     expect(rationaleWithoutAnyOverride(mention)).toBe(mention);
   });
 
-  it('NEGATIVE CONTROL: an ack keeps the check icon', () => {
+  it('NEGATIVE CONTROL: an ack keeps the check icon on both buttons', () => {
     mountLine({ action: ack });
     const line = screen.getByTestId('waiting-action-INV-1-1');
-    const button = within(line).getByRole('button', { name: /^Acknowledge/ });
-    expect(button.querySelector('.lucide-check')).not.toBeNull();
+    const buttons = within(line).getAllByRole('button', { name: /^Acknowledge/ });
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) expect(button.querySelector('.lucide-check')).not.toBeNull();
   });
 
   it('NEGATIVE CONTROL: a second line of the row has no primary', () => {
@@ -859,7 +1084,7 @@ describe('Escape on the row', () => {
   it('closes the confirm when the focus is on another control of the row', () => {
     mount(row({ waitingActions: [escalate, ack] }));
     fireEvent.click(screen.getByRole('button', { name: 'Escalate to case' }));
-    const other = screen.getByRole('button', { name: 'Acknowledge' });
+    const other = screen.getByRole('button', { name: 'Acknowledge this alert' });
     other.focus();
     fireEvent.keyDown(other, { key: 'Escape' });
     expect(screen.queryByTestId('waiting-action-confirm')).toBeNull();
@@ -981,7 +1206,7 @@ describe('actionConfirmText', () => {
     // The grid did not answer the group read: the words of a failed count.
     expect(actionConfirmText(ack, RULE, { ...group, count: null }, 'idle')).toBe(ACK_COUNT_FAILED);
     expect(actionConfirmText(ack, RULE, null, 'loading')).toBe(
-      'soc-ai is counting the alerts this ack covers.',
+      'soc-ai is counting the alerts this acknowledge covers.',
     );
     expect(
       actionConfirmText(
@@ -1024,5 +1249,52 @@ describe('the escalate of a blocked finding case', () => {
     expect(screen.getByRole('button', { name: ACTION_VERB.escalate })).toBeTruthy();
     expect(screen.queryByTestId('waiting-action-blocked')).toBeNull();
     expect(screen.queryByTestId('waiting-action-open-investigation')).toBeNull();
+  });
+});
+
+// The scope read of an ack row went out after the row left the page. The
+// fetch then ran after the test, and the run printed "ECONNREFUSED
+// 127.0.0.1:3000" (round 2 integration, point 4).
+describe('the scope read of an ack row after the row leaves', () => {
+  it('sends no read when the row unmounts before the read starts', async () => {
+    getActionScope.mockReset().mockResolvedValue(null);
+    const { unmount } = render(
+      <MemoryRouter>
+        <ToastProvider>
+          <WaitingActionLine row={{ id: 'INV-1', name: RULE }} action={ack} onDone={vi.fn()} onRestored={vi.fn()} />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+    unmount();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(getActionScope).not.toHaveBeenCalled();
+  });
+});
+
+// Recheck of round 2, RC-CON-09: the list showed two filled buttons on one
+// row, "Escalate to case" and "Acknowledge rule". Needs you fills only the
+// button of the first line.
+describe('WaitingActions: one filled button for one row', () => {
+  it('fills the button of the first line only', () => {
+    getActionScope.mockReturnValue(new Promise(() => {}));
+    mount(row({ waitingActions: [escalate, ack], pendingActions: 2 }));
+    const filled = screen.getAllByRole('button').filter((b) => b.getAttribute('data-variant') === 'primary');
+    expect(filled).toHaveLength(1);
+  });
+});
+
+describe('the Dismiss of the demo', () => {
+  it('names the Dismiss in the neutral tone and sends no write', async () => {
+    mount(row(), { demo: true });
+    fireEvent.click(screen.getByRole('button', { name: /^Dismiss/ }));
+    const confirm = screen.getByRole('button', { name: /^Confirm dismiss/ });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
+    expect(dismissAction).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+    const note = screen.getByTestId('waiting-action-demo-result');
+    expect(note.textContent).toBe('The demo records no Dismiss. A live deployment records it, with an undo.');
+    expect(note.className).toContain('text-dim');
   });
 });

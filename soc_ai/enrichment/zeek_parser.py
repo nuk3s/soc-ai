@@ -11,9 +11,9 @@ resolved ECS-first by :func:`SoAlert._extract_zeek_typed`. The previous version
 re-parsed each pivot's raw ``message`` JSON with a narrow key set — it surfaced SNI
 but dropped ja3/ja3s, conn byte-volumes, and file mime/hash, blinding the model to
 the very evidence the TP scenarios turn on (synth recall ≈ 0). We now roll up
-straight from the typed attributes, and keep a small ``message`` parse only for the
-two things not carried on the typed model: the DNS answer list and the
-solicited-ICMP-echo detection.
+straight from the typed attributes. Two things are not on the typed model: the DNS
+answer list, read from the fields of the record and from its ``message``, and the
+solicited-ICMP-echo detection, read from the ``message`` only.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from soc_ai.so_client import fields
 from soc_ai.so_client.models import SoAlert
 
 _LOGGER = logging.getLogger(__name__)
@@ -56,6 +57,9 @@ class TypedZeekFields(BaseModel):
     file_mime_types: list[str] = Field(default_factory=list)
     file_sha256s: list[str] = Field(default_factory=list)
     file_md5s: list[str] = Field(default_factory=list)
+    # The SHA-1 of a file record, for the blocklist and MISP lookup only. It
+    # stays out of the dump that the model reads.
+    file_sha1s: list[str] = Field(default_factory=list, exclude=True)
     # Kerberos (Kerberoasting) — cipher RC4-HMAC on a TGS for a service SPN.
     kerberos_ciphers: list[str] = Field(default_factory=list)
     kerberos_services: list[str] = Field(default_factory=list)
@@ -111,6 +115,10 @@ def parse_typed_zeek_fields(pivots: Iterable[SoAlert]) -> TypedZeekFields:
         )
         _maybe_append_str(typed.file_sha256s, _pick(pivot.zeek_files_sha256, data, "sha256"))
         _maybe_append_str(typed.file_md5s, _pick(pivot.zeek_files_md5, data, "md5"))
+        if ds in fields.ZEEK_FILE_DATASETS:
+            sha1 = fields.first_present(pivot.raw or {}, fields.FILE_SHA1)
+            for value in sha1 if isinstance(sha1, list) else [_pick(sha1, data, "sha1")]:
+                _maybe_append_str(typed.file_sha1s, value)
         # Kerberos `cipher`/`service` share raw-message key names with TLS
         # (ssl.log's `cipher`) and conn/other logs (`service`), so the message
         # fallback is gated to zeek.kerberos records only — otherwise a benign
@@ -136,8 +144,10 @@ def parse_typed_zeek_fields(pivots: Iterable[SoAlert]) -> TypedZeekFields:
             typed.dce_rpc_operations, _pick(pivot.zeek_dce_rpc_operation, data, "operation")
         )
 
-        # Signals not carried on the typed model: the DNS answer LIST and the
-        # solicited-ICMP-echo pseudo-ports (both only in the raw message JSON).
+        # Signals not carried on the typed model: the DNS answer LIST, and the
+        # solicited-ICMP-echo pseudo-ports (only in the raw message JSON).
+        if ds == "zeek.dns":
+            _append_dns_answers(typed, pivot, data)
         _parse_message_only_signals(typed, ds, data)
     return typed
 
@@ -166,15 +176,22 @@ def _append_int(target: list[int], value: object) -> None:
         target.append(value)
 
 
+def _append_dns_answers(typed: TypedZeekFields, pivot: SoAlert, data: dict[str, Any]) -> None:
+    """The answers of one ``zeek.dns`` record: its fields first, then its message."""
+    values = [fields.get_dotted(pivot.raw or {}, name) for name in fields.DNS_ANSWERS]
+    values.append(data.get("answers"))
+    for value in values:
+        for answer in value if isinstance(value, list) else [value]:
+            if answer not in typed.dns_answers:
+                _maybe_append_str(typed.dns_answers, answer)
+
+
 def _parse_message_only_signals(typed: TypedZeekFields, ds: str, data: dict[str, Any]) -> None:
-    """Pull the two signals not on the typed model from the parsed ``message`` dict:
-    the DNS answers list and the solicited-ICMP-echo pseudo-ports."""
+    """Pull the signal that is not on the typed model from the parsed ``message`` dict:
+    the solicited-ICMP-echo pseudo-ports."""
     if not data:
         return
-    if ds == "zeek.dns":
-        for ans in data.get("answers") or []:
-            _maybe_append_str(typed.dns_answers, ans)
-    elif ds == "zeek.conn" and (data.get("proto") or "").lower() == "icmp":
+    if ds == "zeek.conn" and (data.get("proto") or "").lower() == "icmp":
         # Zeek encodes the ICMP type in id.orig_p / id.resp_p (flat dotted keys in
         # SO's JSON): orig_p=8 (echo request) + resp_p=0 (echo reply) is a
         # solicited ping exchange, not a beacon. Fallback order mirrors the SO 3.0

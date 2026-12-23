@@ -294,7 +294,8 @@ async def record_observation(
 
     A fresh sighting can also leave a closed lead (:func:`_released_by_close`).
     The row then belongs to no lead and its count starts at 1, because the
-    closed lead answered the sightings before it.
+    closed lead answered the sightings before it. A fresh sighting that stays
+    with its lead brings an archived lead back (:func:`_return_lead_on_sighting`).
 
     The summary and the evidence are rewritten on every repeat. The wording
     changes between builds, and the row reads in today's words on the next
@@ -435,7 +436,8 @@ async def _count_sighting(
     """A fresh sighting on a stored row: it counts, and it decays from now.
 
     A sighting after the close of the row's lead leaves that lead and starts
-    a new count (:func:`_released_by_close`).
+    a new count (:func:`_released_by_close`). A sighting that stays with its
+    lead brings an archived lead back (:func:`_return_lead_on_sighting`).
     """
     row.born_at = at
     row.occurrences = int(row.occurrences or 0) + 1
@@ -456,6 +458,26 @@ async def _count_sighting(
         if row.observed_at is not None
         else event
     )
+    await _return_lead_on_sighting(db, row)
+
+
+async def _return_lead_on_sighting(db: AsyncSession, row: EntityObservation) -> None:
+    """A fresh sighting of an observation brings its archived lead back.
+
+    An archived lead returns on new activity (decision 22 of the bulk plan).
+    A repeat of the same analytic and value counts on the stored row, which
+    keeps its lead, so no join runs (:func:`_join_lead`). A catalog hit and
+    a baseline departure repeat on one row. Without this, a second hit of a
+    live analytic left its lead archived and out of Needs you. A sighting
+    that left a closed lead belongs to no lead here. The caller commits.
+    """
+    from soc_ai.store.leads import clear_archive  # noqa: PLC0415 - avoids an import cycle
+
+    if not row.lead_id:
+        return
+    lead = await db.get(Lead, int(row.lead_id))
+    if lead is not None:
+        clear_archive(lead)
 
 
 # ---------------------------------------------------------------------------
@@ -1365,6 +1387,7 @@ async def _join_closed_lead_of_rule(
     from soc_ai.store.leads import (  # noqa: PLC0415 - avoids an import cycle
         CLOSED_STATUSES,
         alert_rule_of,
+        clear_archive,
         closed_at_of,
     )
 
@@ -1412,6 +1435,10 @@ async def _join_closed_lead_of_rule(
         )
         row.lead_id = target
         joined.add(obs.id)
+        # An archived lead returns on new activity (migration 0080).
+        target_lead = await db.get(Lead, target)
+        if target_lead is not None:
+            clear_archive(target_lead)
     if not joined:
         return list(observations)
     await db.commit()
@@ -1458,7 +1485,13 @@ async def _release_misplaced_findings(
 async def _join_lead(
     db: AsyncSession, lead_id: int, observations: Sequence[WeighedObservation]
 ) -> bool:
-    """Attach every unattached observation to the lead. True if any joined."""
+    """Attach every unattached observation to the lead. True if any joined.
+
+    An archived lead returns on new activity: a join clears its archive
+    (:func:`soc_ai.store.leads.clear_archive`). The caller commits.
+    """
+    from soc_ai.store.leads import clear_archive  # noqa: PLC0415 - avoids an import cycle
+
     joined = False
     for obs in observations:
         if obs.lead_id is None:
@@ -1466,6 +1499,10 @@ async def _join_lead(
             if row is not None:
                 row.lead_id = lead_id
                 joined = True
+    if joined:
+        lead = await db.get(Lead, lead_id)
+        if lead is not None:
+            clear_archive(lead)
     return joined
 
 

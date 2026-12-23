@@ -11,6 +11,7 @@ The data is synthetic: placeholder addresses, names and rule names.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -67,6 +68,15 @@ FIELDS = {
     "count",
     "confident",
     "weak",
+    # The floor of the alert groups item under a page window (review of lane
+    # H 2026-12-15). Null on every other item.
+    "floor",
+    # The alerts that the row button of a rule takes: the count of its plan
+    # (lane B review 2026-12-15). Null on every other item.
+    "acknowledges",
+    "onTruePositive",
+    # The held alerts of a rule item. Null on every other item.
+    "heldAlerts",
     # The related objects of an investigation item (lab round 2026-11-22,
     # AC2). Null on every other item.
     "relatedCount",
@@ -79,6 +89,9 @@ FIELDS = {
     # The row offers "Mark as handled" by this field (owner decision
     # 2026-11-23). False on every item with a step that the console writes.
     "canMarkHandled",
+    # The authorization of an investigation item, for its tag (review 2
+    # B4). Null on every other item.
+    "authorization",
 }
 
 
@@ -299,7 +312,13 @@ def test_a_campaign_states_the_worst_impact_and_its_machines(client: TestClient)
     names = {m["name"] for m in item["machines"]}
     assert names == {"web-1", "actor-a"}
     assert item["eventAt"] is not None
-    assert item["why"] == "The campaign has no decision."
+    # The row states the story of the campaign page, first step first. It read
+    # "The campaign has no decision." before (wave 2b detail lane, E2).
+    assert re.fullmatch(
+        r"\d{4}-\d\d-\d\d \d\d:\d\d UTC: Attempt, from actor-a to web-1\. "
+        r"In the same minute: Access, from actor-a to web-1\.",
+        item["why"],
+    ), item["why"]
     assert item["action"]["label"] == "Decide on the campaign"
 
 
@@ -316,8 +335,10 @@ def test_a_lead_states_its_machines_and_no_verdict(client: TestClient) -> None:
         None,
     )
     assert item["machines"] == [{"name": None, "address": "10.1.2.3"}]
-    # No observation of the lead holds a document time.
-    assert item["eventAt"] is None
+    # The time of the row is the clock of the window: the newest sighting of
+    # the observations, or the formation time of the lead (recheck
+    # 2026-12-16, finding 19). The row read a document time, and none stood.
+    assert item["eventAt"] is not None
     assert item["why"] == ny_facts.LEAD_HUNTED_WHY
     assert item["action"]["label"] == "Decide on the lead"
 
@@ -473,13 +494,14 @@ def test_the_list_states_the_true_positive_before_the_older_verdicts(client: Tes
     lead = str(_seed_lead(client))
     body = _items(client, groups=(2, False))
     order = [i["id"] for i in body["items"]]
-    # This week first (QU2). The lead holds no observation time, so it is of
-    # the older items. The alert groups count the last 7 days.
-    assert order == [runs["tp"], runs["new"], "alerts", lead, runs["old"]]
+    # This week first (QU2). The lead formed now, and the time of its row is
+    # the clock of the window (recheck 2026-12-16, finding 19). The alert
+    # groups count the last 7 days.
+    assert order == [runs["tp"], lead, runs["new"], "alerts", runs["old"]]
     # The cap keeps the items of this week, and the total counts every item.
     with patch("soc_ai.api.webui.routes_meta.NEEDS_YOU_ITEMS_MAX", 2):
         capped = _items(client, groups=(2, False))
-    assert [i["id"] for i in capped["items"]] == [runs["tp"], runs["new"]]
+    assert [i["id"] for i in capped["items"]] == [runs["tp"], lead]
     # Three investigations, the lead and the two alert groups.
     assert capped["total"] == 6
 

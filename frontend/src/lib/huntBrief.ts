@@ -640,6 +640,14 @@ export function leadObservationLines(
   return { lines, more };
 }
 
+/** The words of the closed control of the observations fold. The control
+ *  states both counts when the fold holds fewer lines than the lead has
+ *  observations. */
+export function showObservationsLabel(shown: number, total: number): string {
+  if (shown < total) return `Show ${shown} of ${plural(total, 'observation')}`;
+  return shown === 1 ? 'Show the observation' : `Show the ${plural(shown, 'observation')}`;
+}
+
 /** The content of "Why soc-ai hunted", by the type of the hunt. */
 export type WhyContent =
   | {
@@ -649,6 +657,9 @@ export type WhyContent =
       seen: string;
       observations: ObservationLine[];
       more: string | null;
+      /** The count of all observations of the lead. The fold shows at most
+       *  three of them and states the rest in `more`. */
+      total: number;
     }
   /** A lead hunt whose lead read is in work or failed: the objective answers. */
   | { type: 'lead-objective'; leadId: number | null; paragraph: string }
@@ -699,6 +710,7 @@ export function whyContent(
       seen: leadSeenSentence(lead),
       observations: lines,
       more,
+      total: lead.observations.length,
     };
   }
   if (type === 'campaign') {

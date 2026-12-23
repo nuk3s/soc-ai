@@ -1,0 +1,21 @@
+<!doctype html><link rel=stylesheet href=tokens.css><style>
+body{width:1280px;height:610px;background:var(--bg);border:1px solid var(--line);border-radius:18px;position:relative;overflow:hidden}
+.b{position:absolute;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:17px 19px}
+.b h3{font-size:19px;font-weight:600;letter-spacing:-.2px}.b p{font-size:15px;line-height:1.42;color:var(--fg2);margin-top:6px}
+.n{font:600 12.5px M;letter-spacing:.06em;color:var(--dim);position:absolute}
+.a{border-color:var(--ln2);background:linear-gradient(var(--tint),var(--tint)),var(--card)}
+.m{border-color:var(--am);background:linear-gradient(var(--amt),var(--amt)),var(--card)}
+.tag{font:500 12.5px M;color:var(--ac2);margin-top:9px}
+svg{position:absolute;inset:0}
+</style><body><svg viewBox="0 0 1280 610" fill=none stroke-width=2><defs><marker id=h viewBox="0 0 10 10" refX=8.5 refY=5 markerWidth=8 markerHeight=8 orient=auto><path d="M1 1 L9 5 L1 9" fill=none stroke="var(--ac)" stroke-width=1.8 /></marker></defs>
+<g stroke="var(--ac)" marker-end="url(#h)"><path d="M246 250 H286 V146 H318"/><path d="M246 330 H286 V424 H318"/><path d="M528 424 H556"/><path d="M738 146 H800"/><path d="M766 424 H800"/><path d="M911 348 V238"/><path d="M1014 146 H1076"/></g></svg>
+<div class=n style="left:36px;top:32px">YOUR GRID</div><div class=n style="left:326px;top:32px">WHAT FIRED</div><div class=n style="left:326px;top:326px">WHAT STAYED QUIET</div><div class=n style="left:1084px;top:32px">YOU</div>
+<div class=b style="left:36px;top:62px;width:210px;height:446px;display:flex;flex-direction:column;justify-content:center"><h3>Security Onion</h3><p>Alerts, Zeek, Windows and host logs, packets.</p><p style="color:var(--dim)">soc-ai is a separate service. It reads the grid.</p></div>
+<div class="b a" style="left:326px;top:62px;width:412px;height:168px"><h3>Triage</h3><p>Pulls the related events, checks local threat intel and, if you allow it, decodes the packets.</p><div class=tag>verdict + confidence + reasoning</div></div>
+<div class="b a" style="left:326px;top:356px;width:202px;height:152px"><h3>Learn</h3><p>What is normal for each machine.</p><div class=tag>about 7 days</div></div>
+<div class="b a" style="left:564px;top:356px;width:202px;height:152px"><h3>Hunt</h3><p>When signals collect, or when you ask.</p><div class=tag>findings</div></div>
+<div class="b a" style="left:808px;top:62px;width:206px;height:168px"><h3>Check</h3><p>Plain code tests the evidence. The model cannot skip it.</p></div>
+<div class="b a" style="left:808px;top:356px;width:206px;height:152px"><h3>Investigate</h3><p>Threat findings that name a machine, on their own evidence.</p><div class=tag>verdict</div></div>
+<div class="b m" style="left:1084px;top:62px;width:160px;height:446px;display:flex;flex-direction:column;justify-content:center"><h3>Decide</h3><p>One queue holds what waits on you.</p><p>Linked attacks arrive as one campaign.</p><p style="color:var(--am);font-weight:500">You acknowledge, escalate or close.</p></div>
+<div style="position:absolute;left:36px;right:36px;bottom:28px;display:flex;justify-content:center;gap:34px;font:500 14.5px M;color:var(--dim);border-top:1px solid var(--line);padding-top:20px"><span>the model runs where you choose</span><span>every tool it has is read-only</span><span>each alert or case write is audited</span></div>
+<script>document.body.className=location.hash.slice(1)||'dark'</script>

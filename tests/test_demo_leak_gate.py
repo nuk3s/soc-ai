@@ -9,8 +9,11 @@ On a public clone the mirror script is absent, so the whole module skips.
 
 from __future__ import annotations
 
+import base64
 import json
+import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -30,6 +33,9 @@ from scripts.demo.build_fixtures import (  # noqa: E402
     residue_scan,
     scan_for_leaks,
 )
+from scripts.encoded_leaks import parse_frame  # noqa: E402
+
+from tests.frame_builder import b64, udp_frame  # noqa: E402
 
 
 def test_patterns_match_mirror_script():
@@ -50,11 +56,44 @@ def test_scan_passes_clean_payload():
     assert not scan_for_leaks(json.dumps({"ip": "SRC_IP_01", "host": "HOST_02"}))
 
 
-def test_committed_fixtures_are_clean():
-    fx = REPO / "soc_ai/demo/fixtures.json"
-    if not fx.exists():
-        pytest.skip("fixture set not built yet")
-    assert not scan_for_leaks(fx.read_text())
+@pytest.mark.parametrize(
+    "planted",
+    [
+        {"src": ".".join(["10", "9", "8", "7"])},
+        {"src_mac": "3c:22:fb:01:02:03"},
+        {"name": ".".join(["nas", "la" + "n"])},
+        {"vlan": 1234},
+    ],
+    ids=["lab-address", "mac-address", "private-name", "vlan-number"],
+)
+def test_scan_catches_a_planted_frame(planted: dict[str, Any]):
+    """The frame of an alert is base64 inside a JSON string, as in the fixture file."""
+
+    def alert(**parts: Any) -> str:
+        return json.dumps({"message": json.dumps({"packet": b64(udp_frame(**parts))})})
+
+    assert scan_for_leaks(alert(**planted))
+    assert not scan_for_leaks(alert())
+
+
+@pytest.mark.parametrize("source", ["scripts/demo/recorded_runs.json", "soc_ai/demo/fixtures.json"])
+def test_committed_fixtures_are_clean(source: str):
+    assert not scan_for_leaks((REPO / source).read_text())
+
+
+# The recorded host profile of the Bonjour investigation held the peers and the
+# DNS names of one real device: vendor hosts, a storage partition, and the
+# addresses of the vendor network and of its CDN. The seed holds invented ones.
+_RECORDED_DEVICE = re.compile(
+    r"\b(?:apple|icloud)\.com\b|\bresolver\.arpa\b|\b17\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"
+    r"|\b151\.101\.3\.6\b",
+    re.IGNORECASE,
+)
+
+
+@pytest.mark.parametrize("source", ["scripts/demo/recorded_runs.json", "soc_ai/demo/fixtures.json"])
+def test_the_demo_holds_no_name_or_address_of_the_recorded_device(source: str):
+    assert sorted(set(_RECORDED_DEVICE.findall((REPO / source).read_text()))) == []
 
 
 def test_residue_gate_ignores_real_newlines_in_values():
@@ -153,6 +192,26 @@ def test_poisoned_build_fails_and_names_the_record(tmp_path: Path):
     with pytest.raises(SystemExit, match=r"LEAK GATE FAILED.*investigations\[0\] \(id=01DEMO"):
         build([bundle], None, out)
     assert not out.exists()
+
+
+def test_the_frame_of_a_captured_alert_gets_the_labels_of_the_record(tmp_path: Path):
+    """The sanitizer reads text, so a captured frame kept its addresses in base64."""
+    source, resolver = ".".join(["10", "9", "8", "7"]), ".".join(["10", "9", "8", "9"])
+    bundle = _write_bundle(tmp_path / "bundle", "alert-frame-1", "clean", with_alert=True)
+    rows = [json.loads(line) for line in (bundle / "events.jsonl").read_text().splitlines()]
+    frame = udp_frame(source, resolver, src_mac="3c:22:fb:01:02:03", vlan=1234)
+    message = {"src_ip": source, "dest_ip": resolver, "vlan": [1234], "packet": b64(frame)}
+    rows[1]["payload"]["alert"]["message"] = json.dumps(message)
+    (bundle / "events.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
+    out = tmp_path / "out.json"
+    build([bundle], None, out)
+    alert = json.loads(out.read_text())["investigations"][0]["events"][1]["payload"]["alert"]
+    built = json.loads(alert["message"])
+    parsed = parse_frame(base64.b64decode(built["packet"]))
+    assert parsed is not None
+    want = [f"192.0.2.{int(built[k].removeprefix('IP_'))}" for k in ("src_ip", "dest_ip")]
+    assert [str(a) for a in parsed.addresses] == want
+    assert parsed.vlans == built["vlan"] == [20]
 
 
 def test_replay_bundle_lands_in_replays_not_investigations(tmp_path: Path):

@@ -406,7 +406,7 @@ def test_backtest_lists_past_runs_with_a_cancelled_one(page: Page, demo_mode_sta
     assert len(runs) >= 3
     assert "cancelled" in {r["status"] for r in runs}
     _open(page, base, "/backtest")
-    _see(page, "Past runs")
+    _see(page, "Past backtests")
     _in_dom(page, "Cancelled")
 
 
@@ -419,6 +419,21 @@ def test_runbooks_list_several_and_one_links_a_rule(page: Page, demo_mode_stack:
     _see(page, books[0]["title"])
 
 
+@pytest.mark.parametrize("width", [1440, 390])
+def test_a_runbook_card_shows_its_whole_description(
+    page: Page, demo_mode_stack: dict, width: int
+) -> None:
+    page.set_viewport_size({"width": width, "height": 900})
+    _open(page, demo_mode_stack["base_url"], "/runbooks")
+    cards = page.locator('[data-testid^="runbook-preview-"]')
+    expect(cards.first).to_be_visible(timeout=_WAIT_MS)
+    boxes = cards.evaluate_all(
+        "els => els.map(e => [e.dataset.testid, e.scrollHeight, e.clientHeight])"
+    )
+    assert len(boxes) >= 4
+    assert [b for b in boxes if b[1] != b[2]] == []
+
+
 def test_settings_render_locked(page: Page, demo_mode_stack: dict) -> None:
     _open(page, demo_mode_stack["base_url"], "/config")
     _see(page, "Read-only demo")
@@ -427,18 +442,192 @@ def test_settings_render_locked(page: Page, demo_mode_stack: dict) -> None:
 # --- Tours and chat ------------------------------------------------------------------
 
 
-def test_a_visitor_gets_the_welcome_tour(browser: Browser, demo_mode_stack: dict) -> None:
-    """Automation never sees a tour (navigator.webdriver). A visitor does: the
-    demo keeps the tour state in localStorage and starts the welcome tour."""
-    ctx = browser.new_context()
+def _visitor(browser: Browser, **context: Any) -> Page:
+    """A page of a person: automation never sees the card or a tour
+    (navigator.webdriver). The caller closes ``page.context``."""
+    ctx = browser.new_context(**context)
     ctx.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => false})")
-    page = ctx.new_page()
+    return ctx.new_page()
+
+
+_CARD_TEXT = (
+    "soc-ai investigates the alerts on your Security Onion grid and hunts for threats that "
+    "raised none. The model can only read. You approve its actions, except for "
+    "a few automatic writes."
+)
+
+
+def test_the_help_menu_turns_off_a_tour_that_cannot_start(
+    page: Page, demo_mode_stack: dict
+) -> None:
+    """Settings of the demo shows no control of its tour (walk 2026-12-22,
+    card-3). Alerts shows them, so the item is on there."""
+    base = demo_mode_stack["base_url"]
+    _open(page, base, "/config")
+    expect(page.get_by_text("Read-only demo").first).to_be_visible(timeout=_WAIT_MS)
+    page.get_by_role("button", name="Help", exact=True).click()
+    item = page.get_by_role("menuitem", name="Tour this page")
+    expect(item).to_have_attribute("aria-disabled", "true")
+    expect(item).to_have_accessible_description("The page does not show the controls of its tour.")
+    _open(page, base, "/alerts")
+    page.get_by_role("button", name="Help", exact=True).click()
+    expect(item).to_be_visible()
+    expect(item).not_to_have_attribute("aria-disabled", "true")
+
+
+def test_a_visitor_gets_the_first_visit_card(browser: Browser, demo_mode_stack: dict) -> None:
+    """The card of the demo holds one button. It opens the campaign of jump01
+    against fs01, and the browser keeps that the visitor saw the card."""
+    page = _visitor(browser)
     try:
         _open(page, demo_mode_stack["base_url"], "/needs-you")
-        expect(page.get_by_role("dialog").first).to_be_visible(timeout=_WAIT_MS)
-        _see(page, "SOC-AI TOUR")
+        card = page.get_by_test_id("intro-card")
+        expect(card).to_be_visible(timeout=_WAIT_MS)
+        expect(card).to_have_attribute("aria-modal", "true")
+        expect(card).to_be_focused()
+        expect(card).to_contain_text(_CARD_TEXT)
+        expect(page.get_by_test_id("intro-card-demo")).to_have_text(
+            "This is sample data, and actions are off."
+        )
+        link = card.get_by_role("link", name="a few automatic writes")
+        expect(link).to_have_attribute(
+            "href", "https://nuk3s.github.io/soc-ai/SAFETY_MODEL/#unattended-writes-and-egress"
+        )
+        expect(page.get_by_test_id("tour-card")).to_have_count(0)
+        expect(card.get_by_role("button")).to_have_count(1)
+        # Tab stays inside the card, in both directions.
+        button = card.get_by_role("button", name="See an example attack")
+        page.keyboard.press("Shift+Tab")
+        expect(button).to_be_focused()
+        page.keyboard.press("Tab")
+        expect(link).to_be_focused()
+        button.click()
+        expect(card).to_have_count(0)
+        page.wait_for_url("**/app/campaigns/*", timeout=_WAIT_MS)
+        expect(page.get_by_role("heading", name="jump01 against fs01").first).to_be_visible(
+            timeout=_WAIT_MS
+        )
+        page.reload()
+        expect(page.get_by_test_id("topbar")).to_be_visible(timeout=_WAIT_MS)
+        expect(page.get_by_test_id("intro-card")).to_have_count(0)
     finally:
-        ctx.close()
+        page.context.close()
+
+
+def test_a_first_visit_starts_no_tour_and_the_help_menu_holds_the_tours(
+    browser: Browser, demo_mode_stack: dict
+) -> None:
+    base = demo_mode_stack["base_url"]
+    page = _visitor(browser)
+    try:
+        _open(page, base, "/needs-you")
+        expect(page.get_by_test_id("intro-card")).to_be_visible(timeout=_WAIT_MS)
+        page.keyboard.press("Escape")
+        # An automatic tour waited up to 5 s for its page. Give each page more.
+        for path in ("/needs-you", "/alerts"):
+            _open(page, base, path)
+            page.wait_for_timeout(6000)
+            expect(page.get_by_test_id("tour-card")).to_have_count(0)
+            expect(page.get_by_test_id("intro-card")).to_have_count(0)
+        for item in ("Tour this page", "Tour soc-ai from the start"):
+            page.get_by_role("button", name="Help", exact=True).click()
+            page.get_by_role("menuitem", name=item).click()
+            tour = page.get_by_test_id("tour-card")
+            expect(tour).to_be_visible(timeout=_WAIT_MS)
+            expect(tour.get_by_role("button", name="Turn off tours")).to_have_count(0)
+            page.keyboard.press("Escape")
+            expect(tour).to_have_count(0)
+    finally:
+        page.context.close()
+
+
+@pytest.mark.parametrize("seen", [{"intro-card": 1}, {"welcome": 1}, {"alerts": 2}])
+def test_a_visitor_of_an_earlier_build_gets_no_card(
+    browser: Browser, demo_mode_stack: dict, seen: dict[str, int]
+) -> None:
+    page = _visitor(browser)
+    state = json.dumps(json.dumps({"off": False, "seen": seen}))
+    page.add_init_script(f"localStorage.setItem('soc-ai.tours', {state})")
+    try:
+        _open(page, demo_mode_stack["base_url"], "/needs-you")
+        expect(page.get_by_test_id("topbar")).to_be_visible(timeout=_WAIT_MS)
+        page.wait_for_timeout(2000)
+        expect(page.get_by_test_id("intro-card")).to_have_count(0)
+        expect(page.get_by_test_id("tour-card")).to_have_count(0)
+    finally:
+        page.context.close()
+
+
+def test_no_shortcut_acts_behind_the_first_visit_card(
+    browser: Browser, demo_mode_stack: dict
+) -> None:
+    """The key c opened Ask soc-ai under the dim, and the focus went there (walk
+    2026-12-22, card-1). After the card, each key acts again."""
+    page = _visitor(browser)
+    try:
+        _open(page, demo_mode_stack["base_url"], "/needs-you")
+        card = page.get_by_test_id("intro-card")
+        expect(card).to_be_visible(timeout=_WAIT_MS)
+        expect(card).to_be_focused()
+        for key in ("c", "/", "?", "Control+k", "g", "a", "j", "d"):
+            page.keyboard.press(key)
+            page.wait_for_timeout(150)
+            expect(page.get_by_role("dialog")).to_have_count(1)
+            expect(card).to_be_focused()
+        assert page.url.endswith("/app/needs-you")
+        page.keyboard.press("Escape")
+        expect(card).to_have_count(0)
+        page.keyboard.press("Control+k")
+        expect(page.get_by_role("dialog", name="Command palette")).to_be_visible(timeout=_WAIT_MS)
+        page.keyboard.press("Escape")
+        page.keyboard.press("c")
+        expect(page.get_by_role("dialog", name="Ask soc-ai")).to_be_visible(timeout=_WAIT_MS)
+    finally:
+        page.context.close()
+
+
+@pytest.mark.parametrize("width", [360, 390])
+def test_a_tap_beside_the_first_visit_card_closes_it_on_the_page(
+    browser: Browser, demo_mode_stack: dict, width: int
+) -> None:
+    """A phone has no Escape key, and the one button of the demo opens another
+    page (walk 2026-12-22, card-2). The Help menu shows the card again."""
+    page = _visitor(browser, viewport={"width": width, "height": 844}, has_touch=True)
+    try:
+        _open(page, demo_mode_stack["base_url"], "/needs-you")
+        card = page.get_by_test_id("intro-card")
+        expect(card).to_be_visible(timeout=_WAIT_MS)
+        # A tap on the text of the card closes nothing.
+        page.get_by_test_id("intro-card-demo").tap()
+        expect(card).to_be_visible()
+        page.touchscreen.tap(width / 2, 820)
+        expect(card).to_have_count(0)
+        assert page.url.endswith("/app/needs-you")
+        page.get_by_role("button", name="Help", exact=True).tap()
+        page.get_by_role("menuitem", name="About soc-ai").tap()
+        expect(card).to_be_visible(timeout=_WAIT_MS)
+        expect(card.get_by_role("button")).to_have_count(1)
+        page.touchscreen.tap(width / 2, 820)
+        expect(card).to_have_count(0)
+        assert page.url.endswith("/app/needs-you")
+    finally:
+        page.context.close()
+
+
+def test_escape_closes_the_first_visit_card_on_the_page(
+    browser: Browser, demo_mode_stack: dict
+) -> None:
+    page = _visitor(browser)
+    try:
+        _open(page, demo_mode_stack["base_url"], "/needs-you")
+        card = page.get_by_test_id("intro-card")
+        expect(card).to_be_visible(timeout=_WAIT_MS)
+        page.keyboard.press("Escape")
+        expect(card).to_have_count(0)
+        assert page.url.endswith("/app/needs-you")
+        expect(page.locator("#main-content")).to_be_focused()
+    finally:
+        page.context.close()
 
 
 @pytest.mark.parametrize(
@@ -639,20 +828,31 @@ def test_state_hunt_lines_on_a_campaign(page: Page, demo_mode_stack: dict) -> No
     campaign = _get(base, f"/api/v1/campaigns/{ss.CAMPAIGN_JUMP}")
     answers = {a["huntId"]: a for a in campaign["answers"]}
     assert answers[ss.H_CAMPAIGN_TP]["findingVerdict"] == "true_positive"
-    assert answers[ss.H_CAMPAIGN_TP]["findingWaits"] is True
+    # The campaign holds this investigation, so the campaign waits in its place.
+    assert answers[ss.H_CAMPAIGN_TP]["findingWaits"] is False
     assert answers[ss.H_CAMPAIGN_FP]["findingVerdict"] == "false_positive"
     assert answers[ss.H_CAMPAIGN_FP]["findingWaits"] is False
     _open(page, base, f"/campaigns/{ss.CAMPAIGN_JUMP}")
-    line = page.locator('[data-testid="campaign-hunt-answer"][data-alarm="true"]').first
-    expect(line).to_contain_text("true positive 0.88. It waits on you.", timeout=_WAIT_MS)
-    # The fold "Leads and hunts" lists both hunts. Only the true positive that
-    # waits takes the danger color.
+    line = _testid(page, "campaign-hunt-answer")
+    expect(line).to_contain_text("true positive 0.88.", timeout=_WAIT_MS)
+    expect(line).not_to_contain_text("It waits on you.")
+    expect(_testid(page, "campaign-row-waits")).to_contain_text("This campaign waits on your")
+    # The fold "Leads and hunts" lists both hunts. The danger color marks a
+    # true positive that waits on its own, so neither hunt takes it.
     fold = _testid(page, "fold-leads-hunts")
     fold.get_by_role("button", name="Expand Leads and hunts").click()
     tp_mark = _testid(page, f"campaign-hunt-answer-{ss.H_CAMPAIGN_TP}")
     fp_mark = _testid(page, f"campaign-hunt-answer-{ss.H_CAMPAIGN_FP}")
-    assert "--danger" in (tp_mark.get_attribute("style") or "")
+    assert "--danger" not in (tp_mark.get_attribute("style") or "")
     assert "--danger" not in (fp_mark.get_attribute("style") or "")
+
+
+def test_a_hunt_page_names_a_recorded_hunt(page: Page, demo_mode_stack: dict) -> None:
+    from scripts.demo import story_states as ss
+
+    _open(page, demo_mode_stack["base_url"], f"/hunts/{ss.H_CAMPAIGN_TP}")
+    expect(page.get_by_text("recorded hunt", exact=True).first).to_be_visible(timeout=_WAIT_MS)
+    expect(page.get_by_text("recorded investigation", exact=True)).to_have_count(0)
 
 
 def test_state_hunt_assessment(page: Page, demo_mode_stack: dict) -> None:

@@ -86,7 +86,7 @@ export function AboutPanel({
                 )}
               </div>
               <div className="mt-2 text-body leading-[1.6] text-dim">
-                soc-ai is open, self-hosted LLM triage for Security Onion. The license is{' '}
+                soc-ai is AI triage and threat hunting for Security Onion, and it is open source. The license is{' '}
                 <span className="text-text-2">{data.license}</span>.
               </div>
               <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-body">

@@ -384,7 +384,7 @@ async def test_the_true_positive_names_every_other_verdict_on_its_activity(
     items = _by_key(out)
     assert items[("investigation", "inv-b")].href == "/investigation/inv-b"
     assert items[("lead", str(lead_mac))].href == f"/leads/{lead_mac}"
-    assert items[("lead", str(lead_mac))].title == f"Lead {lead_mac} on {MAC}"
+    assert items[("lead", str(lead_mac))].title == f"Lead {lead_mac} on mac-1 at {MAC}"
     assert items[("hunt", "hunt-sched")].href == "/hunts/hunt-sched"
     assert items[("hunt", "hunt-sched")].title == "Scheduled bucket hunt"
     # A hunt and a lead carry an outcome label, an investigation a verdict.

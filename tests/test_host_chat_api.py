@@ -241,6 +241,7 @@ def test_the_general_chat_kill_switch_does_not_touch_the_host_chat(
 
 
 def test_demo_answers_the_turn_without_writing_a_row(demo_client: TestClient) -> None:
+    from soc_ai.demo.chat import SUGGESTED_NOTE
     from soc_ai.webui.host_chat_manager import DEMO_REPLY
 
     with patch("soc_ai.webui.host_chat_manager.get_manager", return_value=MagicMock()) as get_mgr:
@@ -250,7 +251,8 @@ def test_demo_answers_the_turn_without_writing_a_row(demo_client: TestClient) ->
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert [m["role"] for m in body["messages"]] == ["user", "assistant"]
-    assert body["messages"][1]["text"] == DEMO_REPLY
+    # The host is not a machine of the demo story, so no answer is recorded.
+    assert body["messages"][1]["text"] == f"{DEMO_REPLY} {SUGGESTED_NOTE}"
     assert body["pending"] is False
     get_mgr.return_value.start.assert_not_called()
     assert _messages(demo_client, KEY) == []
@@ -367,7 +369,8 @@ def test_the_host_agent_can_propose_a_hunt_but_not_a_verdict(client: TestClient)
 
     async def _go() -> dict[str, Any]:
         async with state.db_sessionmaker() as db:
-            await gc_svc.add_user_message(db, KEY, "everything this host talked to in 7d?")
+            # A hunt card needs a request for a hunt in the message (INJ-1).
+            await gc_svc.add_user_message(db, KEY, "Hunt for every peer of this host in 7d")
             row = await gc_svc.create_pending_assistant(db, KEY)
         inputs = await _host_spec(state, HOST, row.id).prepare()
         assert inputs is not None

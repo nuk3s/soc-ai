@@ -256,7 +256,7 @@ describe('Mark as handled on a row of Needs you', () => {
     mount({ demo: true });
     const row = await rowOf(TEXT_TP.title);
     fireEvent.click(within(row).getByRole('button', { name: 'Mark as handled' }));
-    expect(await within(row).findByRole('alert')).toHaveTextContent(DEMO_ACTION_NOTE);
+    expect(await within(row).findByTestId('demo-refusal')).toHaveTextContent(DEMO_ACTION_NOTE);
     expect(markHandled).not.toHaveBeenCalled();
   });
 

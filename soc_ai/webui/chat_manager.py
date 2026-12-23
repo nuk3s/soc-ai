@@ -2,8 +2,9 @@
 
 Mirrors HuntManager: the POST handler writes the user message + a *pending*
 assistant row and spawns a background task here; the UI polls the thread fragment
-until the assistant row flips to done/error. The chat agent is read-only and
-seeded with the investigation's verdict + alert context.
+until the assistant row flips to done/error. The chat agent changes nothing:
+it reads, and it can propose a verdict or a chat action for the analyst to
+press. It is seeded with the investigation's verdict + alert context.
 
 The turn itself is NOT implemented here. Everything that is true of any chat
 shape — egress guard, prompt composition, live tool progress, the wall clock,
@@ -19,7 +20,7 @@ from __future__ import annotations
 
 import logging
 import secrets
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
@@ -29,6 +30,7 @@ from soc_ai.agent.chat_agent import (
     build_chat_agent,
     build_chat_context_block,
 )
+from soc_ai.agent.chat_store_tools import STORE_TOOLS
 from soc_ai.agent.context import InvestigationContext
 from soc_ai.agent.orchestrator import dossier_hosts_for_alert
 from soc_ai.agent.proposal_validation import Proposal, validate_proposal
@@ -41,12 +43,19 @@ from soc_ai.store import chat as chat_svc
 from soc_ai.store import investigations as inv_svc
 from soc_ai.tools.get_alert_context import get_alert_context
 from soc_ai.webui.chat_turn import (
+    ChatActions,
     ChatTaskManager,
     ChatTurnSpec,
+    ThreadTurn,
     TurnInputs,
+    earlier_egress_labels,
+    meta_egress_labels,
     run_chat_turn,
-    split_history,
+    split_thread,
 )
+
+if TYPE_CHECKING:
+    from soc_ai.webui.inproc import Caller
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -61,10 +70,29 @@ class ChatManager(ChatTaskManager):
     how to name an investigation turn, so the chat route keeps a narrow call site.
     """
 
-    def start(self, state: Any, *, inv_id: str, assistant_msg_id: int) -> None:
+    def start(
+        self,
+        state: Any,
+        *,
+        inv_id: str,
+        assistant_msg_id: int,
+        caller: Caller | None = None,
+        app: Any = None,
+        question_id: int | None = None,
+    ) -> None:
+        """Spawn the turn. ``caller`` is the operator of the POST, ``app`` the ASGI app.
+
+        The caller travels as an argument, never in a context variable: the
+        chat actions of the turn read and propose with the caller's
+        credentials, and the read views replay routes on ``app``.
+        ``question_id`` is the user row that the POST wrote: the question of
+        the turn (:func:`~soc_ai.webui.chat_turn.split_thread`).
+        """
         self.spawn(
             row_id=assistant_msg_id,
-            runner=_run_turn(state, inv_id, assistant_msg_id),
+            runner=_run_turn(
+                state, inv_id, assistant_msg_id, caller=caller, app=app, question_id=question_id
+            ),
             backstop=lambda: _resolve_if_pending(state, assistant_msg_id),
         )
 
@@ -75,7 +103,7 @@ def get_manager(state: Any) -> ChatManager:
     return getattr(state, _STATE_ATTR)  # type: ignore[no-any-return]
 
 
-def demo_reply(state: Any, inv_id: str) -> str:
+def demo_reply(state: Any, inv_id: str, question: str = "") -> str:
     """The demo's scripted answer for this investigation's chat.
 
     Public because the ROUTE serves it: on the public demo
@@ -90,16 +118,44 @@ def demo_reply(state: Any, inv_id: str) -> str:
     of two that can drift. The import runs route → manager; the reverse would be
     a cycle.
     """
-    return canned_reply(getattr(state, "demo_fixtures", None), "investigation", inv_id)
+    return canned_reply(getattr(state, "demo_fixtures", None), "investigation", inv_id, question)
 
 
-async def _run_turn(state: Any, inv_id: str, assistant_msg_id: int) -> None:
+async def _run_turn(
+    state: Any,
+    inv_id: str,
+    assistant_msg_id: int,
+    *,
+    caller: Caller | None = None,
+    app: Any = None,
+    question_id: int | None = None,
+) -> None:
     """Run one investigation-chat turn through the shared engine."""
-    await run_chat_turn(state, _investigation_spec(state, inv_id, assistant_msg_id))
+    await run_chat_turn(
+        state,
+        _investigation_spec(
+            state, inv_id, assistant_msg_id, caller=caller, app=app, question_id=question_id
+        ),
+    )
 
 
-def _investigation_spec(state: Any, inv_id: str, assistant_msg_id: int) -> ChatTurnSpec:
-    """Bind the engine to ONE investigation's alert, thread and chat_messages row."""
+def _investigation_spec(
+    state: Any,
+    inv_id: str,
+    assistant_msg_id: int,
+    *,
+    caller: Caller | None = None,
+    app: Any = None,
+    question_id: int | None = None,
+) -> ChatTurnSpec:
+    """Bind the engine to ONE investigation's alert, thread and chat_messages row.
+
+    With a ``caller`` the turn gets the chat actions (:class:`ChatActions`):
+    the store tools and the cards, with the earlier messages of that caller
+    as the own turns of the gate. ``question_id`` names the user row of the
+    POST, the question of the turn. With no caller the turn reads the thread
+    as before and has no chat action.
+    """
 
     async def _finish(*, content: str, status: str, meta: dict[str, Any] | None) -> None:
         async with state.db_sessionmaker() as db:
@@ -127,12 +183,23 @@ def _investigation_spec(state: Any, inv_id: str, assistant_msg_id: int) -> ChatT
         ctx = ctx_from_state(state)
         async with state.db_sessionmaker() as db:
             loaded = await inv_svc.get_with_events(db, inv_id)
-            history = await chat_svc.history_for_agent(db, inv_id)
+            if caller is None:
+                turns = [ThreadTurn(r, c) for r, c in await chat_svc.history_for_agent(db, inv_id)]
+            else:
+                # Each row keeps the label map of its turn (finding D9).
+                turns = [
+                    ThreadTurn(m.role, m.content, m.author, m.id, meta_egress_labels(m.meta))
+                    for m in await chat_svc.turns_for_agent(db, inv_id)
+                ]
         if loaded is None:
             raise RuntimeError("investigation not found")
         inv, _events = loaded
 
-        question, prior = split_history(history)
+        question, prior, own_turns = split_thread(
+            turns,
+            author=caller.username if caller is not None else None,
+            question_id=question_id if caller is not None else None,
+        )
 
         alert_summary = f"{inv.rule_name or 'alert'} ({inv.src_ip or '?'} → {inv.dest_ip or '?'})"
         # Fetch the alert context so queries center on the alert time + the
@@ -142,7 +209,13 @@ def _investigation_spec(state: Any, inv_id: str, assistant_msg_id: int) -> ChatT
             id=inv.alert_es_id, source_ip=inv.src_ip, destination_ip=inv.dest_ip
         )
         try:
-            ac = await get_alert_context(inv.alert_es_id, elastic=ctx.elastic, settings=settings)
+            ac = await get_alert_context(
+                inv.alert_es_id,
+                elastic=ctx.elastic,
+                settings=settings,
+                # The lookup of the alert searches a window around this time.
+                at=await inv_svc.lookup_time(state.db_sessionmaker, inv.alert_es_id),
+            )
             ctx.default_time_anchor = ac.alert.timestamp
             alert_summary = (
                 f"{ac.alert.rule_name or inv.rule_name} "
@@ -182,6 +255,7 @@ def _investigation_spec(state: Any, inv_id: str, assistant_msg_id: int) -> ChatT
             confidence=inv.confidence,
             rationale=inv.rationale,
             summary=inv.summary,
+            investigation_id=inv.id,
         ) + await host_dossier_prompt_block(
             dossier_hosts_for_alert(alert_context, settings), ctx=ctx
         )
@@ -211,6 +285,11 @@ def _investigation_spec(state: Any, inv_id: str, assistant_msg_id: int) -> ChatT
                 # toolset), so its captured args are still in label space —
                 # restore before validation/persistence.
                 prop = guard.desanitize_obj(prop)
+            # A store tool of the chat reads the records of soc-ai and no grid
+            # data. Its result is no evidence for a verdict, and a citation of
+            # its name must not pass the gate (review 2026-12-15). The narrative
+            # check still reads it: a store record grounds a claim about it.
+            evidence = [e for e in tool_evidence if e.get("tool") not in STORE_TOOLS]
             v = validate_proposal(
                 Proposal(
                     verdict=prop["verdict"],
@@ -219,13 +298,18 @@ def _investigation_spec(state: Any, inv_id: str, assistant_msg_id: int) -> ChatT
                     citations=prop["citations"],
                     recommended_actions=prop["recommended_actions"],
                 ),
-                tool_evidence=tool_evidence,
+                tool_evidence=evidence,
             )
             meta.update(
                 {
                     "kind": "verdict_proposal",
                     "validation": "pass" if v.ok else "fail",
-                    "objection": v.objection,
+                    # The card shows the objection after a stop, so it
+                    # starts with a capital letter (recheck of round 2,
+                    # rc-chat-05).
+                    "objection": (v.objection[:1].upper() + v.objection[1:])
+                    if v.objection
+                    else v.objection,
                     "token": secrets.token_urlsafe(16),
                     "proposal": prop,
                 }
@@ -234,11 +318,28 @@ def _investigation_spec(state: Any, inv_id: str, assistant_msg_id: int) -> ChatT
         return TurnInputs(
             ctx=ctx,
             seed_context=seed_context,
+            egress_seed=(
+                alert_context.model_dump(mode="json") if alert_context is not None else None
+            ),
             question=question,
             prior=prior,
+            egress_labels=earlier_egress_labels(turns),
             system_prompt=CHAT_SYSTEM_PROMPT,
             build_agent=_build_agent,
             finalize_meta=_finalize,
+            actions=(
+                ChatActions(
+                    caller=caller,
+                    app=app,
+                    scope_kind="investigation",
+                    scope_key=inv_id,
+                    surface="investigation",
+                    thread_ref=inv_id,
+                    own_turns=own_turns,
+                )
+                if caller is not None
+                else None
+            ),
         )
 
     return ChatTurnSpec(

@@ -153,8 +153,8 @@ describe('the bulk set beside a receipt (parity-r6)', () => {
     await screen.findByTestId('lead-receipt-16');
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select the 1 lead on this list' }));
     const bar = await screen.findByTestId('leads-bulk-bar');
-    expect(bar.textContent).toContain('1 lead selected');
-    expect(bar.textContent).not.toContain('2 leads selected');
+    expect(bar.textContent).toContain('1 selected');
+    expect(bar.textContent).not.toContain('2 selected');
   });
 
   it('NEGATIVE CONTROL: with no receipt, select-all takes both rows', async () => {
@@ -163,6 +163,6 @@ describe('the bulk set beside a receipt (parity-r6)', () => {
     mount('/hunts?leads=all');
     await screen.findByTestId('lead-16');
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select the 2 leads on this list' }));
-    expect((await screen.findByTestId('leads-bulk-bar')).textContent).toContain('2 leads selected');
+    expect((await screen.findByTestId('leads-bulk-bar')).textContent).toContain('2 selected');
   });
 });

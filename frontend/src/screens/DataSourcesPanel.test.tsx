@@ -113,7 +113,7 @@ describe('DataSourcesPanel status', () => {
     expect(await statusOf('Grid not probed')).toBe('Unknown');
     const row = screen.getByText('Grid (Security Onion and Elasticsearch)').closest('div.grid') as HTMLElement;
     expect(row.querySelector('code')?.textContent).toBe('logs-*');
-    expect(row.children[2].textContent).toBe('—');
+    expect(within(row).getByTestId('source-freshness').lastChild?.textContent).toBe('—');
   });
 
   it('falls back to the old rule when the backend sends no state', async () => {

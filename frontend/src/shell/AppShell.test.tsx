@@ -91,6 +91,39 @@ describe('AppShell demo banner', () => {
 // soc-ai panel docks, and the column of the top bar and the page ends at its
 // left edge. Below 1440 px the column keeps its width, and the panel lies over
 // the page with a dim (AskPanel.test).
+// Walk 2026-12-13, check 1d: a red toast that does not close by itself
+// covered the row actions of two Alerts rows. The shell column holds a band
+// under the page, and the band takes the height of such a toast.
+describe('AppShell band of a toast that stays', () => {
+  it('puts the band under the page, in the column of the page', async () => {
+    mockFetch('false');
+    renderShell();
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith('/api/v1/demo-status', expect.anything()),
+    );
+    const page = document.getElementById('main-content') as HTMLElement;
+    const band = screen.getByTestId('toast-reserve');
+    expect(page.nextElementSibling).toBe(band);
+    expect(band.parentElement).toBe(screen.getByTestId('shell-column'));
+  });
+
+  // Bulk-chat round 2, lane 4: the one bulk bar sits at the bottom of the
+  // window, in the column of the page and under the band. The page ends
+  // above it, so the bar covers no row, and a tab after the list reaches it.
+  it('puts the slot of the bulk bar under the band, at the end of the column', async () => {
+    mockFetch('false');
+    renderShell();
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith('/api/v1/demo-status', expect.anything()),
+    );
+    const band = screen.getByTestId('toast-reserve');
+    const slot = screen.getByTestId('selection-bar-slot');
+    expect(band.nextElementSibling).toBe(slot);
+    expect(slot.parentElement).toBe(screen.getByTestId('shell-column'));
+    expect(slot.nextElementSibling).toBeNull();
+  });
+});
+
 describe('AppShell column beside the Ask panel', () => {
   it('takes the right margin of the panel only while the panel is open', async () => {
     const { fireEvent } = await import('@testing-library/react');

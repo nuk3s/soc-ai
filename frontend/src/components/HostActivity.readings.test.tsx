@@ -24,6 +24,7 @@ import type { GridGap, HostActivity, VolumePoint } from '../lib/types';
 import { lastSeenOf } from '../screens/HostDetail';
 import { HostActivityRow } from './HostActivityRow';
 import { HostKpis, connectionRate } from './HostKpis';
+import { hostWindowOf } from '../lib/hostWindow';
 
 const IP = '192.0.2.10';
 const HOUR = 3_600_000;
@@ -65,14 +66,14 @@ const activity = (over: Partial<HostActivity> = {}): HostActivity => ({
 const kpis = (a: HostActivity, range: '24h' | '7d' = '24h', gaps?: GridGap[]) =>
   render(
     <MemoryRouter>
-      <HostKpis ip={IP} services={[]} activity={a} state="ok" range={range} gaps={gaps} />
+      <HostKpis ip={IP} services={[]} activity={a} state="ok" win={hostWindowOf(range)} gaps={gaps} />
     </MemoryRouter>,
   );
 
 const row = (a: HostActivity, range: '24h' | '7d' = '24h') =>
   render(
     <MemoryRouter>
-      <HostActivityRow ip={IP} activity={a} state="ok" error={null} loading={false} range={range} onRetry={() => {}} />
+      <HostActivityRow ip={IP} activity={a} state="ok" error={null} loading={false} win={hostWindowOf(range)} onRetry={() => {}} />
     </MemoryRouter>,
   );
 
@@ -227,7 +228,7 @@ describe('the strip beside the activity panels', () => {
   const beside = (a: HostActivity) =>
     render(
       <MemoryRouter>
-        <HostKpis ip={IP} services={[]} activity={a} state="ok" range="24h" besidePanels />
+        <HostKpis ip={IP} services={[]} activity={a} state="ok" win={hostWindowOf('24h')} besidePanels />
       </MemoryRouter>,
     );
 

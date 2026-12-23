@@ -19,15 +19,16 @@
 // is not on the page is skipped. Each page tour has a smoke test that renders
 // its screen and checks every anchor it names.
 //
-// Versions: bump a tour's version only when it changes in a way a returning
-// operator needs to see. The tour then starts again on the next visit.
+// No tour starts by itself. The "?" menu opens each one, and the first-visit
+// card (INTRO_CARD_TEXT below) shows in place of the automatic tours.
 // ---------------------------------------------------------------------------
 import { matchPath } from 'react-router-dom';
+import { docUrl } from '../lib/docsSite';
 import type { Tour } from './types';
 
 // ── The welcome tour ─────────────────────────────────────────────────────────
-// The first sign-in, or the first visit with authentication off. Six steps at
-// most, all on the shell except the page time filter.
+// "Tour soc-ai from the start" in the "?" menu opens it. Six steps at most, all
+// on the shell except the page time filter.
 
 export const WELCOME_TOUR: Tour = {
   id: 'welcome',
@@ -64,8 +65,8 @@ export const WELCOME_TOUR: Tour = {
       anchor: 'bell',
       title: 'Notifications',
       body:
-        'The badge counts the decisions that wait on you, each decision once. ' +
-        'These are campaigns, investigations, open leads and alert groups with no verdict. ' +
+        'The badge counts the threat decisions that wait on you: the campaigns, the investigations and the leads. ' +
+        'The rule decisions and the alert groups with no verdict are housekeeping on the Needs you page. ' +
         'The panel also lists events, such as a finished hunt.',
     },
     {
@@ -80,11 +81,45 @@ export const WELCOME_TOUR: Tour = {
       anchor: 'help',
       title: 'Help menu',
       body:
-        'This menu opens the tour of the current page, the keyboard shortcuts and the guide. ' +
-        'Each page shows its tour one time, on the first visit.',
+        'This menu opens the tour of the current page, this tour, the keyboard shortcuts and the guide. ' +
+        'No tour starts by itself.',
     },
   ],
 };
+
+// ── The first-visit card ─────────────────────────────────────────────────────
+// IntroCard.tsx shows it on the first visit, in place of the automatic tours
+// (review 2, finding 6, G1). The welcome tour names the controls. The card states what
+// soc-ai does and what the model may do. Four sentences at most: the three
+// below, and the demo sentence in the demo only. The demo blocks each write,
+// so the demo sentence says that the actions are off. The card has one button:
+// `example` in the demo, `close` outside it.
+
+export const INTRO_CARD_TEXT = {
+  title: 'About soc-ai',
+  sentences: [
+    'soc-ai investigates the alerts on your Security Onion grid and hunts for threats that raised none.',
+    'The model can only read.',
+    'You approve its actions, except for a few automatic writes.',
+  ],
+  demo: 'This is sample data, and actions are off.',
+  example: 'See an example attack',
+  close: 'Close',
+} as const;
+
+/** The words of the card that open the list of the automatic writes in the
+ *  safety model. The comment on the case of a campaign has no setting, so the
+ *  Settings page is no complete list. */
+export const INTRO_CARD_LINK = {
+  text: 'a few automatic writes',
+  href: docUrl('docs/SAFETY_MODEL.md', 'Unattended writes and egress'),
+} as const;
+
+/** The page that the button of the card opens in the demo: the campaign in
+ *  which jump01 acts against fs01. The demo fixture sets the id
+ *  (scripts/demo/story_states.py CAMPAIGN_JUMP). tests/test_demo_fixtures.py
+ *  reads this line and fails when the demo holds another campaign there. */
+export const DEMO_EXAMPLE_PATH = '/campaigns/1';
 
 // ── Page tours ───────────────────────────────────────────────────────────────
 
@@ -256,7 +291,7 @@ export const ALERTS_TOUR: Tour = {
       anchor: 'alerts-select',
       title: 'Group selection',
       body:
-        'Select the check box of a row to show the bar of group actions under the filters. ' +
+        'Select the check box of a row to show the bar of group actions at the bottom of the page. ' +
         'Acknowledge writes to Security Onion with no confirm. ' +
         'Escalate to cases asks first and states how many cases it opens.',
     },
@@ -341,7 +376,7 @@ export const INVESTIGATION_TOUR: Tour = {
       title: 'Investigation',
       body:
         'This page shows one investigation. ' +
-        'The header shows the name and the id of the investigation, its status and its duration.',
+        'The header shows the name of the investigation, its status and its duration.',
     },
     {
       anchor: 'investigation-toolbar',
@@ -425,7 +460,7 @@ export const HUNTS_TOUR: Tour = {
       body:
         'Decide on a lead on the Leads tab, and start or read a hunt on the Hunts tab. ' +
         'Open the Analytics tab to read what each analytic found and to approve, reject or change it. ' +
-        'The first visit to each tab starts the tour of that tab.',
+        'The Help menu opens the tour of the tab on screen.',
     },
     {
       anchor: 'hunts-leads',
@@ -753,7 +788,7 @@ export const HOST_TOUR: Tour = {
       body:
         'These panels show the peers, the connection volume and the users of this machine. ' +
         'A dashed line on the volume chart marks the time of a departure from the baseline. ' +
-        'The 24h and 7d buttons at the top of the page set the window.',
+        'The time filter at the top of the page sets the window: 24 hours, 7 days, 30 days or a custom window.',
     },
     {
       anchor: 'host-facts',
@@ -970,10 +1005,10 @@ export const BACKTEST_TOUR: Tour = {
     },
     {
       anchor: 'backtest-runs',
-      title: 'Past runs',
+      title: 'Past backtests',
       body:
         'This list shows the stored backtests, newest first. ' +
-        'Press Open to read the report of an earlier run.',
+        'Select a row to read the report of an earlier backtest.',
     },
     {
       anchor: 'backtest-figures',

@@ -146,7 +146,7 @@ network_subnet(){ "${DOCKER[@]}" network inspect "$1" -f '{{(index .IPAM.Config 
 POLL=${TLS_PROXY_POLL_S:-3}
 TRIES=40
 
-health_code(){ curl -sk -m 5 "$@" -o /dev/null -w '%{http_code}' 2>/dev/null || echo 000; }
+health_code(){ local c; c=$(curl -sk -m 5 "$@" -o /dev/null -w '%{http_code}' 2>/dev/null) || true; printf '%s' "${c:-000}"; }
 
 # ── domain and source ─────────────────────────────────────────────────────────
 valid_domain(){
@@ -344,7 +344,7 @@ cmd_enable(){
   # served chain ends at the root the operator gave.
   if [[ $src == acme ]]; then
     code=$(curl -s -m 5 --cacert "$ACME_ROOT_FILE" --resolve "${domain}:443:127.0.0.1" \
-      "https://${domain}/healthz" -o /dev/null -w '%{http_code}' 2>/dev/null || echo 000)
+      "https://${domain}/healthz" -o /dev/null -w '%{http_code}' 2>/dev/null) || code=${code:-000}
     if [[ $code == 200 ]]; then ok "Chain check: the certificate for ${domain} chains to ./${ACME_ROOT_FILE}."
     else warn "Chain check failed: the served certificate does not chain to ./${ACME_ROOT_FILE}. Read: docker compose logs caddy"; fi
     info "Caddy renews the certificate from ${acme_url}. Clients need the same root in their trust store."

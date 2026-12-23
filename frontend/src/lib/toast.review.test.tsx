@@ -1,8 +1,8 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { useEffect } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { ToastProvider, useToast } from './toast';
+import { TOAST_RESERVE_GAP_PX, ToastProvider, ToastReserve, useToast } from './toast';
 
 function Trigger({ opts }: { opts: Parameters<ReturnType<typeof useToast>['toast']>[0] }) {
   const { toast } = useToast();
@@ -66,6 +66,25 @@ describe('toast placement (design system 2026-12-05, queue-2)', () => {
     expect(region.className).toContain('right-4');
     expect(region.className).toContain('w-[360px]');
     expect(region.className).not.toContain('left-1/2');
+  });
+
+  // Review 2026-12-12, round 3: the button "Open Status" stood beside the
+  // text, so the text took about 175 px of the 360 px and a failed
+  // acknowledge wrapped to 11 lines. The action goes under the text.
+  it('puts the action under the text, so the text takes the full width', () => {
+    const onClick = vi.fn();
+    render(
+      <ToastProvider>
+        <Trigger opts={{ message: 'The acknowledge failed.', tone: 'danger', action: { label: 'Open Status', onClick } }} />
+      </ToastProvider>,
+    );
+    fireEvent.click(screen.getByText('go'));
+    const body = screen.getByTestId('toast-body');
+    expect(body).toHaveTextContent('The acknowledge failed.');
+    const action = within(body).getByRole('button', { name: 'Open Status' });
+    fireEvent.click(action);
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('The acknowledge failed.')).toBeNull();
   });
 
   it('is never stacked: a new toast replaces the old one', () => {
@@ -198,5 +217,61 @@ describe('toast surface (walk 2026-11-23, Q1)', () => {
     // NEGATIVE CONTROL: the tone stays, on the toast and in its icon.
     expect(toast.getAttribute('data-tone')).toBe('success');
     expect(toast.querySelector('.text-success')).not.toBeNull();
+  });
+});
+
+// Walk 2026-12-13, check 1d: the red toast of a failed escalation was 150 px
+// high and covered the row actions of two Alerts rows, at 1440 by 900 and at
+// 1280 by 720. A danger toast does not close by itself, so the actions stayed
+// hidden until the analyst closed it. While such a toast is on screen, the
+// shell now reserves a band of its height under the page, and the page ends
+// above the toast.
+describe('a toast that does not close by itself keeps clear of the page (walk 2026-12-13, 1d)', () => {
+  function Shell({ opts }: { opts: Parameters<ReturnType<typeof useToast>['toast']>[0] }) {
+    return (
+      <ToastProvider>
+        <div data-testid="column">
+          <main data-testid="page" />
+          <ToastReserve />
+        </div>
+        <Trigger opts={opts} />
+      </ToastProvider>
+    );
+  }
+
+  it('reserves a band of the height of the toast and its gaps, and frees it on dismiss', () => {
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(150);
+    try {
+      render(<Shell opts={{ message: 'The escalation of 4 alerts failed.', tone: 'danger' }} />);
+      const band = screen.getByTestId('toast-reserve');
+      expect(screen.getByTestId('page').nextElementSibling).toBe(band);
+      expect(band).not.toHaveAttribute('data-reserved');
+      expect(band.style.height).toBe('0px');
+      fireEvent.click(screen.getByText('go'));
+      expect(band).toHaveAttribute('data-reserved');
+      // 150 px of toast, 16 px under it and 8 px above it.
+      expect(band.style.height).toBe(`${150 + TOAST_RESERVE_GAP_PX}px`);
+      expect(TOAST_RESERVE_GAP_PX).toBe(24);
+      fireEvent.click(screen.getByLabelText('Dismiss notification'));
+      expect(band).not.toHaveAttribute('data-reserved');
+      expect(band.style.height).toBe('0px');
+    } finally {
+      height.mockRestore();
+    }
+  });
+
+  it('reserves no band for a toast that closes by itself', () => {
+    // NEGATIVE CONTROL: a success toast leaves after 6 s, and a band that
+    // came and went with it moved the end of the page each time.
+    render(<Shell opts={{ message: 'Acknowledged 3 alerts.', tone: 'success' }} />);
+    fireEvent.click(screen.getByText('go'));
+    expect(screen.getByRole('status')).toBeInTheDocument();
+    expect(screen.getByTestId('toast-reserve')).not.toHaveAttribute('data-reserved');
+  });
+
+  it('reserves a band for any toast that the caller keeps on screen', () => {
+    render(<Shell opts={{ message: 'The write did not return in 90 s.', tone: 'info', duration: 0 }} />);
+    fireEvent.click(screen.getByText('go'));
+    expect(screen.getByTestId('toast-reserve')).toHaveAttribute('data-reserved');
   });
 });

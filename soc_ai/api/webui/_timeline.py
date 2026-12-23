@@ -8,17 +8,22 @@ import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
-from typing import Any
+from datetime import datetime
+from typing import Any, Literal
+from urllib.parse import quote
 
 from pydantic import BaseModel
 
+from soc_ai.agent.evidence import is_refused_call
 from soc_ai.api.webui._campaign_link import InvestigationCampaignOut
 from soc_ai.api.webui._event_timeline import EventTimelineOut
 from soc_ai.config import Settings
 from soc_ai.event_time import WAVE_GAP_SECONDS, as_utc, context_documents, gap_words
 from soc_ai.secret_scrub import scrub_secrets
+from soc_ai.so_client import id_lookup
 from soc_ai.so_client.elastic import ElasticClient
-from soc_ai.so_client.fields import get_dotted
+from soc_ai.so_client.fields import get_dotted, names_the_shipper
+from soc_ai.store.investigations import FLOW_UNREAD
 from soc_ai.store.models import Investigation
 from soc_ai.webui import (
     timeline_labels,
@@ -63,6 +68,7 @@ _TL_GROUP = {
     # appended after the run finished. A consequence of the verdict, like the
     # auto-ack above — never an investigative tool call.
     "inherited_ack": "Decision",
+    "inherited_ack_hold": "Decision",
     # Proactive context budgeting happens during prefetch assembly.
     "context_trimmed": "Prefetch & pivots",
     # E4.2 memory recall happens while assembling the round-1 prompt (before
@@ -114,7 +120,14 @@ _TL_GROUP = {
 }
 # Write-action tools (ack/escalate/comment): their tool_call rows belong under
 # "Decision" too — they act on the verdict rather than investigate.
-_WRITE_TOOLS = {"t_ack_alert", "t_escalate_to_case", "t_add_case_comment"}
+_WRITE_TOOLS = {
+    "t_ack_alert",
+    "t_escalate_to_case",
+    "t_add_case_comment",
+    "ack_alert",
+    "escalate_to_case",
+    "add_case_comment",
+}
 _TL_SKIP = {
     "usage",
     "done",
@@ -305,20 +318,48 @@ def _unchecked_label(entry: dict[str, Any]) -> str:
     return "no blocklist loaded. soc-ai checked nothing"
 
 
-def _blocklist_unchecked(enrichments: Any) -> bool:
-    """True when an enrichment AFFIRMS that no blocklist feed answered it.
+_GAP_CAUSE = {
+    "no_feed": "soc-ai loaded no malware feed for {them}.",
+    "stale_feed": "The malware feed files are stale.",
+    "lookup_failed": "The lookup failed.",
+}
 
-    Tri-state on purpose: a record written before the field existed makes no
-    claim, so it renders as it always did. Only an explicit statement turns a
-    quiet "nothing flagged" into "nothing was checked".
 
-    Shape-tolerant, like everything else reading a stored payload here: a
-    partial enrichment can leave a list or a string where the map belongs, and
-    a timeline row must not 500 over it.
+def _feed_gap(records: list[Any], total: int, place: str = "") -> str:
+    """The sentences about the indicators that no malware feed answered, or an empty string.
+
+    ``records`` holds the enrichments, ``total`` counts the indicators that
+    the text around it names, and ``place`` says where they are. One unchecked
+    record made the note speak for all: "Enrichment flagged 1 of them as
+    malicious. soc-ai loaded no blocklist feed. It checked none of them
+    against intel." A mix of checked and unchecked records states its count.
+    A record that makes no claim (an older one) is not a gap, and it keeps the
+    note from the word "no indicator".
     """
-    if not isinstance(enrichments, dict):
-        return False
-    return any(isinstance(e, dict) and _reputation_unchecked(e) for e in enrichments.values())
+    claims = [e for e in records if isinstance(e, dict)]
+    unchecked = [e for e in claims if _reputation_unchecked(e)]
+    if not unchecked:
+        return ""
+    n = len(unchecked)
+    reasons = {str(e.get("not_checked_reason") or "no_feed") for e in unchecked}
+    # An internal address has no gap and no check, so it does not make a mix.
+    whole = n == sum(1 for e in claims if e.get("not_checked_reason") != "internal_address")
+    flagged = any(e.get("blocklist_hits") or e.get("misp_hits") for e in claims)
+    no_feed_at_all = reasons == {"no_feed"} and not any(e.get("feeds_checked") for e in unchecked)
+    if whole and not flagged and no_feed_at_all:
+        return (
+            f" soc-ai loaded no blocklist feed. It checked no indicator{place} "
+            "against threat intel."
+        )
+    if whole:
+        head = f" soc-ai checked no indicator{place} against a malware feed."
+    else:
+        head = (
+            f" soc-ai could not check {n} of the {_times(total, 'indicator', 'indicators')}"
+            f"{place} against a malware feed."
+        )
+    cause = _GAP_CAUSE.get(reasons.pop()) if len(reasons) == 1 else None
+    return head + (f" {cause.format(them='it' if n == 1 else 'them')}" if cause else "")
 
 
 def _flag_sources(enr: dict[str, Any]) -> list[str]:
@@ -376,6 +417,36 @@ def _graph_scope(
     return "external"
 
 
+_FILE_HASH_TYPES = frozenset({"md5", "sha1", "sha256", "sha512"})
+
+
+def _source_label(alert: dict[str, Any], src: str, inv: Investigation) -> str:
+    """The name of the source node: the host name of the alert, or the address.
+
+    On a Suricata or Zeek alert, ``host.name`` names the sensor that wrote the
+    document. The graph labelled the source node and its note with the sensor,
+    and drew the sensor as compromised on a true positive (review 2, A6). The
+    host name names the source only when it does not name the shipper.
+    """
+    name = alert.get("host_name")
+    if not isinstance(name, str) or not name.strip():
+        return src
+    host_ip = alert.get("host_ip")
+    source = {
+        "host": {"name": name, "ip": host_ip if isinstance(host_ip, list) else []},
+        "event": {
+            "dataset": alert.get("event_dataset"),
+            # A stored alert of an older release can lack the module. The kind
+            # of the investigation then names the sensor.
+            "module": alert.get("event_module") or getattr(inv, "kind", None),
+        },
+    }
+    # The flow ends stay out of the document on purpose. The flow end test of
+    # names_the_shipper rejects a name when the document does not tell the
+    # local end. An alert with no other sign of a sensor keeps its host name.
+    return src if names_the_shipper(source, name, src) else name
+
+
 def _entity_graph(
     alert: dict[str, Any], enrichments: dict[str, Any], inv: Investigation
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
@@ -386,9 +457,9 @@ def _entity_graph(
     flagged" at a glance instead of just drawing dots."""
     src = alert.get("source_ip") or inv.src_ip
     dst = alert.get("destination_ip") or inv.dest_ip
-    label = alert.get("host_name") or src
     if not src:
         return [], [], None
+    label = _source_label(alert, str(src), inv)
     src_enr = enrichments.get(str(src)) or {}
     src_internal = _endpoint_internal(src, enrichments)
     # A true positive marks an INTERNAL source compromised. An external source
@@ -410,12 +481,14 @@ def _entity_graph(
         src_node["flagged"] = True
         src_node["flagSources"] = src_flags
     nodes: list[dict[str, Any]] = [src_node]
-    peers: list[str] = []
-    if dst and dst != src:
-        peers.append(str(dst))
-    for ind in enrichments:
-        if str(ind) != str(src) and str(ind) not in peers:
-            peers.append(str(ind))
+    peers = [str(dst)] if dst and dst != src else []
+    # A file hash is no machine, so no host contacted it.
+    named = (
+        str(ind)
+        for ind, enr in enrichments.items()
+        if not (isinstance(enr, dict) and enr.get("indicator_type") in _FILE_HASH_TYPES)
+    )
+    peers.extend(ind for ind in named if ind not in (str(src), str(dst)))
     peers = peers[:5]
     edges: list[dict[str, Any]] = []
     flagged_names: list[str] = []
@@ -457,8 +530,8 @@ def _entity_graph(
     )
     # An unflagged node is not a cleared node when no feed was loaded. The node
     # shapes carry no third state, so the graph says it in words.
-    if _blocklist_unchecked(enrichments):
-        note += " soc-ai loaded no blocklist feed. It checked none of them against intel."
+    drawn = [enrichments.get(str(node["id"])) for node in nodes]
+    note += _feed_gap(drawn, len(nodes), " in this graph")
     return nodes, edges, note
 
 
@@ -491,6 +564,10 @@ _TOOL_NOUN = {
     "t_get_rule_content": "Rule content",
     "t_host_dossier": "Host dossier",
     "t_ack_alert": "Acknowledge",
+    # The model can ask for a write by the name of the recommended action.
+    "ack_alert": "Acknowledge",
+    "escalate_to_case": "Escalate to case",
+    "add_case_comment": "Case comment",
     "t_escalate_to_case": "Escalate to case",
     "t_add_case_comment": "Case comment",
     "final_result": "Verdict synthesis",
@@ -822,7 +899,13 @@ def _ste_tool_summary(tool_name: str, args: dict[str, Any], result: Any) -> str 
         return None
 
 
-def _tool_step(tool_name: str, args: dict[str, Any], result: Any) -> tuple[str, str]:
+# The outcome of a step whose run ended with no recorded result.
+NO_RESULT_RECORDED = "no result recorded"
+
+
+def _tool_step(
+    tool_name: str, args: dict[str, Any], result: Any, *, terminal: bool = False
+) -> tuple[str, str]:
     """Title carries the point (tool + a short outcome); detail (shown on expand)
     carries the FULL headline result first, then the query and any enrichment chips.
 
@@ -830,13 +913,25 @@ def _tool_step(tool_name: str, args: dict[str, Any], result: Any) -> tuple[str, 
     analyst reads the whole answer — never just the arguments (the old behaviour).
     """
     noun = _TOOL_NOUN.get(tool_name, _humanize_id(tool_name).capitalize())
-    outcome = _dossier_outcome(result) if tool_name == "t_host_dossier" else None
+    if result is None and terminal:
+        # The run ended, so no call of it runs.
+        return f"{noun}: {NO_RESULT_RECORDED}", f"query: {_compact(args)}" if args else (
+            "no arguments"
+        )
+    # soc-ai refused the call, so no tool ran. The expander states the reason.
+    refused = is_refused_call(result)
+    outcome = "refused" if refused else None
+    if tool_name == "t_host_dossier" and not refused:
+        outcome = _dossier_outcome(result)
     ste = _ste_tool_summary(tool_name, args, result)
     title = f"{noun}: {outcome or (_compact(ste) if ste else None) or _tool_outcome(result)}"
 
     lines: list[str] = []
     headline_key: str | None = None
-    if isinstance(result, dict) and result.get("error"):
+    if refused:
+        headline_key = "message"
+        lines.append(f"refused: {result.get('message') or 'soc-ai refused the call.'}")
+    elif isinstance(result, dict) and result.get("error"):
         # A failed call leads with the failure and its reason. The analytic
         # tool answers could_not_run with the analytic's own ``status`` beside
         # the error, so the generic headline below read "result: live" and the
@@ -881,6 +976,125 @@ def _tool_step(tool_name: str, args: dict[str, Any], result: Any) -> tuple[str, 
         if extra:
             lines.append(" · ".join(extra))
     return title, "\n".join(lines)
+
+
+# The rows of a tool result that a step sends to the page (review 1, F1). The
+# store keeps the result as the model saw it, at most 12 KiB, so the rows are
+# few. The bound keeps the payload of a page with many steps small.
+STEP_ROWS_BOUND = 50
+# The keys of a clamped result that describe the cut. They are no row data.
+_CLAMP_KEYS = frozenset({"truncated", "shown", "total", "note"})
+
+
+def _flat_fields(doc: Mapping[str, Any], prefix: str = "") -> dict[str, str]:
+    """A document as dotted field names and whole string values.
+
+    A value is never cut: the page wraps a long value. A list of plain values
+    joins with a comma. Any other list stays JSON. A secret in a value is
+    scrubbed, as the title and the detail of a step are.
+    """
+    out: dict[str, str] = {}
+    for key, value in doc.items():
+        name = f"{prefix}{key}"
+        if not isinstance(key, str) or key.startswith("__"):
+            continue
+        if isinstance(value, Mapping):
+            out.update(_flat_fields(value, f"{name}."))
+            continue
+        if value is None or value in ("", [], {}):
+            continue
+        if isinstance(value, list) and all(isinstance(v, (str, int, float, bool)) for v in value):
+            text = ", ".join(str(v) for v in value)
+        else:
+            text = _compact(value)
+        out[name] = scrub_secrets(text)
+    return out
+
+
+def _step_rows(tool_name: str, result: Any) -> tuple[list[StepRowOut], int | None] | None:
+    """The rows a tool returned to the model, and the count the tool found.
+
+    A list result is a list of rows (a Zeek pivot). An envelope keeps its rows
+    under ``hits``, ``items`` or ``rows`` (an event search). A raw event read
+    is one row. Other results, a failed call and an empty list give None.
+    """
+    if tool_name in _WRITE_TOOLS or result is None:
+        return None
+    found: int | None = None
+    docs: list[Any]
+    if isinstance(result, list):
+        docs = result
+    elif isinstance(result, dict):
+        if result.get("error") or result.get("prefetch_already_has_this"):
+            return None
+        inner = next(
+            (result[k] for k in ("hits", "items", "rows") if isinstance(result.get(k), list)),
+            None,
+        )
+        if inner is not None:
+            docs = inner
+            total = result.get("__total_items__")
+            if not isinstance(total, int):
+                total = result.get("total")
+            if isinstance(total, dict):
+                total = total.get("value")
+            found = total if isinstance(total, int) and not isinstance(total, bool) else None
+        elif tool_name == "t_get_event_raw":
+            docs = [{k: v for k, v in result.items() if k not in _CLAMP_KEYS}]
+        else:
+            return None
+    else:
+        return None
+    rows: list[StepRowOut] = []
+    for doc in docs:
+        if not isinstance(doc, dict):
+            continue
+        # A raw Elasticsearch hit carries its id beside its source.
+        source = doc.get("_source") if isinstance(doc.get("_source"), dict) else None
+        body = source if source is not None else doc
+        doc_id = doc.get("_id") if isinstance(doc.get("_id"), str) else None
+        fields = _flat_fields({k: v for k, v in body.items() if k not in ("_id", "_index")})
+        if fields:
+            rows.append(StepRowOut(id=doc_id, fields=fields))
+    if not rows:
+        return None
+    return rows, found
+
+
+def _step_evidence(tool_name: str, args: Any, result: Any, so_host: str | None) -> dict[str, Any]:
+    """The row fields and the Hunt link of a tool step (F1), as fields of
+    :class:`TimelineStepOut`."""
+    out: dict[str, Any] = {"huntUrl": _hunt_url(so_host, tool_name, args)}
+    found_rows = _step_rows(tool_name, result)
+    if found_rows is not None:
+        rows, found = found_rows
+        out["rows"] = rows[:STEP_ROWS_BOUND]
+        out["rowsSeen"] = len(rows)
+        out["rowsFound"] = found
+        out["rowsBound"] = STEP_ROWS_BOUND if len(rows) > STEP_ROWS_BOUND else None
+    return out
+
+
+def _hunt_url(so_host: str | None, tool_name: str, args: Any) -> str | None:
+    """The same query on the Hunt page of Security Onion, or None.
+
+    None when the settings name no grid address, or the tool has no query
+    that Hunt can read. The link carries the query and no time range, so Hunt
+    opens it on its own default range.
+    """
+    host = str(so_host or "").rstrip("/")
+    if not host or not isinstance(args, dict):
+        return None
+    query: str | None = None
+    if tool_name == "t_query_events_oql" and isinstance(args.get("query"), str):
+        query = args["query"].strip() or None
+    elif tool_name == "t_query_zeek_logs" and isinstance(args.get("community_id"), str):
+        query = f'network.community_id:"{args["community_id"]}"'
+    elif tool_name == "t_get_event_raw" and isinstance(args.get("event_id"), str):
+        query = f'_id:"{args["event_id"]}"'
+    if not query:
+        return None
+    return f"{host}/#/hunt?q={quote(query, safe='')}"
 
 
 _VERDICT_WORDS = {
@@ -948,8 +1162,12 @@ _AUTO_ACK_SKIP_REASON = {
     "below_threshold": "confidence below the threshold",
     "no_investigation": "the investigation retrieved nothing",
     "uncited": "no citation resolves",
+    "ioc_hit": "an indicator matched a blocklist or MISP",
+    "ioc_unread": "soc-ai could not read the blocklist and MISP results",
+    FLOW_UNREAD: "soc-ai could not read the records of the flow",
     "promoted_finding": "a promoted finding has no alert",
     "oracle_dissent": "the Oracle disagreed without evidence",
+    "oracle_other_verdict": "the Oracle gave another verdict",
     "analyst_verdict": "an analyst set a different verdict",
     "analyst_verdict_unknown": "soc-ai could not read the analyst verdict",
     "earlier_true_positive": "an earlier investigation gave a true positive",
@@ -959,6 +1177,8 @@ _AUTO_ACK_SKIP_REASON = {
 
 def _auto_ack_skip_reason(p: dict[str, Any]) -> str:
     reason = str(p.get("reason") or "")
+    if reason == "ioc_unread" and p.get("cause") == FLOW_UNREAD:
+        reason = FLOW_UNREAD
     return _AUTO_ACK_SKIP_REASON.get(reason, reason.replace("_", " ") or "no reason recorded")
 
 
@@ -1100,8 +1320,10 @@ def _citation_detail(p: dict[str, Any]) -> str:
     """The citation check: the count, the coverage as a percent, each citation.
 
     The step used to say "5/5 citations valid. Coverage is 1.0." and list none
-    of them (P3). A ratio printed raw read 0.8333333333333334 (RL13).
+    of them (P3). A ratio printed raw read 0.8333333333333334 (RL13). A repeated
+    citation counts once, as in the cited evidence of the page (final review F9).
     """
+    p = timeline_labels.distinct_citation_check(p)
     c = p.get("counts") or {}
     valid, total, cov = c.get("valid", "?"), p.get("total", "?"), p.get("coverage_ratio")
     if p.get("vacuous") or total == 0:
@@ -1175,6 +1397,8 @@ def _special_step(kind: str, p: dict[str, Any]) -> tuple[str, str] | None:
             f"Auto-acknowledge skipped: {reason}",
             f"soc-ai did not acknowledge the alert. The reason is {reason}.",
         )
+    if kind == "inherited_ack_hold":
+        return timeline_labels.title_for(kind, p), _inherited_hold_detail(p)
     if kind == "host_dossier":
         raw_hosts = p.get("hosts")
         n = len(raw_hosts) if isinstance(raw_hosts, dict) else 0
@@ -1185,6 +1409,36 @@ def _special_step(kind: str, p: dict[str, Any]) -> tuple[str, str] | None:
     if kind == "earlier_verdicts":
         return timeline_labels.title_for(kind, p), _earlier_verdicts_detail(p)
     return None
+
+
+# The alerts that the step of a hold names. The title states the count.
+_HELD_ALERTS_NAMED = 5
+
+
+def _inherited_hold_detail(p: dict[str, Any]) -> str:
+    """The cause of the hold, its indicators and the first alerts that it keeps open."""
+    from soc_ai.store.investigations import HeldInheritedAlert  # noqa: PLC0415 - lazy
+    from soc_ai.webui.rule_decisions import held_alerts_sentence  # noqa: PLC0415 - cycle
+
+    entries = [e for e in p.get("alerts") or [] if isinstance(e, dict) and e.get("alert_id")]
+    if not entries:
+        return ""
+    sentence = held_alerts_sentence(
+        [
+            HeldInheritedAlert(
+                alert_es_id=str(e["alert_id"]),
+                reason=str(p.get("reason") or ""),
+                indicators=tuple(str(i) for i in e.get("indicators") or []),
+                cause=_str_or_none(p.get("cause")),
+                more=bool(p.get("more")),
+            )
+            for e in entries
+        ]
+    )
+    named = [str(e["alert_id"]) for e in entries[:_HELD_ALERTS_NAMED]]
+    rest = len(entries) - len(named)
+    more = f" and {rest} more" if rest else ""
+    return f"{sentence} {'Alert' if len(entries) == 1 else 'Alerts'}: {', '.join(named)}{more}."
 
 
 def _earlier_verdicts_detail(p: dict[str, Any]) -> str:
@@ -1224,11 +1478,7 @@ def _detail_for(kind: str, p: dict[str, Any] | None, result: Any = None) -> str:
                 f"soc-ai enriched {_times(n_enr, 'indicator', 'indicators')}."
             )
         # "Enriched N indicators" reads as N reputation checks. Say when it was not.
-        gap = (
-            " soc-ai loaded no blocklist feed. It checked no indicator against threat intel."
-            if isinstance(enr, dict) and _blocklist_unchecked(enr)
-            else ""
-        )
+        gap = _feed_gap(list(enr.values()), n_enr) if isinstance(enr, dict) else ""
         # One fact per sentence, and a count with its own plural (V1-A5).
         types = (
             f" The host shows {_times(len(prof), 'alert type', 'alert types')} in the window."
@@ -1391,7 +1641,9 @@ class RecommendedActionOut(BaseModel):
     # retrieved, or a report that cites nothing that resolves) — from the
     # persisted auto_ack_skipped event. None when auto-ack simply doesn't
     # apply. Two identical-looking ack cards behaving differently with no
-    # explanation was a dogfood trust finding (2026-07-15).
+    # explanation was a dogfood trust finding (2026-07-15). A pending escalate:
+    # the case of an earlier escalate that got no answer from Security Onion
+    # (soc_ai.webui.no_answer.claim_note).
     pendingNote: str | None = None
     # Who or what carried the action out, and when (dogfood 2026-10-06, S3).
     # "auto-ack" for the unattended ack, else the caller the execute route
@@ -1542,6 +1794,15 @@ class WaitingActionOut(BaseModel):
     retry: bool = False
 
 
+class StepRowOut(BaseModel):
+    """One row that a tool returned to the model (F1)."""
+
+    # The document id when the tool kept it. The page opens the document.
+    id: str | None = None
+    # Dotted field name to the whole value, in the order of the tool result.
+    fields: dict[str, str]
+
+
 class TimelineStepOut(BaseModel):
     id: str
     group: str
@@ -1551,6 +1812,19 @@ class TimelineStepOut(BaseModel):
     # The tool of a tool call step, such as ``t_prevalence``. The page scrolls
     # a tool citation of the report to this step (K1). None on other steps.
     tool: str | None = None
+    # The rows that the tool returned to the model, at most STEP_ROWS_BOUND
+    # (F1). None when the result holds no rows.
+    rows: list[StepRowOut] | None = None
+    # The count of rows that the model saw. Above len(rows) when the bound cut.
+    rowsSeen: int | None = None
+    # The count of records that the tool found, when the tool states it. It
+    # is above rowsSeen when the tool or the size cap gave the model fewer.
+    rowsFound: int | None = None
+    # STEP_ROWS_BOUND when the bound cut the rows, else None.
+    rowsBound: int | None = None
+    # The same query on the Hunt page of Security Onion, when the settings
+    # name the grid address.
+    huntUrl: str | None = None
 
 
 # Assistant-message ``meta["kind"]`` values that render as a CARD with a control
@@ -1560,6 +1834,48 @@ class TimelineStepOut(BaseModel):
 # (hunt_proposal, from the Dashboard chat) serialized with kind/messageId/
 # proposal all None and the analyst never saw the control.
 PROPOSAL_KINDS = frozenset({"verdict_proposal", "hunt_proposal"})
+
+# The meta key of the chat action cards of an answer
+# (soc_ai.webui.chat_actions.propose.apply_action_proposal_meta). It is read
+# for every kind of message, beside a verdict or a hunt proposal, so a verdict
+# card and an action card can share one answer.
+ACTION_PROPOSALS_KEY = "action_proposals"
+# The most cards one answer carries (plan decision 15).
+ACTION_REFS_MAX = 3
+
+
+def action_refs(meta: dict[str, Any], caller: str | None) -> list[dict[str, Any]] | None:
+    """The chat action cards of one answer, for one reader.
+
+    Each entry is ``{"id": proposal_id}``. The entry also holds ``token`` when
+    ``caller`` is the operator who asked: a card is personal, and another
+    reader of a shared thread gets no token. ``caller`` is the actor name of
+    the request (``identify_caller``). None gives no token to anyone.
+    """
+    from soc_ai.store.action_proposals import owner_key  # noqa: PLC0415 - lazy
+
+    raw = meta.get(ACTION_PROPOSALS_KEY) if isinstance(meta, dict) else None
+    if not isinstance(raw, list) or not raw:
+        return None
+    out: list[dict[str, Any]] = []
+    for entry in raw[:ACTION_REFS_MAX]:
+        if not isinstance(entry, dict):
+            continue
+        proposal_id = entry.get("id")
+        if not isinstance(proposal_id, int) or isinstance(proposal_id, bool):
+            continue
+        ref: dict[str, Any] = {"id": proposal_id}
+        by, token = entry.get("by"), entry.get("token")
+        if (
+            caller is not None
+            and isinstance(by, str)
+            and by
+            and isinstance(token, str)
+            and owner_key(caller) == owner_key(by)
+        ):
+            ref["token"] = token
+        out.append(ref)
+    return out or None
 
 
 class ChatMessageOut(BaseModel):
@@ -1573,6 +1889,44 @@ class ChatMessageOut(BaseModel):
     token: str | None = None
     applied: bool | None = None
     proposal: dict[str, Any] | None = None
+    # The chat action cards of the answer: ``[{id, token?}]``. ``token`` only
+    # for the operator who asked. See :func:`action_refs`.
+    actions: list[dict[str, Any]] | None = None
+    # The console link of the last list that the answer read, a path of the
+    # console only. See :func:`console_href_of`.
+    consoleHref: str | None = None
+    # The verdict card (soc_ai.api.webui._verdict_card). ``warning`` holds the
+    # sentences that the server built from the store before the press, and
+    # ``verdictState`` the key of that read, which the press sends back. The
+    # investigation chat sets both on an open card that passed the gate.
+    warning: list[str] | None = None
+    verdictState: str | None = None
+    # The press and the Undo of an applied card. ``undoToken`` only for the
+    # operator who pressed and for an admin, and only before the undo.
+    appliedBy: str | None = None
+    appliedAt: str | None = None
+    undoToken: str | None = None
+    undoneBy: str | None = None
+    undoneAt: str | None = None
+
+
+# The longest console link of a chat answer.
+CONSOLE_HREF_MAX = 2000
+
+
+def console_href_of(meta: dict[str, Any]) -> str | None:
+    """The console link of a chat answer, or None. Only a path of the console passes.
+
+    The turn engine writes it from the last list read (dogfood 2026-12-15,
+    F3). A link to another host, a scheme or a backslash never reaches the
+    wire.
+    """
+    href = meta.get("console_href") if isinstance(meta, dict) else None
+    if not isinstance(href, str) or not href.startswith("/") or href.startswith("//"):
+        return None
+    if "\\" in href or len(href) > CONSOLE_HREF_MAX:
+        return None
+    return href
 
 
 class VerdictChangeOut(BaseModel):
@@ -1605,6 +1959,87 @@ class ImpactChangeOut(BaseModel):
     reason: str = ""
     # The evidence the guard looked for and did not find.
     missing: list[str] = []
+
+
+# Each check that held a verdict, in the words of the analyst, by the kind of
+# the event that the check writes when it fires (review 1, D5). A check writes
+# an event only when it changes the verdict or the confidence.
+_HELD_CHECK_WORDS: dict[str, str] = {
+    "evidence_gate_downgrade": "The evidence check lowered the verdict.",
+    "verdict_floor_rewrite": "The citation check lowered the verdict.",
+    "unsupported_decisive_value_downgrade": "The value check lowered the verdict.",
+    "ungrounded_host_anchored_tp_downgrade": "The host check lowered the verdict.",
+    "malware_rule_name_ungrounded_downgrade": "The rule name check lowered the verdict.",
+    "icmp_solicited_downgrade": "The ICMP check lowered the verdict.",
+    "decoy_benign_verdict_refused": "The decoy check refused the false positive.",
+    "no_baseline_verdict_refused": "The baseline check refused the false positive.",
+    "session_verdict_conflict": "The session check held the verdict at needs more info.",
+    "fast_path_evidence_guard": "The quick path check held the verdict.",
+    "fast_path_verdict_cap": "The quick path check capped the verdict.",
+    "citation_cap": "The citation check lowered the confidence.",
+    "coverage_cap": "The coverage check lowered the confidence.",
+    "template_ceiling": "The pattern check capped the confidence.",
+}
+
+
+def _tool_returned_data(result: Any) -> bool:
+    """True when a stored tool result holds data: no error and not empty."""
+    if result in (None, "", [], {}):
+        return False
+    return not (
+        isinstance(result, dict)
+        and (result.get("error") or result.get("prefetch_already_has_this"))
+    )
+
+
+def _gate_summary_out(report: dict[str, Any], events: list[Any], verdict: str | None) -> str | None:
+    """One summary of the evidence checks of the verdict, in analyst words (D5).
+
+    The checks that held the verdict come from their events. The evidence
+    check and the citation check pass with no event, so the summary states
+    their basis: the tool calls that returned data and the citations that
+    resolved. None for a run with no verdict, an analyst verdict and a
+    pipeline error, where no check of the model stands.
+    """
+    # A pipeline error stores its marker under ``resolution`` too.
+    if not verdict or report.get("resolution"):
+        return None
+    kinds = {e.kind for e in events}
+    held = [words for kind, words in _HELD_CHECK_WORDS.items() if kind in kinds]
+    passed: list[str] = []
+    if verdict in ("true_positive", "false_positive") and "evidence_gate_downgrade" not in kinds:
+        with_data = sum(
+            1
+            for e in events
+            if e.kind in ("tool_result", "targeted_tool_result")
+            and (e.payload or {}).get("tool_name") != "final_result"
+            and _tool_returned_data((e.payload or {}).get("result"))
+        )
+        passed.append(
+            f"The verdict passed the evidence check: {with_data} tool "
+            f"{'call' if with_data == 1 else 'calls'} returned data."
+            if with_data
+            else "The verdict passed the evidence check."
+        )
+    validation = next((e.payload or {} for e in events if e.kind == "citation_validation"), None)
+    if validation is not None and "verdict_floor_rewrite" not in kinds:
+        counts = validation.get("counts") or {}
+        valid, total = counts.get("valid"), validation.get("total")
+        # The page lists each distinct citation once (``_citations_out``).
+        # The check counted a repeated citation each time, and the summary
+        # said "9 of 11" beside "9 valid, 1 not resolved" (final review F9).
+        checked = [c.resolved for c in _citations_out(report, events) if c.resolved is not None]
+        if checked:
+            valid, total = sum(1 for r in checked if r), len(checked)
+        if isinstance(valid, int) and isinstance(total, int) and total > 0:
+            subject = "It" if passed else "The verdict"
+            passed.append(
+                f"{subject} passed the citation check: {valid} of {total} citations resolved."
+            )
+    if not passed and not held:
+        return None
+    tail = held or ["No check changed the verdict or the confidence."]
+    return " ".join([*passed, *tail])
 
 
 def _impact_change_out(report: dict[str, Any], verdict: str | None) -> ImpactChangeOut | None:
@@ -1995,6 +2430,85 @@ def _verdict_change_of(report: dict[str, Any], events: list[Any]) -> dict[str, A
     return change
 
 
+# A question about who or what a machine is (B2). The model asks it when its
+# own host tool found nothing, while the Hosts data of soc-ai names the machine.
+_HOST_IDENTITY_Q = re.compile(
+    r"\b(host ?names?|operating system|os|role|identity|identify|device type"
+    r"|what (?:is|was) the (?:actual |real )?(?:host|machine|device)"
+    r"|which (?:host|machine|device))\b",
+    re.IGNORECASE,
+)
+_ADDRESS_IN_TEXT = re.compile(r"(?<![\w.:])(\d{1,3}(?:\.\d{1,3}){3})(?![\w.])")
+
+
+def open_question_notes(questions: Sequence[str], labels: Mapping[str, Any]) -> list[str | None]:
+    """A note for each open question that the page answers, else None (B2).
+
+    A question about the identity of an address that the Hosts data names now
+    gets the name and the role. The question stays: the model asked it, and
+    the note states what soc-ai knows at the time of the read. ``labels`` maps
+    a value to a :class:`soc_ai.store.first_line.HostLabel`.
+    """
+    notes: list[str | None] = []
+    for question in questions:
+        note: str | None = None
+        if _HOST_IDENTITY_Q.search(question):
+            for address in _ADDRESS_IN_TEXT.findall(question):
+                label = labels.get(address)
+                name = getattr(label, "name", None)
+                if not name or name == address:
+                    continue
+                role = getattr(label, "role", None)
+                article = "an" if role and role[0].lower() in "aeiou" else "a"
+                tail = f", {article} {role}" if role else ""
+                note = f"soc-ai now names {address} as {name}{tail}."
+                break
+        notes.append(note)
+    return notes
+
+
+# A model sentence that says no question is open (final review F10). The demo
+# DNS TXT report listed "No open questions ..." as its one open question, and
+# the page offered "Investigate again with these questions" for it.
+# The rule keeps a line by default. It drops a line only when the whole line is the
+# statement, because the text after a clear start can name a gap in any wording: "No open
+# questions about the source; the process on ws-01 could not be determined."
+# The marks that a model puts around a list line: a bullet, a dash or markdown.
+_LINE_MARKS = re.compile(r"^[\W_]+|[\W_]+$")
+_NO_OPEN_QUESTION = (
+    r"(?:(?:there (?:is|are|were) (?:currently |now )?)?"
+    r"no (?:(?:open|further|remaining|outstanding|residual) )+questions?"
+    r"|none|n/?a)"
+)
+# A short scope after the start. The nouns are a closed list, so a scope cannot hold a gap.
+_QUESTION_SCOPE = (
+    r"(?: (?:remains?|remaining|outstanding|identified|left))?"
+    r"(?: at this (?:time|point|stage)"
+    r"| (?:about|on|for|in|from) (?:this|the) "
+    r"(?:alert|event|source|destination|verdict|case|investigation))?"
+)
+# The statements that can follow the start: each one says that the case is settled.
+_SETTLED_STATEMENT = (
+    r"(?:(?:the |this )?verdict is (?:settled|clear|final|well supported)"
+    r"|(?:the )?(?:available )?evidence is (?:sufficient|conclusive|complete)"
+    r"(?: (?:for (?:this|the|a) verdict"
+    r"|to (?:support|settle|reach) (?:this|the|a) verdict"
+    r"|to (?:call|close|mark) (?:this|it|the alert)(?: as)?(?: an?)?"
+    r" (?:false positive|true positive|benign)))?)"
+)
+_SAYS_NO_QUESTION = re.compile(
+    rf"{_NO_OPEN_QUESTION}{_QUESTION_SCOPE}"
+    rf"(?:\s*[.;:,\u2013\u2014-]+\s*{_SETTLED_STATEMENT})*",
+    re.IGNORECASE,
+)
+
+
+def _says_no_question(text: str) -> bool:
+    """True when the whole of a model line says that no question is open."""
+    line = _LINE_MARKS.sub("", text.replace("*", ""))
+    return "?" not in text and _SAYS_NO_QUESTION.fullmatch(line) is not None
+
+
 def _open_questions_out(report: dict[str, Any], events: list[Any]) -> list[str]:
     """The gaps the run could not close.
 
@@ -2007,12 +2521,15 @@ def _open_questions_out(report: dict[str, Any], events: list[Any]) -> list[str]:
     The evidence that a gate found missing comes first (B2). The card showed
     one bullet for a lowered verdict, the sentence that states the change, and
     it asked no question.
+
+    A line that only says no question is open is dropped (:func:`_says_no_question`).
     """
 
     def _clean(raw: Any) -> list[str]:
         if not isinstance(raw, list):
             return []
-        return [str(q).strip() for q in raw if isinstance(q, str) and q.strip()]
+        out = [str(q).strip() for q in raw if isinstance(q, str) and q.strip()]
+        return [q for q in out if not _says_no_question(q)]
 
     change = _verdict_change_of(report, events)
     missing = _clean((change or {}).get("missing"))
@@ -2212,6 +2729,10 @@ class InvestigationOut(BaseModel):
     # alert (``host_risk_window_hours``). The panel states it (R2-D21).
     hostContextWindowHours: int | None = None
     openQuestions: list[str] = []
+    # One entry for each open question: what the page knows that answers it,
+    # else None (B2). A question about the identity of a machine that the
+    # Hosts data names gets the name and the role.
+    openQuestionNotes: list[str | None] = []
     # The report's citations, each with what it names. The page links an `id`
     # citation to its event (P3). Built by `_citations_out`.
     citations: list[CitationOut] = []
@@ -2235,6 +2756,10 @@ class InvestigationOut(BaseModel):
     # The change of the impact guard: the model said ``succeeded`` and the
     # report cites no record that shows the effect. None on every other run.
     impactChange: ImpactChangeOut | None = None
+    # One summary of the evidence checks: which checks the verdict passed,
+    # with their basis, and which checks held it (D5). None when no check of
+    # the model stands.
+    gateSummary: str | None = None
     # The first line of the run, built by the server: the verdict, the impact
     # of a true positive, and the source and the target with the name and the
     # role that the Hosts data holds. A row of an older release gets the line
@@ -2320,6 +2845,13 @@ class InvestigationOut(BaseModel):
     # offers no settled bar and no escalate from the chat on such a run
     # (V3-N2). None when the run has an alert to act on.
     writeBlockedReason: str | None = None
+    # Why soc-ai left the alert of this run to a person: the sentence of a
+    # pending acknowledge (:func:`_ack_pending_note`). A run with no
+    # recommended action has no card that states it, so the bar "No automatic
+    # action" reads it here. When Security Onion shows the alert as
+    # acknowledged, or no guard held it, the sentence names the alerts that
+    # inherit the verdict and that soc-ai leaves open. None with neither.
+    ackHold: str | None = None
     # "finding" or "lead" when a promotion landed this run, else None: the
     # answer of :func:`soc_ai.api.webui.action_rules.promoted_kind`, the one
     # the action rule reads. The console read ``kind`` on its own and could
@@ -2399,6 +2931,12 @@ class InvestigationOut(BaseModel):
     # waits again when the mark goes. The page offers "Put back in Needs you"
     # by this field.
     canUndoHandled: bool = False
+    # The label of the row step of Needs you when the investigation waits
+    # there with no waiting action and no "Mark as handled"
+    # (routes_meta.waits_no_action_step), for example "Dismiss the
+    # recommended action". Null when it does not wait that way. The page
+    # keeps the blocked cards open by this field and states the wait (R2C-02).
+    waitsNoActionStep: str | None = None
     # The rule decision that waits for this investigation (round 3, RS6):
     # null, or the page of its rule, the count of the open false positives of
     # the rule and the group of this one, when this investigation is an open
@@ -2470,21 +3008,41 @@ def _acked_probe_timeout_s(settings: Settings) -> float:
 
 
 async def _alert_currently_acked(
-    elastic: ElasticClient, settings: Settings, alert_es_id: str | None
+    elastic: ElasticClient,
+    settings: Settings,
+    alert_es_id: str | None,
+    *,
+    at: datetime | None = None,
 ) -> bool:
     """``True`` when the grid says the alert is acknowledged. See :func:`_alert_ack_state`."""
-    return await _alert_ack_state(elastic, settings, alert_es_id) is True
+    return await _alert_ack_state(elastic, settings, alert_es_id, at=at) is True
+
+
+# The answer of :func:`_alert_ack_state` for an alert that the grid no longer
+# holds (range, 2026-12-21, ACK2-1).
+ALERT_GONE_STATE: Literal["gone"] = "gone"
 
 
 async def _alert_ack_state(
-    elastic: ElasticClient, settings: Settings, alert_es_id: str | None
-) -> bool | None:
+    elastic: ElasticClient,
+    settings: Settings,
+    alert_es_id: str | None,
+    *,
+    at: datetime | None = None,
+) -> bool | None | Literal["gone"]:
     """Live ``event.acknowledged`` state of one alert in the SO index.
 
     ``True`` or ``False`` when the grid answered, ``None`` when it did not
-    (no id, no hit, an error, the time budget). The investigation page needs
-    the third answer: an ack the grid does not show must not read as
-    executed, but a grid that did not answer proves nothing either way.
+    (no id, an error, a partial answer, the time budget). The investigation
+    page needs the third answer: an ack the grid does not show must not read
+    as executed, but a grid that did not answer proves nothing either way.
+
+    :data:`ALERT_GONE_STATE` when the grid no longer holds the alert: the
+    store knows the time of the alert, the read asks for a complete answer,
+    and the windows around that time hold no such document. With no known
+    time a miss stays ``None``. The range, 2026-12-21: the console offered an
+    acknowledge for alerts that the retention of the grid had removed, and a
+    press sent the write of 365 days (ACK2-1).
 
     Same ``ids`` lookup shape as :func:`resolve_alert_for_hunt`, reading the
     same ``event.acknowledged`` field the alerts list aggregates on
@@ -2499,19 +3057,26 @@ async def _alert_ack_state(
     let alone the ES client's ~90 s retry budget — on a signal we are already
     willing to do without. Wrong-direction risk is nil: guessing "not acked"
     only re-offers an idempotent ack.
+
+    ``at`` is the known event time of the alert. The lookup searches a window
+    around it (:mod:`soc_ai.so_client.id_lookup`), and with no time it
+    searches every shard.
     """
     if not alert_es_id:
         return None
     try:
         async with asyncio.timeout(_acked_probe_timeout_s(settings)):
-            lookup = await elastic.search(
+            lookup = await id_lookup.find_ids(
+                elastic,
                 settings.events_index_pattern,
-                {"ids": {"values": [alert_es_id]}},
-                size=1,
+                [alert_es_id],
+                times=at,
                 source=["event.acknowledged"],
+                # A miss says "gone" only on a complete answer.
+                require_complete=at is not None,
             )
         if not lookup.hits:
-            return None
+            return ALERT_GONE_STATE if at is not None else None
         source = lookup.hits[0].get("_source", {})
         return bool(get_dotted(source, "event.acknowledged"))
     except Exception:  # never break the detail page on an acked-state probe
@@ -2551,13 +3116,40 @@ def _executed_actions(events: list[Any]) -> dict[str, dict[str, Any]]:
     (and thus re-indexes) recommended_actions (F04). Legacy markers written before
     ``action_key`` existed are keyed by position as ``#idx:<n>`` so a reload still
     reads them as applied.
+
+    A group ack that left alerts of the rule open (``rest``) is no execution
+    of the action: the card stays pending, and a second press takes the next
+    alerts (review 3, Q16b). :func:`_rest_receipts` reads those receipts.
     """
+    return _receipts_by_action(events, rest=False)
+
+
+def _rest_receipts(events: list[Any]) -> dict[str, dict[str, Any]]:
+    """action-identity -> the newest receipt of a group ack that left alerts open."""
+    return _receipts_by_action(events, rest=True)
+
+
+def _with_rest_note(
+    rest: dict[str, dict[str, Any]], action: dict[str, Any], index: int, note: str | None
+) -> str | None:
+    """The pending note of an ack, after the detail of an earlier press that took a part.
+
+    The card stays pending and states what that press did (review 3, Q16b).
+    """
+    rest_p = rest.get(_action_identity(action)) or rest.get(f"#idx:{index}")
+    if rest_p is None:
+        return note
+    return " ".join(x for x in (_str_or_none(rest_p.get("detail")), note) if x) or None
+
+
+def _receipts_by_action(events: list[Any], *, rest: bool) -> dict[str, dict[str, Any]]:
+    """The successful receipts by action identity, with or without ``rest``."""
     out: dict[str, dict[str, Any]] = {}
     for e in events:
         if e.kind != "action_executed":
             continue
         p = e.payload or {}
-        if not p.get("success"):
+        if not p.get("success") or bool(p.get("rest")) != rest:
             continue
         key = p.get("action_key")
         if not isinstance(key, str) or not key:
@@ -2639,9 +3231,14 @@ def _ack_pending_note(
             )
         elif p.get("reason") == "oracle_dissent":
             ack_pending_note = (
-                "Auto-ack is on. The Oracle answered another verdict and cited no "
+                "Auto-ack is on. The Oracle gave another verdict and cited no "
                 "evidence that resolves. The local verdict stands. A person must "
                 "acknowledge it."
+            )
+        elif p.get("reason") == "oracle_other_verdict":
+            ack_pending_note = (
+                "Auto-ack is on. The Oracle gave a verdict that is not a false "
+                "positive. A person must acknowledge it."
             )
         elif p.get("reason") == "uncited":
             # Both shapes read the same way to an analyst — the verdict names
@@ -2650,6 +3247,21 @@ def _ack_pending_note(
             ack_pending_note = (
                 "Auto-ack is on. The report cites no evidence that resolves to "
                 "anything this investigation retrieved. A person must acknowledge it."
+            )
+        elif p.get("reason") == "ioc_hit":
+            ack_pending_note = (
+                "Auto-ack is on. An indicator of this alert matched a blocklist or a "
+                "MISP event. Examine the hit before you acknowledge the alert."
+            )
+        elif p.get("reason") == "ioc_unread" and p.get("cause") == FLOW_UNREAD:
+            ack_pending_note = (
+                "Auto-ack is on. soc-ai could not read the records of the flow of this "
+                "alert. Investigate the alert again. A person can also acknowledge it."
+            )
+        elif p.get("reason") == "ioc_unread":
+            ack_pending_note = (
+                "Auto-ack is on. soc-ai could not read the blocklist and MISP results "
+                "of this alert. A person must acknowledge it."
             )
         break
     return ack_pending_note
@@ -2720,6 +3332,11 @@ def _dismissals(events: list[Any]) -> dict[str, dict[str, Any]]:
     return out
 
 
+def standing_dismissals(events: list[Any]) -> list[dict[str, Any]]:
+    """The payload of each dismissal that no undo ended, as :func:`_dismissals` keeps it."""
+    return list(_dismissals(events).values())
+
+
 def action_tool_names(events: Sequence[Any], report: dict[str, Any]) -> list[str]:
     """The tool name of each action :func:`_build_actions` returns, in its order.
 
@@ -2785,6 +3402,7 @@ def _build_actions(
     ]
     auto_acked = bool(auto_acks)
     executed = _executed_actions(events)
+    rest = _rest_receipts(events)
     dismissed = _dismissals(events)
     case_unknown = _escalate_done_with_no_case(executed)
 
@@ -2848,6 +3466,8 @@ def _build_actions(
             # Closed with the reason, and no write button.
             applied, note = True, COMMENT_CASE_UNKNOWN
         pending_note = ack_pending_note if tn == "ack_alert" and not applied else None
+        if tn == "ack_alert" and not applied:
+            pending_note = _with_rest_note(rest, a, i, pending_note)
         if tn == "ack_alert" and applied and alert_unacked:
             # The record says done and the grid says not done. The card follows
             # the grid, and names the earlier write so nothing is hidden.
@@ -3041,9 +3661,16 @@ def _oracle_no_answer(kind: str, payload: dict[str, Any]) -> str:
     return f"{phrase[0].upper()}{phrase[1:]}."
 
 
-def _build_timeline(events: list[Any]) -> tuple[list[TimelineStepOut], int, int, bool]:
+def _build_timeline(
+    events: list[Any], so_host: str | None = None, *, terminal: bool = False
+) -> tuple[list[TimelineStepOut], int, int, bool]:
     """Build the analyst timeline (what + details + outcome per step) and the
-    tool-call / pivot counts. tool_result events are merged into their tool_call."""
+    tool-call / pivot counts. tool_result events are merged into their tool_call.
+
+    ``so_host`` is the grid address of the settings. A step of a query then
+    links to the same query on the Hunt page of Security Onion (F1).
+    ``terminal`` is True for an investigation that ended: a step with no
+    result then never reads "running"."""
     result_by_call = {
         (e.payload or {}).get("tool_call_id"): (e.payload or {}).get("result")
         for e in events
@@ -3057,6 +3684,7 @@ def _build_timeline(events: list[Any]) -> tuple[list[TimelineStepOut], int, int,
         if e.kind in _TL_SKIP:
             continue
         p = e.payload or {}
+        evidence: dict[str, Any] = {}
         if e.kind == "targeted_tool_result" and last_dispatch is not None:
             # The answer to a follow-up check belongs on the check's own row.
             # A second row counted one tool call twice (P10).
@@ -3091,7 +3719,8 @@ def _build_timeline(events: list[Any]) -> tuple[list[TimelineStepOut], int, int,
             if tn in _WRITE_TOOLS:
                 group = "Decision"
             result = result_by_call.get(p.get("tool_call_id"))
-            title, detail = _tool_step(tn, p.get("args") or {}, result)
+            title, detail = _tool_step(tn, p.get("args") or {}, result, terminal=terminal)
+            evidence = _step_evidence(tn, p.get("args"), result, so_host)
         elif e.kind == "decision_template_match" and not p.get("skipped"):
             # A skipped step falls through to the shared labeler, which says
             # which skip it was. This branch is for a template that RAN.
@@ -3121,7 +3750,12 @@ def _build_timeline(events: list[Any]) -> tuple[list[TimelineStepOut], int, int,
         )
         timeline.append(
             TimelineStepOut(
-                id=f"e{e.sequence}", group=group, title=title, detail=detail, tool=step_tool
+                id=f"e{e.sequence}",
+                group=group,
+                title=title,
+                detail=detail,
+                tool=step_tool,
+                **evidence,
             )
         )
     # One count from one source: the rows the "Tool calls" section shows. A
@@ -3130,12 +3764,16 @@ def _build_timeline(events: list[Any]) -> tuple[list[TimelineStepOut], int, int,
     return timeline, tool_calls, pivots, has_oracle
 
 
-def _chat_msg_out(m: Any) -> ChatMessageOut:
+def _chat_msg_out(m: Any, caller: str | None = None) -> ChatMessageOut:
     """Serialize one chat row for the wire, shared by every chat surface.
 
     The proposal fields are gated on :data:`PROPOSAL_KINDS` so an ordinary answer
     can never arrive carrying a row id and a card — an analyst offered an
     "Apply this verdict" button on prose the agent never proposed.
+
+    ``actions`` holds the chat action cards of any kind of answer
+    (:func:`action_refs`). ``caller`` is the reader: only the operator who
+    asked gets the token of a card. With no caller no reader gets one.
     """
     meta = (m.meta or {}) if isinstance(m.meta, dict) else {}
     tools = ", ".join(meta.get("tools", [])) if meta.get("tools") else None
@@ -3153,4 +3791,19 @@ def _chat_msg_out(m: Any) -> ChatMessageOut:
         token=meta.get("token") if (is_prop and meta.get("validation") == "pass") else None,
         applied=bool(meta.get("applied")) if is_prop else None,
         proposal=meta.get("proposal") if is_prop else None,
+        actions=action_refs(meta, caller),
+        consoleHref=console_href_of(meta),
+        **_applied_fields(meta),
     )
+
+
+def _applied_fields(meta: dict[str, Any]) -> dict[str, Any]:
+    """Who applied a verdict card and when, and who undid it. No token: see ``undo_fields``."""
+    from soc_ai.api.webui._verdict_card import (  # noqa: PLC0415 - lazy
+        VERDICT_PROPOSAL,
+        undo_fields,
+    )
+
+    if meta.get("kind") != VERDICT_PROPOSAL:
+        return {}
+    return undo_fields(meta, None, None)

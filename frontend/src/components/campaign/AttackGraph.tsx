@@ -47,6 +47,7 @@ import { fromCampaignState, machineHref } from '../../lib/hostsList';
 import { utcWindow } from '../../lib/timeRange';
 import { useElementWidth } from '../../lib/useElementWidth';
 import { Panel, PanelHeader } from '../Panel';
+import { TipTime } from '../TimeText';
 import { HoverTip } from './HoverTip';
 import { sameSelection, selectionKeepsAll, type CampaignSelection } from './selection';
 
@@ -475,14 +476,19 @@ export function AttackGraph({
                 );
               })}
             {/* The count of the investigations beyond the authorization, on
-                the arrow: beside the count label, else on its place. */}
+                the arrow: beside the count label, under it, or on its place. */}
             {arrows.map((l) => {
               const n = outsideOf(l);
               if (n === 0) return null;
               const text = n.toLocaleString();
               const label = labelled ? linkCount(members, l) : null;
               const mw = outsideMarkWidth(text);
-              const cx = label ? l.labelX + (label.length * 6.4 + 14) / 2 + 4 + mw / 2 : l.labelX;
+              const beside = l.labelX + (label ? (label.length * 6.4 + 14) / 2 + 4 + mw / 2 : 0);
+              // The card of a machine draws over the mark. With no room
+              // between the two columns, the mark is under the count label.
+              const under = label !== null && beside + mw / 2 > Math.max(l.source.x, l.target.x) - 2;
+              const cx = under ? l.labelX : beside;
+              const cy = under ? l.labelY + 10 + 2 + OUTSIDE_MARK_HEIGHT / 2 : l.labelY;
               return (
                 <g
                   key={`outside-${l.key}`}
@@ -494,7 +500,7 @@ export function AttackGraph({
                   <title>{outsideLinkSentence(n)}</title>
                   <rect
                     x={cx - mw / 2}
-                    y={l.labelY - OUTSIDE_MARK_HEIGHT / 2}
+                    y={cy - OUTSIDE_MARK_HEIGHT / 2}
                     width={mw}
                     height={OUTSIDE_MARK_HEIGHT}
                     rx={OUTSIDE_MARK_HEIGHT / 2}
@@ -502,7 +508,7 @@ export function AttackGraph({
                   />
                   <text
                     x={cx}
-                    y={l.labelY + 4}
+                    y={cy + 4}
                     textAnchor="middle"
                     fill="rgb(var(--surface-1))"
                     className="font-mono text-micro font-semibold"
@@ -734,7 +740,11 @@ function LinkTip({
           {events.records !== null && <div className="mt-1 text-dim">{recordsSentence(events.records)}</div>}
         </>
       )}
-      {window && <div className="mt-1 font-mono text-micro text-faint">{window}</div>}
+      {window && (
+        <div className="mt-1">
+          <TipTime text={window} />
+        </div>
+      )}
     </>
   );
 }

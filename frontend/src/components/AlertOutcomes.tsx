@@ -2,12 +2,14 @@ import { ChevronDown } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { outcomeOf } from '../lib/alertFilters';
 import { computeAlertMetrics, SEV_META, SEV_ORDER, VERDICT_ORDER } from '../lib/alertMetrics';
-import { utcStamp } from '../lib/timeRange';
+import { utcStamp, withLocalTime } from '../lib/timeRange';
 import { VERDICT } from '../lib/tokens';
 import type { AlertGroup, Severity, Verdict } from '../lib/types';
 import { VerdictPill } from './Badges';
 import { Panel, PanelHeader } from './Panel';
 import { Button } from './ui/Button';
+import { UtcTime } from './UtcTime';
+import { useConsoleTimeZone } from '../lib/clock';
 
 // ---------------------------------------------------------------------------
 // The picture that leads the Alerts page: the volume of the window on a time
@@ -85,6 +87,7 @@ function VolumeChart({
   inherited: number;
   total: number;
 }) {
+  const timeZone = useConsoleTimeZone();
   const bars = useMemo(() => volumeBuckets(groups, from, to), [groups, from, to]);
   const peak = Math.max(1, ...bars.map((b) => b.total));
   return (
@@ -103,21 +106,29 @@ function VolumeChart({
             key={b.from}
             data-testid="alert-volume-bar"
             data-total={b.total}
-            title={`${utcStamp(new Date(b.from).toISOString())} to ${utcStamp(new Date(b.to).toISOString())}: ${groupsWord(b.total, floor)}`}
+            title={withLocalTime(`${utcStamp(new Date(b.from).toISOString())} to ${utcStamp(new Date(b.to).toISOString())}: ${groupsWord(b.total, floor)}`, { timeZone })}
             className="flex min-w-0 flex-1 flex-col-reverse"
             style={{ height: b.total ? `${Math.max(8, (b.total / peak) * 100)}%` : 0 }}
           >
+            {/* Each part names its verdict and its count on the hover. The
+                bar named the total only (review 2, G4). */}
             {VERDICT_ORDER.map((v) =>
               b.verdict[v] ? (
-                <div key={v} style={{ flexGrow: b.verdict[v], background: VERDICT[v].color }} />
+                <div
+                  key={v}
+                  data-testid="alert-volume-part"
+                  data-verdict={v}
+                  title={`${VERDICT[v].label}: ${groupsWord(b.verdict[v])}`}
+                  style={{ flexGrow: b.verdict[v], background: verdictFill(v) }}
+                />
               ) : null,
             )}
           </div>
         ))}
       </div>
       <div className="mt-1 flex h-4 flex-none justify-between font-mono text-micro text-faint">
-        <span>{utcStamp(new Date(from).toISOString())}</span>
-        <span>{utcStamp(new Date(to).toISOString())}</span>
+        <span><UtcTime iso={new Date(from).toISOString()} seconds={false} /></span>
+        <span><UtcTime iso={new Date(to).toISOString()} seconds={false} /></span>
       </div>
       {/* Investigations inside the window decide each count. A group with
           none in the window counts under an older verdict, and this line
@@ -138,6 +149,16 @@ function VolumeChart({
       )}
     </div>
   );
+}
+
+/** The fill of a verdict on the charts of this panel. Untriaged is a hatch
+ *  of its grey. A false positive is a solid grey, and the two greys differ by
+ *  1.2 to 1 only, so the bars told them apart by colour alone (review 2, G4).
+ *  The legend rows show the same fill, so each mark of the chart is in the
+ *  legend. */
+export function verdictFill(v: Verdict): string {
+  const color = VERDICT[v].color;
+  return v === 'untriaged' ? `repeating-linear-gradient(135deg, ${color} 0 2px, transparent 2px 4px)` : color;
 }
 
 function VerdictBreakdown({
@@ -163,7 +184,9 @@ function VerdictBreakdown({
               <div
                 key={v}
                 title={`${VERDICT[v].label}: ${verdict[v]}`}
-                style={{ width: `${(verdict[v] / total) * 100}%`, background: VERDICT[v].color }}
+                data-testid="outcome-share-part"
+                data-verdict={v}
+                style={{ width: `${(verdict[v] / total) * 100}%`, background: verdictFill(v) }}
               />
             ) : null,
           )}
@@ -183,7 +206,16 @@ function VerdictBreakdown({
             }
             className="flex h-5 items-center justify-between gap-2 rounded-chip text-left transition-colors hover:bg-surface-2"
           >
-            <VerdictPill verdict={v} showConf={false} />
+            <span className="flex items-center gap-1.5">
+              {/* The fill of the verdict on the two charts above. */}
+              <span
+                aria-hidden
+                data-testid={`outcome-swatch-${v}`}
+                className="h-2.5 w-2.5 flex-none rounded-chip"
+                style={{ background: verdictFill(v) }}
+              />
+              <VerdictPill verdict={v} showConf={false} />
+            </span>
             {/* The chip carries the colour of the verdict. A count of
                 decisions is no threat and no wait, so it is neutral. */}
             <span data-testid={`outcome-count-${v}`} className="pr-1 font-mono text-body font-medium tabular-nums text-text">

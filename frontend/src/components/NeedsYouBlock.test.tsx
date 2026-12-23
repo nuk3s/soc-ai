@@ -18,7 +18,7 @@ import {
   needsYouReviewLine,
   scopeOfWindow,
 } from '../lib/needsYou';
-import { NeedsYouBlock } from './NeedsYouBlock';
+import { NEEDS_YOU_HEADING_TITLE, NeedsYouBlock } from './NeedsYouBlock';
 
 const PROD: NeedsYouCount = {
   leads_needing_decision: 7,
@@ -305,6 +305,21 @@ describe('NeedsYouBlock', () => {
   it('marks a floor on the count of its heading', () => {
     mount({ ...PROD, unknown: ['untriaged_groups'] });
     expect(screen.getByTestId('needs-you-page-link').textContent).toBe('Needs you9+');
+  });
+
+  // Integration 2026-12-15 (lane B, edit 8): the heading states the number
+  // of the badge, the threat decisions.
+  it('states the threat decisions of the badge in its heading', () => {
+    mount({ ...PROD, threat_decisions: 3, housekeeping_decisions: 6 });
+    const link = screen.getByTestId('needs-you-page-link');
+    expect(link.textContent).toBe('Needs you3');
+    expect(link.getAttribute('title')).toBe(NEEDS_YOU_HEADING_TITLE);
+  });
+
+  // NEGATIVE CONTROL: a failed read of a housekeeping part is no floor of the threats.
+  it('marks no floor for an unknown housekeeping part', () => {
+    mount({ ...PROD, threat_decisions: 3, housekeeping_decisions: 6, unknown: ['untriaged_groups'] });
+    expect(screen.getByTestId('needs-you-page-link').textContent).toBe('Needs you3');
   });
 });
 

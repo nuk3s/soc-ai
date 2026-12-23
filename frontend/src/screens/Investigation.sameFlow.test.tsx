@@ -154,7 +154,7 @@ describe('the same-flow block before the decision in the drawer (N2)', () => {
     drawer(fp());
     const panel = await screen.findByTestId('same-flow-panel');
     expect(panel).toHaveTextContent('A true positive shares this flow.');
-    expect(follows(panel, screen.getByRole('button', { name: 'Acknowledge' }))).toBe(true);
+    expect(follows(panel, screen.getByRole('button', { name: 'Acknowledge rule · alert count not known' }))).toBe(true);
     expect(screen.getAllByTestId('same-flow-panel')).toHaveLength(1);
     expect(getInvestigationSiblings).toHaveBeenCalledTimes(1);
   });
@@ -162,7 +162,7 @@ describe('the same-flow block before the decision in the drawer (N2)', () => {
   it('shows the decision while the read of the flow is on its way', () => {
     vi.mocked(getInvestigationSiblings).mockReturnValue(new Promise(() => {}));
     drawer(fp());
-    expect(screen.getByRole('button', { name: 'Acknowledge' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Acknowledge rule · alert count not known' })).toBeEnabled();
     expect(screen.queryByTestId('same-flow-panel')).toBeNull();
   });
 
@@ -170,7 +170,7 @@ describe('the same-flow block before the decision in the drawer (N2)', () => {
     drawer(fp());
     const panel = await screen.findByTestId('same-flow-panel');
     expect(panel).not.toHaveTextContent('A true positive shares this flow.');
-    expect(follows(screen.getByRole('button', { name: 'Acknowledge' }), panel)).toBe(true);
+    expect(follows(screen.getByRole('button', { name: 'Acknowledge rule · alert count not known' }), panel)).toBe(true);
   });
 
   it('NEGATIVE CONTROL: the page keeps the block in its column, with one read', async () => {
@@ -181,7 +181,7 @@ describe('the same-flow block before the decision in the drawer (N2)', () => {
       </MemoryRouter>,
     );
     const panel = await screen.findByTestId('same-flow-panel');
-    expect(follows(screen.getByRole('button', { name: 'Acknowledge' }), panel)).toBe(true);
+    expect(follows(screen.getByRole('button', { name: 'Acknowledge rule · alert count not known' }), panel)).toBe(true);
     expect(getInvestigationSiblings).toHaveBeenCalledTimes(1);
   });
 

@@ -82,6 +82,7 @@ from soc_ai.campaigns.types import (
 from soc_ai.hunting.weight import decay_horizon_hours
 from soc_ai.store import authorized_activity as authorized_svc
 from soc_ai.store import investigations as inv_svc
+from soc_ai.store.archive import ArchivedMode, archived_cond, not_archived
 from soc_ai.store.auth import utcnow
 from soc_ai.store.models import (
     Campaign,
@@ -582,6 +583,15 @@ async def _write(
         if plan.taken[i] is not None
     }
     old_parties = await _party_keys(db, sorted(before))
+    # The held members of each archived campaign that this rebuild rewrites,
+    # read before the rows go. A new held member brings the campaign back
+    # from the archive (:func:`_return_on_new_member`).
+    archived_members = await _held_members(
+        db,
+        sorted(
+            ids[i] for i in rewrite if plan.taken[i] is not None and held[i].archived_at is not None
+        ),
+    )
     # The member and party rows of every campaign that this rebuild rewrites,
     # merges or withdraws go first, as statements. SQLAlchemy inserts before
     # it deletes inside one flush, and a run can move from one campaign to
@@ -605,6 +615,8 @@ async def _write(
     for i in rewrite:
         _fill(held[i], drafts[i], now, earlier=earlier[i], digest=digests[i])
         db.add_all(_rows_of(ids[i], drafts[i]))
+        if held[i].archived_at is not None:
+            _return_on_new_member(held[i], drafts[i], archived_members.get(ids[i], set()))
     for old, index in plan.merged.items():
         rows[old].status = STATUS_MERGED
         rows[old].merged_into_id = ids[index]
@@ -615,6 +627,53 @@ async def _write(
         rows[old].built_at = now
     db.add_all(_changes(drafts, plan, held, ids, rewrite, before, old_parties, now))
     await db.flush()
+
+
+async def _held_members(db: AsyncSession, campaign_ids: Sequence[int]) -> dict[int, set[str]]:
+    """The run ids of the held members of each campaign.
+
+    A held member is a member whose verdict does not differ.
+    """
+    out: dict[int, set[str]] = {}
+    for ids in chunked(list(campaign_ids)):
+        rows = await db.execute(
+            select(CampaignMember.campaign_id, CampaignMember.run_id).where(
+                CampaignMember.campaign_id.in_(ids), CampaignMember.verdict_differs.is_(False)
+            )
+        )
+        for cid, run_id in rows.all():
+            out.setdefault(int(cid), set()).add(str(run_id))
+    return out
+
+
+def _return_on_new_member(row: Campaign, draft: CampaignDraft, before: set[str]) -> bool:
+    """Bring an archived campaign back when the rebuild gives it a new held member.
+
+    The read predicate brings a campaign back when ``last_event`` moves past
+    ``archived_at`` (:func:`soc_ai.store.archive.not_archived`). A member
+    can join later with an older event: the verdict of its alert landed
+    after the archive, or a hunt finding cites older documents. The campaign
+    holds that investigation (:func:`held_sql`), so the investigation has no
+    item of its own, and the archive kept the campaign out of Needs you. The
+    true positive was in no queue. A member whose verdict differs keeps its
+    own item, so only a held member counts. True when the campaign returns.
+    """
+    now = {m.run.run_id for m in draft.members if not m.verdict_differs}
+    joined = now - before
+    if not joined:
+        return False
+    _LOGGER.info(
+        "campaign %s returns from the archive of press %s: %d new member(s), for example %s",
+        row.id,
+        row.archive_press_id,
+        len(joined),
+        min(joined),
+    )
+    row.archived_at = None
+    row.archived_by = None
+    row.archive_reason = None
+    row.archive_press_id = None
+    return True
 
 
 async def _party_keys(db: AsyncSession, campaign_ids: Sequence[int]) -> dict[int, set[str]]:
@@ -1558,7 +1617,9 @@ def held_sql() -> Any:
 
 
 def _waiting_sql() -> list[Any]:
-    return [Campaign.status == STATUS_ACTIVE, Campaign.decision.is_(None)]
+    # An archived campaign waits on nobody until new activity brings it back
+    # (soc_ai.store.archive.not_archived, migration 0080).
+    return [Campaign.status == STATUS_ACTIVE, Campaign.decision.is_(None), not_archived(Campaign)]
 
 
 async def waiting_count(db: AsyncSession) -> int:
@@ -1875,15 +1936,22 @@ async def list_campaigns(
     now: datetime | None = None,
     active_only: bool = True,
     ids: Iterable[int] | None = None,
+    archived: ArchivedMode = "exclude",
 ) -> list[CampaignRow]:
     """The campaigns, newest last event first. ``active_only`` False lists every status.
 
-    ``ids`` keeps only the campaigns with those ids.
+    ``ids`` keeps only the campaigns with those ids. ``archived`` keeps the
+    live campaigns (``exclude``, the default), the archived campaigns
+    (``only``) or both (``include``). A campaign with an event after its
+    archive is live again.
     """
     at = _naive_now(now)
     query = select(Campaign).order_by(Campaign.last_event.desc(), Campaign.id.desc())
     if active_only:
         query = query.where(Campaign.status == STATUS_ACTIVE)
+    archive_cond = archived_cond(Campaign, archived)
+    if archive_cond is not None:
+        query = query.where(archive_cond)
     if ids is not None:
         wanted = sorted(set(ids))
         if not wanted:
@@ -2842,6 +2910,23 @@ async def refresh_events(
             await db.rollback()
 
 
+async def counts_unread(db: AsyncSession) -> bool:
+    """True while the store holds no active campaign, or one with no grid read.
+
+    :func:`refresh_events` never raises and :func:`refresh_behind` returns the
+    reads that it asked for, so only the store tells a good read from a
+    failed one.
+    """
+    active, read = (
+        await db.execute(
+            select(func.count(Campaign.id), func.count(Campaign.events_at)).where(
+                Campaign.status == STATUS_ACTIVE
+            )
+        )
+    ).one()
+    return bool(active == 0 or read < active)
+
+
 async def refresh_behind(
     db: AsyncSession,
     elastic: ElasticClient,
@@ -2849,6 +2934,7 @@ async def refresh_behind(
     *,
     now: datetime | None = None,
     limit: int = EVENTS_REFRESH_MAX,
+    end_checks: bool = True,
 ) -> int:
     """Read the grid for each active campaign whose stored events are behind its content.
 
@@ -2871,7 +2957,8 @@ async def refresh_behind(
     whose grid reads did not cover the horizon after its last activity, the
     oldest end first. A campaign that ended by the rule of an earlier
     release is such a campaign, so no one-time step exists. The same
-    ``limit`` holds.
+    ``limit`` holds. ``end_checks=False`` leaves them out: the demo reads the
+    counts alone.
     """
     at = _naive_now(now)
     behind = (
@@ -2907,7 +2994,7 @@ async def refresh_behind(
         await refresh_events(db, int(campaign_id), elastic, settings, now=at)
         asked += 1
     # The end check of each ended campaign, the oldest end first (E2).
-    for campaign_id in await _ending(db, at):
+    for campaign_id in await _ending(db, at) if end_checks else ():
         if asked >= limit:
             break
         if await _end_due(db, campaign_id, at) is None:

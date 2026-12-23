@@ -1404,9 +1404,11 @@ async def test_get_enriched_alert_context_one_enrichment_failure_doesnt_kill_oth
             cloud=CloudPrefixDB(),
         ),
     )
-    # The destination IP enrichment succeeded; the source IP one was raised + swallowed.
-    assert dst in ctx.enrichments
-    assert src not in ctx.enrichments
+    # The destination IP enrichment succeeded. The source IP one raised, and its
+    # record says so: an indicator with no record read as no hit.
+    assert ctx.enrichments[dst].not_checked_reason != "lookup_failed"
+    assert ctx.enrichments[src].not_checked_reason == "lookup_failed"
+    assert ctx.enrichments[src].errors == ["blocklist lookup failed: RuntimeError"]
 
 
 # =====================================================================

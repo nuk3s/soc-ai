@@ -17,6 +17,7 @@ import {
 import { Button } from '../ui/Button';
 import { StateChip } from '../ui/Chip';
 import { HuntAnswerLine } from './HuntAnswerLine';
+import { TimeText } from '../TimeText';
 
 /** What is new since the earlier decision, at the top of the bar of a
  *  campaign that waits (SD3). A chip leads. Then the reopen and the earlier
@@ -64,13 +65,13 @@ export function SinceDecisionLines({
           {SINCE_CHIP}
         </StateChip>
         <span data-testid="campaign-since-earlier" className="min-w-0 flex-[1_1_20rem] break-words text-body text-text">
-          {sinceReopenSentence(since)} {sinceEarlierSentence(since)}
+          <TimeText text={sinceReopenSentence(since)} /> <TimeText text={sinceEarlierSentence(since)} />
           {note && <span className="text-text-2"> {note}</span>}
         </span>
       </div>
       <div className="mt-1 flex flex-wrap items-start gap-x-3 gap-y-1.5">
         <span className="min-w-0 flex-[1_1_20rem] break-words text-body text-text-2">
-          <span data-testid="campaign-since-new">{sinceNewSentence(since)}</span>{' '}
+          <span data-testid="campaign-since-new"><TimeText text={sinceNewSentence(since)} /></span>{' '}
           <span data-testid="campaign-since-stage">{sinceStageSentence(since)}</span>
           {machines && (
             <>
@@ -97,7 +98,7 @@ export function SinceDecisionLines({
             <div data-testid="campaign-since-reopen-hunt" className="flex items-start gap-2 text-body text-text-2">
               <Radar size={14} aria-hidden className="mt-px flex-none text-dim" />
               <span className="min-w-0 break-words">
-                {sinceReopenHuntSentence(hunt)}{' '}
+                <TimeText text={sinceReopenHuntSentence(hunt)} />{' '}
                 <Link to={`/hunts/${encodeURIComponent(hunt.id)}`} className="text-accent hover:underline">
                   Open the hunt
                 </Link>

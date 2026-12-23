@@ -89,7 +89,7 @@ def _run(
     with (
         patch("soc_ai.api.webui_api.aq.fetch_group_events", fake_fetch),
         patch("soc_ai.api.webui_api.aq.count_group_events", fake_count),
-        patch("soc_ai.api.webui.routes_alert_actions.execute_write_tool", fake_write),
+        patch("soc_ai.tools.write_exec.execute_write_tool", fake_write),
     ):
         resp = _post(client)
     return resp, acked, offsets

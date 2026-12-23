@@ -34,6 +34,15 @@ export type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info' | 'unknow
  * produced none of them. */
 export type DetectionKind = 'suricata' | 'sigma' | 'notice' | 'hunt' | 'unnamed' | 'alert';
 
+/** The newest action that a person applied to an investigation. */
+export interface RowHandled {
+  action: 'escalated' | 'acknowledged' | 'commented' | 'dismissed' | string;
+  at?: string | null;
+  caseId?: string | null;
+  /** The user name of the person who pressed. Absent on an older server. */
+  by?: string | null;
+}
+
 /** Human triage state on an alert assignment (E2.3). "unassigned" (no owner) is
  * modelled as the ABSENCE of state (null), so a set state is always one of these. */
 export type TriageState = 'owned' | 'in_review' | 'done';
@@ -95,6 +104,11 @@ export interface AlertEvent {
    *  the field reads false (review 2026-12-06, triage-w11). */
   acknowledged?: boolean;
   escalated?: boolean;
+  /** Why soc-ai leaves this alert open under the false positive that it
+   *  inherits: `ioc_hit` or `ioc_unread`, and the sentence with the step of
+   *  the analyst. Null on every other event. */
+  holdReason?: string | null;
+  holdNote?: string | null;
 }
 
 /** Another group of the window that shares a flow with a row (R2-I9).
@@ -124,6 +138,12 @@ export interface CaseLink {
 /** A grouped-by-detection row in the Alerts console. */
 export interface AlertGroup {
   id: string;
+  /** The alerts of the group that inherit a false positive and that soc-ai
+   *  leaves open, whether a blocklist lists an indicator of one, and the
+   *  sentence that names the indicators. */
+  heldAlerts?: number;
+  heldHit?: boolean;
+  heldNote?: string | null;
   name: string;
   kind: DetectionKind;
   sev: Severity;
@@ -233,6 +253,11 @@ export interface AlertGroup {
   verdictDst?: string | null;
   windowSrc?: string | null;
   windowDst?: string | null;
+  /** The state of the event of the run behind `invId` and of the run behind
+   *  `windowInvId`, when the list hides that event. Absent on an older
+   *  server. */
+  verdictClosed?: 'escalated' | 'acknowledged' | null;
+  windowClosed?: 'escalated' | 'acknowledged' | null;
 }
 
 /** Returned by GET /api/v1/alerts/empty-reason: why the queue is showing nothing.
@@ -381,6 +406,17 @@ export interface TimelineStep {
   /** The tool of a tool call step, such as `t_prevalence`. Absent on other
    *  steps and from an older server. */
   tool?: string | null;
+  /** The rows that the tool returned to the model, at most the bound of the
+   *  server (review 1, F1). Absent when the result holds no rows. */
+  rows?: { id?: string | null; fields: Record<string, string> }[] | null;
+  /** The count of rows that the model saw. */
+  rowsSeen?: number | null;
+  /** The count of records that the tool found, when the tool states it. */
+  rowsFound?: number | null;
+  /** The bound of the server when it cut the rows. */
+  rowsBound?: number | null;
+  /** The same query on the Hunt page of Security Onion. */
+  huntUrl?: string | null;
 }
 
 export type ActionTag = 'ack' | 'escalate' | 'comment';
@@ -503,6 +539,14 @@ interface ChatMessageBase {
   token?: string;
   /** Whether the proposal was already acted on. `false` (not absent) on hunt rows. */
   applied?: boolean;
+  /** The chat action cards of the message, in order. Each names a proposal of
+   *  `GET /chat/actions/{id}`. `token` comes only to the operator who asked,
+   *  and only while the proposal is open. Any kind of message can carry
+   *  cards, beside a verdict or a hunt proposal. Absent on an older server. */
+  actions?: { id: number; token?: string }[];
+  /** The console list of the last list that the answer read, a path of the
+   *  console. The server writes it, never the model. Absent on an older server. */
+  consoleHref?: string | null;
 }
 
 /** An ordinary answer: prose, maybe a tools footer, nothing to confirm. */
@@ -514,6 +558,23 @@ export interface ChatAnswerMessage extends ChatMessageBase {
 export interface ChatVerdictProposalMessage extends ChatMessageBase {
   kind: 'verdict_proposal';
   proposal: VerdictProposal;
+  /** The sentences that the server built from the store before the press: the
+   *  verdict that the press replaces, and a leave from Needs you. Never model
+   *  text. Set on an open card that passed the gate, on a read of the thread. */
+  warning?: string[] | null;
+  /** The key of the read that gave `warning`. Apply sends it back, and the
+   *  server refuses the press with 409 `card_changed` when the investigation
+   *  changed after the read. The console offers Apply only with a key. */
+  verdictState?: string | null;
+  /** Who pressed Apply, and when (ISO UTC). */
+  appliedBy?: string | null;
+  appliedAt?: string | null;
+  /** The one-time token of the Undo. Only for the operator who pressed Apply
+   *  and for an admin, and only before the undo. */
+  undoToken?: string | null;
+  /** Who undid the apply, and when (ISO UTC). */
+  undoneBy?: string | null;
+  undoneAt?: string | null;
 }
 
 export interface ChatHuntProposalMessage extends ChatMessageBase {
@@ -603,22 +664,30 @@ export interface PromotedFinding {
   nameNote?: string | null;
 }
 
+/** The server sends the stored subject as it is and does not check its
+ *  shape. So each list can be absent, and the page reads each one with a
+ *  default. Six demo rows had no ordinals and no document ids, and their
+ *  pages crashed (outside review 2, A1). */
 export interface InvestigationSubject {
   type: 'hunt';
   hunt_id: string;
-  objective: string;
+  /** Absent on a legacy row whose hunt was deleted: the server tops the
+   *  objective up from the hunt row only while that row exists (outside
+   *  review 3, R-13). */
+  objective?: string;
   /** The findings the investigation read, by their ordinal on the hunt. */
-  finding_ordinals: number[];
+  finding_ordinals?: number[];
   /** The title of each of those findings, in the order of the ordinals.
    *  Absent on a backend that sends the ordinals alone, and the page then
    *  names the ordinals. */
   finding_titles?: string[];
-  /** The lead the hunt started from, or null when an analyst started it. */
-  lead_id: number | null;
+  /** The lead the hunt started from, or null when an analyst started it.
+   *  Absent on a legacy row, which the page reads as no lead. */
+  lead_id?: number | null;
   /** Every document the findings cite, by id. */
-  document_ids: string[];
+  document_ids?: string[];
   /** The lead's observations, by id. */
-  observation_ids: number[];
+  observation_ids?: number[];
   /** Present on a run that judged one finding of the hunt. A row stored
    *  before change E has no key and judged the whole hunt. */
   judges?: 'finding';
@@ -698,7 +767,18 @@ export interface AuthorizationRef {
   by: string;
 }
 
+/** The archive state of one record (migration 0080): when, by whom and why
+ *  the record went to the archive. A record that is not archived answers
+ *  null. Archive changes no verdict and no decision. */
+export interface ArchivedState {
+  at: string;
+  by: string | null;
+  reason: string | null;
+}
+
 export interface Investigation {
+  /** The archive state. Null for a live record. Absent on an older server. */
+  archived?: ArchivedState | null;
   id: string;
   /** alert-group id this investigation was opened from (drawer routing). */
   groupId: string;
@@ -734,6 +814,11 @@ export interface Investigation {
   /** True when only the mark holds the investigation out of Needs you. The
    *  page then offers "Put back in Needs you". Absent from an older server. */
   canUndoHandled?: boolean;
+  /** The label of the row step of Needs you when the investigation waits
+   *  there with no waiting action and no "Mark as handled", for example
+   *  "Dismiss the recommended action". Null or absent when it does not wait
+   *  that way, and from an older server (R2C-02). */
+  waitsNoActionStep?: string | null;
   name: string;
   kind: DetectionKind;
   /** The source address of the alert as a display string. */
@@ -788,6 +873,9 @@ export interface Investigation {
   hostContextWindowHours?: number | null;
   /** Unresolved gaps from a needs_more_info verdict — seeds the resolve-in-chat flow. */
   openQuestions?: string[];
+  /** One entry for each open question: what soc-ai knows now that answers
+   *  it, else null (B2). Absent from an older server. */
+  openQuestionNotes?: (string | null)[];
   /** The report's citations with their type. An `id` citation names a document
    *  the page links to the event drawer. */
   citations?: InvestigationCitation[];
@@ -806,6 +894,11 @@ export interface Investigation {
    *  then offers no settled bar and no escalate from the chat. Absent from an
    *  older server. */
   writeBlockedReason?: string | null;
+  /** Why a guard left the acknowledge of the alert to a person, in the words
+   *  of the action card, or the alerts that inherit the verdict and stay
+   *  open for a blocklist or MISP fact. The bar "No automatic action" states it: a run with
+   *  no recommended action has no card. Absent from an older server. */
+  ackHold?: string | null;
   /** 'finding' or 'lead' when a promotion landed this run. The server
    *  decides, with the rule that its action rule reads. Absent from an older
    *  server. */
@@ -842,6 +935,10 @@ export interface Investigation {
    *  under the headline, and `openQuestions` lists its missing evidence.
    *  null when no gate changed the verdict. Absent from an older server. */
   verdictChange?: VerdictChange | null;
+  /** One summary of the evidence checks: the checks that the verdict
+   *  passed, with their basis, and the checks that held it (review 1, D5).
+   *  null when no check of the model stands. Absent from an older server. */
+  gateSummary?: string | null;
   /** Pipeline-failure provenance (E1.2) — present ONLY when this run failed before
    * reaching a verdict (model truncation / gateway 5xx). Drives the drawer's
    * "failed before reaching a verdict" panel + Re-run, not the amber NMI block. */
@@ -1003,6 +1100,8 @@ export type SummarySegment =
   | { t: 'cite'; n: number };
 
 export interface InvestigationRow {
+  /** The archive state. Null for a live record. Absent on an older server. */
+  archived?: ArchivedState | null;
   id: string;
   name: string;
   kind: DetectionKind;
@@ -1091,6 +1190,10 @@ export interface InvestigationRow {
    *  sentence, and the later verdict of the alert. Null on other rows. */
   failureKind?: string | null;
   failureCause?: string | null;
+  /** The newest action that a person applied: an escalate, an acknowledge,
+   *  a comment, or a dismissal that no undo ended. Null when no person
+   *  acted. Absent on an older server (review 2 B6). */
+  handled?: RowHandled | null;
   laterVerdict?: LaterVerdict | null;
 }
 
@@ -1270,6 +1373,8 @@ export type HuntStarter = 'analyst' | 'schedule' | 'lead' | 'catalog' | 'campaig
 
 /** One row in the Hunts list. */
 export interface HuntRow {
+  /** The archive state. Null for a live record. Absent on an older server. */
+  archived?: ArchivedState | null;
   id: string;
   objective: string;
   kind: HuntKind;
@@ -1640,6 +1745,10 @@ export type EntityType = 'address' | 'external_address' | 'host' | 'user' | 'dom
 
 /** An entity's full pivot view: value + kind + merged newest-first timeline. */
 export interface EntityDetail {
+  /** The window of the timeline and the counts, ISO UTC. Absent on an older
+   *  server. */
+  window_since?: string | null;
+  window_until?: string | null;
   value: string;
   kind: EntityValueKind;
   timeline: EntityTimelineItem[];
@@ -2369,6 +2478,15 @@ export interface DossierRefreshStatus {
   note: string | null;
 }
 
+/** The sweep state that each signed-in user reads (GET /dossiers/sweep-health).
+ *  It counts the errors and does not hold their text. */
+export interface SweepHealth {
+  running: boolean;
+  degraded: boolean;
+  last_run: string | null;
+  error_count: number;
+}
+
 // ---- Machines (GET /api/v1/hosts) --------------------------------------------
 // One row per MACHINE: a set of addresses soc-ai holds to be one device. The
 // per-address dossier above stays; a machine sits on top of it. Mirrors the
@@ -2510,6 +2628,10 @@ export interface MachineList {
    *  of the last sweep. Null under any other sort, absent from an older
    *  server. */
   last_seen_source?: 'grid' | 'sweep' | null;
+  /** The window of the findings, the departures and the new machines, ISO
+   *  UTC. Absent on an older server. */
+  window_since?: string | null;
+  window_until?: string | null;
 }
 
 /** The cards above the list. Each count equals the `total` of the list call
@@ -2543,6 +2665,11 @@ export interface MachineSummary {
   /** The days of events each sweep counts: the window of the Events column.
    *  Absent from an older server. */
   lookback_days?: number | null;
+  /** The machines first seen in the window of the request. `new_7d` keeps
+   *  the 7 days to now under any window. Absent on an older server. */
+  new_in_window?: number;
+  window_since?: string | null;
+  window_until?: string | null;
 }
 
 export interface MachineResolve {
@@ -2637,6 +2764,10 @@ export interface LatestInvestigation {
 }
 
 export interface HostActivity {
+  /** The start of the window of the request, ISO UTC, and the bucket of the
+   *  volume. Absent on an older server. */
+  window_start?: string | null;
+  interval?: 'hour' | 'day' | 'week' | null;
   peers: HostPeer[];
   volume: VolumePoint[];
   /** NULL, not `[]`, for an address the grid holds no host-log authentication

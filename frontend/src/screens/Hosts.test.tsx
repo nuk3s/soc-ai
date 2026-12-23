@@ -55,6 +55,7 @@ import {
 } from '../lib/api';
 import { listUrlToReturnTo } from '../lib/hostsList';
 import { Hosts } from './Hosts';
+import { withLocalTime } from '../lib/timeRange';
 
 // ---- fixtures ---------------------------------------------------------------
 
@@ -332,7 +333,7 @@ describe('Hosts table: one row per machine', () => {
     await waitFor(() => expect(events.textContent).toBe('Events14 days'));
     expect(within(events).getByTestId('header-scope-events').textContent).toBe('14 days');
     expect(events.getAttribute('title')).toBe(
-      'The events that the sweep of 2026-10-02 12:10 UTC counted for this machine, in the 14 days before it.',
+      withLocalTime('The events that the sweep of 2026-10-02 12:10 UTC counted for this machine, in the 14 days before it.'),
     );
     // The schedule is off, so the header names the time of the state. It
     // read "updated now" beside a sweep two months old.
@@ -687,7 +688,8 @@ describe('Hosts header filters', () => {
     );
     mount();
     await ready();
-    await waitFor(() => expect(getMachineSummary).toHaveBeenCalledWith('active'));
+    // The menus send the window of the page too: 7 days by default.
+    await waitFor(() => expect(getMachineSummary).toHaveBeenCalledWith('active', { since: expect.any(String) }));
     fireEvent.click(screen.getByRole('button', { name: 'Filter by role' }));
     const roleMenu = await screen.findByRole('menu', { name: 'Role filter' });
     const roleItems = within(within(roleMenu).getByRole('group', { name: 'Role' }))
@@ -710,7 +712,7 @@ describe('Hosts header filters', () => {
     // text, and the labels stood in the middle (walk 2026-12-06, objects-w10).
     for (const item of screen.getAllByRole('menuitemradio')) expect(item.className).toContain('text-left');
     // The cards count every machine. They read the summary with no activity.
-    expect(getMachineSummary).toHaveBeenCalledWith();
+    expect(getMachineSummary).toHaveBeenCalledWith(undefined, { since: expect.any(String) });
     expect(screen.getByTestId('sum-without-agent').textContent).toContain('132');
   });
 
@@ -727,7 +729,7 @@ describe('Hosts header filters', () => {
       'textContent',
       'without an agent132',
     );
-    expect(getMachineSummary).not.toHaveBeenCalledWith('active');
+    expect(getMachineSummary).not.toHaveBeenCalledWith('active', expect.anything());
   });
 
   it('filters on unknown, and the request names it', async () => {
@@ -1078,6 +1080,36 @@ describe('Hosts cards', () => {
     expect(screen.getByTestId('card-new').getAttribute('href')).toBe(
       '/hosts?sort=events&seen=new&activity=all',
     );
+  });
+
+  it('keeps the window of the page in the link of the new machines', async () => {
+    vi.mocked(getMachineSummary).mockResolvedValue({ ...SUMMARY, new_7d: 4, new_in_window: 1 });
+    mount('/hosts?range=24h');
+    await ready();
+    const card = await screen.findByTestId('card-new');
+    expect(card.getAttribute('href')).toBe('/hosts?seen=new&activity=all&range=24h');
+    // The card counts the window of the page, and it names the window.
+    await waitFor(() => expect(within(card).getByTestId('sum-new').textContent).toMatch(/New in the last 24 hours/));
+    expect(within(card).getByTestId('sum-new').querySelector('.font-mono')?.textContent).toBe('1');
+  });
+
+  it('names the window of its answer on the card of the new machines while the next read is in work', async () => {
+    // Review of lane H 2026-12-15: the read keeps the last answer while the
+    // next read is in work. The card took its words from the page window and
+    // its number from the last answer.
+    vi.mocked(getMachineSummary).mockResolvedValue({ ...SUMMARY, new_7d: 4, new_in_window: 1 });
+    mount('/hosts?range=24h');
+    await ready();
+    const card = await screen.findByTestId('card-new');
+    await waitFor(() => expect(within(card).getByTestId('sum-new').textContent).toMatch(/New in the last 24 hours/));
+    vi.mocked(getMachineSummary).mockImplementation(() => new Promise(() => {}));
+    const calls = vi.mocked(getMachineSummary).mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: '7d' }));
+    await waitFor(() => expect(vi.mocked(getMachineSummary).mock.calls.length).toBeGreaterThan(calls));
+    const sum = within(screen.getByTestId('card-new')).getByTestId('sum-new');
+    expect(sum.textContent).not.toMatch(/last 7 days/);
+    expect(sum.textContent).toMatch(/New in the last 24 hours/);
+    expect(sum.querySelector('.font-mono')?.textContent).toBe('1');
   });
 
   it('links a role bar segment to its role filter', async () => {
@@ -1481,7 +1513,7 @@ describe('Hosts list: findings and the last grid event', () => {
     await screen.findByTestId(`machine-row-${PROXY.key}`);
     const chip = screen.getByRole('button', { name: /Attention order/ });
     expect(chip.getAttribute('title')).toBe(
-      'Sort the machines by the work on them: true positives that wait, then open leads, then departures in 7 days, then a campaign.',
+      'Sort the machines by the work on them: true positives that wait, then open leads, then departures in the last 7 days, then a campaign.',
     );
     fireEvent.click(chip);
     await waitFor(() =>
@@ -1823,5 +1855,39 @@ describe('Hosts list: findings and the last grid event', () => {
     await waitFor(() => expect(getHostLastEvents).toHaveBeenCalled());
     expect(cell.textContent).not.toBe('');
     expect(cell.getAttribute('title')).toMatch(/the last sweep saw/);
+  });
+});
+
+// Review of lane D, finding 4: under a window of 30 days the hover texts of
+// the list still said 7 days, and the menu of First seen counted the census
+// card of 7 days under the words of the window.
+describe('Hosts: the window of the page in each text of the list', () => {
+  it('states the window of the page in the hovers and counts it in the menu', async () => {
+    const NEW = machine('ip:192.0.2.40', {
+      primary_ip: '192.0.2.40',
+      addresses: ['192.0.2.40'],
+      flags: { ...NO_FLAGS, new: true },
+    });
+    vi.mocked(listMachines).mockResolvedValue(page([PROXY, NEW]));
+    const windowed = { ...SUMMARY, new_7d: 4, new_in_window: 9 } as MachineSummary;
+    vi.mocked(getMachineSummary).mockResolvedValue(windowed);
+    mount('/hosts?range=30d');
+    await ready();
+    expect(screen.getByRole('columnheader', { name: /^Work/ }).getAttribute('title')).toContain(
+      'the departures from the baseline in the last 30 days.',
+    );
+    expect(screen.getByTitle(/^Sort the machines by the work on them/).getAttribute('title')).toContain(
+      'then departures in the last 30 days,',
+    );
+    expect(within(rowOf(NEW)).getByText('new').getAttribute('title')).toBe('First seen in the last 30 days.');
+    // NEGATIVE CONTROL: no hover of the list states 7 days.
+    expect(document.body.innerHTML).not.toMatch(/7 days\./);
+    // The menu of First seen counts the window of the page.
+    fireEvent.click(screen.getByRole('button', { name: 'Filter by first seen' }));
+    const menu = await screen.findByRole('menu', { name: 'First seen filter' });
+    const items = within(menu)
+      .getAllByRole('menuitemradio')
+      .map((i) => (i.textContent ?? '').replace(/\s+/g, ' ').trim());
+    expect(items).toEqual(['any time', 'in the last 30 days9']);
   });
 });

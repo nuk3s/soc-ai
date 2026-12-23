@@ -15,6 +15,11 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getNeedsYouCount: vi.fn(),
   markAllShadowHitsRead: vi.fn(),
 }));
+vi.mock('../lib/bulkApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/bulkApi')>()),
+  previewBulk: vi.fn(),
+  executeBulk: vi.fn(),
+}));
 
 import {
   ApiError,
@@ -25,6 +30,8 @@ import {
   markAllShadowHitsRead,
   type NeedsYouCount,
 } from '../lib/api';
+import { executeBulk, previewBulk } from '../lib/bulkApi';
+import { resetNotificationSession } from '../lib/notifications';
 import type { Notification } from '../lib/types';
 import { ShellProvider } from './ShellContext';
 import { Topbar } from './Topbar';
@@ -93,6 +100,9 @@ beforeEach(() => {
   } as never);
   vi.mocked(getNeedsYouCount).mockResolvedValue(PROD);
   vi.mocked(markAllShadowHitsRead).mockResolvedValue({ read: 300 });
+  // The window control of the panel previews the window. A case of its own
+  // gives the answer.
+  vi.mocked(previewBulk).mockRejectedValue(new Error('No preview in this case.'));
 });
 
 afterEach(() => {
@@ -134,7 +144,11 @@ describe('the bell panel accounts for every unit of the badge', () => {
       event('inv-done:A', 'Verdict false_positive: ET A', minutesAgo(5)),
     ]);
     await mount();
-    expect(getNotifications).toHaveBeenCalledWith({ limit: 12, eventsOnly: true, after: null });
+    // The bell reads the window of the Notifications page: the last 24 hours.
+    expect(getNotifications).toHaveBeenCalledWith(
+      { limit: 12, eventsOnly: true, after: null },
+      { since: '2026-10-13T09:00:00.000Z' },
+    );
     expect(titles()).toEqual(['False positive: ET A']);
   });
 
@@ -160,7 +174,10 @@ describe('Show more in the bell panel', () => {
     expect(titles()).toHaveLength(12);
     fireEvent.click(within(panel()).getByRole('button', { name: 'Show more' }));
     await flush();
-    expect(getNotifications).toHaveBeenLastCalledWith({ limit: 32, eventsOnly: true, after: null });
+    expect(getNotifications).toHaveBeenLastCalledWith(
+      { limit: 32, eventsOnly: true, after: null },
+      { since: expect.any(String) },
+    );
     expect(titles()).toHaveLength(20);
     expect(within(panel()).queryByRole('button', { name: 'Show more' })).toBeNull();
   });
@@ -171,8 +188,30 @@ describe('Show more in the bell panel', () => {
     await mount();
     expect(within(panel()).queryByRole('button', { name: 'Show more' })).toBeNull();
   });
+
+  // Range 2026-12-21, R2C-01: the cap of one source cut a row, so a short
+  // answer had more behind it, and the bell offered no Show more.
+  it('offers Show more under a short list when the server states a cut', async () => {
+    vi.mocked(getNotifications)
+      .mockResolvedValueOnce(Object.assign(runs(7), { more: true }))
+      .mockResolvedValueOnce(Object.assign(runs(8), { more: false }));
+    await mount();
+    expect(titles()).toHaveLength(7);
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Show more' }));
+    await flush();
+    expect(getNotifications).toHaveBeenLastCalledWith(
+      { limit: 32, eventsOnly: true, after: null },
+      { since: expect.any(String) },
+    );
+    expect(titles()).toHaveLength(8);
+    expect(within(panel()).queryByRole('button', { name: 'Show more' })).toBeNull();
+  });
 });
 
+// The bell holds the two presses of the Notifications page (bulk plan,
+// decision 19): "Dismiss all N in this window" dismisses on the server for
+// the operator, and "Mark N hits read" is a press of its own. No press opens
+// a confirm.
 describe('Dismiss all in the bell panel', () => {
   const tamper = event(
     'audit-chain-break:content_altered|x|1',
@@ -180,98 +219,101 @@ describe('Dismiss all in the bell panel', () => {
     minutesAgo(600),
     { dismissible: false, tone: 'danger' },
   );
+  const plan = {
+    verb: 'dismiss' as const,
+    applies: 2,
+    alerts: null,
+    alerts_known: true,
+    writes_so: false,
+    can_undo: true,
+    skips: [],
+    options: {},
+  };
 
-  it('states exactly what happens before it acts', async () => {
-    vi.mocked(getNotifications).mockResolvedValue([...runs(2), tamper]);
-    await mount();
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Dismiss all' }));
-    expect(within(panel()).getByRole('group', { name: 'Confirm dismiss all' }).textContent).toContain(
-      'Hide 2 notifications and mark 300 shadow hits read? Leads and verdicts that need more info stay. 1 notice you cannot dismiss stays.',
-    );
-    expect(markAllShadowHitsRead).not.toHaveBeenCalled();
-    expect(localStorage.getItem('soc-ai:notifications-cleared-at')).toBeNull();
+  beforeEach(() => {
+    resetNotificationSession();
+    vi.mocked(previewBulk).mockResolvedValue({
+      proposal_id: 1,
+      token: 'tok',
+      expires_at: '2026-10-14T09:15:00Z',
+      count: 2,
+      total: 2,
+      cap: 2000,
+      by_type: { notification: 2 },
+      digest: 'd',
+      sample: [],
+      plans: [plan],
+    });
+    vi.mocked(executeBulk).mockResolvedValue({
+      press_id: 4,
+      state: 'done',
+      verb: 'dismiss',
+      by: 'casey',
+      at: '2026-10-14T09:00:00Z',
+      reason: '',
+      note: '',
+      done: 2,
+      skipped: [],
+      failed: [],
+      held_back: 0,
+      unconfirmed: 0,
+      cause: null,
+      remaining: 0,
+      count: 2,
+      total: 2,
+      alerts: 0,
+      alerts_planned: null,
+      can_undo: true,
+      undo_of: null,
+      undone_at: null,
+      undone_by: null,
+    });
   });
 
-  // NEGATIVE CONTROL: Cancel changes nothing.
-  it('does nothing on Cancel', async () => {
-    vi.mocked(getNotifications).mockResolvedValue(runs(2));
-    await mount();
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Dismiss all' }));
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Cancel' }));
-    expect(markAllShadowHitsRead).not.toHaveBeenCalled();
-    expect(titles()).toHaveLength(2);
-  });
-
-  it('hides the events, marks the hits read on the server and leaves the decisions', async () => {
+  it('dismisses the window on the server in one press and keeps the tamper finding', async () => {
     vi.mocked(getNotifications).mockResolvedValue([...runs(2), tamper]);
     await mount();
-    expect(getNeedsYouCount).toHaveBeenCalledTimes(1);
-    // The count after the read: the hits are gone, the decisions stay.
-    vi.mocked(getNeedsYouCount).mockResolvedValue({ ...PROD, unread_shadow_hits: 0, total: 9 });
-
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Dismiss all' }));
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Dismiss all' }));
+    // The label reads the count of a preview of the window.
     await flush();
-
-    expect(markAllShadowHitsRead).toHaveBeenCalledTimes(1);
-    // The count the prompt named travels with the call, so the server refuses
-    // to mark a hit that arrived after it.
-    expect(markAllShadowHitsRead).toHaveBeenCalledWith(NOW.toISOString(), 300);
-    expect(localStorage.getItem('soc-ai:notifications-cleared-at')).toBe(NOW.toISOString());
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Dismiss all 2 in this window' }));
+    await flush();
+    // The press takes the token of that preview.
+    expect(previewBulk).toHaveBeenCalledTimes(1);
+    expect(within(panel()).queryByRole('group', { name: 'Confirm dismiss all' })).toBeNull();
+    expect(previewBulk).toHaveBeenCalledWith({
+      scope: 'notifications',
+      filter: { types: ['notification'], since: '2026-10-13T09:00:00.000Z', until: null },
+    });
+    expect(executeBulk).toHaveBeenCalledWith({ token: 'tok', verb: 'dismiss', expected: 2 });
+    // The dismissal reads no shadow hit.
+    expect(markAllShadowHitsRead).not.toHaveBeenCalled();
     // The tamper finding is never hidden.
     expect(titles()).toEqual([tamper.title]);
-    // The badge read the count again at once, and the leads are still on it.
-    expect(getNeedsYouCount).toHaveBeenCalledTimes(2);
-    expect(badge()).toBe('9');
-    const parts = within(panel()).getAllByTestId(/^needs-you-part-/).map((p) => p.textContent);
-    expect(parts).toEqual(['2 investigations wait on your decision, at any age', '7 leads wait on a decision, all open']);
-    // The next read sends the moment, so hidden rows take no place in the limit.
-    expect(getNotifications).toHaveBeenLastCalledWith({ limit: 12, eventsOnly: true, after: NOW.toISOString() });
   });
 
-  it('says so when the server could not mark the hits read, and offers it again', async () => {
-    vi.mocked(markAllShadowHitsRead).mockRejectedValue(new Error('503'));
+  it('marks the hits read with a press of its own and leaves the decisions', async () => {
     vi.mocked(getNotifications).mockResolvedValue(runs(2));
     await mount();
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Dismiss all' }));
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Dismiss all' }));
+    vi.mocked(getNeedsYouCount).mockResolvedValue({ ...PROD, unread_shadow_hits: 0, review: 0, total: 9 });
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Mark 300 hits read' }));
     await flush();
-    expect(within(panel()).getByRole('alert').textContent).toBe(
-      'Dismiss all hid the notifications. It could not mark the shadow hits read. Try again.',
-    );
-    expect(titles()).toEqual([]);
-    // The hits are still unread, so the control is there to try again.
-    expect(within(panel()).getByRole('button', { name: 'Dismiss all' })).toBeTruthy();
+    // The count the button named travels with the call, so the server refuses
+    // to mark a hit that arrived after it.
+    expect(markAllShadowHitsRead).toHaveBeenCalledWith(NOW.toISOString(), 300);
+    expect(executeBulk).not.toHaveBeenCalled();
+    expect(titles()).toHaveLength(2);
+    expect(badge()).toBe('9');
   });
 
-  it('says so when new shadow hits arrived after the count, and marks none', async () => {
+  it('states a failed mark and keeps the press', async () => {
     vi.mocked(markAllShadowHitsRead).mockRejectedValue(
       new ApiError('New shadow hits arrived.', 409, 'shadow_hits_changed'),
     );
     vi.mocked(getNotifications).mockResolvedValue(runs(2));
     await mount();
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Dismiss all' }));
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Dismiss all' }));
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Mark 300 hits read' }));
     await flush();
-    expect(within(panel()).getByRole('alert').textContent).toBe(
-      'New shadow hits arrived after the count. Dismiss all hid the notifications and marked no hit read. Check the new count and try again.',
-    );
-    expect(within(panel()).getByRole('button', { name: 'Dismiss all' })).toBeTruthy();
-  });
-
-  it('hides an older row it never loaded, and shows a newer one', async () => {
-    vi.mocked(getNotifications).mockResolvedValue(runs(2));
-    await mount();
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Dismiss all' }));
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Dismiss all' }));
-    await flush();
-
-    // An older server ignores the moment and sends an old row it never sent.
-    vi.mocked(getNotifications).mockResolvedValue([
-      event('inv-done:OLD', 'Verdict false_positive: ET OLD', minutesAgo(90)),
-      event('inv-done:NEW', 'Verdict false_positive: ET NEW', new Date(NOW.getTime() + 60_000).toISOString()),
-    ]);
-    await tick(15_000);
-    expect(titles()).toEqual(['False positive: ET NEW']);
+    expect(within(panel()).getByRole('alert').textContent).toBe('New shadow hits arrived.');
+    expect(within(panel()).getByRole('button', { name: 'Mark 300 hits read' })).toBeTruthy();
   });
 });

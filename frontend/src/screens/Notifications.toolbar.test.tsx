@@ -84,8 +84,65 @@ vi.mock('../lib/api', async (importOriginal) => ({
   markAllShadowHitsRead: vi.fn().mockResolvedValue({ read: 0 }),
 }));
 
+// The presses of the dismissal go to the bulk routes. The preview answers
+// with the count of the dismissible ids it took.
+vi.mock('../lib/bulkApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/bulkApi')>()),
+  previewBulk: vi.fn(async (req: { ids?: unknown[] }) => ({
+    proposal_id: 1,
+    token: 'tok',
+    expires_at: '2026-12-15T10:15:00Z',
+    count: req.ids?.length ?? 1,
+    total: req.ids?.length ?? 1,
+    cap: 2000,
+    by_type: { notification: 1 },
+    digest: 'd',
+    sample: [],
+    plans: [
+      {
+        verb: 'dismiss',
+        applies: req.ids?.length ?? 1,
+        alerts: null,
+        alerts_known: true,
+        writes_so: false,
+        can_undo: true,
+        skips: [],
+        options: {},
+      },
+    ],
+  })),
+  executeBulk: vi.fn(async () => ({
+    press_id: 1,
+    state: 'done',
+    verb: 'dismiss',
+    by: 'casey',
+    at: '2026-12-15T10:00:00Z',
+    reason: '',
+    note: '',
+    done: 1,
+    skipped: [],
+    failed: [],
+    held_back: 0,
+    unconfirmed: 0,
+    cause: null,
+    remaining: 0,
+    count: 1,
+    total: 1,
+    alerts: 0,
+    alerts_planned: null,
+    can_undo: true,
+    undo_of: null,
+    undone_at: null,
+    undone_by: null,
+  })),
+}));
+
+import { executeBulk, previewBulk } from '../lib/bulkApi';
+import { getDismissed, resetNotificationSession } from '../lib/notifications';
 import { TONE_URGENT } from '../lib/tooltips';
 import { Notifications } from './Notifications';
+
+beforeEach(() => resetNotificationSession());
 
 function renderNotifications() {
   return render(
@@ -99,8 +156,9 @@ function renderNotifications() {
  *  count, which says how many shadow hits it reads. */
 async function dismissAllRows() {
   await screen.findByText('Nothing needs you.');
-  fireEvent.click(screen.getByRole('button', { name: 'Dismiss all' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Dismiss all' }));
+  // The label states N after the preview of the window answers: wait for it.
+  fireEvent.click(await screen.findByRole('button', { name: /^Dismiss (all \d+|1) in this window$/ }));
+  await waitFor(() => expect(executeBulk).toHaveBeenCalled());
 }
 
 /** The visible notification titles, in order. */
@@ -303,9 +361,13 @@ describe('Notifications — behaviour the toolbar must not have changed', () => 
 
     await waitFor(() => expect(screen.queryByText(/Hunt finished/)).toBeNull());
     expect(screen.getByText(/ET SCAN Suspicious inbound/)).toBeTruthy();
-    // The dismissed id is what the Topbar bell reads to keep its badge honest.
-    expect(JSON.parse(localStorage.getItem('soc-ai:dismissed-notifications')!)).toContain(
-      'hunt-done:HUNT-1',
+    // The dismissed id is what the Topbar bell reads to keep its badge honest,
+    // and the press sends it to the server.
+    expect(getDismissed()).toContain('hunt-done:HUNT-1');
+    await waitFor(() =>
+      expect(vi.mocked(previewBulk).mock.calls.some((c) => JSON.stringify(c[0]).includes('hunt-done:HUNT-1'))).toBe(
+        true,
+      ),
     );
   });
 
@@ -320,8 +382,8 @@ describe('Notifications — behaviour the toolbar must not have changed', () => 
 
     await dismissAllRows();
     expect(await screen.findByTestId('notifications-empty-read')).toHaveTextContent(/^Read at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\.$/);
-    const dismissed = JSON.parse(localStorage.getItem('soc-ai:dismissed-notifications')!);
-    expect(dismissed).toHaveLength(ROWS.length);
+    // The press takes the window, and every row of the list hides.
+    expect(getDismissed().size).toBe(ROWS.length);
   });
 });
 
@@ -422,8 +484,7 @@ describe('Notifications: a finding that must not be silenceable', () => {
     await dismissAllRows();
     await waitFor(() => expect(visibleTitles()).toHaveLength(1));
     expect(visibleTitles()[0]).toContain('Audit trail broken');
-    const dismissed = JSON.parse(localStorage.getItem('soc-ai:dismissed-notifications')!);
-    expect(dismissed).toEqual(['inv-done:INV-3']);
+    expect([...getDismissed()]).toEqual(['inv-done:INV-3']);
   });
 });
 

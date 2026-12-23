@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import { localInput } from '../../lib/timeRange';
 import { CAMPAIGN } from '../../test/campaign';
-import { ruleAlertsHref } from './CampaignAlerts';
+import { CampaignAlerts, ruleAlertsHref } from './CampaignAlerts';
 import { CampaignView } from './CampaignView';
 
 const view = () =>
@@ -27,6 +27,31 @@ describe('the links from a campaign to the lists', () => {
     expect(url.searchParams.get('to')).toBe(localInput(Date.parse('2026-10-28T22:45:00Z')));
     expect(url.searchParams.get('hide_acked')).toBe('false');
     expect(url.searchParams.get('q')).toBe('rule.name:"ET WEB PHP shell request"');
+  });
+
+  it('filters on the note field for a Zeek notice', () => {
+    // A notice has no rule.name, so that clause opened an empty Alerts page.
+    const href = ruleAlertsHref(
+      'ATTACK::Lateral_Movement', '2026-10-24T00:40:30Z', '2026-10-28T22:44:56Z', 'notice.note',
+    );
+    const url = new URL(href as string, 'http://console.test');
+    expect(url.searchParams.get('q')).toBe('notice.note:"ATTACK::Lateral_Movement"');
+  });
+
+  it('gives the row of a notice the link on its own field', () => {
+    const [pair] = CAMPAIGN.events!.pairs;
+    const rule = { ...pair.rules![0], name: 'ATTACK::Execution', nameField: 'notice.note' as const };
+    render(
+      <MemoryRouter>
+        <CampaignAlerts
+          pairs={[{ ...pair, rules: [rule] }]}
+          parties={[]}
+          period={{ from: '2026-10-24T00:40:00Z', to: '2026-10-28T22:44:00Z' }}
+        />
+      </MemoryRouter>,
+    );
+    const url = new URL(screen.getByTestId('alert-rule-link').getAttribute('href') as string, 'http://console.test');
+    expect(url.searchParams.get('q')).toBe('notice.note:"ATTACK::Execution"');
   });
 
   it('gives no link for a rule name that cannot sit in the quoted clause', () => {

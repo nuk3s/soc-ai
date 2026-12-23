@@ -124,3 +124,25 @@ describe('the open questions block of an analyst verdict (walk Q13)', () => {
     expect(screen.getByRole('button', { name: /Investigate again with these questions/ })).toBeTruthy();
   });
 });
+
+// Review 2, B2: an open question that the page itself answers carries a note.
+describe('a note under an open question', () => {
+  it('states the name that soc-ai knows for the machine of the question', () => {
+    mount(
+      inv({
+        openQuestions: ['Was the ticket RC4?', 'What is the actual host at 192.0.2.1?'],
+        openQuestionNotes: [null, 'soc-ai now names 192.0.2.1 as ws-sales-04, a workstation.'],
+      }),
+    );
+    const notes = screen.getAllByTestId('open-question-note');
+    expect(notes).toHaveLength(1);
+    expect(notes[0].textContent).toBe('soc-ai now names 192.0.2.1 as ws-sales-04, a workstation.');
+    // The question stays.
+    expect(notes[0].closest('li')?.textContent).toContain('What is the actual host at 192.0.2.1?');
+  });
+
+  it('NEGATIVE CONTROL: an older server with no notes shows the questions alone', () => {
+    mount(inv({ openQuestions: ['Was the ticket RC4?'] }));
+    expect(screen.queryByTestId('open-question-note')).toBeNull();
+  });
+});

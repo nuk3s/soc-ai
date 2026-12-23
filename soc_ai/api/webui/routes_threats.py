@@ -66,6 +66,7 @@ from fastapi import Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from soc_ai.api.bounds import StoreTime
 from soc_ai.api.webui import routes_hunts, routes_meta
 from soc_ai.api.webui._errors import api_error
 from soc_ai.api.webui._shared import _iso_utc, router
@@ -650,7 +651,11 @@ async def _read(request: Request, start: datetime, end: datetime, host: str) -> 
         waiting = await routes_meta.pending_actions_by_run(
             db, list(unmarked.values()), state=request.app.state
         )
-        rows = await campaign_svc.list_campaigns(db, ids=listed) if listed else []
+        # The campaigns that hold a listed threat, archived or not: the
+        # threat names its campaign.
+        rows = (
+            await campaign_svc.list_campaigns(db, ids=listed, archived="include") if listed else []
+        )
     counted = named if host_key is not None else total
     # The machines of the runs that wait, the machines of a campaign
     # included: the key of a group without its direction.
@@ -797,8 +802,8 @@ def _authorization_runs_href(mark_id: int) -> str:
 @router.get("/threats", response_model=ThreatsOut)
 async def list_threats(
     request: Request,
-    since: datetime | None = None,
-    until: datetime | None = None,
+    since: StoreTime | None = None,
+    until: StoreTime | None = None,
     host: str | None = Query(None, max_length=200),
 ) -> ThreatsOut:
     """The confirmed threats of a window, merged by affected machine.

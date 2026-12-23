@@ -108,6 +108,6 @@ describe('the page of a backtest replay', () => {
   it('control: a live run with no actions keeps the settled bar', () => {
     mount(inv('analyst', []));
     expect(screen.getByText('No automatic action')).toBeTruthy();
-    expect(screen.getByRole('button', { name: /^Acknowledge$/ })).toBeTruthy();
+    expect(screen.getByTestId('settled-ack')).toBeTruthy();
   });
 });

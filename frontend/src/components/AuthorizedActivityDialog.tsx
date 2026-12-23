@@ -18,13 +18,15 @@ import {
   ruleClassWords,
   targetWords,
 } from '../lib/authorizedActivity';
-import { demoBlocked, useDemo } from '../lib/demo';
+import { seesAdminControls } from '../lib/adminRead';
+import { DEMO_ACTION_NOTE, DemoRefusal, demoBlocked, demoRefusal, useDemo } from '../lib/demo';
 import { plural } from '../lib/plural';
 import { DEFINE_AUTHORIZED_ACTIVITY } from '../lib/tooltips';
 import { useSession } from '../shell/Session';
 import { Spinner } from './States';
 import { Button } from './ui/Button';
 import { useModalSurface } from '../lib/useModalSurface';
+import { PressError } from './PressError';
 
 // ---------------------------------------------------------------------------
 // The dialog that records authorized activity from one true positive run.
@@ -152,7 +154,7 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
 
   if (!open) return null;
 
-  const notAdmin = me != null && me.role !== 'admin';
+  const notAdmin = me != null && !seesAdminControls(me.role);
   const earlier = draft?.earlier_runs ?? 0;
   const canSave = !!draft?.allowed && label.trim().length > 0 && !saving && days != null;
 
@@ -187,9 +189,11 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
       .catch((err: unknown) => {
         if (!shown()) return;
         setSaveError(
-          err instanceof ApiError && err.reason === 'admin_required'
-            ? 'Only an admin can record authorized activity.'
-            : errorText(err, 'soc-ai could not save the record. Try again.'),
+          demoRefusal(err)
+            ? DEMO_ACTION_NOTE
+            : err instanceof ApiError && err.reason === 'admin_required'
+              ? 'Only an admin can record authorized activity.'
+              : errorText(err, 'soc-ai could not save the record. Try again.'),
         );
       })
       .finally(() =>
@@ -245,9 +249,7 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
         )}
 
         {!onCampaign && loadError && (
-          <div role="alert" className="mb-3 text-body text-danger">
-            {loadError}
-          </div>
+          <PressError alert text={loadError} className="mb-3 text-body text-danger" />
         )}
         {!onCampaign && !draft && !loadError && (
           <div className="flex items-center gap-2 text-body text-dim">
@@ -426,7 +428,8 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
                 Only an admin can record authorized activity.
               </div>
             )}
-            {saveError && (
+            {saveError === DEMO_ACTION_NOTE && <DemoRefusal text={saveError} className="mb-3" />}
+            {saveError && saveError !== DEMO_ACTION_NOTE && (
               <div
                 role="alert"
                 className="mb-3 rounded-control border px-3 py-2 text-meta text-danger"

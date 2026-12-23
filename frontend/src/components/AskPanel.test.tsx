@@ -268,6 +268,33 @@ describe('the shortcut', () => {
     fireEvent.keyDown(filter, { key: 'c' });
     expect(panel()).toBeNull();
   });
+
+  // Walk 2026-12-22, card-1: the key opened the panel behind the glossary and
+  // behind the first-visit card, and the focus went under the dim.
+  it('does nothing behind a dialog with no Ask button', () => {
+    render(
+      <App>
+        <Drawer open onClose={() => {}} ariaLabel="Glossary">
+          <p>One sentence for each term.</p>
+        </Drawer>
+      </App>,
+    );
+    fireEvent.keyDown(document.body, { key: 'c' });
+    expect(panel()).toBeNull();
+  });
+
+  // NEGATIVE CONTROL: the drawer of an alert offers the panel.
+  it('opens the panel from a drawer that holds an Ask button', () => {
+    render(
+      <App>
+        <Drawer open onClose={() => {}} ariaLabel="Alert report">
+          <AskSocAiButton />
+        </Drawer>
+      </App>,
+    );
+    fireEvent.keyDown(document.body, { key: 'c' });
+    expect(panel()).toBeTruthy();
+  });
 });
 
 describe('a thread per scope', () => {

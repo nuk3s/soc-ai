@@ -211,4 +211,19 @@ async def query_zeek_logs(
     )
     # Coalesce each logical field ECS-first onto its stable legacy key so the
     # agent reads the same field on a modern (ECS) grid as on an old / synth one.
-    return [_coalesce_source(hit.get("_source", {})) for hit in result.hits]
+    return [_row_of_hit(hit) for hit in result.hits]
+
+
+def _row_of_hit(hit: dict[str, Any]) -> dict[str, Any]:
+    """The coalesced source of one hit, with the ``_id`` and ``_index`` of the hit.
+
+    The step of the investigation page opens the document of a row by its id
+    (wave 2b detail lane, F1). The pivot kept the source alone, so a Zeek row
+    opened no document.
+    """
+    row = _coalesce_source(hit.get("_source", {}))
+    for key in ("_id", "_index"):
+        value = hit.get(key)
+        if isinstance(value, str) and value:
+            row[key] = value
+    return row

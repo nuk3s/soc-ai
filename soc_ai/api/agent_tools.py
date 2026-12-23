@@ -23,6 +23,7 @@ from pydantic import BaseModel
 
 from soc_ai.api.data_sources import LocalFeedHealth, local_feed_health
 from soc_ai.config import Settings
+from soc_ai.enrichment.feed_reload import FeedLoad
 
 
 def _secret_set(val: Any) -> bool:
@@ -390,7 +391,10 @@ CATEGORY_ORDER: tuple[str, ...] = ("Query", "Enrichment", "Web research", "PCAP"
 
 
 def collect_agent_tools(
-    settings: Settings, live: dict[str, bool] | None = None
+    settings: Settings,
+    live: dict[str, bool] | None = None,
+    *,
+    feed_load: FeedLoad | None = None,
 ) -> list[AgentToolOut]:
     """Introspect every agent tool against the live config and the live state.
 
@@ -398,10 +402,10 @@ def collect_agent_tools(
     whether the health probe reached it. Configured is not available: the
     panel listed 17 Elasticsearch tools as available while /health said the
     grid was down (fleet 2026-10-01, RC6). A label absent from ``live`` is
-    judged on config alone.
+    judged on config alone. ``feed_load`` is the last feed load of the app.
     """
     live = live or {}
-    health = local_feed_health(settings)
+    health = local_feed_health(settings, feed_load=feed_load)
     misp_on = bool(str(getattr(settings, "misp_url", None) or "").strip())
     out: list[AgentToolOut] = []
     for t in _CATALOG:

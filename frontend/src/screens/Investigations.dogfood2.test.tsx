@@ -53,7 +53,8 @@ vi.mock('../lib/api', async (importOriginal) => ({
   listSavedViews,
 }));
 
-import { Investigations, countLine, hostLogMachine, landingWindow, noVerdictText } from './Investigations';
+import { FALLBACK_STATUS_TITLE, Investigations, handledWords, countLine, hostLogMachine, landingWindow, noVerdictText } from './Investigations';
+import { withLocalTime } from '../lib/timeRange';
 
 const mount = (url = '/investigations') =>
   render(
@@ -218,6 +219,63 @@ describe('a row with no verdict', () => {
     // Negative control: a row with a verdict shows its pill and no sentence.
     expect(screen.queryByTestId('no-verdict-OK')).toBeNull();
     expect(within(screen.getByTestId('when-OK')).getByText('9h ago')).toBeTruthy();
+  });
+});
+
+// Review 2 B6: a complete investigation with a fallback report read
+// "Failed" in the verdict cell and "Complete" in the status cell. The status
+// cell reads "Failed" with the cause in the hover.
+describe('the status of a fallback report', () => {
+  it('reads Failed with the cause in the hover, and a complete row keeps Complete', async () => {
+    listInvestigations.mockResolvedValue(
+      list([row({ id: 'FB', fallback: true, alertId: 'ev-fb' }), row({ id: 'OK', alertId: 'ev-ok' })]),
+    );
+    mount();
+    await screen.findByTestId('when-FB');
+    const statuses = screen.getAllByTestId('status-cell');
+    const fb = statuses.find((s) => s.getAttribute('data-status') === 'fallback')!;
+    expect(fb.textContent).toBe('Failed');
+    expect(fb.getAttribute('title')).toBe(FALLBACK_STATUS_TITLE);
+    // NEGATIVE CONTROL: the row with a verdict keeps Complete.
+    expect(statuses.filter((s) => s.getAttribute('data-status') === 'complete').map((s) => s.textContent)).toEqual([
+      'Complete',
+    ]);
+  });
+});
+
+// Review 2 B6: the list did not show that a person escalated, acknowledged
+// or dismissed an investigation. The row states the newest applied action,
+// with its time and its case in the hover.
+describe('the applied action of a row', () => {
+  it('states the action under the status, with the time and the case in the hover', async () => {
+    listInvestigations.mockResolvedValue(
+      list([
+        row({ id: 'ESC', alertId: 'ev-esc', handled: { action: 'escalated', at: '2026-12-20T10:00:00Z', caseId: 'case-1' } }),
+        row({ id: 'OK', alertId: 'ev-ok' }),
+      ]),
+    );
+    mount();
+    await screen.findByTestId('when-ESC');
+    const chips = screen.getAllByTestId('inv-handled');
+    // NEGATIVE CONTROL: the row with no applied action has no chip.
+    expect(chips).toHaveLength(1);
+    expect(chips[0].textContent).toBe('Escalated');
+    expect(chips[0].getAttribute('title')).toBe(
+      withLocalTime('A person escalated this investigation at 2026-12-20 10:00 UTC. The case is case-1.'),
+    );
+  });
+
+  it('names the person who pressed on the row and in the hover', () => {
+    expect(handledWords({ action: 'escalated', at: '2026-12-20T10:00:00Z', caseId: null, by: 'r.patel' })).toEqual({
+      word: 'Escalated by r.patel',
+      title: 'r.patel escalated this investigation at 2026-12-20 10:00 UTC.',
+    });
+  });
+
+  it('words a dismissal as the dismissal of the recommended action', () => {
+    expect(handledWords({ action: 'dismissed', at: null }).title).toBe(
+      'A person dismissed the recommended action of this investigation.',
+    );
   });
 });
 

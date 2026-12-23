@@ -59,13 +59,33 @@ class AutoTriageStatusOut(BaseModel):
     # analyst's grid read as a handful per sweep.
     inherited_acked_total: int = 0
     # Why inherited acks were held back this run (reason code -> count):
-    # ``no_investigation`` | ``high_stakes`` | ``analyst_verdict`` |
-    # ``earlier_true_positive`` | ``earlier_runs_unread``.
+    # ``no_investigation`` | ``uncited`` | ``oracle_dissent`` |
+    # ``oracle_other_verdict`` | ``ioc_hit`` | ``ioc_unread`` | ``source_unread`` |
+    # ``high_stakes`` | ``analyst_verdict`` |
+    # ``earlier_true_positive`` | ``earlier_runs_unread`` | ``ack_paused``.
+    # ``ack_paused`` counts the alerts that wait while the write pause is open.
+    # ``own_verdict`` counts the alerts whose own complete investigation gave
+    # a true positive or needs more info, ``own_hold`` the alerts whose own
+    # false positive the direct path held for a guard, and
+    # ``own_verdict_unread`` the alerts whose own verdict the store did not give.
     inherited_refused: dict[str, int] = {}
+    # The write pause (soc_ai.webui.autotriage_health.WritePause): an
+    # acknowledge that the audit trail refused, or that Security Onion did not
+    # accept, paused every automatic acknowledge. The start of the pause and
+    # the time of the next test acknowledge, as ISO-8601 UTC, and the cause:
+    # ``audit`` or ``grid``. All None when no pause is open.
+    ack_paused_since: str | None = None
+    ack_paused_until: str | None = None
+    ack_pause_cause: str | None = None
     # Per-reason breakdown of ``skipped`` (reason code -> count); sums to skipped.
     # ``retry_wait`` and ``retry_limit`` count the failed alerts that wait
     # before their next automatic run (soc_ai.webui.autotriage_health).
     skipped_reasons: dict[str, int] = {}
+    # What the plan left out (review 3, Q11): the alerts of the planned rules
+    # past the newest 20 of each rule, and the pairs that the cap
+    # ``auto_triage_max_targets`` cut.
+    events_not_read: int = 0
+    pairs_over_cap: int = 0
     # True when this run could not read part (or all) of the grid. Without it a
     # blind sweep is indistinguishable on the wire from a drained queue: both are
     # total=0, hunted=0, failed=0. ``grid_errors`` names the queries that failed
@@ -103,6 +123,14 @@ def _health_fields(status: Any) -> dict[str, Any]:
     return dict(health.status_fields())
 
 
+def _write_pause_fields(status: Any) -> dict[str, Any]:
+    """The write pause of soc_ai.webui.autotriage_health, for the wire."""
+    pause = getattr(status, "write_pause", None)
+    if pause is None:
+        return {}
+    return dict(pause.status_fields())
+
+
 def _at_status(status: Any, note: str | None = None) -> AutoTriageStatusOut:
     return AutoTriageStatusOut(
         active=status.active,
@@ -120,10 +148,13 @@ def _at_status(status: Any, note: str | None = None) -> AutoTriageStatusOut:
         inherited_acked_total=getattr(status, "inherited_acked_total", 0),
         inherited_refused=dict(getattr(status, "inherited_refused", {}) or {}),
         skipped_reasons=dict(getattr(status, "skipped_reasons", {}) or {}),
+        events_not_read=int(getattr(status, "events_not_read", 0) or 0),
+        pairs_over_cap=int(getattr(status, "pairs_over_cap", 0) or 0),
         degraded=bool(getattr(status, "degraded", False)),
         grid_errors=list(getattr(status, "grid_errors", []) or []),
         prior_covered=int(getattr(status, "prior_covered", 0) or 0),
         **_health_fields(status),
+        **_write_pause_fields(status),
     )
 
 
@@ -189,6 +220,11 @@ def _finished_empty(
     return _at_status(status, note=note)
 
 
+# The note of a sweep that a Stop ended before its first investigation. The
+# console prefixes the window: "Last 24 hours: stopped before ...".
+STOPPED_IN_PLANNING_NOTE = "stopped before the first investigation"
+
+
 def _launched_note(*, selected: bool, launched: int, skipped: int) -> str | None:
     """The toast for a sweep that just started. Only an explicit SELECTION gets
     one: the analyst picked those alerts and is owed the count that survived the
@@ -246,7 +282,7 @@ async def start_auto_triage(request: Request, body: AutoTriageIn) -> AutoTriageS
     # with the scheduler's config sweep so the two paths cannot drift apart.
     _config_band: tuple[str, ...] = at.config_severity_band(state.settings)
     chosen: tuple[str, ...] = _config_band
-    status.active = True  # claim the slot before any await
+    status.claim()  # claim the slot before any await
     inherited_acks: list[at.InheritedAck] = []
     budget = state.settings.webui_grid_timeout_s
     try:
@@ -343,6 +379,9 @@ async def start_auto_triage(request: Request, body: AutoTriageIn) -> AutoTriageS
     if not targets and not inherited_acks:
         return _finished_empty(status, selected=bool(selected), skipped=skipped, severities=chosen)
 
+    if status.stopped_in_planning(skipped=skipped, severities=chosen):
+        # Stop was pressed while the sweep planned (review 3, Q16d).
+        return _at_status(status, note=STOPPED_IN_PLANNING_NOTE)
     # 0 targets + N inherited acks still runs the worker: the ack pass is how a
     # standing inherited-FP backlog drains (no LLM calls involved).
     status.reset(active=True, total=len(targets), skipped=skipped, severities=chosen)

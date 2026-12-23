@@ -389,10 +389,15 @@ def test_hunt_finding_route_citation_fetch_bounded_and_list_elided(
     ):
         resp = flagged_client.post(f"/api/v1/hunts/{hunt_id}/findings/0/draft-detection")
     assert resp.status_code == 200
-    # The citation fetch is the one search with an ids query. The dry run adds
-    # its exists probes for the field names of the draft after it.
-    fetches = [c.args[1]["ids"]["values"] for c in search.await_args_list if "ids" in c.args[1]]
-    assert fetches == [citations[:5]]
+    # The citation fetch is the search with an ids query. The dry run adds its
+    # exists probes for the field names of the draft after it. The double
+    # answers one document, so the far window asks once for the other four
+    # (review 2026-12-12). The time of the hunt is a hint, so the search with
+    # no window asks once more for the four that both windows miss.
+    from tests.anchor_grid import ids_of
+
+    fetches = [ids for c in search.await_args_list if (ids := ids_of(c.args[1])) is not None]
+    assert fetches == [citations[:5], citations[1:5], citations[1:5]]
     assert mock_draft.await_args is not None
     evidence = mock_draft.await_args.kwargs["evidence"]
     assert ", and 5 more" in evidence
@@ -669,3 +674,39 @@ def test_investigation_route_egress_residue_returns_502(flagged_client: TestClie
     assert detail["reason"] == "egress_blocked"
     assert detail["leaked_count"] == 1
     assert "10.0.0.1" not in resp.text
+
+
+# ── The time of a cited document (round 3 of review 2026-12-12) ─────────────
+
+
+def test_hunt_finding_route_reads_a_citation_around_its_store_time(
+    flagged_client: TestClient,
+) -> None:
+    """The draft read the citation around the start of the hunt only.
+
+    A lead hunt can cite a document that is more than 30 days older than the
+    hunt. Both windows missed it, the search with no window passed the bound
+    on the range, and the draft answered 503. The store time comes first.
+    """
+    import functools
+
+    from tests.test_id_lookup import near, ranges
+    from tests.test_rule_decision_selection import seed_fp
+
+    hunt_id = _seed_confirmed_hunt(flagged_client)
+    maker = flagged_client.app.state.db_sessionmaker  # type: ignore[attr-defined]
+    asyncio.run(
+        functools.partial(
+            seed_fp, maker, _CITATION, report_extra={"event_time": "2026-07-04T12:00:00Z"}
+        )()
+    )
+    search = AsyncMock(return_value=EsSearchResult(total=1, took_ms=1, hits=[_CITED_DOC]))
+    with (
+        patch(_DRAFT_DETECTION, AsyncMock(return_value=_canned_draft())),
+        patch.object(ElasticClient, "search", search),
+        patch(_QUERY_EVENTS_OQL, AsyncMock(return_value=_es_result(0))),
+    ):
+        resp = flagged_client.post(f"/api/v1/hunts/{hunt_id}/findings/0/draft-detection")
+    assert resp.status_code == 200, resp.text
+    first = search.await_args_list[0]
+    assert ranges(first.args[1]) == [near(datetime(2026, 7, 4, 12, 0, tzinfo=UTC))]

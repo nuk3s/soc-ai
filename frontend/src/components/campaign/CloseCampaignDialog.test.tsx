@@ -176,7 +176,7 @@ describe('CloseCampaignDialog', () => {
     vi.mocked(getCampaignCloseScope).mockResolvedValue({ alerts: 0, rules: 0, capped: false });
     mount();
     expect(await screen.findByTestId('close-scope-none')).toHaveTextContent(
-      'No alert of this campaign waits for an acknowledgement.',
+      'No alert of this campaign waits for an acknowledge.',
     );
     expect(screen.queryByRole('checkbox')).toBeNull();
     fireEvent.click(screen.getByRole('radio', { name: 'Handled outside soc-ai' }));
@@ -211,7 +211,7 @@ describe('CloseCampaignDialog', () => {
     await screen.findByRole('checkbox');
     fireEvent.click(screen.getByRole('radio', { name: 'Test that is over' }));
     fireEvent.click(submit());
-    expect(screen.getByRole('alert')).toHaveTextContent(DEMO_ACTION_NOTE);
+    expect(screen.getByTestId('demo-refusal')).toHaveTextContent(DEMO_ACTION_NOTE);
     expect(closeCampaign).not.toHaveBeenCalled();
   });
 

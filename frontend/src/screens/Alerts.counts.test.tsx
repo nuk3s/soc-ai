@@ -101,10 +101,14 @@ describe('Alerts counts what is on the screen', () => {
 
     // Four events on the one row that survived the facet, not the 120 the
     // window held across all fifty-nine.
-    expect(headerLine()).toBe('1 untriaged · 1 detection · 4 events in window');
-    // The lit toggle states the hidden acknowledged alerts, so the line does
-    // not (review 2026-12-06, shell-y6).
-    expect(screen.queryByTestId('alerts-acked-scope')).toBeNull();
+    // Review N1 and review 2 E4: the line states the scope while the toggle
+    // hides the acknowledged and escalated alerts.
+    expect(headerLine()).toBe('1 untriaged · 1 detection · 4 events in window · acknowledged and escalated alerts hidden');
+    expect(screen.getByTestId('alerts-acked-scope').textContent).toBe(' · acknowledged and escalated alerts hidden');
+    expect(screen.getByRole('button', { name: 'Hide acknowledged' })).toHaveAttribute(
+      'title',
+      expect.stringContaining('alert events') as unknown as string,
+    );
   });
 
   it('states that the events include acknowledged alerts when they show (AA6)', async () => {
@@ -146,7 +150,7 @@ describe('Alerts counts what is on the screen', () => {
 
     expect(footerLine()).toBe(ALERTS_FOOTER);
     expect(footerLine()).not.toMatch(/\d/);
-    expect(headerLine()).toBe('59 untriaged · 59 detections · 120 events in window');
+    expect(headerLine()).toBe('59 untriaged · 59 detections · 120 events in window · acknowledged and escalated alerts hidden');
     expect(chipTexts()).toContain('All59');
     expect(chipTexts()).toContain('Critical1');
   });
@@ -188,7 +192,7 @@ describe('Alerts says when the queue is bigger than the rows', () => {
     mount('/alerts');
     await screen.findByText(CRITICAL.name);
 
-    expect(headerLine()).toBe('59 untriaged · 59 detections · 120 events in window');
+    expect(headerLine()).toBe('59 untriaged · 59 detections · 120 events in window · acknowledged and escalated alerts hidden');
     expect(screen.getByText(/untriaged ·/).getAttribute('title')).toBeNull();
   });
 

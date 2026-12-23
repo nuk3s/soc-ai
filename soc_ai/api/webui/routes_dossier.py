@@ -27,7 +27,7 @@ import ipaddress
 import logging
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from elastic_transport import TransportError
 from elasticsearch import ApiError
@@ -37,6 +37,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from soc_ai.api.bounds import StoreInt, StoreTime, check_window
 from soc_ai.api.deps import get_elastic, get_settings_dep
 from soc_ai.api.security import identify_caller
 from soc_ai.api.webui._errors import api_error, oql_refusal
@@ -64,6 +65,7 @@ from soc_ai.store import investigations as inv_svc
 from soc_ai.store.models import DossierRun
 from soc_ai.webui import host_activity as activity_query
 from soc_ai.webui.deps import current_user
+from soc_ai.webui.host_activity_window import fetch_host_activity_between
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -590,9 +592,21 @@ class HostActivityOut(BaseModel):
     window_end: str | None = Field(
         default=None,
         description=(
-            "The end of the window: the server time of the read, in UTC. "
-            "The window starts 24 hours or 7 days before it."
+            "The end of the window, in UTC: the server time of the read, or "
+            "`until` of the request. The window starts 24 hours or 7 days before "
+            "it, or at `since` of the request."
         ),
+    )
+    window_start: str | None = Field(
+        default=None,
+        description=(
+            "The start of the window, in UTC: `since` of the request, or 24 hours "
+            "or 7 days before `window_end` for the range."
+        ),
+    )
+    interval: str | None = Field(
+        default=None,
+        description="The bucket of the volume chart: hour, day or week.",
     )
 
 
@@ -1437,7 +1451,7 @@ async def list_dossiers(
         "with the DNS-only entries.",
     ),
     limit: int = Query(dossier_store.DEFAULT_LIST_LIMIT, ge=1, le=dossier_store.MAX_LIST_LIMIT),
-    offset: int = Query(0, ge=0),
+    offset: Annotated[StoreInt, Query(ge=0)] = 0,
     sort: DossierSort = "attention",
     settings: Settings = Depends(get_settings_dep),
 ) -> DossierListOut:
@@ -1620,6 +1634,8 @@ async def get_dossier_activity(
     request: Request,
     ip: str,
     range_: Literal["24h", "7d"] = Query("24h", alias="range"),
+    since: StoreTime | None = None,
+    until: StoreTime | None = None,
     settings: Settings = Depends(get_settings_dep),
     elastic: ElasticClient = Depends(get_elastic),
 ) -> HostActivityOut:
@@ -1633,18 +1649,41 @@ async def get_dossier_activity(
     ``range`` is a closed set rather than the alerts console's time picker: the
     volume chart's bucket width is derived from it (hourly for 24h, daily for
     7d), so an unsupported window is a 422 and not a silently re-bucketed chart.
+
+    ``since`` and ``until`` read an absolute window beside the two literals:
+    the time filter of the host page (24 hours, 7 days, 30 days or a custom
+    window). With either bound the route ignores ``range``. ``until`` with no
+    ``since`` reads the 24 hours before it. The chart buckets by the hour up
+    to 2 days, by the day up to 120 days and by the week past that, and
+    ``interval`` names the bucket. A window that ends before it starts
+    answers 422 ``bad_window``.
     """
     key = _require_ip(ip)
+    start, end = check_window(since, until)
+    if start is None and end is not None:
+        start = end - timedelta(hours=24)
+    interval: str = "hour" if range_ == "24h" else "day"
     try:
         async with asyncio.timeout(settings.webui_grid_timeout_s):
-            activity = await activity_query.fetch_host_activity(
-                elastic,
-                settings,
-                key,
-                range=range_,
-                dossier_lookup=_peer_name_lookup(request, settings),
-                investigation_lookup=_investigation_lookup(request),
-            )
+            if start is not None:
+                activity, interval = await fetch_host_activity_between(
+                    elastic,
+                    settings,
+                    key,
+                    since=start,
+                    until=end,
+                    dossier_lookup=_peer_name_lookup(request, settings),
+                    investigation_lookup=_investigation_lookup(request),
+                )
+            else:
+                activity = await activity_query.fetch_host_activity(
+                    elastic,
+                    settings,
+                    key,
+                    range=range_,
+                    dossier_lookup=_peer_name_lookup(request, settings),
+                    investigation_lookup=_investigation_lookup(request),
+                )
     except OqlValidationError as exc:
         # The alert count is scoped by the same ``build_filter`` the alerts
         # console uses, so a misconfigured ``webui_alerts_query`` reaches both
@@ -1689,7 +1728,23 @@ async def get_dossier_activity(
         auth_datasets=list(activity.auth_datasets),
         newest_event=activity.newest_event,
         window_end=activity.window_end,
+        window_start=_window_start(activity.window_end, start, range_),
+        interval=interval,
     )
+
+
+def _window_start(window_end: str | None, start: datetime | None, range_: str) -> str | None:
+    """The start of the window of an activity answer, as ISO-8601 UTC."""
+    if start is not None:
+        return _iso_utc(start) or None
+    if not window_end:
+        return None
+    try:
+        end = datetime.fromisoformat(window_end.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    span = timedelta(hours=24) if range_ == "24h" else timedelta(days=7)
+    return _iso_utc(end - span) or None
 
 
 # ---------------------------------------------------------------------------

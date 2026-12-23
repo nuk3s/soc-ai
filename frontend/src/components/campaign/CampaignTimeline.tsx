@@ -47,18 +47,21 @@ import {
   stageColor,
   stageRank,
   tickLabel,
+  tickLabelX,
   timeTicks,
   timelineLanes,
   type TimeCluster,
   type TimelineLane,
 } from '../../lib/campaignViz';
-import { utcStamp, utcWindow } from '../../lib/timeRange';
+import { utcStamp, utcWindow, withLocalTime } from '../../lib/timeRange';
 import { useElementWidth } from '../../lib/useElementWidth';
 import { Panel, PanelHeader } from '../Panel';
 import { StageLegend } from './AttackGraph';
 import { HoverTip } from './HoverTip';
 import { huntAnswerTone } from './HuntAnswerLine';
 import { sameSelection, type CampaignSelection } from './selection';
+import { useConsoleTimeZone } from '../../lib/clock';
+import { TipTime } from '../TimeText';
 
 const GUTTER = TIMELINE_GUTTER;
 const RIGHT = TIMELINE_RIGHT;
@@ -164,6 +167,15 @@ function StageMarkKey({ proof, inferred, own }: { proof: boolean; inferred: bool
   );
 }
 
+/** The name of one mark at an edge of the axis: its words, its side and its
+ *  time. "Closed, later at 2026-11-14 22:00 UTC." */
+export function edgeMarkWords(text: string, side: 'before' | 'after', stamp: string): string {
+  return `${text}, ${side === 'after' ? 'later' : 'earlier'} at ${stamp}`;
+}
+
+/** The line above a chart that is wider than its box. */
+export const TIMELINE_SCROLL_CUE = 'The chart is wider than the window. Scroll it sideways to read the rest.';
+
 /** The hover of a mark whose span holds no investigation. */
 export const NO_INVESTIGATION_IN_SPAN = 'No investigation in this span.';
 
@@ -240,11 +252,23 @@ export function CampaignTimeline({
    *  earlier decision is a band in the warning tone, with its words (SD3). */
   since?: { boundary: string; words: string } | null;
 }) {
-  const [ref, width] = useElementWidth<HTMLDivElement>(1080);
+  // The width of the room, read from the box that scrolls. The chart keeps
+  // a plot of 340 px at least, so on a phone it scrolls sideways as the
+  // attack graph does. The labels at the right edge were cut at 390 px
+  // (final review F11). `ref` is the chart itself: the pointer and the hover
+  // read its box, which moves with the scroll.
+  // The tooltip of a mark states the local time after its UTC time. The name
+  // of the mark for a screen reader keeps the UTC time alone.
+  const timeZone = useConsoleTimeZone();
+  const local = (words: string) => withLocalTime(words, { timeZone });
+  const [wrapRef, width] = useElementWidth<HTMLDivElement>(1080);
+  const ref = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState<[number, number] | null>(null);
   const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
   const [hover, setHover] = useState<Hover | null>(null);
   const dragging = useRef(false);
+  // True while a part of the chart lies past the right edge of its box.
+  const [moreRight, setMoreRight] = useState(true);
 
   const note = timelineNote(events?.source);
   const timeline = note ? events?.timeline : null;
@@ -254,7 +278,8 @@ export function CampaignTimeline({
   // first. A server can state the case as a decision and as a case change:
   // the case change then takes the one mark.
   const decisions = useMemo(() => {
-    const all = changes ?? [];
+    // An undone pair leaves no mark: the campaign reads as before the press.
+    const all = (changes ?? []).filter((c) => c.undone !== true);
     const caseTimes = all.filter((c) => c.type === 'case').map((c) => Date.parse(c.at));
     const twin = (c: CampaignChange) =>
       c.type === 'decided' &&
@@ -357,7 +382,11 @@ export function CampaignTimeline({
   if (!note || !full || lanes.length === 0) return null;
 
   const [d0, d1] = zoom ?? full;
-  const plot = Math.max(240, width - GUTTER - RIGHT);
+  // The name of a mark at an edge has up to 330 px. A plot of 240 px put its
+  // first words under the column of the names.
+  const plot = Math.max(340, width - GUTTER - RIGHT);
+  const chartWidth = Math.max(width, GUTTER + plot + RIGHT);
+  const scrolls = chartWidth > width;
   const scale = (t: number): number => GUTTER + ((t - d0) / (d1 - d0)) * plot;
   const invert = (x: number): number => d0 + ((x - GUTTER) / plot) * (d1 - d0);
 
@@ -418,7 +447,10 @@ export function CampaignTimeline({
   const edgeName = (side: 'before' | 'after', d: (typeof marks)[number]): string | null => {
     const group = edgeMarks[side];
     const newest = group[group.length - 1];
-    if (group.length === 1) return `${d.text} ${utcStamp(iso(d.t))}`;
+    // One mark names its time and its side. The label at the right edge read
+    // "Hunt: new activity 2026-12-21 14:59 UTC" at the tick of 09:00, so the
+    // mark read as a time on the axis (brand screenshot product.png).
+    if (group.length === 1) return edgeMarkWords(d.text, side, utcStamp(iso(d.t)));
     if (d !== newest) return null;
     const counted = group.filter((m) => DECISION_MARKS.has(m.type)).length;
     return offAxisWords(counted, side, group.length - counted);
@@ -453,6 +485,12 @@ export function CampaignTimeline({
   const top = decisionTop + decisionRows * FLAG_ROW + 8;
   const height = top + lanes.length * LANE + AXIS;
   const { step, ticks } = timeTicks(d0, d1, Math.max(3, Math.floor(plot / 84)));
+  // The axis names its zone in the column of the names, which stays on screen
+  // while the chart scrolls. Ticks with no date are all on one UTC day, so the
+  // column names that day too. The zone stood in the closed fold only (walk
+  // 2026-12-22, held-flows-11).
+  const dated = ticks.length === 0 || ticks.some((t) => tickLabel(t, step).includes('-'));
+  const axisZone = dated ? 'UTC' : `${iso(ticks[0]).slice(0, 10)} UTC`;
 
   // The span of the picked mark. A mark is chosen when it overlaps the span
   // in the same lane, so the pick still shows after a zoom.
@@ -525,427 +563,479 @@ export function CampaignTimeline({
           />
           {lanes.some((lane) => lane.points.some((p) => p.t >= d0 && p.t <= d1)) && <AlertMarkKey />}
         </div>
+        {scrolls && (
+          <p data-testid="timeline-scroll-cue" className="mb-1.5 text-micro text-dim">
+            {TIMELINE_SCROLL_CUE}
+          </p>
+        )}
+        <div className="relative">
+        {/* The fade at the right edge: the chart goes on there. */}
+        {scrolls && moreRight && (
+          <span
+            aria-hidden
+            data-testid="timeline-scroll-fade"
+            className="pointer-events-none absolute inset-y-0 right-0 z-20 w-10"
+            style={{ background: 'linear-gradient(to left, rgb(var(--surface-1)), rgb(var(--surface-1) / 0))' }}
+          />
+        )}
         <div
-          ref={ref}
-          data-testid="campaign-timeline"
-          className="relative select-none"
-          style={{ height }}
-          onPointerLeave={() => setHover(null)}
+          ref={wrapRef}
+          data-testid="campaign-timeline-scroll"
+          className={scrolls ? 'overflow-x-auto' : undefined}
+          onScroll={(e) => {
+            const box = e.currentTarget;
+            setMoreRight(box.scrollLeft + box.clientWidth < box.scrollWidth - 2);
+          }}
         >
-          <svg
-            width={width}
-            height={height}
-            className="absolute left-0 top-0"
-            role="img"
-            aria-label="The alert events of each machine over time"
+          <div
+            ref={ref}
+            data-testid="campaign-timeline"
+            className="relative select-none"
+            style={{ height, width: chartWidth }}
+            onPointerLeave={() => setHover(null)}
           >
-            {/* The grid: one hairline for each tick, and one under each lane. */}
-            {ticks.map((t) => (
-              <line
-                key={t}
-                x1={scale(t)}
-                x2={scale(t)}
-                y1={top}
-                y2={top + lanes.length * LANE}
-                stroke="rgb(var(--border))"
-                strokeWidth={1}
-              />
-            ))}
-            {lanes.map((lane, i) => (
-              <line
-                key={lane.key}
-                x1={GUTTER}
-                x2={GUTTER + plot}
-                y1={top + (i + 1) * LANE}
-                y2={top + (i + 1) * LANE}
-                stroke="rgb(var(--border))"
-                strokeWidth={1}
-              />
-            ))}
-            {ticks.map((t) => (
-              <text
-                key={`label-${t}`}
-                x={scale(t)}
-                y={top + lanes.length * LANE + 16}
-                textAnchor="middle"
-                className="fill-faint font-mono text-micro"
-              >
-                {tickLabel(t, step)}
-              </text>
-            ))}
-
-            {/* The drag surface sits under the marks, so a mark still takes its own click. */}
-            <rect
-              data-testid="timeline-surface"
-              x={GUTTER}
-              y={top}
-              width={plot}
-              height={lanes.length * LANE}
-              fill="transparent"
-              className="cursor-crosshair"
-              onPointerDown={(e) => {
-                dragging.current = true;
-                (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
-                const x = laneX(e);
-                setDrag({ from: x, to: x });
-                setHover(null);
-              }}
-              onPointerMove={(e) => {
-                if (dragging.current) setDrag((d) => (d ? { ...d, to: laneX(e) } : d));
-              }}
-              onPointerUp={() => {
-                dragging.current = false;
-                if (drag && Math.abs(drag.to - drag.from) > 6) {
-                  const a = invert(Math.min(drag.from, drag.to));
-                  const b = invert(Math.max(drag.from, drag.to));
-                  if (b - a >= MINUTE) setZoom([a, b]);
-                }
-                setDrag(null);
-              }}
-              onDoubleClick={() => setZoom(null)}
-            />
-            {drag && (
-              <rect
-                x={Math.min(drag.from, drag.to)}
-                y={top}
-                width={Math.abs(drag.to - drag.from)}
-                height={lanes.length * LANE}
-                fill="rgb(var(--accent) / 0.14)"
-                stroke="rgb(var(--accent) / 0.5)"
-                pointerEvents="none"
-              />
-            )}
-
-            {/* The period of the authorization: a band behind the lanes and a
-                bar on the axis, in the neutral tone. */}
-            {period && period.to >= d0 && period.from <= d1 && (
-              <g data-testid="timeline-period" pointerEvents="none" role="img" aria-label={period.words}>
-                <title>{period.words}</title>
-                <rect
-                  x={Math.max(GUTTER, scale(period.from))}
-                  y={top}
-                  width={Math.max(1, Math.min(GUTTER + plot, scale(period.to)) - Math.max(GUTTER, scale(period.from)))}
-                  height={lanes.length * LANE}
-                  fill={LISTED_COLOR}
-                  opacity={0.06}
+            <svg
+              width={chartWidth}
+              height={height}
+              className="absolute left-0 top-0"
+              role="img"
+              aria-label="The alert events of each machine over time"
+            >
+              {/* The grid: one hairline for each tick, and one under each lane. */}
+              {ticks.map((t) => (
+                <line
+                  key={t}
+                  x1={scale(t)}
+                  x2={scale(t)}
+                  y1={top}
+                  y2={top + lanes.length * LANE}
+                  stroke="rgb(var(--border))"
+                  strokeWidth={1}
                 />
-                <rect
-                  data-testid="timeline-period-bar"
-                  x={Math.max(GUTTER, scale(period.from))}
-                  y={top + lanes.length * LANE - 3}
-                  width={Math.max(1, Math.min(GUTTER + plot, scale(period.to)) - Math.max(GUTTER, scale(period.from)))}
-                  height={3}
-                  fill={LISTED_COLOR}
-                  opacity={0.55}
+              ))}
+              {lanes.map((lane, i) => (
+                <line
+                  key={lane.key}
+                  x1={GUTTER}
+                  x2={GUTTER + plot}
+                  y1={top + (i + 1) * LANE}
+                  y2={top + (i + 1) * LANE}
+                  stroke="rgb(var(--border))"
+                  strokeWidth={1}
                 />
-              </g>
-            )}
-
-            {/* The span after the earlier decision: a band behind the lanes
-                and a bar on the axis, in the warning tone, to the right end. */}
-            {since && !Number.isNaN(Date.parse(since.boundary)) && Date.parse(since.boundary) <= d1 && (
-              <g data-testid="timeline-since" pointerEvents="none" role="img" aria-label={since.words}>
-                <title>{since.words}</title>
-                <rect
-                  x={Math.max(GUTTER, scale(Date.parse(since.boundary)))}
-                  y={top}
-                  width={Math.max(1, GUTTER + plot - Math.max(GUTTER, scale(Date.parse(since.boundary))))}
-                  height={lanes.length * LANE}
-                  fill="rgb(var(--warn))"
-                  opacity={0.07}
-                />
-                <rect
-                  data-testid="timeline-since-bar"
-                  x={Math.max(GUTTER, scale(Date.parse(since.boundary)))}
-                  y={top + lanes.length * LANE - 3}
-                  width={Math.max(1, GUTTER + plot - Math.max(GUTTER, scale(Date.parse(since.boundary))))}
-                  height={3}
-                  fill="rgb(var(--warn))"
-                  opacity={0.55}
-                />
-              </g>
-            )}
-
-            {/* The time of each stage: a hairline down the lanes, a mark and
-                its name. An inferred time wears a hollow mark with a dashed
-                outline and a dashed hairline. */}
-            {placed.map((f) => {
-              const y = f.row * FLAG_ROW + 9;
-              return (
-                <g
-                  key={f.stage}
-                  data-testid="timeline-flag"
-                  data-stage={f.stage}
-                  data-inferred={f.inferred}
-                  role="img"
-                  aria-label={f.words}
+              ))}
+              {ticks.map((t) => (
+                <text
+                  key={`label-${t}`}
+                  x={tickLabelX(scale(t), tickLabel(t, step), chartWidth)}
+                  y={top + lanes.length * LANE + 16}
+                  textAnchor="middle"
+                  className="fill-faint font-mono text-micro"
                 >
-                  {/* The hover states the time of the mark and, for a stage
-                      that a later stage holds, the earlier "by" time of the
-                      ladder (dogfood 2026-11-17, N11). */}
-                  <title>{f.words}</title>
-                  <line
-                    pointerEvents="none"
-                    x1={f.x}
-                    x2={f.x}
-                    y1={y + 5}
-                    y2={top + lanes.length * LANE}
-                    stroke={stageColor(f.stage)}
-                    strokeWidth={1}
-                    strokeDasharray={f.inferred ? '2 3' : undefined}
+                  {tickLabel(t, step)}
+                </text>
+              ))}
+
+              {/* The drag surface sits under the marks, so a mark still takes its own click. */}
+              <rect
+                data-testid="timeline-surface"
+                x={GUTTER}
+                y={top}
+                width={plot}
+                height={lanes.length * LANE}
+                fill="transparent"
+                className="cursor-crosshair"
+                onPointerDown={(e) => {
+                  // A finger scrolls the chart sideways. The zoom takes a
+                  // mouse or a pen.
+                  if (e.pointerType === 'touch') return;
+                  dragging.current = true;
+                  (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+                  const x = laneX(e);
+                  setDrag({ from: x, to: x });
+                  setHover(null);
+                }}
+                onPointerMove={(e) => {
+                  if (dragging.current) setDrag((d) => (d ? { ...d, to: laneX(e) } : d));
+                }}
+                onPointerUp={() => {
+                  dragging.current = false;
+                  if (drag && Math.abs(drag.to - drag.from) > 6) {
+                    const a = invert(Math.min(drag.from, drag.to));
+                    const b = invert(Math.max(drag.from, drag.to));
+                    if (b - a >= MINUTE) setZoom([a, b]);
+                  }
+                  setDrag(null);
+                }}
+                // The browser took the pointer, for example for a scroll. The
+                // band stayed on the chart.
+                onPointerCancel={() => {
+                  dragging.current = false;
+                  setDrag(null);
+                }}
+                onDoubleClick={() => setZoom(null)}
+              />
+              {drag && (
+                <rect
+                  x={Math.min(drag.from, drag.to)}
+                  y={top}
+                  width={Math.abs(drag.to - drag.from)}
+                  height={lanes.length * LANE}
+                  fill="rgb(var(--accent) / 0.14)"
+                  stroke="rgb(var(--accent) / 0.5)"
+                  pointerEvents="none"
+                />
+              )}
+
+              {/* The period of the authorization: a band behind the lanes and a
+                  bar on the axis, in the neutral tone. */}
+              {period && period.to >= d0 && period.from <= d1 && (
+                <g data-testid="timeline-period" pointerEvents="none" role="img" aria-label={period.words}>
+                  <title>{local(period.words)}</title>
+                  <rect
+                    x={Math.max(GUTTER, scale(period.from))}
+                    y={top}
+                    width={Math.max(1, Math.min(GUTTER + plot, scale(period.to)) - Math.max(GUTTER, scale(period.from)))}
+                    height={lanes.length * LANE}
+                    fill={LISTED_COLOR}
+                    opacity={0.06}
+                  />
+                  <rect
+                    data-testid="timeline-period-bar"
+                    x={Math.max(GUTTER, scale(period.from))}
+                    y={top + lanes.length * LANE - 3}
+                    width={Math.max(1, Math.min(GUTTER + plot, scale(period.to)) - Math.max(GUTTER, scale(period.from)))}
+                    height={3}
+                    fill={LISTED_COLOR}
                     opacity={0.55}
                   />
-                  <StageDiamond x={f.x} y={y} color={stageColor(f.stage)} type={f.inferred ? 'inferred' : 'proof'} />
-                  {f.named && (
-                    <text
-                      x={f.left ? f.x - 10 : f.x + 10}
-                      y={y + 3.5}
-                      textAnchor={f.left ? 'end' : 'start'}
-                      className="fill-text-2 text-micro"
-                      pointerEvents="none"
-                    >
-                      {stageLabel(f.stage)}
-                    </text>
-                  )}
                 </g>
-              );
-            })}
+              )}
 
-            {/* The own first proof of an inferred stage: a small mark on
-                the row of its stage, with no name. */}
-            {ownProofs.map((f) => {
-              const row = placed.find((p) => p.stage === f.stage)?.row ?? 0;
-              return (
-                <g
-                  key={`own-${f.stage}`}
-                  data-testid="timeline-flag-proof"
-                  data-stage={f.stage}
-                  role="img"
-                  aria-label={f.words}
-                >
-                  <title>{f.words}</title>
-                  <StageDiamond x={scale(f.t)} y={row * FLAG_ROW + 9} color={stageColor(f.stage)} type="own" />
+              {/* The span after the earlier decision: a band behind the lanes
+                  and a bar on the axis, in the warning tone, to the right end. */}
+              {since && !Number.isNaN(Date.parse(since.boundary)) && Date.parse(since.boundary) <= d1 && (
+                <g data-testid="timeline-since" pointerEvents="none" role="img" aria-label={since.words}>
+                  <title>{local(since.words)}</title>
+                  <rect
+                    x={Math.max(GUTTER, scale(Date.parse(since.boundary)))}
+                    y={top}
+                    width={Math.max(1, GUTTER + plot - Math.max(GUTTER, scale(Date.parse(since.boundary))))}
+                    height={lanes.length * LANE}
+                    fill="rgb(var(--warn))"
+                    opacity={0.07}
+                  />
+                  <rect
+                    data-testid="timeline-since-bar"
+                    x={Math.max(GUTTER, scale(Date.parse(since.boundary)))}
+                    y={top + lanes.length * LANE - 3}
+                    width={Math.max(1, GUTTER + plot - Math.max(GUTTER, scale(Date.parse(since.boundary))))}
+                    height={3}
+                    fill="rgb(var(--warn))"
+                    opacity={0.55}
+                  />
                 </g>
-              );
-            })}
+              )}
 
-            {/* Each decision and each reopen: a dashed hairline down the
-                lanes, a square and its word. A close reads calm, a reopen
-                wears the warning tone. */}
-            {/* The lane of the decisions: a faint band, so the marks of a
-                decision do not read as stages. */}
-            {decisionRows > 0 && (
-              <rect
-                data-testid="timeline-decision-lane"
-                x={GUTTER}
-                y={decisionTop}
-                width={plot}
-                height={decisionRows * FLAG_ROW + 1}
-                rx={3}
-                fill="rgb(var(--surface-2))"
-                pointerEvents="none"
-              />
-            )}
-            {placedDecisions.map((d) => {
-              const y = decisionTop + d.row * FLAG_ROW + 9;
-              const color = d.color;
-              const words = d.words;
-              return (
-                <g
-                  key={d.key}
-                  data-testid="timeline-decision"
-                  data-type={d.type}
-                  data-x={d.x}
-                  data-clamped={d.clamped}
-                  role="img"
-                  aria-label={words}
-                >
-                  <title>{words}</title>
-                  {/* The line starts under the rows of names when a name sits
-                      below this mark, so it never crosses that name. */}
-                  {!d.clamped && (
+              {/* The time of each stage: a hairline down the lanes, a mark and
+                  its name. An inferred time wears a hollow mark with a dashed
+                  outline and a dashed hairline. */}
+              {placed.map((f) => {
+                const y = f.row * FLAG_ROW + 9;
+                return (
+                  <g
+                    key={f.stage}
+                    data-testid="timeline-flag"
+                    data-stage={f.stage}
+                    data-inferred={f.inferred}
+                    role="img"
+                    aria-label={f.words}
+                  >
+                    {/* The hover states the time of the mark and, for a stage
+                        that a later stage holds, the earlier "by" time of the
+                        ladder (dogfood 2026-11-17, N11). */}
+                    <title>{local(f.words)}</title>
                     <line
-                      x1={d.x}
-                      x2={d.x}
-                      y1={d.row === decisionRows - 1 ? y + 5 : top}
-                      y2={top + lanes.length * LANE}
-                      stroke={color}
-                      strokeWidth={1}
-                      strokeDasharray="3 3"
-                      opacity={0.7}
                       pointerEvents="none"
+                      x1={f.x}
+                      x2={f.x}
+                      y1={y + 5}
+                      y2={top + lanes.length * LANE}
+                      stroke={stageColor(f.stage)}
+                      strokeWidth={1}
+                      strokeDasharray={f.inferred ? '2 3' : undefined}
+                      opacity={0.55}
                     />
-                  )}
-                  {'comment' in d && d.comment ? (
-                    <circle cx={d.x} cy={y} r={3.5} fill={color} stroke="rgb(var(--surface-1))" strokeWidth={2} />
-                  ) : (
-                    <rect
-                      x={d.x - 4}
-                      y={y - 4}
-                      width={8}
-                      height={8}
-                      rx={1.5}
-                      fill={color}
-                      stroke="rgb(var(--surface-1))"
-                      strokeWidth={2}
-                    />
-                  )}
-                  {d.named && (
-                    <text
-                      data-testid="timeline-decision-label"
-                      x={d.left ? d.x - 10 : d.x + 10}
-                      y={y + 3.5}
-                      textAnchor={d.left ? 'end' : 'start'}
-                      className="fill-text-2 text-micro"
-                    >
-                      {d.text}
-                    </text>
-                  )}
-                </g>
-              );
-            })}
-
-            {lanes.map((lane, i) => {
-              const cy = top + i * LANE + LANE / 2;
-              const name = laneName(lane);
-              const visible = lane.points.filter((p) => p.t >= d0 && p.t <= d1);
-              const clusters = joinForCounts(clusterPoints(visible, scale, CLUSTER_GAP), MARK);
-              return (
-                <g key={lane.key} data-testid="timeline-lane" data-lane={lane.key}>
-                  {clusters.map((c, index) => {
-                    const x = c.x0 - MARK / 2;
-                    const w = c.x1 - c.x0 + MARK;
-                    const n = c.count;
-                    const text = n.toLocaleString();
-                    // A count beside its mark needs room before the next mark.
-                    // joinForCounts joins a mark with no room to a neighbor,
-                    // so only a mark of one alert can draw no count.
-                    const place = countPlace(clusters, index, MARK);
-                    const fits = place === 'inside';
-                    const beside = place === 'beside';
-                    const span = markSpan(c, bucket);
-                    const stage = markStage(lane, span);
-                    const chosen =
-                      picked !== null && picked.lane === lane.key && span.from < picked.to && picked.from < span.to;
-                    const fill = stageColor(stage);
-                    const empty = investigationsIn(lane, span).length === 0;
-                    const words = `${name}: ${alertsWords(n)}, ${spanWords(span)}. ${
-                      stage ? stageLabel(stage) : 'No proven stage'
-                    }.${empty ? ` ${NO_INVESTIGATION_IN_SPAN}` : ''}`;
-                    return (
-                      <g
-                        key={c.key}
-                        data-testid="timeline-mark"
-                        data-alerts={n}
-                        data-stage={stage ?? 'none'}
-                        opacity={picked && !chosen ? 0.35 : 1}
+                    <StageDiamond x={f.x} y={y} color={stageColor(f.stage)} type={f.inferred ? 'inferred' : 'proof'} />
+                    {f.named && (
+                      <text
+                        x={f.left ? f.x - 10 : f.x + 10}
+                        y={y + 3.5}
+                        textAnchor={f.left ? 'end' : 'start'}
+                        className="fill-text-2 text-micro"
+                        pointerEvents="none"
                       >
-                        {/* A mark with no room for its count states it in its
-                            title. The counts on screen summed to 601 of 903 (O9). */}
-                        {!fits && !beside && <title>{words}</title>}
-                        <rect
-                          x={x}
-                          y={cy - MARK / 2}
-                          width={w}
-                          height={MARK}
-                          rx={MARK / 2}
-                          fill={fill}
-                          stroke={chosen ? 'rgb(var(--accent))' : 'rgb(var(--surface-1))'}
-                          strokeWidth={2}
-                        />
-                        {fits ? (
-                          <text
-                            x={x + w / 2}
-                            y={cy + 3.5}
-                            textAnchor="middle"
-                            pointerEvents="none"
-                            fill={inkOn(stage)}
-                            className="font-mono text-micro font-semibold"
-                          >
-                            {text}
-                          </text>
-                        ) : (
-                          beside && (
+                        {stageLabel(f.stage)}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+
+              {/* The own first proof of an inferred stage: a small mark on
+                  the row of its stage, with no name. */}
+              {ownProofs.map((f) => {
+                const row = placed.find((p) => p.stage === f.stage)?.row ?? 0;
+                return (
+                  <g
+                    key={`own-${f.stage}`}
+                    data-testid="timeline-flag-proof"
+                    data-stage={f.stage}
+                    role="img"
+                    aria-label={f.words}
+                  >
+                    <title>{local(f.words)}</title>
+                    <StageDiamond x={scale(f.t)} y={row * FLAG_ROW + 9} color={stageColor(f.stage)} type="own" />
+                  </g>
+                );
+              })}
+
+              {/* Each decision and each reopen: a dashed hairline down the
+                  lanes, a square and its word. A close reads calm, a reopen
+                  wears the warning tone. */}
+              {/* The lane of the decisions: a faint band, so the marks of a
+                  decision do not read as stages. */}
+              {decisionRows > 0 && (
+                <rect
+                  data-testid="timeline-decision-lane"
+                  x={GUTTER}
+                  y={decisionTop}
+                  width={plot}
+                  height={decisionRows * FLAG_ROW + 1}
+                  rx={3}
+                  fill="rgb(var(--surface-2))"
+                  pointerEvents="none"
+                />
+              )}
+              {placedDecisions.map((d) => {
+                const y = decisionTop + d.row * FLAG_ROW + 9;
+                const color = d.color;
+                const words = d.words;
+                return (
+                  <g
+                    key={d.key}
+                    data-testid="timeline-decision"
+                    data-type={d.type}
+                    data-x={d.x}
+                    data-clamped={d.clamped}
+                    role="img"
+                    aria-label={words}
+                  >
+                    <title>{local(words)}</title>
+                    {/* The line starts under the rows of names when a name sits
+                        below this mark, so it never crosses that name. */}
+                    {!d.clamped && (
+                      <line
+                        x1={d.x}
+                        x2={d.x}
+                        y1={d.row === decisionRows - 1 ? y + 5 : top}
+                        y2={top + lanes.length * LANE}
+                        stroke={color}
+                        strokeWidth={1}
+                        strokeDasharray="3 3"
+                        opacity={0.7}
+                        pointerEvents="none"
+                      />
+                    )}
+                    {'comment' in d && d.comment ? (
+                      <circle cx={d.x} cy={y} r={3.5} fill={color} stroke="rgb(var(--surface-1))" strokeWidth={2} />
+                    ) : (
+                      <rect
+                        x={d.x - 4}
+                        y={y - 4}
+                        width={8}
+                        height={8}
+                        rx={1.5}
+                        fill={color}
+                        stroke="rgb(var(--surface-1))"
+                        strokeWidth={2}
+                      />
+                    )}
+                    {d.named && (
+                      <text
+                        data-testid="timeline-decision-label"
+                        x={d.left ? d.x - 10 : d.x + 10}
+                        y={y + 3.5}
+                        textAnchor={d.left ? 'end' : 'start'}
+                        className="fill-text-2 text-micro"
+                      >
+                        {d.text}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+
+              {lanes.map((lane, i) => {
+                const cy = top + i * LANE + LANE / 2;
+                const name = laneName(lane);
+                const visible = lane.points.filter((p) => p.t >= d0 && p.t <= d1);
+                const clusters = joinForCounts(clusterPoints(visible, scale, CLUSTER_GAP), MARK);
+                return (
+                  <g key={lane.key} data-testid="timeline-lane" data-lane={lane.key}>
+                    {clusters.map((c, index) => {
+                      const x = c.x0 - MARK / 2;
+                      const w = c.x1 - c.x0 + MARK;
+                      const n = c.count;
+                      const text = n.toLocaleString();
+                      // A count beside its mark needs room before the next mark.
+                      // joinForCounts joins a mark with no room to a neighbor,
+                      // so only a mark of one alert can draw no count.
+                      const place = countPlace(clusters, index, MARK);
+                      const fits = place === 'inside';
+                      const beside = place === 'beside';
+                      const span = markSpan(c, bucket);
+                      const stage = markStage(lane, span);
+                      const chosen =
+                        picked !== null && picked.lane === lane.key && span.from < picked.to && picked.from < span.to;
+                      const fill = stageColor(stage);
+                      const empty = investigationsIn(lane, span).length === 0;
+                      const words = `${name}: ${alertsWords(n)}, ${spanWords(span)}. ${
+                        stage ? stageLabel(stage) : 'No proven stage'
+                      }.${empty ? ` ${NO_INVESTIGATION_IN_SPAN}` : ''}`;
+                      return (
+                        <g
+                          key={c.key}
+                          data-testid="timeline-mark"
+                          data-alerts={n}
+                          data-stage={stage ?? 'none'}
+                          opacity={picked && !chosen ? 0.35 : 1}
+                        >
+                          {/* A mark with no room for its count states it in its
+                              title. The counts on screen summed to 601 of 903 (O9). */}
+                          {!fits && !beside && <title>{local(words)}</title>}
+                          <rect
+                            x={x}
+                            y={cy - MARK / 2}
+                            width={w}
+                            height={MARK}
+                            rx={MARK / 2}
+                            fill={fill}
+                            stroke={chosen ? 'rgb(var(--accent))' : 'rgb(var(--surface-1))'}
+                            strokeWidth={2}
+                          />
+                          {fits ? (
                             <text
-                              x={x + w + 4}
+                              x={x + w / 2}
                               y={cy + 3.5}
+                              textAnchor="middle"
                               pointerEvents="none"
-                              className="fill-dim font-mono text-micro"
+                              fill={inkOn(stage)}
+                              className="font-mono text-micro font-semibold"
                             >
                               {text}
                             </text>
-                          )
-                        )}
-                        {/* The hit area is at least 24 px wide and as tall as the lane. */}
-                        <rect
-                          x={Math.min(x, x + w / 2 - 12)}
-                          y={cy - LANE / 2 + 2}
-                          width={Math.max(w, 24)}
-                          height={LANE - 4}
-                          fill="transparent"
-                          className="cursor-pointer outline-none focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
-                          tabIndex={0}
-                          role="button"
-                          aria-label={words}
-                          onPointerMove={() => setHover({ lane, cluster: c, x: x + w / 2, y: cy + LANE / 2 })}
-                          onFocus={() => setHover({ lane, cluster: c, x: x + w / 2, y: cy + LANE / 2 })}
-                          onBlur={() => setHover(null)}
-                          onClick={() => pick(lane, c)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') pick(lane, c);
-                          }}
-                        />
-                      </g>
-                    );
-                  })}
-                </g>
-              );
-            })}
-          </svg>
+                          ) : (
+                            beside && (
+                              <text
+                                x={x + w + 4}
+                                y={cy + 3.5}
+                                pointerEvents="none"
+                                className="fill-dim font-mono text-micro"
+                              >
+                                {text}
+                              </text>
+                            )
+                          )}
+                          {/* The hit area is at least 24 px wide and as tall as the lane. */}
+                          <rect
+                            x={Math.min(x, x + w / 2 - 12)}
+                            y={cy - LANE / 2 + 2}
+                            width={Math.max(w, 24)}
+                            height={LANE - 4}
+                            fill="transparent"
+                            className="cursor-pointer outline-none focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
+                            tabIndex={0}
+                            role="button"
+                            aria-label={words}
+                            onPointerMove={() => setHover({ lane, cluster: c, x: x + w / 2, y: cy + LANE / 2 })}
+                            onFocus={() => setHover({ lane, cluster: c, x: x + w / 2, y: cy + LANE / 2 })}
+                            onBlur={() => setHover(null)}
+                            onClick={() => pick(lane, c)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') pick(lane, c);
+                            }}
+                          />
+                        </g>
+                      );
+                    })}
+                  </g>
+                );
+              })}
+            </svg>
 
-          {/* The names of the two bands above the machine lanes. */}
-          {stageRows > 0 && (
+            {/* The column of the names. It keeps its place while the chart
+                scrolls: after a scroll the marks had no lane name. Its
+                ground covers the marks that pass under it. */}
             <div
-              data-testid="timeline-band-stages"
-              className="absolute left-0 flex items-center text-meta text-dim"
-              style={{ top: 0, height: FLAG_ROW, width: GUTTER }}
+              data-testid="timeline-names"
+              className={`pointer-events-none sticky left-0 h-full ${scrolls ? 'z-10' : ''}`}
+              style={{ width: GUTTER }}
             >
-              Stages
-            </div>
-          )}
-          {decisionRows > 0 && (
+            {scrolls && <span aria-hidden className="absolute inset-y-0 left-0 bg-surface-1" style={{ width: GUTTER - 6 }} />}
+            {/* The names of the two bands above the machine lanes. */}
+            {stageRows > 0 && (
+              <div
+                data-testid="timeline-band-stages"
+                className="absolute left-0 flex items-center text-meta text-dim"
+                style={{ top: 0, height: FLAG_ROW, width: GUTTER }}
+              >
+                Stages
+              </div>
+            )}
+            {decisionRows > 0 && (
+              <div
+                data-testid="timeline-band-decisions"
+                className="absolute left-0 flex items-center text-meta text-dim"
+                style={{ top: decisionTop, height: FLAG_ROW, width: GUTTER }}
+              >
+                Decisions
+              </div>
+            )}
+            {/* The lane names are HTML, so a long name wraps and stays whole. */}
+            {lanes.map((lane, i) => (
+              <div
+                key={lane.key}
+                className="absolute left-0 flex items-center pr-3 text-meta font-semibold leading-tight text-text-2"
+                style={{ top: top + i * LANE, height: LANE, width: GUTTER }}
+              >
+                <span className="break-words">{laneName(lane)}</span>
+              </div>
+            ))}
             <div
-              data-testid="timeline-band-decisions"
-              className="absolute left-0 flex items-center text-meta text-dim"
-              style={{ top: decisionTop, height: FLAG_ROW, width: GUTTER }}
+              data-testid="timeline-axis-zone"
+              className="absolute left-0 flex items-center whitespace-nowrap font-mono text-micro text-faint"
+              style={{ top: top + lanes.length * LANE, height: AXIS - 2, width: GUTTER }}
             >
-              Decisions
+              {axisZone}
             </div>
-          )}
-          {/* The lane names are HTML, so a long name wraps and stays whole. */}
-          {lanes.map((lane, i) => (
-            <div
-              key={lane.key}
-              className="absolute left-0 flex items-center pr-3 text-meta font-semibold leading-tight text-text-2"
-              style={{ top: top + i * LANE, height: LANE, width: GUTTER }}
-            >
-              <span className="break-words">{laneName(lane)}</span>
             </div>
-          ))}
 
-          {hover && (
-            <HoverTip
-              testId="timeline-tooltip"
-              container={ref.current}
-              x={hover.x - 145}
-              y={hover.y}
-              width={290}
-              gap={6}
-              rise={LANE}
-            >
-              <ClusterTip lane={hover.lane} cluster={hover.cluster} bucket={bucket} />
-            </HoverTip>
-          )}
+            {hover && (
+              <HoverTip
+                testId="timeline-tooltip"
+                container={ref.current}
+                x={hover.x - 145}
+                y={hover.y}
+                width={290}
+                gap={6}
+                rise={LANE}
+              >
+                <ClusterTip lane={hover.lane} cluster={hover.cluster} bucket={bucket} />
+              </HoverTip>
+            )}
+          </div>
+        </div>
         </div>
         <TimelineHelp note={note} />
       </div>
@@ -963,7 +1053,7 @@ function ClusterTip({ lane, cluster, bucket }: { lane: TimelineLane; cluster: Ti
   const titles = [...new Set(findings.map((f) => f.label))];
   return (
     <>
-      <div className="font-mono text-micro text-faint">{spanWords(span)}</div>
+      <TipTime text={spanWords(span)} />
       <div className="mt-1 text-text-2">
         <span className="font-semibold text-text">{alertsWords(cluster.count)}</span> of {laneName(lane)}
       </div>

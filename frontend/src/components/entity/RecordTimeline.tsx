@@ -3,8 +3,10 @@ import { SectionHead } from '../ui/SectionHead';
 import { Link } from 'react-router-dom';
 import { verdictLabel } from '../../lib/labels';
 import { plural } from '../../lib/plural';
-import { utcStamp } from '../../lib/timeRange';
+import { utcStamp, withLocalTime } from '../../lib/timeRange';
 import type { EntityTimelineItem } from '../../lib/types';
+import { useConsoleTimeZone } from '../../lib/clock';
+import { TimeText } from '../TimeText';
 
 // ---------------------------------------------------------------------------
 // The records of an entity on a time axis: each investigation and each hunt
@@ -198,6 +200,7 @@ export function RecordTimeline({
    *  the read. The chart states the bound when the read holds fewer. */
   investigationTotal?: number | null;
 }) {
+  const timeZone = useConsoleTimeZone();
   const axis = useMemo(() => placeRecords(items), [items]);
   const ticks = useMemo(() => (axis ? recordTicks(axis.from, axis.to) : []), [axis]);
   const groups = useMemo(() => (axis ? groupRecords(axis.placed) : []), [axis]);
@@ -218,9 +221,13 @@ export function RecordTimeline({
         title="Records by time"
         noteTestId="record-timeline-count"
         note={
-          axis.first === axis.last
-            ? `${plural(axis.placed.length, 'record')}, ${utcStamp(new Date(axis.first).toISOString())}`
-            : `${plural(axis.placed.length, 'record')}, ${utcStamp(new Date(axis.first).toISOString())} to ${utcStamp(new Date(axis.last).toISOString())}`
+          <TimeText
+            text={
+              axis.first === axis.last
+                ? `${plural(axis.placed.length, 'record')}, ${utcStamp(new Date(axis.first).toISOString())}`
+                : `${plural(axis.placed.length, 'record')}, ${utcStamp(new Date(axis.first).toISOString())} to ${utcStamp(new Date(axis.last).toISOString())}`
+            }
+          />
         }
         actions={
           <ul data-testid="record-timeline-legend" className="flex flex-wrap gap-x-3.5 gap-y-1 text-meta text-dim">
@@ -266,7 +273,7 @@ export function RecordTimeline({
                           ? `${titles[0]} Open the record.`
                           : `${n} records. ${titles.join(' ')} Open the newest record.`
                       }
-                      title={titles.join('\n')}
+                      title={withLocalTime(titles.join('\n'), { timeZone })}
                       style={{ position: 'absolute', top: 5, left: `calc(${g.x * 100}% - 5px)` }}
                       className={`block h-[11px] w-[11px] ${MARK[m].className} ${MARK[m].shape} outline-offset-2 hover:brightness-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus`}
                     />

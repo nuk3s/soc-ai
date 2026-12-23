@@ -24,7 +24,15 @@ vi.mock('../lib/api', async (importOriginal) => ({
   markAllShadowHitsRead: vi.fn().mockResolvedValue({ read: 0 }),
 }));
 
+vi.mock('../lib/bulkApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/bulkApi')>()),
+  previewBulk: vi.fn(),
+  executeBulk: vi.fn(),
+}));
+
 import { markAllShadowHitsRead } from '../lib/api';
+import { executeBulk, previewBulk } from '../lib/bulkApi';
+import { resetNotificationSession } from '../lib/notifications';
 import { Notifications } from './Notifications';
 
 function renderNotifications() {
@@ -35,54 +43,80 @@ function renderNotifications() {
   );
 }
 
-/** The trigger, after the count has landed. */
-async function trigger() {
-  await screen.findByText('Nothing needs you.');
-  return screen.getByRole('button', { name: 'Dismiss all' });
-}
 
 // "Clear all" became "Dismiss all" on 2026-10-14. It shares the bell's helper,
 // so the two surfaces do one thing under one name.
-describe('Notifications: Dismiss all', () => {
-  beforeEach(() => localStorage.clear());
+describe('Notifications: Dismiss all in this window', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetNotificationSession();
+    vi.mocked(previewBulk).mockReset().mockResolvedValue({
+      proposal_id: 1,
+      token: 'tok',
+      expires_at: '2026-12-15T10:15:00Z',
+      count: 2,
+      total: 2,
+      cap: 2000,
+      by_type: { notification: 2 },
+      digest: 'd',
+      sample: [],
+      plans: [
+        {
+          verb: 'dismiss',
+          applies: 2,
+          alerts: null,
+          alerts_known: true,
+          writes_so: false,
+          can_undo: true,
+          skips: [],
+          options: {},
+        },
+      ],
+    });
+    vi.mocked(executeBulk).mockReset().mockResolvedValue({
+      press_id: 3,
+      state: 'done',
+      verb: 'dismiss',
+      by: 'casey',
+      at: '2026-12-15T10:00:00Z',
+      reason: '',
+      note: '',
+      done: 2,
+      skipped: [],
+      failed: [],
+      held_back: 0,
+      unconfirmed: 0,
+      cause: null,
+      remaining: 0,
+      count: 2,
+      total: 2,
+      alerts: 0,
+      alerts_planned: null,
+      can_undo: true,
+      undo_of: null,
+      undone_at: null,
+      undone_by: null,
+    });
+  });
   afterEach(() => localStorage.clear());
 
-  // A dismissal has no undo and no dismissed view, so Dismiss all asks once (D8).
-  it('asks once, and Cancel keeps every row', async () => {
-    renderNotifications();
-    await screen.findByText('Investigation A running');
-    fireEvent.click(await trigger());
-    expect(screen.getByRole('group', { name: 'Confirm dismiss all' }).textContent).toContain('Hide 2 notifications?');
-    expect(localStorage.getItem('soc-ai:dismissed-notifications')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(screen.getByText('Investigation A running')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Dismiss all' })).toBeTruthy();
-  });
-
-  it('dismisses every visible notification after the confirm and shows the empty state', async () => {
+  // The press is the confirm: Dismiss has an undo in its toast, and only
+  // Escalate opens a confirm (owner rule).
+  it('dismisses every notification of the window in one press and shows the empty state', async () => {
     renderNotifications();
     await screen.findByText('Investigation A running');
     expect(screen.queryByText('Investigation B needs info')).toBeTruthy();
-
-    fireEvent.click(await trigger());
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss all' }));
-
+    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss all 2 in this window' }));
+    expect(screen.queryByRole('group', { name: 'Confirm dismiss all' })).toBeNull();
     await waitFor(() => {
       expect(screen.queryByText('Investigation A running')).toBeNull();
       expect(screen.queryByText('Investigation B needs info')).toBeNull();
     });
-    // The screen reads the list again after a Dismiss all, then shows the
-    // empty state.
     expect(await screen.findByTestId('notifications-empty-read')).toHaveTextContent(/^Read at .* UTC\.$/);
+    expect(screen.getByTestId('notifications-empty-read').querySelector('time')?.title).toMatch(/^Local time: \d{4}-/);
     // No shadow hit was unread, so the server was not asked to read any.
     expect(markAllShadowHitsRead).not.toHaveBeenCalled();
-  });
-
-  it('hides Dismiss all when there is nothing to dismiss', async () => {
-    renderNotifications();
-    await screen.findByText('Investigation A running');
-    fireEvent.click(await trigger());
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss all' }));
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Dismiss all' })).toBeNull());
+    // With nothing left to dismiss, the press goes.
+    expect(screen.queryByRole('button', { name: /in this window/ })).toBeNull();
   });
 });

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { useConsoleTimeZone } from '../lib/clock';
 import { ago, localTitle, timeTitle, utcStamp } from '../lib/timeRange';
+import { UtcWords } from './UtcWords';
 
 /** A relative time as a page shows it: "4h ago". The tooltip states the
  *  time in UTC and the local time with its zone, "2026-11-18 15:08 UTC. Local
@@ -77,7 +78,7 @@ export function UtcTime({
       data-testid={testId}
       data-time="utc"
     >
-      {utcStamp(iso)}
+      <UtcWords text={utcStamp(iso)} />
     </time>
   );
 }

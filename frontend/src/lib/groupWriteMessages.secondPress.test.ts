@@ -9,7 +9,9 @@ import {
   ackMessage,
   ackWroteNothing,
   escalateLinks,
+  escalateManyToast,
   escalateMessage,
+  escalateNamesCase,
   escalateWroteNothing,
 } from './groupWriteMessages';
 
@@ -59,7 +61,7 @@ describe('a second acknowledge press', () => {
 
   it('says so when nothing waits and nothing was handled', () => {
     expect(ackMessage(ack({}), 'ET INFO Java')).toBe(
-      'No alert of ET INFO Java waits for an acknowledgement. soc-ai wrote nothing.',
+      'No alert of ET INFO Java waits for an acknowledge. soc-ai wrote nothing.',
     );
   });
 
@@ -145,17 +147,148 @@ describe('a second escalate press', () => {
     });
     expect(escalateWroteNothing(r)).toBe(false);
     expect(escalateMessage(r, 'ET TOR')).toBe(
-      'Opened 1 case for ET TOR: c-new · 2 alerts already on a case, no second case opened · Existing case: c-old',
+      'soc-ai opened 1 case for ET TOR: c-new. 2 alerts of ET TOR are already on a case. ' +
+        'The soc-ai record names case c-old. soc-ai opened no second case.',
     );
   });
 
   it('NEGATIVE CONTROL: an empty case is a failure, not "wrote nothing"', () => {
     const r = esc({ failed: 1, total: 1, empty_cases: ['case-9f3'] });
     expect(escalateWroteNothing(r)).toBe(false);
-    expect(escalateMessage(r, 'ET TOR')).toMatch(/^Opened no cases for ET TOR/);
+    expect(escalateMessage(r, 'ET TOR')).toMatch(/^soc-ai opened no case for ET TOR\. The escalation of 1 alert failed\./);
   });
 
   it('NEGATIVE CONTROL: a clean press says only what happened', () => {
-    expect(escalateMessage(esc({ escalated: 2, total: 2 }), 'GPL ICMP')).toBe('Opened 2 cases for GPL ICMP');
+    expect(escalateMessage(esc({ escalated: 2, total: 2 }), 'GPL ICMP')).toBe('soc-ai opened 2 cases for GPL ICMP.');
+  });
+
+  it('states the acknowledged and the unresolved alerts of a clean press as sentences', () => {
+    expect(escalateMessage(esc({ escalated: 1, total: 1, already_acked: 17, unresolved: 2 }), 'ET TOR')).toBe(
+      'soc-ai opened 1 case for ET TOR. 17 alerts of ET TOR are already acknowledged. ' +
+        '2 alerts of ET TOR have an earlier escalate with an unknown outcome. soc-ai left them alone.',
+    );
+  });
+});
+
+// Cloud review 3, Q6: a press waited on the claim of another press, and that
+// press freed the claim or ended with no case id. The other escalate has a
+// result, and a new press works at once.
+describe('an escalate press after the other escalate ended', () => {
+  it('asks for a new press and opened no case', () => {
+    const r = esc({ retry_now: 1 });
+    expect(escalateWroteNothing(r)).toBe(true);
+    expect(escalateMessage(r, 'ET TOR')).toBe(
+      'The other escalate of 1 alert of ET TOR ended with no case id. Press Escalate again for it. ' +
+        'soc-ai opened no case.',
+    );
+  });
+
+  it('states the alert of a second press in the one toast of many groups', () => {
+    const toast = escalateManyToast([
+      { name: 'ET TOR', result: esc({ escalated: 1, total: 1, retry_now: 1, cases: [{ id: 'c-1', url: null }] }) },
+      { name: 'GPL ICMP', result: esc({ escalated: 1, total: 1, cases: [{ id: 'c-2', url: null }] }) },
+    ]);
+    expect(toast.message).toContain('The other escalate of 1 alert of ET TOR ended with no case id. Press Escalate again for it.');
+    // NEGATIVE CONTROL: a group with a clean answer gets no sentence of its own.
+    expect(toast.message).not.toContain('GPL ICMP');
+  });
+
+  it('uses the plural next to a case that the press opened', () => {
+    expect(
+      escalateMessage(esc({ escalated: 1, total: 1, retry_now: 2, cases: [{ id: 'c-1', url: null }] }), 'ET TOR'),
+    ).toBe(
+      'soc-ai opened 1 case for ET TOR: c-1. ' +
+        'The other escalate of 2 alerts of ET TOR ended with no case id. Press Escalate again for them.',
+    );
+  });
+});
+
+// Cloud review 3, Q16c: the attach of the alert got no answer. The attach can
+// still land, so the case is not called empty and gets no order to close it.
+describe('an escalate press whose attach got no answer', () => {
+  it('names the case and asks the reader to check it', () => {
+    expect(escalateMessage(esc({ failed: 1, total: 1, unconfirmed_cases: ['case-1'] }), 'ET TOR')).not.toContain(
+      'no alert on it',
+    );
+    expect(escalateMessage(esc({ failed: 1, total: 1, unconfirmed_cases: ['case-1'] }), 'ET TOR')).toContain(
+      'Security Onion created case case-1, and the attach of the alert got no answer. ' +
+        'Open case case-1 in Security Onion to check for the alert.',
+    );
+  });
+
+  it('keeps the toast, because the case id is something to copy', () => {
+    expect(escalateNamesCase(esc({ failed: 1, total: 1, unconfirmed_cases: ['case-1'] }))).toBe(true);
+  });
+
+  it('lists more than one case', () => {
+    expect(
+      escalateMessage(esc({ failed: 2, total: 2, unconfirmed_cases: ['case-1', 'case-2'] }), 'ET TOR'),
+    ).toContain(
+      'Security Onion created 2 cases, and the attach of each alert got no answer: case-1, case-2. ' +
+        'Open each case in Security Onion to check for its alert.',
+    );
+  });
+
+  // Review 2026-12-22, ESC-2: the claim of the alert stays in flight for 15
+  // minutes, so a new press opens no case. The toast does not ask for one.
+  it('does not ask for a new press when each failed alert has an unconfirmed case', () => {
+    for (const r of [
+      esc({ failed: 1, total: 1, unconfirmed_cases: ['case-1'] }),
+      esc({ failed: 2, total: 2, unconfirmed_cases: ['case-1', 'case-2'] }),
+    ]) {
+      expect(escalateMessage(r, 'ET TOR')).not.toContain('Press Escalate to try again');
+    }
+  });
+
+  // Audit 2026-12-22, sem-writes-2: a create with no answer can have opened a
+  // case, and a new press opens none for 15 minutes.
+  it('says that a case can exist when the create got no answer, and asks for no new press', () => {
+    const r = esc({ failed: 1, total: 1, failed_cause: 'grid', unconfirmed_creates: 1, case_title: 'ET TOR' });
+    expect(escalateMessage(r, 'ET TOR')).toBe(
+      'Security Onion did not confirm a case for ET TOR. A case can exist. ' +
+        'Look in the Cases page of Security Onion for the title "ET TOR". ' +
+        'Open Status to see the state of Security Onion.',
+    );
+    expect(escalateNamesCase(r)).toBe(true);
+  });
+
+  it('tells a second press where to look for the case of the first press', () => {
+    const r = esc({ unresolved: 1, held: 1, held_titles: ['ET TOR'] });
+    expect(escalateWroteNothing(r)).toBe(true);
+    expect(escalateMessage(r, 'ET TOR')).toBe(
+      'An earlier escalate of 1 alert of ET TOR got no answer from Security Onion. ' +
+        'soc-ai opened no second case for it. A case can exist. ' +
+        'Look in the Cases page of Security Onion for the title "ET TOR".',
+    );
+  });
+
+  it('names the case of a held alert, and keeps the other unresolved alerts apart', () => {
+    const text = escalateMessage(esc({ unresolved: 3, held: 1, held_cases: ['case-1'] }), 'ET TOR');
+    expect(text).toContain('Open case case-1 in Security Onion to check for the alert.');
+    expect(text).toContain('2 alerts of ET TOR have an earlier escalate with an unknown outcome.');
+  });
+
+  it('NEGATIVE CONTROL: states the result when another alert is skipped for another reason', () => {
+    for (const r of [esc({ unresolved: 3, held: 1 }), esc({ unresolved: 1, held: 1, already_acked: 2 })]) {
+      expect(escalateMessage(r, 'ET TOR')).toContain('soc-ai opened no case.');
+    }
+  });
+
+  // Audit 2026-12-22, S-escalate-6: the case that soc-ai found never holds the
+  // alert, so a look at the case alone changes nothing.
+  it('gives the way out for a case that does not hold the alert', () => {
+    const r = esc({ unresolved: 1, held: 1, found_cases: ['case-2'] });
+    expect(escalateMessage(r, 'ET TOR')).toBe(
+      'An earlier escalate of 1 alert of ET TOR got no answer from Security Onion. ' +
+        'soc-ai opened no second case for it. ' +
+        'Attach the alert to case case-2 in Security Onion, or close that case. Then escalate again.',
+    );
+    expect(escalateNamesCase(r)).toBe(true);
+  });
+
+  it('NEGATIVE CONTROL: asks for a new press when another alert failed too', () => {
+    expect(
+      escalateMessage(esc({ failed: 2, total: 2, unconfirmed_cases: ['case-1'] }), 'ET TOR'),
+    ).toContain('Press Escalate to try again.');
   });
 });

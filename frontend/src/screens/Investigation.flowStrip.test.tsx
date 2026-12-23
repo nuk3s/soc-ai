@@ -85,8 +85,8 @@ describe('the flow strip after an action', () => {
     mount(baseInv(), 'drawer');
     const strip = screen.getByTestId('flow-strip');
     expect(within(strip).getByTestId('flow-step-action').dataset.state).toBe('next');
-    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
-    fireEvent.click(screen.getByRole('button', { name: /Confirm acknowledge/ }));
+    // One press writes: the console Acknowledge never asks first.
+    fireEvent.click(screen.getByTestId('settled-ack'));
     await waitFor(() =>
       expect(within(strip).getByTestId('flow-step-action').dataset.state).toBe('done'),
     );

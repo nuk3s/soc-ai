@@ -8,6 +8,7 @@ import { Brief, BriefSection } from './ui/Brief';
 import { Button } from './ui/Button';
 import { PageHeader } from './ui/PageHeader';
 import { PAGE_FRAME, pageFrame } from './ui/PageFrame';
+import { TimeText } from './TimeText';
 
 /** Spinner — the 2px ring with a transparent top, as used throughout. */
 export function Spinner({ size = 15, color = '#4b8bf5' }: { size?: number; color?: string }) {
@@ -563,9 +564,13 @@ export function StaleNotice({
     >
       <AlertTriangle size={13} className="flex-none" />
       <span>
-        {reason === 'refresh-failed'
-          ? `Refresh failed. This data is from ${t}.${retrying ? ' soc-ai retries automatically.' : ''}`
-          : `This data is from ${t}. soc-ai retries automatically.`}
+        <TimeText
+          text={
+            reason === 'refresh-failed'
+              ? `Refresh failed. This data is from ${t}.${retrying ? ' soc-ai retries automatically.' : ''}`
+              : `This data is from ${t}. soc-ai retries automatically.`
+          }
+        />
       </span>
       <Button variant="quiet" icon={<RotateCw size={12} />} onClick={onRefresh} className="ml-auto">
         Refresh

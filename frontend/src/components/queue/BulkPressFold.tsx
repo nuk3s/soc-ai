@@ -1,0 +1,128 @@
+// The fold of the bulk presses of Needs you (bulk plan, section 5: the fold
+// lists the presses of 7 days).
+//
+// The toast was the only undo of a bulk press. After a reload or a close of
+// the toast, Needs you showed no trace of the press and no undo (dogfood
+// 2026-12-16). The fold reads GET /bulk/presses for the last 7 days and
+// states one line for each press: the time, the operator and the result of
+// the server. A press that the server can undo offers Undo. The fold states
+// its own window, so the time filter of the page does not apply to it.
+
+import { useEffect, useMemo, useState } from 'react';
+import { ApiError, emitNeedsYouChanged, onNeedsYouChanged } from '../../lib/api';
+import { getBulkPress, listBulkPresses, undoBulkPress, type BulkPress } from '../../lib/bulkApi';
+import { bulkResultLine, bulkTone } from '../../lib/bulkWords';
+import { demoBlocked, useDemo } from '../../lib/demo';
+import { utcStamp } from '../../lib/timeRange';
+import { useToast } from '../../lib/toast';
+import { useAsync } from '../../lib/useAsync';
+import { POLL_MS } from '../BulkBar';
+import { Button } from '../ui/Button';
+import { TimeText } from '../TimeText';
+import { PressError } from '../PressError';
+
+/** The days of presses that the fold lists. */
+export const PRESS_FOLD_DAYS = 7;
+/** The most presses that the fold reads. */
+export const PRESS_FOLD_LIMIT = 50;
+/** The heading of the fold. */
+export const PRESS_FOLD_LABEL = 'Bulk presses of the last 7 days';
+export const pressFoldWords = (n: number) => `${PRESS_FOLD_LABEL} · ${n}`;
+
+/** One line of a press: "2026-12-16 01:20 UTC · admin · Archived 1 item." */
+export function pressLineWords(press: BulkPress): string {
+  return `${utcStamp(press.at)} · ${press.by} · ${bulkResultLine(press)}`;
+}
+
+function errorText(e: unknown): string {
+  if (e instanceof ApiError && e.message) return e.message;
+  if (e instanceof Error && e.message) return e.message;
+  return 'The undo failed. Try again.';
+}
+
+export function BulkPressFold({ onDone }: { onDone?: (press: BulkPress) => void }) {
+  const { toast } = useToast();
+  const demo = useDemo();
+  const [reload, setReload] = useState(0);
+  const [busy, setBusy] = useState<number | null>(null);
+  const [error, setError] = useState<{ id: number; text: string } | null>(null);
+  // The window starts at each read, so the fold always reads 7 days back.
+  const since = useMemo(
+    () => new Date(Date.now() - PRESS_FOLD_DAYS * 86_400_000).toISOString(),
+    [reload], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  // A failed read shows no fold: the list of the page stays. The read starts
+  // in a promise, so an error of the call is a failed read too. The call is
+  // made in the effect: a call in a later microtask went out after the fold
+  // left the page, and a test run printed "ECONNREFUSED 127.0.0.1:3000"
+  // (round 2 integration, point 4).
+  const read = useAsync(
+    () => new Promise<Awaited<ReturnType<typeof listBulkPresses>>>((resolve) =>
+      resolve(listBulkPresses({ since, limit: PRESS_FOLD_LIMIT })),
+    ),
+    [since],
+  );
+  // A press on this page or another changes the list: the bar announces it.
+  useEffect(() => onNeedsYouChanged(() => setReload((n) => n + 1)), []);
+  const rows = read.data?.rows ?? [];
+  if (rows.length === 0) return null;
+
+  async function undo(press: BulkPress) {
+    const blocked = demoBlocked(demo);
+    if (blocked) {
+      setError({ id: press.press_id, text: blocked });
+      return;
+    }
+    setBusy(press.press_id);
+    setError(null);
+    try {
+      let result = await undoBulkPress(press.press_id);
+      // An undo of more than 500 records works in the background.
+      while (result.state === 'running') {
+        await new Promise((resolve) => window.setTimeout(resolve, POLL_MS));
+        result = await getBulkPress(result.press_id);
+      }
+      toast({ message: bulkResultLine(result), tone: bulkTone(result), duration: 0 });
+      onDone?.(result);
+      emitNeedsYouChanged();
+    } catch (e) {
+      setError({ id: press.press_id, text: errorText(e) });
+    } finally {
+      setBusy(null);
+      setReload((n) => n + 1);
+    }
+  }
+
+  return (
+    <details data-testid="needs-you-presses" className="border-t border-border-strong">
+      <summary className="cursor-pointer select-none px-4 py-2.5 text-meta font-medium text-dim transition-colors duration-120 ease-out hover:text-text">
+        {pressFoldWords(rows.length)}
+      </summary>
+      <ol>
+        {rows.map((press) => (
+          <li
+            key={press.press_id}
+            data-testid="needs-you-press"
+            className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-t border-border-2 px-4 py-2.5 text-meta text-text-2"
+          >
+            <span className="min-w-0 break-words"><TimeText text={pressLineWords(press)} /></span>
+            {press.can_undo && (
+              <Button
+                variant="quiet"
+                size="sm"
+                loading={busy === press.press_id}
+                disabled={busy !== null}
+                onClick={() => void undo(press)}
+              >
+                Undo
+              </Button>
+            )}
+            {error?.id === press.press_id && (
+              <PressError as="span" alert text={error.text} className="text-danger" />
+            )}
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+}

@@ -1,5 +1,5 @@
 import { ArrowRight } from 'lucide-react';
-import { Fragment, type ReactNode } from 'react';
+import { type ReactNode } from 'react';
 import type { CampaignDetail } from '../../lib/api';
 import type { FactPart } from '../../lib/campaignWords';
 import {
@@ -15,8 +15,11 @@ import {
   orderStepWords,
 } from '../../lib/campaignWords';
 import { stageColor } from '../../lib/campaignViz';
-import { agoWords, utcStamp } from '../../lib/timeRange';
+import { agoWords, utcStamp, withLocalTime } from '../../lib/timeRange';
 import { UtcTime } from '../UtcTime';
+import { TimeText } from '../TimeText';
+import { RelTime } from '../RelTime';
+import { useConsoleTimeZone } from '../../lib/clock';
 
 /** One labeled fact of the part Activity: the label at the left, the value
  *  at the right. A long value wraps in its own column. */
@@ -36,10 +39,10 @@ function FactParts({ parts }: { parts: FactPart[] }) {
       {parts.map((p, i) =>
         p.data ? (
           <span key={i} className="font-mono text-meta tabular-nums text-text">
-            {p.text}
+            <TimeText text={p.text} />
           </span>
         ) : (
-          <Fragment key={i}>{p.text}</Fragment>
+          <TimeText key={i} text={p.text} />
         ),
       )}
     </>
@@ -58,6 +61,8 @@ function FactParts({ parts }: { parts: FactPart[] }) {
  * labeled list of round 3 (O1) stays as it was built.
  */
 export function CampaignActivity({ campaign: c }: { campaign: CampaignDetail }) {
+  // The tooltips state the local time of the console.
+  const timeZone = useConsoleTimeZone();
   const late = lateActivityRow(c);
   const facts = [...(late ? [late] : []), ...eventsFactRows(c.events, (c.parties ?? []).map((p) => p.machineKey))];
   const end = activityEnd(c);
@@ -93,15 +98,13 @@ export function CampaignActivity({ campaign: c }: { campaign: CampaignDetail }) 
           </Fact>
           {last && (
             <Fact label="Last event">
-              <span data-testid="campaign-last-event" title={utcStamp(last)}>
-                {agoWords(last)}
-              </span>
+              <RelTime testId="campaign-last-event" iso={last} text={agoWords(last)} />
             </Fact>
           )}
           {end && (
             <Fact label={end.label}>
               <span data-testid="campaign-activity">
-                <span className="font-mono text-meta text-text">{utcStamp(end.at)}</span>
+                <span className="font-mono text-meta text-text"><UtcTime iso={end.at} seconds={false} /></span>
                 {end.tail && (end.label === 'Ended' ? `, ${end.tail}` : ` ${end.tail}`)}
               </span>
             </Fact>
@@ -129,7 +132,7 @@ export function CampaignActivity({ campaign: c }: { campaign: CampaignDetail }) 
                 data-type={step.type}
                 data-inferred={step.inferred}
                 aria-label={orderStepWords(step)}
-                title={orderStepWords(step)}
+                title={withLocalTime(orderStepWords(step), { timeZone })}
                 className="inline-flex items-center gap-1.5"
               >
                 {i > 0 && <ArrowRight size={12} aria-hidden className="flex-none text-faint" />}
@@ -161,7 +164,7 @@ export function CampaignActivity({ campaign: c }: { campaign: CampaignDetail }) 
                     {!(step.type === 'decision' && inBrief.has(utcStamp(step.at))) && (
                       <span className="font-mono text-dim">
                         {step.inferred ? 'by ' : ''}
-                        {utcStamp(step.at)}
+                        <UtcTime iso={step.at} seconds={false} />
                       </span>
                     )}
                   </span>

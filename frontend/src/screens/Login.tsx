@@ -4,8 +4,9 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { getAuthStatus, login, takePostLoginRedirect } from '../lib/api';
 import { announceSignIn } from '../lib/sessionReceipts';
 import { loginReasonLine, markSignedIn } from '../lib/loginReason';
-import { DEMO_BANNER_H, DemoBanner, useDemoStatus } from '../lib/demo';
+import { DemoBanner, useDemoStatus } from '../lib/demo';
 import { ScopeMark, Wordmark } from '../components/Logo';
+import { PressError } from '../components/PressError';
 
 export function Login() {
   const navigate = useNavigate();
@@ -15,7 +16,7 @@ export function Login() {
   // Login routes OUTSIDE AppShell, so it carries its own honesty banner —
   // demo mode does not force auth off, and the demo's FIRST screen must
   // already say the results are recorded. /demo-status is open (pre-auth).
-  const demo = useDemoStatus();
+  const demo = useDemoStatus() === true;
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [pending, setPending] = useState(false);
@@ -82,14 +83,15 @@ export function Login() {
   };
 
   return (
-    <>
+    // One column of the height of the window: the demo banner grows with
+    // its text, and the page takes the rest (review G3).
+    <div className="flex h-screen flex-col">
       {demo && <DemoBanner />}
       <div
-        className="relative flex h-screen items-center justify-center"
+        className="relative flex min-h-0 flex-1 items-center justify-center"
         style={{
           background:
             'radial-gradient(900px 600px at 50% -10%,rgb(var(--accent) / .10),transparent 60%),rgb(var(--bg))',
-          ...(demo ? { height: `calc(100vh - ${DEMO_BANNER_H}px)` } : {}),
         }}
       >
         {/* faint grid texture, radial-masked */}
@@ -137,7 +139,7 @@ export function Login() {
             <>
             <h1 className="text-title font-semibold">Sign in to the console</h1>
             <p className="mb-6 mt-1 text-body text-dim">
-              Self-hosted · Security Onion integration
+              AI triage and threat hunting for Security Onion
             </p>
 
             {reason && (
@@ -179,9 +181,7 @@ export function Login() {
             />
 
             {error && (
-              <div role="alert" className="mb-4 rounded-control bg-danger/[0.08] px-3 py-2 text-body text-danger">
-                {error}
-              </div>
+              <PressError alert text={error} className="mb-4 rounded-control bg-danger/[0.08] px-3 py-2 text-body text-danger" />
             )}
 
             <Button
@@ -206,6 +206,6 @@ export function Login() {
           </form>
         </div>
       </div>
-    </>
+    </div>
   );
 }

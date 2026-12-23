@@ -333,3 +333,74 @@ def test_a_finding_with_no_investigation_has_no_verdict(client: TestClient) -> N
     assert answer["findingRunId"] == run_id
     assert (answer["findingVerdict"], answer["findingConfidence"]) == (None, None)
     assert answer["findingWaits"] is False
+
+
+def _hunt_that_names(client: TestClient, hunt_id: str, campaign_id: int, run_id: str) -> None:
+    """A hunt of new activity on the campaign, with ``run_id`` as the investigation
+    of its finding."""
+    from soc_ai.store.models import HuntAnswer
+
+    async def work(db: Any) -> None:
+        now = utcnow()
+        finding = {"title": "SSH sessions continue", "category": "threat", "hosts": ["web-2"]}
+        db.add(
+            Hunt(
+                id=hunt_id,
+                objective="Hunt the network.",
+                kind="scheduled",
+                starter="schedule",
+                status="complete",
+                report={"findings": [finding], "narrative": "New activity."},
+                findings_count=1,
+                created_at=now - timedelta(minutes=30),
+                finished_at=now - timedelta(minutes=10),
+                finding_investigations={"0": {"state": "ended", "investigation_id": run_id}},
+            )
+        )
+        await db.flush()
+        db.add(
+            HuntAnswer(
+                hunt_id=hunt_id,
+                subject_type=hunt_answers.SUBJECT_CAMPAIGN,
+                subject_id=campaign_id,
+                outcome=hunt_answers.NEW_ACTIVITY,
+                finding_ordinal=0,
+                answered_at=now,
+            )
+        )
+        await db.commit()
+
+    _do(client, work)
+
+
+def test_a_finding_investigation_that_the_campaign_holds_waits_on_nothing(
+    client: TestClient,
+) -> None:
+    """The campaign waits in the place of its member, as Needs you states it.
+
+    The page read "It waits on you." for a member, and the page of that
+    investigation read "Nothing waits on you."
+    """
+    from tests.test_campaign_authorization_needs_you import _seed as _seed_two_targets
+
+    campaign_id, _inside, outside = _seed_two_targets(client)
+    _hunt_that_names(client, "01HUNTHELD", campaign_id, outside)
+    (answer,) = client.get(f"/api/v1/campaigns/{campaign_id}").json()["answers"]
+    assert (answer["findingRunId"], answer["findingVerdict"]) == (outside, "true_positive")
+    assert answer["findingWaits"] is False
+    items = {i["id"] for i in client.get("/api/v1/needs-you/items").json()["items"]}
+    assert outside not in items
+
+
+def test_a_finding_investigation_beyond_the_authorization_waits(client: TestClient) -> None:
+    from tests.test_campaign_authorization_needs_you import _authorize
+    from tests.test_campaign_authorization_needs_you import _seed as _seed_two_targets
+
+    campaign_id, _inside, outside = _seed_two_targets(client)
+    _hunt_that_names(client, "01HUNTBEYOND", campaign_id, outside)
+    assert _authorize(client, campaign_id).status_code == 200
+    (answer,) = client.get(f"/api/v1/campaigns/{campaign_id}").json()["answers"]
+    assert (answer["findingRunId"], answer["findingVerdict"]) == (outside, "true_positive")
+    assert answer["findingWaits"] is True
+    items = {i["id"] for i in client.get("/api/v1/needs-you/items").json()["items"]}
+    assert outside in items

@@ -103,16 +103,28 @@ describe('entity links on the investigation page', () => {
 });
 
 // triage-w12 (review 2026-12-06). The server writes "—" for an empty source
-// or destination. The alert details made it an underlined accent link.
+// or destination. The alert details made it an underlined accent link. Range
+// walk 2026-12-12: the panel then showed the dash itself, a character that
+// the console does not print. An empty value takes the form of the empty
+// user row: one dim sentence.
 describe('an empty end in the alert details', () => {
-  it('is a plain faint dash and no link', () => {
+  it('states the empty source, destination and protocol in words, with no link and no dash', () => {
     mount(inv({ alert: { rule: 'Grid Node Login Failure', src: '—', dst: '—', proto: '', action: 'allowed', count: 1 } }));
     const empties = screen.getAllByTestId('endpoint-empty');
-    expect(empties.length).toBeGreaterThanOrEqual(2);
+    expect(empties.map((e) => e.textContent)).toEqual(
+      expect.arrayContaining(['The alert names no source.', 'The alert names no destination.']),
+    );
     for (const e of empties) {
-      expect(e.textContent).toBe('—');
       expect(e.closest('a')).toBeNull();
+      expect(e.className).toContain('text-faint');
     }
+    // The walk found three lines that held the dash alone.
+    expect(screen.queryAllByText('\u2014')).toHaveLength(0);
+  });
+
+  it('states an empty protocol in words', () => {
+    mount(inv({ alert: { rule: 'Grid Node Login Failure', src: '—', dst: '—', proto: '\u2014', action: 'allowed', count: 1 } }));
+    expect(screen.getAllByText('The alert names no protocol.').length).toBeGreaterThanOrEqual(1);
   });
 
   it('NEGATIVE CONTROL: an address stays a link', () => {

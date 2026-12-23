@@ -1,10 +1,12 @@
 """Tests for the SOC_AI_DEMO flag (env-only, not UI-editable) + egress guard."""
 
 import json
+import re
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -13,6 +15,7 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from soc_ai.agent.models import build_synthesizer_model
 from soc_ai.config import Settings
+from soc_ai.demo.fixtures import DEFAULT_FIXTURES, load_fixtures
 from soc_ai.demo.guard import DemoEgressBlocked, assert_egress_allowed
 from soc_ai.main import create_app
 from soc_ai.so_client.elastic import ElasticClient
@@ -288,9 +291,13 @@ def test_canned_chat_lookup():
             },
         ]
     }
-    assert canned_reply(fixtures, "investigation", "i1") == "canned A"
-    # unseeded id → generic fallback (non-empty, mentions demo/recorded)
+    assert canned_reply(fixtures, "investigation", "i1", "q") == "canned A"
+    # The match ignores case, the spaces and the end mark of the question.
+    assert canned_reply(fixtures, "investigation", "i1", "  Q? ") == "canned A"
+    # Another question on the same id gets the fallback (cloud review 1, D3):
+    # the answer to "q" is no answer to it.
     fb = canned_reply(fixtures, "investigation", "unknown")
+    assert canned_reply(fixtures, "investigation", "i1", "another question") == fb
     assert fb and ("demo" in fb.lower() or "recorded" in fb.lower())
     # a hunt id when only an investigation chat is authored → fallback (target-scoped)
     assert canned_reply(fixtures, "hunt", "i1") == fb
@@ -621,12 +628,18 @@ def test_demo_hunt_replays_fixture_in_background(monkeypatch, tmp_path):
         assert row["host"] == "203.0.113.7"
 
 
-def test_demo_hunt_unknown_alert_404s_like_live(monkeypatch, tmp_path):
-    """No recording → the same 404 shape the live path uses for unknown alerts."""
+def test_demo_hunt_with_no_recording_names_the_demo_as_the_reason(monkeypatch, tmp_path):
+    """The Alerts page lists the alert, so "the alert is not on the grid" is false."""
     with _replay_app(monkeypatch, tmp_path) as client:
         r = client.post("/api/v1/hunt", json={"alert_id": "no-such-alert"})
-        assert r.status_code == 404
-        assert r.json()["detail"]["reason"] == "alert_not_found"
+        assert r.status_code == 403
+        assert r.json()["detail"] == {
+            "reason": "demo_mode",
+            "hint": (
+                "The demo cannot replay this investigation. "
+                "A live deployment starts a new investigation."
+            ),
+        }
 
 
 def test_demo_hunt_second_click_reuses_completed_row(monkeypatch, tmp_path):
@@ -1162,3 +1175,274 @@ def test_hunt_replay_pick_canned_hunt():
     assert pick_canned_hunt({"hunts": []}) is None
     assert pick_canned_hunt(None) is None
     assert pick_canned_hunt({"hunts": None}) is None  # null section: no TypeError
+
+
+def test_the_demo_visitor_has_the_demo_role_and_admin_reads_stay_refused():
+    """The demo /me said "admin", so the console sent each admin read (cloud review 1, D2).
+
+    The demo refused each read with 403 ``demo_mode``: about 14 refused requests
+    on a visit. The visitor now has the role ``demo``. The server still refuses
+    an admin read in the demo.
+    """
+    with _app_client(_demo_app_settings()) as client:
+        me = client.get("/api/v1/me").json()
+        assert (me["role"], me["signed_in"]) == ("demo", False)
+        assert _is_demo_refusal(client.get("/api/v1/config"))
+
+
+def test_an_open_deployment_outside_the_demo_keeps_the_admin_fallback():
+    settings = _base_settings_kwargs()
+    with _app_client(
+        Settings(**settings).model_copy(update={"api_auth_required": False})
+    ) as client:
+        assert client.get("/api/v1/me").json()["role"] == "admin"
+
+
+@pytest.mark.parametrize("demo", [True, False])
+def test_the_demo_marks_the_page_of_the_console(tmp_path, demo):
+    """The console knew the demo only after the /demo-status probe (outside review 2, A5).
+
+    A list page opened at 24 hours and moved to 30 days a moment later. The
+    demo now marks the page, so the console knows the demo at its first render.
+    The page of each path keeps the header that makes a browser check it again.
+    """
+    from soc_ai.main import SpaStaticFiles
+    from starlette.applications import Starlette
+
+    (tmp_path / "index.html").write_text("<html><head><title>soc-ai</title></head></html>")
+    spa = SpaStaticFiles(directory=tmp_path, html=True)
+    spa.demo = demo
+    site = Starlette()
+    site.mount("/app", spa)
+    with TestClient(site) as client:
+        for path in ("/app/", "/app/alerts"):
+            page = client.get(path)
+            assert page.status_code == 200
+            assert ('<meta name="soc-ai-demo" content="true" />' in page.text) is demo
+            assert page.headers["cache-control"] == "no-cache"
+
+
+def test_the_console_knows_the_demo_block_of_an_action_by_its_note():
+    """The demo row offers its Escalate when the server blocks it with the demo note.
+
+    Outside review 2, G2: the console matches the note of the server, so the
+    two texts must stay the same. Any other block keeps the button off.
+    """
+    import re
+    from pathlib import Path
+
+    from soc_ai.api.webui.action_rules import DEMO_NOTE
+
+    demo_tsx = Path(__file__).resolve().parents[1] / "frontend/src/lib/demo.tsx"
+    found = re.search(r"DEMO_ACTION_NOTE =\s*'([^']+)'", demo_tsx.read_text())
+    assert found and found.group(1) == DEMO_NOTE
+
+
+def test_no_demo_investigation_shows_an_unknown_severity_while_its_alert_holds_one():
+    """The read behind each Investigation page states the severity of the alert document.
+
+    The page of the recorded service creation alert read "Alert severity Unknown" while
+    its Alerts row read High. The label that the investigation stored was empty.
+    An investigation that stored no alert context has no severity line on its page.
+    """
+    doc = load_fixtures()
+    labels = {a["_id"]: a["_source"]["event"].get("severity_label") for a in doc["alerts"]}
+    wrong: dict[str, tuple[str | None, str]] = {}
+    no_context: list[str] = []
+    checked = 0
+    with _app_client(_demo_app_settings()) as client:
+        for record in doc["investigations"]:
+            label = labels.get(record["alert_es_id"])
+            if not label:
+                continue
+            resp = client.get(f"/api/v1/investigations/{record['id']}")
+            assert resp.status_code == 200, record["id"]
+            shown = resp.json()["sev"]
+            if shown is None:
+                no_context.append(record["id"])
+                continue
+            checked += 1
+            if shown != label:
+                wrong[record["id"]] = (shown, label)
+    assert wrong == {}
+    assert checked >= 20
+    # The one recorded failure: its record holds no alert context at all.
+    assert no_context == ["01DEMOFA11BACKSYNTHERR0000"]
+
+
+def _alert_context(record: dict[str, Any]) -> dict[str, Any] | None:
+    """The alert that a recorded investigation or replay stored, or None."""
+    for event in record["events"]:
+        if event["kind"] == "enriched_alert_context":
+            return event["payload"]["alert"]
+    return None
+
+
+def test_each_demo_alert_context_holds_a_severity_label():
+    """Each investigation and each replay stored a label that the page can show.
+
+    The test above reads only the investigations with a document on the mock grid.
+    The backtest investigations and the hunt investigations have no alert document,
+    and the replays are not in the investigation list. The three replays had the same
+    empty label.
+    """
+    doc = load_fixtures()
+    named = {"critical", "high", "medium", "low"}
+    no_context: list[str] = []
+    unnamed: dict[str, Any] = {}
+    for record in [*doc["investigations"], *doc["replays"]]:
+        key = record.get("id") or record["alert_es_id"]
+        alert = _alert_context(record)
+        if alert is None:
+            no_context.append(key)
+        elif alert["severity_label"] not in named:
+            unnamed[key] = alert["severity_label"]
+    assert unnamed == {}
+    # The one recorded failure: its record holds no alert context at all.
+    assert no_context == ["01DEMOFA11BACKSYNTHERR0000"]
+
+    documents = {a["_id"]: a["_source"]["event"]["severity_label"] for a in doc["alerts"]}
+    assert len(doc["replays"]) == 3
+    for replay in doc["replays"]:
+        alert = _alert_context(replay)
+        assert alert is not None
+        assert alert["severity_label"] == documents[replay["alert_es_id"]], replay["alert_es_id"]
+
+
+def test_a_demo_alert_context_has_a_severity_of_its_rule_on_the_alerts_page():
+    """A stored label is one that the Alerts rows of the same rule hold.
+
+    Each backtest investigation stored "low". A visitor saw the Emotet rule as High
+    in one investigation and as Low in the backtest investigation of the same rule.
+    """
+    doc = load_fixtures()
+    of_rule: dict[str, set[str]] = {}
+    for alert in doc["alerts"]:
+        source = alert["_source"]
+        rule = source["notice"]["note"] if "notice" in source else source["rule"]["name"]
+        of_rule.setdefault(rule, set()).add(source["event"]["severity_label"])
+    wrong: dict[str, tuple[str, str]] = {}
+    checked = 0
+    for record in [*doc["investigations"], *doc["replays"]]:
+        context = _alert_context(record)
+        if context is None or context["rule_name"] not in of_rule:
+            continue
+        checked += 1
+        if context["severity_label"] not in of_rule[context["rule_name"]]:
+            wrong[record.get("id") or record["alert_es_id"]] = (
+                context["rule_name"],
+                context["severity_label"],
+            )
+    assert wrong == {}
+    assert checked >= 35
+
+
+def _named_alerts(node: Any) -> list[tuple[str, str]]:
+    """The (rule, dataset) of each alert record of the fixtures.
+
+    The three shapes: a grid document, the flat alert of a prefetch and the raw
+    document of a tool result.
+    """
+    found: list[tuple[str, str]] = []
+    if isinstance(node, list):
+        for value in node:
+            found += _named_alerts(value)
+    if not isinstance(node, dict):
+        return found
+    for name, dataset in (("rule_name", "event_dataset"), ("rule.name", "event.dataset")):
+        if node.get(name) and node.get(dataset):
+            found.append((node[name], node[dataset]))
+    if "@timestamp" in node and isinstance(node.get("event"), dict):
+        rule = (node.get("rule") or {}).get("name") or (node.get("notice") or {}).get("note")
+        if rule and node["event"].get("dataset"):
+            found.append((rule, node["event"]["dataset"]))
+    for value in node.values():
+        found += _named_alerts(value)
+    return found
+
+
+def test_no_demo_alert_of_a_zeek_rule_or_a_sigma_rule_is_a_suricata_alert():
+    """The rule and the type of each demo alert name the same detector.
+
+    BZAR is a Zeek package. Its page read "Investigation of a Suricata alert", because
+    the test grid recorded each alert under Suricata.
+    """
+    named = _named_alerts(load_fixtures())
+    notices = {ds for rule, ds in named if "ATTACK::" in rule or "BZAR" in rule}
+    sigma = {ds for rule, ds in named if rule.startswith("SIGMA ")}
+    others = {rule for rule, ds in named if ds in ("zeek.notice", "sigma.alert")}
+    assert notices == {"zeek.notice"}
+    assert sigma == {"sigma.alert"}
+    # The reverse: no Suricata rule is a notice or a Sigma alert.
+    assert {r for r in others if r.startswith("ET")} == set()
+
+
+async def test_the_zeek_notice_of_the_demo_is_one_row_of_the_alerts_page():
+    """The product reads the demo grid: one row of the type notice, with its two events.
+
+    A notice document with an alert tag counts two times, and a notice with a name
+    that does not start with ATTACK has no row.
+    """
+    from scripts.demo.mock_es import load_fixture, search_docs
+    from soc_ai.webui import alerts_query as aq
+
+    grid = load_fixture(DEFAULT_FIXTURES)
+    settings = Settings(**_base_settings_kwargs())
+
+    async def search(_index: str, query: dict[str, Any], **options: Any) -> Any:
+        body = {"query": query, "size": options.get("size", 10), "aggs": options.get("aggs")}
+        answer = search_docs({**body, "sort": options.get("sort")}, grid.docs)
+        return SimpleNamespace(
+            hits=answer["hits"]["hits"],
+            total=answer["hits"]["total"]["value"],
+            aggregations=answer.get("aggregations"),
+        )
+
+    elastic = SimpleNamespace(search=search)
+    page = await aq.fetch_groups(elastic, settings, time_range="30d")
+    rows = [(g.rule_name, g.kind, g.count) for g in page.groups if "ATTACK" in g.rule_name]
+    assert rows == [("ATTACK::Execution_Service_Creation", "notice", 2)]
+    assert page.total == sum(g.count for g in page.groups)
+    assert "zeek.notice" not in {g.rule_name for g in page.groups}
+    events = await aq.fetch_group_events(
+        elastic, settings, rule_name=rows[0][0], kind="notice", time_range="30d"
+    )
+    assert [e.kind for e in events] == ["notice", "notice"]
+
+
+def test_the_demo_investigation_of_a_notice_states_its_type_in_the_store():
+    """The seed writes the type that the recorder writes for the same alert.
+
+    The column takes "suricata" for a row with no type, and a page that reads the
+    column before the server corrects it shows the wrong type.
+    """
+    from soc_ai.so_client.fields import detection_kind_of_alert_payload
+
+    wrong: dict[str, tuple[str, str]] = {}
+    for inv in load_fixtures()["investigations"]:
+        alert = _alert_context(inv)
+        if alert is None or inv.get("kind") == "hunt":
+            continue
+        want = detection_kind_of_alert_payload(alert)
+        if inv.get("kind", "suricata") != want:
+            wrong[inv["id"]] = (inv.get("kind", "suricata"), str(want))
+        if "ATTACK::" in inv["rule_name"]:
+            assert inv["kind"] == "notice"
+    assert wrong == {}
+
+
+def test_each_demo_hint_opens_with_the_words_that_the_console_reads():
+    """The console holds the error of a press as a text. It reads a demo refusal
+    from its first words (frontend/src/lib/demo.tsx, ``isDemoSentence``), so each
+    hint of a 403 ``demo_mode`` opens with them."""
+    from soc_ai.api.webui import action_rules, routes_actions, routes_chat_actions
+    from soc_ai.demo import guard
+
+    for hint in (
+        guard.DEMO_READ_ONLY_HINT,
+        guard.DEMO_NO_RECORDING_HINT,
+        action_rules.DEMO_NOTE,
+        routes_actions._HINT_UNDO_DEMO,
+        routes_chat_actions._HINT_DEMO,
+    ):
+        assert re.match(r"The (read-only |public )?demo ", hint), hint

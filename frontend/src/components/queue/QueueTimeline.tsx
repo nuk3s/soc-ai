@@ -7,7 +7,8 @@ import {
   type NeedsYouAge,
   type NeedsYouPart,
 } from '../../lib/needsYouItems';
-import { utcStamp } from '../../lib/timeRange';
+import { utcStamp, withLocalTime } from '../../lib/timeRange';
+import { useConsoleTimeZone } from '../../lib/clock';
 
 // ---------------------------------------------------------------------------
 // The timeline of the queue: each item that waits, at the time of its newest
@@ -158,6 +159,7 @@ function MarkLink({
   onGo: QueueGo;
 }) {
   const { item, mark } = placed;
+  const timeZone = useConsoleTimeZone();
   const meta = MARK[mark];
   const when = item.eventAt ? utcStamp(item.eventAt) : 'time unknown';
   const count = shared?.length ?? 1;
@@ -178,7 +180,7 @@ function MarkLink({
           ? `${meta.label}: ${count} items. ${span}. Go to the row of the first item.`
           : `${needsYouTypeLabel(item.type)}: ${item.title}. Event ${when}. Go to the row.`
       }
-      title={count > 1 ? `${meta.label}: ${count} items. ${span}.` : `${meta.label}: ${item.title}. Event ${when}.`}
+      title={withLocalTime(count > 1 ? `${meta.label}: ${count} items. ${span}.` : `${meta.label}: ${item.title}. Event ${when}.`, { timeZone })}
       onClick={(e) => {
         // The page scrolls inside the shell. A hash link alone moves the
         // router, so the mark scrolls the row into view and moves the focus.

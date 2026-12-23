@@ -29,9 +29,11 @@ from soc_ai.config import Settings
 from soc_ai.dossier.coverage import name_variants
 from soc_ai.hunting.earlier import stated_window_hours
 from soc_ai.hunting.findings import DOCUMENT_ID_RE
+from soc_ai.so_client import id_lookup
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.so_client.fields import get_dotted
 from soc_ai.so_client.models import SoAlert
+from soc_ai.store.document_spans import CitedTimes
 from soc_ai.tools._synth_scope import synth_scope_must_not
 
 _LOGGER = logging.getLogger(__name__)
@@ -114,7 +116,12 @@ class PromotionRefused(Exception):
 
 
 async def resolve_finding_anchor(
-    elastic: ElasticClient, settings: Settings, citations: Sequence[str]
+    elastic: ElasticClient,
+    settings: Settings,
+    citations: Sequence[str],
+    *,
+    at: datetime | None = None,
+    cited: CitedTimes | None = None,
 ) -> str | None:
     """Pick the finding's anchor document: the cited id the investigation runs on.
 
@@ -124,14 +131,31 @@ async def resolve_finding_anchor(
     Only ``event.dataset`` is read from each hit, so the lookup asks for that
     field alone and caps the id list: a report with hundreds of citations must
     not turn one anchor pick into a bulk document fetch.
+
+    ``at`` is the time of the hunt. The lookup searches a window around it
+    (:mod:`soc_ai.so_client.id_lookup`). The time is a hint: a lead hunt can
+    cite a document of its lead that is older than both windows, so an id
+    that they miss is searched with no window too (review 2026-12-12).
+
+    ``cited`` holds the store time of each cited id, the span of the lead
+    observation that cites it, and the span of the hunt
+    (:func:`soc_ai.store.document_spans.cited_spans`). It comes before
+    ``at``. A store time is the time of the document, so it is no hint
+    (round 3 of the review).
     """
     ids = [c for c in citations if DOCUMENT_ID_RE.match(c)][:100]
     if not ids:
         return None
-    lookup = await elastic.search(
+    times: id_lookup.Times = at
+    hint: bool | set[str] = True
+    if cited is not None:
+        times, hint = cited.of(ids)
+    lookup = await id_lookup.find_ids(
+        elastic,
         settings.events_index_pattern,
-        {"ids": {"values": ids}},
-        size=len(ids),
+        ids,
+        times=times,
+        hint=hint,
         source=["event.dataset"],
     )
     hits = list(lookup.hits or [])
@@ -502,6 +526,20 @@ def promotion_focus(
     )
 
 
+def subject_times(subject: HuntSubject) -> CitedTimes:
+    """The known times of the citations that a hunt subject carries.
+
+    A subject built by hand carries no span of the hunt. Its start stands in.
+    """
+    hunt = id_lookup.as_span(id_lookup.Span(*subject.hunt_span)) if subject.hunt_span else None
+    times = {doc_id: id_lookup.Span(*span) for doc_id, span in subject.cited_times.items()}
+    return CitedTimes(
+        times=times,
+        hints=frozenset(subject.cited_hints),
+        hunt=hunt or id_lookup.as_span(subject.started_at),
+    )
+
+
 async def promotion_anchor(
     *,
     settings: Settings,
@@ -523,6 +561,11 @@ async def promotion_anchor(
     A grid failure of the citation lookup propagates as ``TimeoutError``,
     ``TransportError`` or ``ApiError``. The caller names the failure in its
     own words.
+
+    The citation lookup reads the known times that the subject carries: the
+    store time of each cited id first, then the span of the hunt. A subject
+    built by hand carries the start of the hunt only. With no subject the
+    lookup has no time and searches every shard.
     """
     anchor_id: str | None = None
     if subject is not None:
@@ -532,8 +575,12 @@ async def promotion_anchor(
         if anchor_id is None:
             anchor_id = _pool_anchor(subject)
     if anchor_id is None:
+        hunt_at = subject.started_at if subject is not None else None
+        cited = subject_times(subject) if subject is not None else None
         async with asyncio.timeout(settings.webui_grid_timeout_s):
-            anchor_id = await resolve_finding_anchor(elastic, settings, citations)
+            anchor_id = await resolve_finding_anchor(
+                elastic, settings, citations, at=hunt_at, cited=cited
+            )
     if anchor_id is None:
         raise PromotionRefused(422, "no_promotable_evidence", NO_EVIDENCE_HINT)
     return anchor_id
@@ -620,6 +667,7 @@ def fresh_context(ctx: InvestigationContext) -> InvestigationContext:
         cloud=ctx.cloud,
         include_synth=ctx.include_synth,
         db_sessionmaker=ctx.db_sessionmaker,
+        grid_record=ctx.grid_record,
     )
 
 
@@ -643,4 +691,5 @@ __all__ = [
     "promotion_focus",
     "resolve_finding_anchor",
     "start_promotion",
+    "subject_times",
 ]

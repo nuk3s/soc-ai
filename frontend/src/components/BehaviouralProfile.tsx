@@ -131,6 +131,11 @@ function fallbackFor(d: ProfileDimension): string {
   return 'nothing observed';
 }
 
+// The value of a row. On a phone it takes a full line under the label and the
+// state. Beside them it was 2 px wide at 390 px, and it broke one character
+// for each line (final review R54).
+const SUMMARY_CLASS = 'min-w-0 flex-1 break-words text-text-2 max-sm:order-last max-sm:basis-full';
+
 // A set row says "197 peers · a, b, c, +189 more". The 189 exist and the
 // backend sends them, so "+189 more" opens rather than naming what the page
 // cannot show. Shaped rows (hours, rates) have no members and print as-is.
@@ -143,7 +148,7 @@ function ProfileSummary({ d }: { d: ProfileDimension }) {
     return (
       <span
         data-testid="profile-rate-collapsed"
-        className="min-w-0 flex-1 break-words text-text-2"
+        className={SUMMARY_CLASS}
         title={d.summary}
       >
         {rate}
@@ -152,7 +157,7 @@ function ProfileSummary({ d }: { d: ProfileDimension }) {
   }
   if (members.length <= PREVIEW) {
     return (
-      <span className="min-w-0 flex-1 break-words text-text-2" title={d.summary}>
+      <span className={SUMMARY_CLASS} title={d.summary}>
         {d.summary || fallback}
       </span>
     );
@@ -160,7 +165,7 @@ function ProfileSummary({ d }: { d: ProfileDimension }) {
   const head = d.summary.replace(MORE, '');
   const rest = members.length - PREVIEW;
   return (
-    <span className="min-w-0 flex-1 break-words text-text-2">
+    <span className={SUMMARY_CLASS}>
       {open ? (
         <>
           {head.split(' · ')[0]} ·{' '}
@@ -253,8 +258,8 @@ export function BehaviouralProfile({
       </div>
       <ul className="divide-y divide-border" data-testid="behavioural-profile">
         {profile.map((d) => (
-          <li key={d.dimension} className="flex items-start gap-3 px-4 py-2.5 text-body">
-            <span className="w-[120px] flex-none pt-px text-meta text-dim first-letter:uppercase">
+          <li key={d.dimension} className="flex items-start gap-x-3 gap-y-1 px-4 py-2.5 text-body max-sm:flex-wrap">
+            <span className="w-[120px] flex-none pt-px text-meta text-dim first-letter:uppercase max-sm:w-auto max-sm:min-w-0 max-sm:flex-1">
               {LABEL[d.dimension] ?? d.dimension}
             </span>
             <ProfileSummary d={d} />

@@ -1,5 +1,5 @@
 import type { CampaignChange } from '../../lib/api';
-import { EXCLUSION_LIFTED, changeSentence, liftedExclusions } from '../../lib/campaignWords';
+import { EXCLUSION_LIFTED, UNDONE_MARK, changeSentence, liftedExclusions } from '../../lib/campaignWords';
 import { stageColor } from '../../lib/campaignViz';
 import { UtcTime } from '../UtcTime';
 
@@ -9,6 +9,8 @@ import { UtcTime } from '../UtcTime';
  *  beyond the authorization, the accent for a new machine, an include and a
  *  case, and a neutral tone for the rest. A close reads calm. */
 function dotColor(c: CampaignChange): string {
+  // An undone pair reads calm: it changed nothing that the analyst decides on.
+  if (c.undone === true) return 'rgb(var(--dim))';
   switch (c.type) {
     case 'stage':
       return stageColor(c.detail?.to ?? null);
@@ -29,7 +31,8 @@ function dotColor(c: CampaignChange): string {
 
 /** Every change of the campaign in words, newest first: the time, a dot in
  *  the tone of the change and one sentence. The list sits in the Changes
- *  fold of the campaign page. */
+ *  fold of the campaign page. The close of a bulk Dismiss and the reopen of
+ *  its Undo stay in the list, each with the mark "Undone". */
 export function CampaignChanges({
   changes,
   labels = {},
@@ -74,6 +77,12 @@ export function CampaignChanges({
                 <span data-testid="campaign-change-lifted" className="text-dim">
                   {' '}
                   {EXCLUSION_LIFTED}
+                </span>
+              )}
+              {c.undone === true && (
+                <span data-testid="campaign-change-undone" className="text-meta text-dim">
+                  {' '}
+                  {UNDONE_MARK}
                 </span>
               )}
             </span>

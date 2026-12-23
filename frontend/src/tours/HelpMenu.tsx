@@ -1,21 +1,49 @@
 import { ExternalLink, HelpCircle } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useId, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
-import { getAbout } from '../lib/api';
+import { useLocation } from 'react-router-dom';
+import { getAbout, getChangedSettings, getMe } from '../lib/api';
 import { releaseNotesUrl } from '../lib/docsSite';
+import { lastError } from '../lib/lastError';
+import type { AboutInfo, Me } from '../lib/types';
 import { GUIDE_URL } from '../shell/pages';
 import { useShell } from '../shell/ShellContext';
+import { presentSteps } from './anchors';
 import { useTours } from './TourProvider';
+
+// The glossary loads on its first open, so its text stays out of the first
+// download of the console.
+const GlossaryDrawer = lazy(() => import('./GlossaryDrawer').then((m) => ({ default: m.GlossaryDrawer })));
+
+/** How often the open menu looks for the controls of the page tour. */
+const LOOK_MS = 250;
+
+// The report text and its box load on demand for the same reason.
+const loadTestReport = () => import('../lib/testReport');
+const TestReportBox = lazy(() => import('./TestReportBox').then((m) => ({ default: m.TestReportBox })));
+
+/** The longest wait of a press for the facts of the report. A tester needs the
+ *  report most when the API does not answer. The browser also permits a copy
+ *  only for a few seconds after the press. */
+const REPORT_WAIT_MS = 2500;
 
 /**
  * The "?" in the top bar: a menu of help.
  *
- * - Tour this page: the tour of the current page. Off on a page with no tour.
- * - Tour soc-ai from the start: the welcome tour again. Page tours keep their state.
+ * - Tour this page: the tour of the current page. Off on a page with no tour,
+ *   and off while the page shows no control of its tour.
+ * - Tour soc-ai from the start: the welcome tour. Page tours keep their state.
+ *
+ * - About soc-ai: the first-visit card again.
+ *
+ * No tour starts by itself, so this menu is the one way to open a tour.
+ *
  * - Keyboard shortcuts: the shortcut sheet.
+ * - Glossary: one plain sentence for each term of the console, in a drawer.
  * - Open the guide: the console guide on the docs site, in a new tab.
  * - Release notes: the notes of the running version, in a new tab.
- * - Turn on tours: shown while the operator has turned the tours off.
+ * - Copy test report: the facts of this tab for a report, as text. The menu
+ *   stays open, so the item can state that the text is copied.
  *
  * The menu works in an automated browser too, so a check can open a tour on
  * purpose. It is a menu button: Enter, Space and the arrow keys open it, the
@@ -26,6 +54,9 @@ export function HelpMenu() {
   const tours = useTours();
   const { openShortcuts } = useShell();
   const [open, setOpen] = useState(false);
+  const [glossaryOpen, setGlossaryOpen] = useState(false);
+  // The report that the browser did not copy.
+  const [reportText, setReportText] = useState<string | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
@@ -40,8 +71,7 @@ export function HelpMenu() {
     if (refocus) btnRef.current?.focus();
   };
 
-  // Read the tour state when the menu opens, so "Turn on tours" shows when the
-  // tours are off.
+  // Load the tours when the menu opens, so the menu knows the tour of the page.
   const ensureLoaded = tours?.ensureLoaded;
   useEffect(() => {
     if (open) ensureLoaded?.();
@@ -54,7 +84,7 @@ export function HelpMenu() {
   useEffect(() => {
     if (!open || askedVersion.current) return;
     askedVersion.current = true;
-    getAbout()
+    getAbout({ noteFailure: false })
       .then((a) => setVersion(a.version || null))
       .catch(() => setVersion(null));
   }, [open]);
@@ -116,8 +146,18 @@ export function HelpMenu() {
     fn();
   };
 
+  // Settings of the demo has a tour and shows none of its controls, so the
+  // item was on and no tour started (walk 2026-12-22, card-3). A page that
+  // still loads gets its controls later, so the open menu looks again.
   const pageTour = tours?.pageTour;
-  const toursOff = tours?.state?.off === true;
+  const [canStart, setCanStart] = useState(false);
+  useEffect(() => {
+    if (!open || !pageTour) return;
+    const look = () => setCanStart(presentSteps(pageTour.steps).length > 0);
+    look();
+    const timer = window.setInterval(look, LOOK_MS);
+    return () => window.clearInterval(timer);
+  }, [open, pageTour]);
 
   return (
     <div className="relative flex-none">
@@ -151,21 +191,36 @@ export function HelpMenu() {
           {tours && (
             <>
               <MenuItem
-                disabled={!pageTour}
-                hint={pageTour ? undefined : 'This page has no tour.'}
+                disabled={!pageTour || !canStart}
+                hint={
+                  !pageTour
+                    ? 'This page has no tour.'
+                    : canStart
+                      ? undefined
+                      : 'The page does not show the controls of its tour.'
+                }
                 onSelect={run(() => tours.startPageTour(btnRef.current))}
               >
                 Tour this page
               </MenuItem>
               <MenuItem
-                hint="The welcome tour starts again."
+                hint="The welcome tour of the main controls."
                 onSelect={run(() => tours.startFromBeginning(btnRef.current))}
               >
                 Tour soc-ai from the start
               </MenuItem>
+              <MenuItem
+                hint="What soc-ai and its model do."
+                onSelect={run(() => tours.showIntroCard(btnRef.current))}
+              >
+                About soc-ai
+              </MenuItem>
             </>
           )}
           <MenuItem onSelect={run(openShortcuts)}>Keyboard shortcuts</MenuItem>
+          <MenuItem hint="Each term of the console in one sentence." onSelect={run(() => setGlossaryOpen(true))}>
+            Glossary
+          </MenuItem>
           <a
             role="menuitem"
             tabIndex={-1}
@@ -195,16 +250,121 @@ export function HelpMenu() {
               <ExternalLink size={12} />
             </span>
           </a>
-          {tours && toursOff && (
-            <div className="mt-1 border-t border-border-2 pt-1">
-              <MenuItem hint="Tours are off." onSelect={run(() => tours.setOff(false))}>
-                Turn on tours
-              </MenuItem>
-            </div>
-          )}
+          <CopyTestReportItem
+            onRefused={(text) => {
+              setOpen(false);
+              setReportText(text);
+            }}
+          />
         </div>
       )}
+      {glossaryOpen && (
+        <Suspense fallback={null}>
+          <GlossaryDrawer open onClose={() => setGlossaryOpen(false)} returnFocusRef={btnRef} />
+        </Suspense>
+      )}
+      {reportText !== null && (
+        <Suspense fallback={null}>
+          <TestReportBox text={reportText} onClose={() => setReportText(null)} returnFocusRef={btnRef} />
+        </Suspense>
+      )}
     </div>
+  );
+}
+
+interface ReportReads {
+  script: ReturnType<typeof loadTestReport>;
+  about: Promise<AboutInfo>;
+  me: Promise<Me>;
+  names: Promise<string[]>;
+}
+
+/** The value of a read, or undefined when it fails or takes too long from now. */
+function settle<T>(read: Promise<T>): Promise<T | undefined> {
+  return Promise.race([
+    read.catch(() => undefined),
+    new Promise<undefined>((resolve) => window.setTimeout(() => resolve(undefined), REPORT_WAIT_MS)),
+  ]);
+}
+
+/**
+ * "Copy test report". The reads start when the menu opens, so a press copies
+ * at once. The wait for them has its limit from the press. The last error is
+ * read at the press too, because a call can fail while the menu is open. The
+ * reads of the report note no failure (noteFailure in api.ts).
+ */
+function CopyTestReportItem({ onRefused }: { onRefused: (text: string) => void }) {
+  const { pathname, search } = useLocation();
+  const [copied, setCopied] = useState(false);
+  // The script of the report did not load, for example after an upgrade.
+  const [failed, setFailed] = useState(false);
+  const reads = useRef<ReportReads | null>(null);
+  const alive = useRef(true);
+  const timer = useRef<number>();
+
+  useEffect(() => {
+    alive.current = true;
+    reads.current ??= {
+      script: loadTestReport(),
+      about: getAbout({ noteFailure: false }),
+      me: getMe({ noteFailure: false }),
+      names: getChangedSettings(),
+    };
+    // A failed read shows at the press, not as an unhandled error.
+    for (const read of Object.values(reads.current)) read.catch(() => undefined);
+    return () => {
+      alive.current = false;
+      window.clearTimeout(timer.current);
+    };
+  }, []);
+
+  const copy = async () => {
+    if (!reads.current) return;
+    const error = lastError();
+    const { script, ...facts } = reads.current;
+    const [{ testReportText }, about, me, names] = await Promise.all([
+      script,
+      settle(facts.about),
+      settle(facts.me),
+      settle(facts.names),
+    ]);
+    const text = testReportText({
+      version: about?.version ?? null,
+      commit: about ? (about.commit ?? null) : undefined,
+      role: me?.role ?? null,
+      changedSettings: names ?? null,
+      pathname,
+      search,
+      userAgent: navigator.userAgent,
+      width: window.innerWidth,
+      height: window.innerHeight,
+      lastError: error,
+      now: new Date(),
+    });
+    try {
+      // The clipboard is undefined on a plain-http address, so this throws too.
+      await navigator.clipboard.writeText(text);
+    } catch {
+      if (alive.current) onRefused(text);
+      return;
+    }
+    if (!alive.current) return;
+    setCopied(true);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <MenuItem
+      hint={
+        failed
+          ? 'The report did not load. Reload the page.'
+          : 'The text has no alert content, no address and no host name.'
+      }
+      onSelect={() => void copy().catch(() => alive.current && setFailed(true))}
+    >
+      <span aria-live="polite">{copied ? 'Copied' : 'Copy test report'}</span>
+    </MenuItem>
   );
 }
 

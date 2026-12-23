@@ -101,7 +101,7 @@ describe('Hunt again on a row of a lead hunt', () => {
     vi.mocked(huntLead).mockResolvedValue({ hunt_id: 'H-7' });
     renderHunts();
     await press();
-    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/hunts/H-7'));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/hunts/H-7', { state: { startedHunt: true } }));
     expect(huntLead).toHaveBeenCalledWith(6);
     expect(startHuntConsole).not.toHaveBeenCalled();
   });
@@ -111,7 +111,7 @@ describe('Hunt again on a row of a lead hunt', () => {
     vi.mocked(startHuntConsole).mockResolvedValue({ hunt_id: 'H-8' } as never);
     renderHunts();
     await press();
-    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/hunts/H-8'));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/hunts/H-8', { state: { startedHunt: true } }));
     expect(startHuntConsole).toHaveBeenCalledWith(ROW.objective);
   });
 
@@ -119,7 +119,7 @@ describe('Hunt again on a row of a lead hunt', () => {
     vi.mocked(startHuntConsole).mockResolvedValue({ hunt_id: 'H-9' } as never);
     renderHunts({ ...ROW, kind: 'chat', leadId: null, objective: 'Hosts beaconing to rare external IPs' });
     await press();
-    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/hunts/H-9'));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/hunts/H-9', { state: { startedHunt: true } }));
     expect(huntLead).not.toHaveBeenCalled();
   });
 });

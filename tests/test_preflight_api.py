@@ -125,8 +125,17 @@ async def _seed_user_session(client: TestClient, *, username: str, role: str) ->
 
 def _install_fake_run_doctor(monkeypatch: pytest.MonkeyPatch, calls: list[int]) -> None:
     async def _fake_run_doctor(
-        settings: Settings, *, include_fitness: bool = True
+        settings: Settings,
+        *,
+        include_fitness: bool = True,
+        write_health: Any = None,
+        feed_load: Any = None,
     ) -> list[CheckResult]:
+        # The server hands the doctor its own audit write record: the CLI
+        # doctor runs in another process and cannot read it.
+        assert write_health is not None
+        # The server hands the doctor its last feed load too (outside review 3, R9).
+        assert feed_load is not None
         calls.append(1)
         return FAKE_ROWS
 
@@ -228,6 +237,27 @@ async def test_run_doctor_include_fitness_false_skips_fitness(
     assert all(r.name != "model fitness" for r in results)
 
 
+async def test_run_doctor_hands_the_feed_load_to_the_blocklists_row(
+    settings_kratos: Settings,
+) -> None:
+    """The blocklists row states the last feed load of the server (outside review 3, R9)."""
+    from datetime import UTC, datetime
+
+    from soc_ai.enrichment.feed_reload import FeedLoad
+
+    load = FeedLoad(loaded_at=datetime(2026, 12, 21, 9, 30, tzinfo=UTC), counts={"tor": 7})
+    with (
+        patch("soc_ai.doctor.make_auth", return_value=_StubAuth()),
+        patch("soc_ai.doctor.ElasticClient", return_value=_StubElastic()),
+        patch("soc_ai.doctor.list_gateway_models", AsyncMock(return_value=([], None))),
+        patch("soc_ai.doctor._classify_endpoint", return_value=("", "resolves and connects")),
+    ):
+        results = await doctor.run_doctor(settings_kratos, include_fitness=False, feed_load=load)
+    [row] = [r for r in results if r.name == "blocklists"]
+    assert "soc-ai loaded the feeds at 2026-12-21 09:30 UTC." in row.detail
+    assert "Tor 7" in row.detail
+
+
 async def test_preflight_rows_carry_the_audit_chain(settings_kratos: Settings) -> None:
     """The preflight runs the doctor without fitness; the audit chain row is in it.
 
@@ -316,6 +346,84 @@ def test_preflight_is_cached_and_refresh_bypasses(
     assert run_counter() == 1  # second hit served from cache
     c.get("/api/v1/health/preflight/detail?refresh=true")
     assert run_counter() == 2
+
+
+def test_each_change_of_the_audit_state_drops_the_cached_preflight(
+    admin_client_with_fake_preflight: TestClient, run_counter: Callable[[], int]
+) -> None:
+    """The hermetic walk of 2026-12-12: the card read "2 checks failing ... each audit write
+    fails" beside a Dependencies row that said the writes succeeded.
+
+    The cache of about ten minutes dropped only when the ok flag of the audit
+    leg flipped, and only inside a read of /health. Failing and recovered
+    are both not ok, so the card kept the failing rows. Each change of the
+    audit state now runs the doctor again, with no read of /health between.
+    """
+    c = admin_client_with_fake_preflight
+    record = c.app.state.audit.write_health
+
+    def summary() -> int:
+        assert c.get("/api/v1/health/preflight").status_code == 200
+        return run_counter()
+
+    assert summary() == 1
+    assert summary() == 1  # the same state: served from the cache
+    record.note_failure("shard_limit", aborted=True)  # ok to failing
+    assert summary() == 2
+    record.note_failure("shard_limit", aborted=True)  # still failing, a second write
+    assert summary() == 2
+    record.note_ok()  # failing to degraded: a recent failure, then a landed write
+    assert summary() == 3
+    record.note_fallback("soc-ai-audit-2026.12.07", "soc-ai-audit-2026.12")  # recovered to fallback
+    assert summary() == 4
+    record.note_failure("timeout", aborted=True)  # fallback to failing
+    assert summary() == 5
+
+
+def test_the_first_write_and_a_new_failure_class_drop_the_cached_preflight(
+    admin_client_with_fake_preflight: TestClient, run_counter: Callable[[], int]
+) -> None:
+    """Review 2026-12-12, round 3, states F and C: both are "failing".
+
+    The blocked outlook of the start is failing with no write. The first
+    failed write is failing too, so the card kept "soc-ai has no record of a
+    failed audit write since it started" for up to 10 minutes beside a row
+    that said "The last 5 audit writes failed".
+    """
+    c = admin_client_with_fake_preflight
+    record = c.app.state.audit.write_health
+
+    def summary() -> int:
+        assert c.get("/api/v1/health/preflight").status_code == 200
+        return run_counter()
+
+    record.note_outlook("blocked", "No older audit index exists, so the next audit write fails.")
+    assert summary() == 1
+    record.note_failure("shard_limit", aborted=True)  # the first write: still failing
+    assert summary() == 2
+    record.note_failure("shard_limit", aborted=True)  # the same failure again
+    assert summary() == 2
+    record.note_failure("auth", aborted=True)  # another failure class
+    assert summary() == 3
+
+
+def test_the_first_landed_write_drops_the_cached_preflight(
+    admin_client_with_fake_preflight: TestClient, run_counter: Callable[[], int]
+) -> None:
+    """State A: the Warning "the last 24 h hold no audit record" stayed after the first write."""
+    c = admin_client_with_fake_preflight
+    record = c.app.state.audit.write_health
+
+    def summary() -> int:
+        assert c.get("/api/v1/health/preflight").status_code == 200
+        return run_counter()
+
+    record.note_outlook("lands", "The audit index soc-ai-audit-2026.12 exists.")
+    assert summary() == 1
+    record.note_ok()  # ok to ok, and the first write of the process
+    assert summary() == 2
+    record.note_ok()
+    assert summary() == 2
 
 
 # ── demo mode: never run the real doctor, never report degraded ─────────────

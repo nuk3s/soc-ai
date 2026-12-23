@@ -66,7 +66,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -74,9 +74,10 @@ from pydantic import BaseModel, Field
 
 from soc_ai.config import Settings
 from soc_ai.dossier.coverage import HostCoverage, coverage_window, host_coverage
+from soc_ai.enrichment.blocklists import host_indicator
 from soc_ai.enrichment.zeek_parser import TypedZeekFields, parse_typed_zeek_fields
 from soc_ai.errors import SoNotFoundError, SyntheticAnchorError
-from soc_ai.so_client import fields
+from soc_ai.so_client import fields, id_lookup
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.so_client.models import SoAlert
 from soc_ai.tools._provenance import LIVE, provenance_must_not
@@ -84,6 +85,7 @@ from soc_ai.tools._registry import tool
 from soc_ai.tools._synth_scope import SynthScope, scope_hidden_scenario, synth_scope_must_not
 from soc_ai.tools.analytics import _internal_dest_exclusion
 from soc_ai.tools.enrichment import (
+    NOT_CHECKED,
     EnrichmentContext,
     IndicatorEnrichment,
     enrich_domain,
@@ -280,6 +282,11 @@ class EnrichedAlertContext(AlertContext):
 
     typed_zeek: TypedZeekFields = Field(default_factory=TypedZeekFields)
     enrichments: dict[str, IndicatorEnrichment] = Field(default_factory=dict)
+    # The file hashes that the prefetch looked up with no hit and no failure.
+    # They get no enrichment record (:func:`_hash_record_counts`). The stored
+    # event names them, so the inherited acknowledge knows that the source
+    # read their MISP result. The field stays out of every dump.
+    hashes_checked: list[str] = Field(default_factory=list, exclude=True)
 
 
 @tool(
@@ -295,6 +302,7 @@ async def get_alert_context(
     max_per_pivot: int = 10,
     include_synth: SynthScope = False,
     internal_cidrs: Sequence[Any] | None = None,
+    at: datetime | None = None,
 ) -> AlertContext:
     """Fetch ``alert_id`` and fan out to five related-event pivots.
 
@@ -315,6 +323,9 @@ async def get_alert_context(
         internal_cidrs: the ranges that make an endpoint internal. Each
             internal endpoint gets a host coverage read. ``None`` reads
             ``settings.internal_cidrs``.
+        at: the known event time of the alert, from an earlier run. The
+            lookup searches a window around it
+            (:mod:`soc_ai.so_client.id_lookup`). ``None`` searches every shard.
 
     Raises:
         SoNotFoundError: if no document with ``alert_id`` exists.
@@ -328,11 +339,7 @@ async def get_alert_context(
     if max_per_pivot <= 0:
         raise ValueError(f"max_per_pivot must be positive, got {max_per_pivot}")
 
-    lookup = await elastic.search(
-        settings.events_index_pattern,
-        {"ids": {"values": [alert_id]}},
-        size=1,
-    )
+    lookup = await id_lookup.find_ids(elastic, settings.events_index_pattern, [alert_id], times=at)
     if not lookup.hits:
         raise SoNotFoundError(f"alert not found: {alert_id}")
     alert = SoAlert.from_es_hit(lookup.hits[0])
@@ -540,6 +547,108 @@ async def get_alert_context(
     )
 
 
+def alert_document_indicators(alert: SoAlert) -> dict[str, str]:
+    """The indicators that one alert document names, with the type of each.
+
+    The two addresses, the DNS names and answers, the TLS name, the HTTP host,
+    and the file and process hashes. The enrichment of an investigation and
+    the inherited acknowledge both read this set
+    (:mod:`soc_ai.webui.autotriage`). The names come from the ECS fields of
+    any dataset, because an endpoint or a proxy document has no typed
+    ``zeek_*`` field. A Sigma alert nests the document that its rule matched,
+    so both levels are read. The dataset of each level decides on its ``dns``
+    block: Suricata writes the rule content there (issue #20).
+
+    The names in the ``message`` of a Suricata alert are not read.
+    ``docs/SAFETY_MODEL.md`` states that limit.
+    """
+    out: dict[str, str] = {}
+    for ip in (alert.source_ip, alert.destination_ip):
+        if ip:
+            out.setdefault(str(ip), "ip")
+    names: list[Any] = [alert.dns_query, alert.zeek_ssl_server_name, alert.zeek_http_host]
+    hashes: list[tuple[Any, str]] = [(alert.file_hash_sha256, "sha256")]
+    raw = alert.raw or {}
+    for source in (raw, fields.envelope(raw)):
+        # Each value: the scalar fields above hold the first one only, because
+        # the pair key of the alert needs one address for each end.
+        for end in ("source.ip", "destination.ip"):
+            for ip in _values(fields.get_dotted(source, end)):
+                if isinstance(ip, str) and ip:
+                    out.setdefault(ip, "ip")
+        for candidates in (fields.SSL_SNI, fields.HTTP_HOST):
+            names.extend(_values(fields.first_present(source, candidates)))
+        if not _is_suricata(source):
+            for name in (*fields.DNS_QUERY, *fields.DNS_ANSWERS):
+                names.extend(_values(fields.get_dotted(source, name)))
+        on_file = _datasets(source) & set(fields.ZEEK_FILE_DATASETS)
+        for name, algo in (*_DOCUMENT_HASHES, *(_FILE_RECORD_HASHES if on_file else ())):
+            hashes.extend((v, algo) for v in _values(fields.get_dotted(source, name)))
+    for name in names:
+        if isinstance(name, str) and name:
+            out.setdefault(*host_indicator(name))
+    for value, algo in hashes:
+        if isinstance(value, str) and value:
+            out.setdefault(value, algo)
+    return out
+
+
+_HASH_ALGOS = frozenset({"md5", "sha1", "sha256"})
+# The hashes of an alert document, by exact name. ``hash.md5`` and ``hash.sha1``
+# are not here: on a TLS record they are the hashes of a certificate.
+_DOCUMENT_HASHES: tuple[tuple[str, str], ...] = (
+    ("file.hash.sha256", "sha256"),
+    ("file.hash.sha1", "sha1"),
+    ("file.hash.md5", "md5"),
+    ("process.hash.sha256", "sha256"),
+    ("process.hash.sha1", "sha1"),
+    ("process.hash.md5", "md5"),
+)
+# The names of a Zeek file record, where ``hash.*`` is the hash of the file.
+_FILE_RECORD_HASHES: tuple[tuple[str, str], ...] = (
+    *((name, "sha1") for name in fields.FILE_SHA1),
+    *((name, "md5") for name in fields.FILE_MD5),
+)
+
+
+def _values(value: Any) -> list[Any]:
+    """The values of a document field, which can hold one value or a list."""
+    return value if isinstance(value, list) else [value]
+
+
+def _datasets(source: Mapping[str, Any]) -> set[str]:
+    """The dataset names and the module of one level of an alert document."""
+    return {
+        v
+        for name in fields.DATASET_IDENTITY
+        for v in _values(fields.get_dotted(source, name))
+        if isinstance(v, str)
+    }
+
+
+def _is_suricata(source: Mapping[str, Any]) -> bool:
+    """Whether one level of an alert document is a Suricata record."""
+    return any(d == "suricata" or d.startswith("suricata.") for d in _datasets(source))
+
+
+def _hash_record_counts(record: IndicatorEnrichment) -> bool:
+    """Whether the record of a quiet hash goes into the enrichment map.
+
+    A quiet hash is each hash other than the ``file.hash.sha256`` that the
+    alert is about: a file of the flow, a process, or an MD5. The answer is
+    yes for a blocklist or MISP hit, and for a lookup that failed. The
+    unattended acknowledge holds on both. A hash with no hit adds no record:
+    most feeds hold no MD5, and a ``not_checked`` record would stop a benign
+    decision template and start a web search for each such hash.
+    """
+    return bool(
+        record.blocklist_hits
+        or record.misp_hits
+        or record.not_checked_reason == "lookup_failed"
+        or any(e.startswith("misp lookup failed") for e in record.errors)
+    )
+
+
 async def get_enriched_alert_context(
     alert_id: str,
     *,
@@ -551,6 +660,7 @@ async def get_enriched_alert_context(
     max_per_pivot: int = 10,
     include_synth: SynthScope = False,
     internal_cidrs: Sequence[Any] | None = None,
+    at: datetime | None = None,
 ) -> EnrichedAlertContext:
     """Fattened prefetch: AlertContext + typed Zeek + per-indicator enrichments.
 
@@ -578,6 +688,7 @@ async def get_enriched_alert_context(
         max_per_pivot=max_per_pivot,
         include_synth=include_synth,
         internal_cidrs=internal_cidrs,
+        at=at,
     )
 
     # 2. Parse typed Zeek fields from the community_id pivot.
@@ -590,16 +701,36 @@ async def get_enriched_alert_context(
     if base.alert.destination_ip:
         indicators_to_enrich.setdefault(base.alert.destination_ip, "ip")
     for d in typed_zeek.dns_queries + typed_zeek.sni_servers + typed_zeek.http_hosts:
-        indicators_to_enrich.setdefault(d, "domain")
+        indicators_to_enrich.setdefault(*host_indicator(d))
     for d in typed_zeek.dns_answers:
         # Answers can be IPs (A/AAAA) or domain names (CNAME) — cheap heuristic.
         try:
             ipaddress.ip_address(d)
             indicators_to_enrich.setdefault(d, "ip")
         except ValueError:
-            indicators_to_enrich.setdefault(d, "domain")
-    if base.alert.file_hash_sha256:
-        indicators_to_enrich.setdefault(base.alert.file_hash_sha256, "sha256")
+            indicators_to_enrich.setdefault(*host_indicator(d))
+    # The names and the hash of the alert document. The flow can hold no Zeek
+    # record, and the document is then the only place that names the server.
+    for ind, ind_type in alert_document_indicators(base.alert).items():
+        indicators_to_enrich.setdefault(ind, ind_type)
+    # The hash of a file that the flow carried. A network alert names no file,
+    # so the Zeek file record of its flow holds the only hash. Security Onion
+    # stores the MD5 and the SHA-1 there and no SHA-256 (soc_ai.so_client.fields).
+    # A process hash and an MD5 of the alert document are as quiet.
+    quiet_hashes: dict[str, str] = {
+        ind: ind_type
+        for ind, ind_type in indicators_to_enrich.items()
+        if ind_type in _HASH_ALGOS and ind != base.alert.file_hash_sha256
+    }
+    for algo, values in (
+        ("sha256", typed_zeek.file_sha256s),
+        ("sha1", typed_zeek.file_sha1s),
+        ("md5", typed_zeek.file_md5s),
+    ):
+        for value in values:
+            if value not in indicators_to_enrich:
+                quiet_hashes.setdefault(value, algo)
+    indicators_to_enrich.update(quiet_hashes)
 
     # 4. Enrich each indicator in parallel.
     async def _do_enrich(ind: str, ind_type: str) -> tuple[str, IndicatorEnrichment]:
@@ -620,25 +751,44 @@ async def get_enriched_alert_context(
                 misp=misp,
                 blocklist=enrichment.blocklist,
             )
-        else:  # sha256
+        else:  # sha256 or md5
             r = await enrich_hash(
                 ind,
-                algo="sha256",
+                algo=ind_type,
                 settings=settings,
                 misp=misp,
                 blocklist=enrichment.blocklist,
             )
         return ind, r
 
+    hashes_checked: list[str] = []
     if indicators_to_enrich:
         tasks = [_do_enrich(ind, t) for ind, t in indicators_to_enrich.items()]
         results = await asyncio.gather(*tasks, return_exceptions=True)
         enrichments: dict[str, IndicatorEnrichment] = {}
-        for r in results:
+        for (raised, ind_type), r in zip(indicators_to_enrich.items(), results, strict=True):
             if isinstance(r, BaseException):
                 _LOGGER.warning("enrichment task raised: %s", r)
+                # The record says that the lookup failed. An indicator with no
+                # record read as no hit, and the unattended acknowledge wrote
+                # over it.
+                enrichments[raised] = IndicatorEnrichment(
+                    indicator=raised,
+                    indicator_type=ind_type,
+                    internal=ind_type == "ip"
+                    and _is_internal(
+                        raised,
+                        settings.internal_cidrs if internal_cidrs is None else internal_cidrs,
+                    ),
+                    reputation_status=NOT_CHECKED,
+                    not_checked_reason="lookup_failed",
+                    errors=[f"blocklist lookup failed: {type(r).__name__}"],
+                )
                 continue
             ind, enrich = r
+            if ind in quiet_hashes and not _hash_record_counts(enrich):
+                hashes_checked.append(ind)
+                continue
             enrichments[ind] = enrich
     else:
         enrichments = {}
@@ -660,6 +810,7 @@ async def get_enriched_alert_context(
         target_follow_on=base.target_follow_on,
         typed_zeek=typed_zeek,
         enrichments=enrichments,
+        hashes_checked=hashes_checked,
     )
 
 
@@ -873,23 +1024,27 @@ async def _endpoint_coverage(
     return None
 
 
-def _internal_endpoints(alert: SoAlert, cidrs: Sequence[Any]) -> list[tuple[str, str]]:
-    """``[(ip, end)]`` for each end of the alert inside ``cidrs``. Source first."""
-    nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+def _is_internal(ip: str, cidrs: Sequence[Any]) -> bool:
+    """Whether ``ip`` is an address inside ``cidrs``. An unreadable range matches nothing."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
     for raw in cidrs or ():
         try:
-            nets.append(ipaddress.ip_network(str(raw).strip(), strict=False))
+            net = ipaddress.ip_network(str(raw).strip(), strict=False)
         except ValueError:
             continue
+        if addr.version == net.version and addr in net:
+            return True
+    return False
+
+
+def _internal_endpoints(alert: SoAlert, cidrs: Sequence[Any]) -> list[tuple[str, str]]:
+    """``[(ip, end)]`` for each end of the alert inside ``cidrs``. Source first."""
     out: list[tuple[str, str]] = []
     for ip, end in ((alert.source_ip, "source"), (alert.destination_ip, "destination")):
-        if not ip or any(ip == seen for seen, _ in out):
-            continue
-        try:
-            addr = ipaddress.ip_address(ip)
-        except ValueError:
-            continue
-        if any(addr.version == net.version and addr in net for net in nets):
+        if ip and all(ip != seen for seen, _ in out) and _is_internal(ip, cidrs):
             out.append((ip, end))
     return out
 

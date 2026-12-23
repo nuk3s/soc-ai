@@ -225,6 +225,7 @@ def test_the_general_chat_kill_switch_does_not_touch_the_lead_chat(
 
 
 def test_demo_answers_the_turn_without_writing_a_row(demo_client: TestClient) -> None:
+    from soc_ai.demo.chat import SUGGESTED_NOTE
     from soc_ai.webui.lead_chat_manager import DEMO_REPLY
 
     lead_id = _seed_lead(demo_client)
@@ -234,7 +235,8 @@ def test_demo_answers_the_turn_without_writing_a_row(demo_client: TestClient) ->
         )
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["messages"][1]["text"] == DEMO_REPLY
+    # Not a suggested question of the page, so no answer is recorded.
+    assert body["messages"][1]["text"] == f"{DEMO_REPLY} {SUGGESTED_NOTE}"
     assert body["pending"] is False
     mgr.return_value.start.assert_not_called()
     assert _messages(demo_client, f"lead:{lead_id}") == []
@@ -297,7 +299,8 @@ def test_the_lead_agent_can_propose_a_hunt_but_not_a_verdict(client: TestClient)
     from pydantic_ai.models.test import TestModel
 
     lead_id = _seed_lead(client)
-    _spec, inputs = _prepare(client, lead_id, "every peer of this host in 7d?")
+    # A hunt card needs a request for a hunt in the message (INJ-1).
+    _spec, inputs = _prepare(client, lead_id, "Hunt for every peer of this host in 7d")
     assert inputs is not None
 
     async def go() -> dict[str, Any]:

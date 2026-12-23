@@ -10,9 +10,11 @@ on any day the demo boots.
 
 from __future__ import annotations
 
+import base64
 import ipaddress
 import json
 import re
+import struct
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -21,7 +23,11 @@ import pytest
 from scripts.demo import build_story
 from scripts.demo import story as st
 from scripts.demo import story_states as ss
+from scripts.demo.frames import community_id
+from scripts.encoded_leaks import DEMO_VLANS, parse_frame
 from soc_ai.demo.fixtures import DEFAULT_FIXTURES, load_fixtures, rebase_document
+
+from tests.frame_builder import sum16
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -57,6 +63,28 @@ def test_the_builder_leak_gate_is_clean(committed: str) -> None:
     assert build_story.gate(json.loads(committed), committed) == []
 
 
+def test_each_hunt_subject_holds_every_key_of_a_stored_subject(committed: str) -> None:
+    """The page reads ``finding_ordinals`` and ``document_ids`` of a hunt
+    subject. Six demo rows lacked both, and their pages crashed (outside
+    review 2, A1). A demo row holds each key that the store writes."""
+    from soc_ai.agent.context import HuntSubject
+
+    keys = set(HuntSubject(hunt_id="h", objective="o").as_record())
+    doc = json.loads(committed)
+    grid = {d["_id"] for d in doc["alerts"]} | {d["_id"] for d in doc["documents"]}
+    subjects = [
+        (inv["id"], inv["subject_json"])
+        for inv in doc["investigations"]
+        if (inv.get("subject_json") or {}).get("type") == "hunt"
+    ]
+    assert subjects
+    for inv_id, subject in subjects:
+        assert keys <= set(subject), (inv_id, sorted(keys - set(subject)))
+        assert subject["finding_ordinals"], inv_id
+        assert len(subject["finding_titles"]) == len(subject["finding_ordinals"]), inv_id
+        assert set(subject["document_ids"]) <= grid, inv_id
+
+
 def test_no_sanitized_label_survives(committed: str) -> None:
     assert re.findall(r"\b(?:IP|HOST)_\d+\b", committed) == []
 
@@ -90,6 +118,81 @@ def test_every_internal_address_is_a_machine_of_the_estate(committed: str) -> No
 )
 def test_no_lab_network_appears(committed: str, parts: tuple[str, ...]) -> None:
     assert ".".join(parts) not in committed
+
+
+@pytest.mark.parametrize(("source", "count"), [("recorded", 3), ("fixtures", 43)])
+def test_each_frame_agrees_with_the_readable_fields_of_its_alert(source: str, count: int) -> None:
+    """The alerts kept the captured frames in base64, beside the replaced fields.
+
+    The addresses, the ports, the VLAN, the DNS text and the community id of an
+    alert must be the ones of its frame, with correct lengths and checksums.
+    """
+    path = build_story.RECORDED if source == "recorded" else DEFAULT_FIXTURES
+    macs = {m.ip: st.mac_of(m) for m in st.MACHINES}
+    alerts = [
+        json.loads(text) for text in _strings(json.loads(path.read_text())) if '"packet"' in text
+    ]
+    assert len(alerts) == count
+    for alert in alerts:
+        data = base64.b64decode(alert["packet"], validate=True)
+        frame = parse_frame(data)
+        assert frame is not None and frame.l4 is not None
+        ends = [alert["src_ip"], alert["dest_ip"]]
+        if source == "recorded":
+            ends = [f"192.0.2.{int(end.removeprefix('IP_'))}" for end in ends]
+        assert [str(a) for a in frame.addresses] == ends
+        assert frame.vlans == alert["vlan"]
+        ports = struct.unpack_from("!HH", data, frame.l4)
+        assert ports == (alert["src_port"], alert["dest_port"])
+        if source == "fixtures":
+            named = {":".join(f"{b:02x}" for b in mac) for mac in frame.macs}
+            assert named & {macs[end] for end in ends}
+        payload = data[frame.l4 + 8 :]
+        shown = "".join(chr(b) if 32 <= b < 127 else "." for b in payload)
+        assert shown == alert["payload_printable"]
+        assert community_id(data) == alert["community_id"]
+        # The lengths and the checksums. A correct sum is 0xFFFF.
+        header, datagram = data[frame.l3 : frame.l4], data[frame.l4 :]
+        assert struct.unpack_from("!H", header, 2)[0] == len(header) + len(datagram)
+        assert struct.unpack_from("!H", datagram, 4)[0] == len(datagram)
+        assert sum16(header) == 0xFFFF
+        pseudo = header[12:20] + struct.pack("!HH", 17, len(datagram))
+        assert sum16(pseudo + datagram) == 0xFFFF
+
+
+def _vlan_values(node: Any) -> list[Any]:
+    """Each value of a VLAN field, also in the JSON text of a string."""
+    if isinstance(node, str):
+        try:
+            inner = json.loads(node)
+        except ValueError:
+            return []
+        return [] if isinstance(inner, str) else _vlan_values(inner)
+    if isinstance(node, list):
+        return [value for item in node for value in _vlan_values(item)]
+    if not isinstance(node, dict):
+        return []
+    found = [value for item in node.values() for value in _vlan_values(item)]
+    for key, value in node.items():
+        if "vlan" in key.lower():
+            found += value if isinstance(value, list) else [value]
+    return found
+
+
+def test_the_vlan_reader_reads_each_form() -> None:
+    """Negative control: the reader must find a number that the demo does not hold."""
+    inner = json.dumps({"a": [{"vlan": [1234]}, {"network.vlan.id": 1235}]})
+    assert _vlan_values({"message": inner, "vlan": 20, "port": 7}) == [1234, 1235, 20]
+
+
+@pytest.mark.parametrize(("source", "count"), [("recorded", 5), ("fixtures", 45)])
+def test_each_readable_vlan_number_is_a_demo_number(source: str, count: int) -> None:
+    text = (build_story.RECORDED if source == "recorded" else DEFAULT_FIXTURES).read_text()
+    values = _vlan_values(json.loads(text))
+    # The reader finds each key of the file text that names a VLAN.
+    keys = re.findall(r'vlan[\w.]*\\*"\s*:', text, re.IGNORECASE)
+    assert len(values) == len(keys) == count
+    assert set(values) <= set(DEMO_VLANS)
 
 
 def test_no_lab_host_name_appears(committed: str) -> None:
@@ -460,3 +563,262 @@ def test_the_age_groups_of_the_states_hold_on_any_boot_day(boot: str) -> None:
     assert timedelta(days=7) < age(ss.OLD_RULE_INV) < timedelta(days=30)
     for week in (build_story.URLHAUS_INV, ss.ACT_FIND_INV, ss.NC_INV, ss.LEFT_OPEN_INV):
         assert timedelta(0) < age(week) < timedelta(days=7), week
+
+
+def test_each_alert_context_holds_the_severity_of_its_mock_alert() -> None:
+    """The Quasar replay showed "Alert severity Unknown" while its Alerts row showed High.
+
+    The recorded alert carried no severity label. The build gave the label to
+    the mock grid document only, so the page read None from the context alert.
+    """
+    doc = load_fixtures()
+    labels = {a["_id"]: a["_source"]["event"]["severity_label"] for a in doc["alerts"]}
+    scores = {a["_id"]: a["_source"]["event"]["severity"] for a in doc["alerts"]}
+    matched = 0
+    for record in doc["investigations"] + doc["replays"]:
+        alert = build_story._alert_of(record)
+        if alert is None:
+            continue
+        name = record.get("id") or record.get("alert_es_id")
+        assert alert.get("severity_label") in {"low", "medium", "high", "critical"}, name
+        if str(alert.get("id")) in labels:
+            assert alert["severity_label"] == labels[str(alert["id"])], name
+            assert alert["severity_score"] == scores[str(alert["id"])], name
+            matched += 1
+    assert matched >= 10
+    quasar = next(r for r in doc["replays"] if r["alert_es_id"] == "9N6cTp8BwxVkvmc70vrs")
+    assert (build_story._alert_of(quasar) or {})["severity_label"] == "high"
+
+
+def test_model_text_names_the_rule_metadata_as_the_signature_severity() -> None:
+    """The Quasar summary said "severity Major" beside an alert severity of High.
+
+    "Major" is the signature_severity of the rule metadata. The demo text names
+    it so, and a reader does not take it for a third alert severity.
+    """
+    bare = re.compile(r"(?<!signature )(?<!signature_)\bseverity '?Major")
+    doc = load_fixtures()
+    for record in doc["investigations"] + doc["replays"]:
+        name = record.get("id") or record.get("alert_es_id")
+        assert not bare.search(json.dumps(record, ensure_ascii=False)), name
+
+
+def _first_sentence(text: str) -> str:
+    match = re.search(r"[.!?](\s|$)", text)
+    return text[: match.start() + 1] if match else text
+
+
+def test_each_seeded_investigation_has_a_short_headline() -> None:
+    """Needs you showed the Emotet and urlhaus headlines as long model sentences.
+
+    The recorded runs held no rationale, so the headline was the first sentence
+    of the summary, with addresses, a port and the rule metadata (cloud review
+    D4). The authored rows were short, so the list read unevenly.
+    """
+    from soc_ai.agent.gates import run_text
+
+    recorded = {r["id"] for r in json.loads(build_story.RECORDED.read_text())["investigations"]}
+    for inv in load_fixtures()["investigations"]:
+        text = run_text(
+            inv.get("report"), rationale=inv.get("rationale"), summary=inv.get("summary")
+        )
+        first = _first_sentence(text.headline)
+        assert len(first) <= 140, inv["id"]
+        # The fallback run and the Bonjour run carry a rationale of their own.
+        if inv["id"] in recorded - {build_story.FALLBACK_INV, build_story.BONJOUR_INV}:
+            assert first == inv["rationale"], inv["id"]
+            assert len(first) <= 100, inv["id"]
+            assert not re.search(r"\d+\.\d+\.\d+\.\d+|\w\.\w+_", first), inv["id"]
+
+
+# Public services that a demo story needs by name: the IP lookup that the rule
+# matches, the Windows trust list, the blocklists, the cloud storage of the
+# exfiltration, the sync service, the
+# MITRE pages and the DGA domain of the replayed synthetic alert.
+_PUBLIC_SERVICES = (
+    "ipify.org",
+    "windowsupdate.com",
+    "abuse.ch",
+    "emergingthreats.net",
+    "cloudflarestorage.com",
+    "dropbox.com",
+    "mitre.org",
+    "update-cdn.click",
+)
+_RESERVED = ("example.com", "example.net", "example.org", ".example", ".test", ".invalid")
+_DNS_NAME = re.compile(
+    r"\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+    r"(?:com|net|org|io|gov|edu|ch|click|arpa|co|uk|de|ru|cn|info|biz|xyz|top|dev|app|me|us|tv)\b",
+    re.IGNORECASE,
+)
+
+
+def _within(name: str, suffix: str) -> bool:
+    return name == suffix.lstrip(".") or name.endswith(suffix if suffix[0] == "." else f".{suffix}")
+
+
+def test_each_dns_name_of_the_fixtures_is_invented_or_a_public_service() -> None:
+    """Investigation 0 held the DNS names of consumer devices from a recorded network.
+
+    Review 3, T2: together, the names described the devices of a household. The
+    seed now holds invented names under reserved domains. Any other name must
+    be a public service that a story needs.
+    """
+    text = DEFAULT_FIXTURES.read_text() + build_story.RECORDED.read_text()
+    names = {m.group(0).lower() for m in _DNS_NAME.finditer(text)}
+    stray = sorted(n for n in names if not any(_within(n, s) for s in _RESERVED + _PUBLIC_SERVICES))
+    assert stray == []
+    run = {i["id"]: i for i in load_fixtures()["investigations"]}["01DEMOW495Q7GD3D8WTEJ934AY"]
+    lists = [
+        result["top_dns"]
+        for e in run["events"]
+        if isinstance(result := (e.get("payload") or {}).get("result"), dict)
+        and len(result.get("top_dns") or []) == 10
+    ]
+    assert lists
+    for row in lists[0]:
+        assert any(_within(row["value"].lower(), s) for s in _RESERVED), row["value"]
+
+
+def _ts_strings(source: str, name: str) -> list[str]:
+    block = re.search(rf"{name} = \[(.*?)\];", source, re.S)
+    assert block, name
+    return re.findall(r"'([^']+)'", block.group(1))
+
+
+def test_the_sample_questions_are_the_suggested_questions_of_the_console() -> None:
+    """The demo answers the suggested questions of AskPanel. A drift leaves a chip unanswered."""
+    from scripts.demo import demo_answers as da
+
+    panel = (REPO / "frontend/src/components/AskPanel.tsx").read_text()
+    assert _ts_strings(panel, "GENERAL_STARTERS") == list(da.GENERAL_STARTERS)
+    assert _ts_strings(panel, "HOST_STARTERS") == list(da.HOST_STARTERS)
+    assert _ts_strings(panel, "LEAD_STARTERS") == list(da.LEAD_STARTERS)
+    assert _ts_strings(panel, "HUNT_STARTERS") == list(da.HUNT_STARTERS)
+    for verdict, first in da.INVESTIGATION_FIRST.items():
+        assert f"verdict === '{verdict}'" in panel and f"? '{first}'" in panel
+    assert f": '{da.INVESTIGATION_FIRST_OTHER}'" in panel
+    assert "[first, " + ", ".join(f"'{q}'" for q in da.INVESTIGATION_REST) + "]" in panel
+
+
+_MONTH_AND_YEAR = re.compile(
+    r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?"
+    r"|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?"
+    r" (?:\d{1,2},? )?(?:19|20)\d{2}\b"
+)
+
+
+def test_no_recorded_answer_holds_a_fixed_date_or_a_raw_role() -> None:
+    """The demo clock moves the dates of a page, and it cannot move a date in a sentence.
+
+    Each host answer stated the first-seen date of the seed, months away from
+    the date on the page. Three answers read "is a iot at".
+    """
+    answers = [
+        msg["content"]
+        for chat in load_fixtures()["chats"]
+        for msg in chat["messages"]
+        if msg["role"] == "assistant"
+    ]
+    assert len(answers) > 100
+    assert [a for a in answers if re.search(r"\b\d{4}-\d{2}-\d{2}\b", a)] == []
+    # "since April 2026" is a fixed date too. "May 2026" needs its year to be one.
+    assert [a for a in answers if _MONTH_AND_YEAR.search(a)] == []
+    assert [
+        a for a in answers if re.search(r"\ba iot\b|\bis an? [a-z]+_[a-z_]+ at ", a, re.I)
+    ] == []
+
+
+def test_the_answer_about_a_host_states_the_role_of_its_page() -> None:
+    from scripts.demo import demo_answers as da
+
+    labels = (REPO / "frontend/src/lib/hostDossier.ts").read_text()
+    block = re.search(r"const ROLE_LABELS[^{]*\{(.*?)\};", labels, re.S)
+    assert block
+    assert dict(re.findall(r"(\w+): '([^']+)'", block.group(1))) == da.ROLE_LABELS
+
+    chats = {c["id"]: c["messages"][1]["content"] for c in load_fixtures()["chats"]}
+    lead = da.SAMPLE_LEAD + " "
+    assert chats["10.20.30.20"] == (
+        f"{lead}cam-lobby is a machine at 10.20.30.20. soc-ai knows no role for it."
+    )
+    assert chats["10.20.30.77"] == (
+        f"{lead}10.20.30.77 is a machine with no known name. soc-ai knows no role for it."
+    )
+    # The page states the weak guess and says that the evidence is weak.
+    assert chats["10.20.30.12"] == (
+        f"{lead}prn-02 is an IoT device at 10.20.30.12. This role comes from weak evidence."
+    )
+    # The operator declared the role of scan01. The declared role wins on the page.
+    assert "scan01 is a security appliance at" in chats["10.20.0.40"]
+
+
+def test_each_page_has_a_recorded_sample_answer_for_each_suggested_question() -> None:
+    """The demo chat gave one fixed text for any question (cloud review 1, D3).
+
+    Each page of the demo now answers each of its suggested questions with a
+    recorded sample, and each scripted answer says that it is one.
+    """
+    from scripts.demo import demo_answers as da
+    from soc_ai.demo.chat import SUGGESTED_NOTE, canned_reply
+
+    doc = load_fixtures()
+    pages: list[tuple[str, str, tuple[str, ...]]] = [("general", "general", da.GENERAL_STARTERS)]
+    pages += [
+        ("investigation", i["id"], da.investigation_starters(i.get("verdict")))
+        for i in doc["investigations"]
+    ]
+    pages += [("hunt", h["id"], da.HUNT_STARTERS) for h in doc["hunts"]]
+    pages += [
+        ("host", m["primary_ip"], da.HOST_STARTERS)
+        for m in doc["tables"]["host_machine"]
+        if m.get("primary_ip")
+    ]
+    pages += [("lead", str(lead["id"]), da.LEAD_STARTERS) for lead in doc["tables"]["leads"]]
+    assert len(pages) > 80
+    for target, target_id, questions in pages:
+        answers = [canned_reply(doc, target, target_id, q) for q in questions]
+        for answer in answers:
+            assert answer.startswith(da.SAMPLE_LEAD), (target, target_id)
+            assert SUGGESTED_NOTE not in answer, (target, target_id)
+        assert len(set(answers)) == len(answers), (target, target_id)
+    for entry in doc["chats"]:
+        for msg in entry["messages"]:
+            if msg["role"] == "assistant":
+                assert msg["content"].startswith(da.SAMPLE_LEAD), entry["id"]
+    # Any other question gets the fallback, with the note on the suggested questions.
+    other = canned_reply(doc, "investigation", build_story.EMOTET_INV, "Who wrote this malware?")
+    assert other.endswith(SUGGESTED_NOTE)
+
+
+def test_the_investigation_and_hunt_chats_pass_the_question_to_the_lookup() -> None:
+    from types import SimpleNamespace
+
+    from scripts.demo import demo_answers as da
+    from soc_ai.webui import chat_manager, hunt_console_manager
+
+    state = SimpleNamespace(demo_fixtures=load_fixtures())
+    inv = chat_manager.demo_reply(state, build_story.EMOTET_INV, "What should I check next?")
+    assert inv.startswith(da.SAMPLE_LEAD) and "Escalate to case" in inv
+    hunt_id = next(h["id"] for h in state.demo_fixtures["hunts"] if h.get("report"))
+    hunt = hunt_console_manager.demo_chat_reply(state, hunt_id, "Which host was worst?")
+    assert hunt.startswith(da.SAMPLE_LEAD)
+
+
+def test_the_demo_text_holds_no_foreign_token_and_no_question_on_the_reserved_domains() -> None:
+    """The Emotet page asked if the SNI was a placeholder, and one question held a CJK token.
+
+    Review 2, B2: the demo plants reserved names, and the recorded model asked
+    whether the reserved SNI showed anonymized data. A real grid does not show
+    that question. Another open question held the token "a" plus two CJK
+    characters. The demo text now holds neither.
+    """
+    text = DEFAULT_FIXTURES.read_text(encoding="utf-8")
+    assert not re.search(r"[　-鿿가-힯]", text)
+    inv = {i["id"]: i for i in load_fixtures()["investigations"]}[build_story.EMOTET_INV]
+    shown = [
+        q for e in inv["events"] for q in (e.get("payload") or {}).get("open_questions") or []
+    ] + [str(inv["report"].get("field_reconciliation") or "")]
+    assert shown
+    for line in shown:
+        assert not re.search(r"anonymi|sanitized placeholder|sanitized/", line), line

@@ -905,7 +905,7 @@ def oql_primer_block(flavor: str = "triage") -> str:
 
     The investigator gets it via :func:`build_investigator_prompt`; the HUNT and
     follow-up-CHAT agents ALSO run ``t_query_events_oql`` and must get it too, or
-    they write invalid OQL (parentheses, leading wildcards) and churn through
+    they write invalid OQL (leading wildcards, unknown fields) and churn through
     failed queries — the root cause of hunts that 'find nothing'.
 
     ``flavor="hunt"`` swaps the alert-triage worked examples for the
@@ -1746,29 +1746,35 @@ def case_conditions(
 
     return CaseConditions(
         origin_chain=claims_hostile and _actor_is_internal(alert, enrichments),
-        web_search=web_search_available
-        and any(
-            getattr(entry, "internal", None) is False and not _enrichment_answered(entry)
-            for entry in enrichments.values()
-        ),
+        web_search=web_search_available and unresolved_external_indicator(enriched) is not None,
         rule_content=claims_malware and not rule_body_in_alert(alert),
         playbooks=playbooks_available,
     )
 
 
+_FILE_HASH_TYPES = frozenset({"md5", "sha1", "sha256", "sha512"})
+
+
 def unresolved_external_indicator(enriched: Any) -> str | None:
     """The external indicator the web-search condition is about, or None.
 
-    The same predicate :func:`case_conditions` reads for ``web_search``: an
+    The one predicate :func:`case_conditions` reads for ``web_search``: an
     enrichment entry that is not internal and that the prefetch enrichment
-    left unanswered. The first such indicator, in the prefetch's order.
+    left unanswered. The first such indicator, in the prefetch's order. The
+    file hash of the alert document counts. A file hash of the flow does not:
+    its record is there only for the unattended acknowledge, after a failed
+    lookup, and it names no file that the alert is about.
     """
     enrichments = getattr(enriched, "enrichments", None) or {}
+    alert_hash = getattr(getattr(enriched, "alert", None), "file_hash_sha256", None)
     for indicator, entry in enrichments.items():
-        if getattr(entry, "internal", None) is False and not _enrichment_answered(entry):
-            text = str(indicator).strip()
-            if text:
-                return text
+        if getattr(entry, "internal", None) is not False or _enrichment_answered(entry):
+            continue
+        if getattr(entry, "indicator_type", None) in _FILE_HASH_TYPES and indicator != alert_hash:
+            continue
+        text = str(indicator).strip()
+        if text:
+            return text
     return None
 
 

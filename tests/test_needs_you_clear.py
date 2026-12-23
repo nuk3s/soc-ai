@@ -240,7 +240,7 @@ def test_a_failed_store_write_states_on_the_trail_that_the_clear_did_not_happen(
     runs = _seed(client)
     audit = _audit()
     with patch(
-        "soc_ai.store.investigations.append_events",
+        "soc_ai.store.investigations.append_next_events",
         AsyncMock(side_effect=RuntimeError("the store is locked")),
     ):
         result = _clear(client, audit, before=_ago(1.95))
@@ -332,7 +332,7 @@ def test_a_failed_restore_states_on_the_trail_that_it_did_not_happen(
     audit = _audit()
     with (
         patch(
-            "soc_ai.store.investigations.append_events",
+            "soc_ai.store.investigations.append_next_events",
             AsyncMock(side_effect=RuntimeError("the store is locked")),
         ),
         pytest.raises(RuntimeError),

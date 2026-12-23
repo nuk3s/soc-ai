@@ -21,12 +21,36 @@ import {
 import { useAsync } from '../lib/useAsync';
 import { Button } from '../components/ui/Button';
 import { StateChip } from '../components/ui/Chip';
+import { PressError } from '../components/PressError';
 
 // The nominations grid. One template for the header and the rows, so the
 // columns cannot drift apart. The fixed columns sum to 436 px: at a window
 // of 1100 px the Settings column is about 600 px wide, and 600 px of fixed
 // columns left the rule name no room (review 2026-12-05, lane shell).
-const NOMINATION_COLS = 'grid-cols-[minmax(0,1fr)_56px_104px_112px_92px_72px]';
+const NOMINATION_COLS =
+  '[@container_(min-width:640px)]:grid-cols-[minmax(0,1fr)_56px_104px_112px_92px_72px]';
+const MUTED_COLS = '[@container_(min-width:640px)]:grid-cols-[minmax(0,1fr)_140px_90px]';
+
+// The tables follow the width of their panel, because the menus beside it take
+// room at each window width. Under 640 px a row stacks: the rule and its button
+// on line 1, the other facts under them. The header hides there, so each fact
+// carries its label (STACKED_LABEL).
+const TABLE_PANEL =
+  'overflow-hidden rounded-panel border border-border bg-surface-1 [container-type:inline-size]';
+const TABLE_HEAD =
+  'hidden gap-2 border-b border-border bg-surface-2 px-3.5 py-2 label-caps [@container_(min-width:640px)]:grid';
+const TABLE_ROW =
+  'grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 border-b border-border-faint px-3.5 py-3 last:border-b-0 [@container_(min-width:640px)]:items-center [@container_(min-width:640px)]:gap-2';
+const ROW_FACTS =
+  'col-span-2 row-start-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 [@container_(min-width:640px)]:contents';
+const ROW_BUTTON =
+  'col-start-2 row-start-1 text-right [@container_(min-width:640px)]:col-auto [@container_(min-width:640px)]:row-auto';
+const STACKED_LABEL = 'font-sans text-meta text-faint [@container_(min-width:640px)]:hidden';
+
+// The explanation of a column, on the header and on the label of a stacked row.
+const ALERTS_COLUMN = 'The alert events of the rule in the window of the panel.';
+const VERDICTS_COLUMN =
+  'False positive, true positive and needs more info verdicts on the rule.';
 
 /** One line of the split of the covered alerts: the covers and the disagreements. */
 function PriorSplitLine({
@@ -255,7 +279,7 @@ export function DetectionTuningPanel({
       </div>
 
       {actionError && (
-        <div className="mb-2 text-meta text-danger">{actionError}</div>
+        <PressError text={actionError} className="mb-2 text-meta text-danger" />
       )}
 
       {/* L3: one next step above the table. The panel showed "37 · 25 MUTE
@@ -319,11 +343,11 @@ export function DetectionTuningPanel({
       >
         Nominated rules ({overridesKnown ? nominationCountLine(nominations) : '—'})
       </div>
-      <div className="mb-4 overflow-hidden rounded-panel border border-border bg-surface-1">
-        <div className={`grid ${NOMINATION_COLS} gap-2 border-b border-border bg-surface-2 px-3.5 py-2 label-caps`}>
+      <div className={`mb-4 ${TABLE_PANEL}`}>
+        <div className={`${TABLE_HEAD} ${NOMINATION_COLS}`}>
           <div>Rule</div>
-          <div title="The alert events of the rule in the window of the panel.">{`Alerts · ${data?.window ?? '7d'}`}</div>
-          <div title="False positive, true positive and needs more info verdicts on the rule.">
+          <div title={ALERTS_COLUMN}>{`Alerts · ${data?.window ?? '7d'}`}</div>
+          <div title={VERDICTS_COLUMN}>
             FP / TP / Needs more info
           </div>
           <div title={RULE_PRIOR_COLUMN}>Rule prior</div>
@@ -348,7 +372,7 @@ export function DetectionTuningPanel({
             return (
               <div
                 key={n.rule_name}
-                className={`grid ${NOMINATION_COLS} items-center gap-2 border-b border-border-faint px-3.5 py-3 last:border-b-0`}
+                className={`${TABLE_ROW} ${NOMINATION_COLS}`}
               >
                 <div className="min-w-0">
                   <div className="break-words text-body font-medium" title={n.rule_name}>
@@ -364,21 +388,35 @@ export function DetectionTuningPanel({
                     </div>
                   )}
                 </div>
-                <div className="font-mono text-meta text-dim">{n.alert_count.toLocaleString()}</div>
-                <div className="font-mono text-meta text-dim">
-                  {n.fp} / {n.tp} / {n.nmi}
+                <div className={ROW_FACTS}>
+                  <div className="font-mono text-meta text-dim">
+                    <span className={STACKED_LABEL} title={ALERTS_COLUMN}>{`Alerts · ${data?.window ?? '7d'}: `}</span>
+                    {n.alert_count.toLocaleString()}
+                  </div>
+                  <div className="font-mono text-meta text-dim">
+                    <span className={STACKED_LABEL} title={VERDICTS_COLUMN}>
+                      FP / TP / Needs more info:{' '}
+                    </span>
+                    {n.fp} / {n.tp} / {n.nmi}
+                  </div>
+                  <div className="flex min-w-0 basis-full items-baseline gap-1.5 [@container_(min-width:640px)]:block">
+                    <span className={`flex-none ${STACKED_LABEL}`} title={RULE_PRIOR_COLUMN}>
+                      Rule prior:
+                    </span>
+                    <RulePriorCell n={n} busy={busy} onClear={() => mutate(clearRulePrior(n.rule_name))} />
+                  </div>
+                  <div>
+                    <span className={STACKED_LABEL}>Recommend: </span>
+                    <span
+                      className="inline-flex items-center gap-1.5 text-meta"
+                      style={{ color: rb.color }}
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full" style={{ background: rb.color }} />
+                      {rb.label}
+                    </span>
+                  </div>
                 </div>
-                <RulePriorCell n={n} busy={busy} onClear={() => mutate(clearRulePrior(n.rule_name))} />
-                <div>
-                  <span
-                    className="inline-flex items-center gap-1.5 text-meta"
-                    style={{ color: rb.color }}
-                  >
-                    <span className="h-1.5 w-1.5 rounded-full" style={{ background: rb.color }} />
-                    {rb.label}
-                  </span>
-                </div>
-                <div className="text-right">
+                <div className={ROW_BUTTON}>
                   {n.already_muted ? (
                     <span className="text-micro text-faint">muted</span>
                   ) : (
@@ -399,8 +437,8 @@ export function DetectionTuningPanel({
       <div className="mb-1.5 text-body font-semibold text-text-2">
         Muted rules ({overridesKnown ? overrides.length : '—'})
       </div>
-      <div className="overflow-hidden rounded-panel border border-border bg-surface-1">
-        <div className="grid grid-cols-[1fr_140px_90px] gap-2 border-b border-border bg-surface-2 px-3.5 py-2 label-caps">
+      <div className={TABLE_PANEL}>
+        <div className={`${TABLE_HEAD} ${MUTED_COLS}`}>
           <div>Rule</div>
           <div>Muted by</div>
           <div />
@@ -423,7 +461,7 @@ export function DetectionTuningPanel({
         {overrides.map((o: DetectionOverride) => (
           <div
             key={o.id}
-            className="grid grid-cols-[1fr_140px_90px] items-center gap-2 border-b border-border-faint px-3.5 py-3 last:border-b-0"
+            className={`${TABLE_ROW} ${MUTED_COLS}`}
           >
             <div className="min-w-0">
               <div className="break-words text-body font-medium" title={o.rule_name}>
@@ -433,10 +471,11 @@ export function DetectionTuningPanel({
                 <div className="mt-0.5 text-micro leading-[1.4] text-faint">{o.reason}</div>
               )}
             </div>
-            <div className="break-words text-meta text-dim" title={o.created_by}>
+            <div className="col-span-2 row-start-2 min-w-0 break-words text-meta text-dim [@container_(min-width:640px)]:col-auto [@container_(min-width:640px)]:row-auto" title={o.created_by}>
+              <span className={STACKED_LABEL}>Muted by: </span>
               {o.created_by}
             </div>
-            <div className="text-right">
+            <div className={ROW_BUTTON}>
               <Button
                 onClick={() => mutate(unmuteRule(o.id))}
                 disabled={busy}

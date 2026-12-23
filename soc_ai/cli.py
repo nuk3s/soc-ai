@@ -12,8 +12,10 @@ The ``soc-ai`` script in ``pyproject.toml`` dispatches to these subcommands:
 - ``doctor``: checks the whole dependency surface and prints a pass/fail
   table. The checks cover the config, the local store and its migration head,
   the DNS, TCP and TLS reachability, Security Onion, Elasticsearch with the
-  audit write grant and the index-pattern coverage, the gateway, the analyst
-  model fitness, the egress posture and the blocklist age. The exit status is
+  audit write grant, the read of the audit chain head and the index-pattern
+  coverage, the gateway, the analyst model fitness, the egress posture, the
+  redaction for a gateway outside the network, and the blocklist age. The exit
+  status is
   0 only when every required check passes. A warning does not fail it.
   ``--json`` prints the results for automation.
 - ``backup`` / ``restore``: copy the live SQLite store and the app sidecar
@@ -666,7 +668,7 @@ def _validate_batch(args: argparse.Namespace) -> int:
     print(
         f"{_C['dim']}validate-batch · n={cfg.n} concurrency={cfg.concurrency} "
         f"diversity={','.join(cfg.diversity_keys)} window={cfg.time_range_minutes}m"
-        f"{' · local (no oracle grade, no cloud egress)' if getattr(args, 'local', False) else ''}"
+        f"{' · local (no Oracle grade or meta-analysis)' if getattr(args, 'local', False) else ''}"
         f"{_C['reset']}",
         file=sys.stderr,
         flush=True,
@@ -906,7 +908,9 @@ def _auto_aggregate_after_batch(args: argparse.Namespace) -> None:
     Failures here don't propagate — the batch itself is intact, and
     the operator can re-run ``soc-ai eval-report <batch-dir>`` by
     hand. Honors ``--no-meta`` from validate-batch by forwarding it
-    through to the eval-report dispatch.
+    through to the eval-report dispatch. ``--local`` implies it: an
+    ungraded batch has no critique to analyze, and the map prompt would
+    still send the alert ids and the verdicts to the Oracle model.
     """
     from pathlib import Path  # noqa: PLC0415 - lazy
 
@@ -929,7 +933,7 @@ def _auto_aggregate_after_batch(args: argparse.Namespace) -> None:
 
     forwarded = argparse.Namespace(
         batch_dir=str(target),
-        no_meta=getattr(args, "no_meta", False),
+        no_meta=bool(getattr(args, "no_meta", False) or getattr(args, "local", False)),
         rerun_meta=False,
     )
     try:
@@ -2761,12 +2765,99 @@ def _users_list(args: argparse.Namespace) -> int:
     return asyncio.run(_go())
 
 
+def _account_audit_logger(settings: Any, elastic: Any) -> Any:
+    """The audit logger of an account command. A test replaces it."""
+    from soc_ai.audit.logger import AuditLogger  # noqa: PLC0415 - lazy
+
+    return AuditLogger(settings, elastic)
+
+
+def _shell_user() -> str:
+    """The user of the shell, or '' when the system cannot name one."""
+    import getpass  # noqa: PLC0415 - lazy
+
+    try:
+        return getpass.getuser()
+    except (KeyError, OSError):
+        return ""
+
+
+@contextlib.contextmanager
+def _log_warnings_held() -> Any:
+    """Hold back each log record of WARNING and below for the block.
+
+    For one fault the audit logger logs a WARNING, and so can the step that
+    installs the index template. With no logging setup, Python prints each one
+    on stderr. The caller prints one line for the fault in their place.
+    """
+    import logging  # noqa: PLC0415 - lazy
+
+    before = logging.root.manager.disable
+    logging.disable(max(before, logging.WARNING))
+    try:
+        yield
+    finally:
+        logging.disable(before)
+
+
+async def _write_account_record(settings: Any, kind: str, payload: dict[str, Any]) -> None:
+    """Write the audit record of an account command, as the console route does.
+
+    The record and the actor come from :mod:`soc_ai.audit.admin_record`, the
+    code of the routes. The record fails open, as in the API: a failed write
+    prints one warning on stderr, and the change stands. The audit write has
+    the best-effort budget of the logger, so a grid that does not answer costs
+    at most a few seconds.
+    """
+    from soc_ai.audit.admin_record import (  # noqa: PLC0415 - lazy
+        ACCOUNTS_AUDIT_SESSION,
+        cli_actor,
+        log_admin_record,
+    )
+    from soc_ai.audit.write_health import FAILURE_SENTENCE  # noqa: PLC0415 - lazy
+    from soc_ai.doctor import apply_persisted_overrides  # noqa: PLC0415 - lazy
+    from soc_ai.so_client.elastic import ElasticClient  # noqa: PLC0415 - lazy
+
+    landed = False
+    reason = FAILURE_SENTENCE["error"]
+    with _log_warnings_held():
+        elastic = None
+        try:
+            # The record goes to the grid of the running server, so the saved
+            # connection settings of the console apply, as in estate-model run.
+            await apply_persisted_overrides(settings)
+            elastic = ElasticClient(settings)
+            audit = _account_audit_logger(settings, elastic)
+            await log_admin_record(
+                audit, ACCOUNTS_AUDIT_SESSION, kind, payload, actor=cli_actor(_shell_user())
+            )
+            health = audit.write_health
+            landed = health.writes_ok > 0
+            if health.last_failed_at is not None:
+                reason = health.failure_sentence()
+        except Exception:
+            landed = False
+        finally:
+            if elastic is not None:
+                with contextlib.suppress(Exception):
+                    await elastic.aclose()
+    if not landed:
+        print(
+            f"{_C['yellow']}The audit record {kind} did not reach the audit trail."
+            f"{_C['reset']} The change stands. {reason} Run soc-ai doctor to check "
+            "the audit writes.",
+            file=sys.stderr,
+        )
+
+
 def _users_reset_password(args: argparse.Namespace) -> int:
     """Set a new random password for one account and print it once.
 
     The recovery path for an admin who cannot sign in. The effect is the same
     as Reset password in Settings > Users: every session of the account ends,
-    and every API token that the account created is revoked.
+    and every API token that the account created is revoked. The command
+    writes the audit record of that console reset, ``user_password_reset``,
+    with the CLI as the actor. The record fails open, as in the API.
 
     Exit codes:
       0   the password changed; the new one is on stdout
@@ -2825,6 +2916,7 @@ def _users_reset_password(args: argparse.Namespace) -> int:
                     )
                     return 1
                 disabled = bool(target.disabled)
+                target_id = int(target.id)
         finally:
             await engine.dispose()
         # The generated password in the sidecar is dead now, so the file goes.
@@ -2844,6 +2936,14 @@ def _users_reset_password(args: argparse.Namespace) -> int:
                 f"{_C['yellow']}{username} is disabled.{_C['reset']} An admin must enable "
                 "the account in Settings > Users before it can sign in."
             )
+        # After the password lines: a grid that does not answer must not hold
+        # back the password of a locked-out admin. The new password never goes
+        # into the record, as in the route. The flush puts the password lines
+        # out first also when stdout is a pipe.
+        sys.stdout.flush()
+        await _write_account_record(
+            settings, "user_password_reset", {"user_id": target_id, "username": username}
+        )
         return 0
 
     return asyncio.run(_go())
@@ -2864,8 +2964,10 @@ def _register_users(sub: Any) -> None:
         help="Set a new random password for one account and print it once. Every "
         "session of the account ends, and its API tokens are revoked",
         description="Set a new random password for one account and print it once. "
-        "Use it when an admin cannot sign in. Exit codes: 0 the password changed. "
-        "1 the store write failed. 2 no account has that username.",
+        "Use it when an admin cannot sign in. The command writes the audit record "
+        "user_password_reset. When the audit write fails, the password still changes. "
+        "Exit codes: 0 the password changed. 1 the store write failed. 2 no account "
+        "has that username.",
     )
     p_reset.add_argument("username", help="The username of the account, for example admin")
     p_reset.set_defaults(func=_users_reset_password)
@@ -2941,7 +3043,7 @@ def _register_eval_nightly(sub: Any) -> None:
         "alarms on a regression. It writes the synthetic documents to logs-synth-* "
         "on the grid and removes them when the batch ends. Schedule "
         "it from host cron. See docs/DOCKER.md. The mode defaults to oracle-graded "
-        "if oracle_enabled is on. Otherwise the mode is zero-egress local",
+        "if oracle_enabled is on. Otherwise the mode is local, with no Oracle grade",
     )
     p_en.add_argument(
         "--oql",
@@ -2959,7 +3061,7 @@ def _register_eval_nightly(sub: Any) -> None:
     nightly_mode.add_argument(
         "--local",
         action="store_true",
-        help="Force the zero-egress local mode. It calls no Oracle. It trends only the "
+        help="Force the local mode. It calls no Oracle. It trends only the "
         "fallback rate, the error rate, the verdict distribution and the latency",
     )
     p_en.add_argument(
@@ -2987,7 +3089,8 @@ def _register_doctor(sub: Any) -> None:
         "doctor",
         help="Check the whole dependency surface and print a pass/fail table. The "
         "checks cover config, store, DNS, TCP and TLS reachability, SO and ES, the "
-        "audit write grant, index-pattern coverage, the gateway and model fitness. "
+        "audit write grant, the read of the audit chain head, index-pattern coverage, "
+        "the gateway, the redaction for a gateway outside the network, and model fitness. "
         "Exit 0 only if every required check passes",
     )
     p_doc.add_argument(
@@ -3103,9 +3206,29 @@ def _add_api_client_args(p: argparse.ArgumentParser) -> None:
     )
 
 
+# The text of `soc-ai --help`. The module docstring is a note for developers,
+# and argparse reflowed its RST into one paragraph (cloud review C2).
+_HELP_DESCRIPTION = (
+    "The command line of soc-ai. With no subcommand, soc-ai starts the server.\n"
+    "Add --help after a subcommand to read its options."
+)
+_HELP_EPILOG = """examples:
+  uv run soc-ai serve
+  soc-ai doctor
+  soc-ai doctor --json
+  soc-ai triage sB86B54BVBs3R9hX_qZR --token <token>
+  SOC_AI_API_TOKEN=<token> soc-ai healthz
+"""
+
+
 def main() -> None:  # noqa: PLR0915 - linear subparser registration, one statement per flag
     """CLI entry point bound by ``[project.scripts]``."""
-    parser = argparse.ArgumentParser(prog="soc-ai", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="soc-ai",
+        description=_HELP_DESCRIPTION,
+        epilog=_HELP_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     sub = parser.add_subparsers(dest="cmd")
 
     p_serve = sub.add_parser("serve", help="Boot the FastAPI app (default)")
@@ -3248,8 +3371,10 @@ def main() -> None:  # noqa: PLR0915 - linear subparser registration, one statem
         "--local",
         action="store_true",
         help=(
-            "Skip the Oracle grade. This sends nothing to the cloud. The "
-            "investigation runs and soc-ai saves the bundle. agreement_rate stays "
+            "Skip the Oracle grade and the Oracle meta-analysis of the report. "
+            "The batch then sends nothing to CLAUDE_ORACLE_MODEL. Each "
+            "investigation still uses the analyst model, and the Oracle when "
+            "ORACLE_ENABLED is on. soc-ai saves the bundle. agreement_rate stays "
             "empty. The synth stratum still scores, because it grades a verdict "
             "against the planted truth."
         ),

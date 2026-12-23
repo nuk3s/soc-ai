@@ -21,12 +21,14 @@ import asyncio
 import ipaddress
 import logging
 import socket
+from collections.abc import Iterable
 from typing import Any
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import unquote, urljoin, urlparse, urlsplit, urlunsplit
 
 import httpx
 
 from soc_ai.demo.guard import assert_egress_allowed
+from soc_ai.tools.egress_scrub import InternalTokens, scrub_query_string, url_host_refusal
 from soc_ai.tools.online import first_internal_identifier
 
 _LOGGER = logging.getLogger(__name__)
@@ -69,6 +71,31 @@ def _url_path_leaks_internal_identifier(
     return first_internal_identifier(
         unquote(scan_target), settings, suffixes=suffixes, extra_hosts=extra_hosts
     )
+
+
+def _rules_refusal(url: str, rules: InternalTokens) -> str | None:
+    """A reason when *url* is internal by the rules alone, before any DNS query.
+
+    The host is checked whole and label by label, and each segment of the
+    path. A DNS query for ``jdoe.filesrv.attacker.example`` alone carries the
+    names to the resolver of the attacker.
+    """
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        return "unparseable URL"
+    if parts.scheme not in ("http", "https"):
+        return f"scheme {parts.scheme!r} not allowed (http/https only)"
+    if parts.username or parts.password:
+        return "a user or a password in the URL"
+    reason = url_host_refusal(host, rules)
+    if reason is not None:
+        return reason
+    for segment in unquote(parts.path).split("/"):
+        if segment and rules.is_internal_segment(segment):
+            return "an internal name or address in the path"
+    return None
 
 
 def _ip_is_internal(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, settings: Any) -> bool:
@@ -121,6 +148,22 @@ async def _host_is_internal(
 ) -> str | None:
     """Return a reason string if *url*'s host is internal/unsafe, else None.
 
+    See :func:`_resolve_external`, which also returns the checked addresses.
+    """
+    reason, _addrs = await _resolve_external(url, settings, suffixes=suffixes)
+    return reason
+
+
+async def _resolve_external(
+    url: str, settings: Any, *, suffixes: tuple[str, ...] | None = None
+) -> tuple[str | None, list[str]]:
+    """(a reason if *url*'s host is internal/unsafe, the checked addresses).
+
+    The addresses are empty for a refusal. The preflight connects to them, so
+    the fetch from the soc-ai host reads the address this check resolved: no
+    second DNS answer can point it at an internal address (finding P7 of
+    review 3).
+
     The host is DNS-resolved and EVERY resolved address (v4 + v6) is checked
     against the internal-IP reject set, so an external name whose A record points
     at a private/loopback/link-local address (DNS-rebinding / SSRF) is refused,
@@ -138,14 +181,14 @@ async def _host_is_internal(
     try:
         parsed = urlparse(url)
     except Exception:
-        return "unparseable URL"
+        return "unparseable URL", []
     if parsed.scheme not in ("http", "https"):
-        return f"scheme {parsed.scheme!r} not allowed (http/https only)"
+        return f"scheme {parsed.scheme!r} not allowed (http/https only)", []
     host = (parsed.hostname or "").strip().lower()
     if not host:
-        return "no host in URL"
+        return "no host in URL", []
     if host in ("localhost", "ip6-localhost"):
-        return "localhost is not crawlable"
+        return "localhost is not crawlable", []
 
     # 1. IP-literal host → check directly (covers 0.0.0.0, ::, link-local, IPv6).
     try:
@@ -154,13 +197,13 @@ async def _host_is_internal(
         literal_ip = None
     if literal_ip is not None:
         if _ip_is_internal(literal_ip, settings):
-            return f"internal IP {host}"
+            return f"internal IP {host}", []
         # A public IP literal still bypasses suffix checks — that's fine.
-        return None
+        return None, [host]
 
     # 2. Bare single-label hostname (no dot) → almost certainly internal.
     if "." not in host:
-        return f"bare hostname {host!r} (likely internal)"
+        return f"bare hostname {host!r} (likely internal)", []
 
     # 3. Configured internal DNS suffix (effective env + DB set when threaded).
     effective_suffixes = (
@@ -170,22 +213,50 @@ async def _host_is_internal(
     )
     for suffix in effective_suffixes:
         if host.endswith(suffix):
-            return f"internal suffix {suffix}"
+            return f"internal suffix {suffix}", []
 
     # 4. Resolve the name and reject if ANY resolved address is internal. This
     #    closes the SSRF hole where ``evil.com`` resolves to 169.254.169.254 /
     #    10.x and the octal/hex-literal bypass (we check canonical resolved IPs).
     addrs = await _resolve_addrs(host)
     if not addrs:
-        return f"host {host!r} did not resolve (cannot verify it is external)"
+        return f"host {host!r} did not resolve (cannot verify it is external)", []
     for addr in addrs:
         try:
             resolved = ipaddress.ip_address(addr)
         except ValueError:
             continue
         if _ip_is_internal(resolved, settings):
-            return f"host {host!r} resolves to internal IP {addr}"
-    return None
+            return f"host {host!r} resolves to internal IP {addr}", []
+    return None, addrs
+
+
+def _pinned_target(url: str, addr: str) -> tuple[str, dict[str, str], dict[str, Any]]:
+    """(the URL with *addr* as its host, the headers, the request extensions).
+
+    The ``Host`` header and the TLS server name keep the name of the URL, so
+    the server answers for the name and the certificate check reads the name.
+    """
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    ip = f"[{addr}]" if ":" in addr else addr
+    netloc = f"{ip}:{parts.port}" if parts.port else ip
+    target = urlunsplit((parts.scheme, netloc, parts.path or "/", parts.query, ""))
+    host_header = f"{host}:{parts.port}" if parts.port else host
+    extensions: dict[str, Any] = {"sni_hostname": host} if parts.scheme == "https" else {}
+    return target, {"Host": host_header}, extensions
+
+
+async def _pinned_request(
+    client: httpx.AsyncClient, method: str, url: str, addrs: list[str]
+) -> httpx.Response:
+    """One request to the first checked address of *url*'s host."""
+    if not addrs:
+        return await client.request(method, url, follow_redirects=False)
+    target, headers, extensions = _pinned_target(url, addrs[0])
+    return await client.request(
+        method, target, headers=headers, extensions=extensions, follow_redirects=False
+    )
 
 
 async def _preflight_redirects(
@@ -195,6 +266,8 @@ async def _preflight_redirects(
     client: httpx.AsyncClient,
     suffixes: tuple[str, ...] | None = None,
     extra_hosts: tuple[str, ...] | None = None,
+    rules: InternalTokens | None = None,
+    addrs: list[str] | None = None,
 ) -> tuple[str | None, str | None]:
     """Walk *url*'s redirect chain ourselves, revalidating every hop's host.
 
@@ -210,13 +283,14 @@ async def _preflight_redirects(
     Returns ``(final_url, None)`` on success, else ``(None, reason)``.
     """
     current = url
+    pinned = list(addrs or [])
     for _ in range(_MAX_REDIRECT_HOPS):
         try:
             # HEAD is cheap and enough to read a Location; some servers reject
             # HEAD, so fall back to a GET (still no body streamed — we close it).
-            resp = await client.head(current, follow_redirects=False)
+            resp = await _pinned_request(client, "HEAD", current, pinned)
             if resp.status_code == 405:  # method not allowed → retry with GET
-                resp = await client.get(current, follow_redirects=False)
+                resp = await _pinned_request(client, "GET", current, pinned)
         except Exception as e:
             # Fail CLOSED: a preflight that cannot verify the chain must not
             # permit egress. crawl4ai follows 30x server-side that we never see,
@@ -241,7 +315,11 @@ async def _preflight_redirects(
         )
         if leaked is not None:
             return None, f"redirect URL contains internal identifier {leaked!r}"
-        bad = await _host_is_internal(next_url, settings, suffixes=suffixes)
+        if rules is not None:
+            local = _rules_refusal(next_url, rules)
+            if local is not None:
+                return None, f"redirect to internal target ({local})"
+        bad, pinned = await _resolve_external(next_url, settings, suffixes=suffixes)
         if bad is not None:
             return None, f"redirect to internal target ({bad})"
         current = next_url
@@ -270,6 +348,7 @@ async def crawl_page(
     settings: Any,
     suffixes: tuple[str, ...] | None = None,
     extra_hosts: tuple[str, ...] | None = None,
+    known: Iterable[tuple[str, str]] = (),
 ) -> dict[str, Any]:
     """Fetch + extract the content of *url* via crawl4ai. Never raises.
 
@@ -278,7 +357,16 @@ async def crawl_page(
 
     ``suffixes`` / ``extra_hosts`` are the *effective* internal-identifier sets
     (env-config unioned with active DB rows) resolved once per run by the caller;
-    ``None`` falls back to the raw settings tuples.
+    ``None`` falls back to the raw settings tuples. ``known`` holds the names
+    that the egress guard or the ledger of the run learned.
+
+    The fetch never carries internal data out (finding P7 of review 3). A host
+    that is internal is refused before any DNS query: an address, a name of
+    one label, a name with an internal suffix or a learned name in any label.
+    A path that holds an internal name is refused. A query parameter that holds
+    one is removed, and the fragment never leaves. A public name that resolves
+    to an internal address is refused, and the preflight connects to the
+    address that the check resolved.
     """
     url = (url or "").strip()
     if not url:
@@ -288,9 +376,16 @@ async def crawl_page(
     base = str(getattr(settings, "crawl4ai_url", "") or "").rstrip("/")
     if not base:
         return {"ok": False, "error": "crawl4ai_url not configured"}
-    # Scan the WHOLE URL (path/query/fragment, decoded once) for an internal
-    # identifier BEFORE the host check — closes the ``?h=<internal-fqdn>`` exfil
-    # channel that the host-only guard never inspected.
+    rules = InternalTokens(settings, suffixes=suffixes, extra_hosts=extra_hosts, known=known)
+    local = _rules_refusal(url, rules)
+    if local is not None:
+        return {"ok": False, "error": f"refused: {local}; crawl_page is for EXTERNAL pages only"}
+    # An internal part of the query string leaves the URL, and the fragment
+    # goes too: it never reaches the server.
+    url, removed = scrub_query_string(url, rules)
+    # Scan the WHOLE URL (path/query, decoded once) for an internal identifier
+    # BEFORE the DNS check: the scrub above leaves none, so a hit here is a
+    # form the scrub does not know, and the fetch is refused.
     leaked = _url_path_leaks_internal_identifier(
         url, settings, suffixes=suffixes, extra_hosts=extra_hosts
     )
@@ -302,7 +397,7 @@ async def crawl_page(
                 "crawl_page is for EXTERNAL pages only"
             ),
         }
-    bad = await _host_is_internal(url, settings, suffixes=suffixes)
+    bad, addrs = await _resolve_external(url, settings, suffixes=suffixes)
     if bad is not None:
         return {"ok": False, "error": f"refused: {bad}; crawl_page is for EXTERNAL pages only"}
 
@@ -324,7 +419,13 @@ async def crawl_page(
             # url, so a 30x to an internal host can't slip past the SSRF guard
             # server-side. We pass crawl4ai the final non-redirecting url.
             fetch_url, redir_bad = await _preflight_redirects(
-                url, settings=settings, client=client, suffixes=suffixes, extra_hosts=extra_hosts
+                url,
+                settings=settings,
+                client=client,
+                suffixes=suffixes,
+                extra_hosts=extra_hosts,
+                rules=rules,
+                addrs=addrs,
             )
             if redir_bad is not None:
                 return {
@@ -359,7 +460,17 @@ async def crawl_page(
         return {"ok": False, "error": "crawl4ai returned no readable content"}
     truncated = len(content) > max_chars
     title = str(result.get("title", "")) if isinstance(result, dict) else ""
+    extra: dict[str, Any] = {}
+    if removed:
+        extra = {
+            "removed": removed,
+            "note": (
+                f"soc-ai removed {removed} query parameters that held internal names or "
+                "addresses. The fetch read the URL without them."
+            ),
+        }
     return {
+        **extra,
         "ok": True,
         # ``url`` is the ACTUAL content source (the post-redirect url crawl4ai
         # fetched); ``requested_url`` preserves the original argument so a

@@ -6,10 +6,15 @@ import { NextWaitsBar } from '../components/NextWaitsBar';
 import { ErrorState, NotFoundState, ObjectSkeleton, StaleNotice } from '../components/States';
 import { ApiError, getCampaign, isNotFound, type CampaignDetail as CampaignDetailT } from '../lib/api';
 import { useAsync } from '../lib/useAsync';
+import { useChatActionRefresh } from '../lib/chatActions';
 import { useTabTitle } from '../lib/useTabTitle';
 import { useOptionalShell } from '../shell/ShellContext';
 import { pageFrame } from '../components/ui/PageFrame';
 import { backLabel } from '../lib/campaignWords';
+import { ARCHIVED_EFFECT, RESTORE_LABEL, archiveStateOf, archivedSentence, restoreRecord } from '../lib/archiveViews';
+import { demoBlocked, useDemo } from '../lib/demo';
+import { Button } from '../components/ui/Button';
+import { PressError } from '../components/PressError';
 
 // ---------------------------------------------------------------------------
 // One campaign. The page loads it and gates the states. CampaignView draws
@@ -39,9 +44,16 @@ export function CampaignDetail() {
     [id],
     { refetchInterval: validId ? REFETCH_MS : 0 },
   );
+  // A press, an undo or a discard of a chat card changes this record. The
+  // page reads it again, as the lists do (dogfood 2026-12-15, F11).
+  useChatActionRefresh(campaign.refetch);
   // The answer of the last decision, and the moment it landed. A read that
   // lands after it is newer and wins.
   const [decided, setDecided] = useState<{ data: CampaignDetailT; at: number } | null>(null);
+  // The Restore of an archived campaign (bulk plan, lane C).
+  const demo = useDemo();
+  const [restoring, setRestoring] = useState(false);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
   const fresh =
     decided && decided.data.id === campaignId && decided.at > (campaign.lastUpdated ?? 0) ? decided.data : null;
   // useAsync keeps the last campaign through the read of a new address and
@@ -96,6 +108,22 @@ export function CampaignDetail() {
   }
   if (!d) return null;
   const builtAt = Date.parse(d.builtAt);
+  const archived = archiveStateOf(d);
+  const restore = () => {
+    const blocked = demoBlocked(demo);
+    if (blocked) {
+      setRestoreError(blocked);
+      return;
+    }
+    setRestoring(true);
+    setRestoreError(null);
+    restoreRecord('campaigns', 'campaign', String(d.id))
+      .then(() => campaign.refetch())
+      .catch((e: unknown) =>
+        setRestoreError(e instanceof Error && e.message ? e.message : 'The restore failed. Try again.'),
+      )
+      .finally(() => setRestoring(false));
+  };
 
   return (
     <div className={pageFrame('object')}>
@@ -127,6 +155,24 @@ export function CampaignDetail() {
             className="mb-3"
           />
         )
+      )}
+      {/* The archive state: who archived the campaign, when and why, and
+          Restore. A campaign with a new event leaves the archive. */}
+      {archived && (
+        <div
+          role="status"
+          data-testid="campaign-archived-banner"
+          className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-control border border-border-2 bg-surface-2 px-3 py-2 text-body"
+        >
+          <span className="text-text-2">{archivedSentence(archived, 'campaign')}</span>
+          <span className="text-dim">{ARCHIVED_EFFECT}</span>
+          <Button size="md" variant="secondary" data-testid="campaign-restore" loading={restoring} onClick={restore}>
+            {RESTORE_LABEL}
+          </Button>
+          {restoreError && (
+            <PressError alert text={restoreError} className="basis-full text-danger" />
+          )}
+        </div>
       )}
       {/* The key resets the selection, the folds and the member filter when
           a link opens another campaign. */}

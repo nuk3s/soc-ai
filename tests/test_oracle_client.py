@@ -7,8 +7,10 @@ Agent, matching the new robust httpx-based implementation.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -2003,6 +2005,16 @@ def _hook_for(*learned: str) -> Any:
     )
 
 
+def _repo_tools() -> list[dict[str, Any]]:
+    """The tool definitions of the repository in the form of the wire, a new copy each time."""
+    from soc_ai.oracle.client import _static_tool_definitions
+
+    return [
+        {"type": "function", "function": copy.deepcopy(definition)}
+        for definition in _static_tool_definitions().values()
+    ]
+
+
 @pytest.mark.asyncio
 async def test_a_learned_word_in_the_static_oracle_prompt_does_not_refuse() -> None:
     import httpx
@@ -2034,6 +2046,201 @@ async def test_a_learned_word_in_the_static_oracle_prompt_does_not_refuse() -> N
 
 
 @pytest.mark.asyncio
+async def test_an_internal_host_named_as_a_word_of_the_tools_does_not_refuse() -> None:
+    """P4: the word "server" stands in the tool definitions that each call sends."""
+    import httpx
+
+    bodies: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(request.content.decode("utf-8", "replace"))
+        return httpx.Response(200, json=_openai_text_response(_valid_verdict_json()))
+
+    failure: dict[str, Any] = {}
+    result = await adjudicate(
+        _real_ctx(_tools_settings()),
+        enriched=_enriched_with_host("server"),
+        local_report=_stub_report(),
+        transcript_text="",
+        extra_hosts=("server",),
+        extra_suffixes=(),
+        failure_out=failure,
+        _http_transport=httpx.MockTransport(_handler),
+    )
+    assert result is not None, failure
+    (body,) = bodies
+    tools = json.dumps(json.loads(body)["tools"])
+    assert re.search(r"\bserver\b", tools, re.IGNORECASE)
+    assert not re.search(r"\bproxy\b", tools, re.IGNORECASE)
+    # The case itself still carries a label and no name.
+    user = next(m for m in json.loads(body)["messages"] if m["role"] == "user")
+    assert not re.search(r"\bserver\b", user["content"], re.IGNORECASE)
+
+
+@pytest.mark.asyncio
+async def test_an_internal_host_outside_the_static_prompt_still_refuses() -> None:
+    """The negative control: the case, a tool result and another system message."""
+    from soc_ai.oracle.client import (
+        ORACLE_TOOL_SYSTEM_PROMPT,
+        OracleResidueError,
+        _make_residue_hook,
+    )
+    from soc_ai.oracle.redact import Mapping
+
+    hook = _make_residue_hook(
+        Mapping(), allowlist=(), extra_hosts=("server",), extra_suffixes=(), no_propagate=set()
+    )
+    system = {"role": "system", "content": ORACLE_TOOL_SYSTEM_PROMPT}
+    for leak in (
+        {"role": "user", "content": "The host server sent it."},
+        {"role": "tool", "tool_call_id": "c0", "content": "host server"},
+        {"role": "system", "content": "The host server is internal."},
+    ):
+        with pytest.raises(OracleResidueError):
+            await hook(SimpleNamespace(content=_chat_body(system, leak)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["oracle", "gpt-5", "claude-opus-4-1"])
+@pytest.mark.parametrize("every_flag", [False, True])
+async def test_the_excluded_tool_definitions_are_the_constants_of_the_repository(
+    model: str, every_flag: bool
+) -> None:
+    """pv-egress-1: no setting, host name or case value changes a definition on the wire.
+
+    The sweep of the internal names leaves these definitions out, so they
+    must hold the text of the repository only.
+    """
+    import httpx
+    from soc_ai.agent.toolset import ORACLE_TOOLS
+    from soc_ai.oracle.client import _is_static_tool, _static_tool_definitions, _without_static_text
+
+    flags: dict[str, Any] = {"oracle_model": model}
+    if every_flag:
+        flags |= {
+            name: True
+            for name, field in Settings.model_fields.items()
+            if field.annotation is bool and "demo" not in name
+        }
+        flags["oracle_extra_hosts"] = "filesrv"
+    bodies: list[bytes] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(request.content)
+        return httpx.Response(200, json=_openai_text_response(_valid_verdict_json()))
+
+    failure: dict[str, Any] = {}
+    await adjudicate(
+        _real_ctx(_tools_settings().model_copy(update=flags)),
+        enriched=_enriched_with_host("filesrv"),
+        local_report=_stub_report(),
+        transcript_text="",
+        extra_hosts=("filesrv",),
+        extra_suffixes=("corp.example",),
+        failure_out=failure,
+        _http_transport=httpx.MockTransport(_handler),
+    )
+    assert bodies, failure
+    tools = json.loads(bodies[0])["tools"]
+    stated = {t["function"]["name"]: t["function"] for t in tools}
+    assert stated.keys() == set(ORACLE_TOOLS) == _static_tool_definitions().keys()
+    for name, function in stated.items():
+        function.pop("strict", None)
+        assert function == _static_tool_definitions()[name], name
+    assert all(_is_static_tool(t) for t in tools)
+    swept = json.loads(_without_static_text(bodies[0].decode()))
+    assert swept["tools"] == []
+    assert [m["role"] for m in swept["messages"]] == ["user"]
+
+
+def test_the_static_tool_definitions_read_no_setting_of_the_deployment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from soc_ai.oracle import client as oracle_client
+
+    before = copy.deepcopy(oracle_client._static_tool_definitions())
+    for name in ("ORACLE_EXTRA_HOSTS", "ORACLE_MODEL", "SO_HOST", "ES_HOSTS"):
+        monkeypatch.setenv(name, "https://filesrv")
+    oracle_client._static_tool_definitions.cache_clear()
+    try:
+        assert oracle_client._static_tool_definitions() == before
+    finally:
+        oracle_client._static_tool_definitions.cache_clear()
+
+
+def _described(tool: dict[str, Any]) -> None:
+    tool["function"]["description"] += " The host filesrv holds the files."
+
+
+def _enum_value(tool: dict[str, Any]) -> None:
+    properties = tool["function"]["parameters"]["properties"]
+    next(iter(properties.values()))["enum"] = ["around", "filesrv"]
+
+
+def _extra_field(tool: dict[str, Any]) -> None:
+    tool["function"]["title"] = "filesrv"
+
+
+def _extra_outer_field(tool: dict[str, Any]) -> None:
+    tool["note"] = "filesrv"
+
+
+def _strict_text(tool: dict[str, Any]) -> None:
+    tool["function"]["strict"] = "filesrv"
+
+
+def _new_tool(tool: dict[str, Any]) -> None:
+    tool["function"]["name"] = "filesrv"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("known", ["configured", "learned"])
+@pytest.mark.parametrize(
+    "change",
+    [_described, _enum_value, _extra_field, _extra_outer_field, _strict_text, _new_tool],
+)
+async def test_an_internal_host_in_a_tool_definition_refuses(
+    change: Callable[[dict[str, Any]], None], known: str
+) -> None:
+    """The definitions of the repository leave the sweep, and a changed one does not."""
+    from soc_ai.oracle.client import (
+        ORACLE_TOOL_SYSTEM_PROMPT,
+        OracleResidueError,
+        _make_residue_hook,
+    )
+    from soc_ai.oracle.redact import Mapping
+
+    mapping = Mapping()
+    if known == "learned":
+        mapping.label_for("filesrv", "HOST")
+    hook = _make_residue_hook(
+        mapping,
+        allowlist=(),
+        extra_hosts=("filesrv",) if known == "configured" else (),
+        extra_suffixes=(),
+        no_propagate=set(),
+    )
+    system = {"role": "system", "content": ORACLE_TOOL_SYSTEM_PROMPT}
+    tools = _repo_tools()
+    # POSITIVE CONTROL: the unchanged definitions pass.
+    await hook(SimpleNamespace(content=_chat_body(system, tools=tools)))
+    change(tools[0])
+    with pytest.raises(OracleResidueError):
+        await hook(SimpleNamespace(content=_chat_body(system, tools=tools)))
+
+
+@pytest.mark.asyncio
+async def test_an_internal_host_in_an_extra_field_of_the_prompt_message_refuses() -> None:
+    from soc_ai.oracle.client import ORACLE_TOOL_SYSTEM_PROMPT, OracleResidueError
+
+    hook = _hook_for("filesrv")
+    system = {"role": "system", "content": ORACLE_TOOL_SYSTEM_PROMPT}
+    await hook(SimpleNamespace(content=_chat_body(system)))
+    with pytest.raises(OracleResidueError):
+        await hook(SimpleNamespace(content=_chat_body({**system, "name": "filesrv"})))
+
+
+@pytest.mark.asyncio
 async def test_a_learned_word_outside_the_static_prompt_still_refuses() -> None:
     """The negative controls. The learned-value sweep skips only the static
     system prompt and the static tool definitions. The same word in a tool
@@ -2041,9 +2248,11 @@ async def test_a_learned_word_outside_the_static_prompt_still_refuses() -> None:
     that is not the static prompt still refuses."""
     from soc_ai.oracle.client import ORACLE_TOOL_SYSTEM_PROMPT, OracleResidueError
 
-    hook = _hook_for("exploit")
+    # "exploit" is a word of the prompt, and "server" a word of the tool definitions.
+    hook = _hook_for("exploit", "server")
     system = {"role": "system", "content": ORACLE_TOOL_SYSTEM_PROMPT}
-    tools = [{"type": "function", "function": {"name": "t_x", "description": "An exploit."}}]
+    tools = _repo_tools()
+    assert re.search(r"\bserver\b", json.dumps(tools), re.IGNORECASE)
     clean = _chat_body(system, {"role": "user", "content": '{"host": "HOST_01"}'}, tools=tools)
     await hook(SimpleNamespace(content=clean))
 

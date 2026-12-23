@@ -1,6 +1,7 @@
 import { AlertTriangle } from 'lucide-react';
 import { Component } from 'react';
-import type { ReactNode } from 'react';
+import type { ErrorInfo, ReactNode } from 'react';
+import { notePageError } from '../lib/lastError';
 
 interface Props {
   children: ReactNode;
@@ -8,43 +9,90 @@ interface Props {
 
 interface State {
   error: Error | null;
+  componentStack: string | null;
 }
+
+/** The plain words of the crash card. The technical text folds behind
+ *  "Details" (outside review 2, A2). */
+export const CRASH_HEADING = 'This page could not load';
+export const CRASH_SENTENCE = 'An error stopped the console when it showed this page.';
+export const CRASH_NEXT = 'Go back to Needs you, or reload the page.';
+export const CRASH_RELOAD_NOTE = 'A reload helps after an upgrade of soc-ai.';
+export const CRASH_HOME_LINK = 'Go to Needs you';
 
 /**
  * Last-resort render boundary. Without one, ANY render/lazy-import error
  * unmounts the entire React tree — a blank page until a hard refresh (bitten
  * for real by a deploy invalidating chunks under an open tab). One instance
  * wraps each Suspense boundary's children so a crashing route shows a card in
- * place while the shell (sidebar/topbar) stays mounted. Deliberately dumb: no
- * logging, no retry state machine — Reload is the recovery path.
+ * place while the shell (sidebar/topbar) stays mounted.
+ *
+ * The card states the failure in plain words and gives two ways out. Reload
+ * fixes a dead chunk after a deploy. A data error fails again on a reload, so
+ * the card also links to Needs you. The link is a full page load: it clears a
+ * stale chunk too, and the boundary above the routes is not keyed by the
+ * route. The error text, the route and the component stack fold behind
+ * "Details" for the operator who reports the fault.
  */
 export class ErrorBoundary extends Component<Props, State> {
-  state: State = { error: null };
+  state: State = { error: null, componentStack: null };
 
-  static getDerivedStateFromError(error: Error): State {
+  static getDerivedStateFromError(error: Error): Partial<State> {
     return { error };
   }
 
+  componentDidCatch(error: Error, info: ErrorInfo): void {
+    notePageError(error);
+    this.setState({ componentStack: info.componentStack ?? null });
+  }
+
   render(): ReactNode {
-    if (!this.state.error) return this.props.children;
+    const { error, componentStack } = this.state;
+    if (!error) return this.props.children;
+    const home = `${import.meta.env.BASE_URL}needs-you`;
+    const details = [
+      `Page: ${window.location.pathname}`,
+      `${error.name}: ${error.message}`,
+      componentStack ? componentStack.trim() : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
     return (
       <div className="flex min-h-[50vh] items-center justify-center px-4">
-        <div className="flex max-w-[440px] flex-col items-center gap-2 rounded-panel border border-[rgba(240,68,56,.3)] bg-[rgba(240,68,56,.05)] px-6 py-8 text-center">
+        <div
+          data-testid="route-error"
+          role="alert"
+          className="flex max-w-[520px] flex-col items-center gap-2 rounded-panel border border-[rgba(240,68,56,.3)] bg-[rgba(240,68,56,.05)] px-6 py-8 text-center"
+        >
           <span className="text-danger">
             <AlertTriangle size={20} />
           </span>
-          <div className="text-body font-semibold text-text">
-            This page could not load
+          <div className="text-body font-semibold text-text">{CRASH_HEADING}</div>
+          <p className="text-body text-text-2">
+            {CRASH_SENTENCE} {CRASH_NEXT}
+          </p>
+          <p className="text-meta text-faint">{CRASH_RELOAD_NOTE}</p>
+          <div className="mt-1 flex items-center gap-3">
+            <a
+              data-testid="route-error-home"
+              href={home}
+              className="rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-meta font-semibold text-text hover:border-accent"
+            >
+              {CRASH_HOME_LINK}
+            </a>
+            <button
+              onClick={() => window.location.reload()}
+              className="rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-meta font-semibold text-text hover:border-accent"
+            >
+              Reload
+            </button>
           </div>
-          <div className="break-words font-mono text-meta text-faint">
-            {this.state.error.message}
-          </div>
-          <button
-            onClick={() => window.location.reload()}
-            className="mt-1 rounded-control border border-border-strong bg-surface-3 px-3 py-1.5 text-meta font-semibold text-text hover:border-accent"
-          >
-            Reload
-          </button>
+          <details data-testid="route-error-details" className="mt-2 w-full text-left text-meta text-faint">
+            <summary className="cursor-pointer text-center">Details</summary>
+            <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-micro">
+              {details}
+            </pre>
+          </details>
         </div>
       </div>
     );

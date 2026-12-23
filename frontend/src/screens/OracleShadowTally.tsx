@@ -3,8 +3,11 @@ import { ORACLE_REASON, ORACLE_SHADOW_CAPTION } from '../lib/tooltips';
 import { useAsync } from '../lib/useAsync';
 
 // The third head reads Investigations, 14 caps at 11 px: 70 px cut it
-// into the head beside it.
-const COLS = 'grid-cols-[110px_1fr_110px_120px]';
+// into the head beside it. Under 640 px of panel the fixed columns leave the
+// longest reason no room. A row then stacks: the reason on line 1, the other facts with
+// their labels under it, and no header.
+const COLS = '[@container_(min-width:640px)]:grid [@container_(min-width:640px)]:grid-cols-[110px_minmax(0,1fr)_110px_120px]';
+const STACKED_LABEL = 'font-sans text-faint [@container_(min-width:640px)]:hidden';
 
 function ruleLabel(rule: string): string {
   return rule === 'uncertainty' ? 'Uncertainty' : rule === 'classic' ? 'Classic' : rule;
@@ -33,9 +36,9 @@ export function OracleShadowTally() {
           {data.classic}. Both rules send {data.both}.
         </div>
       )}
-      <div className="overflow-hidden rounded-panel border border-border bg-surface-1">
+      <div className="overflow-hidden rounded-panel border border-border bg-surface-1 [container-type:inline-size]">
         <div
-          className={`grid ${COLS} gap-2 border-b border-border bg-surface-2 px-3.5 py-2 label-caps`}
+          className={`hidden ${COLS} gap-2 border-b border-border bg-surface-2 px-3.5 py-2 label-caps`}
         >
           <div>Rule</div>
           <div>Reason</div>
@@ -60,14 +63,23 @@ export function OracleShadowTally() {
         {rows.map((r) => (
           <div
             key={`${r.rule}:${r.reason}`}
-            className={`grid ${COLS} items-center gap-2 border-b border-border-faint px-3.5 py-2 last:border-b-0`}
+            className={`flex flex-wrap ${COLS} items-center gap-x-4 gap-y-1 border-b border-border-faint px-3.5 py-2 last:border-b-0 [@container_(min-width:640px)]:gap-2`}
           >
-            <div className="text-meta text-dim">{ruleLabel(r.rule)}</div>
-            <div className="break-all font-mono text-meta" title={ORACLE_REASON[r.reason] ?? r.reason}>
+            <div className="text-meta text-dim">
+              <span className={STACKED_LABEL}>Rule: </span>
+              {ruleLabel(r.rule)}
+            </div>
+            <div className="order-first basis-full break-all font-mono text-meta [@container_(min-width:640px)]:order-none" title={ORACLE_REASON[r.reason] ?? r.reason}>
               {r.reason}
             </div>
-            <div className="font-mono text-meta text-dim">{r.count}</div>
-            <div className="font-mono text-meta text-dim">{r.overlap}</div>
+            <div className="font-mono text-meta text-dim">
+              <span className={STACKED_LABEL}>Investigations: </span>
+              {r.count}
+            </div>
+            <div className="font-mono text-meta text-dim">
+              <span className={STACKED_LABEL}>Other rule too: </span>
+              {r.overlap}
+            </div>
           </div>
         ))}
       </div>

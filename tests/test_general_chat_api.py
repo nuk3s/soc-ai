@@ -207,11 +207,22 @@ def test_second_post_while_pending_is_409(client: TestClient) -> None:
 
 
 def test_threads_are_keyed_per_caller(client: TestClient) -> None:
-    """Two analysts on the same appliance get two threads, not one shared one."""
+    """Two analysts on the same appliance get two threads, not one shared one.
+
+    The POST reads its caller through ``caller_of`` (the caller of the turn),
+    and each GET reads its reader through ``identify_caller``. Both give the
+    same actor name, so both key the same thread.
+    """
+    from soc_ai.webui.inproc import Caller
+
     with (
         patch(
+            "soc_ai.api.webui.routes_chat.caller_of",
+            AsyncMock(return_value=Caller(username="ana", role="analyst")),
+        ),
+        patch(
             "soc_ai.api.webui.routes_chat.identify_caller",
-            AsyncMock(side_effect=["ana", "ana", "bob"]),
+            AsyncMock(side_effect=["ana", "bob"]),
         ),
         patch("soc_ai.webui.general_chat_manager.get_manager", return_value=MagicMock()),
     ):
@@ -266,17 +277,25 @@ def _seed_raw(client: TestClient, thread_key: str, content: str) -> None:
 def test_demo_answers_the_turn_without_writing_a_row(demo_client: TestClient) -> None:
     """The reply rides back on the POST, so the visitor sees an answer; nothing
     reaches the store, so there is nothing for the next visitor to read."""
+    from scripts.demo.demo_answers import SAMPLE_LEAD
+    from soc_ai.demo.chat import SUGGESTED_NOTE
     from soc_ai.webui.general_chat_manager import DEMO_REPLY
 
     with patch(
         "soc_ai.webui.general_chat_manager.get_manager", return_value=MagicMock()
     ) as get_mgr:
+        other = demo_client.post("/api/v1/chat", json={"message": "Which hosts are new?"})
         resp = demo_client.post("/api/v1/chat", json={"message": "what datasets do I have?"})
+    # Any other question gets the refusal of the surface and names the
+    # suggested questions.
+    assert other.json()["messages"][1]["text"] == f"{DEMO_REPLY} {SUGGESTED_NOTE}"
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert [m["role"] for m in body["messages"]] == ["user", "assistant"]
     assert body["messages"][0]["text"] == "what datasets do I have?"
-    assert body["messages"][1]["text"] == DEMO_REPLY
+    # A suggested question of the page has a recorded sample answer (cloud
+    # review 1, D3).
+    assert body["messages"][1]["text"].startswith(SAMPLE_LEAD + " The grid of this demo holds")
     assert body["pending"] is False
     # No background turn: a spawned turn would build the model the egress guard
     # refuses, and would need a stored row to write its answer into.
@@ -562,7 +581,8 @@ def test_the_general_agent_can_propose_a_hunt_but_not_a_verdict(client: TestClie
 
     async def _go() -> dict[str, Any]:
         async with state.db_sessionmaker() as db:
-            await gc_svc.add_user_message(db, "t2", "is anything beaconing?")
+            # A hunt card needs a request for a hunt in the message (INJ-1).
+            await gc_svc.add_user_message(db, "t2", "Look for beaconing in the last 7 days")
             row = await gc_svc.create_pending_assistant(db, "t2")
         inputs = await _general_spec(state, "t2", row.id).prepare()
         assert inputs is not None

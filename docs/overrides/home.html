@@ -1,0 +1,26 @@
+{% extends "main.html" %}
+
+{% block htmltitle %}
+  <title>soc-ai: AI triage and threat hunting for Security Onion</title>
+{% endblock %}
+
+{% block tabs %}
+  {{ super() }}
+  <section class="sa-hero">
+    <div class="md-grid sa-hero__inner">
+      <div class="sa-hero__text">
+        <p class="sa-eyebrow">Free and self-hosted, for Security Onion</p>
+        <p class="sa-hero__title">AI triage and threat hunting for your grid</p>
+        <p class="sa-hero__lead">soc-ai works the alerts that fire, and it hunts for the attacks that raise none. The model runs where you choose, and its tools can only read.</p>
+        <p class="sa-hero__buttons">
+          <a class="md-button md-button--primary" href="https://soc-ai-demo.onrender.com/">Open the live demo</a>
+          <a class="md-button" href="{{ 'quickstart/' | url }}">Install it</a>
+        </p>
+        <p class="sa-hero__note">The demo needs no install and no login. The first page can take a minute to wake up.</p>
+      </div>
+      <a class="sa-hero__shot" href="https://soc-ai-demo.onrender.com/">
+        <img src="{{ 'img/brand/product.png' | url }}" width="2400" height="1532" alt="A campaign in the soc-ai console, with its timeline, its attack graph and the decision that waits on the analyst">
+      </a>
+    </div>
+  </section>
+{% endblock %}

@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.secret_scrub import scrub_secrets
@@ -18,9 +18,32 @@ from soc_ai.store import chat_memory
 from soc_ai.store.auth import utcnow
 from soc_ai.store.models import ChatMessage
 
+# The width of the author column (migration 0080).
+AUTHOR_MAX = 64
 
-async def add_user_message(db: AsyncSession, inv_id: str, content: str) -> ChatMessage:
-    msg = ChatMessage(investigation_id=inv_id, role="user", content=content, status="done")
+
+def author_key(author: str | None) -> str | None:
+    """The author as the column holds it: the first 64 characters, or None."""
+    # The form of soc_ai.store.action_proposals.owner_key, so the two compare.
+    return (author or "")[:AUTHOR_MAX] or None
+
+
+async def add_user_message(
+    db: AsyncSession, inv_id: str, content: str, *, author: str | None = None
+) -> ChatMessage:
+    """Write the analyst's message. ``author`` is the actor name of the caller.
+
+    The author names whose message it is in a thread that several analysts
+    share. A chat action reads the earlier messages of the same author only
+    (:func:`soc_ai.webui.chat_turn.split_thread`).
+    """
+    msg = ChatMessage(
+        investigation_id=inv_id,
+        role="user",
+        content=content,
+        status="done",
+        author=author_key(author),
+    )
     db.add(msg)
     # Dual-write into the chat_memory projection (same transaction, so message
     # and projection land atomically) — user turns are complete on arrival.
@@ -86,7 +109,16 @@ async def set_progress(db: AsyncSession, msg_id: int, tools: list[str]) -> None:
     msg = await db.get(ChatMessage, msg_id)
     if msg is None or msg.status != "pending":
         return  # finished (or vanished) between the tool call and this write
-    msg.meta = {**(msg.meta or {}), "progress_tools": tools[-12:]}
+    meta = {**(msg.meta or {}), "progress_tools": tools[-12:]}
+    # One UPDATE on the condition that the row is still pending. The answer of
+    # the turn can commit between the read above and this write, and a plain
+    # write of the row then replaced the meta of the answer: its tools and the
+    # cards of its proposals (review 2026-12-15).
+    await db.execute(
+        update(ChatMessage)
+        .where(ChatMessage.id == msg_id, ChatMessage.status == "pending")
+        .values(meta=meta)
+    )
     await db.commit()
 
 
@@ -135,6 +167,11 @@ async def list_messages(db: AsyncSession, inv_id: str) -> list[ChatMessage]:
 
 async def get_message(db: AsyncSession, msg_id: int) -> ChatMessage | None:
     return await db.get(ChatMessage, msg_id)
+
+
+async def turns_for_agent(db: AsyncSession, inv_id: str) -> list[ChatMessage]:
+    """The completed rows of :func:`history_for_agent`, with their author."""
+    return [m for m in await list_messages(db, inv_id) if m.status == "done" and m.content]
 
 
 async def history_for_agent(db: AsyncSession, inv_id: str) -> list[tuple[str, str]]:

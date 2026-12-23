@@ -121,9 +121,10 @@ describe('Sidebar entries of the operator', () => {
     expect(mark.getAttribute('title')).toBe(
       'The grid is not reachable. 2 setup checks warn. Select the mark to open Status.',
     );
-    // A system warning takes no red: red is a threat that waits on the analyst.
-    expect(mark.className).toContain('text-warn');
-    expect(mark.className).not.toContain('danger');
+    // A dependency that is down is a fault, so the mark is red, as the
+    // health pill is (walk 2026-12-12).
+    expect(mark.className).toContain('text-danger');
+    expect(mark.className).not.toContain('text-warn');
     // The expanded entry keeps the triangle mark (shell-f15).
     expect(mark.querySelector('svg')).not.toBeNull();
   });
@@ -134,6 +135,21 @@ describe('Sidebar entries of the operator', () => {
     await screen.findByTestId('sidebar-operator');
     await waitFor(() => expect(getPreflight).toHaveBeenCalled());
     expect(screen.queryByTestId('sidebar-system-warnings')).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: setup warnings with each dependency up keep the amber mark', async () => {
+    vi.mocked(getHealth).mockResolvedValue({ es: UP, llm: UP, so: UP, pcap: null } as never);
+    vi.mocked(getPreflight).mockResolvedValue({
+      status: 'green',
+      failing: 0,
+      warned: 2,
+      checked_at: '2026-11-22T00:00:00+00:00',
+    });
+    renderAt('/alerts');
+    const mark = await screen.findByTestId('sidebar-system-warnings');
+    expect(mark.textContent).toBe('2');
+    expect(mark.className).toContain('text-warn');
+    expect(mark.className).not.toContain('danger');
   });
 
   describe('icon rail', () => {
@@ -179,7 +195,8 @@ describe('Sidebar entries of the operator', () => {
       expect(mark.textContent).toBe('3');
       expect(mark.getAttribute('aria-label')).toBe('3 system warnings. Open Status.');
       const cls = mark.className.split(/\s+/);
-      for (const c of ['rounded-chip', 'px-0.5', 'text-micro', 'bg-warn/[0.12]', 'text-warn']) expect(cls).toContain(c);
+      // The grid is down: a fault, in red (walk 2026-12-12).
+      for (const c of ['rounded-chip', 'px-0.5', 'text-micro', 'bg-danger/[0.08]', 'text-danger']) expect(cls).toContain(c);
       // NEGATIVE CONTROL: no triangle on the rail.
       expect(mark.querySelector('svg')).toBeNull();
       // The same wrapper and offset as the count badges.

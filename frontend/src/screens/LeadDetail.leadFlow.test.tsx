@@ -382,6 +382,20 @@ describe('related leads', () => {
     expect(within(second).getByTestId('lead-status').textContent).toBe('In progress');
   });
 
+  it('shows the host name before the address, and the address alone with no name', async () => {
+    const [first, second] = RELATED.related;
+    vi.mocked(getLead).mockResolvedValue({
+      ...RELATED,
+      related: [{ ...first, machine_names: { '10.1.2.9': 'jump01' } }, { ...second, machine_names: {} }],
+    } as never);
+    mount();
+    const link = within(await screen.findByTestId('related-lead-31')).getAllByRole('link')[0];
+    expect(link.textContent).toBe('jump01 10.1.2.9');
+    expect(link.getAttribute('href')).toBe('/hosts/10.1.2.9');
+    // NEGATIVE CONTROL: the Hosts data does not name this one.
+    expect(within(screen.getByTestId('related-lead-32')).getAllByRole('link')[0].textContent).toBe('10.1.2.44');
+  });
+
   // The same lead reads the same on every surface. The panel read the stored
   // status alone, so a lead whose hunt had finished 47 minutes before read
   // "In progress" here and "Hunted" everywhere else.

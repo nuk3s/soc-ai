@@ -1,8 +1,8 @@
 // ---------------------------------------------------------------------------
-// When a tour may start by itself.
+// When the first-visit card may show by itself. No tour starts by itself.
 //
 // An automated browser must see the console as it is, with no card over the
-// page. A tour never starts by itself when:
+// page. The card never shows when:
 //
 // - navigator.webdriver is true. Playwright, Selenium and the dogfood scripts
 //   set it, so tests/browser and the scripts stay unaffected;
@@ -42,7 +42,7 @@ function urlSaysOff(): boolean {
   }
 }
 
-/** Why a tour may not start by itself now, or null when it may. */
+/** Why the first-visit card may not show by itself now, or null when it may. */
 export function autoStartBlock(): AutoStartBlock | null {
   if (import.meta.env.MODE === 'test' && !testAllowed) return 'test';
   if (typeof navigator !== 'undefined' && navigator.webdriver === true) return 'webdriver';

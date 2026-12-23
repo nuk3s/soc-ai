@@ -4,7 +4,7 @@
 // become an analytic. A visibility gap reports telemetry this grid does not
 // have. F1: the click drafts and stores nothing, and a confirm that names the
 // id stores it.
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AboutInfo, HuntDetailData } from '../lib/types';
@@ -31,6 +31,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 }));
 
 import { ApiError, draftAnalytic, getAbout, getHunt } from '../lib/api';
+import { emitChatActionDone } from '../lib/chatActions';
 import { DEFINE_HUNT } from '../lib/tooltips';
 import { HuntDetail } from './HuntDetail';
 
@@ -473,5 +474,25 @@ describe('the back link of the hunt page (triage-x4)', () => {
     );
     fireEvent.click(await screen.findByTestId('hunt-back'));
     expect(await screen.findByTestId('back-probe')).toHaveTextContent('/hunts|{"back":true}');
+  });
+});
+
+// F11 (dogfood 2026-12-15): the record page under the chat did not read again
+// after a press or an undo from a card. The lists listened to the event of a
+// card, and the record pages did not, so the page showed the old state until a
+// reload.
+describe('HuntDetail and a chat card', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getAbout).mockResolvedValue(about);
+  });
+
+  it('reads the hunt again after a press of a card', async () => {
+    vi.mocked(getHunt).mockResolvedValue(huntFixture([threat]));
+    mount();
+    await screen.findByText(threat.title);
+    const before = vi.mocked(getHunt).mock.calls.length;
+    act(() => emitChatActionDone());
+    await waitFor(() => expect(vi.mocked(getHunt).mock.calls.length).toBeGreaterThan(before));
   });
 });

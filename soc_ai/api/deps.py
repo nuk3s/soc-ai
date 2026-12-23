@@ -12,6 +12,7 @@ from soc_ai.config import Settings
 from soc_ai.so_client.auth import SoAuthClient
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.tools.enrichment import MispClient
+from soc_ai.tools.write_exec import grid_write_record
 
 
 def get_settings_dep(request: Request) -> Settings:
@@ -54,6 +55,9 @@ def ctx_from_state(state: Any) -> InvestigationContext:
         # resolve the effective internal-identifier set before egress (inc 2c).
         # getattr keeps older app.state shapes / test doubles working.
         db_sessionmaker=getattr(state, "db_sessionmaker", None),
+        # The automatic acknowledge notes a refused write here, for the
+        # Security Onion row of the Status page.
+        grid_record=grid_write_record(state),
     )
 
 

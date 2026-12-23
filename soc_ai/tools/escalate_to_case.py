@@ -41,6 +41,7 @@ Approval-gated.
 from __future__ import annotations
 
 import contextlib
+import logging
 import re
 from typing import Any
 
@@ -48,9 +49,11 @@ import httpx
 
 from soc_ai.config import Settings
 from soc_ai.errors import SoApiError
-from soc_ai.so_client.auth import SoAuthClient
+from soc_ai.so_client.auth import GENERIC_400_TEXT, SoAuthClient, is_generic_400, sent_once
 from soc_ai.tools._registry import tool
 from soc_ai.tools._so_api import DATE_RANGE_FORMAT, DEFAULT_TIMEZONE, wide_date_range
+
+_LOGGER = logging.getLogger(__name__)
 
 # ES-style document ids are URL-safe alphanumeric tokens. The alert_id is
 # carried in the JSON body as the ``soc_id`` attach field; reject malformed ids
@@ -108,18 +111,30 @@ def _case_body(case_title: str, case_description: str) -> dict[str, str]:
 
 
 # The error text of a create that Security Onion answered with a client error.
-_REFUSED_CREATE_RE = re.compile(r"^open_(?:finding|campaign)_case returned 4\d\d:")
+# The generic 400 is left out: it names no cause, and Security Onion can store
+# the case first and then fail (audit 2026-12-22, S-escalate-4).
+_REFUSED_CREATE_RE = re.compile(
+    r"^(?:escalate_to_case|open_(?:finding|campaign)_case) returned "
+    rf"(?!400: {GENERIC_400_TEXT})4\d\d:"
+)
 
 
 def refused_before_a_case(error: str) -> bool:
-    """Whether the error of a finding case or a campaign case proves that no case exists.
+    """Whether the error of a case write proves that no case exists.
 
     True for a create that Security Onion answered with a 4xx, and for an
-    argument this module refused before any request. A 5xx or a transport
-    fault can follow a create that took effect, so those prove nothing.
+    argument this module refused before any request. A 5xx, a transport fault
+    or the generic 400 can follow a create that took effect, so those prove
+    nothing. The
+    escalate of one alert reads it too, so a refused create frees the ledger
+    claim and the next press can try again (cloud review 3, Q6).
     """
     return bool(_REFUSED_CREATE_RE.match(error)) or error.startswith(
-        ("tool invocation failed: invalid alert id", "tool invocation failed: case_")
+        (
+            "tool invocation failed: invalid alert id",
+            "tool invocation failed: invalid alert_id",
+            "tool invocation failed: case_",
+        )
     )
 
 
@@ -127,21 +142,38 @@ def _timezone(settings: Settings | None) -> str:
     return settings.so_timezone if settings is not None else DEFAULT_TIMEZONE
 
 
+async def _post_create(auth: SoAuthClient, body: dict[str, str]) -> httpx.Response:
+    """Ask Security Onion for a new case. The request leaves at most one time."""
+    with sent_once():
+        return await auth.request("POST", _CREATE_URL, json=body)
+
+
+def _attach_unproven(attach: httpx.Response) -> bool:
+    """Whether the answer of an attach leaves open if the attach landed.
+
+    A 502 or 504 of the proxy in front of Security Onion can follow an attach
+    that landed, as a raise can (review 2026-12-22, ESC-1). So can the generic
+    400, which names no cause. Any other 4xx is a refused attach.
+    """
+    return attach.status_code >= httpx.codes.INTERNAL_SERVER_ERROR or is_generic_400(attach)
+
+
 async def _post_attach(
     auth: SoAuthClient, case_id: str, alert_id: str, timezone: str
 ) -> httpx.Response:
-    """Ask Security Onion to put the event ``alert_id`` on ``case_id``."""
-    return await auth.request(
-        "POST",
-        _ATTACH_URL,
-        json={
-            "caseId": case_id,
-            "fields": {"soc_id": alert_id},
-            "dateRange": wide_date_range(),
-            "dateRangeFormat": DATE_RANGE_FORMAT,
-            "timezone": timezone,
-        },
-    )
+    """Ask Security Onion to put the event ``alert_id`` on ``case_id``, at most one time."""
+    with sent_once():
+        return await auth.request(
+            "POST",
+            _ATTACH_URL,
+            json={
+                "caseId": case_id,
+                "fields": {"soc_id": alert_id},
+                "dateRange": wide_date_range(zone=timezone),
+                "dateRangeFormat": DATE_RANGE_FORMAT,
+                "timezone": timezone,
+            },
+        )
 
 
 async def _post_mark(auth: SoAuthClient, alert_id: str, timezone: str) -> httpx.Response:
@@ -152,7 +184,7 @@ async def _post_mark(auth: SoAuthClient, alert_id: str, timezone: str) -> httpx.
         json={
             "searchFilter": _MARK_SCOPE_FILTER,
             "eventFilter": {"soc_id": alert_id},
-            "dateRange": wide_date_range(),
+            "dateRange": wide_date_range(zone=timezone),
             "dateRangeFormat": DATE_RANGE_FORMAT,
             "timezone": timezone,
             "escalate": True,
@@ -160,6 +192,17 @@ async def _post_mark(auth: SoAuthClient, alert_id: str, timezone: str) -> httpx.
             "acknowledge": True,
         },
     )
+
+
+def _note_refusal(request: str, answer: httpx.Response, *, alert_id: str, case_id: str) -> str:
+    """Log a failed request of an escalate. Returns the status and the cut body.
+
+    The raw answer goes to the log and to the audit record, and the analyst
+    reads a sentence with no code and no JSON body.
+    """
+    raw = f"the {request} returned {answer.status_code}: {answer.text[:200]}"
+    _LOGGER.warning("escalate of alert %s to case %s: %s", alert_id, case_id, raw)
+    return raw
 
 
 def _attached_count(attach: httpx.Response) -> int | None:
@@ -202,12 +245,15 @@ async def escalate_to_case(
     ``count`` is an attach nobody observed, which is the same unproven claim, so
     both are reported as not linked with the case id named in ``link_error``.
 
-    Only the CREATE can raise :class:`SoApiError`. Once SO answers 2xx the case
-    exists, so a failed link is reported in ``link_error`` with
+    Only the CREATE can raise. Once SO answers 2xx the case exists, so a failed
+    link, a refused one or one that raised, is reported in ``link_error`` with
     ``alert_linked: False`` rather than raised: raising would make the caller
-    retry and open a DUPLICATE case. A 2xx with an empty or non-JSON create body
+    retry and open a DUPLICATE case. An attach that raised, answered 5xx or
+    got the generic 400 also sets ``attach_unknown``: it can land after that, so
+    the case is not known to be empty. A 2xx with an empty or non-JSON create body
     is the same situation with no id to link against, so the link is reported as
-    not done rather than attempted against a guessed id. The mark is reported
+    not done rather than attempted against a guessed id. ``create_unknown`` then
+    tells the caller to hold the claim, as for a create with no answer. The mark is reported
     the same way in ``mark_error``, and it is only attempted once the alert is
     actually attached: the flag claims the alert is on a case, and stamping it
     over a failed attach would hide a live alert behind a link that is not there.
@@ -222,11 +268,8 @@ async def escalate_to_case(
     if not case_description.strip():
         raise ValueError("case_description must not be empty")
 
-    resp = await auth.request(
-        "POST",
-        _CREATE_URL,
-        json=_case_body(case_title, case_description),
-    )
+    asked = _case_body(case_title, case_description)
+    resp = await _post_create(auth, asked)
     if resp.status_code >= httpx.codes.BAD_REQUEST:
         raise SoApiError(
             f"escalate_to_case returned {resp.status_code}: {resp.text[:200]}",
@@ -237,13 +280,14 @@ async def escalate_to_case(
     case: dict[str, Any] | None
     try:
         case = dict(resp.json())
-    except ValueError:
+    except (ValueError, TypeError):
         case = None
 
     case_id = str(case.get("id") or "") if case else ""
     result: dict[str, Any] = {
         "alert_id": alert_id,
         "case_id": case_id or None,
+        "case_title": asked["title"],
         "case_created": True,
         "alert_linked": False,
         "events_attached": 0,
@@ -251,6 +295,7 @@ async def escalate_to_case(
         "case": case,
     }
     if not case_id:
+        result["create_unknown"] = True
         result["link_error"] = (
             "Security Onion accepted the case but returned no case id, so the "
             "alert could not be attached to it"
@@ -258,11 +303,38 @@ async def escalate_to_case(
         return result
 
     timezone = _timezone(settings)
-    attach = await _post_attach(auth, case_id, alert_id, timezone)
-    if attach.status_code >= httpx.codes.BAD_REQUEST:
+    try:
+        attach = await _post_attach(auth, case_id, alert_id, timezone)
+    except Exception:
+        # The case exists. A raise here lost its id, and the next press opened
+        # a second case (cloud review 3, Q16c). The attach can still land
+        # after the raise, so its result is unknown: ``attach_unknown`` tells
+        # the caller to keep the claim in flight, and not to call the case
+        # empty. The class of the exception goes to the log, not to the analyst.
+        _LOGGER.warning(
+            "escalate: the attach of alert %s to case %s raised", alert_id, case_id, exc_info=True
+        )
+        result["attach_unknown"] = True
         result["link_error"] = (
-            f"case {case_id} was created but attaching the alert returned "
-            f"{attach.status_code}: {attach.text[:200]}"
+            f"Security Onion created case {case_id}, and the attach of the alert got no answer"
+        )
+        return result
+    if _attach_unproven(attach):
+        # The result is unknown, so the caller keeps the claim in flight and
+        # gives no order to close the case.
+        result["attach_unknown"] = True
+        result["raw_answer"] = _note_refusal("attach", attach, alert_id=alert_id, case_id=case_id)
+        result["link_error"] = (
+            f"Security Onion created case {case_id}, and the attach of the alert answered "
+            f"{attach.status_code}. soc-ai cannot confirm that the alert is on the case"
+        )
+        return result
+    if attach.status_code >= httpx.codes.BAD_REQUEST:
+        # The raw answer goes to the log and the audit record. The card
+        # showed its JSON body (audit 2026-12-22, walk-held-flows-13).
+        result["raw_answer"] = _note_refusal("attach", attach, alert_id=alert_id, case_id=case_id)
+        result["link_error"] = (
+            f"Security Onion created case {case_id} and refused the attach of the alert"
         )
         return result
 
@@ -284,11 +356,22 @@ async def escalate_to_case(
         return result
     result["alert_linked"] = True
 
-    mark = await _post_mark(auth, alert_id, timezone)
-    if mark.status_code >= httpx.codes.BAD_REQUEST:
+    try:
+        mark = await _post_mark(auth, alert_id, timezone)
+    except Exception:
+        # The alert is on the case. Only the flag is unknown (cloud review 3, Q16c).
+        _LOGGER.warning(
+            "escalate: the mark of alert %s on case %s raised", alert_id, case_id, exc_info=True
+        )
         result["mark_error"] = (
-            f"case {case_id} holds the alert but marking it escalated in "
-            f"Security Onion returned {mark.status_code}: {mark.text[:200]}"
+            f"case {case_id} holds the alert but the mark of it as escalated in "
+            "Security Onion got no answer"
+        )
+        return result
+    if mark.status_code >= httpx.codes.BAD_REQUEST:
+        result["raw_answer"] = _note_refusal("mark", mark, alert_id=alert_id, case_id=case_id)
+        result["mark_error"] = (
+            f"case {case_id} holds the alert, and Security Onion did not mark it escalated"
         )
         return result
     result["marked_escalated"] = True
@@ -322,7 +405,10 @@ async def open_finding_case(
     Only the CREATE can raise. Once Security Onion answers 2xx the case
     exists, so every later failure is reported in the result: raising would
     make the caller retry and open a DUPLICATE case. That holds for a
-    transport fault on an attach too, which is caught and named.
+    transport fault on an attach too, which is caught and named. Such an
+    attach can land after the fault, so its alert is also in
+    ``alerts_attach_unknown`` (cloud review 3, Q16c). An attach that answered
+    5xx is there too.
     """
     return await _open_case(
         "open_finding_case", case_title, case_description, alert_ids, auth=auth, settings=settings
@@ -375,11 +461,7 @@ async def _open_case(
     if not case_description.strip():
         raise ValueError("case_description must not be empty")
 
-    resp = await auth.request(
-        "POST",
-        _CREATE_URL,
-        json=_case_body(case_title, case_description),
-    )
+    resp = await _post_create(auth, _case_body(case_title, case_description))
     if resp.status_code >= httpx.codes.BAD_REQUEST:
         raise SoApiError(
             f"{tool_name} returned {resp.status_code}: {resp.text[:200]}",
@@ -390,22 +472,25 @@ async def _open_case(
     case: dict[str, Any] | None
     try:
         case = dict(resp.json())
-    except ValueError:
+    except (ValueError, TypeError):
         case = None
 
     case_id = str(case.get("id") or "") if case else ""
     attached: list[str] = []
     unattached: dict[str, str] = {}
     unmarked: list[str] = []
+    unknown: list[str] = []
     result: dict[str, Any] = {
         "case_id": case_id or None,
         "case_created": True,
         "alerts_attached": attached,
         "alerts_unattached": unattached,
         "alerts_unmarked": unmarked,
+        "alerts_attach_unknown": unknown,
         "case": case,
     }
     if not case_id:
+        result["create_unknown"] = True
         result["link_error"] = (
             "Security Onion accepted the case but returned no case id, so no "
             "alert could be attached to it"
@@ -418,9 +503,14 @@ async def _open_case(
             attach = await _post_attach(auth, case_id, alert_id, timezone)
         except Exception as exc:
             unattached[alert_id] = f"the attach did not complete ({type(exc).__name__})"
+            # The attach can land after the fault, so the caller keeps the
+            # claim of the alert in flight (cloud review 3, Q16c).
+            unknown.append(alert_id)
             continue
         if attach.status_code >= httpx.codes.BAD_REQUEST:
             unattached[alert_id] = f"the attach returned {attach.status_code}"
+            if _attach_unproven(attach):
+                unknown.append(alert_id)
             continue
         count = _attached_count(attach)
         if not count:

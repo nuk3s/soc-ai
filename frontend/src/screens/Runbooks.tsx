@@ -24,6 +24,8 @@ import { ErrorState, LoadingState } from '../components/States';
 import { ago, timeTitle } from '../lib/timeRange';
 import { useAsync } from '../lib/useAsync';
 import { dominantVerdictLabel, dominantVerdictTitle, formatVerdictMix } from '../lib/verdictMix';
+import { PressError } from '../components/PressError';
+import { demoRefusal } from '../lib/demo';
 
 // ---------------------------------------------------------------------------
 // Runbooks — the first-class authoring space for the org's own triage
@@ -403,7 +405,14 @@ export function Runbooks() {
         const parsed = parseRunbookMarkdown(text, file.name.replace(/\.(md|markdown|txt)$/i, ''));
         await createRunbook(parsed);
         imported += 1;
-      } catch {
+      } catch (e) {
+        const refused = demoRefusal(e);
+        if (refused) {
+          // The demo refuses each file alike, so its sentence shows once.
+          setActionError(refused);
+          setBusy(false);
+          return;
+        }
         failed += 1;
       }
     }
@@ -584,7 +593,7 @@ export function Runbooks() {
           />
         </div>
       </div>
-      {actionError && <div className="mb-2 text-meta text-danger">{actionError}</div>}
+      {actionError && <PressError text={actionError} className="mb-2 text-meta text-danger" />}
       {savedNote && !actionError && (
         <div role="status" className="mb-2 text-meta text-success">
           {savedNote}
@@ -746,7 +755,7 @@ export function Runbooks() {
             model summarizes the verdicts, the rationales and the analyst chat into a draft for
             this network. The model uses no draft until you approve it.
           </div>
-          {promoError && <div className="mb-2 text-meta text-danger">{promoError}</div>}
+          {promoError && <PressError text={promoError} className="mb-2 text-meta text-danger" />}
           {promotable === null && <LoadingState />}
           {promotable !== null && promotable.length === 0 && !promoError && (
             <div className="py-1 text-body text-faint">
@@ -794,7 +803,7 @@ export function Runbooks() {
         </div>
       )}
       {actionError && editing === null && (
-        <div className="mb-3 flex-none text-meta text-danger">{actionError}</div>
+        <PressError text={actionError} className="mb-3 flex-none text-meta text-danger" />
       )}
 
       <div className="flex min-h-0 flex-col gap-4 lg:flex-1 lg:flex-row-reverse">
@@ -899,15 +908,12 @@ export function Runbooks() {
                           </span>
                         </div>
                         {preview && (
-                          // The body of a runbook runs to pages, so the row
-                          // shows its first three lines and the hover holds the
-                          // whole text. The box stops at the line edge and draws
-                          // no ellipsis (owner, 2026-10-07). The row opens the
-                          // runbook.
+                          // The row shows the whole text. A box of three lines
+                          // stopped in the middle of a sentence with no sign
+                          // that more text exists (final review R48).
                           <div
                             data-testid={`runbook-preview-${rb.id}`}
-                            title={preview}
-                            className="mt-0.5 max-h-[54px] overflow-hidden break-words text-meta text-faint"
+                            className="mt-0.5 break-words text-meta text-faint"
                           >
                             {preview}
                           </div>

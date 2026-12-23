@@ -86,7 +86,7 @@ beforeEach(() => {
 describe('Entity hunting panels', () => {
   it('reads the observations on the entity and names the entity in the heading', async () => {
     mount();
-    await waitFor(() => expect(getObservations).toHaveBeenCalledWith('svc_sql', 7));
+    await waitFor(() => expect(getObservations).toHaveBeenCalledWith('svc_sql', 1, expect.objectContaining({ since: expect.any(String) })));
     // The call is on record before its answer renders. Wait for the rows.
     // The panel names the type of the value, not the word "entity" (objects-18).
     expect(await screen.findByText(/Observations on this name/)).toBeTruthy();
@@ -127,7 +127,7 @@ describe('Entity hunting panels', () => {
     vi.mocked(getEntity).mockResolvedValue({ ...ENTITY, value: '8.8.8.8', kind: 'ip' } as never);
     mount('8.8.8.8');
     expect(await screen.findByTestId('entity-hunting')).toBeTruthy();
-    await waitFor(() => expect(getObservations).toHaveBeenCalledWith('8.8.8.8', 7));
+    await waitFor(() => expect(getObservations).toHaveBeenCalledWith('8.8.8.8', 1, expect.objectContaining({ since: expect.any(String) })));
   });
 });
 
@@ -139,15 +139,22 @@ describe('Entity observations follow the window of an address', () => {
   it('reads 1 day under 24h and 7 days under 7d', async () => {
     vi.mocked(getEntity).mockResolvedValue(ADDRESS as never);
     mount('198.51.100.7?range=24h');
-    await waitFor(() => expect(getObservations).toHaveBeenCalledWith('198.51.100.7', 1));
+    await waitFor(() => expect(getObservations).toHaveBeenCalledWith('198.51.100.7', 1, expect.objectContaining({ since: expect.any(String) })));
     expect(getObservations).not.toHaveBeenCalledWith('198.51.100.7', 7);
   });
 
-  it('keeps 7 days on the default window of an address', async () => {
-    // NEGATIVE CONTROL: the recorded default of the address page is 7 days.
+  it('opens on 24 hours, the default of the page (decision 45)', async () => {
+    // The page opened on 7 days. Decision 45 of the bulk plan sets 24 hours
+    // for the host page and the entity page.
     vi.mocked(getEntity).mockResolvedValue(ADDRESS as never);
     mount('198.51.100.7');
-    await waitFor(() => expect(getObservations).toHaveBeenCalledWith('198.51.100.7', 7));
+    await waitFor(() => expect(getObservations).toHaveBeenCalledWith('198.51.100.7', 1, expect.objectContaining({ since: expect.any(String) })));
+  });
+
+  it('reads 7 days under 7d', async () => {
+    vi.mocked(getEntity).mockResolvedValue(ADDRESS as never);
+    mount('198.51.100.7?range=7d');
+    await waitFor(() => expect(getObservations).toHaveBeenCalledWith('198.51.100.7', 7, expect.objectContaining({ since: expect.any(String) })));
   });
 });
 
@@ -248,9 +255,9 @@ describe('Entity identity and worry lines', () => {
     expect(screen.queryByTestId('entity-identity')).toBeNull();
     expect(screen.getByTestId('entity-header').textContent?.match(/external address/g)).toHaveLength(1);
     const worry = screen.getByTestId('entity-worry').textContent ?? '';
-    expect(worry).toContain('1 open lead names it.');
+    expect(worry).toContain('1 open lead of the last 24 hours names it.');
     expect(worry).toContain(
-      '2 investigations whose alert names it as source, destination or host reached a true-positive verdict.',
+      '2 investigations of the last 24 hours whose alert names it as source, destination or host reached a true-positive verdict.',
     );
     expect(screen.getByTestId('entity-type').textContent).toBe('external address');
     const seen = screen.getByTestId('entity-seen').textContent ?? '';
@@ -259,8 +266,8 @@ describe('Entity identity and worry lines', () => {
     // time soc-ai wrote the record, and the chart names the time of the event.
     // Every time is in UTC, and the age is in the hover (walk 2026-12-06,
     // objects-w9).
-    expect(seen).toContain(`first soc-ai record written ${utcStamp(iso(48 * HOUR))}`);
-    expect(seen).toContain(`last soc-ai record written ${utcStamp(iso(2 * HOUR))}`);
+    expect(seen).toContain(`first soc-ai record of the window written ${utcStamp(iso(48 * HOUR))}`);
+    expect(seen).toContain(`last soc-ai record of the window written ${utcStamp(iso(2 * HOUR))}`);
     expect(screen.getByTestId('entity-first-record').querySelector('time')?.getAttribute('title')).toMatch(/^2d ago\./);
     expect(seen).not.toContain('last seen');
     // The worry line states the two true positives. The facts line does not
@@ -303,8 +310,8 @@ describe('Entity identity and worry lines', () => {
       'The chart puts each investigation at the time of its event.',
     );
     const seen = screen.getByTestId('entity-seen').textContent ?? '';
-    expect(seen).toContain('first soc-ai record written 2026-09-19 10:00 UTC');
-    expect(seen).toContain('last soc-ai record written 2026-10-19 10:00 UTC');
+    expect(seen).toContain('first soc-ai record of the window written 2026-09-19 10:00 UTC');
+    expect(seen).toContain('last soc-ai record of the window written 2026-10-19 10:00 UTC');
   });
 
   // Review 2026-12-06, round 3, O7: the record rows wore a bordered caps
@@ -349,11 +356,13 @@ describe('Entity identity and worry lines', () => {
       last_seen: null,
     } as never);
     mount('ghost');
+    // Under the page window the line names the window: an older record can
+    // name the value (lane D2).
     expect((await screen.findByTestId('entity-nothing-known')).textContent).toBe(
-      'soc-ai knows nothing about ghost yet. No investigation, hunt finding, lead or observation names it.',
+      'No investigation, hunt finding, lead or observation of the last 24 hours names ghost. A wider window on the time filter shows older records.',
     );
     expect(screen.queryByTestId('entity-worry')).toBeNull();
-    expect(screen.getByTestId('entity-seen').textContent).toContain('no soc-ai record');
+    expect(screen.getByTestId('entity-seen').textContent).toContain('no soc-ai record in the window');
   });
 
   it('does not say nothing is known when a lead names the value', async () => {
@@ -367,7 +376,7 @@ describe('Entity identity and worry lines', () => {
     expect((await screen.findByTestId('entity-identity')).textContent).toBe('svc_sql is a user account.');
     expect(screen.queryByTestId('entity-nothing-known')).toBeNull();
     expect(screen.getByTestId('entity-worry').textContent).toBe(
-      'No open lead names it. No investigation whose alert names it as source, destination or host reached a true-positive verdict.',
+      'No open lead of the last 24 hours names it. No investigation of the last 24 hours whose alert names it as source, destination or host reached a true-positive verdict.',
     );
   });
 
@@ -417,7 +426,7 @@ describe('Entity worry line: the scope of the true-positive count', () => {
     mount('203.0.113.50');
     const worry = (await screen.findByTestId('entity-worry')).textContent ?? '';
     expect(worry).toBe(
-      'No open lead names it. No investigation whose alert names it as source, destination or host reached a true-positive verdict.',
+      'No open lead of the last 24 hours names it. No investigation of the last 24 hours whose alert names it as source, destination or host reached a true-positive verdict.',
     );
     expect(worry).not.toContain('No investigation reached');
   });
@@ -427,7 +436,7 @@ describe('Entity worry line: the scope of the true-positive count', () => {
     external({ investigationCount: 0, huntFindingCount: 0, leadCount: 0, observationCount: 0 });
     mount('203.0.113.50');
     expect((await screen.findByTestId('entity-nothing-known')).textContent).toBe(
-      'soc-ai knows nothing about 203.0.113.50 yet. No investigation, hunt finding, lead or observation names it.',
+      'No investigation, hunt finding, lead or observation of the last 24 hours names 203.0.113.50. A wider window on the time filter shows older records.',
     );
     expect(screen.queryByTestId('entity-worry')).toBeNull();
   });
@@ -438,7 +447,8 @@ describe('Entity worry line: the scope of the true-positive count', () => {
 // investigation count is of all time, and the observation count is of 30
 // days, stated only in a hover. Owner rule: a count that does not obey the
 // time filter of the page states its own window in words beside the count.
-// The windows are those of soc_ai/api/webui/routes_entity.py.
+// The windows are those of soc_ai/api/webui/routes_entity.py. Under the page
+// window every count reads the window and names it (decision 45, lane D2).
 describe('Entity facts line: the window of each count', () => {
   const counts = () =>
     Array.from(screen.getByTestId('entity-seen').querySelectorAll('[data-count]')).map((el) => [
@@ -467,13 +477,13 @@ describe('Entity facts line: the window of each count', () => {
     mount('203.0.113.50');
     await screen.findByTestId('entity-seen');
     expect(counts()).toEqual([
-      ['investigations', '4 investigations of all time'],
-      ['hunt-findings', '0 hunt findings of the newest 100 complete hunts'],
-      ['leads', '0 leads of the newest 500 leads'],
-      ['observations', '0 observations of the last 30 days'],
+      ['investigations', '4 investigations of the last 24 hours'],
+      ['hunt-findings', '0 hunt findings of the last 24 hours in the newest 100 complete hunts'],
+      ['leads', '0 leads of the last 24 hours'],
+      ['observations', '0 observations of the last 24 hours'],
     ]);
-    // The traffic window of the page is 7 days. No count claims it.
-    expect(screen.getByTestId('entity-seen').textContent).not.toMatch(/7 days/);
+    // No count claims a window that is not the window of the page.
+    expect(screen.getByTestId('entity-seen').textContent).not.toMatch(/all time|30 days|7 days/);
   });
 
   // NEGATIVE CONTROL: one of each reads the singular noun with its window.
@@ -486,10 +496,10 @@ describe('Entity facts line: the window of each count', () => {
     mount();
     await screen.findByTestId('entity-seen');
     expect(counts().map(([, text]) => text)).toEqual([
-      '1 investigation of all time',
-      '1 hunt finding of the newest 100 complete hunts',
-      '1 lead of the newest 500 leads',
-      '1 observation of the last 30 days',
+      '1 investigation of the last 24 hours',
+      '1 hunt finding of the last 24 hours in the newest 100 complete hunts',
+      '1 lead of the last 24 hours',
+      '1 observation of the last 24 hours',
     ]);
   });
 });

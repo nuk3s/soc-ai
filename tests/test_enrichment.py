@@ -13,6 +13,7 @@ from soc_ai.tools.enrichment import (
     Finding,
     IndicatorEnrichment,
     MispClient,
+    MispLookupError,
     enrich_domain,
     enrich_hash,
     enrich_ip,
@@ -75,33 +76,52 @@ async def test_misp_client_search_ioc(settings_with_misp: Settings) -> None:
         await client.aclose()
 
 
+@pytest.mark.parametrize(
+    ("answer", "cause"),
+    [
+        (httpx.Response(503, text="service unavailable"), "HTTP 503"),
+        (httpx.Response(403, text="forbidden"), "HTTP 403"),
+        (httpx.ReadTimeout("slow"), "ReadTimeout"),
+        (httpx.ConnectError("refused"), "ConnectError"),
+        (httpx.Response(200, text="<html>sign in</html>"), "JSONDecodeError"),
+        (httpx.Response(200, json={"unexpected": "shape"}), "the answer has no Attribute list"),
+        (httpx.Response(200, json=["unexpected"]), "the answer has no Attribute list"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_misp_client_swallows_5xx(settings_with_misp: Settings) -> None:
-    """An unreachable MISP must not crash enrichment - return ``[]``."""
+async def test_misp_client_raises_when_misp_gives_no_answer(
+    settings_with_misp: Settings, answer: Any, cause: str
+) -> None:
+    """The client raises, and the enrichment records the failure and goes on."""
     client = MispClient(settings_with_misp)
     try:
         with respx.mock(base_url="https://misp.example.com") as mock:
-            mock.post("/attributes/restSearch").mock(
-                return_value=httpx.Response(503, text="service unavailable")
+            mock.post("/attributes/restSearch").mock(side_effect=[answer, answer])
+            with pytest.raises(MispLookupError) as raised:
+                await client.search_ioc("anything")
+            record = await enrich_domain(
+                "name.example.test", settings=settings_with_misp, misp=client
             )
-            results = await client.search_ioc("anything")
-        assert results == []
+        assert str(raised.value) == cause
+        assert record.misp_hits == []
+        assert f"misp lookup failed: {cause}" in record.errors
+        assert "misp.example.com" not in " ".join(record.errors)
     finally:
         await client.aclose()
 
 
 @pytest.mark.asyncio
-async def test_misp_client_handles_malformed_response(
+async def test_misp_client_returns_an_empty_list_when_misp_holds_nothing(
     settings_with_misp: Settings,
 ) -> None:
+    """NEGATIVE CONTROL: an answer with no attribute is no failure."""
     client = MispClient(settings_with_misp)
     try:
         with respx.mock(base_url="https://misp.example.com") as mock:
             mock.post("/attributes/restSearch").mock(
-                return_value=httpx.Response(200, json={"unexpected": "shape"})
+                return_value=httpx.Response(200, json={"response": {"Attribute": []}})
             )
-            results = await client.search_ioc("anything")
-        assert results == []
+            assert await client.search_ioc("anything") == []
     finally:
         await client.aclose()
 

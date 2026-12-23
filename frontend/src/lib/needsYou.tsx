@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
-import { getNeedsYouCount, onNeedsYouChanged, type NeedsYouCount } from './api';
+import { emitNeedsYouChanged, getNeedsYouCount, onNeedsYouChanged, type NeedsYouCount } from './api';
 
 // ---------------------------------------------------------------------------
 // The needs-you count, read once for the whole shell.
@@ -195,6 +195,32 @@ function decisionKeys(data: NeedsYouCount): ReadonlyArray<PartKey> {
 export function decisionCount(data: NeedsYouCount): number {
   if (typeof data.decisions === 'number') return data.decisions;
   return decisionKeys(data).reduce((sum, key) => sum + (data[key] ?? 0), 0);
+}
+
+/** Read the count and every list of Needs you again. A press of one row,
+ *  such as the row button of a rule, calls it. The bulk bar announces the
+ *  same change itself when a press or its undo ends. */
+export function refreshNeedsYou(): void {
+  emitNeedsYouChanged();
+}
+
+/** The parts of the threat decisions: the red number (bulk plan, decision
+ *  41). The rules and the alert groups are housekeeping, in a neutral badge. */
+const THREAT_PART_KEYS: ReadonlyArray<PartKey> = ['campaigns', 'investigations_waiting', 'leads_needing_decision'];
+
+/** The threat decisions: the red number of the sidebar and of the top bar.
+ *  The server sums it (`threat_decisions`). An older server sends none, and
+ *  the console then states every decision, as before. */
+export function threatDecisionCount(data: NeedsYouCount): number {
+  if (typeof data.threat_decisions === 'number') return data.threat_decisions;
+  return decisionCount(data);
+}
+
+/** True when a part of the threat decisions could not be read: the red
+ *  number is then a floor. */
+export function threatDecisionFloor(data: NeedsYouCount): boolean {
+  if (typeof data.threat_decisions !== 'number') return decisionFloor(data);
+  return data.unknown.some((key) => (THREAT_PART_KEYS as ReadonlyArray<string>).includes(key));
 }
 
 /** True when a part of the number could not be read: the count is then a

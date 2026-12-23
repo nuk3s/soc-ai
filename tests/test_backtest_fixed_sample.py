@@ -108,8 +108,13 @@ def test_an_explicit_list_replays_those_alerts_only_in_order(
         "true_positive",
         "false_positive",
     ]
-    # One read by id: no window, no severity floor, no sampling.
-    assert grid.queries == [{"bool": {"filter": [{"ids": {"values": ["a3", "a1"]}}]}}]
+    # One read by id: no window, no severity floor, no sampling. The other read
+    # asks the audit trail for the acknowledges that soc-ai made itself.
+    by_id, trail = grid.queries
+    assert by_id == {"bool": {"filter": [{"ids": {"values": ["a3", "a1"]}}]}}
+    assert trail["bool"]["filter"][0] == {
+        "terms": {"session_id.keyword": ["auto-ack-inherited:a1"]}
+    }
     assert data["params"]["mode"] == "listed"
     assert data["requested"] == 2
     assert data["skipped_reason"] is None

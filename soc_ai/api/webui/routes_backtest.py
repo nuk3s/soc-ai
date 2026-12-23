@@ -10,10 +10,13 @@ from elastic_transport import TransportError
 from elasticsearch import ApiError
 from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from sqlalchemy import func, select
 
+from soc_ai.api.bounds import StoreInt, StoreTime, check_window
 from soc_ai.api.security import identify_caller
 from soc_ai.api.webui._errors import api_error
 from soc_ai.api.webui._shared import (
+    _iso_utc,
     require_admin_api,
     router,
 )
@@ -71,6 +74,13 @@ class BacktestRunSummaryOut(BaseModel):
 
 class BacktestRunsOut(BaseModel):
     runs: list[BacktestRunSummaryOut]
+    # Every run that started in the window, with no limit. ``runs`` stops at
+    # ``limit``, so the page states "20 of 31 runs".
+    total: int = 0
+    # The window of the list, as ISO-8601 UTC. Both are null for a list at
+    # any age. ``window_until`` is null for a window that ends now.
+    window_since: str | None = None
+    window_until: str | None = None
 
 
 class BacktestStatusOut(BaseModel):
@@ -425,18 +435,45 @@ async def _audit_cancel(request: Request, payload: dict[str, Any], *, user: str)
 
 
 @router.get("/backtests", response_model=BacktestRunsOut)
-async def backtest_runs(request: Request, limit: int = 20) -> BacktestRunsOut:
+async def backtest_runs(
+    request: Request,
+    limit: StoreInt = 20,
+    since: StoreTime | None = None,
+    until: StoreTime | None = None,
+) -> BacktestRunsOut:
     """The stored runs, newest first, as a summary for each (R5-I10).
 
     ``GET /backtest/{id}`` serves the full report of one run. ``limit`` is
     from 1 to 100.
+
+    ``since`` and ``until`` keep the runs that started in the window. With no
+    bound the list reads every age. ``total`` counts every run of the window
+    with no limit. A window that ends before it starts answers 422
+    ``bad_window``.
     """
     if not 1 <= limit <= 100:
         raise api_error(422, "bad_request", "limit must be from 1 to 100.")
+    start, end = check_window(since, until)
+    window: list[Any] = []
+    if start is not None:
+        window.append(Backtest.created_at >= start)
+    if end is not None:
+        window.append(Backtest.created_at <= end)
     async with request.app.state.db_sessionmaker() as db:
-        rows = await bt_svc.list_recent(db, limit=limit)
+        rows = (
+            await db.scalars(
+                select(Backtest)
+                .where(*window)
+                .order_by(Backtest.created_at.desc(), Backtest.id.desc())
+                .limit(limit)
+            )
+        ).all()
+        total = int(await db.scalar(select(func.count(Backtest.id)).where(*window)) or 0)
     return BacktestRunsOut(
-        runs=[BacktestRunSummaryOut(**backtest_svc.run_summary(bt)) for bt in rows]
+        runs=[BacktestRunSummaryOut(**backtest_svc.run_summary(bt)) for bt in rows],
+        total=total,
+        window_since=_iso_utc(start) or None,
+        window_until=_iso_utc(end) or None,
     )
 
 

@@ -32,7 +32,17 @@ export function MultiSelect({ label, icon, options, value, onChange }: MultiSele
     : 'border-border-2 bg-surface-1 text-dim hover:border-border-strong';
 
   return (
-    <div className="relative" onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); }}>
+    <div
+      className="relative"
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || !open) return;
+        // The open menu takes this Escape. The bulk bar reads the mark and
+        // keeps the selection: one Escape closed the menu and cleared the
+        // selection too (review of the bar 2026-12-19, finding 4).
+        e.preventDefault();
+        setOpen(false);
+      }}
+    >
       {/* trigger */}
       <button
         type="button"

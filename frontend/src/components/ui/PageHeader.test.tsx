@@ -40,6 +40,16 @@ describe('PageHeader', () => {
     expect(line1(screen.getByRole('heading')).className).toContain('min-h-8');
   });
 
+  // A basis of 0 gave the h1 the room that the actions left, so at 390 px
+  // "Needs you" took 19 px and broke one letter for each line (review M1).
+  // The h1 starts at the width of its words, so the actions wrap first.
+  it('starts the h1 at the width of its words, so the actions wrap before the title breaks', () => {
+    render(<PageHeader title="Needs you" actions={<Button>Bulk Investigate</Button>} />);
+    const h1 = screen.getByRole('heading', { level: 1 });
+    expect(h1.className).toContain('flex-[1_1_auto]');
+    expect(h1.className.split(' ')).not.toContain('flex-1');
+  });
+
   it('NEGATIVE CONTROL: a header with no sentence draws no second line', () => {
     const { container } = render(<PageHeader title="Status" />);
     expect(container.querySelectorAll('p')).toHaveLength(0);

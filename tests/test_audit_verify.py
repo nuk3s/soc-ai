@@ -1010,14 +1010,20 @@ async def test_fetch_requests_timestamp_major_sort_and_excludes_legacy_docs() ->
 
     # The boundary pass: genesis records only, timestamp-major.
     genesis = captured[0]
-    assert genesis["sort"] == [{"timestamp": {"order": "asc"}}, {"seq": {"order": "asc"}}]
+    assert genesis["sort"] == [
+        {"timestamp": {"order": "asc", "unmapped_type": "date"}},
+        {"seq": {"order": "asc", "unmapped_type": "long"}},
+    ]
     assert {"term": {"seq": 0}} in genesis["query"]["bool"]["filter"]
     # Every epoch read: seq-major (the order verify_chain_detail checks in),
     # timestamp tiebreak, never `_id`, and legacy seq-less docs filtered out.
     epoch_reads = captured[1:]
     assert epoch_reads
     for call in epoch_reads:
-        assert call["sort"] == [{"seq": {"order": "asc"}}, {"timestamp": {"order": "asc"}}]
+        assert call["sort"] == [
+            {"seq": {"order": "asc", "unmapped_type": "long"}},
+            {"timestamp": {"order": "asc", "unmapped_type": "date"}},
+        ]
         assert {"exists": {"field": "seq"}} in call["query"]["bool"]["filter"]
 
 
@@ -1074,6 +1080,72 @@ async def test_verify_partial_read_ignores_the_partial_results_opt_out() -> None
     )
     with pytest.raises(GridPartialResultsError):
         await verify_audit_chain(elastic, "soc-ai-audit")
+
+
+class _EmptyIndexInPatternES(_FakeES):
+    """The records of :class:`_FakeES`, and one more audit index that holds none.
+
+    The setup script of 1.6.1 made such a daily index with settings only, on a
+    day with no record, so it maps no field. Its shard fails a sort on a field
+    that it does not map, unless the sort names an ``unmapped_type``. The other
+    shards answer, so the grid answers 200 with one failed shard.
+    """
+
+    async def search(self, *, index: str, body: dict[str, Any], **kw: Any) -> dict[str, Any]:
+        resp = await super().search(index=index, body=body, **kw)
+        bare = [
+            field
+            for clause in body.get("sort") or []
+            for field, spec in clause.items()
+            if not (isinstance(spec, dict) and "unmapped_type" in spec)
+        ]
+        failed = 1 if bare else 0
+        resp["_shards"] = {"total": 15, "successful": 15 - failed, "skipped": 0, "failed": failed}
+        if bare:
+            resp["_shards"]["failures"] = [
+                {
+                    "shard": 0,
+                    "index": "soc-ai-audit-2026.11.30",
+                    "reason": {
+                        "type": "query_shard_exception",
+                        "reason": f"No mapping found for [{bare[0]}] in order to sort on",
+                    },
+                }
+            ]
+        return resp
+
+
+async def test_verify_reads_past_an_empty_audit_index_that_maps_no_seq() -> None:
+    """Review 2026-12-12: a full check failed on an empty index with no seq mapping.
+
+    Measured on a scratch 8.17.4: verify_audit_chain with days=None raised
+    "1 of 15 shards failed (query_shard_exception: No mapping found for [seq]
+    in order to sort on)". The head read of the logger names an
+    ``unmapped_type`` for the same reason.
+    """
+    records = _build_chain(5)
+    elastic = _elastic_with([], fake=_EmptyIndexInPatternES(records))
+    result = await verify_audit_chain(elastic, "soc-ai-audit")
+    assert result.ok is True
+    assert result.records_verified == 5
+
+    # The read of the recorded finding sorts on the timestamp. A partial read
+    # there returns None, so the note of an older duplicate was lost.
+    from soc_ai.audit.verify import recorded_older_duplicate
+
+    now = datetime.now(UTC)
+    finding = {
+        "kind": "audit_chain_verification",
+        "timestamp": (now - timedelta(days=1)).isoformat(),
+        "payload": {
+            "break_kinds": ["duplicate_seq"],
+            "duplicate_seqs": 6,
+            "newest_break_at": (now - timedelta(days=20)).isoformat(),
+        },
+    }
+    fake = _EmptyIndexInPatternES([finding])
+    note = await recorded_older_duplicate(_elastic_with([], fake=fake), "soc-ai-audit", days=7)
+    assert note is not None
 
 
 async def test_verify_search_timeout_with_no_failed_shards_still_raises() -> None:

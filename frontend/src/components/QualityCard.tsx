@@ -30,6 +30,7 @@ import { ago, utcStamp } from '../lib/timeRange';
 import { tint } from '../lib/tokens';
 import { LoadingState } from './States';
 import { RelTime } from './RelTime';
+import { TimeText } from './TimeText';
 
 // ---- pure seams (unit-tested in QualityCard.test.tsx) -----------------------
 
@@ -417,7 +418,7 @@ function Sparkline({ values, alarmed }: { values: number[]; alarmed: boolean }) 
  * get a button that silently does nothing. The path stays selectable either
  * way, so nothing is lost.
  */
-function EvidencePath({ path }: { path: string }) {
+function EvidencePath({ path, mode }: { path: string; mode: QualityPoint['mode'] }) {
   const [copied, setCopied] = useState(false);
   const canCopy = typeof navigator !== 'undefined' && !!navigator.clipboard;
 
@@ -438,7 +439,9 @@ function EvidencePath({ path }: { path: string }) {
       style={{ borderColor: 'rgba(240,68,56,.2)' }}
     >
       <div className="text-micro text-faint">
-        Oracle critiques behind this alarm. This is a path on the soc-ai host.
+        {/* No Oracle grades a local check, so its files hold no critique. */}
+        {mode === 'local' ? 'Files of this check.' : 'Oracle critiques behind this alarm.'} This is a
+        path on the soc-ai host.
       </div>
       <div className="mt-0.5 flex items-start gap-1.5">
         <code className="min-w-0 flex-1 break-all font-mono text-meta text-text-2">
@@ -648,7 +651,7 @@ export function QualityCard({
         >
           <div className="flex items-start justify-between gap-2">
             <div className="font-semibold" style={{ color: tone.fg }}>
-              {alarm.headline}
+              <TimeText text={alarm.headline} />
             </div>
             {dismissId && (
               <button
@@ -683,7 +686,7 @@ export function QualityCard({
               {alarm.pipelineNote}
             </div>
           )}
-          {latest.batch_dir && <EvidencePath path={latest.batch_dir} />}
+          {latest.batch_dir && <EvidencePath path={latest.batch_dir} mode={latest.mode} />}
         </div>
       )}
     </div>

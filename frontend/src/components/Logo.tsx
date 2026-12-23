@@ -1,4 +1,4 @@
-// The chosen "Scope" mark + mono `soc_ai` wordmark, recreated as inline SVG.
+// The chosen "Scope" mark + mono `soc-ai` wordmark, recreated as inline SVG.
 // A radar/onion ring with one flagged amber signal node on the outer ring.
 
 interface MarkProps {

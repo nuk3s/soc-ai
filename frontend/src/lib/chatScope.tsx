@@ -255,7 +255,9 @@ export function ChatProvider({
   );
 
   // The shortcut. It opens the panel from any page, and on an open panel it
-  // moves the focus into the input. It never fires while the analyst types.
+  // moves the focus into the input. It never fires while the analyst types,
+  // nor behind a dialog. A drawer with an Ask button of its own, such as the
+  // drawer of an alert, claims the panel, so the key works there.
   const paletteOpen = shell?.paletteOpen ?? false;
   const shortcutsOpen = shell?.shortcutsOpen ?? false;
   useEffect(() => {
@@ -263,6 +265,9 @@ export function ChatProvider({
       if (e.key !== ASK_SHORTCUT || e.metaKey || e.ctrlKey || e.altKey) return;
       if (paletteOpen || shortcutsOpen) return;
       if (isEditableTarget(e.target as HTMLElement | null)) return;
+      const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+      const top = dialogs[dialogs.length - 1];
+      if (top && !top.querySelector(`[${ASK_BUTTON_ATTR}]`)) return;
       if (open) {
         e.preventDefault();
         document.querySelector<HTMLElement>('[data-ask-panel] textarea')?.focus();

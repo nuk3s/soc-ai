@@ -336,7 +336,7 @@ async def probe_llm(settings: Any) -> dict[str, Any]:
     if is_demo(settings):
         return {
             "ok": True,
-            "detail": "demo mode. soc-ai replays the responses. There is no live gateway.",
+            "detail": "This is the demo. soc-ai replays the responses. There is no live gateway.",
         }
     ids, err = await list_gateway_models(settings)
     if err is not None:
@@ -514,7 +514,9 @@ async def probe_so_api(auth: Any, settings: Any) -> dict[str, Any]:
     if is_demo(settings):
         return {
             "ok": True,
-            "detail": ("demo mode. soc-ai replays the responses. There is no live Security Onion."),
+            "detail": (
+                "This is the demo. soc-ai replays the responses. There is no live Security Onion."
+            ),
         }
     if auth is None:
         return {
@@ -1166,7 +1168,7 @@ async def probe_model_fitness(settings: Any) -> dict[str, Any]:
             "grade": "pass",
             "model": model_id,
             "legs": [],
-            "detail": "demo mode. soc-ai replays the responses. There is no live gateway.",
+            "detail": "This is the demo. soc-ai replays the responses. There is no live gateway.",
             "served_backend": None,
         }
 

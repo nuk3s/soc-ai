@@ -60,6 +60,12 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  // A read that a component starts after its test ended, such as the scope
+  // read of an ack row or a page read in a later microtask, met the real
+  // fetch of happy-dom. The run then printed "ECONNREFUSED 127.0.0.1:3000"
+  // (round 2 integration, point 4). Between two tests the fetch refuses at
+  // once, with no network call. The next beforeEach stubs it again.
+  vi.stubGlobal('fetch', () => Promise.reject(new Error('A read after the end of a test.')));
   // The receipts of Needs you last for the browser session
   // (lib/sessionReceipts.ts). One test file is one session, so a receipt of
   // one test showed in the fold of the next test. A test file that runs in

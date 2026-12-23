@@ -21,7 +21,11 @@ name: demo deploy
 # NOTE: on the public GitHub mirror the gate module self-skips (its pattern
 # source, scripts/build-public-mirror.sh, never ships publicly) — there the
 # effective gate is the mirror build itself, which refuses to publish a
-# leaking tree before anything reaches this repository.
+# leaking tree before anything reaches this repository. Review 3, T3: the
+# job then went green with 46 skipped tests and no check. With no pattern
+# source the step now runs no test and FAILS (owner decision, 2026-12-21),
+# so no deploy follows a gate that checked nothing. The error and the job
+# summary say how to make the check possible.
 
 on:
   workflow_dispatch:
@@ -57,8 +61,19 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-extras --dev
 
-      - name: Demo fixture leak gate
-        run: uv run pytest tests/test_demo_leak_gate.py tests/test_demo_story.py -v --no-cov
+      - name: Demo fixture leak gate, or a failure with no pattern source
+        run: |
+          if [ ! -f scripts/build-public-mirror.sh ]; then
+            msg="Failed. This tree has no scripts/build-public-mirror.sh, so the gate has no leak patterns and cannot check the fixtures. No deploy follows. To make the check possible, run this workflow in a tree that holds scripts/build-public-mirror.sh. The lab repository holds it."
+            echo "::error title=Demo fixture leak gate cannot check the fixtures::$msg"
+            {
+              echo "## Demo fixture leak gate: failed"
+              echo
+              echo "$msg"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          uv run pytest tests/test_demo_leak_gate.py tests/test_demo_story.py -v --no-cov
 
   deploy:
     name: deploy to Render

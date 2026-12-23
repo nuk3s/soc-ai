@@ -1,43 +1,79 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { ApiError, getMyTours, putMyTours } from '../lib/api';
-import { useDemo } from '../lib/demo';
+import { useDemo, useDemoKnown } from '../lib/demo';
 import { useToast } from '../lib/toast';
 import { useSession } from '../shell/Session';
 import { useOptionalShell } from '../shell/ShellContext';
 import { type WaitOptions, waitForAnchors } from './anchors';
 import { autoStartBlock } from './autoStart';
-import { WELCOME_TOUR, pageTourFor } from './content';
-import { defaultState, isPending, markSeen, readBrowserState, sanitizeState, writeBrowserState } from './state';
-import { type TourEnd, TourOverlay } from './TourOverlay';
+import { INTRO_CARD, defaultState, markSeen, readBrowserState, sanitizeState, sawNothing, writeBrowserState } from './state';
+import type { TourEnd } from './TourOverlay';
 import type { Tour, ToursState, TourStep } from './types';
 
 // ---------------------------------------------------------------------------
-// The tours of the console: when one starts, where the state lives, and the
-// one overlay on screen.
+// The tours of the console: how one opens, where the state lives, and the one
+// overlay on screen. The first-visit card is here too.
 //
 // Triggers
-// - The welcome tour starts on the first in-shell page after the first
-//   sign-in, or on the first visit with authentication off.
-// - A page tour starts on the first visit to its page, after the welcome tour
-//   when both apply. Never two tours at once.
-// - A tour the operator closed or skipped holds the next tour until the route
-//   changes. Done on the welcome tour leads into the tour of the page.
+// - No tour starts by itself. The "?" menu opens the tour of the page and the
+//   welcome tour. Never two tours at once.
 // - A route change ends a page tour and marks nothing. The welcome tour keeps
 //   running while its step is in the shell.
-// - autoStartBlock() (autoStart.ts) keeps automated browsers free of tours.
-//   The "?" menu still opens a tour on purpose.
+// - The first-visit card (IntroCard.tsx) shows once, in place of the
+//   automatic tours. It shows to an operator with an empty `seen` map: a
+//   record of the card or of any tour keeps it away. Its close marks the card
+//   seen. In the demo, its one button also opens the example campaign. The
+//   "?" menu shows the card again.
+// - autoStartBlock() (autoStart.ts) keeps automated browsers free of the
+//   card. The "?" menu still opens a tour there.
 //
 // The state
 // - A signed-in user: GET/PUT /api/v1/me/tours, read on first need. An
 //   automated browser that never opens the menu sends no request.
 // - Authentication off, the demo, or a 401 from the route: localStorage.
 // - A read that fails for another reason: the state is unknown for this
-//   visit, so nothing starts by itself and nothing is written.
+//   visit, so the card does not show and nothing is written.
 // ---------------------------------------------------------------------------
 
 export type TourStore = 'server' | 'browser' | 'memory';
+
+// The text of the tours and the overlay load on first need, so they stay out
+// of the entry chunk (review 1, C4, src/lib/entryBudget.ts). The first need
+// is the check for the first-visit card, or the "?" menu.
+type TourContent = typeof import('./content');
+type OverlayComponent = (typeof import('./TourOverlay'))['TourOverlay'];
+let contentLoad: Promise<TourContent> | null = null;
+let loadedContent: TourContent | null = null;
+let overlayLoad: Promise<OverlayComponent> | null = null;
+let loadedOverlay: OverlayComponent | null = null;
+type CardComponent = (typeof import('./IntroCard'))['IntroCard'];
+let cardLoad: Promise<CardComponent> | null = null;
+let loadedCard: CardComponent | null = null;
+/** The text of the tours, loaded once. */
+export function loadTourContent(): Promise<TourContent> {
+  contentLoad ??= import('./content').then((m) => (loadedContent = m));
+  return contentLoad;
+}
+/** The overlay of a tour, loaded once. */
+function loadTourOverlay(): Promise<OverlayComponent> {
+  overlayLoad ??= import('./TourOverlay').then((m) => (loadedOverlay = m.TourOverlay));
+  return overlayLoad;
+}
+/** The first-visit card, loaded once. */
+function loadIntroCard(): Promise<CardComponent> {
+  cardLoad ??= import('./IntroCard').then((m) => (loadedCard = m.IntroCard));
+  return cardLoad;
+}
+/** Load the text, the overlay and the card now. A test calls it, so a tour shows in
+ *  the same tick as before the split. */
+export function preloadTours(): Promise<void> {
+  return Promise.all([loadTourContent(), loadTourOverlay(), loadIntroCard()]).then(() => undefined);
+}
+/** The id of the welcome tour (content.ts WELCOME_TOUR.id). The route rule
+ *  reads it before the text loads. */
+export const WELCOME_TOUR_ID = 'welcome';
 
 interface Running {
   tour: Tour;
@@ -59,10 +95,10 @@ export interface ToursApi {
   ensureLoaded: () => void;
   /** Open the tour of the current page. */
   startPageTour: (returnFocus?: HTMLElement | null) => void;
-  /** Reset every tour to unseen and open the welcome tour. */
+  /** Open the welcome tour. */
   startFromBeginning: (returnFocus?: HTMLElement | null) => void;
-  /** Turn the tours on or off. */
-  setOff: (off: boolean) => void;
+  /** Show the first-visit card again. */
+  showIntroCard: (returnFocus?: HTMLElement | null) => void;
 }
 
 const Ctx = createContext<ToursApi | null>(null);
@@ -72,46 +108,34 @@ export function useTours(): ToursApi | null {
   return useContext(Ctx);
 }
 
-/** How long a tour waits for its anchors. */
-export interface TourTimings {
-  auto: WaitOptions;
-  manual: WaitOptions;
-}
-
-export const DEFAULT_TIMINGS: TourTimings = {
-  // A page that just mounted still loads its data. The tour waits for the set
-  // of anchors to hold for 800 ms, up to 5 s.
-  auto: { pollMs: 200, settleMs: 800, maxMs: 5000 },
-  // From the menu the page is already on screen.
-  manual: { pollMs: 100, settleMs: 0, maxMs: 1500 },
-};
+/** How long a tour waits for its anchors. The menu opens a tour, so the page
+ *  is already on screen. */
+export const DEFAULT_WAIT: WaitOptions = { pollMs: 100, settleMs: 0, maxMs: 1500 };
 
 function isAuthFailure(err: unknown): boolean {
   return err instanceof ApiError && (err.status === 401 || err.status === 403);
 }
 
-const DISMISSED: ReadonlySet<TourEnd> = new Set(['skipped', 'closed']);
-const MARKS_SEEN: ReadonlySet<TourEnd> = new Set(['done', 'skipped', 'closed', 'off']);
+const MARKS_SEEN: ReadonlySet<TourEnd> = new Set(['done', 'skipped', 'closed']);
 
 export function TourProvider({
   children,
-  timings = DEFAULT_TIMINGS,
+  wait = DEFAULT_WAIT,
 }: {
   children: ReactNode;
-  timings?: TourTimings;
+  wait?: WaitOptions;
 }) {
   const { pathname, search } = useLocation();
+  const navigate = useNavigate();
   const session = useSession();
   const demo = useDemo();
+  const demoKnown = useDemoKnown();
   const shell = useOptionalShell();
   const { toast } = useToast();
 
   const [state, setState] = useState<ToursState | null>(null);
   const [store, setStore] = useState<TourStore | null>(null);
   const [running, setRunning] = useState<Running | null>(null);
-  // The path where the operator closed or skipped a tour. Nothing starts by
-  // itself there until the route changes.
-  const [holdPath, setHoldPath] = useState<string | null>(null);
 
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -127,15 +151,16 @@ export function TourProvider({
   const stepRef = useRef<TourStep | null>(null);
   const loading = useRef<Promise<void> | null>(null);
   const writes = useRef<Promise<unknown>>(Promise.resolve());
-  const pending = useRef<{ key: string; cancel: () => void } | null>(null);
-  // Auto-starts that found no anchor, per path visit. They do not retry
-  // until the route changes.
-  const exhausted = useRef(new Set<string>());
+  // The tour that waits for its anchors.
+  const pending = useRef<{ cancel: () => void } | null>(null);
 
-  const pageTour = pageTourFor(pathname, search);
+  const [content, setContent] = useState<TourContent | null>(() => loadedContent);
+  const [Overlay, setOverlay] = useState<OverlayComponent | null>(() => loadedOverlay);
+  const [Card, setCard] = useState<CardComponent | null>(() => loadedCard);
+  const pageTour = content?.pageTourFor(pathname, search);
 
-  // The state is read on first need: the auto-start, the menu, or the end of
-  // a tour. A need before /me answers waits for it.
+  // The state is read on first need: the first-visit card, the menu, or the
+  // end of a tour. A need before /me answers waits for it.
   const [wanted, setWanted] = useState(false);
   const ensureLoaded = useCallback(() => setWanted(true), []);
   const loaded = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
@@ -147,8 +172,27 @@ export function TourProvider({
     loaded.current = { promise, resolve };
   }
 
+  // The text of the tours loads with the first need of the state.
   useEffect(() => {
-    if (!wanted || loading.current || session.status !== 'ready') return;
+    if (!wanted) return;
+    let alive = true;
+    void loadTourContent().then((c) => {
+      if (alive) setContent(c);
+    });
+    void loadTourOverlay().then((o) => {
+      if (alive) setOverlay(() => o);
+    });
+    void loadIntroCard().then((c) => {
+      if (alive) setCard(() => c);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [wanted]);
+
+  useEffect(() => {
+    // The demo keeps the state in the browser, so the read waits for the answer.
+    if (!wanted || !demoKnown || loading.current || session.status !== 'ready') return;
     const done = (where: TourStore, value: ToursState) => {
       storeRef.current = where;
       stateRef.current = value;
@@ -173,13 +217,17 @@ export function TourProvider({
         done('memory', defaultState());
       }
     })();
-  }, [wanted, session.status, session.me, demo]);
+  }, [wanted, session.status, session.me, demo, demoKnown]);
 
-  /** Run once the state is read. */
+  /** Run once the state is read and the text of the tours is loaded. */
   const afterLoad = useCallback(
-    (fn: () => void) => {
+    (fn: (c: TourContent) => void) => {
       ensureLoaded();
-      void loaded.current?.promise.then(fn);
+      // With the text in hand, one step after the state read, as before the
+      // split.
+      const ready = loadedContent;
+      if (ready) void loaded.current?.promise.then(() => fn(ready));
+      else void Promise.all([loaded.current?.promise, loadTourContent()]).then(([, c]) => fn(c));
     },
     [ensureLoaded],
   );
@@ -196,27 +244,18 @@ export function TourProvider({
     }
   }, []);
 
-  const start = useCallback(
-    (tour: Tour, returnFocus: HTMLElement | null) => {
-      pending.current?.cancel();
-      pending.current = null;
-      setRunning({ tour, path: pathRef.current, returnFocus });
-    },
-    [],
-  );
-
   /** Open a tour on purpose. A tour with no anchor on the page says so. */
   const openNow = useCallback(
     (tour: Tour, returnFocus: HTMLElement | null) => {
       const path = pathRef.current;
       setRunning(null);
-      const w = waitForAnchors(tour, timings.manual);
+      const w = waitForAnchors(tour, wait);
       pending.current?.cancel();
-      pending.current = { key: `manual:${tour.id}`, cancel: w.cancel };
+      pending.current = w;
       void w.done.then((ok) => {
         pending.current = null;
         if (pathRef.current !== path) return;
-        if (ok) start(tour, returnFocus);
+        if (ok) setRunning({ tour, path, returnFocus });
         else
           toast({
             message: 'The tour found nothing to show on this page. Try again when the page has loaded.',
@@ -224,39 +263,29 @@ export function TourProvider({
           });
       });
     },
-    [timings.manual, start, toast],
+    [wait, toast],
   );
 
   const startPageTour = useCallback(
     (returnFocus: HTMLElement | null = null) => {
       ensureLoaded();
-      const tour = pageTourFor(pathRef.current, searchRef.current);
-      if (tour) openNow(tour, returnFocus);
+      void loadTourContent().then((c) => {
+        const tour = c.pageTourFor(pathRef.current, searchRef.current);
+        if (tour) openNow(tour, returnFocus);
+      });
     },
     [ensureLoaded, openNow],
   );
 
   // "Tour soc-ai from the start" replays the welcome tour only. The page tours
-  // keep their seen state, and the tours stay off when the operator turned
-  // them off (owner decision 2026-10-22).
+  // keep their seen state (owner decision 2026-10-22).
   const startFromBeginning = useCallback(
     (returnFocus: HTMLElement | null = null) => {
-      afterLoad(() => {
-        openNow(WELCOME_TOUR, returnFocus);
+      afterLoad((c) => {
+        openNow(c.WELCOME_TOUR, returnFocus);
       });
     },
     [afterLoad, openNow],
-  );
-
-  const setOff = useCallback(
-    (off: boolean) => {
-      afterLoad(() => {
-        const cur = stateRef.current ?? defaultState();
-        commit({ ...cur, off });
-        if (!off) setHoldPath(pathRef.current);
-      });
-    },
-    [afterLoad, commit],
   );
 
   const onEnd = useCallback(
@@ -266,13 +295,11 @@ export function TourProvider({
       runningRef.current = null;
       stepRef.current = null;
       if (!cur) return;
-      if (DISMISSED.has(how)) setHoldPath(pathRef.current);
       if (!MARKS_SEEN.has(how)) return;
       // A tour opened from the menu can end before the first read lands.
       afterLoad(() => {
         const base = stateRef.current ?? defaultState();
-        let next = markSeen(base, cur.tour);
-        if (how === 'off') next = { ...next, off: true };
+        const next = markSeen(base, cur.tour);
         if (next !== base) commit(next);
       });
     },
@@ -283,22 +310,51 @@ export function TourProvider({
     stepRef.current = step;
   }, []);
 
+  // The first-visit card: once, in place of the automatic tours. An operator
+  // who turned the tours off in an earlier release does not get it. The state
+  // read waits for the demo answer, so the card opens in its final form.
+  const cardDue =
+    !running &&
+    session.status === 'ready' &&
+    !!state &&
+    !!content &&
+    !state.off &&
+    store !== 'memory' &&
+    sawNothing(state) &&
+    !autoStartBlock();
+
+  // "About soc-ai" in the "?" menu shows the card again, also to an operator
+  // who saw it. The press waits for the state read, so the card has its final
+  // form for the demo.
+  const [asked, setAsked] = useState<{ returnFocus: HTMLElement | null } | null>(null);
+  const showIntroCard = useCallback(
+    (returnFocus: HTMLElement | null = null) => afterLoad(() => setAsked({ returnFocus })),
+    [afterLoad],
+  );
+
+  const closeCard = useCallback(() => {
+    setAsked(null);
+    const base = stateRef.current ?? defaultState();
+    const next = markSeen(base, INTRO_CARD);
+    if (next !== base) commit(next);
+  }, [commit]);
+  // A palette that opened before the card keeps the keyboard. The card shows
+  // when the palette closes. The open card stops the keys of the palette.
+  const showCard = (cardDue || asked !== null) && Card !== null && !shell?.paletteOpen;
+  const openExample = useCallback(() => {
+    closeCard();
+    if (loadedContent) navigate(loadedContent.DEMO_EXAMPLE_PATH);
+  }, [closeCard, navigate]);
+
   // Route changes: a page tour ends and marks nothing. The welcome tour keeps
-  // running while its step is in the shell. A hold lasts until the route
-  // changes; a wait for anchors belongs to its path.
+  // running while its step is in the shell.
   useEffect(() => {
-    exhausted.current.clear();
-    setHoldPath((h) => (h === pathname ? h : null));
     const cur = runningRef.current;
     if (cur && cur.path !== pathname) {
-      const isWelcome = cur.tour.id === WELCOME_TOUR.id;
+      const isWelcome = cur.tour.id === WELCOME_TOUR_ID;
       const scope = stepRef.current?.scope ?? (isWelcome ? 'shell' : 'page');
       if (!isWelcome || scope === 'page') onEnd('interrupted');
       else setRunning({ ...cur, path: pathname });
-    }
-    if (pending.current && !pending.current.key.endsWith(`@${pathname}`) && !pending.current.key.startsWith('manual:')) {
-      pending.current.cancel();
-      pending.current = null;
     }
   }, [pathname, onEnd]);
 
@@ -313,40 +369,11 @@ export function TourProvider({
     return () => popModal();
   }, [isRunning, pushModal, popModal]);
 
-  // The auto-start.
-  const modalOpen = shell?.modalOpen ?? false;
+  // The first-visit card needs the state. An automated browser reads nothing
+  // until it opens the menu.
   useEffect(() => {
-    if (running || modalOpen || session.status !== 'ready') return;
-    if (autoStartBlock()) return;
-    if (!state) {
-      ensureLoaded();
-      return;
-    }
-    if (state.off || store === 'memory' || holdPath === pathname) return;
-    const candidate = isPending(state, WELCOME_TOUR)
-      ? WELCOME_TOUR
-      : pageTour && isPending(state, pageTour)
-        ? pageTour
-        : null;
-    if (!candidate) return;
-    const key = `${candidate.id}@${pathname}`;
-    if (exhausted.current.has(key) || pending.current?.key === key) return;
-    pending.current?.cancel();
-    const w = waitForAnchors(candidate, timings.auto);
-    pending.current = { key, cancel: w.cancel };
-    void w.done.then((ok) => {
-      if (pending.current?.key !== key) return;
-      pending.current = null;
-      if (!ok) {
-        exhausted.current.add(key);
-        return;
-      }
-      const s = stateRef.current;
-      if (runningRef.current || pathRef.current !== pathname || !s || s.off || !isPending(s, candidate)) return;
-      if (autoStartBlock()) return;
-      start(candidate, null);
-    });
-  }, [running, modalOpen, session.status, state, store, holdPath, pathname, pageTour, ensureLoaded, timings.auto, start]);
+    if (session.status === 'ready' && !autoStartBlock()) ensureLoaded();
+  }, [session.status, ensureLoaded]);
 
   // A wait still running when the provider unmounts.
   useEffect(() => () => pending.current?.cancel(), []);
@@ -360,16 +387,17 @@ export function TourProvider({
       ensureLoaded,
       startPageTour,
       startFromBeginning,
-      setOff,
+      showIntroCard,
     }),
-    [state, store, running, pageTour, ensureLoaded, startPageTour, startFromBeginning, setOff],
+    [state, store, running, pageTour, ensureLoaded, startPageTour, startFromBeginning, showIntroCard],
   );
 
   return (
     <Ctx.Provider value={value}>
       {children}
-      {running && (
-        <TourOverlay
+      {showCard && <Card demo={demo} onExample={openExample} onClose={closeCard} returnFocus={asked?.returnFocus} />}
+      {running && Overlay && (
+        <Overlay
           key={`${running.tour.id}`}
           tour={running.tour}
           onEnd={onEnd}

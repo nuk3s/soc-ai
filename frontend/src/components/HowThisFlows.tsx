@@ -1,8 +1,9 @@
-import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 
 import { cn } from '../lib/cn';
+import { useOverflowsX } from '../lib/useOverflowsX';
 import {
   DEFINE_ALERT,
   DEFINE_ANALYTIC,
@@ -13,6 +14,7 @@ import {
   DEFINE_INVESTIGATION,
   DEFINE_LEAD,
   DEFINE_NEEDS_YOU,
+  DEFINE_RULE_HOLD,
   DEFINE_TWO_VERBS,
   DEFINE_VERDICT,
   OVERVIEW_FLOW,
@@ -70,7 +72,9 @@ export const FLOW_ALT =
   'decide once on a campaign, and soc-ai writes the action to Security Onion.';
 
 /** The sentences under the chart: the flow in one line, then one definition
- *  for each box in the order the chart reads, then the two verbs. */
+ *  for each box in the order the chart reads, then the two verbs. The rules
+ *  line follows Needs you, because the rules are a part of that box. It
+ *  defines the hold and the two groups of evidence (review F3). */
 export const FLOW_SENTENCES = [
   OVERVIEW_FLOW,
   DEFINE_ANALYTIC,
@@ -83,6 +87,7 @@ export const FLOW_SENTENCES = [
   DEFINE_CAMPAIGN,
   DEFINE_CAMPAIGN_DECISION,
   DEFINE_NEEDS_YOU,
+  DEFINE_RULE_HOLD,
   DEFINE_TWO_VERBS,
 ] as const;
 
@@ -191,23 +196,6 @@ export function ShellFlowDrawer() {
 
 /** The sentence above the chart when the box is narrower than the chart. */
 export const FLOW_SCROLL_HINT = 'The chart is wider than the window. Scroll it sideways.';
-
-/** True when the box is narrower than its content. It reads again when the
- *  box changes size and when the chart loads. */
-function useOverflowsX(ref: RefObject<HTMLElement | null>, deps: unknown): boolean {
-  const [over, setOver] = useState(false);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const read = () => setOver(el.scrollWidth > el.clientWidth + 1);
-    read();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(read);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [ref, deps]);
-  return over;
-}
 
 export function HowThisFlowsDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const svg = useFlowChart();

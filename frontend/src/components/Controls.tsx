@@ -2,6 +2,7 @@ import { ChevronDown } from 'lucide-react';
 import { useState } from 'react';
 import type { InputHTMLAttributes } from 'react';
 import { cn } from '../lib/cn';
+import { PressError } from './PressError';
 
 // ---- Toggle (interactive pill) ---------------------------------------------
 interface ToggleProps {
@@ -148,9 +149,7 @@ export function NumberField({ value, bounds, onChange, label }: NumberFieldProps
         {bounds && <span className="font-mono text-micro text-faint">{bounds}</span>}
       </div>
       {error && (
-        <span role="alert" className="max-w-[240px] text-right text-micro text-danger">
-          {error}
-        </span>
+        <PressError as="span" alert text={error} className="max-w-[240px] text-right text-micro text-danger" />
       )}
     </div>
   );

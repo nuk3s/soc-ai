@@ -6,7 +6,7 @@
 // the tour of the tab on screen.
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
@@ -19,16 +19,14 @@ import { getMe, getMyTours, putMyTours } from '../lib/api';
 import { ToastProvider } from '../lib/toast';
 import { SessionProvider } from '../shell/Session';
 import { ShellProvider } from '../shell/ShellContext';
+import type { WaitOptions } from './anchors';
 import { HUNTS_TAB_ANALYTICS_TOUR, HUNTS_TAB_HUNTS_TOUR, HUNTS_TOUR, WELCOME_TOUR } from './content';
 import { HelpMenu } from './HelpMenu';
 import { allowTourAutoStartInTests, resetTourAutoStartForTests } from './testing';
-import { type TourTimings, TourProvider } from './TourProvider';
+import { TourProvider, preloadTours } from './TourProvider';
 import type { ToursState } from './types';
 
-const FAST: TourTimings = {
-  auto: { pollMs: 5, settleMs: 0, maxMs: 60 },
-  manual: { pollMs: 5, settleMs: 0, maxMs: 60 },
-};
+const FAST: WaitOptions = { pollMs: 5, settleMs: 0, maxMs: 60 };
 
 /** The anchors of the Hunt Console: the header on each tab, and the panel of
  *  the tab in the address. */
@@ -55,7 +53,7 @@ function mount(path: string) {
       <ShellProvider>
         <ToastProvider>
           <SessionProvider>
-            <TourProvider timings={FAST}>
+            <TourProvider wait={FAST}>
               <HelpMenu />
               <Routes>
                 <Route path="/hunts" element={<HuntConsole />} />
@@ -98,6 +96,10 @@ async function finish(): Promise<number> {
   return shown;
 }
 
+// The text and the overlay of the tours load on first need (review 1, C4).
+// The tests load them once, so a tour shows in the same tick as before.
+beforeAll(() => preloadTours());
+
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
@@ -111,51 +113,31 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+/** Open the tour of the page from the "?" menu, the one way to open it. */
+async function openPageTour() {
+  fireEvent.click(screen.getByRole('button', { name: 'Help' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: /Tour this page/ }));
+  await settle();
+}
+
 describe('the tour of a tab', () => {
-  beforeEach(() => allowTourAutoStartInTests());
-
-  it('starts the tour of the tab in the address and shows each of its steps', async () => {
-    vi.mocked(getMyTours).mockResolvedValue({
-      off: false,
-      seen: { welcome: WELCOME_TOUR.version, hunts: HUNTS_TOUR.version },
-    });
-    mount('/hunts?tab=hunts');
-    await settle();
-    expect(cardTitle()).toBe(HUNTS_TAB_HUNTS_TOUR.steps[0].title);
-    expect(await finish()).toBe(HUNTS_TAB_HUNTS_TOUR.steps.length);
-    expect(lastPut().seen['hunts-tab-hunts']).toBe(HUNTS_TAB_HUNTS_TOUR.version);
-  });
-
-  it('shows each step of the tour of the plain address on the Leads tab', async () => {
+  beforeEach(() => {
+    allowTourAutoStartInTests();
     vi.mocked(getMyTours).mockResolvedValue({ off: false, seen: { welcome: WELCOME_TOUR.version } });
-    mount('/hunts');
-    await settle();
-    expect(cardTitle()).toBe(HUNTS_TOUR.steps[0].title);
-    expect(await finish()).toBe(HUNTS_TOUR.steps.length);
-    expect(lastPut().seen.hunts).toBe(HUNTS_TOUR.version);
   });
 
-  it('opens the tour of the tab on screen from the "?" menu', async () => {
-    vi.mocked(getMyTours).mockResolvedValue({ off: true, seen: {} });
-    mount('/hunts?tab=analytics');
+  it.each([
+    ['/hunts', HUNTS_TOUR],
+    ['/hunts?tab=hunts', HUNTS_TAB_HUNTS_TOUR],
+    ['/hunts?tab=analytics', HUNTS_TAB_ANALYTICS_TOUR],
+  ] as const)('opens the tour of %s and shows each of its steps', async (path, tour) => {
+    mount(path);
     await settle();
+    // No tour starts by itself on the first visit to a tab.
     expect(card()).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Help' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: /Tour this page/ }));
-    await settle();
-    expect(cardTitle()).toBe(HUNTS_TAB_ANALYTICS_TOUR.steps[0].title);
-    expect(await finish()).toBe(HUNTS_TAB_ANALYTICS_TOUR.steps.length);
-  });
-
-  // NEGATIVE CONTROL. A tour that the analyst saw does not start again on
-  // its tab.
-  it('starts no tour on a tab whose tour the analyst saw', async () => {
-    vi.mocked(getMyTours).mockResolvedValue({
-      off: false,
-      seen: { welcome: WELCOME_TOUR.version, 'hunts-tab-analytics': HUNTS_TAB_ANALYTICS_TOUR.version },
-    });
-    mount('/hunts?tab=analytics');
-    await settle();
-    expect(card()).toBeNull();
+    await openPageTour();
+    expect(cardTitle()).toBe(tour.steps[0].title);
+    expect(await finish()).toBe(tour.steps.length);
+    expect(lastPut().seen[tour.id]).toBe(tour.version);
   });
 });

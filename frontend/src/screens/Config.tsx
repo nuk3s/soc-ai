@@ -31,6 +31,7 @@ import { AUDIT_VERIFY_DAYS, ApiError, isRequestTimeout } from '../lib/api';
 import type { BatteryRecommendation, ModelBatteryStatus } from '../lib/api';
 import type { IdentifierKind, InternalIdentifiers, ModelFitness, RagReembedResult } from '../lib/api';
 import { demoBlocked, useDemo } from '../lib/demo';
+import { adminRead } from '../lib/adminRead';
 import { plural } from '../lib/plural';
 import { SHOWN_ERRORS, sweepErrorList } from '../lib/sweepErrors';
 import { useAsync } from '../lib/useAsync';
@@ -50,6 +51,7 @@ import {
 } from '../lib/configLayout';
 import { utcTimesInText } from '../lib/timeRange';
 import { pageScrollKey, usePageScroll } from '../lib/pageScroll';
+import { PressError } from '../components/PressError';
 
 /** Nearest scrollable ancestor (the AppShell's overflow-y-auto content pane). */
 function scrollContainerOf(el: HTMLElement): HTMLElement | null {
@@ -623,11 +625,11 @@ export function Config() {
   // dead-click shape this file was already careful about, just inverted.
   const toggleAdvanced = (key: string, currentlyCollapsed: boolean) =>
     setCollapsed((c) => ({ ...c, [key]: !currentlyCollapsed }));
-  const { data, loading, error } = useAsync(getConfig, [nonce]);
+  const { data, loading, error } = useAsync(() => adminRead(getConfig), [nonce]);
 
   // Fetch users in sync with nonce
   useEffect(() => {
-    listUsers()
+    adminRead(listUsers)
       .then((r) => setUsers(r.users))
       .catch((e: unknown) => setUserError(e instanceof Error ? e.message : 'The user list did not load.'));
   }, [nonce]);
@@ -636,7 +638,7 @@ export function Config() {
     let active = true;
     setDangerLoading(true);
     setDangerError('');
-    listDangerSettings()
+    adminRead(listDangerSettings)
       .then((r) => { if (active) setDangerSettings(r); })
       .catch(() => { if (active) setDangerError('The connection settings are not available. Only an admin can read them.'); })
       .finally(() => { if (active) setDangerLoading(false); });
@@ -649,7 +651,7 @@ export function Config() {
   const [gatewayModels, setGatewayModels] = useState<string[]>([]);
   useEffect(() => {
     let active = true;
-    getGatewayModels()
+    adminRead(getGatewayModels)
       .then((r) => { if (active && r.ok) setGatewayModels(r.models); })
       .catch(() => {});
     return () => { active = false; };
@@ -981,7 +983,7 @@ export function Config() {
   const [scanning, setScanning] = useState(false);
   useEffect(() => {
     let active = true;
-    getInternalIdentifiers()
+    adminRead(getInternalIdentifiers)
       .then((r) => { if (active) { setIdents(r); setIdentError(''); } })
       .catch((e: unknown) => { if (active) setIdentError(e instanceof Error ? e.message : 'The identifier list did not load.'); });
     return () => { active = false; };
@@ -2045,7 +2047,7 @@ export function Config() {
         </div>
       )}
 
-      {identError && <div className="mb-2 text-meta text-danger">{identError}</div>}
+      {identError && <PressError text={identError} className="mb-2 text-meta text-danger" />}
 
       {idents == null && !identError ? (
         <LoadingState label="Loading internal identifiers" />
@@ -2134,7 +2136,7 @@ export function Config() {
             {reembedResult.failed > 0 && ' · Check the embeddings model and Diagnostics.'}
           </div>
         )}
-        {reembedError && <div className="mt-2 text-meta text-danger">{reembedError}</div>}
+        {reembedError && <PressError text={reembedError} className="mt-2 text-meta text-danger" />}
       </div>
     </div>
   );
@@ -2413,13 +2415,15 @@ export function Config() {
             const isMe = !!me?.signed_in && me.username === u.username;
             return (
               <div key={u.id} className="border-b border-border-faint px-4 py-3">
-              <div className="flex items-center gap-3">
-                <div className="flex-1 min-w-0">
-                  <div className="text-body font-semibold">
+              {/* The controls take a line of their own when the row has no room
+                  for them beside 220 px of text. */}
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                <div className="min-w-0 flex-1 basis-[220px]">
+                  <div className="break-words text-body font-semibold">
                     {u.username}
                     {isMe && <span className="ml-1.5 text-micro font-normal text-faint">(you)</span>}
                   </div>
-                  <div className="mt-0.5 flex items-center gap-2 text-meta text-faint">
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-faint">
                     <RoleChip role={u.role} />
                     <span
                       className="rounded-chip px-1.5 py-0.5 text-micro font-semibold"
@@ -2437,7 +2441,7 @@ export function Config() {
                     <div className="mt-0.5 break-words text-micro italic text-faint">{u.status}</div>
                   )}
                 </div>
-                <div className="flex items-center gap-2 flex-none">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <select
                     value={u.role}
                     aria-label={`Role of ${u.username}`}
@@ -2562,7 +2566,7 @@ export function Config() {
           </Button>
         </div>
         {userError && (
-          <div className="mt-1.5 text-meta text-danger">{userError}</div>
+          <PressError text={userError} className="mt-1.5 text-meta text-danger" />
         )}
         {/* Mounted only while open: the dialog reads the shell context,
             and the Settings page renders in tests without the shell. */}
@@ -2647,7 +2651,7 @@ export function Config() {
                 className="w-[260px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent"
               />
               {tokenNameError && (
-                <span role="alert" className="text-micro text-danger">{tokenNameError}</span>
+                <PressError as="span" alert text={tokenNameError} className="text-micro text-danger" />
               )}
             </div>
             <Button

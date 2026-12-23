@@ -8,6 +8,7 @@ import { Link } from 'react-router-dom';
 import { Panel, PanelHeader } from '../components/Panel';
 import { ErrorState } from '../components/States';
 import {
+  type BacktestRunList,
   type Health,
   type HealthComponent,
   cancelBacktest,
@@ -18,9 +19,11 @@ import {
   startBacktest,
 } from '../lib/api';
 import { verdictLabel, verdictMeta } from '../lib/labels';
-import { absTime } from '../lib/timeRange';
+import { absTime, utcStamp } from '../lib/timeRange';
 import { UtcTime } from '../components/UtcTime';
 import { useAsync } from '../lib/useAsync';
+import { usePageWindow } from '../lib/usePageWindow';
+import { TimeRangeFilter } from '../components/TimeRangeFilter';
 import type {
   Backtest as BacktestData,
   BacktestConfusion,
@@ -32,6 +35,8 @@ import type {
 import { RelTime } from '../components/RelTime';
 import { pageFrame } from '../components/ui/PageFrame';
 import { usePageScroll } from '../lib/pageScroll';
+import { TimeText } from '../components/TimeText';
+import { PressError } from '../components/PressError';
 
 // ---------------------------------------------------------------------------
 // Backtest — "prove it on my last N days". Point soc-ai at a historical window
@@ -193,7 +198,10 @@ export function Backtest() {
     }
   }, [confirming]);
   // The stored runs. Read again when a run starts or ends (R5-I10).
-  const runs = useAsync(() => getBacktestRuns(RUNS_READ), [reloadKey, running]);
+  // The time filter of the list of runs: every age by default (bulk plan,
+  // decision 45). The window lives in the address.
+  const page = usePageWindow('all', { allTime: true });
+  const runs = useAsync(() => getBacktestRuns(RUNS_READ, page.query()), [reloadKey, running, page.window.key]);
   // An older run the operator opened from the list. Null shows the latest.
   const [viewId, setViewId] = useState<string | null>(null);
   const viewed = useAsync<BacktestData | null>(
@@ -252,6 +260,17 @@ export function Backtest() {
       data.status === 'error' ||
       data.status === 'cancelled');
 
+  // The report on screen is the newest backtest. Under a window, the list
+  // of the window can leave it out: the page then states so above it.
+  const outsideWindow =
+    page.range !== 'all' &&
+    !viewing &&
+    !running &&
+    storedRun &&
+    !!data?.backtest_id &&
+    !!runs.data &&
+    !runs.data.runs.some((r) => r.backtest_id === data.backtest_id);
+
   const launch = () => {
     if (starting || running || blocked) return;
     setConfirming(false);
@@ -288,7 +307,10 @@ export function Backtest() {
         // Line 2 states a fact: the count of the stored backtests and the
         // time of the newest. The explainer is in the fold at the end of the
         // page (walk 4, 2026-12-07, shell-y8).
-        sentence={backtestsSentence(runs.data?.runs ?? null)}
+        sentence={backtestsSentence(runs.data?.runs ?? null, {
+          total: runsTotal(runs.data),
+          windowWords: page.range === 'all' ? null : page.window.label,
+        })}
       />
 
       {/* run form */}
@@ -392,7 +414,7 @@ export function Backtest() {
             'soc-ai samples only the alerts that your analysts closed.',
           ].join(' ')}
         </div>
-        {startError && <div className="mt-2 text-meta text-danger">{startError}</div>}
+        {startError && <PressError text={startError} className="mt-2 text-meta text-danger" />}
         </div>
       </Panel>
 
@@ -475,6 +497,14 @@ export function Backtest() {
       )}
 
       {/* the stored runs, when there is more than the one on screen */}
+      <div data-testid="backtest-window" className="mb-2 flex flex-wrap items-center gap-2">
+        <TimeRangeFilter {...page.filterProps} />
+        <span className="text-meta text-faint">
+          {page.range === 'all'
+            ? 'The list holds the backtests of every age.'
+            : `The list holds the backtests of the ${page.window.label}.`}
+        </span>
+      </div>
       {runs.data && runs.data.runs.length > 1 && (
         <PastRuns
           runs={runs.data.runs}
@@ -483,17 +513,26 @@ export function Backtest() {
         />
       )}
 
+      {/* The report of the newest backtest under a window that does not hold
+          it. The header said that the window holds no backtest, and the
+          report stayed with no word on its time (dogfood 2026-12-15). */}
+      {outsideWindow && (
+        <div data-testid="backtest-outside-window" className="mb-4 text-meta text-text-2">
+          <TimeText text={`The report below is outside the window. It is the newest backtest, from ${utcStamp(data?.finished_at)}.`} />
+        </div>
+      )}
+
       {/* results / errors / empty */}
       {viewing ? (
         <div data-testid="backtest-viewed">
           <div className="mb-4 flex flex-wrap items-center gap-2.5 text-meta text-text-2">
             <span className="flex-1">
-              This is an earlier run.{' '}
-              {viewed.data?.finished_at
+              This is an earlier backtest.{' '}
+              <TimeText text={viewed.data?.finished_at
                 ? `It finished at ${absTime(viewed.data.finished_at)}.`
-                : ''}
+                : ''} />
             </span>
-            <Button onClick={() => setViewId(null)}>Show the latest run</Button>
+            <Button onClick={() => setViewId(null)}>Show the latest backtest</Button>
           </div>
           {viewed.error ? (
             <ErrorState error={viewed.error} onRetry={viewed.refetch} />
@@ -569,14 +608,34 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 const RUNS_READ = 20;
 
 /** Line 2 of the header: the count of the stored backtests. The read holds
- *  the newest 20 at most. The time of the newest is in the report line and
- *  in Past runs, so the header does not state it a third time. Before a read
- *  that succeeded, the line names the page. */
-export function backtestsSentence(runs: BacktestRunSummary[] | null): string {
+ *  the newest 20 at most, and `total` is the count of the server with no
+ *  limit. The time of the newest is in the report line and in Past runs, so
+ *  the header does not state it a third time. Before a read that succeeded,
+ *  the line names the page.
+ *
+ *  `windowWords` is the window of the list, "last 24 hours", or none for a
+ *  list at any age. The sentence then states that window. A window with no
+ *  backtest read "No backtest yet." above the report of a stored backtest
+ *  (review of lane D, finding 8). */
+export function backtestsSentence(
+  runs: BacktestRunSummary[] | null,
+  opts: { total?: number | null; windowWords?: string | null } = {},
+): string {
   if (!runs) return 'soc-ai compares its verdicts with the verdicts of your analysts.';
-  if (runs.length === 0) return 'No backtest yet.';
-  if (runs.length >= RUNS_READ) return `${RUNS_READ} or more stored backtests.`;
-  return `${runs.length} stored backtest${runs.length === 1 ? '' : 's'}.`;
+  const total = typeof opts.total === 'number' ? opts.total : null;
+  const n = total ?? runs.length;
+  const within = opts.windowWords ? ` in the ${opts.windowWords}` : '';
+  if (n === 0) return within ? `No backtest${within}.` : 'No backtest yet.';
+  const count = total === null && runs.length >= RUNS_READ ? `${RUNS_READ} or more` : n.toLocaleString('en-US');
+  const noun = n === 1 ? 'backtest' : 'backtests';
+  return within ? `${count} ${noun}${within}.` : `${count} stored ${noun}.`;
+}
+
+/** The count of the server with no limit, `total` of GET /backtests. An older
+ *  server sends none. */
+function runsTotal(data: BacktestRunList | null | undefined): number | null {
+  const total = data?.total;
+  return typeof total === 'number' ? total : null;
 }
 
 /** The stored runs, newest first (R5-I10). Each row opens its report. */
@@ -591,7 +650,7 @@ function PastRuns({
 }) {
   return (
     <Panel className="mb-6">
-      <PanelHeader title="Past runs" count={runs.length} />
+      <PanelHeader title="Past backtests" count={runs.length} />
       <ul data-testid="backtest-runs" data-tour="backtest-runs" className="max-h-[260px] overflow-y-auto">
         {runs.map((r) => {
           const shown = r.backtest_id === shownId;
@@ -703,9 +762,7 @@ function CancelControl({
         </Button>
       )}
       {error && (
-        <div role="alert" className="mt-1.5 text-meta text-danger">
-          {error}
-        </div>
+        <PressError alert text={error} className="mt-1.5 text-meta text-danger" />
       )}
     </div>
   );

@@ -3,6 +3,7 @@ import { useState, type ReactNode } from 'react';
 import { cn } from '../lib/cn';
 import { SkeletonBar } from './States';
 import { Button } from './ui/Button';
+import { PressError } from './PressError';
 
 /**
  * The list layer's one toolbar.
@@ -74,6 +75,21 @@ export interface ListToolbarSelection {
   /** Drop just the off-page ids. Without it the marker is read-only. */
   onClearOffPage?: () => void;
   actions?: ReactNode;
+  /** "Select all that match the filter" (the bulk plan, 2026-12). The strip
+   *  offers it when every visible row is selected and more records match.
+   *  `total` is the count of the server for the filter of the page. */
+  matching?: ListToolbarMatching;
+}
+
+export interface ListToolbarMatching {
+  total: number;
+  /** True after the press: the selection is every record that matches. */
+  active: boolean;
+  /** Whether every visible row is selected. The offer shows only then. */
+  allVisibleSelected: boolean;
+  onSelectAll: () => void;
+  /** "investigations", "items". The default is "items". */
+  noun?: string;
 }
 
 export interface ListToolbarProps {
@@ -148,7 +164,11 @@ export function filterChipCountClass(active: boolean): string {
   return cn('font-mono text-micro tabular-nums', active ? 'text-text-2' : 'text-faint');
 }
 
-function Chip({
+/** The one toggle chip of a filter row. A page that filters in place, with
+ *  no change of the address, uses it: the reason chips of the rules on Needs
+ *  you, for example. A chip that changes the address is a `Link` with
+ *  `filterChipClass`. */
+export function FilterChip({
   label,
   count,
   active,
@@ -157,6 +177,7 @@ function Chip({
   title,
   onDelete,
   deleteLabel,
+  testId,
 }: {
   label: string;
   count?: number | string | null;
@@ -166,11 +187,13 @@ function Chip({
   title?: string;
   onDelete?: () => void;
   deleteLabel?: string;
+  testId?: string;
 }) {
   return (
     <span className="group/chip relative flex items-center">
       <button
         type="button"
+        data-testid={testId}
         aria-pressed={active}
         title={title}
         onClick={onClick}
@@ -313,7 +336,7 @@ export function ListToolbar({
             {presetsLabel}
           </span>
           {presets?.map((p) => (
-            <Chip
+            <FilterChip
               key={p.id}
               label={p.label}
               count={p.count}
@@ -334,7 +357,7 @@ export function ListToolbar({
                 onCancel={() => setPendingDelete(null)}
               />
             ) : (
-              <Chip
+              <FilterChip
                 key={v.id}
                 label={v.name}
                 active={activeViewId === v.id}
@@ -407,9 +430,7 @@ export function ListToolbar({
             </>
           )}
           {viewError && (
-            <span role="alert" className="text-meta text-danger">
-              {viewError}
-            </span>
+            <PressError as="span" alert text={viewError} className="text-meta text-danger" />
           )}
           {viewsTrailing && (
             <>
@@ -429,7 +450,7 @@ export function ListToolbar({
       {!(collapseEmptyFacets && !search && children == null && trailing == null) && (
       <div className="mb-2.5 flex min-h-[37px] flex-wrap items-center gap-2">
         {search && (
-          <span className="relative flex items-center">
+          <span className="relative flex min-w-0 max-w-full items-center">
             <Search size={13} className="pointer-events-none absolute left-[9px] text-faint" />
             <input
               type="search"
@@ -469,7 +490,9 @@ export function ListToolbar({
           filters their place. It lies over the column head row of the list in
           a holder of no height: the first tick moved every row down 64 px, so
           the next checkbox was not under the pointer (review 2026-12-06,
-          triage-x5). */}
+          triage-x5). A list with bulk verbs passes no selection here: its
+          selection goes to the one bar at the bottom of the window
+          (components/SelectionBar, bulk-chat round 2). */}
       {selecting && selection && (
         <div data-testid="list-toolbar-selection-holder" className="relative z-20 h-0">
           <SelectionStrip selection={selection} overlay className={selectionClassName} />
@@ -510,34 +533,68 @@ export function SelectionStrip({
         className,
       )}
     >
-      <span className="text-body text-dim">
-        {selection.summary ?? (
-          <>
-            <span className="font-mono text-accent">{selection.count}</span>{' '}
-            {selection.noun ?? 'selected'}
-          </>
-        )}
-      </span>
-      {/* Selection outlives a filter change on purpose — but silently, it is
-          a trap: the operator submits ids nothing on screen shows. Say so,
-          and offer the narrower exit than "Clear". */}
-      {!!selection.offPageCount && (
-        <button
-          type="button"
-          onClick={selection.onClearOffPage}
-          disabled={!selection.onClearOffPage}
-          title="These were selected under a different filter or on another page. They are still included in a bulk action."
-          className="flex items-center gap-1.5 rounded-chip border border-warn/40 bg-warn/10 px-2 py-0.5 text-meta font-semibold text-warn enabled:hover:border-warn"
-        >
-          <EyeOff size={11} className="flex-none" />
-          {selection.offPageCount} not on this page
-          {selection.onClearOffPage && <X size={11} className="flex-none" />}
-        </button>
-      )}
+      <SelectionSummary selection={selection} />
       {selection.actions}
       <Button variant="quiet" onClick={selection.onClear}>
         Clear
       </Button>
     </div>
+  );
+}
+
+/** The count of a selection, "Select all N that match the filter" and the
+ *  marker of the selected rows that the page does not show. The strip of a
+ *  list and the bulk bar at the bottom of the window state them with these
+ *  words. `countClassName` adds classes to the count alone: the bulk bar
+ *  hangs the count into the column of the row boxes with it. */
+export function SelectionSummary({
+  selection,
+  countClassName = '',
+}: {
+  selection: Omit<ListToolbarSelection, 'actions'>;
+  countClassName?: string;
+}) {
+  return (
+    <>
+      <span className={`text-body text-dim ${countClassName}`.trim()}>
+        {selection.matching?.active ? (
+          <>
+            All <span className="font-mono text-accent">{selection.matching.total.toLocaleString('en-US')}</span>{' '}
+            {selection.matching.noun ?? 'items'} that match the filter are selected.
+          </>
+          ) : (
+            selection.summary ?? (
+              <>
+                <span className="font-mono text-accent">{selection.count}</span>{' '}
+                {selection.noun ?? 'selected'}
+              </>
+            )
+          )}
+        </span>
+        {selection.matching &&
+          !selection.matching.active &&
+          selection.matching.allVisibleSelected &&
+          selection.matching.total > selection.count && (
+            <Button variant="quiet" data-testid="select-all-matching" onClick={selection.matching.onSelectAll}>
+              Select all {selection.matching.total.toLocaleString('en-US')} that match the filter
+            </Button>
+          )}
+        {/* Selection outlives a filter change on purpose — but silently, it is
+            a trap: the operator submits ids nothing on screen shows. Say so,
+            and offer the narrower exit than "Clear". */}
+        {!!selection.offPageCount && (
+          <button
+            type="button"
+            onClick={selection.onClearOffPage}
+            disabled={!selection.onClearOffPage}
+            title="These were selected under a different filter or on another page. They are still included in a bulk action."
+            className="flex items-center gap-1.5 rounded-chip border border-warn/40 bg-warn/10 px-2 py-0.5 text-meta font-semibold text-warn enabled:hover:border-warn"
+          >
+            <EyeOff size={11} className="flex-none" />
+            {selection.offPageCount} not on this page
+            {selection.onClearOffPage && <X size={11} className="flex-none" />}
+          </button>
+        )}
+    </>
   );
 }

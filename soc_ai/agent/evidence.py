@@ -517,6 +517,30 @@ def _targeted_result_has_data(result: Any) -> bool:
     return any(v for k, v in result.items() if k not in _NON_EVIDENCE_RESULT_KEYS)
 
 
+# The mark of a tool call that soc-ai refused before the tool ran: the keys and
+# the reasons of :func:`soc_ai.agent.orchestrator.refused_call_result`.
+REFUSED_ERROR = "refused"
+REFUSED_REASONS: frozenset[str] = frozenset({"write_not_allowed", "unknown_tool", "bad_arguments"})
+_REFUSED_KEYS: frozenset[str] = frozenset({"error", "refused", "reason", "message"})
+
+
+def is_refused_call(result: Any) -> bool:
+    """Whether ``result`` is the record of a tool call that soc-ai refused.
+
+    The whole record is the mark: exactly its four keys, the fixed error and a
+    reason of the fixed list. ``t_get_event_raw`` returns the fields of a grid
+    document at the top level, so a document with its own field ``refused``
+    read as a refused call and left the evidence of the hunt (pv-backend-5).
+    """
+    return (
+        isinstance(result, dict)
+        and result.keys() == _REFUSED_KEYS
+        and result["error"] == REFUSED_ERROR
+        and result["refused"] is True
+        and result["reason"] in tuple(REFUSED_REASONS)
+    )
+
+
 def tool_return_is_evidence(tool_name: Any, content: Any) -> bool:
     """Whether one tool RETURN counts as gathered evidence.
 

@@ -89,6 +89,30 @@ export const DEFINE_NEEDS_YOU =
   'with open false positives and the alert groups with no verdict. The top bar, the sidebar ' +
   'and the Needs you page state the same number.';
 
+/** The two groups of an open false positive of a rule, and the hold. The
+ *  words had no help in the console: the guide alone defined them (review
+ *  F3). The sentences follow docs/WEBUI_GUIDE.md, "Rule decisions". */
+export const EVIDENCE_CHECKED =
+  'Checked evidence means that the evidence guards passed. soc-ai holds the acknowledge for ' +
+  'another reason. The alert is high or critical, or a malware or exploit alert, or the ' +
+  'automatic acknowledge failed or was off.';
+
+export const EVIDENCE_WEAK =
+  'Weak evidence means that an evidence guard held the acknowledge. For example, the confidence ' +
+  'is under the threshold, the verdict cites no evidence, or the Oracle disagreed.';
+
+export const HOLDS_ACKNOWLEDGE =
+  'soc-ai holds the acknowledge. It writes no acknowledge to Security Onion until you decide on ' +
+  'the rule.';
+
+/** The two groups in one hover text, for a line that names both. */
+export const EVIDENCE_GROUPS = `${EVIDENCE_CHECKED} ${EVIDENCE_WEAK}`;
+
+/** The line of the rules under the chart of How this flows. */
+export const DEFINE_RULE_HOLD =
+  'A rule with open false positives waits in Needs you for one decision. ' +
+  `${HOLDS_ACKNOWLEDGE} ${EVIDENCE_CHECKED} ${EVIDENCE_WEAK}`;
+
 export const DEFINE_TWO_VERBS =
   '"Hunt this lead" starts the hunt of a lead now. "Open an investigation" is the control on ' +
   'a finding with no investigation, and the press also writes an observation.';
@@ -782,6 +806,10 @@ export const GROUP_HUNTING = 'Shadow hits, leads and hunts. The Hunts page holds
  *  opposite. */
 export const PILL_HUNT_QUEUED =
   "The lead's hunt starts within a minute. Nothing waits on you yet.";
+
+/** The same pill in the public demo, which starts no hunt. */
+export const PILL_HUNT_QUEUED_DEMO =
+  'The lead waits on auto-hunt. The demo starts no hunt. Nothing waits on you yet.';
 
 /** The sentence the leads legend gains while auto-hunt is on. Without it the
  *  four state words read as four things an analyst must do. */

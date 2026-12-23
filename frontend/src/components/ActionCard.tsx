@@ -10,9 +10,12 @@ import type { ActionTag, CaseLink, RecommendedAction } from '../lib/types';
 import type { InvestigationRuleDecision } from '../lib/api';
 import { DECIDE_ON_RULE, OPEN_RULE_DECISION, ruleOpenWords, ruleReceiptWords } from '../lib/ruleDecision';
 import { NO_UNDO } from '../lib/writeWords';
+import { DEMO_ACTION_NOTE, DEMO_DISMISS_NOTE, DEMO_ESCALATE_RESULT, useDemo } from '../lib/demo';
 import { RULE_ICON } from './rule/RuleRowFacts';
 import { Button } from './ui/Button';
 import { Receipt } from './ui/Receipt';
+import { TimeText } from './TimeText';
+import { PressError } from './PressError';
 
 // ---------------------------------------------------------------------------
 // One recommended action, from the recommendation to the record.
@@ -299,9 +302,9 @@ export function CasesLine({
 /** The ack scope while the server counts, and when it could not count. The
  *  server answers the same words as `_ACK_GROUP_UNREAD` when the grid did not
  *  answer the group read (soc_ai/api/webui/routes_actions.py). */
-export const ACK_COUNTING = 'soc-ai is counting the alerts this ack covers.';
+export const ACK_COUNTING = 'soc-ai is counting the alerts this acknowledge covers.';
 export const ACK_COUNT_FAILED =
-  'soc-ai could not count the alerts. The ack covers the unacknowledged alerts of this rule from the last 7 days. If the grid does not answer again, the ack covers this alert only.';
+  'soc-ai could not count the alerts. The acknowledge covers the unacknowledged alerts of this rule from the last 7 days. If the grid does not answer again, the acknowledge covers this alert only.';
 
 /** "2026-10-19 03:12 UTC": the date, clock time and zone of an ISO instant,
  *  or null when it does not parse. A bare "03:12" named no day and no zone
@@ -340,6 +343,71 @@ export function dismissedLine(by: string, at?: string | null): string {
  *  acknowledges the alerts of the rule. The label read "Acknowledge this
  *  alert" (review 2026-11-23, R22 on the queue row, N3 on the card). */
 export const ACK_RULE_LABEL = 'Acknowledge the alerts of the rule';
+
+/** The two Acknowledge buttons of an investigation (bulk-chat round 2, owner
+ *  decision B). The row asked "the rule or this alert" in a confirm before a
+ *  write. Each button now writes at once, and its label states what one
+ *  press writes: the one alert of the investigation, or the alerts of the
+ *  rule that the scope read counts. The card of the investigation, the row of
+ *  Needs you and the row of the Investigations list use these words. */
+export const ACK_THIS_ALERT = 'Acknowledge this alert';
+/** The rule button while the scope read is on its way. */
+export const ACK_RULE_COUNTING = 'Acknowledge rule · counting alerts';
+/** The rule button when the scope read failed or the grid did not answer.
+ *  The bulk bar drops the count from its label and states "The alert count
+ *  is not known." The rule button states it in its label. */
+export const ACK_RULE_NOT_KNOWN = 'Acknowledge rule · alert count not known';
+/** The window of the count of the rule button, as a line beside the buttons
+ *  where the row states no window. The label states the count only, and the
+ *  analyst read the press as each open alert of the rule (dogfood round 2,
+ *  R2-RANGE-4). The server reads the last 7 days (_GROUP_ACK_RANGE_LABEL). */
+export const ACK_RULE_WINDOW = 'Acknowledge rule takes the unacknowledged alerts of this rule from the last 7 days.';
+/** The rule button of an action that cannot write, such as each action of
+ *  the read-only demo. It is off, and its hover states the reason. The row
+ *  reads no scope there, so it states no count (review of the bar
+ *  2026-12-19, finding 6). */
+export const ACK_RULE_PLAIN = 'Acknowledge rule';
+
+/** The label of the rule button. It keeps the width of the longest form, so
+ *  the alert button and Dismiss beside it do not move when the count lands
+ *  (the rule .stable-label of index.css). The text of the button is the
+ *  label alone. */
+export function AckRuleLabel({ label }: { label: string }) {
+  return (
+    <span className="stable-label" data-longest={ACK_RULE_NOT_KNOWN}>
+      <span>{label}</span>
+    </span>
+  );
+}
+
+/** The state of the rule button of an ack, from the scope read of the
+ *  action: the read that the confirm made before (`getActionScope`). A scope
+ *  of one alert has no rule button: the press of the group writes the one
+ *  alert too. A count of 0 writes nothing, so the button is off. An action
+ *  that cannot write reads no scope: its button is the plain label, off,
+ *  and the caller puts the reason in the hover. */
+export function ackRuleButton(
+  scope: ActionScope | null,
+  state: 'idle' | 'loading' | 'error',
+  canWrite = true,
+): { label: string; off: boolean; shown: boolean; title: string } {
+  if (!canWrite) return { label: ACK_RULE_PLAIN, off: true, shown: true, title: '' };
+  if (state === 'error') return { label: ACK_RULE_NOT_KNOWN, off: false, shown: true, title: ACK_COUNT_FAILED };
+  if (state === 'loading' || scope === null) {
+    return { label: ACK_RULE_COUNTING, off: true, shown: true, title: ACK_COUNTING };
+  }
+  if (scope.scope === 'alert') return { label: ACK_THIS_ALERT, off: true, shown: false, title: scope.sentence };
+  if (scope.count == null) {
+    return { label: ACK_RULE_NOT_KNOWN, off: false, shown: true, title: scope.sentence || ACK_COUNT_FAILED };
+  }
+  const n = scope.count;
+  return {
+    label: `Acknowledge rule · ${n.toLocaleString('en-US')} ${n === 1 ? 'alert' : 'alerts'}`,
+    off: n === 0,
+    shown: true,
+    title: scope.sentence,
+  };
+}
 
 /** The label of the confirm button: the write, with its count. An escalate
  *  of an alert already on a case writes nothing, and the press records the
@@ -397,6 +465,7 @@ export function ActionCard({
   headline,
   primary = true,
   overriddenBy = null,
+  waitsBlocked = false,
 }: {
   action: RecommendedAction;
   /** The position of the action in the report. The server keys on it. */
@@ -410,7 +479,9 @@ export function ActionCard({
   dismissal?: ActionDismissalState | null;
   /** Why the last dismissal or undo did not land. */
   dismissError?: string | null;
-  onExecute: (scope: 'group' | 'alert', opts?: { retry?: boolean }) => void;
+  /** `expected`: the count of alerts that the rule button of an ack
+   *  stated. The server writes nothing when its plan holds another count. */
+  onExecute: (scope: 'group' | 'alert', opts?: { retry?: boolean; expected?: number }) => void;
   onDismiss: () => void;
   onUndoDismiss: () => void;
   /** Set when the action has no Security Onion target (a promoted finding).
@@ -450,6 +521,11 @@ export function ActionCard({
    *  waits on no one draws it as a secondary button, so a block holds one
    *  primary at most (review 2026-12-05, triage-f2). */
   primary?: boolean;
+  /** The action waits on the analyst, and a block stops its write. The
+   *  card then shows the write as a disabled button beside the reason of the
+   *  block: the read-only demo, or a true positive that Needs you holds with
+   *  each write blocked (outside review 1, F2; range R2C-02). */
+  waitsBlocked?: boolean;
   /** The analyst of an override on the page. The card then drops the
    *  sentence of the server that states the override again. */
   overriddenBy?: string | null;
@@ -528,17 +604,28 @@ export function ActionCard({
     action.note && action.note.trim() && !(action.noteCode === 'campaign' && (ownCampaignNote || campaignCase))
       ? action.note.trim()
       : null;
-  const writeOffReason = lockedReason ?? disabledReason ?? blockedReason;
+  // The Escalate of the demo takes the press and shows a recorded result, as
+  // the row of Needs you does. The card showed it off with the demo note, and
+  // Needs you took the same press (final review F12, walker D7).
+  const demo = useDemo();
+  const demoPress =
+    demo && action.tag === 'escalate' && blockedReason === DEMO_ACTION_NOTE && !campaignCase && !lockedReason;
+  const [demoResult, setDemoResult] = useState<string | null>(null);
+  const writeOffReason = lockedReason ?? disabledReason ?? (demoPress ? undefined : blockedReason);
   const canWrite = pending && !writeOffReason;
   // A card that a rule blocks states its reason and offers no write button.
   // A dimmed primary beside the reason read as a step that waits (review
   // 2026-12-05, shell-f1, triage-f2). Dismiss stays: it writes nothing to
   // Security Onion. A record that a newer investigation replaced offers no
-  // button at all.
-  const writeShown = !campaignCase && !blockedReason;
+  // button at all. A blocked action that does wait shows its write, off,
+  // beside the reason: the page states the wait, and the step it names is
+  // on the card (outside review 1, F2).
+  const writeShown = !campaignCase && (!blockedReason || waitsBlocked || demoPress);
 
   useEffect(() => {
-    if (confirmRequest != null && canWrite) setConfirm('write');
+    // An ack opens no confirm: its two buttons write at once (owner
+    // decision B). The page brings the card into view.
+    if (confirmRequest != null && canWrite && action.tag !== 'ack') setConfirm('write');
     // canWrite is read at the time of the request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [confirmRequest]);
@@ -556,7 +643,9 @@ export function ActionCard({
       .then((s) => {
         if (!live) return;
         setScope(s ?? null);
-        setScopeState('idle');
+        // An ack answer with no scope gives no count, as a failed read does:
+        // the rule button states that the count is not known.
+        setScopeState(s || action.tag !== 'ack' ? 'idle' : 'error');
       })
       .catch(() => live && setScopeState('error'));
     return () => {
@@ -600,14 +689,21 @@ export function ActionCard({
       : action.rationale;
   const rationaleShown =
     overriddenBy && rationaleScoped ? rationaleWithoutOverride(rationaleScoped, overriddenBy) : rationaleScoped;
-  // A failed scope read offers the buttons of a failed group read: the press
-  // plans the group, and "this alert only" writes the one alert.
-  const groupAck = action.tag === 'ack' && (scope?.scope === 'group' || scopeState === 'error');
-  // The count of an ack is the scope of the press, and the press waits for
-  // it, as the queue row does (R22). A read on its way or a failed read
-  // gives no count: the label then states the alerts of the rule (N3).
-  const ackCounting = action.tag === 'ack' && scopeState === 'loading';
-  const labelScope = action.tag === 'ack' && scopeState !== 'idle' ? null : scope;
+  // An ack asks no question first (bulk-chat round 2, owner decision B).
+  // Two buttons each write at once: the one alert, and the alerts of the rule
+  // with the count of the scope read. The confirm asked "the rule or this
+  // alert" before. A read on its way holds the rule button, and a failed
+  // read states that the count is not known (R22, N3).
+  const ackTwo = action.tag === 'ack';
+  // A card with a reason to write nothing reads no scope, so its rule button
+  // states no count. A card whose write runs keeps its label.
+  const ruleButton = ackRuleButton(scope, scopeState, !writeOffReason);
+  // The count that the rule button states, sent with its press (review of
+  // the bar 2026-12-19, finding 3). A label with no count sends none.
+  const statedCount = scopeState === 'idle' && scope?.scope === 'group' && scope.count != null ? scope.count : null;
+  // The pending note of an escalate names the case of an earlier press that
+  // got no answer from Security Onion (soc_ai/webui/no_answer.py).
+  const noAnswerNote = action.tag === 'escalate' && !!action.pendingNote;
   // An earlier press on this finding recorded no result. A press opens no
   // case, so the one control is "Try again", behind its own confirm.
   const retryCase = action.tag === 'escalate' && findingCase && scope?.retry === true;
@@ -633,23 +729,22 @@ export function ActionCard({
               title ("Escalate to case escalate"), so it is gone (triage-16). */}
           <div className="text-body font-semibold">{action.title}</div>
           {!rationaleRepeats && rationaleShown && (
-            <div data-testid="action-rationale" className="mt-1 max-w-[80ch] text-body leading-[1.5] text-dim">
+            <div data-testid="action-rationale" className="mt-1 max-w-[80ch] text-body [overflow-wrap:anywhere] leading-[1.5] text-dim">
               {rationaleShown}
             </div>
           )}
         </div>
       </div>
 
+      {/* The message of the server is a sentence for the analyst, so it
+          takes the error form of the card: sans, in the fault colour. It
+          stood in red monospace (walk 2026-12-12, state C). */}
       {decision === 'failed' && message && (
-        <div className="mt-2.5 pl-7 font-mono text-meta leading-[1.5] text-danger">
-          {message}
-        </div>
+        <PressError alert testId="action-error" text={message} className="mt-2.5 pl-7 text-meta leading-[1.5] text-danger" />
       )}
 
       {dismissError && (
-        <div role="alert" className="mt-2.5 pl-7 text-meta leading-[1.5] text-danger">
-          {dismissError}
-        </div>
+        <PressError alert text={dismissError} className="mt-2.5 pl-7 text-meta leading-[1.5] text-danger" />
       )}
 
       {dismissed ? (
@@ -671,7 +766,7 @@ export function ActionCard({
               testId: 'action-undo-dismiss',
             }}
           >
-            {`${dismissedLine(dismissal!.by, dismissal!.at)}.`}
+            <TimeText text={`${dismissedLine(dismissal!.by, dismissal!.at)}.`} />
           </Receipt>
         </fieldset>
       ) : pending ? (
@@ -688,10 +783,15 @@ export function ActionCard({
               A write with no alert to act on states no scope either. */}
           {/* A locked card states its reason and no scope: the page offers
               no write (review round 3, T9). */}
+          {/* The scope line of an ack keeps the height of its longest form
+              from the first paint: the sentence of a failed count. The line
+              grew when the scope read answered, and each button under it
+              moved down, by 72 px at 390 px (round 2 integration, point 2). */}
           {!campaignCase && !noAlert && !lockedReason && (
             <div
               data-testid="action-scope"
-              className={`${onCases ? 'mt-1' : 'mt-2.5'} pl-7 text-meta leading-[1.5] text-text-2`}
+              data-reserve={ackTwo ? ACK_COUNT_FAILED : undefined}
+              className={`${onCases ? 'mt-1' : 'mt-2.5'} pl-7 text-meta leading-[1.5] text-text-2 ${ackTwo ? 'stable-block' : ''}`}
             >
               {commentCase && commentWords ? (
                 <>
@@ -699,13 +799,21 @@ export function ActionCard({
                   <CaseId c={commentCase} />
                   {commentWords.after}
                 </>
+              ) : ackTwo ? (
+                <span>{scopeSentence}</span>
               ) : (
                 scopeSentence
               )}
             </div>
           )}
-          {action.pendingNote && (
-            <div className="mt-1 pl-7 text-meta leading-[1.5] text-faint">
+          {/* An escalate states the case of an earlier press with no answer.
+              The error of a press on this page states the same fact, so the
+              card then shows one of the two (walk-held-flows-6). */}
+          {action.pendingNote && !(noAnswerNote && decision === 'failed' && message) && (
+            <div
+              data-testid="action-pending-note"
+              className={`mt-1 pl-7 text-meta leading-[1.5] ${noAnswerNote ? 'text-text-2' : 'text-faint'}`}
+            >
               {action.pendingNote}
             </div>
           )}
@@ -783,7 +891,12 @@ export function ActionCard({
               {serverNote}
             </div>
           )}
-          {!lockedReason && blockedReason && !campaignCase && (
+          {demoResult && (
+            <div data-testid="action-demo-result" role="status" className="mt-1 pl-7 text-meta leading-[1.5] text-dim">
+              {demoResult}
+            </div>
+          )}
+          {!lockedReason && blockedReason && !campaignCase && !demoPress && (
             <div data-testid="action-blocked" className="mt-1 pl-7 text-meta leading-[1.5] text-dim">
               {blockedReason}
               {action.tag === 'comment' && action.blockedCode === 'no_case_for_comment' && onEscalateFirst && (
@@ -821,24 +934,13 @@ export function ActionCard({
                   icon={<WriteIcon size={14} />}
                   onClick={() => {
                     setConfirm(null);
-                    if (retryCase) onExecute('group', { retry: true });
+                    if (demoPress) setDemoResult(DEMO_ESCALATE_RESULT);
+                    else if (retryCase) onExecute('group', { retry: true });
                     else onExecute('group');
                   }}
-                  disabled={ackCounting}
                 >
-                  {retryCase ? 'Try again' : confirmLabel(action.tag, labelScope, !!onCases)}
+                  {retryCase ? 'Try again' : confirmLabel(action.tag, scope, !!onCases)}
                 </Button>
-                {groupAck && (
-                  <Button
-                    size="md"
-                    onClick={() => {
-                      setConfirm(null);
-                      onExecute('alert');
-                    }}
-                  >
-                    Acknowledge this alert only
-                  </Button>
-                )}
                 <Button variant="quiet" size="md" onClick={() => setConfirm(null)}>
                   Cancel
                 </Button>
@@ -860,7 +962,9 @@ export function ActionCard({
                   icon={<X size={14} />}
                   onClick={() => {
                     setConfirm(null);
-                    onDismiss();
+                    // The demo sends no write and says so in the neutral tone.
+                    if (demo) setDemoResult(DEMO_DISMISS_NOTE);
+                    else onDismiss();
                   }}
                   disabled={dismissScope.state === 'reading'}
                 >
@@ -872,12 +976,47 @@ export function ActionCard({
               </div>
             </div>
           ) : lockedReason ? null : (
-            <div className="mt-3 flex gap-2 pl-7">
-              {writeShown && (
+            <div className="mt-3 flex flex-wrap gap-2 pl-7">
+              {writeShown && ackTwo && (
+                <>
+                  <Button
+                    data-testid="action-ack-alert"
+                    variant={primary && !ruleButton.shown ? 'primary' : 'secondary'}
+                    size="md"
+                    icon={<WriteIcon size={14} />}
+                    onClick={() => onExecute('alert')}
+                    // The grid no longer holds the alert: the press has
+                    // nothing to write (range, ACK2-1).
+                    disabled={!canWrite || scope?.alertGone === true}
+                    title={writeOffReason ?? (scope?.alertGone ? scope.sentence : NO_UNDO)}
+                  >
+                    {ACK_THIS_ALERT}
+                  </Button>
+                  {ruleButton.shown && (
+                    <Button
+                      data-testid="action-ack-rule"
+                      variant={primary ? 'primary' : 'secondary'}
+                      // The label keeps the width of its longest form. On a narrow row the
+                      // button shrinks to the row, and the label wraps inside its border.
+                      className="wrap-label shrink max-w-full"
+                      size="md"
+                      icon={<WriteIcon size={14} />}
+                      onClick={() => (statedCount != null ? onExecute('group', { expected: statedCount }) : onExecute('group'))}
+                      disabled={!canWrite || ruleButton.off}
+                      title={writeOffReason ?? `${ruleButton.title} ${NO_UNDO}`}
+                    >
+                      <AckRuleLabel label={ruleButton.label} />
+                    </Button>
+                  )}
+                </>
+              )}
+              {writeShown && !ackTwo && (
                 // The write that leads is the one primary. Green is for done, so
                 // no button is green (design system, 2026-12-05, finding system-2).
                 <Button
-                  variant={primary ? 'primary' : 'secondary'}
+                  // A case of an earlier press can exist, so the look in
+                  // Security Onion comes first and the write does not lead.
+                  variant={primary && !noAnswerNote ? 'primary' : 'secondary'}
                   size="md"
                   icon={<WriteIcon size={14} />}
                   onClick={() => setConfirm('write')}
@@ -914,7 +1053,7 @@ export function ActionCard({
               neutral tone. A bold green line said it (review round 3, T3). */}
           {applied && action.ruleDecisionReceipt ? (
             <Receipt testId="action-record">
-              {ruleReceiptWords(action.ruleDecisionReceipt.at ?? action.appliedAt)}
+              <TimeText text={ruleReceiptWords(action.ruleDecisionReceipt.at ?? action.appliedAt)} />
             </Receipt>
           ) : applied && action.appliedNote === 'Already acknowledged' ? (
             <Receipt testId="action-record">The alert is already acknowledged in Security Onion.</Receipt>

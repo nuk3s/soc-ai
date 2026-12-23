@@ -10,6 +10,7 @@ import { ago, timeTitle, utcTimesInText } from '../lib/timeRange';
 import { ChangePasswordModal } from '../shell/ChangePasswordModal';
 import { HelpText } from './HelpText';
 import { LoadingInline } from './States';
+import { TimeText } from './TimeText';
 import { Button, buttonClasses } from './ui/Button';
 import { StateChip, type StateTone } from './ui/Chip';
 
@@ -104,7 +105,13 @@ export interface SettingTarget {
 
 // The controls of a fix row are secondary buttons of the design system. A
 // link that looks like a button uses the same classes.
-const CONTROL = buttonClasses({ variant: 'secondary', size: 'sm' });
+// The label holds the name of a setting, so it wraps in a narrow panel. The
+// `!` classes win over the one-line form of the button.
+const CONTROL = buttonClasses({
+  variant: 'secondary',
+  size: 'sm',
+  className: '!h-auto min-h-7 max-w-full !whitespace-normal py-1 text-left [&>svg]:flex-none',
+});
 
 /** A link inside the console. A list rendered outside a router (a test, a
  *  story) gets a plain anchor. */
@@ -360,7 +367,7 @@ export function DoctorList({
                 </StateChip>
                 <div className="min-w-0 flex-1">
                   <span className="font-semibold text-text-2">{r.name}</span>
-                  <span className="text-dim">: {utcTimesInText(r.detail)}</span>
+                  <span className="text-dim">: <TimeText text={utcTimesInText(r.detail)} /></span>
                   {r.hint && (
                     // A remedy names a command in backticks. HelpText renders
                     // it as code (dogfood round 2, V2-3).

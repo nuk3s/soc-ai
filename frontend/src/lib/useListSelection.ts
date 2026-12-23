@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 /**
  * Checkbox selection for a list screen.
@@ -25,6 +25,12 @@ import { useCallback, useMemo, useState } from 'react';
  * - `toggleAll` operates on the VISIBLE ids only. Selecting page 1, paging to
  *   page 2 and clicking the header box selects page 2 as well — it does not
  *   silently drop page 1.
+ *
+ * "Select all that match the filter" is a fourth state (the bulk plan, 2026-12):
+ * `selectMatching` selects the visible rows and sets `matching`. The bulk bar
+ * then sends the filter of the page, and the server resolves every record that
+ * matches it. Any change of one row, Clear, and a new filter (`filterKey`)
+ * end it, because the selection then names rows again.
  */
 export interface ListSelection {
   /** The selected ids: visible ones first (in page order), then off-page ones. */
@@ -50,10 +56,21 @@ export interface ListSelection {
   clearOffPage: () => void;
   allVisibleSelected: boolean;
   someVisibleSelected: boolean;
+  /** True after "Select all that match the filter": the selection is the
+   *  filter of the page, not the ids. */
+  matching: boolean;
+  /** Select every visible row and every record that matches the filter. */
+  selectMatching: () => void;
 }
 
-export function useListSelection(visibleIds: string[]): ListSelection {
+export function useListSelection(visibleIds: string[], filterKey?: string): ListSelection {
   const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [matching, setMatching] = useState(false);
+
+  // A new filter names other records, so "all that match" ends with it.
+  useEffect(() => {
+    setMatching(false);
+  }, [filterKey]);
 
   // Array identity changes every render, so key the memos off the contents.
   const visibleKey = visibleIds.join(' ');
@@ -71,10 +88,12 @@ export function useListSelection(visibleIds: string[]): ListSelection {
   const someVisibleSelected = visibleIds.some((id) => selected[id]);
 
   const toggle = useCallback((id: string) => {
+    setMatching(false);
     setSelected((prev) => ({ ...prev, [id]: !prev[id] }));
   }, []);
 
   const toggleAll = useCallback(() => {
+    setMatching(false);
     setSelected((prev) => {
       const next = { ...prev };
       const everyOn = visibleIds.length > 0 && visibleIds.every((id) => prev[id]);
@@ -88,10 +107,24 @@ export function useListSelection(visibleIds: string[]): ListSelection {
   }, [visibleKey]);
 
   const select = useCallback((next: string[]) => {
+    setMatching(false);
     setSelected(Object.fromEntries(next.map((id) => [id, true])));
   }, []);
 
-  const clear = useCallback(() => setSelected({}), []);
+  const clear = useCallback(() => {
+    setMatching(false);
+    setSelected({});
+  }, []);
+
+  const selectMatching = useCallback(() => {
+    setSelected((prev) => {
+      const next = { ...prev };
+      for (const id of visibleIds) next[id] = true;
+      return next;
+    });
+    setMatching(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleKey]);
 
   const clearOffPage = useCallback(() => {
     setSelected((prev) => {
@@ -116,5 +149,7 @@ export function useListSelection(visibleIds: string[]): ListSelection {
     clearOffPage,
     allVisibleSelected,
     someVisibleSelected,
+    matching,
+    selectMatching,
   };
 }

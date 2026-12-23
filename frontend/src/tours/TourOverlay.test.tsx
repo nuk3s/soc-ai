@@ -73,8 +73,7 @@ describe('TourOverlay', () => {
     await flush();
     expect(card()).toHaveAccessibleName('Third part');
     expect(screen.getByTestId('tour-progress')).toHaveTextContent('2 of 2');
-    // The last step shown offers Done and Turn off tours.
-    expect(screen.getByRole('button', { name: 'Turn off tours' })).toBeInTheDocument();
+    // The last step shown offers Done.
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(onEnd).toHaveBeenCalledWith('done');
   });
@@ -225,32 +224,24 @@ describe('TourOverlay', () => {
     expect(onEnd).toHaveBeenCalledWith('closed');
   });
 
-  it('offers Turn off tours in the Skip flow', async () => {
+  it('ends as skipped from Skip, with one press and no second panel', async () => {
     const { onEnd } = mount();
     await flush();
     fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
-    expect(card()).toHaveAccessibleName('Tours');
-    expect(screen.getByTestId('tour-announce')).toHaveTextContent('Tour skipped.');
-    // The arrows do nothing on the Skip panel.
-    key('ArrowLeft');
-    expect(card()).toHaveAccessibleName('Tours');
-    fireEvent.click(screen.getByRole('button', { name: 'Turn off tours' }));
-    expect(onEnd).toHaveBeenCalledWith('off');
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    expect(onEnd).toHaveBeenCalledWith('skipped');
   });
 
-  it('ends as skipped when the operator keeps the tours on, or presses Escape on the Skip panel', async () => {
-    const first = mount();
+  // No tour starts by itself, so there is nothing to turn off.
+  it('offers no control that turns the tours off, on any step', async () => {
+    mount();
     await flush();
-    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Keep tours on' }));
-    expect(first.onEnd).toHaveBeenCalledWith('skipped');
-    cleanup();
-
-    const second = mount();
-    await flush();
-    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
-    key('Escape');
-    expect(second.onEnd).toHaveBeenCalledWith('skipped');
+    for (const n of [1, 2, 3]) {
+      expect(screen.getByTestId('tour-progress')).toHaveTextContent(`${n} of 3`);
+      expect(screen.queryByRole('button', { name: /tours/ })).toBeNull();
+      if (n < 3) fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      await flush();
+    }
   });
 
   it('ends once, however many ways the operator closes it', async () => {

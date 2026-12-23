@@ -1,9 +1,9 @@
 import { Moon } from 'lucide-react';
-import { agoWords, utcStamp } from '../lib/timeRange';
-import type { HostActivityRange } from '../lib/types';
-import { alertsHref, windowWords } from './HostKpis';
+import type { HostWindow } from '../lib/hostWindow';
+import { alertsHref } from './HostKpis';
 import { Button } from './ui/Button';
 import { NavArrow } from './ui/NavArrow';
+import { UtcTime } from './UtcTime';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -28,14 +28,15 @@ export function lastDayAlertsHref(ip: string, iso: string): string {
  */
 export function HostQuietWindow({
   ip,
-  range,
+  win,
   lastSeen,
   onShowWeek,
   beside = false,
   nothingElse = false,
 }: {
   ip: string;
-  range: HostActivityRange;
+  /** The window of the page (lib/hostWindow.ts). */
+  win: HostWindow;
   /** The last grid event of the machine. Null when the sweep holds none. */
   lastSeen: string | null | undefined;
   /** Switches the page to 7 days. */
@@ -51,7 +52,7 @@ export function HostQuietWindow({
   const known = Number.isFinite(at);
   // A last event inside the last 7 days is one press away on this page. An
   // older one opens the alerts console on its day.
-  const inWeek = known && range === '24h' && Date.now() - at <= 7 * DAY_MS;
+  const inWeek = known && win.range === '24h' && Date.now() - at <= 7 * DAY_MS;
   return (
     <section
       data-testid="host-quiet-window"
@@ -63,16 +64,14 @@ export function HostQuietWindow({
         <Moon size={14} aria-hidden className="flex-none translate-y-0.5 text-faint" />
         <p data-testid="host-quiet-sentence" className="min-w-0 flex-1 break-words text-body text-dim">
           {nothingElse
-            ? `No connection, no logon, no alert, no investigation and no observation for this host in the last ${windowWords(range)}.`
-            : `No connection, no logon and no alert for this host in the last ${windowWords(range)}.`}
+            ? `No connection, no logon, no alert, no investigation and no observation for this host in the ${win.label}.`
+            : `No connection, no logon and no alert for this host in the ${win.label}.`}
           {known && (
             <>
               {' '}
               <span data-testid="host-quiet-last">
                 The last grid event of the machine is from{' '}
-                <span data-testid="host-quiet-last-time" className="whitespace-nowrap font-mono text-text-2" title={agoWords(lastSeen!)}>
-                  {utcStamp(lastSeen!)}
-                </span>
+                <UtcTime testId="host-quiet-last-time" className="whitespace-nowrap font-mono text-text-2" iso={lastSeen} seconds={false} age />
                 .
               </span>
             </>

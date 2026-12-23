@@ -179,12 +179,21 @@ describe('the dialog Record authorized activity', () => {
     expect(screen.queryByRole('button', { name: 'Record authorized activity' })).toBeNull();
   });
 
-  it('sends no request in the demo', async () => {
-    vi.mocked(getCampaignAuthorizeDraft).mockResolvedValue(draft());
+  it('states the demo sentence and sends no request in the demo', () => {
+    // The demo refuses the read of the draft too, and the dialog then said
+    // that only an admin can record it.
+    vi.mocked(getCampaignAuthorizeDraft).mockClear();
     mount({ demo: true });
-    await screen.findByTestId('authorize-picture');
-    fireEvent.click(press());
-    expect(screen.getByRole('alert')).toHaveTextContent(DEMO_ACTION_NOTE);
+    expect(screen.getByRole('status')).toHaveTextContent(DEMO_ACTION_NOTE);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(getCampaignAuthorizeDraft).not.toHaveBeenCalled();
     expect(authorizeCampaign).not.toHaveBeenCalled();
+  });
+
+  it('states the demo sentence when the server refuses the draft for the demo', async () => {
+    vi.mocked(getCampaignAuthorizeDraft).mockRejectedValue(new ApiError('The admin config is off.', 403, 'demo_mode'));
+    mount();
+    expect(await screen.findByText(DEMO_ACTION_NOTE)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

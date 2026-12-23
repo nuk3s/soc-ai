@@ -1334,6 +1334,47 @@ async def test_reaper_loop_sweeps_stale_general_chat_turns(
 
 
 @pytest.mark.asyncio
+async def test_reaper_loop_prunes_the_old_previews_of_the_bulk_bar(
+    settings_kratos: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each preview of the bulk bar writes a row. The reaper deletes the old ones that no
+    press took, and keeps a fresh one that a press can still take."""
+    from soc_ai.store import action_proposals
+    from soc_ai.store.models import ActionProposal
+    from sqlalchemy import update
+
+    engine = make_engine(settings_kratos)
+    await run_migrations(engine)
+    maker = make_sessionmaker(engine)
+    ids = []
+    async with maker() as db:
+        for _ in range(2):
+            row, _token = await action_proposals.create(
+                db,
+                source="console",
+                created_by="casey",
+                action=None,
+                params={},
+                targets=[{"type": "investigation", "id": "inv-1"}],
+                sample=[],
+                plans=[],
+            )
+            ids.append(row.id)
+        old = auth_svc.utcnow() - action_proposals.PRUNE_AFTER - timedelta(minutes=1)
+        await db.execute(
+            update(ActionProposal).where(ActionProposal.id == ids[0]).values(created_at=old)
+        )
+        await db.commit()
+
+    await _run_reaper_once(monkeypatch, maker, settings_kratos)
+
+    async with maker() as db:
+        assert await db.get(ActionProposal, ids[0]) is None
+        assert await db.get(ActionProposal, ids[1]) is not None
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_reaper_loop_spares_a_turn_that_writes_its_partial_answer(
     settings_kratos: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:

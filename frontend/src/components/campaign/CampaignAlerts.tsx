@@ -24,9 +24,15 @@ const MINUTE_MS = 60_000;
 /** The Alerts page on one rule over the period of the campaign (CB5): the
  *  custom window from the first event to the last activity, rounded out to
  *  the minute, with the acknowledged alerts in. The Alerts page reads the
- *  rule as an OQL clause. A rule name with a quote or a backslash cannot sit
+ *  rule as an OQL clause on the field that names it: a Zeek notice has its
+ *  name in `notice.note`. A rule name with a quote or a backslash cannot sit
  *  in the quoted clause, so that row gets no link. */
-export function ruleAlertsHref(rule: string, from: string, to: string): string | null {
+export function ruleAlertsHref(
+  rule: string,
+  from: string,
+  to: string,
+  field: CampaignRuleEvents['nameField'] = 'rule.name',
+): string | null {
   const lo = Date.parse(from);
   const hi = Date.parse(to);
   if (!Number.isFinite(lo) || !Number.isFinite(hi) || !rule.trim() || /["\\]/.test(rule)) return null;
@@ -35,7 +41,7 @@ export function ruleAlertsHref(rule: string, from: string, to: string): string |
   p.set('from', localInput(Math.floor(lo / MINUTE_MS) * MINUTE_MS));
   p.set('to', localInput(Math.ceil(hi / MINUTE_MS) * MINUTE_MS));
   p.set('hide_acked', 'false');
-  p.set('q', `rule.name:"${rule}"`);
+  p.set('q', `${field}:"${rule}"`);
   return `/alerts?${p}`;
 }
 
@@ -190,7 +196,7 @@ export function CampaignAlerts({
                 className="border-b border-border-faint align-top last:border-b-0"
               >
                 <td className="min-w-[14rem] break-words px-4 py-2.5 text-text">
-                  <RuleName name={r.rule.name} period={period} />
+                  <RuleName name={r.rule.name} field={r.rule.nameField} period={period} />
                 </td>
                 <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-text-2">
                   {r.rule.alerts.toLocaleString()}
@@ -215,8 +221,16 @@ export function CampaignAlerts({
 
 /** The name of a rule, as a link to the Alerts page over the period of the
  *  campaign when one can name it. */
-function RuleName({ name, period }: { name: string; period?: { from: string; to: string } }) {
-  const href = period ? ruleAlertsHref(name, period.from, period.to) : null;
+function RuleName({
+  name,
+  field,
+  period,
+}: {
+  name: string;
+  field?: CampaignRuleEvents['nameField'];
+  period?: { from: string; to: string };
+}) {
+  const href = period ? ruleAlertsHref(name, period.from, period.to, field) : null;
   if (!href) return <>{name}</>;
   return (
     <Link data-testid="alert-rule-link" to={href} title={RULE_ALERTS_TITLE} className="text-accent hover:underline">
@@ -233,4 +247,3 @@ function RuleVerdict({ verdict }: { verdict: CampaignRuleEvents['verdict'] }) {
   }
   return <span className="text-dim">{NOT_JUDGED}</span>;
 }
-

@@ -25,11 +25,12 @@ import {
 import { Fragment, type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { DECIDE_ON_RULE, ruleDecisionHeadWords } from '../lib/ruleDecision';
-import { INVESTIGATE_AGAIN, NO_UNDO } from '../lib/writeWords';
+import { INVESTIGATE_AGAIN, NO_UNDO, failedCauseWords } from '../lib/writeWords';
 import { AskSocAiButton, investigationStarters } from '../components/AskPanel';
 import { AuthorizedActivityDialog } from '../components/AuthorizedActivityDialog';
 import { ConfidenceRing } from '../components/ConfidenceRing';
 import { DocumentChip, DocumentDrawer, type CitedField } from '../components/DocumentDrawer';
+import { StepRows } from '../components/StepRows';
 import { DraftDetectionPane } from '../components/DraftDetectionPane';
 import { FindingNameNote } from '../components/FindingNameNote';
 import { EventTimelinePanel, eventTimelineMeta } from '../components/EventTimeline';
@@ -44,6 +45,7 @@ import { KindBadge, RecordedRunChip, RunClassChip, SeverityTag, SyntheticEvalBad
 import { BacktestReplayChip, isBacktestReplay } from '../components/BacktestReplayChip';
 import { Spinner } from '../components/States';
 import {
+  ACK_RULE_NOT_KNOWN,
   ActionCard,
   CasesText,
   type ActionDecision,
@@ -74,12 +76,7 @@ import {
 } from '../lib/api';
 import { campaignHolds } from '../lib/campaignDecision';
 import { campaignDecidedNoWait } from '../lib/campaignWords';
-import {
-  ackMessage,
-  ackWroteNothing,
-  escalateMessage,
-  escalateWroteNothing,
-} from '../lib/groupWriteMessages';
+import { ackMessage, escalateMessage } from '../lib/groupWriteMessages';
 import { AUTHORIZED_MARK, authorizedSentence, markHolds } from '../lib/authorizedActivity';
 import { plural } from '../lib/plural';
 import { firstSentence, objectiveHeadline } from '../lib/text';
@@ -107,9 +104,9 @@ import {
 import { useAsync } from '../lib/useAsync';
 import { useChat, useChatScope } from '../lib/chatScope';
 import { citedEventIds, splitEventIds } from '../lib/eventIds';
-import { demoBlocked, useDemo } from '../lib/demo';
+import { DemoRefusal, demoBlocked, demoRefusal, useDemo } from '../lib/demo';
 import { errorDismissedLine } from '../lib/errorDismissal';
-import { stepTimeUtc, utcStamp, utcTimesInText } from '../lib/timeRange';
+import { stepTimeUtc, utcTimesInText } from '../lib/timeRange';
 import { VERDICT } from '../lib/tokens';
 import type {
   AlertMeta,
@@ -145,6 +142,9 @@ import { useOptionalShell } from '../shell/ShellContext';
 import { StateChip } from '../components/ui/Chip';
 import { Receipt } from '../components/ui/Receipt';
 import { cn } from '../lib/cn';
+import { ARCHIVED_EFFECT, RESTORE_LABEL, archiveStateOf, archivedSentence, restoreRecord } from '../lib/archiveViews';
+import { TimeText } from '../components/TimeText';
+import { PressError } from '../components/PressError';
 
 
 /** How long the page waits between two reads of the stored record of a case
@@ -359,6 +359,45 @@ export const PERMANENT_FAILURE_LOCK = 'A new investigation cannot change the rec
 /** The tooltip of a citation the validator could not resolve (R2-D5). */
 export const UNRESOLVED_CITATION =
   'The validator did not resolve this citation. The investigation retrieved nothing that it names.';
+
+/** The hint under the rationale of a true positive that turns into a false
+ *  positive (review 2, B5). */
+export const RATIONALE_REQUIRED_HINT = 'A change from true positive to false positive needs a reason. Write why the activity is benign.';
+
+/** True when the override from `from` to `to` needs a rationale: a true
+ *  positive that turns into a false positive (review 2, B5). */
+export function rationaleRequiredFor(from: string | null | undefined, to: string): boolean {
+  return from === 'true_positive' && to === 'false_positive';
+}
+
+/** The hover of the citation counts under Cited evidence (B1). */
+export const UNRESOLVED_COUNT_TITLE =
+  'A citation that did not resolve names a fact that the validator did not find in the evidence of the investigation.';
+
+/** "15 valid, 2 not resolved." The count of the citations under Cited
+ *  evidence, as the citation step of the timeline states it (B1). */
+export function citationCountWords(valid: number, unresolved: number): string {
+  return `${valid} valid, ${unresolved} not resolved.`;
+}
+
+/** The words of an unresolved tool citation. The part after the tool stays:
+ *  it tells two citations of one tool apart. */
+export function unresolvedToolWords(text: string, tool?: string | null): string {
+  const m = /^\(?\s*(?:tool\s+)?(t_\w+)\s*:\s*(.+?)\s*\)?$/.exec(text.trim());
+  return m ? `${toolLabel(m[1])}: ${m[2]}` : toolLabel(tool || text);
+}
+
+/** The note under the headline when citations of the verdict did not
+ *  resolve. `fields` names the fields of the headline among them (B1). */
+export function headlineUnresolvedNote(unresolved: number, fields: readonly string[]): string {
+  const head =
+    unresolved === 1
+      ? 'This verdict rests in part on 1 citation that did not resolve.'
+      : `This verdict rests in part on ${unresolved} citations that did not resolve.`;
+  if (fields.length === 0) return head;
+  const list = fields.length === 1 ? fields[0] : `${fields.slice(0, -1).join(', ')} and ${fields[fields.length - 1]}`;
+  return `${head} The headline names ${fields.length === 1 ? 'a field' : 'fields'} among them: ${list}.`;
+}
 
 /** The first line with the impact in the words of the impact chip: "Attack
  *  attempted." The server writes "Impact: attempted.", and the list row of
@@ -757,6 +796,9 @@ export function Investigation({
   // Who is clicking — the just-executed action line used to hardcode
   // "· analyst ·" even for an admin session (dogfood 2026-07-15).
   const [me, setMe] = useState<string | null>(null);
+  // The Restore of an archived investigation (bulk plan, lane C).
+  const [restoring, setRestoring] = useState(false);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
   useEffect(() => {
     getMe()
       .then((m) => setMe(m.username))
@@ -784,7 +826,9 @@ export function Investigation({
   const [settledMsg, setSettledMsg] = useState<{ tone: 'ok' | 'info' | 'err'; text: string; cases?: CaseLink[] } | null>(null);
   // The settled bar writes to the whole detection group. It asks first, the
   // way Override verdict does (dogfood 2026-10-06, investigation S2).
-  const [settledConfirm, setSettledConfirm] = useState<'ack' | 'escalate' | null>(null);
+  // Only the escalate asks first. The console Acknowledge never asks first
+  // (owner rule, round 2 integration).
+  const [settledConfirm, setSettledConfirm] = useState<'escalate' | null>(null);
   const [openSteps, setOpenSteps] = useState<Record<string, boolean>>({});
   // The runs of follow-up queries that the analyst unfolded (triage-9).
   const [openRuns, setOpenRuns] = useState<Record<string, boolean>>({});
@@ -944,6 +988,7 @@ export function Investigation({
   const isFallback =
     !!inv.fallback || FALLBACK_SUMMARY_RE.test(inv.rationale ?? '');
   const citedIds = citedEventIds(inv.citations);
+  const citedIdSet = new Set(citedIds);
   // The headline is one sentence, and the body never repeats it (review
   // 2026-11-13). A run whose stored headline held the whole summary printed
   // the paragraph twice, once in the headline type. An analyst verdict keeps
@@ -1010,10 +1055,24 @@ export function Investigation({
         .map((c) => c.target || c.text),
     ),
   );
+  // The unresolved citations that no chip above shows: a tool, and a text
+  // that names no field, tool or document. Each one has a struck chip, also
+  // beside a resolved citation of the same tool. The count of the citations
+  // named more than the chips showed (final review F9).
+  const unresolvedOthers = (inv.citations ?? []).filter(
+    (c) => c.resolved === false && c.kind !== 'path' && c.kind !== 'id' && (c.text || c.target),
+  );
   const unresolvedIds = new Set(
     (inv.citations ?? []).filter((c) => c.kind === 'id' && c.resolved === false).map((c) => (c.target ?? '').trim()),
   );
   const unresolvedCount = (inv.citations ?? []).filter((c) => c.resolved === false).length;
+  const validCount = (inv.citations ?? []).filter((c) => c.resolved === true).length;
+  // The fields that the headline names and that did not resolve (B1). The
+  // headline then carries a note: it rests on a fact that the validator did
+  // not find in the evidence.
+  const headlineUnresolved = headline.paths.filter((path) =>
+    (inv.citations ?? []).some((c) => c.kind === 'path' && (c.target || c.text) === path && c.resolved === false),
+  );
   // The gap the rationale or the summary names, for an unsettled verdict
   // with no recorded question.
   const gapFromText = gapSentence(
@@ -1084,6 +1143,7 @@ export function Investigation({
     setOverrideError(null);
     setReRunError(null);
     setRequestInfoError(null);
+    setDemoStart({});
     // A read-only panel of A does not stay open on B either: the cited
     // document of A showed over B, and the text of the model before the
     // override of B opened with no press (review of the design refresh, Y4).
@@ -1204,7 +1264,7 @@ export function Investigation({
   const [lockedOpen, setLockedOpen] = useState(false);
   const [findingOpen, setFindingOpen] = useState(false);
   // The document a cited field opens, with the field to show first (K1).
-  const [citedDoc, setCitedDoc] = useState<{ id: string; cited: CitedField } | null>(null);
+  const [citedDoc, setCitedDoc] = useState<{ id: string; cited?: CitedField } | null>(null);
 
   // Dismiss (acknowledge) a pipeline-error run: the Dashboard KPI stops counting
   // it, while the run itself stays a fallback under the Pipeline-error filter.
@@ -1269,7 +1329,7 @@ export function Investigation({
       className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body text-dim"
     >
       <span id={errLineId} className="flex items-center gap-1.5">
-        <Check size={13} /> {errDismissedLine}
+        <Check size={13} /> <TimeText text={errDismissedLine} />
       </span>
       <Button
         variant="quiet"
@@ -1328,6 +1388,8 @@ export function Investigation({
   };
   // `action` is the button's own label, so the report names what the analyst
   // just clicked rather than the endpoint behind it.
+  // A refusal of the demo is no fault: its sentence stands in the neutral tone.
+  const [demoStart, setDemoStart] = useState<Partial<Record<'rerun' | 'request_info', string>>>({});
   const startFailure = (err: unknown, action: string): string => {
     const detail = err instanceof Error ? err.message.trim() : '';
     if (err instanceof ApiError) {
@@ -1365,6 +1427,7 @@ export function Investigation({
     // A second start while this run is in flight makes a duplicate run (P4).
     if (running) return;
     setReRunError(null);
+    setDemoStart({});
     // The answer belongs to the press, on the investigation of the press. A
     // start of A that answered after Next put its failure on B, or moved the
     // drawer off B to the new investigation of A (M3).
@@ -1388,7 +1451,10 @@ export function Investigation({
         else onReHunt?.(newId);
       })
       .catch((err: unknown) => {
-        if (shown()) setReRunError(startFailure(err, 'Re-run investigation'));
+        if (!shown()) return;
+        const refused = demoRefusal(err);
+        if (refused) setDemoStart({ rerun: refused });
+        else setReRunError(startFailure(err, 'Re-run investigation'));
       })
       .finally(() => setReHuntingOn((m) => withoutId(m, id)));
   };
@@ -1417,6 +1483,7 @@ export function Investigation({
       return;
     }
     setRequestInfoError(null);
+    setDemoStart({});
     const id = inv.id;
     const shown = takePress('request-info');
     setRequestingOn((m) => ({ ...m, [id]: true }));
@@ -1425,7 +1492,10 @@ export function Investigation({
         if (shown()) onReHunt?.(newId);
       })
       .catch((err: unknown) => {
-        if (shown()) setRequestInfoError(startFailure(err, `"${INVESTIGATE_AGAIN}"`));
+        if (!shown()) return;
+        const refused = demoRefusal(err);
+        if (refused) setDemoStart({ request_info: refused });
+        else setRequestInfoError(startFailure(err, `"${INVESTIGATE_AGAIN}"`));
       })
       .finally(() => setRequestingOn((m) => withoutId(m, id)));
   };
@@ -1468,11 +1538,16 @@ export function Investigation({
     ? 0
     : inv.actions.filter(
         (a) =>
-          (!ruled || a.waits === true) &&
-          // A write that a rule blocks waits on no one, by the rule of the
-          // server. An older server sends no `waits`, and the card then
-          // offers no write (shell-f1).
-          !a.blockedReason &&
+          // The server states whether the action waits, by the rule of
+          // Needs you, and the page reads that one fact. A write that a rule
+          // blocks waits on no one, so the server sends `waits: false` for
+          // it. A write that only the read-only demo blocks waits as on the
+          // deployment the demo plays, so the server sends `waits: true` and
+          // the queue counts it. The page dropped every blocked action, and
+          // read "Nothing waits on you." while Needs you listed the wait
+          // (outside review 1, F2). An older server sends no `waits`, and a
+          // blocked card then offers no write (shell-f1).
+          (ruled ? a.waits === true : !a.blockedReason) &&
           actions[a.id] !== 'approved' &&
           a.applied !== true &&
           !(a.id in dismissals ? dismissals[a.id] : a.dismissed),
@@ -1538,6 +1613,7 @@ export function Investigation({
         campaignDecided: campaignHolds(inv.campaign) ? campaignDecidedNoWait(inv.campaign) : null,
         ruleDecision: inv.ruleDecision ?? null,
         markHandled: canMarkHandled,
+        waitsStep: inv.waitsNoActionStep ?? null,
         // The mark states the step only while it holds the investigation out
         // of Needs you. A later write waits again.
         handled: canUndoHandled ? handledLine : null,
@@ -1673,7 +1749,9 @@ export function Investigation({
   );
   const reRunErrorEl = reRunError
     ? startFailureStrip(reRunError, () => setReRunError(null), '')
-    : null;
+    : demoStart.rerun
+      ? <DemoRefusal text={demoStart.rerun} onDismiss={() => setDemoStart({})} />
+      : null;
 
   // The finding the analyst promoted, first (dogfood 2026-10-06, hunting C4).
   // The page read as a hunt of the whole lead, with the raw model prompt as
@@ -1850,7 +1928,7 @@ export function Investigation({
       className="flex flex-wrap items-center gap-x-2 gap-y-1 text-body"
     >
       {markHolds(inv.authorization) && <StateChip tone="info">{AUTHORIZED_MARK}</StateChip>}
-      <span className="text-text-2">{authorizedSentence(inv.authorization)}</span>
+      <span className="text-text-2"><TimeText text={authorizedSentence(inv.authorization)} /></span>
       <Link
         to={`/investigations?authorization=${inv.authorization.id}&range=all`}
         className={INLINE_LINK}
@@ -2114,7 +2192,7 @@ export function Investigation({
           <CloseNoVerdict key={inv.id} invId={inv.id} onDone={() => onVerdictApplied?.()} />
         )}
       </div>
-      {diedWithNoVerdict && errDismissMsg && <div className="mt-2 text-meta text-danger">{errDismissMsg}</div>}
+      {diedWithNoVerdict && errDismissMsg && <PressError text={errDismissMsg} className="mt-2 text-meta text-danger" />}
     </div>
   );
 
@@ -2158,7 +2236,21 @@ export function Investigation({
         </div>
         {(inv.openQuestions?.length ?? 0) > 0 ? (
           <ul className="mb-2.5 max-w-[80ch] list-disc pl-5 text-body text-text-2">
-            {inv.openQuestions!.map((q, i) => <li key={i} className="mb-0.5">{q}</li>)}
+            {inv.openQuestions!.map((q, i) => {
+              // What the page knows that answers the question (B2). The
+              // question stays: the model asked it with what it saw.
+              const note = inv.openQuestionNotes?.[i];
+              return (
+                <li key={i} className="mb-0.5">
+                  {q}
+                  {note && (
+                    <span data-testid="open-question-note" className="mt-0.5 block text-meta text-dim">
+                      {note}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         ) : inv.kind !== 'hunt' ? (
           <div data-testid="open-question-gap" className="mb-2.5 max-w-[80ch] text-body text-text-2">
@@ -2245,6 +2337,9 @@ export function Investigation({
             button that was supposed to start it. */}
         {requestInfoError &&
           startFailureStrip(requestInfoError, () => setRequestInfoError(null), 'mt-2.5')}
+        {demoStart.request_info && (
+          <DemoRefusal text={demoStart.request_info} className="mt-2.5" onDismiss={() => setDemoStart({})} />
+        )}
       </div>
     ) : null;
 
@@ -2267,7 +2362,10 @@ export function Investigation({
         )}
         {/* min-w-0 + max-w-full + break-all: the token may use the whole row
             and wraps when it is out of space. The FULL destination is always
-            visible, never cut to a fragment. */}
+            visible, never cut to a fragment. Each address is an inline block,
+            so it moves to the next line whole and breaks only when it is wider
+            than the row. "162.2" and "43.103.246" stood on two lines at 390 px
+            (final review F17). */}
         {ends && (
           <span
             data-testid="verdict-endpoints"
@@ -2277,28 +2375,28 @@ export function Investigation({
             {ends.src && ends.dst ? (
               <>
                 <HostLabel value={ends.src} />
-                <span data-testid="endpoint-src" className="break-all text-mono-amber"><EndLink inv={inv} value={ends.src} /></span>
+                <span data-testid="endpoint-src" className="inline-block max-w-full break-all text-mono-amber"><EndLink inv={inv} value={ends.src} /></span>
                 <span className="text-faint"> → </span>
                 <HostLabel value={ends.dst} />
-                <span data-testid="endpoint-dst" className="break-all text-mono-green"><EndLink inv={inv} value={ends.dst} /></span>
+                <span data-testid="endpoint-dst" className="inline-block max-w-full break-all text-mono-green"><EndLink inv={inv} value={ends.dst} /></span>
               </>
             ) : ends.src ? (
               <>
                 <span className="text-faint">from </span>
                 <HostLabel value={ends.src} />
-                <span data-testid="endpoint-src" className="break-all text-mono-amber"><EndLink inv={inv} value={ends.src} /></span>
+                <span data-testid="endpoint-src" className="inline-block max-w-full break-all text-mono-amber"><EndLink inv={inv} value={ends.src} /></span>
               </>
             ) : ends.dst ? (
               <>
                 <span className="text-faint">to </span>
                 <HostLabel value={ends.dst} />
-                <span data-testid="endpoint-dst" className="break-all text-mono-green"><EndLink inv={inv} value={ends.dst} /></span>
+                <span data-testid="endpoint-dst" className="inline-block max-w-full break-all text-mono-green"><EndLink inv={inv} value={ends.dst} /></span>
               </>
             ) : null}
             {ends.on && (
               <>
                 <span className="text-faint">{ends.src || ends.dst ? ' on ' : 'on '}</span>
-                <span data-testid="endpoint-on" className="break-all text-text-2"><EndLink inv={inv} value={ends.on} /></span>
+                <span data-testid="endpoint-on" className="inline-block max-w-full break-all text-text-2"><EndLink inv={inv} value={ends.on} /></span>
               </>
             )}
           </span>
@@ -2317,7 +2415,7 @@ export function Investigation({
           className="min-w-0 max-w-[80ch] text-body text-text"
           title={judgesFinding ? SUBJECT_OBJECTIVE_CONTEXT : SUBJECT_OBJECTIVE}
         >
-          {firstSentence(huntSubject.objective)}
+          {firstSentence(huntSubject.objective ?? '')}
         </span>
       )}
       {huntSubject.lead_id != null && (
@@ -2386,9 +2484,10 @@ export function Investigation({
           {inv.isSynthEval && <SyntheticEvalBadge />}
           {/* What the run was allowed to spend, beside what it concluded. */}
           <RunClassChip runClass={inv.runClass} />
-          {demo && <RecordedRunChip />}
+          {demo && <RecordedRunChip type="investigation" />}
           {inv.oracle?.escalated && <OracleBadge oracle={inv.oracle} />}
-          {inv.status === 'complete' && inv.meta?.toolCalls === 0 && <HeuristicBadge />}
+          {inv.status === 'complete' && inv.meta?.toolCalls === 0 &&
+            (inv.kind === 'hunt' ? <HuntEvidenceBadge huntId={inv.huntId ?? null} /> : <HeuristicBadge />)}
         </div>
         {firstLine && !isFallback && (
           <p data-testid="first-line" className="mb-1 text-body text-dim" style={{ textWrap: 'pretty' }}>
@@ -2409,6 +2508,14 @@ export function Investigation({
             The override states no reason.
           </div>
         ) : null}
+        {/* The verdict rests in part on citations that did not resolve
+            (B1). The count sat under Cited evidence only, far from the
+            sentence that leans on it. */}
+        {!isFallback && !overridden && unresolvedCount > 0 && (
+          <p data-testid="headline-unresolved" className="mt-1 max-w-[80ch] text-meta text-dim" style={{ textWrap: 'pretty' }}>
+            {headlineUnresolvedNote(unresolvedCount, headlineUnresolved.map(fieldWords))}
+          </p>
+        )}
         {/* The override of this page (triage-3). It has no undo: a second
             override is the way to change the verdict (triage-r1). One place
             states the override, before and after a reload: the receipt of
@@ -2453,7 +2560,7 @@ export function Investigation({
           <p data-testid="model-wrote" className="mt-2.5 max-w-[80ch] text-body text-dim" style={{ textWrap: 'pretty' }}>
             <span className="font-semibold text-dim">The model wrote</span>
             {': '}
-            {pageText(modelWrote)}
+            <TimeText text={pageText(modelWrote)} />
           </p>
         )}
         {/* After an analyst override the model's paragraph no longer explains
@@ -2483,7 +2590,7 @@ export function Investigation({
               <p data-testid="validator-note" className="mt-2 max-w-[80ch] text-meta text-dim">
                 <span className="font-semibold text-text-2">Verdict check</span>
                 {': '}
-                {pageText(inv.validatorNote)}
+                <TimeText text={pageText(inv.validatorNote)} />
               </p>
             )}
           </div>
@@ -2494,7 +2601,7 @@ export function Investigation({
           <p data-testid="validator-note" className="mt-2 max-w-[80ch] text-meta text-dim">
             <span className="font-semibold text-text-2">Verdict check</span>
             {': '}
-            {pageText(inv.validatorNote)}
+            <TimeText text={pageText(inv.validatorNote)} />
           </p>
         )}
         {/* Close the tuning loop: a verdict that cites the rule-tuning tool
@@ -2523,13 +2630,15 @@ export function Investigation({
   // verdict, and every document the report cites (P3). The column holds the
   // facts that back the answer, so the frame has no empty half (R3).
   const citedEvidenceEl =
-    !isFallback && (citedIds.length > 0 || citedPaths.length > 0 || citedTools.length > 0) ? (
+    !isFallback && (citedIds.length > 0 || citedPaths.length > 0 || citedTools.length > 0 || unresolvedOthers.length > 0) ? (
       <BriefSection label="Cited evidence">
         <div data-testid="cited-evidence" data-tour="investigation-evidence" className="flex flex-wrap items-center gap-1.5 text-meta text-faint">
           {citedIds.map((id) =>
             unresolvedIds.has(id) ? (
-              <span key={id} data-resolved="false" title={UNRESOLVED_CITATION} className="line-through opacity-70">
-                <DocumentChip id={id} />
+              // A line-through on a box around the chip drew no strike: the
+              // chip is a button, and a decoration does not enter one.
+              <span key={id} data-resolved="false" title={UNRESOLVED_CITATION} className="inline-flex max-w-full">
+                <DocumentChip id={id} struck title={UNRESOLVED_CITATION} />
               </span>
             ) : (
               <DocumentChip key={id} id={id} />
@@ -2600,11 +2709,20 @@ export function Investigation({
               </span>
             );
           })}
+          {unresolvedOthers.map((c) => (
+            <span
+              key={c.text}
+              data-testid={c.kind === 'tool' ? 'cited-tool' : 'cited-other'}
+              data-resolved="false"
+              title={c.kind === 'tool' ? `Tool ${c.target || c.text}. ${UNRESOLVED_CITATION}` : UNRESOLVED_CITATION}
+              className="min-w-0 max-w-full break-words rounded-chip bg-surface-3 px-1.5 py-px text-meta text-faint line-through"
+            >
+              {c.kind === 'tool' ? unresolvedToolWords(c.text, c.target) : c.text}
+            </span>
+          ))}
           {unresolvedCount > 0 && (
-            <span className="text-faint">
-              {unresolvedCount === 1
-                ? '1 citation did not resolve.'
-                : `${unresolvedCount} citations did not resolve.`}
+            <span data-testid="citation-counts" className="text-faint" title={UNRESOLVED_COUNT_TITLE}>
+              {citationCountWords(validCount, unresolvedCount)}
             </span>
           )}
         </div>
@@ -2626,6 +2744,16 @@ export function Investigation({
           </div>
         </div>
       </div>
+      {/* The evidence checks in one summary (review 1, D5): the checks that
+          the verdict passed with their basis, and the checks that held it.
+          The page stated a check only when it changed the verdict. */}
+      {!isFallback && inv.gateSummary && (
+        <p data-testid="gate-summary" className="mt-2 max-w-[48ch] text-meta text-dim" style={{ textWrap: 'pretty' }}>
+          <span className="font-medium text-text-2">Checks</span>
+          {': '}
+          {inv.gateSummary}
+        </p>
+      )}
     </BriefSection>
   );
   const answerAside = (
@@ -2675,7 +2803,7 @@ export function Investigation({
         )}
         {dismissControl}
       </div>
-      {errDismissMsg && <div className="mt-2 text-meta text-danger">{errDismissMsg}</div>}
+      {errDismissMsg && <PressError text={errDismissMsg} className="mt-2 text-meta text-danger" />}
     </div>
   ) : null;
 
@@ -2738,6 +2866,10 @@ export function Investigation({
     index: number,
     scope: 'group' | 'alert',
     retry = false,
+    // The count that the rule button of an ack stated. The server writes
+    // nothing when its plan holds another count, and the card reads the
+    // scope again after the failed press.
+    expected?: number,
   ) => {
     const blocked = demoBlocked(demo);
     if (blocked) { setActionMsg((m) => ({ ...m, [a.id]: blocked })); return; } // demo: no doomed grid write
@@ -2747,7 +2879,11 @@ export function Investigation({
     // on it. A card of another investigation, a later press on the same card
     // and a card that shows the stored record already (w5) take none.
     const waits = takePress(a.id);
-    executeAction(inv.id, index, a.tag === 'ack' ? scope : undefined, retry, a.tag === 'comment' ? a.case?.id : undefined)
+    const caseId = a.tag === 'comment' ? a.case?.id : undefined;
+    (a.tag === 'ack' && scope === 'group' && expected != null
+      ? executeAction(inv.id, index, scope, retry, caseId, expected)
+      : executeAction(inv.id, index, a.tag === 'ack' ? scope : undefined, retry, caseId)
+    )
       .then((res) => {
         // A group ack covers the detection. Let the Alerts list hide the
         // whole detection optimistically while the ES agg catches up. The
@@ -2755,20 +2891,32 @@ export function Investigation({
         // card: the drawer can show another investigation by now (C6). The
         // rule name is the one of the press. A press of the group scope can
         // fall back to the one alert, and the server then states "alert".
-        if (res.status === 'executed' && a.tag === 'ack' && res.covered === 'group') onAcked?.(inv.name);
+        // A group ack with a failed write left alerts of the rule, so the list
+        // keeps the rule (walk 2026-12-12, state C). The guard reads the count
+        // of the failed writes: a failure of one alert names no shared cause,
+        // and a guard on the cause hid the rule (review 2026-12-12, round 3).
+        // An older server sends no count, and its cause still keeps the rule.
+        const failedWrite = (res.failed ?? 0) > 0 || !!res.failed_cause;
+        if (res.status === 'executed' && a.tag === 'ack' && res.covered === 'group' && !failedWrite) {
+          onAcked?.(inv.name);
+        }
         if (!waits()) return;
+        // The reason of the failed writes of a group ack, in words. The error
+        // of one write states its own reason.
+        const why = failedCauseWords(res.failed_cause, 'acknowledge', res.failed_no_answer ?? false);
+        const withWhy = (text: string) => [text, why].filter(Boolean).join(' ');
         if (res.status === 'executed') {
           setActions((s) => ({ ...s, [a.id]: 'approved' }));
-          setActionMsg((m) => ({ ...m, [a.id]: res.detail }));
+          setActionMsg((m) => ({ ...m, [a.id]: withWhy(res.detail) }));
         } else {
           setActions((s) => ({ ...s, [a.id]: 'failed' }));
-          setActionMsg((m) => ({ ...m, [a.id]: res.error ?? 'execution failed' }));
+          setActionMsg((m) => ({ ...m, [a.id]: withWhy(res.error ?? 'The write failed. The server gave no reason.') }));
         }
       })
       .catch((e) => {
         if (!waits()) return;
         setActions((s) => ({ ...s, [a.id]: 'failed' }));
-        setActionMsg((m) => ({ ...m, [a.id]: e instanceof Error ? e.message : 'request failed' }));
+        setActionMsg((m) => ({ ...m, [a.id]: e instanceof Error ? e.message : 'The request failed.' }));
       })
       // The answer ended the write for this card. One read gives the page the
       // stored record: the case link, and the state of the other cards.
@@ -2864,6 +3012,11 @@ export function Investigation({
           !dismissalOf(a),
       );
   const writable = offers.filter((a) => !a.blockedReason);
+  // The server states that Needs you holds the investigation with no waiting
+  // action and no mark. An open card that a rule blocks then holds the step
+  // of the row, its Dismiss. The page read "Nothing waits on you." with that
+  // card in the shut fold while Needs you listed the investigation (R2C-02).
+  const waitsOnBlocked = !!inv.waitsNoActionStep && offers.some((a) => !!a.blockedReason);
   // A mark of the work by hand stands. The head states the mark, and the
   // cards that a rule blocks fold shut under one closed toggle: the blocked
   // Escalate and its Dismiss stood under "No action waits on you." beside
@@ -2874,7 +3027,8 @@ export function Investigation({
   // folds shut the same way, and the head states "Nothing waits on you.":
   // "No action waits on you." stood over an Escalate that a campaign
   // blocked, with its Dismiss (review 2026-12-06, triage-x7).
-  const onlyBlocked = headCount === 0 && !canMarkHandled && writable.length === 0 && offers.length > 0;
+  const onlyBlocked =
+    headCount === 0 && !canMarkHandled && !waitsOnBlocked && writable.length === 0 && offers.length > 0;
   const foldedCards = handledStands || onlyBlocked ? offers.filter((a) => !!a.blockedReason) : [];
   // One primary at most in the block: the write of the first card that
   // waits. A Work by hand card holds the primary "Mark as handled", and an
@@ -2888,7 +3042,7 @@ export function Investigation({
       ? '1 action waits for you'
       : headCount > 1
         ? `${headCount} actions wait for you`
-        : canMarkHandled
+        : canMarkHandled || waitsOnBlocked
           ? // The sentence of Needs you for the same investigation.
             'This true positive waits for a decision.'
           : handledStands && writable.length === 0
@@ -2917,7 +3071,7 @@ export function Investigation({
         executedBy={me ?? 'you'}
         dismissal={dismissalOf(a)}
         dismissError={dismissMsg[a.id]}
-        onExecute={(scope, opts) => runAdvisory(a, i, scope, opts?.retry)}
+        onExecute={(scope, opts) => runAdvisory(a, i, scope, opts?.retry, opts?.expected)}
         onDismiss={() => setDismissal(a, i, true)}
         onUndoDismiss={() => setDismissal(a, i, false)}
         lockedReason={supersededLock ?? undefined}
@@ -2930,6 +3084,7 @@ export function Investigation({
         onEscalateFirst={a.tag === 'comment' ? escalateFirst : undefined}
         headline={[split?.headline, inv.rationale, headline.text]}
         primary={primaryCard?.id === a.id}
+        waitsBlocked={!!a.blockedReason && (a.waits === true || waitsOnBlocked)}
         overriddenBy={overridden ? inv.resolution?.resolved_by || null : null}
       />
     </div>
@@ -3000,27 +3155,36 @@ export function Investigation({
     const shown = takePress('settled-bar');
     const group = { name: inv.name, kind: inv.kind };
     // A press that wrote nothing reads in the info tone and is no action
-    // taken: a green line over "0 written" read as a write (R2-D15).
-    const call: Promise<{ text: string; wrote: boolean; cases?: CaseLink[] }> =
+    // taken: a green line over "0 written" read as a write (R2-D15). A press
+    // with a failed write is a fault, in red, with the reason: a press where
+    // every write failed read in the ok tone (walk 2026-12-12, state C).
+    const call: Promise<{ text: string; wrote: boolean; failed: boolean; cases?: CaseLink[] }> =
       kind === 'ack'
-        ? ackGroup(group, {}, inv.id).then((r) => ({ text: ackMessage(r, inv.name), wrote: !ackWroteNothing(r) }))
+        ? ackGroup(group, {}, inv.id).then((r) => ({
+            text: ackMessage(r, inv.name),
+            wrote: r.acked > 0,
+            failed: r.failed > 0,
+          }))
         : escalateGroup(group, {}, inv.id).then((r) => ({
             text: escalateMessage(r, inv.name),
-            wrote: !escalateWroteNothing(r),
+            wrote: r.escalated > 0,
+            failed: r.failed > 0,
             // The message names the cases that the press opened and the cases
             // that the skipped alerts are on.
             cases: [...(r.cases ?? []), ...(r.existing_cases ?? [])],
           }));
     call
-      .then(({ text, wrote, cases }) => {
-        // The fact belongs to the Alerts list, so it goes there before the bind (C6).
-        if (kind === 'ack' && wrote) onAcked?.(inv.name);
+      .then(({ text, wrote, failed, cases }) => {
+        // The fact belongs to the Alerts list, so it goes there before the
+        // bind (C6). A press with a failed write left alerts of the rule, so
+        // the list keeps the rule.
+        if (kind === 'ack' && wrote && !failed) onAcked?.(inv.name);
         if (!shown()) return;
-        setSettledMsg({ tone: wrote ? 'ok' : 'info', text, cases });
+        setSettledMsg({ tone: failed ? 'err' : wrote ? 'ok' : 'info', text, cases });
       })
       .catch((e) => {
         if (!shown()) return;
-        setSettledMsg({ tone: 'err', text: e instanceof Error ? e.message : 'request failed' });
+        setSettledMsg({ tone: demoRefusal(e) ? 'info' : 'err', text: e instanceof Error ? e.message : 'request failed' });
       })
       .finally(() => {
         if (shown()) setSettledAction(null);
@@ -3032,6 +3196,7 @@ export function Investigation({
   // Also suppressed for kind='hunt': there is nothing in Security Onion to
   // ack — the promoted finding's anchor is telemetry, not an alert, and the
   // server refuses the write too (Task 6). This is the honest-UI half.
+  const settledHold = inv.ackHold;
   const settledActionEl =
     inv.status === 'complete' &&
     inv.actions.length === 0 &&
@@ -3047,9 +3212,19 @@ export function Investigation({
       <div data-tour="investigation-actions" data-testid="settled-bar">
         <div className="mb-1 text-body font-semibold text-text">No automatic action</div>
         <p className="mb-2.5 max-w-[80ch] text-body text-text-2">
-          The investigation recommended no automatic actions. Acknowledge this detection to
-          close it. Escalate this detection to open a Security Onion case.
+          The investigation recommended no automatic actions.{' '}
+          {settledHold ? null : 'Acknowledge this detection to close it. '}
+          Escalate this detection to open a Security Onion case.
         </p>
+        {/* A guard held the acknowledge, so the bar states the reason and
+            does not ask for the acknowledge. It said "Acknowledge this
+            detection to close it" on an alert with a blocklist hit. */}
+        {settledHold && (
+          <p data-testid="settled-hold" className="mb-2.5 flex max-w-[80ch] items-start gap-2 text-body text-text">
+            <AlertTriangle size={13} className="mt-1 flex-none text-warn" aria-hidden />
+            <span className="min-w-0 break-words">{settledHold}</span>
+          </p>
+        )}
         {inv.alertAcked && (
           <p className="mb-2.5 max-w-[80ch] text-meta text-dim">
             <span className="text-success">✓ Security Onion records this alert as acknowledged.</span>
@@ -3076,7 +3251,7 @@ export function Investigation({
                     runSettled(kind);
                   }}
                 >
-                  {settledConfirm === 'ack' ? 'Confirm acknowledge' : 'Confirm escalate'}
+                  Confirm escalate
                 </Button>
                 <Button variant="quiet" size="md" onClick={() => setSettledConfirm(null)}>
                   Cancel
@@ -3086,16 +3261,24 @@ export function Investigation({
           ) : (
           <>
           {/* One primary: Escalate on a true positive, Acknowledge on any
-              other verdict. */}
+              other verdict, and none while a guard holds the acknowledge. The Acknowledge writes on one press, and its
+              label states the write in the words of the row buttons. The
+              bar reads no count before the press (owner rule, round 2
+              integration: the console Acknowledge never asks first). */}
           <Button
-            variant={inv.verdict === 'true_positive' ? 'secondary' : 'primary'}
+            data-testid="settled-ack"
+            variant={inv.verdict === 'true_positive' || settledHold ? 'secondary' : 'primary'}
+            // The label wraps inside its border, as on the rows and the
+            // card. At 390 px the button ran past the card and the window
+            // (recheck of round 2, RC-CON-02).
+            className="wrap-label shrink max-w-full"
             size="md"
-            onClick={() => setSettledConfirm('ack')}
+            onClick={() => runSettled('ack')}
             disabled={settledAction !== null || !!supersededLock}
-            title={supersededLock ?? undefined}
+            title={supersededLock ?? `This writes to Security Onion. ${SETTLED_SCOPE.ack} ${NO_UNDO}`}
             icon={settledAction === 'ack' ? <Spinner size={13} color="currentColor" /> : <Check size={13} />}
           >
-            {settledAction === 'ack' ? 'Acknowledging' : 'Acknowledge'}
+            {settledAction === 'ack' ? 'Acknowledging' : ACK_RULE_NOT_KNOWN}
           </Button>
           <Button
             variant={inv.verdict === 'true_positive' ? 'primary' : 'secondary'}
@@ -3229,6 +3412,8 @@ export function Investigation({
               open={!!openSteps[step.id]}
               flash={flashStep === step.id}
               onToggle={() => setOpenSteps((s) => ({ ...s, [step.id]: !s[step.id] }))}
+              citedIds={citedIdSet}
+              onOpenDocument={(docId) => setCitedDoc({ id: docId })}
             />
           );
           if (item.kind === 'step') return row(item.step);
@@ -3420,6 +3605,10 @@ export function Investigation({
     ) : null;
 
   // ── Override verdict modal ────────────────────────────────────────────────
+  // A true positive that turns into a false positive needs a reason on
+  // record. The server answers 422 rationale_required without one (review 2,
+  // B5), so the field is required for that change and the save waits on it.
+  const rationaleRequired = rationaleRequiredFor(inv.verdict, overrideVerdictVal);
   const overrideModalEl = overrideOpen ? (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center"
@@ -3468,21 +3657,30 @@ export function Investigation({
         </div>
         <div className="mb-5">
           <label htmlFor={`${overrideTitleId}-rationale`} className="mb-1.5 block text-meta font-semibold text-dim">
-            Rationale <span className="text-faint font-normal">optional · recorded</span>
+            Rationale{' '}
+            <span data-testid="override-rationale-mark" className="text-faint font-normal">
+              {rationaleRequired ? 'required · recorded' : 'optional · recorded'}
+            </span>
           </label>
           <textarea
             id={`${overrideTitleId}-rationale`}
             value={overrideRationale}
             onChange={(e) => setOverrideRationale(e.target.value)}
+            required={rationaleRequired}
+            aria-required={rationaleRequired}
+            aria-describedby={rationaleRequired ? `${overrideTitleId}-rationale-hint` : undefined}
             rows={3}
             placeholder="Give your reason. Example: analyst confirmed the activity in a manual PCAP review."
             className="w-full rounded-control border border-border-input bg-bg px-3 py-2 text-body text-text outline-none focus:border-accent"
           />
+          {rationaleRequired && (
+            <p id={`${overrideTitleId}-rationale-hint`} data-testid="override-rationale-hint" className="mt-1 text-meta text-dim">
+              {RATIONALE_REQUIRED_HINT}
+            </p>
+          )}
         </div>
         {overrideError && (
-          <div role="alert" className="mb-3 text-meta text-danger">
-            {overrideError}
-          </div>
+          <PressError alert text={overrideError} className="mb-3 text-meta text-danger" />
         )}
         <div className="flex justify-end gap-2.5">
           <Button size="md" onClick={() => setOverrideOpen(false)}>
@@ -3493,7 +3691,7 @@ export function Investigation({
             variant="primary"
             loading={overriding}
             icon={<Check size={13} />}
-            disabled={overriding || !overrideVerdictVal}
+            disabled={overriding || !overrideVerdictVal || (rationaleRequired && !overrideRationale.trim())}
             onClick={() => {
               const blocked = demoBlocked(demo);
               if (blocked) { setOverrideError(blocked); return; } // demo: no doomed write
@@ -3626,6 +3824,7 @@ export function Investigation({
     !running &&
     (pendingCount > 0 ||
       canMarkHandled ||
+      waitsOnBlocked ||
       ruleWaits ||
       !!inv.canCloseNoVerdict ||
       (unsettledVerdict && !analystNoQuestion && !isFallback) ||
@@ -3640,7 +3839,40 @@ export function Investigation({
         {secondaryQuestions}
       </div>
     ) : null;
+  // The archive state: who archived the investigation, when and why, and
+  // Restore. The archive changes no verdict, so the rest of the page stays.
+  const archived = archiveStateOf(inv);
+  const restore = () => {
+    const blocked = demoBlocked(demo);
+    if (blocked) {
+      setRestoreError(blocked);
+      return;
+    }
+    setRestoring(true);
+    setRestoreError(null);
+    restoreRecord('investigations', 'investigation', inv.id)
+      .then(() => onVerdictApplied?.())
+      .catch((e: unknown) =>
+        setRestoreError(e instanceof Error && e.message ? e.message : 'The restore failed. Try again.'),
+      )
+      .finally(() => setRestoring(false));
+  };
+  const archivedEl = archived ? (
+    <div role="status" data-testid="archived-banner" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-body">
+      <span className="text-text-2">{archivedSentence(archived, 'investigation')}</span>
+      <span className="text-dim">{ARCHIVED_EFFECT}</span>
+      <div className="basis-full pt-1">
+        <Button size="md" variant="secondary" data-testid="archived-restore" loading={restoring} onClick={restore}>
+          {RESTORE_LABEL}
+        </Button>
+      </div>
+      {restoreError && (
+        <PressError alert text={restoreError} className="basis-full text-danger" />
+      )}
+    </div>
+  ) : null;
   const waitParts = [
+    archivedEl,
     supersededEl,
     clearedEl,
     authorizedEl,
@@ -3704,7 +3936,7 @@ export function Investigation({
       {eventAt && (
         <>
           {' · event '}
-          <span className="font-mono">{utcStamp(eventAt)}</span>
+          <span className="font-mono"><UtcTime iso={eventAt} seconds={false} /></span>
         </>
       )}
       {` · ${statusWords}`}
@@ -3873,9 +4105,14 @@ function HuntSubjectPanel({
   // panel printed the raw prompt of a lead hunt, with its lead list and its
   // tool rules, as a paragraph of 17 lines (review 2026-12-05, shell-f13).
   const [objectiveOpen, setObjectiveOpen] = useState(false);
-  const objectiveLead = objectiveParagraph(subject.objective);
-  const objectiveMore = subject.objective.trim() !== objectiveLead.trim() || promotedOrdinal != null;
-  const findings = subject.finding_ordinals.map((ordinal, i) => {
+  // A legacy row whose hunt was deleted has no objective (outside review 3,
+  // R-13). The page then reads an empty objective, not an error card.
+  const objective = subject.objective ?? '';
+  const objectiveLead = objectiveParagraph(objective);
+  const objectiveMore = objective.trim() !== objectiveLead.trim() || promotedOrdinal != null;
+  // The server sends the stored subject as it is. A row with no list must
+  // not crash the page (outside review 2, A1).
+  const findings = (subject.finding_ordinals ?? []).map((ordinal, i) => {
     // The title is what an analyst reads. A backend that sends the ordinals
     // alone still says which findings were read, and a made-up title would be
     // worse than the number.
@@ -3896,7 +4133,7 @@ function HuntSubjectPanel({
           <span title={CHIP_SUBJECT_HUNT}>Subject: hunt</span>
         )
       }
-      summary={subject.objective}
+      summary={objective}
     >
       <div data-testid="investigation-subject" className="flex flex-col">
         <div className="border-b border-border-faint px-4 py-2">
@@ -3919,7 +4156,7 @@ function HuntSubjectPanel({
               className="mt-1 break-words text-body leading-[1.5] text-text-2"
               title={judgesFinding ? SUBJECT_OBJECTIVE_CONTEXT : SUBJECT_OBJECTIVE}
             >
-              {subject.objective}
+              {objective}
             </div>
           ) : (
             // A promoted finding states its own text above, so its hunt
@@ -3936,6 +4173,7 @@ function HuntSubjectPanel({
             )
           )}
         </div>
+        {findings.length > 0 && (
         <div className="border-b border-border-faint px-4 py-2">
           <div className="text-meta text-faint">
             Findings
@@ -3960,6 +4198,7 @@ function HuntSubjectPanel({
             ))}
           </ul>
         </div>
+        )}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-meta">
           <Link
             to={`/hunts/${subject.hunt_id}`}
@@ -3977,9 +4216,11 @@ function HuntSubjectPanel({
               Lead {subject.lead_id}
             </Link>
           )}
-          <span data-testid="subject-documents" className="text-dim" title={SUBJECT_DOCUMENTS}>
-            {plural(subject.document_ids.length, 'document')}
-          </span>
+          {subject.document_ids && (
+            <span data-testid="subject-documents" className="text-dim" title={SUBJECT_DOCUMENTS}>
+              {plural(subject.document_ids.length, 'document')}
+            </span>
+          )}
         </div>
       </div>
     </CollapsiblePanel>
@@ -3993,16 +4234,29 @@ export function splitEndpoint(value: string): { addr: string; port: string | nul
   return m ? { addr: m[1], port: m[2] } : { addr: value, port: null };
 }
 
-/** One end of the alert in Alert details: the address as a link, the port as text. */
-/** The mark of an empty end, as the server writes it. */
-const EMPTY_END = '\u2014';
+/** True for a value that the server wrote as empty: no text, or a dash. */
+function isEmptyValue(v: string | null | undefined): boolean {
+  return !v || /^[-\u2013\u2014\s]*$/.test(v);
+}
 
-function EndpointValue({ value, entities }: { value: string; entities?: EntityRef[] }) {
+/** An empty value of Alert details, in the form of the empty user row: one
+ *  dim sentence in sans. The panel printed the dash of the server, a
+ *  character that the console does not print (range walk 2026-12-12). */
+function EmptyValue({ words, testId }: { words: string; testId?: string }) {
+  return (
+    <span data-testid={testId} className="font-sans text-faint">
+      {words}
+    </span>
+  );
+}
+
+/** One end of the alert in Alert details: the address as a link, the port as text. */
+function EndpointValue({ value, entities, empty }: { value: string; entities?: EntityRef[]; empty: string }) {
   const { addr, port } = splitEndpoint(value);
-  // The server writes "—" for an empty source or destination. It is no
+  // The server writes a dash for an empty source or destination. It is no
   // address, so it is no link: it read as an underlined accent dash
   // (review 2026-12-06, triage-w12).
-  if (!addr || addr === EMPTY_END) return <span data-testid="endpoint-empty" className="text-faint">{EMPTY_END}</span>;
+  if (isEmptyValue(addr)) return <EmptyValue words={empty} testId="endpoint-empty" />;
   return (
     <>
       <EndLink inv={{ entities }} value={addr} />
@@ -4050,14 +4304,24 @@ function AlertDetailsPanel({
     ['sid', alert.sid],
     ['classtype', alert.classtype],
     ['category', alert.category],
-    ['source', <span className={FLOW_SRC_TONE}><EndpointValue value={alert.src} entities={entities} /></span>],
-    ['dest', <span className={FLOW_DST_TONE}><EndpointValue value={alert.dst} entities={entities} /></span>],
+    [
+      'source',
+      <span className={FLOW_SRC_TONE}>
+        <EndpointValue value={alert.src} entities={entities} empty="The alert names no source." />
+      </span>,
+    ],
+    [
+      'dest',
+      <span className={FLOW_DST_TONE}>
+        <EndpointValue value={alert.dst} entities={entities} empty="The alert names no destination." />
+      </span>,
+    ],
     ['user', alert.user ? <EntityLink value={alert.user} type="user" /> : null],
     ['host', alert.host ? <EndLink inv={{ entities }} value={alert.host} /> : null],
-    ['proto', alert.proto],
+    ['proto', isEmptyValue(alert.proto) ? <EmptyValue words="The alert names no protocol." /> : alert.proto],
     ['action', alert.action],
     // With the zone: a bare local time read as UTC (R2-D17).
-    ['alert time', <UtcTime iso={alert.time} />],
+    ['alert time', alert.time ? <UtcTime iso={alert.time} /> : <EmptyValue words="The alert names no time." />],
     // The count is the fires of this rule on either end of the alert in the
     // host-context window. It read "events 6" on a 13-event group (R2-D21).
     [
@@ -4179,6 +4443,36 @@ function HostContextPanel({
         ))}
       </div>
     </CollapsiblePanel>
+  );
+}
+
+/** The chip of a hunt finding whose investigation called no tool of its own.
+ *  Its verdict rests on the evidence that the hunt gathered. The chip read
+ *  "heuristic · no tools" with a hover about Fast verdict, which does not
+ *  apply to a hunt finding (final review F18). */
+const HUNT_EVIDENCE_TITLE =
+  'The model wrote this verdict from the evidence that the hunt gathered. It called no tool of its own.';
+function HuntEvidenceBadge({ huntId }: { huntId: string | null }) {
+  const className = 'flex items-center gap-1.5 rounded-chip bg-surface-3 px-1.5 text-meta font-medium text-dim';
+  const words = (
+    <>
+      <Crosshair size={11} />
+      verdict from the evidence of the hunt
+    </>
+  );
+  return huntId ? (
+    <Link
+      to={`/hunts/${huntId}`}
+      data-testid="hunt-evidence-chip"
+      title={`${HUNT_EVIDENCE_TITLE} Open the hunt.`}
+      className={`${className} hover:text-accent`}
+    >
+      {words}
+    </Link>
+  ) : (
+    <span data-testid="hunt-evidence-chip" title={HUNT_EVIDENCE_TITLE} className={`${className} cursor-help`}>
+      {words}
+    </span>
   );
 }
 
@@ -4371,8 +4665,8 @@ function InvMetaPanel({ meta, id, toolCalls }: { meta: InvMeta; id: string; tool
     ['pivots', `${meta.pivots}`],
     ['run by', meta.ranBy],
     // The time of the event first, then the time of the investigation.
-    ['event time', utcStamp(meta.eventAt || meta.ranAt, { seconds: true })],
-    ['ran at', utcStamp(meta.ranAt, { seconds: true })],
+    ['event time', <UtcTime key="event-time" iso={meta.eventAt || meta.ranAt} />],
+    ['ran at', <UtcTime key="ran-at" iso={meta.ranAt} />],
   ];
   return (
     <CollapsiblePanel
@@ -4614,86 +4908,104 @@ function TimelineRow({
   open,
   flash,
   onToggle,
+  citedIds,
+  onOpenDocument,
 }: {
   step: TimelineStep;
   last: boolean;
   open: boolean;
   flash?: boolean;
   onToggle: () => void;
+  citedIds?: ReadonlySet<string>;
+  onOpenDocument?: (id: string) => void;
 }) {
   // A calm step (triage-9): a neutral icon and the category in sentence
   // case. Colour states a condition only, and the category is no condition.
   const group = stepGroup(step);
   const Icon = STEP_ICON[group] ?? GitBranch;
   const failedCheck = failedToolStep(step);
+  // The rows that the tool returned sit under the open step, outside its
+  // button: a table holds controls of its own (review 1, F1).
+  const evidence = open && ((step.rows?.length ?? 0) > 0 || !!step.huntUrl);
   return (
-    <button
-      id={`tl-${step.id}`}
-      onClick={onToggle}
-      aria-expanded={open}
-      data-last={last || undefined}
-      className={cn(
-        'flex w-full scroll-mt-24 cursor-pointer gap-3 border-b border-border-faint px-4 py-2 text-left transition-colors duration-120 ease-out last:border-b-0 hover:bg-surface-hover',
-        flash && 'bg-accent/[0.12] shadow-[inset_2px_0_0_rgb(var(--accent))]',
-      )}
-    >
-      {/* One fold mark: a right chevron before the words that turns down
-          when the step is open (review 2026-12-06, shell-product-z1). */}
-      <span data-testid="timeline-fold-mark" className="mt-0.5 flex flex-none text-ghost">
-        <ChevronRight size={14} aria-hidden className={cn('transition-transform', open && 'rotate-90')} />
-      </span>
-      <span className="mt-0.5 flex flex-none text-faint">
-        <Icon size={14} />
-      </span>
-      {/* One line for each step: the category in a fixed column, then the
-          title, then the time (triage-9). Two lines made a step 55 px tall. */}
-      <span data-testid="timeline-group" className="mt-px w-32 flex-none text-meta text-dim">
-        {TIMELINE_GROUP_LABEL[group] ?? group}
-      </span>
-      <div className="min-w-0 flex-1">
-        {failedCheck ? (
-          // A failed query folds (dogfood 2026-10-06, W4). The raw tool
-          // error read as a fault of the run. soc·ai went on without it.
-          <>
-            <div data-testid="failed-check" className="text-body font-medium text-text-2">
-              A follow-up check could not run
-            </div>
-            <div className="mt-0.5 text-meta text-dim">
-              {failedCheck.tool}. soc-ai went on with the other checks.{' '}
-              <span className="text-faint underline decoration-dotted">
-                {open ? 'Hide the error' : 'Show the error'}
-              </span>
-            </div>
-          </>
-        ) : (
-          <div className="text-body font-medium" style={{ textWrap: 'pretty' }} title={stepTitle(step) !== step.title ? step.title : undefined}>
-            {stepTitle(step)}
-          </div>
+    <>
+      <button
+        id={`tl-${step.id}`}
+        onClick={onToggle}
+        aria-expanded={open}
+        data-last={last || undefined}
+        className={cn(
+          'flex w-full scroll-mt-24 cursor-pointer gap-3 border-b border-border-faint px-4 py-2 text-left transition-colors duration-120 ease-out last:border-b-0 hover:bg-surface-hover',
+          flash && 'bg-accent/[0.12] shadow-[inset_2px_0_0_rgb(var(--accent))]',
+          evidence && 'border-b-0',
         )}
-
-        {/* Mono is for data only. The error of a check and a JSON detail
-            are data. The prose of the model reads in sans (review
-            2026-12-06, triage-x15). */}
-        {open &&
-          (failedCheck || /^\s*[[{]/.test(step.detail ?? '') ? (
-            <pre
-              data-testid="timeline-detail"
-              data-form="data"
-              className="mt-2 animate-fadeUp-slow whitespace-pre-wrap rounded-control border border-border bg-bg px-3 py-2.5 font-mono text-meta leading-[1.6] text-dim"
-            >
-              {failedCheck ? `${step.title}\n${step.detail}` : step.detail}
-            </pre>
+      >
+        {/* One fold mark: a right chevron before the words that turns down
+            when the step is open (review 2026-12-06, shell-product-z1). */}
+        <span data-testid="timeline-fold-mark" className="mt-0.5 flex flex-none text-ghost">
+          <ChevronRight size={14} aria-hidden className={cn('transition-transform', open && 'rotate-90')} />
+        </span>
+        <span className="mt-0.5 flex flex-none text-faint">
+          <Icon size={14} />
+        </span>
+        {/* One line for each step: the category in a fixed column, then the
+            title, then the time (triage-9). Two lines made a step 55 px tall. */}
+        <span data-testid="timeline-group" className="mt-px w-32 flex-none text-meta text-dim">
+          {TIMELINE_GROUP_LABEL[group] ?? group}
+        </span>
+        <div className="min-w-0 flex-1">
+          {failedCheck ? (
+            // A failed query folds (dogfood 2026-10-06, W4). The raw tool
+            // error read as a fault of the run. soc-ai went on without it.
+            <>
+              <div data-testid="failed-check" className="text-body font-medium text-text-2">
+                A follow-up check could not run
+              </div>
+              <div className="mt-0.5 text-meta text-dim">
+                {failedCheck.tool}. soc-ai went on with the other checks.{' '}
+                <span className="text-faint underline decoration-dotted">
+                  {open ? 'Hide the error' : 'Show the error'}
+                </span>
+              </div>
+            </>
           ) : (
-            <p
-              data-testid="timeline-detail"
-              data-form="prose"
-              className="mt-2 max-w-[80ch] animate-fadeUp-slow whitespace-pre-wrap rounded-control border border-border bg-bg px-3 py-2.5 text-body leading-[1.6] text-text-2"
-            >
-              {step.detail}
-            </p>
-          ))}
-      </div>
-      <span className="mt-px flex-none font-mono text-meta text-faint">{stepTimeUtc(step.time)}</span>
-    </button>
+            <div className="text-body font-medium" style={{ textWrap: 'pretty' }} title={stepTitle(step) !== step.title ? step.title : undefined}>
+              {stepTitle(step)}
+            </div>
+          )}
+
+          {/* Mono is for data only. The error of a check and a JSON detail
+              are data. The prose of the model reads in sans (review
+              2026-12-06, triage-x15). */}
+          {open &&
+            (failedCheck || /^\s*[[{]/.test(step.detail ?? '') ? (
+              <pre
+                data-testid="timeline-detail"
+                data-form="data"
+                className="mt-2 animate-fadeUp-slow whitespace-pre-wrap rounded-control border border-border bg-bg px-3 py-2.5 font-mono text-meta leading-[1.6] text-dim"
+              >
+                {failedCheck ? `${step.title}\n${step.detail}` : step.detail}
+              </pre>
+            ) : (
+              <p
+                data-testid="timeline-detail"
+                data-form="prose"
+                className="mt-2 max-w-[80ch] animate-fadeUp-slow whitespace-pre-wrap rounded-control border border-border bg-bg px-3 py-2.5 text-body leading-[1.6] text-text-2"
+              >
+                {step.detail}
+              </p>
+            ))}
+        </div>
+        <span className="mt-px flex-none font-mono text-meta text-faint">{stepTimeUtc(step.time)}</span>
+      </button>
+      {evidence && (
+        <div
+          data-testid="timeline-step-rows"
+          className="animate-fadeUp-slow border-b border-border-faint px-4 pb-3 last:border-b-0 sm:pl-52"
+        >
+          <StepRows step={step} citedIds={citedIds} onOpenDocument={onOpenDocument} />
+        </div>
+      )}
+    </>
   );
 }

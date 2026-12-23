@@ -233,6 +233,18 @@ def no_campaign_refresh_loop(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_audit_outlook_at_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An app boot reads no audit facts from a grid.
+
+    The start of the server reads whether the audit index exists and whether
+    the grid has room for it. A test that boots the app for another reason
+    must not reach the grid of its settings. tests/test_audit_outlook.py
+    turns the read on where it tests it.
+    """
+    monkeypatch.setattr(soc_ai_main, "AUDIT_OUTLOOK_AT_START", False)
+
+
+@pytest.fixture(autouse=True)
 def no_campaign_hunt_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     """An app boot starts no campaign hunt loop.
 
@@ -319,6 +331,41 @@ POSTGRES_MODULES = frozenset(
         "test_campaign_end_store.py",
         # Migration 0077: the actor of the Dismiss of a failed investigation.
         "test_error_dismissal_store.py",
+        # Migration 0078: one sequence for one event of an investigation, and
+        # the retry of a writer that loses the race on READ COMMITTED.
+        "test_migration_0078_event_sequence.py",
+        "test_investigation_event_sequence.py",
+        # Migration 0079: one sequence for one event of a hunt, and the retry
+        # of a writer of the chat that loses the race on READ COMMITTED.
+        "test_migration_0079_hunt_event_sequence.py",
+        "test_hunt_chat_sequence.py",
+        # The time of a stored document: a LIKE on the JSON text of the events,
+        # the observations and the hunt reports.
+        "test_document_stored_span.py",
+        # Migration 0080: the archive state, the bulk presses and the chat
+        # actions. C5: the migration both ways with rows. C1: twenty claims of
+        # one proposal give one winner. C2 and C3: two archive presses, and an
+        # archive and a restore, race on shared ids. C4: an archive and
+        # append_next_events race on one investigation. C6: two /resolve calls
+        # give one winner. The campaign read rule compares two times in SQL,
+        # and the dismissals of one operator hold a unique pair.
+        "test_migration_0080.py",
+        "test_action_proposal_claim_store.py",
+        "test_archive_store.py",
+        "test_archive_event_race.py",
+        "test_resolve_claim_race.py",
+        # The Undo of a chat verdict card: the row lock of _locked_proposal,
+        # the restore of the observations and the leads of the alert, and the
+        # JSON reads of the warning on the second dialect.
+        "test_chat_verdict_undo.py",
+        "test_campaign_archive_predicate.py",
+        "test_notification_state.py",
+        "test_notification_states_store.py",
+        # Migration 0081: the end of the press of an escalation claim, and the
+        # takeover of a settled claim that two presses race on (cloud review 3, Q6).
+        "test_migration_0081.py",
+        # Migration 0082: the case of a press that got no answer.
+        "test_migration_0082.py",
     }
 )
 

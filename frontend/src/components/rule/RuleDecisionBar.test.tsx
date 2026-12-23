@@ -33,7 +33,7 @@ import {
   unmuteRule,
   type RuleDecisionRecord,
 } from '../../lib/api';
-import { endCauseWords, historyWords, leaveOpenLabel, standingLabel, standingTerm } from '../../lib/ruleDecision';
+import { RULE_WAY_OUT, endCauseWords, historyWords, leaveOpenLabel, standingLabel, standingTerm } from '../../lib/ruleDecision';
 import { forbiddenWords } from '../../test/analystWords';
 import { RULE_KEY, ruleDetail } from '../../test/ruleDecision';
 
@@ -89,6 +89,12 @@ describe('RuleDecisionBar', () => {
     expect(screen.getByTestId('rule-standing-writes')).toHaveTextContent(
       'A later verdict with weak evidence still waits for you. A true positive verdict on the rule ends the decision.',
     );
+  });
+
+  it('wraps the label of the main button on a narrow page', async () => {
+    mount();
+    const main = await screen.findByTestId('rule-acknowledge');
+    expect(main).toHaveClass('!whitespace-normal', '!h-auto', 'max-w-full');
   });
 
   it('states the term that the server sends in the second choice', async () => {
@@ -416,6 +422,71 @@ describe('RuleDecisionBar: the machines of a true positive', () => {
   });
 });
 
+// Review 2 B3: the only open false positive had weak evidence and lay on the
+// machines of a true positive. The bar subtracted it first, so both check
+// boxes hid, the button acknowledged 0 alerts, and the rule waited in Needs
+// you with no way to finish it on its page.
+describe('RuleDecisionBar: a weak false positive on the machines of a true positive', () => {
+  const NONE = { count: 0, reasons: [], sources: 0, destinations: 0, firstEvent: null, lastEvent: null };
+  const weakTpDetail = (plans: Array<Record<string, unknown>>) =>
+    ruleDetail({
+      confident: NONE,
+      weak: {
+        count: 1,
+        reasons: [{ code: 'below_threshold', label: 'The confidence is under the limit', count: 1 }],
+        sources: 1,
+        destinations: 1,
+        firstEvent: '2026-11-13T07:00:00Z',
+        lastEvent: '2026-11-13T07:00:00Z',
+      },
+      truePositives: [{ id: 'inv-tp', eventAt: '2026-11-12T08:00:00Z', title: 'ET POLICY Example TLS client' }],
+      truePositivePairs: { confident: 0, weak: 1 },
+      plans,
+      planKnown: true,
+      canStanding: false,
+      canStandingWhy: 'Automatic acknowledge is off.',
+      canLeaveOpen: false,
+    } as never);
+  const PLANS = [
+    { includeWeak: false, includeTruePositivePairs: false, investigations: 0, alerts: 0, inherit: 0, held: 0, capped: false },
+    { includeWeak: false, includeTruePositivePairs: true, investigations: 0, alerts: 0, inherit: 0, held: 0, capped: false },
+    { includeWeak: true, includeTruePositivePairs: false, investigations: 0, alerts: 0, inherit: 0, held: 0, capped: false },
+    { includeWeak: true, includeTruePositivePairs: true, investigations: 1, alerts: 1, inherit: 0, held: 0, capped: false },
+  ];
+
+  it('offers the check box of the true positive pair behind its danger hint, and the press sends both groups', async () => {
+    vi.mocked(getRuleDecision).mockResolvedValue(weakTpDetail(PLANS));
+    mount();
+    const box = (await screen.findByTestId('rule-include-true-positive-pairs')) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(box.closest('label')).toHaveTextContent('Also the 1 on the machines of the true positive');
+    // NEGATIVE CONTROL: off by default, the press takes nothing.
+    expect(screen.getByTestId('rule-acknowledge')).toBeDisabled();
+    fireEvent.click(box);
+    expect(screen.getByTestId('rule-acknowledge')).toBeEnabled();
+    expect(screen.getByTestId('rule-acknowledge')).toHaveTextContent('Acknowledge 1 alert in Security Onion');
+    fireEvent.click(screen.getByTestId('rule-acknowledge'));
+    await waitFor(() =>
+      expect(postRuleDecision).toHaveBeenCalledWith(RULE_KEY, {
+        decision: 'acknowledge',
+        includeWeak: true,
+        note: '',
+        includeTruePositivePairs: true,
+      }),
+    );
+    // A plan with a write states no way out.
+    expect(screen.queryByTestId('rule-way-out')).toBeNull();
+  });
+
+  it('states the way out when no choice acknowledges an alert', async () => {
+    vi.mocked(getRuleDecision).mockResolvedValue(
+      weakTpDetail(PLANS.map((p) => ({ ...p, investigations: 0, alerts: 0, inherit: 0 }))),
+    );
+    mount();
+    expect(await screen.findByTestId('rule-way-out')).toHaveTextContent(RULE_WAY_OUT);
+  });
+});
+
 // RU1: the third decision takes the rule out of Needs you and writes nothing.
 describe('RuleDecisionBar: leave open', () => {
   const LEFT: RuleDecisionRecord = { ...RECORD, id: 12, decision: 'leave_open', state: 'done', alerts: 0, failed: 0, note: '' };
@@ -504,6 +575,22 @@ describe('RuleDecisionBar: leave open', () => {
         'It ended at 2026-11-15 09:00 UTC. An analyst ended it.',
     );
     expect(words).not.toContain('Acknowledged');
+  });
+
+  it('states the Undo of the bulk press as the end, with the mark Undone (dogfood round 2, U-7)', async () => {
+    const undone = { ...LEFT, id: 31, endedAt: '2026-12-19T19:58:00Z', endCause: 'undone' };
+    expect(historyWords(undone)).toBe(
+      'ana left the rule open at 2026-11-14 12:00 UTC. soc-ai wrote nothing to Security Onion. ' +
+        'It ended at 2026-12-19 19:58 UTC. The Undo of the bulk press ended it.',
+    );
+    vi.mocked(getRuleDecision).mockResolvedValue(
+      ruleDetail({ history: [undone, { ...LEFT, id: 32, endedAt: '2026-11-15T09:00:00Z', endCause: 'analyst' }] }),
+    );
+    mount();
+    const rows = within(await screen.findByTestId('rule-history')).getAllByRole('listitem');
+    expect(within(rows[0]).getByTestId('rule-history-undone')).toHaveTextContent('Undone');
+    // NEGATIVE CONTROL: the end of the analyst has no mark.
+    expect(within(rows[1]).queryByTestId('rule-history-undone')).toBeNull();
   });
 
   // A mute and an unmute are lines of the record (range walk 2026-11-22, w9).
@@ -668,5 +755,167 @@ describe('RuleDecisionBar: the count of the write', () => {
       expect(postRuleDecision).toHaveBeenCalledWith(RULE_KEY, { decision: 'acknowledge', includeWeak: false, note: '' }),
     );
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
+// The plan behind the label can be minutes old, and an acknowledge has no undo.
+describe('RuleDecisionBar: the alerts that the label counted', () => {
+  const NOTE =
+    '3 more alerts stay open, because the button did not count them. To acknowledge them, select them on the Alerts page and press Acknowledge.';
+  const plan = (includeWeak: boolean, countedAlerts: string[]) => ({
+    includeWeak,
+    investigations: 1,
+    alerts: 1,
+    inherit: countedAlerts.length - 1,
+    held: 0,
+    capped: false,
+    countedAlerts,
+  });
+  beforeEach(() => {
+    vi.mocked(getRuleDecision).mockResolvedValue(
+      ruleDetail({ planKnown: true, plans: [plan(false, ['ev-1', 'ev-2']), plan(true, ['ev-1', 'ev-2', 'ev-3'])] }),
+    );
+  });
+
+  it('sends the alerts of the plan of its label', async () => {
+    mount();
+    const main = await screen.findByTestId('rule-acknowledge');
+    expect(main).toHaveTextContent('Acknowledge 2 alerts in Security Onion');
+    fireEvent.click(screen.getByTestId('rule-include-weak'));
+    expect(main).toHaveTextContent('Acknowledge 3 alerts in Security Onion');
+    fireEvent.click(main);
+    await waitFor(() =>
+      expect(postRuleDecision).toHaveBeenCalledWith(RULE_KEY, {
+        decision: 'acknowledge',
+        includeWeak: true,
+        note: '',
+        countedAlerts: ['ev-1', 'ev-2', 'ev-3'],
+      }),
+    );
+  });
+
+  // NEGATIVE CONTROL: a standing decision covers the later alerts too.
+  it('sends no list with a standing decision', async () => {
+    mount();
+    fireEvent.click(await screen.findByTestId('rule-standing-choice'));
+    await waitFor(() =>
+      expect(postRuleDecision).toHaveBeenCalledWith(RULE_KEY, { decision: 'standing', includeWeak: false, note: '' }),
+    );
+  });
+
+  it('states the alerts that stay open in the result and in the history', async () => {
+    vi.mocked(postRuleDecision).mockResolvedValue({
+      ...RECORD,
+      state: 'done',
+      alerts: 2,
+      notCounted: 3,
+      notCountedNote: NOTE,
+    });
+    mount();
+    fireEvent.click(await screen.findByTestId('rule-acknowledge'));
+    expect(await screen.findByTestId('rule-result-not-counted')).toHaveTextContent(NOTE);
+    const done = { ...RECORD, state: 'done' as const, alerts: 2 };
+    expect(historyWords({ ...done, notCounted: 3 })).toContain(
+      'It left 3 more alerts open, because the button did not count them.',
+    );
+    expect(historyWords({ ...done, notCounted: 0 })).not.toContain('left');
+  });
+});
+
+// Answer 15 of the owner: no rule decision acknowledges an alert that a
+// blocklist or a MISP event lists. The bar offers no write that the server
+// refuses, and it states the fact and the way out.
+describe('RuleDecisionBar: a blocklist or a MISP hit', () => {
+  const NONE = { count: 0, reasons: [], sources: 0, destinations: 0, firstEvent: null, lastEvent: null };
+  const NOTE_1 =
+    'soc-ai leaves 1 alert of this rule open, because a blocklist or a MISP event lists an indicator of the alert. To acknowledge it, select it on the Alerts page and press Acknowledge.';
+  const NOTE_3 =
+    'soc-ai leaves 3 alerts of this rule open, because a blocklist or a MISP event lists an indicator of each one. To acknowledge one of them, select it on the Alerts page and press Acknowledge.';
+  const plan = (includeWeak: boolean, investigations: number, writes: number, heldFeed: number, note: string) => ({
+    includeWeak,
+    investigations,
+    alerts: writes,
+    inherit: 0,
+    held: 0,
+    capped: false,
+    heldFeed,
+    heldFeedNote: note,
+  });
+  const only = (over = {}) =>
+    ruleDetail({
+      confident: NONE,
+      weak: { ...ruleDetail().weak, count: 1 },
+      plans: [plan(false, 0, 0, 1, NOTE_1), plan(true, 0, 0, 1, NOTE_1)],
+      planKnown: true,
+      ...over,
+    });
+
+  it('offers no acknowledge for a rule whose alerts a feed lists, and names the Alerts page', async () => {
+    vi.mocked(getRuleDecision).mockResolvedValue(only());
+    mount();
+    expect(await screen.findByTestId('rule-feed-hold')).toHaveTextContent(
+      `No choice on this page acknowledges an alert. ${NOTE_1}`,
+    );
+    for (const id of ['rule-acknowledge', 'rule-acknowledge-writes', 'rule-way-out', 'rule-include-weak', 'rule-weak-first']) {
+      expect(screen.queryByTestId(id)).toBeNull();
+    }
+    // The standing decision still acts on the later false positives.
+    expect(screen.getByTestId('rule-standing-writes')).toHaveTextContent(
+      'Writes: soc-ai acknowledges no alert now. For 30 days, soc-ai also acknowledges each later false positive of this rule.',
+    );
+    fireEvent.click(screen.getByTestId('rule-standing-choice'));
+    await waitFor(() =>
+      expect(postRuleDecision).toHaveBeenCalledWith(RULE_KEY, { decision: 'standing', includeWeak: false, note: '' }),
+    );
+  });
+
+  it('counts no listed false positive in the check box, the button and the standing text', async () => {
+    vi.mocked(getRuleDecision).mockResolvedValue(
+      ruleDetail({
+        weak: { ...ruleDetail().weak, count: 3 },
+        plans: [plan(false, 470, 480, 3, NOTE_3), plan(true, 472, 482, 3, NOTE_3)],
+        planKnown: true,
+      }),
+    );
+    mount();
+    expect(await screen.findByTestId('rule-acknowledge')).toHaveTextContent('Acknowledge 480 alerts in Security Onion');
+    expect(screen.getByTestId('rule-feed-hold')).toHaveTextContent(NOTE_3);
+    expect(screen.getByTestId('rule-feed-hold')).not.toHaveTextContent('No choice');
+    const box = screen.getByTestId('rule-include-weak');
+    expect(box.closest('label')).toHaveTextContent('Also the 2 with weak evidence');
+    fireEvent.click(box);
+    expect(screen.getByTestId('rule-acknowledge-writes')).toHaveTextContent('482 alerts of the 472 false positives');
+    expect(screen.getByTestId('rule-standing-writes')).toHaveTextContent('the alerts of 472 investigations now');
+  });
+
+  it('shows no check box when each false positive with weak evidence is listed', async () => {
+    vi.mocked(getRuleDecision).mockResolvedValue(
+      ruleDetail({ plans: [plan(false, 470, 480, 1, NOTE_1), plan(true, 470, 480, 1, NOTE_1)], planKnown: true }),
+    );
+    mount();
+    expect(await screen.findByTestId('rule-acknowledge')).toBeEnabled();
+    expect(screen.queryByTestId('rule-include-weak')).toBeNull();
+  });
+
+  // NEGATIVE CONTROL: with no feed hit the counts of the groups stay.
+  it('states no feed hold for a plan with none', async () => {
+    vi.mocked(getRuleDecision).mockResolvedValue(
+      ruleDetail({ plans: [plan(false, 470, 480, 0, ''), plan(true, 471, 481, 0, '')], planKnown: true }),
+    );
+    mount();
+    expect(await screen.findByTestId('rule-include-weak')).toBeInTheDocument();
+    expect(screen.queryByTestId('rule-feed-hold')).toBeNull();
+  });
+
+  it('states the alerts that a decision left open in the result and in the history', async () => {
+    vi.mocked(postRuleDecision).mockResolvedValue({ ...RECORD, state: 'done', alerts: 5, heldFeed: 3, heldFeedNote: NOTE_3 });
+    mount();
+    fireEvent.click(await screen.findByTestId('rule-acknowledge'));
+    expect(await screen.findByTestId('rule-result-feed-hold')).toHaveTextContent(NOTE_3);
+    const done = { ...RECORD, state: 'done' as const, alerts: 5 };
+    expect(historyWords({ ...done, heldFeed: 3 })).toContain(
+      'It left 3 alerts open, because a blocklist or a MISP event lists an indicator of each one.',
+    );
+    expect(historyWords({ ...done, heldFeed: 0 })).not.toContain('left');
   });
 });

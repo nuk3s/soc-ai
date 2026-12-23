@@ -697,7 +697,7 @@ def test_a_failed_delete_is_reported_and_does_not_fail_the_night(
     """The grid refuses the delete. The night keeps its numbers and says so.
 
     The report is in three places: the line of the run, the snapshot, and the
-    ledger, which keeps the documents so the next run tries them again.
+    ledger, which keeps the documents so a later run tries them again.
     """
     settings = _settings(oracle_enabled=True)
     captured = _wire_nightly(
@@ -714,8 +714,11 @@ def test_a_failed_delete_is_reported_and_does_not_fail_the_night(
     assert report.startswith("1 synthetic documents are still on the grid.")
     assert "AuthorizationException: no delete" in report
     assert "soc-ai synth-clean" in report
+    # An eval that starts sooner skips the ledger, so the report must not promise it.
+    assert "The next run tries again" not in report
+    assert "The first run that starts 12 hours or more after the write tries again." in report
     assert report in capsys.readouterr().err
-    # The ledger still lists the document, so the next run tries it again.
+    # The ledger still lists the document, so a later run tries it again.
     _planted_at, left = read_ledger(Path(snapshot.batch_dir))
     assert left == [_document(planted)]
 
@@ -797,8 +800,14 @@ async def test_a_batch_that_dies_says_that_its_documents_can_still_be_on_the_gri
     monkeypatch.setattr(nightly_mod, "_loaded_blocklist", lambda _settings: _NO_FEEDS)
     monkeypatch.setattr("soc_ai.so_client.elastic.ElasticClient", _FakeElastic)
 
-    async def _dies(cfg: Any, **_kw: Any) -> BatchSummary:
-        raise RuntimeError("LITELLM_API_KEY not set.")
+    async def _ingest(_scenarios: Any, **_kw: Any) -> list[Any]:
+        return []
+
+    async def _dies(cfg: Any, *, synth_ingester: Any, **_kw: Any) -> BatchSummary:
+        await synth_ingester(cfg.synth_scenarios)
+        raise RuntimeError("The batch directory is not writable.")
+
+    monkeypatch.setattr("soc_ai.eval.synth_ingest.ingest_scenarios", _ingest)
 
     monkeypatch.setattr("soc_ai.eval.batch.run_batch", _dies)
 
@@ -806,9 +815,43 @@ async def test_a_batch_that_dies_says_that_its_documents_can_still_be_on_the_gri
 
     assert result.exit_code == nightly_mod.EXIT_ERROR
     assert result.detail == (
-        "eval-nightly failed: LITELLM_API_KEY not set. Synthetic documents of this run "
-        "can still be on the grid. The next run removes them."
+        "eval-nightly failed: The batch directory is not writable. Synthetic documents of this run "
+        "can still be on the grid. The first run that starts 12 hours or more after the "
+        "write removes them. To remove them by hand, run `soc-ai synth-clean`."
     )
+
+
+@pytest.mark.parametrize("mode", ["local", "graded"])
+async def test_a_batch_with_no_key_states_the_model_call_and_no_synthetic_document(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str
+) -> None:
+    """The batch stops before its plant, so the grid holds no document of it."""
+    settings = _settings(litellm_api_key=None)
+    monkeypatch.setattr(nightly_mod, "_loaded_blocklist", lambda _settings: _NO_FEEDS)
+    monkeypatch.setattr("soc_ai.so_client.elastic.ElasticClient", _FakeElastic)
+
+    result = await nightly_mod.run_eval_nightly(settings, mode=mode, out_dir=tmp_path / "evals")
+
+    assert result.exit_code == nightly_mod.EXIT_ERROR
+    assert result.detail == (
+        "eval-nightly failed: LITELLM_API_KEY is not set. The gateway refuses each call of "
+        "the model with no key. Set the key in /opt/soc-ai/.env."
+    )
+
+
+@pytest.mark.parametrize(("hours", "removed"), [(1, False), (11, False), (13, True)])
+async def test_only_a_run_12_hours_after_the_write_retries_a_failed_delete(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hours: float, removed: bool
+) -> None:
+    """The rule that the note of a failed delete and docs/SAFETY_MODEL.md state."""
+    document = (_SYNTH_INDEX, "left-1")
+    left = _old_batch(tmp_path, "batch-2026-11-12T030044Z", hours=hours, documents=[document])
+    captured = _wire_nightly(monkeypatch, _settings(), _five_real())
+    await nightly_mod._remove_leftovers(
+        object(), tmp_path / "evals", datetime.now(UTC), lambda _line: None
+    )
+    assert captured["deleted"] == ([[document]] if removed else [])
+    assert read_ledger(left)[1] == ([] if removed else [document])
 
 
 # --------------------------------------------------------------------
@@ -2430,11 +2473,13 @@ def test_a_miss_after_a_clean_night_is_news_again(
 
 async def test_migration_adds_the_detail_column_and_removes_it(tmp_path: Path) -> None:
     from alembic import command
+    from alembic.script import ScriptDirectory
     from soc_ai.store.db import _migration_config
 
     settings = _settings(soc_ai_data_dir=tmp_path)
     engine = make_engine(settings)
     await run_migrations(engine)
+    newest = ScriptDirectory.from_config(_migration_config()).get_current_head()
 
     def _columns(sync_conn: Any) -> set[str]:
         return {c["name"] for c in inspect(sync_conn).get_columns("quality_snapshots")}
@@ -2447,7 +2492,7 @@ async def test_migration_adds_the_detail_column_and_removes_it(tmp_path: Path) -
     async with engine.connect() as conn:
         assert "detail" in await conn.run_sync(_columns)
         head = await conn.execute(text("SELECT version_num FROM alembic_version"))
-        assert head.scalar_one() == "0077"
+        assert head.scalar_one() == newest
     async with engine.begin() as conn:
         await conn.run_sync(_downgrade)
     async with engine.connect() as conn:

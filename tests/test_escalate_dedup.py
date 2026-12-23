@@ -27,6 +27,7 @@ import pytest
 from fastapi.testclient import TestClient
 from soc_ai.config import Settings
 from soc_ai.main import create_app
+from soc_ai.tools.write_exec import WriteError
 from soc_ai.webui.alerts_query import AlertEvent
 
 _RULE = "Execution via Interactive Secondary Logon"
@@ -304,7 +305,7 @@ def test_a_failed_escalate_is_not_reported_as_a_withheld_duplicate(client: TestC
     grid = _Grid([_event(0)])
 
     async def failing(_tool: str, _args: dict[str, Any], **_kw: Any) -> tuple[None, str]:
-        return None, "escalate_to_case returned 500"
+        return None, "escalate_to_case returned 400: refused"
 
     with (
         patch("soc_ai.api.webui_api.aq.fetch_group_events", grid.fetch),
@@ -319,10 +320,45 @@ def test_a_failed_escalate_is_not_reported_as_a_withheld_duplicate(client: TestC
     assert first["escalated"] == 0
     assert first["failed"] == 1
 
-    # The grid confirms no case exists, so the next press may try again.
+    # A 4xx proves that no case exists, so the next press may try again. A 500
+    # proves nothing: tests/test_escalate_no_answer.py.
     second = grid.press(client).json()
     assert second["escalated"] == 1
     assert second["already_escalated"] == 0
+
+
+@pytest.mark.parametrize(
+    ("status", "text", "unconfirmed"),
+    [
+        (502, "escalate_to_case returned 502: bad gateway", 1),
+        (None, "tool invocation failed: ConnectError: refused; dropped_args=[]", 1),
+        # NEGATIVE CONTROL: a 4xx proves that no case exists.
+        (400, "escalate_to_case returned 400: bad request", 0),
+    ],
+)
+def test_a_create_that_proves_nothing_is_counted_as_unconfirmed(
+    client: TestClient, status: int | None, text: str, unconfirmed: int
+) -> None:
+    """A 5xx or no answer can follow a case that Security Onion created."""
+    grid = _Grid([_event(0)])
+
+    async def failing(_tool: str, _args: dict[str, Any], **_kw: Any) -> tuple[None, str]:
+        return None, WriteError(text, "grid", refused=True, answered=status is not None)
+
+    with (
+        patch("soc_ai.api.webui_api.aq.fetch_group_events", grid.fetch),
+        patch("soc_ai.api.webui_api.aq.count_group_events", grid.count),
+        patch("soc_ai.api.webui.routes_alert_actions.execute_write_tool", failing),
+        patch("soc_ai.api.webui.routes_alert_actions.case_ids_for_alerts", grid.links),
+    ):
+        answer = client.post(
+            "/api/v1/alerts/escalate-group", json={"rule_name": _RULE, "range": "7d"}
+        ).json()
+    assert (answer["escalated"], answer["failed"], answer["unconfirmed_creates"]) == (
+        0,
+        1,
+        unconfirmed,
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -637,8 +673,13 @@ def _grid_cannot_be_read() -> Any:
     return patch("soc_ai.api.webui.routes_alert_actions.case_ids_for_alerts", unreadable)
 
 
-def _hold(client: TestClient, alert_id: str, case_id: str | None) -> None:
-    """Take a ledger claim on ``alert_id`` the way a group press would."""
+def _hold(client: TestClient, alert_id: str, case_id: str | None, *, ended: bool = False) -> None:
+    """Take a ledger claim on ``alert_id`` the way a group press would.
+
+    ``ended`` marks the press of the claim as ended. A claim with no case id
+    and no end is in flight for the settling window, and no press releases
+    it (cloud review 3, Q6).
+    """
     import asyncio
 
     from soc_ai.store import escalations as esc_svc
@@ -648,6 +689,8 @@ def _hold(client: TestClient, alert_id: str, case_id: str | None) -> None:
             await esc_svc.claim(db, [alert_id], actor="group")
             if case_id:
                 await esc_svc.record_case(db, alert_id, case_id)
+            if ended:
+                await esc_svc.end_press(db, [alert_id])
 
     asyncio.run(go())
 
@@ -776,7 +819,7 @@ def test_an_unsettled_claim_the_grid_cannot_answer_for_stops_the_escalate(
     second of those is reversible. Answered as an error, not an execution, so
     the card stays pressable once the grid is readable again."""
     inv_id = _seed_escalate_investigation(client)
-    _hold(client, "ev-0", None)
+    _hold(client, "ev-0", None, ended=True)
     written: list[Any] = []
 
     with (
@@ -795,7 +838,7 @@ def test_a_claim_the_grid_disproves_does_not_strand_the_alert(client: TestClient
     every failed escalate into an alert nobody could escalate again. The stale
     claim is released and retaken, and the case is opened."""
     inv_id = _seed_escalate_investigation(client)
-    _hold(client, "ev-0", None)
+    _hold(client, "ev-0", None, ended=True)
     written: list[Any] = []
 
     with (

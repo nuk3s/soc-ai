@@ -179,7 +179,7 @@ describe('R2-D5: cited evidence says what resolved', () => {
     const resolved = screen.getByText('Rule name');
     expect(resolved.getAttribute('data-resolved')).toBe('true');
     expect(screen.getByTestId('cited-tool').textContent).toContain('Zeek logs');
-    expect(screen.getByTestId('cited-evidence').textContent).toContain('1 citation did not resolve.');
+    expect(screen.getByTestId('cited-evidence').textContent).toContain('2 valid, 1 not resolved.');
   });
 });
 

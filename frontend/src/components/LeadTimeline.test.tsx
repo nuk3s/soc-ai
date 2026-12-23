@@ -1,6 +1,13 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('../lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/api')>()),
+  getEvent: vi.fn(),
+}));
+
+import { getEvent } from '../lib/api';
 
 import { withStop } from '../lib/leadWords';
 import { ShellProvider } from '../shell/ShellContext';
@@ -367,6 +374,16 @@ describe('LeadTimeline: the type of an observation shows once', () => {
     expect(row.textContent?.match(/alert/gi)).toHaveLength(1);
     expect(row.textContent).toContain('evidence');
     expect(row.textContent).not.toContain('· evidence');
+  });
+  // Round 3 of review 2026-12-12: the chip names its observation, so the
+  // server searches the whole span of the observation.
+  it('opens the document with the time and the id of its observation', async () => {
+    vi.mocked(getEvent).mockReset().mockResolvedValue({ id: 'doc-1', dataset: null, timestamp: null, source: {} });
+    mount({ ...LEAD, decisions: [], promoted_findings: [], observations: [alertRow] });
+    fireEvent.click(within(screen.getByTestId('observation-9')).getByRole('button', { name: 'doc-1' }));
+    await waitFor(() =>
+      expect(getEvent).toHaveBeenCalledWith('doc-1', '2026-09-02T00:54:00Z', { observation: 9 }),
+    );
   });
   it('NEGATIVE CONTROL: an id that names an analytic keeps its link and its dot', () => {
     mount({ ...LEAD, decisions: [], promoted_findings: [], observations: [{ ...alertRow, kind: 'catalog_match', kind_label: undefined, source: 'catalog', spec_id: 'dns-rare-domain', analytic_exists: true }] });

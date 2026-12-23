@@ -24,7 +24,7 @@ import time
 import weakref
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 from elastic_transport import TransportError
@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from soc_ai.api.bounds import StoreInt, StoreTime, check_window
 from soc_ai.api.deps import get_elastic, get_settings_dep
 from soc_ai.api.webui._campaign_link import HostCampaignOut, host_campaign_out
 from soc_ai.api.webui._errors import api_error
@@ -273,6 +274,11 @@ class MachineListOut(BaseModel):
     # sweep, because the grid did not answer or the network is larger than
     # the read. Null under any other sort.
     last_seen_source: Literal["grid", "sweep"] | None = None
+    # The window of the findings, the departures and "new" of each row, as
+    # ISO-8601 UTC. 7 days when the request names no bound. ``window_until``
+    # is null for a window that ends now.
+    window_since: str | None = None
+    window_until: str | None = None
 
 
 class MachineSummaryOut(BaseModel):
@@ -309,6 +315,14 @@ class MachineSummaryOut(BaseModel):
     # Events column of the list counts this window, and its header states it
     # (review 2026-12-05, objects-12).
     lookback_days: int | None = None
+    # The machines first seen in the window of the request. The window is 7
+    # days when the request names no bound. ``new_7d`` counts the 7 days to
+    # now under any window: the census card states "New in 7 days" over it.
+    new_in_window: int = 0
+    # The window of ``new_in_window``, as ISO-8601 UTC. ``window_until`` is
+    # null for a window that ends now.
+    window_since: str | None = None
+    window_until: str | None = None
 
 
 class MachineResolveOut(BaseModel):
@@ -430,6 +444,23 @@ class _Knobs:
     min_confidence: float
     staleness_hours: int
     min_observations: int
+    # The window of the findings, the departures and "new", naive UTC. None
+    # for ``since`` reads the default of 7 days, and None for ``until`` is now.
+    since: datetime | None = None
+    until: datetime | None = None
+
+    def window(self) -> tuple[datetime, datetime | None]:
+        """The window of the counts of a row: 7 days to now when the request names no bound."""
+        since = self.since
+        if since is None:
+            since = _naive(self.now) - timedelta(days=_NEW_DAYS)
+        return since, self.until
+
+    def window_days(self) -> int:
+        """The span of the window in whole days, at least 1: the ``days`` of a row count."""
+        since, until = self.window()
+        end = until if until is not None else _naive(self.now)
+        return max(1, round((end - since).total_seconds() / 86400))
 
 
 def _knobs(settings: Settings) -> _Knobs:
@@ -449,6 +480,24 @@ def _knobs(settings: Settings) -> _Knobs:
 
 def _naive(value: datetime) -> datetime:
     return value.astimezone(UTC).replace(tzinfo=None) if value.tzinfo else value
+
+
+def _first_seen_since(view: _View, since: datetime) -> bool:
+    """Whether the machine of ``view`` was first seen at or after ``since``, naive UTC."""
+    return view.first_seen is not None and _naive(view.first_seen) >= since
+
+
+def _windowed(knobs: _Knobs, since: datetime | None, until: datetime | None) -> _Knobs:
+    """The knobs with the window of the request, checked by ``check_window``.
+
+    A window that ends before it starts answers 422 ``bad_window``. An
+    ``until`` with no ``since`` reads the 7 days before ``until``.
+    """
+    start, end = check_window(since, until)
+    if start is None and end is not None:
+        start = end - timedelta(days=_NEW_DAYS)
+    knobs.since, knobs.until = start, end
+    return knobs
 
 
 def _ts(value: datetime | None) -> str | None:
@@ -589,7 +638,7 @@ async def _estate(db: AsyncSession, knobs: _Knobs, only: set[int] | None = None)
         ).all()
     )
     fresh_since = _naive(knobs.now) - timedelta(hours=knobs.staleness_hours)
-    new_since = _naive(knobs.now) - timedelta(days=_NEW_DAYS)
+    new_since, new_until = knobs.window()
     out: list[_View] = []
     for machine in machines:
         rows = by_machine.get(machine.id, [])
@@ -644,7 +693,9 @@ async def _estate(db: AsyncSession, knobs: _Knobs, only: set[int] | None = None)
                 and primary.build_error is None
                 and primary.last_built_at is not None
                 and primary.last_built_at < fresh_since,
-                new=first_seen is not None and first_seen >= new_since,
+                new=first_seen is not None
+                and first_seen >= new_since
+                and (new_until is None or first_seen <= new_until),
                 # The tripwire warns that an override may no longer apply, so
                 # it shows only on a primary address that holds a declaration.
                 rebound=primary is not None
@@ -709,21 +760,34 @@ def _lead_machines(
     return found
 
 
-async def _attach_findings(db: AsyncSession, views: list[_View], now: datetime) -> None:
+async def _attach_findings(
+    db: AsyncSession,
+    views: list[_View],
+    now: datetime,
+    window: tuple[datetime, datetime | None] | None = None,
+) -> None:
     """Count the confirmed threats and the open leads of every machine.
 
     Two reads for the whole estate: the true positive runs of the window, and
     the open leads. Each is mapped to a machine by address, or by a name that
     one machine holds. A run counts once per machine even when both ends of
     the flow are its addresses.
+
+    ``window`` bounds the event time of the true positives, naive UTC. The
+    default is the 7 days to ``now``. The open leads count at any age, and
+    an archived lead is no open lead.
     """
     from soc_ai.store import investigations as inv_svc  # noqa: PLC0415 - lazy
+    from soc_ai.store.archive import not_archived  # noqa: PLC0415 - lazy
     from soc_ai.store.models import Investigation, Lead  # noqa: PLC0415 - lazy
 
     by_ip, by_name = _machine_index(views)
     if not by_ip:
         return
-    since = _naive(now) - timedelta(days=_FINDINGS_DAYS)
+    since, until = window or (_naive(now) - timedelta(days=_FINDINGS_DAYS), None)
+    in_window = [Investigation.event_at >= since]
+    if until is not None:
+        in_window.append(Investigation.event_at <= until)
     runs = (
         await db.execute(
             select(
@@ -738,7 +802,7 @@ async def _attach_findings(db: AsyncSession, views: list[_View], now: datetime) 
                 Investigation.is_synth_eval.is_(False),
                 # The time of the event (migration 0072): a verdict of today
                 # on an event of 10 days ago is no finding of the 7 days.
-                Investigation.event_at >= since,
+                *in_window,
                 inv_svc.not_backtest(),
                 ~inv_svc.superseded_sql(),
             )
@@ -754,7 +818,9 @@ async def _attach_findings(db: AsyncSession, views: list[_View], now: datetime) 
             confirmed.setdefault(key, set()).add(str(run_id))
     leads = (
         await db.execute(
-            select(Lead.id, Lead.entities_json).where(Lead.status.in_(("open", "hunting")))
+            select(Lead.id, Lead.entities_json).where(
+                Lead.status.in_(("open", "hunting")), not_archived(Lead)
+            )
         )
     ).all()
     open_leads: dict[int, set[int]] = {}
@@ -767,7 +833,11 @@ async def _attach_findings(db: AsyncSession, views: list[_View], now: datetime) 
 
 
 async def _attach_attention(
-    request: Request, db: AsyncSession, views: list[_View], now: datetime
+    request: Request,
+    db: AsyncSession,
+    views: list[_View],
+    now: datetime,
+    window: tuple[datetime, datetime | None] | None = None,
 ) -> None:
     """Count the parts of the attention order on every machine.
 
@@ -775,6 +845,9 @@ async def _attach_attention(
     of Needs you at any age; the leads that wait on a decision, by the clause
     of Needs you; the live profile hits of 7 days, by the rule of every hit
     surface; and the parties of the active campaigns.
+
+    ``window`` bounds the departures, naive UTC. The default is the 7 days
+    to ``now``. The waits count at any age, as Needs you counts them.
     """
     from soc_ai.api.webui import routes_meta  # noqa: PLC0415 - cycle
     from soc_ai.hunting.ledger import new_in_window, seen_again_in_window  # noqa: PLC0415
@@ -816,14 +889,14 @@ async def _attach_attention(
             for key in hit:
                 waiting.setdefault(key, set()).add(str(run_id))
 
-    since = _naive(now) - timedelta(days=_DEPARTURE_DAYS)
+    since, until = window or (_naive(now) - timedelta(days=_DEPARTURE_DAYS), None)
     departed = await db.execute(
         select(EntityObservation.entity_key, func.count(EntityObservation.id))
         .where(
             EntityObservation.source == "profile",
             EntityObservation.shadow.is_(False),
             EntityObservation.entity_kind == "host",
-            or_(new_in_window(since), seen_again_in_window(since)),
+            or_(new_in_window(since, until), seen_again_in_window(since, until)),
         )
         .group_by(EntityObservation.entity_key)
     )
@@ -1322,7 +1395,7 @@ def _check_role(value: str | None, views: list[_View]) -> str | None:
     return folded
 
 
-def _row_out(view: _View) -> MachineRowOut:
+def _row_out(view: _View, days: int | None = None) -> MachineRowOut:
     row = view.row
     return MachineRowOut(
         key=row.machine_key,
@@ -1357,11 +1430,11 @@ def _row_out(view: _View) -> MachineRowOut:
         ),
         build_error=view.build_error if view.broken else None,
         findings=MachineFindingsOut(confirmed=view.confirmed, open_leads=view.open_leads),
-        true_positives=MachineCountOut(count=view.confirmed, days=_FINDINGS_DAYS),
+        true_positives=MachineCountOut(count=view.confirmed, days=days or _FINDINGS_DAYS),
         open_leads=MachineCountOut(count=view.open_leads),
         waiting=MachineCountOut(count=view.waiting),
         leads_waiting=MachineCountOut(count=view.leads_waiting),
-        departures=MachineCountOut(count=view.departures, days=_DEPARTURE_DAYS),
+        departures=MachineCountOut(count=view.departures, days=days or _DEPARTURE_DAYS),
         campaign=view.campaign,
         last_seen_from=view.last_seen_from,
     )
@@ -1387,7 +1460,9 @@ async def list_machines(
     health: str | None = Query(None, max_length=16),
     conflict: str | None = Query(None, max_length=8),
     limit: int = Query(_DEFAULT_LIMIT, ge=1, le=_MAX_LIMIT),
-    offset: int = Query(0, ge=0),
+    offset: Annotated[StoreInt, Query(ge=0)] = 0,
+    since: StoreTime | None = None,
+    until: StoreTime | None = None,
     settings: Settings = Depends(get_settings_dep),
     elastic: ElasticClient = Depends(get_elastic),
 ) -> MachineListOut:
@@ -1409,6 +1484,12 @@ async def list_machines(
     cell printed the newer of a grid read and the stored value while the
     server sorted on the stored value, so "16h ago" stood above "now" (study
     2026-11-22, C14).
+
+    ``since`` and ``until`` bound the counts of each row that have a time:
+    the confirmed threats by event time, the departures, and "new" (first
+    seen in the window). With no bound the window is the 7 days to now. The
+    waits and the open leads count at any age. The answer states the window
+    in ``window_since`` and ``window_until``.
     """
     sort_key = _check("sort", sort, _SORTS) or "last_seen"
     direction = _check("dir", dir, _DIRS) or _DEFAULT_DIR[sort_key]
@@ -1422,11 +1503,11 @@ async def list_machines(
         health=_check("health", health, _HEALTH),
         conflict=_check("conflict", conflict, _YES_NO),
     )
-    knobs = _knobs(settings)
+    knobs = _windowed(_knobs(settings), since, until)
     async with request.app.state.db_sessionmaker() as db:
         views = await _estate(db, knobs)
-        await _attach_findings(db, views, knobs.now)
-        await _attach_attention(request, db, views, knobs.now)
+        await _attach_findings(db, views, knobs.now, knobs.window())
+        await _attach_attention(request, db, views, knobs.now, knobs.window())
     filters.role = _check_role(role, views)
     kept: list[_View] = []
     for view in views:
@@ -1443,13 +1524,15 @@ async def list_machines(
     ordered = _sorted(kept, sort_key, direction, by_rank=filters.q is not None)
     page = ordered[offset : offset + limit]
     return MachineListOut(
-        rows=[_row_out(view) for view in page],
+        rows=[_row_out(view, knobs.window_days()) for view in page],
         total=len(ordered),
         limit=limit,
         offset=offset,
         sort=sort_key,
         dir=direction,
         last_seen_source=source,
+        window_since=_ts(knobs.window()[0]),
+        window_until=_ts(knobs.window()[1]),
     )
 
 
@@ -1457,6 +1540,8 @@ async def list_machines(
 async def machine_summary(
     request: Request,
     activity: str | None = Query(None, max_length=8),
+    since: StoreTime | None = None,
+    until: StoreTime | None = None,
     settings: Settings = Depends(get_settings_dep),
 ) -> MachineSummaryOut:
     """The cards above the Hosts list, and the counts in its header menus.
@@ -1472,16 +1557,23 @@ async def machine_summary(
     header menus send the activity of the list, so a menu count is the number
     of rows the filter shows. ``build_failed`` is the part of ``never_built``
     whose last build failed, so the card can name the two parts.
+
+    ``since`` and ``until`` bound "new" (``new_in_window``, first seen in the
+    window) and the work counts of the quiet filter, as on the list. With no
+    bound the window is the 7 days to now. ``new_7d`` counts the machines
+    first seen in the 7 days to now under any window, so the card that
+    states "New in 7 days" counts 7 days.
     """
     scope = _check("activity", activity, _ACTIVITY) or "all"
-    knobs = _knobs(settings)
+    knobs = _windowed(_knobs(settings), since, until)
+    week = _naive(knobs.now) - timedelta(days=_NEW_DAYS)
     async with request.app.state.db_sessionmaker() as db:
         views = await _estate(db, knobs)
         if scope == "active":
             # The quiet filter keeps a machine with work, so the menus read
             # the same work counts as the list.
-            await _attach_findings(db, views, knobs.now)
-            await _attach_attention(request, db, views, knobs.now)
+            await _attach_findings(db, views, knobs.now, knobs.window())
+            await _attach_attention(request, db, views, knobs.now, knobs.window())
         views = [v for v in views if _keep(v, _Filters(activity=scope))]
         last_run = await last_finished_sweep(db)
     last_sweep = last_run.finished_at if last_run is not None else None
@@ -1509,7 +1601,10 @@ async def machine_summary(
         addresses=sum(len(view.members) for view in views),
         with_agent=with_agent,
         without_agent=len(views) - with_agent,
-        new_7d=sum(1 for view in views if view.new),
+        new_7d=sum(1 for view in views if _first_seen_since(view, week)),
+        new_in_window=sum(1 for view in views if view.new),
+        window_since=_ts(knobs.window()[0]),
+        window_until=_ts(knobs.window()[1]),
         named=named,
         unnamed=len(views) - named,
         roles=roles,

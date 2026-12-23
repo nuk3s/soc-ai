@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from soc_ai.agent.context import InvestigationContext
 from soc_ai.config import Settings
 from soc_ai.main import create_app
 from soc_ai.store import backtests as bt_svc
@@ -87,9 +88,10 @@ async def _run(
         await asyncio.sleep(0)
         return "false_positive", f"inv-{sample.alert_es_id}"
 
+    ctx = InvestigationContext(settings=settings, auth=AsyncMock(), elastic=AsyncMock())
     with (
         patch.object(backtest_svc, "_replay_one", _fake_replay),
-        patch.object(backtest_svc, "ctx_from_state", lambda _s: None),
+        patch.object(backtest_svc, "ctx_from_state", lambda _s: ctx),
     ):
         await backtest_svc.run_backtest(
             state, backtest_id=row.id, samples=samples, params={"window_days": 30}

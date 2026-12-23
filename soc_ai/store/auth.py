@@ -70,6 +70,73 @@ def _source_bucket(ip: str) -> str:
     return str(ipaddress.ip_network((parsed, 64), strict=False))
 
 
+class ThrottleRefusedError(Exception):
+    """A throttle refused a credential check before the password check ran.
+
+    ``throttle`` is the instance that refused, so a caller that holds slots in
+    two throttles can name the one that applies. ``retry_after`` is the wait in
+    seconds the 429 answer reports.
+    """
+
+    def __init__(self, throttle: LoginThrottle, retry_after: float) -> None:
+        super().__init__("the credential throttle refused the attempt")
+        self.throttle = throttle
+        self.retry_after = retry_after
+
+
+class ThrottleSlot:
+    """One credential check that holds a slot in a :class:`LoginThrottle`.
+
+    Enter it (``with``) BEFORE the bcrypt await. Entry checks the lock and
+    reserves the slot in one synchronous step, with no await in between, so a
+    burst of concurrent requests cannot all pass the check before the first
+    failure lands. Entry raises :class:`ThrottleRefusedError` when the key is
+    locked or when every remaining try is already held by a request in flight.
+
+    Settle the slot with :meth:`failed` or :meth:`succeeded` once the password
+    check answers. A slot that leaves the ``with`` block unsettled (an
+    exception before the verdict) gives its reservation back and counts
+    nothing, which is what the route did before when an exception skipped the
+    failure record.
+    """
+
+    __slots__ = ("_held", "_ip", "_throttle", "_username")
+
+    def __init__(self, throttle: LoginThrottle, ip: str, username: str) -> None:
+        self._throttle = throttle
+        self._ip = ip
+        self._username = username
+        self._held = False
+
+    def __enter__(self) -> ThrottleSlot:
+        self._throttle._reserve(self._ip, self._username)
+        self._held = True
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._release()
+
+    def _release(self) -> None:
+        if self._held:
+            self._held = False
+            self._throttle._unreserve(self._ip, self._username)
+
+    def _settle(self) -> None:
+        if not self._held:
+            raise RuntimeError("settle a throttle slot once, inside its with block")
+        self._release()
+
+    def failed(self) -> bool:
+        """Count the held slot as a failure. Returns True if the key is now locked."""
+        self._settle()
+        return self._throttle.record_failure(self._ip, self._username)
+
+    def succeeded(self) -> None:
+        """Clear the key's failure state. Slots that other requests hold stay held."""
+        self._settle()
+        self._throttle.clear(self._ip, self._username)
+
+
 class LoginThrottle:
     """Sliding-window failed-login throttle keyed by (client IP, username).
 
@@ -81,9 +148,27 @@ class LoginThrottle:
     deployment; not shared across workers. An IPv6 client is keyed by its /64
     (see ``_source_bucket``) so one host cannot dodge the lock by rotating
     addresses inside its own prefix.
+
+    A route guards a credential check with :meth:`attempt`, never with
+    ``is_locked`` before the await and ``record_failure`` after it. That
+    check-then-act pair let a burst of concurrent requests all pass the check
+    before the first failure landed (finding 5, 2026-12-12: 40 concurrent wrong
+    sign-ins answered 40 times 401). A slot reserved at entry counts as held
+    until it settles, so at most ``max_failures`` checks per key can be in
+    flight or failed inside one window. The in-flight map (``_pending``) holds
+    one entry per key with a request in flight, so the server's own request
+    concurrency bounds it.
     """
 
-    __slots__ = ("_fails", "_locked", "cooldown_s", "max_failures", "max_keys", "window_s")
+    __slots__ = (
+        "_fails",
+        "_locked",
+        "_pending",
+        "cooldown_s",
+        "max_failures",
+        "max_keys",
+        "window_s",
+    )
 
     def __init__(
         self,
@@ -101,10 +186,42 @@ class LoginThrottle:
         self._fails: dict[tuple[str, str], list[float]] = {}
         # key -> unlock-at timestamp (monotonic seconds).
         self._locked: dict[tuple[str, str], float] = {}
+        # key -> number of slots that requests in flight hold (see ThrottleSlot).
+        self._pending: dict[tuple[str, str], int] = {}
 
     @staticmethod
     def _key(ip: str, username: str) -> tuple[str, str]:
         return (_source_bucket(ip), (username or "").lower())
+
+    def attempt(self, ip: str, username: str) -> ThrottleSlot:
+        """A slot for one credential check. Enter it before the password check."""
+        return ThrottleSlot(self, ip, username)
+
+    def _reserve(self, ip: str, username: str) -> None:
+        # The lock check and the reservation run in one synchronous step. There
+        # is no await between them, so no other request on the event loop can
+        # pass the same check before this one counts.
+        if self.is_locked(ip, username):
+            raise ThrottleRefusedError(self, self.retry_after(ip, username))
+        key = self._key(ip, username)
+        window_start = time.monotonic() - self.window_s
+        failed = sum(1 for t in self._fails.get(key, ()) if t >= window_start)
+        in_flight = self._pending.get(key, 0)
+        if failed + in_flight >= self.max_failures:
+            # Every remaining try is held by a request in flight. If those
+            # requests fail, the key locks for the cooldown, so the refusal
+            # reports that wait. A success among them frees the key at once.
+            raise ThrottleRefusedError(self, self.cooldown_s)
+        self._pending[key] = in_flight + 1
+
+    def _unreserve(self, ip: str, username: str) -> None:
+        key = self._key(ip, username)
+        left = self._pending.get(key, 0) - 1
+        if left > 0:
+            self._pending[key] = left
+        else:
+            # Also the path after reset() dropped the map under a held slot.
+            self._pending.pop(key, None)
 
     def _evict_if_full(self) -> None:
         # Cheap bound: when over capacity, drop ~one entry. Locked keys are kept
@@ -179,7 +296,11 @@ class LoginThrottle:
         return max(0, self.max_failures - len(hits))
 
     def clear(self, ip: str, username: str) -> None:
-        """Clear all failure state for a key (call on a successful login)."""
+        """Clear all failure state for a key (call on a successful login).
+
+        Slots that requests in flight hold stay held. Each one settles on its
+        own, so a failure that lands after the success still counts.
+        """
         key = self._key(ip, username)
         self._fails.pop(key, None)
         self._locked.pop(key, None)
@@ -188,6 +309,7 @@ class LoginThrottle:
         """Drop all state (test helper)."""
         self._fails.clear()
         self._locked.clear()
+        self._pending.clear()
 
 
 # Module-level singleton used by the login endpoint. A single process serves the
@@ -251,6 +373,14 @@ async def hash_password(password: str) -> str:
 
 
 async def verify_password(password: str, password_hash: str) -> bool:
+    # bcrypt 5 checkpw() raises ValueError above 72 bytes. hash_password()
+    # refuses such a password, so no stored hash can match one: it is a wrong
+    # password, and the caller's ordinary "wrong" path (a 400, a throttle
+    # count) applies. The /me/password route reached checkpw() with no guard
+    # and answered 500 (review 2026-12-13).
+    if len(password.encode()) > _BCRYPT_MAX_BYTES:
+        return False
+
     def _verify() -> bool:
         return bool(bcrypt.checkpw(password.encode(), password_hash.encode()))
 
@@ -337,10 +467,21 @@ async def delete_session(db: AsyncSession, raw_token: str) -> None:
 
 
 async def create_api_token(db: AsyncSession, name: str, created_by: int) -> str:
-    raw = TOKEN_PREFIX + secrets.token_urlsafe(32)
-    db.add(ApiToken(token_hash=_sha256(raw), name=name, created_by=created_by))
-    await db.commit()
+    raw, _token = await mint_api_token(db, name, created_by)
     return raw
+
+
+async def mint_api_token(db: AsyncSession, name: str, created_by: int) -> tuple[str, ApiToken]:
+    """Create an API token. Returns the raw value and the stored row.
+
+    The row gives the audit record its token id. The raw value goes to the
+    caller once and is never stored.
+    """
+    raw = TOKEN_PREFIX + secrets.token_urlsafe(32)
+    token = ApiToken(token_hash=_sha256(raw), name=name, created_by=created_by)
+    db.add(token)
+    await db.commit()
+    return raw, token
 
 
 async def check_api_token(db: AsyncSession, raw_token: str) -> ApiToken | None:
@@ -469,13 +610,18 @@ async def list_api_tokens(db: AsyncSession) -> list[ApiToken]:
     return list((await db.scalars(select(ApiToken).order_by(ApiToken.created_at.desc()))).all())
 
 
-async def revoke_api_token(db: AsyncSession, token_id: int) -> None:
-    """Mark an API token revoked (``check_api_token`` then rejects it)."""
+async def revoke_api_token(db: AsyncSession, token_id: int) -> ApiToken | None:
+    """Mark an API token revoked (``check_api_token`` then rejects it).
+
+    Returns the token, or ``None`` when no token has the id. The route writes
+    an audit record only for a token that exists.
+    """
     token = await db.get(ApiToken, token_id)
     if token is None:
-        return
+        return None
     token.revoked = True
     await db.commit()
+    return token
 
 
 async def bootstrap_admin(db: AsyncSession, fixed_password: SecretStr | None) -> str | None:

@@ -229,7 +229,7 @@ describe('the loose-event acknowledge button', () => {
     fireEvent.click(boxes[boxes.length - 1]);
 
     fireEvent.click(await screen.findByText('Acknowledge 1 event'));
-    await waitFor(() => expect(ackEvents).toHaveBeenCalledWith(['ev-1']));
+    await waitFor(() => expect(ackEvents).toHaveBeenCalledWith(['ev-1'], { 'ev-1': '2026-07-30T00:00:00Z' }));
 
     await screen.findByText('grid unavailable');
     // The failed selection stays, so the same click retries it.

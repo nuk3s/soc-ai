@@ -20,6 +20,10 @@ than the evidence behind it."**
 
 ![The investigation pipeline: enrichment, deterministic pass, synthesis, gates and verdict, inside a fail-closed egress boundary](../img/agent-flow.svg)
 
+*Note of 2026-12: the guard in this picture covers the Oracle path only. The analyst model path has
+no redaction by default. The [safety model](../SAFETY_MODEL.md#unattended-writes-and-egress) lists
+each path.*
+
 soc-ai enriches each alert before any model is involved. It queries the
 related events and reads the recent history of the host. It checks the
 indicators against local threat intel: blocklists, GeoIP and ASN. All of these
@@ -57,8 +61,8 @@ recommendation that you execute. The one exception is an opt-in
 auto-acknowledge for high-confidence, low-stakes false positives. soc-ai
 audits every one of those.
 
-The egress guard covers the whole pipeline. By default nothing leaves your
-network. If you opt into the cloud second-opinion path, all outbound data
+The egress guard covers the Oracle path. With a local model and the default
+settings, no alert data leaves your network. If you opt into the cloud second-opinion path, all outbound data
 goes through reversible redaction. A separate fail-closed check then inspects
 the sanitizer's *output*. If any internal value is left, the check refuses
 the send. Last week that check refused a live prompt. An mDNS service name

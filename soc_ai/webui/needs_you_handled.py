@@ -35,7 +35,7 @@ import uuid
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.api.webui import action_rules
@@ -53,15 +53,6 @@ __all__ = [
 
 # The session id of the audit records of a mark and of its put back.
 AUDIT_SESSION = "needs-you-handled"
-
-
-async def _next_sequence(db: AsyncSession, inv_id: str) -> int:
-    top = await db.scalar(
-        select(func.max(InvestigationEvent.sequence)).where(
-            InvestigationEvent.investigation_id == inv_id
-        )
-    )
-    return int(top or 0) + 1
 
 
 def _now_iso() -> str:
@@ -131,7 +122,6 @@ async def mark(db: AsyncSession, inv: Investigation, *, by: str, audit: Any) -> 
         mutating=True,
     )
     event = {
-        "sequence": await _next_sequence(db, inv.id),
         "kind": action_rules.HANDLED_EVENT,
         "payload": {
             "by": by,
@@ -143,7 +133,7 @@ async def mark(db: AsyncSession, inv: Investigation, *, by: str, audit: Any) -> 
     }
     inv_id = inv.id
     try:
-        await inv_svc.append_events(db, inv_id, [event])
+        await inv_svc.append_next_events(db, inv_id, [event])
     except Exception as exc:
         # The audit record came first. The trail must state that the mark
         # did not happen.
@@ -176,13 +166,12 @@ async def undo(db: AsyncSession, inv: Investigation, *, by: str, audit: Any) -> 
         mutating=True,
     )
     event = {
-        "sequence": await _next_sequence(db, inv.id),
         "kind": action_rules.HANDLED_UNDONE_EVENT,
         "payload": {"by": by, "at": _now_iso(), "mark_id": mark_id},
     }
     inv_id = inv.id
     try:
-        await inv_svc.append_events(db, inv_id, [event])
+        await inv_svc.append_next_events(db, inv_id, [event])
     except Exception as exc:
         # The audit record came first. The trail must state that the put
         # back did not happen.

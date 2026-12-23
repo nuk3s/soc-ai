@@ -10,7 +10,7 @@
 //   - a field path in the sentence, which becomes its words. A path that
 //     vanished would break the sentence ("confirms in with").
 import { fieldWords } from './citations';
-import { isFieldPath, plainHeadline } from './headline';
+import { isFieldPath, plainHeadline, splitHeadline } from './headline';
 import { isKnownTool } from './toolLabels';
 
 // The roots of a field path in a sentence. A version such as "v4.1" or a
@@ -31,6 +31,10 @@ function isToolName(token: string): boolean {
 // A grid document id, as Elasticsearch writes it: 20 characters of
 // base64url. A word of prose has no mix of cases and digits like this.
 const DOC_ID = String.raw`[A-Za-z0-9_-]{20}`;
+// The word in front of a cited id: "cites", "id", "ids", "doc", "document"
+// or "event", with or without a colon.
+const CITE_WORD = /^(?:cites?|ids?|docs?|documents?|events?):?\s+/i;
+
 function isDocId(token: string): boolean {
   if (!new RegExp(`^${DOC_ID}$`).test(token)) return false;
   if (/[A-Z]/.test(token) && /[a-z]/.test(token) && /[0-9_-]/.test(token)) return true;
@@ -55,13 +59,18 @@ function withoutSetBy(text: string): string {
 function withoutDocIds(text: string): string {
   // "(cites A, B)" goes too: the row read "cites,, FwlrbKABrLbNECWiJCVA"
   // (review 2026-12-06, triage-x7).
+  // "(id X)", "(ids X, Y)" and "(doc X)" go too. The evidence layer cites
+  // "(id <es_id>)", and the model copies the form: the row read "was mapped
+  // (id )" (review 2 A3). In a mixed list, the id item goes and the rest
+  // stays: "(id X, path P)" reads "(path P)".
   let out = text.replace(/\s*\(([^()]*)\)/g, (whole, inner: string) => {
     const items = inner
-      .replace(/^\s*cites?:?\s+/i, '')
       .split(/[,;]\s*|\s+and\s+/)
       .map((x) => x.trim())
       .filter(Boolean);
-    return items.length > 0 && items.every(isDocId) ? '' : whole;
+    const kept = items.filter((x) => !isDocId(x.replace(CITE_WORD, '')));
+    if (items.length === 0 || kept.length === items.length) return whole;
+    return kept.length === 0 ? '' : ` (${kept.join(', ')})`;
   });
   out = out.replace(
     new RegExp(String.raw`\s+(?:at|in|by|from|per|see|of|on)\s+(?:(?:the\s+)?(?:document|event)\s+)?(${DOC_ID})(?![\w-])`, 'g'),
@@ -70,7 +79,9 @@ function withoutDocIds(text: string): string {
   out = out.replace(new RegExp(String.raw`(?<![\w-])\s?(${DOC_ID})(?![\w-])`, 'g'), (whole, id: string) =>
     isDocId(id) ? '' : whole,
   );
-  return out;
+  // A bracket that the id passes left empty, or with a cite word and commas
+  // alone, goes: "(id )", "(ids,)" and "(doc )".
+  return out.replace(/\s*\(\s*(?:(?:cites?|ids?|docs?|documents?|events?):?(?=[\s,;]))?[\s,;]*\)/gi, '');
 }
 
 /** The reason of a row with no field path, no tool id, no tool name and no
@@ -97,4 +108,14 @@ export function plainReason(text: string | null | undefined): string {
     return start ? words : words.charAt(0).toLowerCase() + words.slice(1);
   });
   return out.replace(/\s+([.,;:])/g, '$1').replace(/\s{2,}/g, ' ').trim();
+}
+
+/** The first whole sentence of a reason, and the rest. A list row states the
+ *  line, and the expanded row or the page states the whole text. A row with
+ *  no stored rationale printed the whole summary, up to 1,072 characters
+ *  (review 2, finding 3). No sentence is cut: the line is a whole sentence,
+ *  and a text of one sentence has no rest. */
+export function firstSentence(text: string): { line: string; rest: string } {
+  const { headline, body } = splitHeadline(text, text);
+  return { line: headline || text, rest: body };
 }

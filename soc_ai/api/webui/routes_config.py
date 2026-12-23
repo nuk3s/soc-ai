@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
+import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -13,9 +16,17 @@ from urllib.parse import urlsplit
 from fastapi import Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, SecretStr, ValidationError
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.api import agent_tools as agent_tools_svc
 from soc_ai.api.deps import get_settings_dep
+from soc_ai.api.webui._admin_audit import (
+    SETTINGS_AUDIT_SESSION,
+    Actor,
+    actor_of,
+    request_actor,
+    write_admin_record,
+)
 from soc_ai.api.webui._errors import api_error
 from soc_ai.api.webui._shared import (
     _ago,
@@ -23,6 +34,7 @@ from soc_ai.api.webui._shared import (
     router,
 )
 from soc_ai.config import Settings
+from soc_ai.secret_scrub import scrub_secrets
 from soc_ai.store import config_overrides as cfg_svc
 from soc_ai.store.models import ApiToken, ConfigOverride
 from soc_ai.webui import (
@@ -203,6 +215,69 @@ def _pending_restart(
         else _setting_value(spec, baseline)
     )
     return intended != _setting_value(spec, settings)
+
+
+def _intended(
+    spec: cfg_svc.SettingSpec, overrides: dict[str, Any], baseline: Settings
+) -> tuple[bool | float | str, str]:
+    """The value a setting holds by intent, and its source: the override, else the baseline.
+
+    Never call it for a secret spec. The override of a secret is ciphertext.
+    """
+    if spec.key in overrides:
+        return _override_display(spec, overrides[spec.key]), "db"
+    return _setting_value(spec, baseline), _base_source(spec, baseline)
+
+
+def _audit_text(value: bool | float | str) -> str:
+    """A setting value as text for an audit record: ``true``, ``12`` or the string.
+
+    Every record writes ``payload.old`` and ``payload.new`` as text, so each
+    field has one type in the audit index. The index maps ``payload`` as
+    ``flattened`` only when the audit credential may install the index
+    template. Without that privilege the first record of a day fixes the type
+    of the field, and a later value of another type is rejected and dropped.
+    A text that starts like a date has the same risk from date detection, so
+    :func:`~soc_ai.api.webui._admin_audit.write_admin_record` writes it in
+    quotes as JSON text.
+
+    A setting such as ``es_hosts`` or ``litellm_base_url`` is not secret, but
+    its URL can hold a user and a password. :func:`scrub_secrets` masks the
+    password here, so the record holds none with ``AUDIT_REDACT`` off too
+    (review 2026-12-12). Each SO analyst can read the audit indices.
+    """
+    return scrub_secrets(value) if isinstance(value, str) else json.dumps(value)
+
+
+async def _record_setting(
+    request: Request,
+    kind: str,
+    spec: cfg_svc.SettingSpec,
+    *,
+    actor: Actor,
+    restart_required: bool,
+    old: tuple[bool | float | str, str] | None = None,
+    new: tuple[bool | float | str, str] | None = None,
+) -> None:
+    """One audit record for a setting change. Fails open.
+
+    A setting that the console treats as secret (``spec.secret``) records only
+    the key and that it changed. Its old and new values never go into the
+    record, even when a caller passes them. Each value travels with its
+    source: ``db`` for a console override, ``env`` or ``default`` otherwise.
+    Each value is text (see :func:`_audit_text`).
+    """
+    payload: dict[str, Any] = {
+        "key": spec.key,
+        "secret": spec.secret,
+        "restart_required": restart_required,
+    }
+    if not spec.secret:
+        if old is not None:
+            payload["old"], payload["old_source"] = _audit_text(old[0]), old[1]
+        if new is not None:
+            payload["new"], payload["new_source"] = _audit_text(new[0]), new[1]
+    await write_admin_record(request, SETTINGS_AUDIT_SESSION, kind, payload, actor=actor)
 
 
 def _bounds(spec: cfg_svc.SettingSpec) -> str | None:
@@ -758,9 +833,17 @@ class _AuditVerifyStatus:
     last_run: str | None = None
     alarm: dict[str, Any] | None = None
     # What the last run found: "intact", "broken", or "not_checked" when it
-    # could not read the audit index. None before the first run. The Status
-    # page read a check that could not read the index as a clean one.
+    # could not read the audit index. "writes_failing" when the window held no
+    # record and the audit writes of this process failed in it: an empty
+    # window is then no proof of an intact trail. "empty" when the window
+    # held no record and no write failed: no proof either way. None before
+    # the first run.
+    # The Status page read a check that could not read the index as a clean one.
     last_outcome: str | None = None
+    # The standing alarm while the audit writes keep failing (see
+    # soc_ai.main._watch_audit_writes). Set once for each series of failures
+    # and cleared by the first write that lands. None while the writes work.
+    write_alarm: dict[str, Any] | None = None
 
 
 def _get_audit_verify_status(state: Any) -> _AuditVerifyStatus:
@@ -989,6 +1072,81 @@ class EgressDestinationOut(BaseModel):
 class EgressPolicyOut(BaseModel):
     destinations: list[EgressDestinationOut]
     zero_egress: bool  # True iff EVERY destination is disabled
+    # The host of the model gateway, and whether it is on this network: a
+    # loopback or private address, a single-label name or a name on an
+    # internal suffix. The investigation model gets each investigation there.
+    gateway_host: str = "unset"
+    gateway_local: bool = True
+
+
+def gateway_host(settings: Settings) -> str:
+    """The host of ``LITELLM_BASE_URL``, or ``unset``."""
+    return urlsplit(str(settings.litellm_base_url)).hostname or "unset"
+
+
+# The gateway hosts that are in the network on each install. This is the rule of
+# ``internal_host`` in setup.sh, and tests/test_doctor.py runs both on one list.
+# ``ipaddress.is_private`` is wider: it holds the documentation and benchmark
+# ranges, which are not addresses of the network of an operator.
+_GATEWAY_LOCAL_NETS = tuple(
+    ipaddress.ip_network(net)
+    for net in (
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "100.64.0.0/10",
+        "::1/128",
+        "fc00::/7",
+        "fe80::/10",
+    )
+)
+_GATEWAY_LOCAL_SUFFIXES = (".localhost", ".local", ".lan", ".internal", ".home.arpa")
+_NUMERIC_HOST = re.compile(r"[0-9]+|0x[0-9a-f]*")
+
+
+def gateway_is_local(settings: Settings) -> bool:
+    """True when the model gateway is on this network, by its address alone.
+
+    A loopback, private, shared (100.64.0.0/10) or link-local address, a
+    single-label name such as a Docker service, and a name on a special-use or
+    local suffix count as local. Every other name counts as outside the network.
+    soc-ai does not resolve the name, so the check sends nothing. A local gateway
+    can still route a model to a cloud provider. The console states that too.
+
+    setup.sh has the same rule in ``internal_host``. Two settings that setup.sh
+    does not read extend the rule here: a name on ``ORACLE_INTERNAL_SUFFIXES``
+    (``.corp`` is in its default) and an address in ``INTERNAL_CIDRS`` are local
+    too, because the operator declared them internal. The parse differs in three
+    ways. An IPv4 address in IPv6 form reads as its IPv4 address here. 0.0.0.0
+    reads as this host. A numeric host reads as its IPv4 address, because the
+    URL type of the setting converts it, so ``http://0x0a000004`` is the
+    internal address 10.0.0.4. setup.sh takes all three as outside the network.
+    """
+    host = urlsplit(str(settings.litellm_base_url)).hostname
+    if not host:
+        return False
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        name = host.lower().rstrip(".")
+        if "." not in name:
+            return bool(name) and _NUMERIC_HOST.fullmatch(name) is None
+        declared = tuple(
+            f".{s.strip().lower().lstrip('.')}"
+            for s in settings.oracle_internal_suffixes
+            if s.strip(" .")
+        )
+        return name.endswith(_GATEWAY_LOCAL_SUFFIXES + declared)
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        addr = mapped
+    return (
+        addr.is_unspecified
+        or any(addr in net for net in _GATEWAY_LOCAL_NETS)
+        or settings.network_is_internal(str(addr))
+    )
 
 
 def _secret_is_set(value: object) -> bool:
@@ -997,6 +1155,18 @@ def _secret_is_set(value: object) -> bool:
         return False
     raw = value.get_secret_value() if isinstance(value, SecretStr) else str(value)
     return bool(raw.strip())
+
+
+async def _secret_held(db: AsyncSession, spec: cfg_svc.SettingSpec, settings: Settings) -> bool:
+    """True when a secret setting holds a value: a stored override or a live value.
+
+    The same test as the ``isSet`` flag of the GET routes. A clear route
+    writes an audit record only when this is True before the clear.
+    """
+    in_db = (
+        await db.scalars(select(ConfigOverride.key).where(ConfigOverride.key == spec.key))
+    ).first() is not None
+    return in_db or _secret_is_set(getattr(settings, spec.attr, None))
 
 
 # Egress destination → the audit kind(s) whose 7-day count reflects "this
@@ -1043,7 +1213,8 @@ def _egress_destinations(settings: Settings) -> list[dict[str, Any]]:
         )
     elif settings.analyst_redaction_fail_closed:
         analyst_redaction = (
-            "pseudonymized. soc-ai blocks a payload that still holds an internal identifier."
+            "pseudonymized. soc-ai blocks a payload in which the residue check finds "
+            "an internal identifier. A name that no rule finds still goes out."
         )
     else:
         analyst_redaction = "pseudonymized. An identifier that the redaction misses still goes out."
@@ -1077,15 +1248,31 @@ def _egress_destinations(settings: Settings) -> list[dict[str, Any]]:
             "label": "Web search (SearXNG)",
             # A toggle alone isn't reachable — the tool also needs a SearXNG URL.
             "enabled": bool(settings.web_search_enabled) and bool(settings.searxng_url.strip()),
-            "redaction": "refuses internal identifiers",
-            "detail": "Investigator web search. The query refuses internal identifiers.",
+            "redaction": (
+                "removes each internal address, name and learned user from the query. A query "
+                "with nothing external left is refused."
+            ),
+            # Review of item 7, R-08: the row states what the check does and no
+            # more. Finding P7 of review 3: soc-ai removes the internal parts
+            # (soc_ai.tools.egress_scrub), with the redaction on and off.
+            "detail": (
+                "Web search of the investigation, hunt and chat agents. soc-ai removes each "
+                "internal address, each name on an internal suffix and each listed host. It "
+                "also removes each host or user name that the agent learned. A public name of "
+                "the alert stays. A query with nothing external left is refused. A name that "
+                "no rule and no tool result named passes."
+            ),
         },
         {
             "id": "crawl",
             "label": "Page fetch (crawl4ai)",
             "enabled": bool(settings.crawl4ai_enabled) and bool(settings.crawl4ai_url.strip()),
-            "redaction": "refuses internal URLs",
-            "detail": "Deep page read of a URL. This tool refuses internal and private URLs.",
+            "redaction": "refuses internal hosts, removes internal query parameters",
+            "detail": (
+                "Deep page read of a URL. soc-ai refuses an internal host before any DNS "
+                "query and removes each query parameter with an internal name or address. "
+                "The first request goes to the checked address."
+            ),
         },
         {
             "id": "online_enrichment",
@@ -1101,14 +1288,17 @@ def _egress_destinations(settings: Settings) -> list[dict[str, Any]]:
             "label": "Investigation model",
             # The analyst model ALWAYS receives payloads — this "destination" is a
             # real egress iff the model is pointed off-box. We can't know the
-            # gateway's downstream from here, so "enabled" tracks whether the
-            # redaction guard is engaged; the posture string carries the honesty.
-            "enabled": bool(settings.analyst_cloud_redaction),
+            # gateway's downstream from here. The row is on when the redaction
+            # guard is engaged, or when the gateway host itself is outside the
+            # network: a cloud base URL set by hand in .env with the redaction off
+            # read "off", and the panel then said that no data left the network
+            # (review of item 7, R-03).
+            "enabled": bool(settings.analyst_cloud_redaction) or not gateway_is_local(settings),
             "redaction": analyst_redaction,
             "detail": (
-                f"soc-ai sends every investigation to the model {settings.analyst_model}. "
-                "That is a real egress only if the gateway routes the model to a cloud "
-                "provider."
+                f"soc-ai sends every investigation to the model {settings.analyst_model} "
+                f"at the gateway {gateway_host(settings)}. That is a real egress if the "
+                "gateway is outside this network or routes the model to a cloud provider."
             ),
         },
         {
@@ -1117,10 +1307,16 @@ def _egress_destinations(settings: Settings) -> list[dict[str, Any]]:
             # Needs BOTH the master toggle AND a configured webhook URL.
             "enabled": bool(settings.notify_enabled)
             and _secret_is_set(settings.notify_webhook_url),
-            "redaction": "synthetic, no internal data",
+            # Review 3 S13i: only the test send is synthetic. A true positive
+            # notice carries the report summary and a hunt notice the title of a
+            # threat finding (soc_ai/notify.py), and neither is redacted.
+            "redaction": (
+                "none. A true positive notice holds the summary of the investigation. "
+                "A hunt notice holds the title of a threat finding."
+            ),
             "detail": (
-                "Outbound alert and hunt webhook. The bodies are synthetic. They carry "
-                "no internal identifier."
+                "Outbound webhook for true positives, hunt threats and soc-ai faults. "
+                "soc-ai does not redact the body. Only the test notice is synthetic."
             ),
         },
         {
@@ -1132,7 +1328,15 @@ def _egress_destinations(settings: Settings) -> list[dict[str, Any]]:
             # about what leaves the process either way.
             "enabled": bool(settings.rag_embed_model.strip())
             or bool(settings.rag_rerank_model.strip()),
-            "redaction": "none. soc-ai sends runbook text and agent search queries.",
+            # The runbook retrieval uses a guard of its own when the cloud
+            # redaction is on (soc_ai.rag.runbook_embeddings). R-08: the row said
+            # "none" in that state.
+            "redaction": (
+                "pseudonymized with the cloud redaction. soc-ai sends runbook text and "
+                "agent search queries."
+                if settings.analyst_cloud_redaction
+                else "none. soc-ai sends runbook text and agent search queries."
+            ),
             "detail": (
                 "The opt-in semantic tier of lookup_runbook. Runbooks and search queries "
                 "go to the embeddings model and the rerank model on the model gateway. "
@@ -1273,7 +1477,12 @@ async def api_egress_policy(
             )
         )
 
-    return EgressPolicyOut(destinations=destinations, zero_egress=zero_egress)
+    return EgressPolicyOut(
+        destinations=destinations,
+        zero_egress=zero_egress,
+        gateway_host=gateway_host(settings),
+        gateway_local=gateway_is_local(settings),
+    )
 
 
 class TlsStatusOut(BaseModel):
@@ -1426,6 +1635,7 @@ async def set_setting(request: Request, body: SettingIn) -> dict[str, Any]:
     except ValueError as exc:
         raise api_error(400, getattr(exc, "reason", "invalid_value"), str(exc)) from exc
     user = await current_user(request)
+    actor = actor_of(user) if user is not None else await request_actor(request)
     # Validate the live assignment BEFORE persisting: coerce() accepts a
     # type-correct value that a Settings field validator / cross-field constraint
     # can still reject at assignment time. Dry-run it against a COPY of the live
@@ -1445,12 +1655,23 @@ async def set_setting(request: Request, body: SettingIn) -> dict[str, Any]:
                 },
             ) from exc
     async with request.app.state.db_sessionmaker() as db:
+        # Read before the write and the live apply, for the audit record.
+        old = _intended(spec, await cfg_svc.load_overrides(db), _baseline(request, settings))
         await cfg_svc.set_override(
             db, body.key, typed, updated_by=user.id if user else None, secret_box=None
         )
         if spec.hot:
             # The dry-run above proved this assignment succeeds, so it applies now.
             cfg_svc.apply_to_settings(settings, {body.key: typed}, secret_box=None)
+    await _record_setting(
+        request,
+        "setting_changed",
+        spec,
+        actor=actor,
+        restart_required=not spec.hot,
+        old=old,
+        new=(_override_display(spec, typed), "db"),
+    )
     return {"ok": True, "restart_required": not spec.hot}
 
 
@@ -1487,8 +1708,11 @@ async def clear_setting(key: str, request: Request) -> dict[str, Any]:
         )
     settings: Settings = request.app.state.settings
     baseline = _baseline(request, settings)
+    user = await current_user(request)
+    actor = actor_of(user) if user is not None else await request_actor(request)
     async with request.app.state.db_sessionmaker() as db:
-        held = key in await cfg_svc.load_overrides(db)
+        before = await cfg_svc.load_overrides(db)
+        held = key in before
         if held:
             await cfg_svc.delete_override(db, key)
     restart_required = False
@@ -1504,9 +1728,17 @@ async def clear_setting(key: str, request: Request) -> dict[str, Any]:
     elif held:
         restart_required = _setting_value(spec, settings) != _setting_value(spec, baseline)
     if held:
-        user = await current_user(request)
         _LOGGER.info(
             "config override %s removed by %s", key, user.username if user else "anonymous"
+        )
+        await _record_setting(
+            request,
+            "setting_cleared",
+            spec,
+            actor=actor,
+            restart_required=restart_required,
+            old=_intended(spec, before, baseline),
+            new=(_setting_value(spec, baseline), _base_source(spec, baseline)),
         )
     return {"ok": True, "restart_required": restart_required, "removed": held}
 
@@ -1669,6 +1901,7 @@ async def api_save_danger_setting(
     # 4. Determine actor for audit trail (id is int | None)
     user = await current_user(request)
     updated_by: int | None = user.id if user else None
+    actor = actor_of(user) if user is not None else await request_actor(request)
 
     # 5. Persist — set_override Fernet-encrypts secret-typed values when secret_box is set.
     #    A secret-typed key with no CONFIG_SECRET_KEY makes set_override raise
@@ -1701,6 +1934,13 @@ async def api_save_danger_setting(
 
     try:
         async with request.app.state.db_sessionmaker() as db:
+            # Read before the write and the live apply, for the audit record.
+            # A secret has no old value in the record: its override is ciphertext.
+            old = (
+                None
+                if spec.secret
+                else _intended(spec, await cfg_svc.load_overrides(db), _baseline(request, settings))
+            )
             await cfg_svc.set_override(
                 db,
                 body.key,
@@ -1726,6 +1966,16 @@ async def api_save_danger_setting(
     else:
         restart_required = True
 
+    # A secret records only that it changed. _record_setting drops the values.
+    await _record_setting(
+        request,
+        "setting_changed",
+        spec,
+        actor=actor,
+        restart_required=restart_required,
+        old=old,
+        new=None if spec.secret else (_override_display(spec, typed), "db"),
+    )
     return {"ok": True, "restart_required": restart_required}
 
 
@@ -1752,10 +2002,25 @@ async def api_clear_danger_setting(key: str, request: Request) -> dict[str, obje
                 "hint": "The key is not a known setting of Settings > Connections.",
             },
         )
+    actor = await request_actor(request)
     async with request.app.state.db_sessionmaker() as db:
-        held = key in await cfg_svc.load_overrides(db)
+        before = await cfg_svc.load_overrides(db)
+        held = key in before
         if held:
             await cfg_svc.delete_override(db, key)
+    if held:
+        baseline = _baseline(request, request.app.state.settings)
+        await _record_setting(
+            request,
+            "setting_cleared",
+            spec,
+            actor=actor,
+            restart_required=True,
+            old=None if spec.secret else _intended(spec, before, baseline),
+            new=None
+            if spec.secret
+            else (_setting_value(spec, baseline), _base_source(spec, baseline)),
+        )
     # Nothing was dropped, so nothing changes at the next start: a restart
     # prompt on a no-op sends the operator to bounce a service for no reason.
     return {"ok": True, "restart_required": held}
@@ -1863,6 +2128,7 @@ async def api_save_api_key(
         )
     user = await current_user(request)
     updated_by: int | None = user.id if user else None
+    actor = actor_of(user) if user is not None else await request_actor(request)
     secret_box = request.app.state.secret_box
     try:
         async with request.app.state.db_sessionmaker() as db:
@@ -1881,6 +2147,13 @@ async def api_save_api_key(
     # MISP client built at startup and only takes effect on restart — the field's
     # help text (surfaced by GET /config/api-keys) carries that restart warning.
     setattr(settings, spec.attr, value)
+    await _record_setting(
+        request,
+        "setting_changed",
+        spec,
+        actor=actor,
+        restart_required=not spec.hot,
+    )
     return {"ok": True, "isSet": True}
 
 
@@ -1901,10 +2174,21 @@ async def api_clear_api_key(
             status_code=400,
             detail={"reason": "unknown_api_key", "hint": "The key is not a known API key setting."},
         )
+    actor = await request_actor(request)
     async with request.app.state.db_sessionmaker() as db:
+        held = await _secret_held(db, spec, settings)
         await cfg_svc.delete_override(db, key)
     # Hot-clear the live value (reverts to None until a restart re-applies env).
     setattr(settings, spec.attr, None)
+    # A clear with nothing to clear changes nothing, so it writes no record.
+    if held:
+        await _record_setting(
+            request,
+            "setting_cleared",
+            spec,
+            actor=actor,
+            restart_required=not spec.hot,
+        )
     return {"ok": True, "isSet": False}
 
 
@@ -1935,7 +2219,10 @@ async def api_get_agent_tools(
     except Exception:  # the panel still lists the tools on config alone
         _LOGGER.warning("agent tools: live health read failed", exc_info=True)
         live = None
-    return AgentToolsOut(tools=agent_tools_svc.collect_agent_tools(settings, live))
+    feed_load = getattr(getattr(request.app.state, "feed_reloader", None), "last", None)
+    return AgentToolsOut(
+        tools=agent_tools_svc.collect_agent_tools(settings, live, feed_load=feed_load)
+    )
 
 
 # ── Notifications (E2.4): the webhook secret + a "Send test" validation ────────
@@ -2035,6 +2322,7 @@ async def api_save_notify_webhook(
         )
     user = await current_user(request)
     updated_by: int | None = user.id if user else None
+    actor = actor_of(user) if user is not None else await request_actor(request)
     secret_box = request.app.state.secret_box
     try:
         async with request.app.state.db_sessionmaker() as db:
@@ -2049,6 +2337,13 @@ async def api_save_notify_webhook(
     # Hot-apply: notify.fire reads the URL fresh per send. setattr the plaintext
     # onto the live Settings singleton (validate_assignment coerces str→SecretStr).
     setattr(settings, spec.attr, value)
+    await _record_setting(
+        request,
+        "setting_changed",
+        spec,
+        actor=actor,
+        restart_required=False,
+    )
     return {"ok": True, "isSet": True}
 
 
@@ -2063,9 +2358,20 @@ async def api_clear_notify_webhook(
 ) -> dict[str, object]:
     """Clear the webhook URL: drop the DB override and unset the live value."""
     spec = cfg_svc.notify_webhook_spec()
+    actor = await request_actor(request)
     async with request.app.state.db_sessionmaker() as db:
+        held = await _secret_held(db, spec, settings)
         await cfg_svc.delete_override(db, spec.key)
     setattr(settings, spec.attr, None)
+    # A clear with nothing to clear changes nothing, so it writes no record.
+    if held:
+        await _record_setting(
+            request,
+            "setting_cleared",
+            spec,
+            actor=actor,
+            restart_required=False,
+        )
     return {"ok": True, "isSet": False}
 
 

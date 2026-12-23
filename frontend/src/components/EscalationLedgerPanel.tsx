@@ -1,6 +1,7 @@
 import { useState } from 'react';
 
 import { checkEscalationClaim, getStrandedEscalations, type StrandedClaim } from '../lib/api';
+import { STATUS_DEFAULT_WINDOW, statusWindowOf, type StatusWindow } from '../lib/statusWindow';
 import { agoWords, timeTitle } from '../lib/timeRange';
 import { useAsync } from '../lib/useAsync';
 import { Panel, PanelHeader } from './Panel';
@@ -139,7 +140,7 @@ function ClaimRow({ claim, check }: { claim: StrandedClaim; check: CheckState })
  *  `claims.length` is what fitted, so the two disagreeing is itself the news:
  *  a panel that showed its rows and called that the total would under-report
  *  in exactly the way the panel exists to stop. */
-function CountLine({ total, shown }: { total: number; shown: number }) {
+function CountLine({ total, shown, windowLabel }: { total: number; shown: number; windowLabel: string }) {
   const cut = total > shown;
   return (
     // The waits tone: each open claim blocks an escalation until the operator
@@ -153,7 +154,7 @@ function CountLine({ total, shown }: { total: number; shown: number }) {
           : 'Each open claim blocks a new escalation of its alert. A group escalation that covers the alert compares the claim with Security Onion.'
       }
     >
-      {total} unsettled{cut ? ` · ${shown} oldest shown` : ''}
+      {total} unsettled · {windowLabel}{cut ? ` · ${shown} oldest shown` : ''}
     </StateChip>
   );
 }
@@ -196,11 +197,24 @@ const OUTCOME_COLOR: Record<CheckOutcome['tone'], string> = {
   error: 'text-danger',
 };
 
-export function EscalationLedgerPanel() {
-  const ledger = useAsync(getStrandedEscalations, [], {
-    refetchInterval: 300_000,
-  });
+export function EscalationLedgerPanel({ window: given }: { window?: StatusWindow } = {}) {
+  // The window of the Status page: 30 days by default (bulk plan, decision
+  // 45). The list and its count read the claims of the window. A mount with
+  // no page window, such as a test, reads the default.
+  const win = given ?? statusWindowOf(STATUS_DEFAULT_WINDOW);
+  // Each answer keeps the window that it read. The read keeps the last
+  // answer while the next read is in work, and the count of the old window
+  // stood beside the words of the new window (review of lane H 2026-12-15).
+  const ledger = useAsync(
+    () => {
+      const asked = win;
+      return getStrandedEscalations(asked.query()).then((answer) => ({ ...answer, win: asked }));
+    },
+    [win.window.key],
+    { refetchInterval: 300_000 },
+  );
   const data = ledger.data;
+  const shownWin = data?.win ?? win;
   // One check at a time. Each check is a read of Security Onion, and two
   // presses on one claim must not race to settle it.
   const [running, setRunning] = useState<string | null>(null);
@@ -239,7 +253,9 @@ export function EscalationLedgerPanel() {
         title="Escalations awaiting an answer"
         right={
           <span className="flex items-center gap-2">
-            {data && data.total > 0 && <CountLine total={data.total} shown={data.claims.length} />}
+            {data && data.total > 0 && (
+              <CountLine total={data.total} shown={data.claims.length} windowLabel={shownWin.window.label} />
+            )}
             <Freshness at={ledger.lastUpdated} />
           </span>
         }
@@ -270,8 +286,12 @@ export function EscalationLedgerPanel() {
         <EmptyState title="Nothing is waiting.">
           {/* Two sentences, and the second is the whole point: the panel is
               about claims that never came back, so "nothing here" has to say
-              what it means rather than trail off into the settling window. */}
-          All escalations have an answer.
+              what it means rather than trail off into the settling window.
+              The sentence names the window of the page: an older claim can
+              still wait (bulk plan, decision 45). */}
+          {shownWin.allTime
+            ? 'All escalations have an answer.'
+            : `All escalations of the ${shownWin.window.label} have an answer. A wider window on the time filter shows older escalations.`}
         </EmptyState>
       ) : (
         <>

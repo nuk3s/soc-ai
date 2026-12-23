@@ -22,14 +22,17 @@ from soc_ai.campaigns import events
 from soc_ai.campaigns.engine import build_campaigns
 from soc_ai.campaigns.events import CampaignEvents, PairSpec
 from soc_ai.campaigns.types import CampaignDraft, jsonable
+from soc_ai.config import Settings
 from soc_ai.so_client.elastic import EsSearchResult, GridPartialResultsError
+from soc_ai.webui import alerts_query
 
+from tests.conftest import _base_settings_kwargs
 from tests.test_campaign_engine import A1, ADDRESS, T0, T1, T2, X1, at, doc, finding, run
 
 pytestmark = pytest.mark.asyncio
 
 FIXTURES = Path(__file__).resolve().parents[1] / "soc_ai" / "demo" / "fixtures.json"
-STORY_RULE = "BZAR ATTACK::Execution_Service_Creation"
+STORY_RULE = "ATTACK::Execution_Service_Creation"
 
 
 def _alert(doc_id: str, hours: float, src: str = A1, dst: str = T1, rule: str = "RULE A") -> Any:
@@ -306,14 +309,33 @@ async def test_read_events_sends_one_search_with_the_addresses_window_and_datase
         {"event_data.source.ip": target, "event_data.destination.ip": [ADDRESS[A1]]},
     ]
     alerts = call["aggs"]["pairs"]["aggs"]["alerts"]
-    assert alerts["filter"] == {"wildcard": {"event.dataset": {"value": "*.alert"}}}
+    # A detector alert, or a Zeek ATTACK notice. No other notice is an alert.
+    assert alerts["filter"]["bool"] == {
+        "should": [
+            {"wildcard": {"event.dataset": {"value": "*.alert"}}},
+            {
+                "bool": {
+                    "filter": [
+                        {"term": {"event.dataset": "zeek.notice"}},
+                        {"wildcard": {"notice.note": {"value": "ATTACK*"}}},
+                    ]
+                }
+            },
+        ],
+        "minimum_should_match": 1,
+    }
     assert alerts["aggs"]["by_rule"]["terms"] == {"field": "rule.name", "size": 50}
+    assert alerts["aggs"]["by_note"]["terms"] == {"field": "notice.note", "size": 50}
     assert call["aggs"]["pairs"]["aggs"]["datasets"]["terms"] == {
         "field": "event.dataset",
         "size": 8,
     }
     confirmed = call["aggs"]["confirmed"]["filters"]["filters"]["0"]["bool"]["filter"]
-    assert {"terms": {"rule.name": ["RULE A"]}} in confirmed
+    named = {
+        "should": [{"terms": {"rule.name": ["RULE A"]}}, {"terms": {"notice.note": ["RULE A"]}}],
+        "minimum_should_match": 1,
+    }
+    assert {"bool": named} in confirmed
     histogram = call["aggs"]["confirmed"]["aggs"]["timeline"]["date_histogram"]
     assert histogram == {"field": "@timestamp", "fixed_interval": "1m", "min_doc_count": 1}
 
@@ -411,7 +433,7 @@ async def test_the_demo_grid_answers_the_read_with_the_events_of_the_story() -> 
     (story,) = (
         mock_es._doc_source(d)
         for d in grid.docs
-        if (mock_es._doc_source(d).get("rule") or {}).get("name") == STORY_RULE
+        if (mock_es._doc_source(d).get("notice") or {}).get("note") == STORY_RULE
         and mock_es._doc_source(d)["source"]["ip"].endswith(".50")
     )
     when = datetime.fromisoformat(story["@timestamp"].replace("Z", "+00:00")).replace(tzinfo=None)
@@ -430,7 +452,24 @@ async def test_the_demo_grid_answers_the_read_with_the_events_of_the_story() -> 
     assert [r.verdict for r in pair.rules] == ["true_positive", "not_judged"]
     assert pair.records is not None
     assert pair.records > pair.alerts + pair.other_alerts
-    assert "suricata.alert" in {d.name for d in pair.datasets}
+    assert {"suricata.alert", "zeek.notice"} <= {d.name for d in pair.datasets}
+    # The link of each rule filters the Alerts page on the field that names it.
+    fields = {r.name: r.name_field for r in pair.rules}
+    assert fields.pop(STORY_RULE) == "notice.note"
+    assert set(fields.values()) == {"rule.name"}
+    held = CampaignEvents.from_json(json.loads(json.dumps(jsonable(got))))
+    assert held.pairs[0].rules == pair.rules
+    day = {"abs_from": (when - timedelta(days=1)).isoformat() + "Z"}
+    day |= {"abs_to": (when + timedelta(days=1)).isoformat() + "Z"}
+    for name_field, rows in (("notice.note", [STORY_RULE]), ("rule.name", [])):
+        page = await alerts_query.fetch_groups(
+            Demo(),  # type: ignore[arg-type]
+            Settings(**_base_settings_kwargs()),
+            oql=f'{name_field}:"{STORY_RULE}"',
+            time_range="custom",
+            **day,
+        )
+        assert [g.rule_name for g in page.groups] == rows
 
 
 def _grid_doc(doc_id: str, minutes: int, source: dict[str, Any]) -> dict[str, Any]:
@@ -549,6 +588,105 @@ async def test_the_close_scope_holds_a_sigma_alert_of_the_confirmed_rule() -> No
         end=T0 + timedelta(hours=1),
     )
     assert (scope.alerts, scope.alert_ids) == (1, ("s1",))
+
+
+def _notice(doc_id: str, minutes: int, src: str, dst: str, note: str) -> dict[str, Any]:
+    """A Zeek notice of Security Onion: a note, and no ``rule`` block and no alert tag."""
+    return _grid_doc(
+        doc_id,
+        minutes,
+        {
+            "event": {"dataset": "zeek.notice", "module": "zeek"},
+            "notice": {"note": note},
+            "source": {"ip": src},
+            "destination": {"ip": dst},
+        },
+    )
+
+
+async def test_the_grid_reads_count_a_zeek_attack_notice_by_its_note() -> None:
+    """The campaign page and the close counted 0: the reads knew ``rule.name`` only."""
+    actor, target = ADDRESS[A1], ADDRESS[T1]
+    note = "ATTACK::Lateral_Movement"
+    docs = [
+        _notice("n1", 10, actor, target, note),
+        _notice("n2", 20, target, actor, note),
+        # Another ATTACK notice is another rule.
+        _notice("n3", 30, actor, target, "ATTACK::Discovery"),
+        # Negative controls: an operational notice, and a notice of other machines.
+        _notice("n4", 40, actor, target, "SSL::Invalid_Server_Cert"),
+        _notice("n5", 50, actor, "198.51.100.99", note),
+    ]
+
+    class Grid:
+        async def search(self, index: str, query: dict[str, Any], **kw: Any) -> EsSearchResult:
+            body = {"query": query, "size": kw["size"], "aggs": kw.get("aggs")}
+            body |= {"_source": kw.get("source"), "sort": kw.get("sort")}
+            answer = mock_es.search_docs(body, docs)
+            return EsSearchResult(
+                total=answer["hits"]["total"]["value"],
+                took_ms=1,
+                hits=answer["hits"]["hits"],
+                aggregations=answer.get("aggregations"),
+            )
+
+    spec = PairSpec("agent:a1", "ip:t1", (actor,), (target,), frozenset({note}), 1)
+    reads: dict[str, Any] = {"pairs": [spec]}
+    span = {"start": T0, "end": T0 + timedelta(hours=1)}
+    got = await events.read_events(Grid(), _Settings(), **reads, **span)  # type: ignore[arg-type]
+    assert got is not None
+    (pair,) = got.pairs
+    assert (pair.alerts, pair.other_alerts, pair.records) == (2, 1, 4)
+    assert {r.name: (r.alerts, r.verdict) for r in pair.rules} == {
+        note: (2, "true_positive"),
+        "ATTACK::Discovery": (1, "not_judged"),
+    }
+    scope = await events.read_close_scope(Grid(), _Settings(), **reads, **span)  # type: ignore[arg-type]
+    assert (scope.alerts, scope.rules, scope.alert_ids) == (2, 1, ("n1", "n2"))
+    active = await events.read_activity(
+        Grid(),  # type: ignore[arg-type]
+        _Settings(),  # type: ignore[arg-type]
+        **reads,
+        after=T0 + timedelta(minutes=15),
+        until=T0 + timedelta(hours=1),
+    )
+    assert active is not None
+    assert (active.alerts, active.rules) == (1, 1)
+
+
+@pytest.mark.parametrize("extra", [True, False])
+async def test_a_campaign_counts_and_closes_each_detector_with_either_feed_setting(
+    extra: bool,
+) -> None:
+    """The setting selects the rows of the Alerts page. It hides no alert from a campaign."""
+    actor, target = ADDRESS[A1], ADDRESS[T1]
+    note = "ATTACK::Lateral_Movement"
+    docs = [
+        _notice("n1", 10, actor, target, note),
+        _sigma_alert("s1", 20, actor, target, "RULE S"),
+    ]
+
+    class Grid:
+        async def search(self, index: str, query: dict[str, Any], **kw: Any) -> EsSearchResult:
+            body = {"query": query, "size": kw["size"], "aggs": kw.get("aggs")}
+            body |= {"_source": kw.get("source"), "sort": kw.get("sort")}
+            answer = mock_es.search_docs(body, docs)
+            return EsSearchResult(
+                total=answer["hits"]["total"]["value"],
+                took_ms=1,
+                hits=answer["hits"]["hits"],
+                aggregations=answer.get("aggregations"),
+            )
+
+    settings: Any = _Settings()
+    settings.webui_extra_detections = extra
+    grid: Any = Grid()
+    spec = PairSpec("agent:a1", "ip:t1", (actor,), (target,), frozenset({note, "RULE S"}), 1)
+    span = {"start": T0, "end": T0 + timedelta(hours=1)}
+    got = await events.read_events(grid, settings, pairs=[spec], **span)
+    scope = await events.read_close_scope(grid, settings, pairs=[spec], **span)
+    assert got is not None
+    assert (got.alerts, scope.alerts, scope.alert_ids) == (2, 2, ("n1", "s1"))
 
 
 async def test_a_slow_grid_read_gives_none_after_the_timeout(

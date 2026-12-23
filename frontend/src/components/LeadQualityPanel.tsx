@@ -29,6 +29,7 @@ function typesLabel(types: string): string {
 }
 import { Panel, PanelHeader } from './Panel';
 import { Freshness, LoadingState } from './States';
+import { SidewaysScroll } from './ui/SidewaysScroll';
 
 // ---------------------------------------------------------------------------
 // Lead quality — what the lead rule produced.
@@ -107,6 +108,7 @@ export function LeadQualityPanel() {
           ) : (
             <>
               {data.weeks.length > 0 && (
+                <SidewaysScroll label="Lead quality by week" testId="lead-quality-weeks-scroll">
                 <table
                   data-testid="lead-quality-weeks"
                   className="w-full table-auto text-left"
@@ -148,7 +150,7 @@ export function LeadQualityPanel() {
                         data-testid={`quality-week-${w.week}`}
                         className="border-t border-border-faint"
                       >
-                        <td className={`${CELL_CLASS} pl-4 text-text-2`}>{w.week}</td>
+                        <td className={`${CELL_CLASS} whitespace-nowrap pl-4 text-text-2`}>{w.week}</td>
                         <td className={CELL_CLASS}>{w.formed}</td>
                         <td className={CELL_CLASS}>{w.hunted}</td>
                         <td className={CELL_CLASS}>{w.threat}</td>
@@ -163,6 +165,7 @@ export function LeadQualityPanel() {
                     ))}
                   </tbody>
                 </table>
+                </SidewaysScroll>
               )}
               {data.by_types.length > 0 && (
                 <>
@@ -174,6 +177,7 @@ export function LeadQualityPanel() {
                 >
                   {`By type: the leads that formed in the ${WEEKS} weeks above.`}
                 </div>
+                <SidewaysScroll label="Lead quality by type" testId="lead-quality-types-scroll">
                 <table
                   data-testid="lead-quality-types"
                   className="w-full table-auto text-left"
@@ -204,7 +208,7 @@ export function LeadQualityPanel() {
                         data-testid={`quality-types-${i}`}
                         className="border-t border-border-faint"
                       >
-                        <td className={`${CELL_CLASS} pl-4 text-text-2`}>{typesLabel(t.types)}</td>
+                        <td className={`${CELL_CLASS} min-w-[160px] pl-4 text-text-2`}>{typesLabel(t.types)}</td>
                         <td className={CELL_CLASS}>{t.formed}</td>
                         <td className={CELL_CLASS}>{t.dismissed}</td>
                         <td className={CELL_CLASS}>{t.closed_by_hunt}</td>
@@ -213,6 +217,7 @@ export function LeadQualityPanel() {
                     ))}
                   </tbody>
                 </table>
+                </SidewaysScroll>
                 </>
               )}
             </>

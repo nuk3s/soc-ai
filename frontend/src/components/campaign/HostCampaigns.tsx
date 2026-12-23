@@ -7,10 +7,12 @@ import { CampaignStateChip } from './shared';
 import { StageMeter } from './StageMeter';
 import { UtcTime } from '../UtcTime';
 import { SectionHead } from '../ui/SectionHead';
+import { withLocalTime } from '../../lib/timeRange';
+import { useConsoleTimeZone } from '../../lib/clock';
 
 /** The hover of the scope word of the block. */
 export const HOST_CAMPAIGNS_SCOPE_TITLE =
-  'Every campaign of this host that is not withdrawn or merged. The 24h and 7d buttons do not change this list.';
+  'Every campaign of this host that is not withdrawn or merged. The time filter does not change this list.';
 
 /** The campaigns of a machine on its host page, newest last event first. One
  *  line for each: the stage meter, the title as the link, the one state
@@ -34,6 +36,7 @@ export function HostCampaigns({
   threats?: ThreatCampaign[];
   className?: string;
 }) {
+  const timeZone = useConsoleTimeZone();
   if (!campaigns?.length) return null;
   const counts = new Map(threats.map((t) => [t.id, t]));
   return (
@@ -90,7 +93,7 @@ export function HostCampaigns({
                 <span
                   data-testid="host-campaign-alerts"
                   className="text-dim"
-                  title={rowAlertsTitle(c.alertsBehind ? c.alertsReadAt : null)}
+                  title={withLocalTime(rowAlertsTitle(c.alertsBehind ? c.alertsReadAt : null), { timeZone })}
                 >
                   {campaignAlertsWords(c.alerts, c.partyAlerts)}
                 </span>

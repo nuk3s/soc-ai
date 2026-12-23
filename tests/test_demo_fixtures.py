@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from datetime import datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
@@ -650,6 +651,39 @@ def test_startup_builds_the_campaign_of_the_shipped_story(
         "ws-ops-01 against app01": "authorized",
         "vpn01 against web01": "closed",
     }
+
+
+def _intro_card_source() -> str:
+    path = Path(__file__).resolve().parents[1] / "frontend" / "src" / "tours" / "content.ts"
+    return path.read_text(encoding="utf-8")
+
+
+def test_the_button_of_the_first_visit_card_opens_a_campaign_of_the_demo() -> None:
+    """The demo card opens the campaign in which jump01 acts against fs01.
+
+    The console holds the path as text. A fixture rebuild that moves the
+    campaign to another id, or that drops it, fails here.
+    """
+    from tests.test_demo_mode import _app_client, _demo_app_settings
+
+    line = r"^export const DEMO_EXAMPLE_PATH = '/campaigns/(\d+)';$"
+    found = re.findall(line, _intro_card_source(), re.MULTILINE)
+    assert len(found) == 1, found
+    with _app_client(_demo_app_settings()) as client:
+        resp = client.get(f"/api/v1/campaigns/{found[0]}")
+    assert resp.status_code == 200, resp.text
+    campaign = resp.json()
+    assert campaign["title"] == "jump01 against fs01"
+    parties = {p["role"]: p["name"] for p in campaign["parties"]}
+    assert parties == {"actor": "jump01", "target": "fs01"}
+
+
+def test_the_safety_link_of_the_first_visit_card_names_a_heading_of_the_page() -> None:
+    """The card links to one section of the safety model. A renamed heading fails here."""
+    found = re.search(r"href: docUrl\('(docs/[A-Z_]+\.md)', '([^']+)'\)", _intro_card_source())
+    assert found, "the first-visit card has no link to a doc"
+    page = Path(__file__).resolve().parents[1] / found.group(1)
+    assert f"## {found.group(2)}" in page.read_text(encoding="utf-8").splitlines()
 
 
 def test_the_demo_campaign_shows_events_when_the_grid_gives_none_and_when_it_answers() -> None:

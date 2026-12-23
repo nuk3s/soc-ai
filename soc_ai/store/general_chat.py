@@ -25,11 +25,12 @@ from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import delete as sa_delete
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.secret_scrub import scrub_secrets
 from soc_ai.store.auth import utcnow
+from soc_ai.store.chat import author_key
 from soc_ai.store.models import GeneralChatMessage
 
 # Rows kept per thread. The thread is persistent and per-user, so nothing else
@@ -43,8 +44,22 @@ MAX_THREAD_MESSAGES = 200
 MAX_HISTORY_TURNS = 20
 
 
-async def add_user_message(db: AsyncSession, thread_key: str, content: str) -> GeneralChatMessage:
-    msg = GeneralChatMessage(thread_key=thread_key, role="user", content=content, status="done")
+async def add_user_message(
+    db: AsyncSession, thread_key: str, content: str, *, author: str | None = None
+) -> GeneralChatMessage:
+    """Write the analyst's message. ``author`` is the actor name of the caller.
+
+    A host thread and a lead thread are shared by every analyst, so the row
+    names its author. A chat action reads the earlier messages of the same
+    author only (:func:`soc_ai.webui.chat_turn.split_thread`).
+    """
+    msg = GeneralChatMessage(
+        thread_key=thread_key,
+        role="user",
+        content=content,
+        status="done",
+        author=author_key(author),
+    )
     db.add(msg)
     await db.commit()
     await db.refresh(msg)
@@ -94,7 +109,15 @@ async def set_progress(db: AsyncSession, msg_id: int, tools: list[str]) -> None:
     msg = await db.get(GeneralChatMessage, msg_id)
     if msg is None or msg.status != "pending":
         return  # finished (or trimmed away) between the tool call and this write
-    msg.meta = {**(msg.meta or {}), "progress_tools": tools[-12:]}
+    meta = {**(msg.meta or {}), "progress_tools": tools[-12:]}
+    # One UPDATE on the condition that the row is still pending: the twin of
+    # soc_ai.store.chat.set_progress. An answer that commits between the read
+    # above and this write keeps its meta.
+    await db.execute(
+        update(GeneralChatMessage)
+        .where(GeneralChatMessage.id == msg_id, GeneralChatMessage.status == "pending")
+        .values(meta=meta)
+    )
     await db.commit()
 
 
@@ -160,6 +183,14 @@ async def list_messages(
 
 async def get_message(db: AsyncSession, msg_id: int) -> GeneralChatMessage | None:
     return await db.get(GeneralChatMessage, msg_id)
+
+
+async def turns_for_agent(
+    db: AsyncSession, thread_key: str, *, limit: int = MAX_HISTORY_TURNS
+) -> list[GeneralChatMessage]:
+    """The completed rows of :func:`history_for_agent`, with their author."""
+    done = [m for m in await list_messages(db, thread_key) if m.status == "done" and m.content]
+    return done[-limit:]
 
 
 async def history_for_agent(

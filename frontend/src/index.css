@@ -60,7 +60,11 @@
     --border-2: 28 35 46; /* #1c232e */
     --border-strong: 42 54 69; /* #2a3645 */
     --border-faint: 17 21 28; /* #11151c */
-    --border-input: 35 43 55; /* #232b37 */
+    /* The border of a field: 3 to 1 against each surface a field sits on
+       (WCAG 1.4.11, colorContrast.test.ts). #232b37 read 1.3 to 1 against
+       the card (review 2, G4). The value is the smallest even step up from
+       #232b37 that passes on --surface-3, the lightest surface. */
+    --border-input: 92 100 112; /* #5c6470 */
     --text: 230 233 239; /* #e6e9ef */
     --text-2: 205 213 224; /* #cdd5e0 */
     --dim: 139 148 163; /* #8b94a3 */
@@ -79,7 +83,10 @@
     --verdict-tp: 240 68 56; /* #f04438 */
     --verdict-fp: 123 168 147; /* #7ba893 */
     --verdict-nmi: 245 166 35; /* #f5a623 */
-    --verdict-untriaged: 107 116 132; /* #6b7484 */
+    /* 4.5 to 1 as text against each surface (colorContrast.test.ts).
+       #6b7484 read 4.0 to 1 against the card (review 2, G4). The value is
+       the smallest even step up that passes on --surface-3. */
+    --verdict-untriaged: 119 128 144; /* #778090 */
     /* severity — ONE canonical ramp (green is never a severity) */
     --sev-critical: 240 68 56; /* #f04438 */
     --sev-high: 247 144 9; /* #f79009 */
@@ -285,6 +292,27 @@
     display: none;
   }
 }
+/* A phone or a narrow window (review M1). The full bar needs up to 520 px,
+   so at 390 px beside the rail of the sidebar the Ask button stood past the
+   right edge and the bell was half cut. Below 500 px of room the UTC clock
+   hides, the health button shows its dot alone and Ask shows its icon alone.
+   The words stay the names of the two buttons. The query reads the room of
+   the bar, so it also sees the open sidebar. Measured 2026-12-21: at 768 px
+   with the open sidebar the bar has 526 px and the full form fits. */
+@container topbar (max-width: 499px) {
+  .topbar-clock {
+    display: none;
+  }
+  .topbar .topbar-health-label,
+  .topbar .topbar-ask-words {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+}
 
 /* Dashboard grid (components/DashboardGrid.tsx). The gap under a panel lives
    inside its cell, so a grid row is exactly 4 px and a cell is exactly as tall
@@ -349,6 +377,143 @@
 @media (min-width: 1440px) {
   .shell-column[data-ask-docked][data-nav-collapsed] {
     margin-right: 440px;
+  }
+}
+
+/* A label that keeps the width of its longest form, so a control beside it
+   does not move when the label changes. The longest form sits in the same
+   grid cell as the label, with no height and hidden, so a screen reader and
+   the text of the element do not hold it. The rule button of an ack uses it:
+   "Acknowledge rule · counting alerts" changed to "Acknowledge rule · 12
+   alerts", and the buttons beside it moved under the pointer (review of the
+   bar 2026-12-19, finding 7, components/ActionCard.tsx AckRuleLabel). */
+/* The label starts beside the icon of its button. Centred in the width of
+   the longest form, a short label stood about 45 px from the icon (dogfood
+   round 2, R2-RANGE-4). */
+.stable-label {
+  display: inline-grid;
+  justify-items: start;
+  text-align: start;
+}
+.stable-label > *,
+.stable-label::after {
+  grid-area: 1 / 1;
+}
+/* The longest form clips, so its least width is 0: it widens the label up
+   to the longest form, and a narrow line can shrink the label back to its
+   own text. A control with the class .shrink then fits a narrow row. In a
+   button of the class .wrap-label the longest form wraps at the same width
+   as the label, so the button keeps the height of the longest form too. The
+   label went from two lines to one when the count landed at 390 px, and
+   Dismiss under it moved up 18 px (dogfood round 2, R2-BAR-03). */
+.stable-label::after {
+  content: attr(data-longest);
+  visibility: hidden;
+  overflow: hidden;
+}
+
+/* A button whose label wraps to a second line inside its border on a narrow
+   row. The base of Button keeps a label on one line, so the label of the rule
+   button ran past its border and past the row at 390 px (dogfood round 2,
+   R2-BAR-03 and integration point 3). The rule sits after the Tailwind
+   utilities, so it wins over whitespace-nowrap and the fixed height. */
+.wrap-label {
+  white-space: normal;
+  height: auto;
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+  text-align: start;
+}
+.wrap-label[data-size='sm'] {
+  min-height: 1.75rem;
+}
+.wrap-label[data-size='md'] {
+  min-height: 2rem;
+}
+
+/* Each button of the controls row of the bottom bar wraps its label inside
+   its border and stays inside the bar: the verbs and the controls of the
+   page, such as "Re-investigate (1)". On a window of 390 px, and beside the
+   open Ask panel at 900 px, a label ran past the bar (dogfood round 2,
+   R2-BAR-02, components/BulkBar.tsx). */
+.bar-controls button {
+  white-space: normal;
+  height: auto;
+  min-height: 1.75rem;
+  max-width: 100%;
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+  text-align: start;
+}
+
+/* A block of text that keeps the height of its longest form, so a control
+   under it does not move when the text changes. The longest form sits in the
+   same grid cell as the text, hidden, and wraps at the same width. The scope
+   line of an ack card uses it (round 2 integration, point 2,
+   components/ActionCard.tsx). */
+.stable-block {
+  display: grid;
+}
+.stable-block > *,
+.stable-block::after {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.stable-block::after {
+  content: attr(data-reserve);
+  visibility: hidden;
+}
+
+/* A block that keeps the height of its tallest form. The shown text and an
+   empty span for each other form share one grid cell, and each span shows
+   its form in a hidden pseudo element. The pseudo text is no text of the
+   page, so a search for the text finds the shown form only. The line of the
+   bulk bar uses it, so a hover on a verb moves no control (recheck of round
+   2, RC-CON-01, components/BulkBar.tsx). */
+.stable-stack {
+  display: grid;
+}
+.stable-stack > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.stable-stack > [data-reserve]::after {
+  content: attr(data-reserve);
+  visibility: hidden;
+}
+
+/* Where the Ask soc-ai panel lies over the page, the bulk bar at the bottom
+   of the window ends at the left edge of the panel and wraps in the width
+   that is left. Stop and Clear at the right end of the bar lay under the
+   panel, and a click on Stop landed in the chat field (review of the bar
+   2026-12-19, finding 2). Where the panel docks, the column already ends at
+   its left edge, so the bar keeps no reserve. At 900 px the bar kept its
+   whole width, and the panel lay over 5 of its 7 controls (dogfood round 2,
+   R2-BAR-04). The reserve now starts where the page keeps about 200 px
+   beside the panel: 860 px with the sidebar open, 704 px with the sidebar
+   collapsed. At 720 px with the sidebar open the bar kept 68 px, and the
+   panel lay over each control (recheck of round 2, RC-CON-07). Under those
+   widths the panel takes the whole width and covers the page and the bar
+   (components/AskPanel.tsx DOCK_CLASSES, components/SelectionBar.tsx
+   SelectionBarSlot). */
+@media (min-width: 860px) {
+  .selection-bar-slot[data-beside-ask] {
+    padding-right: 440px;
+  }
+}
+@media (min-width: 704px) {
+  .selection-bar-slot[data-beside-ask][data-nav-collapsed] {
+    padding-right: 440px;
+  }
+}
+@media (min-width: 1652px) {
+  .selection-bar-slot[data-beside-ask] {
+    padding-right: 0;
+  }
+}
+@media (min-width: 1440px) {
+  .selection-bar-slot[data-beside-ask][data-nav-collapsed] {
+    padding-right: 0;
   }
 }
 

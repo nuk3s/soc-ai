@@ -33,11 +33,26 @@ function localValue(ms: number): string {
 
 describe('the custom window chip', () => {
   it('states a bound with no milliseconds and a named zone', () => {
-    expect(customBoundText('2026-08-25T00:00:00.000Z', { timeZone: 'UTC' })).toBe(
+    const now = Date.parse('2026-12-01T00:00:00Z');
+    expect(customBoundText('2026-08-25T00:00:00.000Z', { timeZone: 'UTC', now })).toBe(
       'Aug 25 00:00 UTC',
     );
-    expect(customBoundText('2026-10-19T12:00:00.000Z', { timeZone: 'UTC' })).toBe(
+    expect(customBoundText('2026-10-19T12:00:00.000Z', { timeZone: 'UTC', now })).toBe(
       'Oct 19 12:00 UTC',
+    );
+  });
+
+  it('states the year of a bound out of the current year (WALK-11)', () => {
+    const now = Date.parse('2026-12-01T00:00:00Z');
+    expect(customBoundText('2020-01-01T00:00:00.000Z', { timeZone: 'UTC', now })).toBe(
+      'Jan 1 2020 00:00 UTC',
+    );
+    expect(customBoundText('1970-01-01T00:00:00.000Z', { timeZone: 'UTC', now })).toBe(
+      'Jan 1 1970 00:00 UTC',
+    );
+    // NEGATIVE CONTROL: a bound of the current year states no year.
+    expect(customBoundText('2026-01-01T00:00:00.000Z', { timeZone: 'UTC', now })).toBe(
+      'Jan 1 00:00 UTC',
     );
   });
 

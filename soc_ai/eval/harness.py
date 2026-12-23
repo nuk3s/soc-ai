@@ -30,7 +30,7 @@ from soc_ai.config import Settings, get_settings
 from soc_ai.eval import sanitize as san
 from soc_ai.eval.oracle_client import OracleError, OracleResponse, call_oracle
 from soc_ai.eval.prompt import SYSTEM_PROMPT, architecture_block, build_user_message
-from soc_ai.so_client.auth import make_auth
+from soc_ai.so_client.auth import ReadOnlyAuth, make_auth
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.store.db import is_postgres_url, make_engine, make_sessionmaker, store_url
 from soc_ai.tools.enrichment import MispClient
@@ -272,8 +272,8 @@ async def run(
     # through the LiteLLM gateway), so ungraded runs still require it.
     if not settings.litellm_api_key:
         raise RuntimeError(
-            "LITELLM_API_KEY not set; LiteLLM gateway will reject the "
-            "oracle call. Add it to /opt/soc-ai/.env."
+            "LITELLM_API_KEY is not set. The gateway refuses each call of the model "
+            "with no key. Set the key in /opt/soc-ai/.env."
         )
 
     _LOGGER.info(
@@ -567,8 +567,16 @@ def _build_context(
     ``db_sessionmaker`` (from :func:`_store_sessionmaker`) mirrors the API
     layer's store injection so ``t_lookup_runbook`` — and any future
     store-backed read tool — behaves in evals as it does in production.
+
+    The context turns off ``auto_ack_fp_enabled`` in its copy of the settings.
+    The eval investigates real alerts with the real Security Onion auth and no
+    audit logger, so an automatic acknowledge would write to Security Onion with
+    no audit record. The backtest does the same (``soc_ai.webui.backtest``).
+    The auth client is a :class:`~soc_ai.so_client.auth.ReadOnlyAuth` as well,
+    so each write tool gets a refusal whatever the settings say.
     """
-    auth = make_auth(settings)
+    settings = settings.model_copy(update={"auto_ack_fp_enabled": False})
+    auth = ReadOnlyAuth(make_auth(settings))
     elastic = ElasticClient(settings)
     misp = MispClient(settings) if settings.misp_url else None
     enrichment = build_local_enrichment_context(settings)

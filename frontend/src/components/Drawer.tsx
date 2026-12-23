@@ -43,6 +43,10 @@ export function Drawer({
 
   if (!open) return null;
 
+  // The drawer renders in place, inside the element that opens it. It sets
+  // the type of the body, so the opener cannot change it: the document drawer
+  // of a hunt finding took the mono type of its chip row (range walk
+  // 2026-12-12).
   return (
     <>
       <div
@@ -56,7 +60,7 @@ export function Drawer({
         aria-labelledby={header && !ariaLabel ? 'drawer-title' : undefined}
         aria-label={ariaLabel ?? (header ? undefined : 'Detail panel')}
         tabIndex={-1}
-        className={`fixed bottom-0 right-0 top-0 z-[41] flex ${WIDTH[size]} animate-slideIn flex-col border-l border-border-2 bg-surface-1 shadow-drawer outline-none`}
+        className={`fixed bottom-0 right-0 top-0 z-[41] flex ${WIDTH[size]} animate-slideIn flex-col border-l border-border-2 bg-surface-1 font-sans text-body font-normal text-text shadow-drawer outline-none`}
       >
         {header && (
           <div

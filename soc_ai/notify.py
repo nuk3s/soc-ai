@@ -36,6 +36,7 @@ from typing import Any
 
 import httpx
 
+from soc_ai.audit.write_health import AUDIT_FAILING, AUDIT_LOSES, AUDIT_STOPS
 from soc_ai.demo.guard import assert_egress_allowed
 from soc_ai.hunting.outcome import FindingVerdicts, outcome_label
 from soc_ai.store.authorized_activity import authorization_id_of
@@ -57,6 +58,7 @@ NOTIFY_KINDS: tuple[str, ...] = (
     "model_fitness_fail",
     "quality_regression",
     "audit_chain_break",
+    "audit_write_failing",
     "tls_expiry",
     "oracle_paused",
     "test",
@@ -214,6 +216,9 @@ def _trigger_enabled(settings: Any, kind: str) -> bool:
         "model_fitness_fail": "notify_on_model_fitness_fail",
         "quality_regression": "notify_on_quality_regression",
         "audit_chain_break": "notify_on_audit_chain_break",
+        # The same trail, the same toggle: a trail that takes no record is as
+        # much an audit failure as a trail that does not verify.
+        "audit_write_failing": "notify_on_audit_chain_break",
         "tls_expiry": "notify_on_tls_expiry",
         "oracle_paused": "notify_on_oracle_failure",
     }.get(kind)
@@ -527,6 +532,33 @@ def event_for_audit_chain_break(
         title=f"Audit chain broken: {kind or 'unknown'} in {scope}",
         body=body,
         url="/app/config",
+        severity="critical",
+    )
+
+
+def event_for_audit_writes_failing(
+    *, since: str, failure: str, detail: str, fail_closed: bool, settings: Any
+) -> NotifyEvent | None:
+    """The audit writes keep failing, or None when the trigger is off.
+
+    Fired once for each series of failures by
+    :func:`soc_ai.main._watch_audit_writes`. The URL names no series, so the
+    hourly dedup holds across series: a grid that flaps starts a new series at
+    each wake of the watcher, and on-call hears of it once an hour. The bell
+    row and the log line still mark each series. Critical: under fail-closed
+    each acknowledge, escalation and comment stops until a write lands. On
+    production that lasted five days and reached no one (2026-12-12).
+    *since* stays in the signature for the caller's record of the series.
+    """
+    if not bool(getattr(settings, "notify_on_audit_chain_break", False)):
+        return None
+    effect = AUDIT_STOPS if fail_closed else AUDIT_LOSES
+    return NotifyEvent(
+        kind="audit_write_failing",
+        # The first sentence of the bell row and of the console strip.
+        title=f"{AUDIT_FAILING} {failure}".strip(),
+        body=f"{detail} {effect}",
+        url="/app/operate",
         severity="critical",
     )
 

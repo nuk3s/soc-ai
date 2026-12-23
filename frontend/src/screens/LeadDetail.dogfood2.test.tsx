@@ -199,7 +199,7 @@ describe('W7: the lead title names the machine', () => {
     expect(resolveMachine).not.toHaveBeenCalled();
     expect(getMachine).not.toHaveBeenCalled();
     // R3-D15: the tab named no lead.
-    expect(document.title).toBe('Lead 16 · soc·ai');
+    expect(document.title).toBe('Lead 16 · soc-ai');
   });
 
   // Negative controls: a role held back as a guess, an address no machine

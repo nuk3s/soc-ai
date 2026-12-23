@@ -18,6 +18,10 @@ Usage:
     uv run python scripts/docs-screenshots.py --only alerts,operate   # iterate on a subset
     uv run python scripts/docs-screenshots.py --headed --keep         # watch it / poke around after
 
+    # The status of the hosted demo: SOC_AI_DEMO on, so the topbar and the
+    # Operator entry state a healthy stack (the README shot):
+    uv run python scripts/docs-screenshots.py --only investigation --demo-mode
+
     # Point at a stack you already booted (skips seed+boot — fast iteration):
     uv run python scripts/docs-screenshots.py --base http://127.0.0.1:8921 \\
         --manifest /tmp/soc-ai-docshots-XXXX/manifest.json --only needs-you
@@ -95,8 +99,52 @@ def _terminate(proc: subprocess.Popen[bytes] | None) -> None:
         proc.wait(timeout=5)
 
 
+def _app_env(work: Path, data: Path, mock_base: str, *, demo_mode: bool) -> dict[str, str]:
+    """The scrubbed environment of the app.
+
+    Only the demo settings and a minimal PATH, so a developer .env can NEVER
+    leak in. Every host is a 127.0.0.1 mock or a reserved example.com
+    placeholder, so nothing here can carry a real IP, hostname, or credential
+    into a screenshot.
+
+    By default the app runs as a plain install. Its SO_HOST does not resolve,
+    so the Security Onion probe and the doctor checks of a real grid fail, and
+    the console states "1 down" and a count of system warnings (cloud review,
+    Part 2 item 6). ``demo_mode`` runs the app as the hosted demo runs it
+    (render.yaml, docker-compose.demo.yml): SOC_AI_DEMO on, the probes answer
+    for the replayed demo, and the login is off because the demo refuses every
+    POST. The startup hook of the demo also seeds soc_ai/demo/fixtures.json
+    next to the seed_demo.py store, so the counts of the shell grow.
+    """
+    env = {
+        "PATH": "/usr/bin:/bin",
+        # The app imports soc_ai from THIS checkout, and so serves this
+        # checkout's frontend/dist. Without it a git worktree runs the
+        # code and the SPA build that the venv's editable install names.
+        "PYTHONPATH": str(REPO),
+        "HOME": str(work),
+        "SOC_AI_DATA_DIR": str(data),
+        "SO_HOST": "https://securityonion.demo.example.com",
+        "SO_USERNAME": "soc-ai@demo.example.com",
+        "SO_PASSWORD": "demo-password-unused",
+        "ES_HOSTS": mock_base,
+        "LITELLM_BASE_URL": mock_base,
+    }
+    if demo_mode:
+        env.update(
+            {
+                "SOC_AI_DEMO": "true",
+                "API_AUTH_REQUIRED": "false",
+                # The hosted demo points Security Onion at the loopback mock.
+                # The egress guard of the demo refuses any other address.
+                "SO_HOST": mock_base,
+            }
+        )
+    return env
+
+
 @contextmanager
-def demo_stack(es_port: int, app_port: int) -> Iterator[dict]:
+def demo_stack(es_port: int, app_port: int, *, demo_mode: bool = False) -> Iterator[dict]:
     """Boot seed_demo.py + mock_es.py + uvicorn; yield ``{base_url, manifest}``.
 
     Tears both long-lived processes down on exit, even if a shot fails.
@@ -135,25 +183,8 @@ def demo_stack(es_port: int, app_port: int) -> Iterator[dict]:
             )
 
             print(f"== starting soc-ai on :{app_port} (cwd={work}, no .env reachable) ==")
-            # Scrubbed environment: only the demo settings + a minimal PATH, so a
-            # developer .env can NEVER leak in. Every host is a 127.0.0.1 mock or a
-            # reserved example.com placeholder — nothing here can carry a real IP,
-            # hostname, or credential into a screenshot.
             mock_base = f"http://127.0.0.1:{es_port}"
-            env = {
-                "PATH": "/usr/bin:/bin",
-                # The app imports soc_ai from THIS checkout, and so serves this
-                # checkout's frontend/dist. Without it a git worktree runs the
-                # code and the SPA build that the venv's editable install names.
-                "PYTHONPATH": str(REPO),
-                "HOME": str(work),
-                "SOC_AI_DATA_DIR": str(data),
-                "SO_HOST": "https://securityonion.demo.example.com",
-                "SO_USERNAME": "soc-ai@demo.example.com",
-                "SO_PASSWORD": "demo-password-unused",
-                "ES_HOSTS": mock_base,
-                "LITELLM_BASE_URL": mock_base,
-            }
+            env = _app_env(work, data, mock_base, demo_mode=demo_mode)
             with app_log.open("wb") as logf:
                 app_proc = subprocess.Popen(
                     [
@@ -189,7 +220,7 @@ def demo_stack(es_port: int, app_port: int) -> Iterator[dict]:
                 log = app_log.read_text(errors="replace") if app_log.exists() else ""
                 raise RuntimeError(f"app did not become healthy in {_HEALTH_TIMEOUT_S}s.\n{log}")
 
-            yield {"base_url": base_url, "manifest": manifest}
+            yield {"base_url": base_url, "manifest": {**manifest, "demo_mode": demo_mode}}
         finally:
             _terminate(app_proc)
             _terminate(mock_proc)
@@ -414,8 +445,13 @@ def _run_shots(
                 "pageerror", lambda exc: print(f"  PAGE ERROR: {str(exc)[:200]}", file=sys.stderr)
             )
 
-            _login(page, base, manifest)
-            print(f"logged in as {manifest['admin_user']}")
+            if manifest.get("demo_mode"):
+                # The demo refuses the POST of a login, and its auth is off.
+                page.goto(f"{base}/app/", wait_until="networkidle")
+                print("demo mode: no login")
+            else:
+                _login(page, base, manifest)
+                print(f"logged in as {manifest['admin_user']}")
 
             for name in names:
                 try:
@@ -457,6 +493,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--base", default=None, help="use an already-running instance instead of booting one"
     )
     ap.add_argument("--manifest", default=None, help="manifest.json path (required with --base)")
+    ap.add_argument(
+        "--demo-mode",
+        action="store_true",
+        help="run the app with SOC_AI_DEMO on, as the hosted demo runs it (a healthy status)",
+    )
     ap.add_argument("--es-port", type=int, default=DEFAULT_ES_PORT)
     ap.add_argument("--app-port", type=int, default=DEFAULT_APP_PORT)
     return ap.parse_args(argv)
@@ -482,7 +523,7 @@ def main(argv: list[str] | None = None) -> int:
             args.base, manifest, names, out_dir, width, height, args.scale, args.headed
         )
 
-    with demo_stack(args.es_port, args.app_port) as stack:
+    with demo_stack(args.es_port, args.app_port, demo_mode=args.demo_mode) as stack:
         rc = _run_shots(
             stack["base_url"],
             stack["manifest"],

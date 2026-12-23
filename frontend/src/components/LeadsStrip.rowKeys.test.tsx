@@ -183,7 +183,9 @@ describe('the row keys of the lead list', () => {
     await ready();
     await moveTo('j', 14);
     press('x');
-    fireEvent.click(await within(await screen.findByTestId('leads-bulk-bar')).findByRole('button', { name: /^Dismiss/ }));
+    // Hunt keeps a confirm of its own. Dismiss is a press of the bulk bar
+    // with no dialog (bulk plan, decision 19).
+    fireEvent.click(await within(await screen.findByTestId('leads-bulk-bar')).findByRole('button', { name: /^Hunt \(/ }));
     await screen.findByTestId('lead-bulk-confirm');
     flushEffects();
     press('j');

@@ -39,7 +39,10 @@ def _grid() -> Any:
     """An Elasticsearch client that resolves every id it is asked for."""
 
     async def _search(_index: str, query: dict[str, Any], **_kw: Any) -> EsSearchResult:
-        ids = (query.get("ids") or {}).get("values") or []
+        from tests.anchor_grid import ids_of
+
+        # A lookup with a known time wraps the ids in a time window.
+        ids = ids_of(query) or []
         hits = [{"_id": i, "_source": {"event": {"dataset": "zeek.conn"}}} for i in ids]
         return EsSearchResult(total=len(hits), took_ms=1, hits=hits)
 

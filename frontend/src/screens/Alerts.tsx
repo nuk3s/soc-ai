@@ -1,5 +1,6 @@
 import { pageScrollKey, usePageScroll } from '../lib/pageScroll';
-import { plainReason } from '../lib/alertReason';
+import { firstSentence, plainReason } from '../lib/alertReason';
+import { sweepLeftOutSentences } from '../lib/sweepLeftOut';
 import { AlertTriangle, ArrowUpRight, Check, ChevronLeft, ChevronRight, Filter, ShieldAlert, Sparkles, X, Zap } from 'lucide-react';
 import { KeyHelpOverlay } from '../components/KeyHelpOverlay';
 import { chipProps, confidenceText, verdictLabel, verdictMeta } from '../lib/labels';
@@ -24,7 +25,9 @@ import { MultiSelect } from '../components/MultiSelect';
 import { TimeRangeFilter, type CustomRange } from '../components/TimeRangeFilter';
 import { EmptyState, ErrorState, Freshness, LoadingInline, LoadingState, PendingCount, SkeletonBar, SkeletonRows, Spinner, StaleNotice } from '../components/States';
 import { groupOutcome, hideOptimisticallyAcked, outcomeOf } from '../lib/alertFilters';
-import { ago, pageWindow, rangeBounds, utcStamp, utcTimesInText } from '../lib/timeRange';
+import { ago, bulkWindow, pageWindow, rangeBounds, utcStamp, utcTimesInText } from '../lib/timeRange';
+import { BulkBar, pressClearsSelection } from '../components/BulkBar';
+import type { BulkFilter, BulkPreview } from '../lib/bulkApi';
 import { AlertOutcomes } from '../components/AlertOutcomes';
 import { RelTime } from '../components/RelTime';
 import { UtcTime } from '../components/UtcTime';
@@ -52,22 +55,30 @@ import {
   startHunt,
   stopAutoTriage,
 } from '../lib/api';
-import { DEMO_ACTION_NOTE, demoBlocked, useDemo } from '../lib/demo';
-import { mutedHiddenWords, tuneRule } from '../lib/ruleDecision';
-import { NO_UNDO } from '../lib/writeWords';
+import { DEMO_ACTION_NOTE, DemoRefusal, DemoWindowNote, demoBlocked, demoRefusal, pageIsDemo, useDemo } from '../lib/demo';
+import { RULE_LINK_TP_TITLE, mutedHiddenWords, ruleLinkLabel, tuneRule } from '../lib/ruleDecision';
+import { NO_UNDO, STATUS_HREF, firstCause, type WriteCause } from '../lib/writeWords';
 import {
+  ackMarkState,
+  ackMarkWords,
+  type AckMarkWrote,
+  type EscalateOutcome,
   ackMessage,
   ackTail,
+  ackTailParts,
   ackWroteNothing,
   escalateLinks,
+  escalateManyToast,
   escalateMessage,
   escalateNamesCase,
   escalateWroteNothing,
+  failedNextWords,
 } from '../lib/groupWriteMessages';
 import { plural } from '../lib/plural';
 import { COUNTING } from '../lib/text';
 import { type ToastTone, useToast } from '../lib/toast';
 import { useAsync } from '../lib/useAsync';
+import { ackPauseWords, openAckPause } from '../lib/ackPause';
 import { cn } from '../lib/cn';
 import { useAwaitableReload } from '../lib/useAwaitableReload';
 import { isEditableTarget, nextFocusIndex, resolveTriageKey } from '../lib/triageKeys';
@@ -87,6 +98,8 @@ import type {
 } from '../lib/types';
 import { useShell } from '../shell/ShellContext';
 import { Investigation } from './Investigation';
+import { useChatActionRefresh } from '../lib/chatActions';
+import { TimeText } from '../components/TimeText';
 
 type ViewId = 'mine' | 'inreview' | 'critical' | 'decision' | 'all';
 type Density = 'comfortable' | 'compact';
@@ -168,30 +181,22 @@ const EVENT_GRID = '16px 172px 76px minmax(150px,1fr) 116px 196px 206px';
 // Page size for an expanded group's events ("Load more" pulls one page at a time).
 const EVENTS_PAGE_SIZE = 50;
 
-// Auto-triage skip-reason codes (webui/autotriage.py planner) → friendly text.
-// An entry earns its place only if the planner emits the code AND the wording
-// beats the humanized fallback below. "no_ip" fails the first test: it was
-// retired when _cluster_events stopped DROPPING alerts that carry no
-// source/destination IP, and keeping its label would have gone on advertising a
-// behaviour (endpoint-shaped detections discarded every sweep) the product no
-// longer has. "not_found" failed the second — its label read "not found", which
-// is character-for-character what the fallback already produces.
-const TRIAGE_SKIP_REASONS: Record<string, string> = {
-  already_triaged: 'already triaged',
-  running: 'in progress',
-  inherited: 'covered by a prior verdict',
-  // A failed alert waits before its next automatic run. Same words as
-  // lib/skipReasons.ts.
-  retry_wait: 'waiting to retry',
-  retry_limit: 'at the retry limit',
+// Auto-triage skip-reason codes (webui/autotriage.py planner) → one sentence
+// for a count of skipped alerts. An entry earns its place only if the planner
+// emits the code AND the wording beats the humanized fallback in
+// triageSkipSentences. "no_ip" fails the first test: it was retired when
+// _cluster_events stopped DROPPING alerts that carry no source/destination IP,
+// and keeping its label would have gone on advertising a behaviour
+// (endpoint-shaped detections discarded every sweep) the product no longer has.
+// "not_found" failed the second.
+const TRIAGE_SKIP_SENTENCES: Record<string, (n: number) => string> = {
+  already_triaged: (n) => `${n.toLocaleString()} ${n === 1 ? 'is' : 'are'} already triaged.`,
+  running: (n) => `${n.toLocaleString()} ${n === 1 ? 'is' : 'are'} in progress.`,
+  inherited: (n) => `A prior verdict covers ${n.toLocaleString()}.`,
+  // A failed alert waits before its next automatic run.
+  retry_wait: (n) => `${n.toLocaleString()} ${n === 1 ? 'waits' : 'wait'} to retry.`,
+  retry_limit: (n) => `${n.toLocaleString()} ${n === 1 ? 'is' : 'are'} at the retry limit.`,
 };
-
-// " (8 already triaged, 3 in-flight)" — the per-reason breakdown of a batch's
-// skip count, or "" when the backend didn't carry one.
-//
-// An unmapped code is humanized rather than printed raw: a new backend reason is
-// surfaced instead of silently dropped, and a RETIRED one (a historical status
-// row can still hold "no_ip") reads as words, not as wire format.
 /** The window the header Bulk Investigate sweeps, whatever window the list
  *  shows. The button, the progress line and the summary state it in words,
  *  because the page time filter does not apply to the sweep. */
@@ -218,14 +223,44 @@ export function bulkScopeSentence(floor: string): string {
   );
 }
 
-function triageSkipDetail(s: AutoTriageStatus): string {
-  const reasons = s.skipped_reasons;
-  if (!reasons) return '';
-  const parts = Object.entries(reasons)
+/** One sentence for each skip reason of a batch, largest count first.
+ *
+ *  An unmapped code is humanized rather than printed raw: a new backend reason
+ *  is surfaced instead of silently dropped, and a RETIRED one (a historical
+ *  status row can still hold "no_ip") reads as words, not as wire format. */
+function triageSkipSentences(s: AutoTriageStatus): string[] {
+  return Object.entries(s.skipped_reasons ?? {})
     .filter(([, n]) => n > 0)
     .sort((a, b) => b[1] - a[1])
-    .map(([code, n]) => `${n} ${TRIAGE_SKIP_REASONS[code] ?? code.replace(/_/g, ' ')}`);
-  return parts.length ? ` (${parts.join(', ')})` : '';
+    .map(([code, n]) => {
+      const sentence = TRIAGE_SKIP_SENTENCES[code];
+      if (sentence) return sentence(n);
+      return `${n.toLocaleString()} ${n === 1 ? 'has' : 'have'} the reason "${code.replace(/_/g, ' ')}".`;
+    });
+}
+
+/** The summary of a finished Bulk Investigate batch, in sentences. `sweep` is
+ *  true for the header sweep, which names its window, and false for a
+ *  selection. The toast read "Last 24 hours: 0 investigated · 6 skipped (3
+ *  already triaged, 2 covered by a prior verdict, 1 waiting to retry) · 10
+ *  alerts wait for automatic acknowledge", with an aside and no full stop
+ *  (review 2026-12-12, round 3). */
+export function bulkInvestigateSummary(s: AutoTriageStatus, sweep: boolean): string {
+  const subject = sweep ? `The sweep of the ${SWEEP_WORDS}` : 'soc-ai';
+  const skipped = s.skipped ? ` and skipped ${s.skipped.toLocaleString()}` : '';
+  const sentences = [`${subject} investigated ${plural(s.hunted, 'alert')}${skipped}.`];
+  if (s.skipped) sentences.push(...triageSkipSentences(s));
+  if (s.failed) sentences.push(`The investigation of ${plural(s.failed, 'alert')} failed.`);
+  // What the plan left out: the alerts past the newest 20 of a rule, and the
+  // pairs that the cap of one sweep cut (review 3, Q11).
+  sentences.push(...sweepLeftOutSentences(s));
+  // The alerts whose verdict would acknowledge them while automatic
+  // acknowledge is paused (walk 2026-12-12, state D).
+  const waiting = openAckPause(s)?.waiting ?? 0;
+  if (waiting > 0) {
+    sentences.push(`${plural(waiting, 'alert')} ${waiting === 1 ? 'waits' : 'wait'} for automatic acknowledge.`);
+  }
+  return sentences.join(' ');
 }
 
 const SEV_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1 };
@@ -321,6 +356,20 @@ const DEFAULT_HIDE_ACKED = true;
  *  in that zone. The server reads a bound without an offset in the zone of
  *  Security Onion, so the chip and the query disagreed where the two zones
  *  differ. The URL keeps the value the picker wrote. */
+/** The most alerts that one bulk press of groups acknowledges
+ *  (soc_ai/webui/bulk_writes.py, ACK_ALERT_CAP). */
+export const GROUP_PRESS_ALERT_CAP = 2000;
+
+/** The line under the bulk bar when the selected groups hold more open
+ *  alerts than one press takes. The cap of the server counts the open
+ *  alerts only, so `open` leaves out the alerts that Security Onion holds
+ *  as acknowledged or on a case (review of lane C, 2026-12-15). `upTo` is
+ *  true when a group has no handled count: its open count is then at most
+ *  its whole count. */
+export function groupPressCapLine(open: number, upTo = false): string {
+  return `The selected groups hold ${upTo ? 'up to ' : ''}${open.toLocaleString('en-US')} open alerts in the window. One press acknowledges at most ${GROUP_PRESS_ALERT_CAP.toLocaleString('en-US')} alerts. Press again for the rest.`;
+}
+
 export function utcBound(value: string): string {
   const d = new Date(value);
   return Number.isNaN(d.getTime()) ? value : d.toISOString();
@@ -741,6 +790,14 @@ function rowConf(g: AlertGroup): number | null {
   return g.fallback ? g.conf : rowPill(g).conf;
 }
 
+/** The acknowledge scope of the header line, in each state of the toggle. */
+export const ALERTS_ACKED_HIDDEN = ' · acknowledged and escalated alerts hidden';
+export const ALERTS_ACKED_SHOWN = ' · acknowledged alerts included';
+/** The hover of the toggle. The filter drops alert events, so a group can
+ *  lose a part of its count, and a group with each event hidden leaves. */
+export const HIDE_ACKED_TITLE =
+  'Hide the acknowledged and escalated alert events. A group loses those events from its count, and a group with no other event leaves the list.';
+
 /** The reason line of a row: the headline of the run behind the verdict the
  *  group counts under. The row showed a verdict chip and no reason, and the
  *  analyst opened each report to learn why (prod review 2026-11-12, ui-core
@@ -778,6 +835,18 @@ export function rowFlow(
         : [null, null];
   if (ends[0] || ends[1]) return { src: ends[0] ?? null, dst: ends[1] ?? null };
   return { src: g.src ?? null, dst: g.dst ?? null };
+}
+
+/** The line of a row whose verdict comes from an event that the list hides.
+ *  The row names the flow and the reason of that run, and the open group
+ *  showed only another event (verify of 2026-12-22, v-first9-6). */
+export function hiddenVerdictLine(g: AlertGroup): string | null {
+  if (g.triaging) return null;
+  const invId = rowPill(g).invId;
+  if (!invId) return null;
+  const closed =
+    invId === g.windowInvId ? g.windowClosed : invId === g.invId ? g.verdictClosed : null;
+  return closed ? `The verdict comes from an ${closed} event. The list hides that event.` : null;
 }
 
 /** The run that "Open report" opens: the run behind the pill (AA4). The
@@ -967,6 +1036,22 @@ function matchView(g: AlertGroup, view: ViewId, me: string): boolean {
   }
 }
 
+/** The line of a held alert under the columns of its row. The event table can
+ *  be wider than its card, so the line wraps in the room of the card: the
+ *  viewport less the page gutters, and from 768 px less the sidebar too. */
+function EventHold({ note }: { note: string }) {
+  return (
+    <div
+      data-testid="event-hold"
+      className="flex min-w-0 max-w-[calc(100vw-8rem)] items-start gap-1.5 text-text-2 md:max-w-[calc(100vw-22rem)]"
+      style={{ gridColumn: '2 / -1' }}
+    >
+      <AlertTriangle size={12} className="mt-0.5 flex-none text-warn" aria-hidden />
+      <span className="min-w-0 break-words">{note}</span>
+    </div>
+  );
+}
+
 function EventRow({ ev, g, selEvents, setSelEvents, navigate, openDrawer, huntEvent, ackState, onAck }: {
   ev: AlertEvent;
   g: AlertGroup;
@@ -1103,6 +1188,8 @@ function EventRow({ ev, g, selEvents, setSelEvents, navigate, openDrawer, huntEv
           </Button>
         )}
       </div>
+      {/* Why this alert stays open under a false positive that it inherits. */}
+      {ev.holdNote && ackState !== 'done' && <EventHold note={ev.holdNote} />}
     </div>
   );
 }
@@ -1196,6 +1283,8 @@ interface PendingWrite {
   kind: 'ack' | 'escalate' | 'assign' | 'release';
   name: string;
   toastId: number;
+  /** True for the toast of a press on more than one group. */
+  shared: boolean;
   /** The filter the press ran under. A row that leaves the list under a
    *  different filter says nothing about the write. */
   queryKey: string;
@@ -1236,11 +1325,16 @@ function writeLanded(
 /** An acknowledge of a group that this session sent: on its way, or answered
  *  and not yet read back from the grid (walk 2026-11-23, Q3). */
 export interface GroupAckMark {
-  state: 'pending' | 'done';
+  /** `partial`: Security Onion acknowledged some alerts of the press, and the
+   *  acknowledge of the others failed (walk 2026-12-12, state C). */
+  state: 'pending' | 'done' | 'partial';
   /** The filter of the press. */
   queryKey: string;
   /** The acknowledged count of the row at the press. */
   acked: number | null;
+  /** What the press wrote, for a partial mark: the alerts that Security Onion
+   *  acknowledged, the alerts that the press tried and the alerts left. */
+  wrote?: AckMarkWrote;
 }
 
 /** True while the row of an acknowledged group keeps its mark: the list reads
@@ -1251,24 +1345,40 @@ export function ackMarkHolds(mark: GroupAckMark, g: AlertGroup | undefined, quer
   return !(g.ackedCount != null && g.ackedCount > (mark.acked ?? 0));
 }
 
-/** The mark of a row whose group this session acknowledged. */
-function GroupAckChip({ state }: { state: GroupAckMark['state'] }) {
-  const pending = state === 'pending';
+/** What a press wrote, with the count left of the row now. The count stood at
+ *  its value of the press, and the mark said "806 left" on a row with 797 open
+ *  alerts. New alerts can raise the count of the row, and the press did not
+ *  leave those, so the count left only falls. */
+export function wroteNow(wrote: AckMarkWrote | undefined, g: AlertGroup): AckMarkWrote | undefined {
+  if (!wrote) return undefined;
+  return { ...wrote, left: Math.min(wrote.left, Math.max(0, g.count - (g.ackedCount ?? 0))) };
+}
+
+/** The mark of a row whose group this session acknowledged. The mark shows
+ *  only what Security Onion acknowledged. A partial press is amber: the
+ *  alerts whose acknowledge failed wait on the analyst. A press that
+ *  acknowledged no alert gets no mark (walk 2026-12-12, state C). */
+function GroupAckChip({ mark }: { mark: Pick<GroupAckMark, 'state' | 'wrote'> }) {
+  const { state, wrote } = mark;
+  const words = ackMarkWords(state, wrote);
+  const warn = words.tone === 'warn';
   return (
     <span
       data-testid="group-ack-mark"
+      data-state={state}
       role="status"
-      title={
-        pending
-          ? 'Security Onion has not answered the acknowledgement yet.'
-          : 'Security Onion acknowledged the alerts of this group. The list shows the change at its next read.'
-      }
-      className="inline-flex items-center gap-1 whitespace-nowrap text-meta text-success"
+      title={words.title}
+      // The words of a partial mark are wider than the verdict column, so they
+      // wrap. They ran under the confidence of the row.
+      className={cn(
+        'inline-flex max-w-full items-start gap-1 text-meta',
+        warn ? 'text-warn' : 'whitespace-nowrap text-success',
+      )}
     >
-      <span aria-hidden="true" className="flex">
-        {pending ? <Spinner size={10} /> : <Check size={11} />}
+      <span aria-hidden="true" className="mt-1 flex flex-none">
+        {state === 'pending' ? <Spinner size={10} /> : warn ? <AlertTriangle size={11} /> : <Check size={11} />}
       </span>
-      {pending ? 'Acknowledging' : 'Acknowledged'}
+      <span className="min-w-0">{words.text}</span>
     </span>
   );
 }
@@ -1285,42 +1395,77 @@ function ackTone(r: AckGroupResult): ToastTone {
  *  Groups that wrote nothing are said apart from the groups that wrote. The
  *  already-acknowledged tail counts only the groups that wrote: a group that
  *  wrote nothing read its handled alerts again without the hide filter, so
- *  the "cannot hide them" sentence of the tail is not true of it. */
+ *  the "cannot hide them" sentence of the tail is not true of it.
+ *
+ *  A group where every write failed did not write. It read "Acknowledged 0
+ *  alerts across 1 group · 5 events failed" with no reason (walk
+ *  2026-12-12, state C). A press with a failed write now states the count of
+ *  the alerts that Security Onion acknowledged, the reason and the next step. */
 export function bulkAckMessage(
   answered: Array<{ g: AlertGroup; r: AckGroupResult }>,
   failedGroups: number,
   timedOut: number,
 ): [string, ToastTone] {
-  const wrote = answered.filter(({ r }) => !ackWroteNothing(r));
+  const wrote = answered.filter(({ r }) => r.acked > 0);
+  const tried = answered.filter(({ r }) => r.acked + r.failed > 0);
   const idle = answered.filter(({ r }) => ackWroteNothing(r));
-  const acked = wrote.reduce((n, { r }) => n + r.acked, 0);
-  const failed = wrote.reduce((n, { r }) => n + r.failed, 0);
+  const acked = tried.reduce((n, { r }) => n + r.acked, 0);
+  const failed = tried.reduce((n, { r }) => n + r.failed, 0);
   const idleAlready = idle.reduce((n, { r }) => n + (r.already_acked ?? 0), 0);
-  const tail = ackTail({
+  const tailFacts = {
     capped: answered.some(({ r }) => r.capped),
     remaining: answered.reduce((n, { r }) => n + (r.remaining ?? 0), 0),
     already_acked: wrote.reduce((n, { r }) => n + (r.already_acked ?? 0), 0),
-  });
-  if (!wrote.length && !failedGroups && !timedOut) {
+  };
+  if (!tried.length && !failedGroups && !timedOut) {
     const remaining = idle.reduce((n, { r }) => n + (r.remaining ?? 0), 0);
     const sentences = [
       idleAlready > 0
         ? `${plural(idleAlready, 'alert')} of the ${plural(idle.length, 'group')} ${idleAlready === 1 ? 'is' : 'are'} already acknowledged.`
-        : `No alert of the ${plural(idle.length, 'group')} waits for an acknowledgement.`,
+        : `No alert of the ${plural(idle.length, 'group')} waits for an acknowledge.`,
       'soc-ai wrote nothing.',
     ];
     if (remaining > 0) sentences.push(`${plural(remaining, 'alert')} left. Press again to continue.`);
     return [sentences.join(' '), 'info'];
   }
+  if (failed > 0) {
+    const groups = plural(tried.length, 'group');
+    const sentences = [
+      acked === 0
+        ? `soc-ai acknowledged no alert of the ${groups}.`
+        : `soc-ai acknowledged ${acked.toLocaleString()} of ${plural(acked + failed, 'alert')} across ${groups}.`,
+      `The acknowledge of ${plural(failed, 'alert')} failed.`,
+      // "did not answer" only when each group that Security Onion stopped got no answer.
+      failedNextWords(
+        firstCause(tried.map(({ r }) => r.failed_cause)),
+        'acknowledge',
+        'Acknowledge',
+        tried.some(({ r }) => r.failed_cause === 'grid') &&
+          tried.every(({ r }) => r.failed_cause !== 'grid' || r.failed_no_answer === true),
+      ),
+    ];
+    if (idle.length) sentences.push(`${plural(idle.length, 'group')} ${idle.length === 1 ? 'is' : 'are'} already acknowledged.`);
+    if (failedGroups) sentences.push(`The request of ${plural(failedGroups, 'group')} failed.`);
+    sentences.push('The groups with a failed acknowledge stay selected.');
+    if (timedOut) sentences.push(`${plural(timedOut, 'group')} did not answer yet.`);
+    // The tail in whole sentences, as the message of one group states it. The
+    // toast joined the fragment tail " · 4 alerts left" to the sentences
+    // (review 2026-12-12, round 3).
+    sentences.push(...ackTailParts(tailFacts).map((p) => `${p}.`));
+    return [sentences.join(' '), 'danger'];
+  }
   const parts: string[] = [];
   if (wrote.length) parts.push(`Acknowledged ${plural(acked, 'alert')} across ${plural(wrote.length, 'group')}`);
-  if (failed) parts.push(`${plural(failed, 'event')} failed`);
   if (idle.length) parts.push(`${plural(idle.length, 'group')} already acknowledged`);
   if (failedGroups) parts.push(`${plural(failedGroups, 'group')} failed. The failed groups stay selected. Select Acknowledge to try again.`);
   if (timedOut) parts.push(`${plural(timedOut, 'group')} did not answer yet`);
-  const tone: ToastTone = failed || failedGroups ? 'danger' : wrote.length ? 'success' : 'info';
-  return [parts.join(' · ') + tail, tone];
+  const tone: ToastTone = failedGroups ? 'danger' : wrote.length ? 'success' : 'info';
+  return [parts.join(' · ') + ackTail(tailFacts), tone];
 }
+
+/** A control of the page: Enter and the letter keys on it belong to the
+ *  control, as on Needs you (NeedsYou.tsx CONTROL). */
+const ROW_KEY_CONTROL = 'a[href], button, summary, select, textarea, [role="button"]';
 
 export function Alerts() {
   const { paletteOpen, modalOpen } = useShell();
@@ -1328,30 +1473,24 @@ export function Alerts() {
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const [reloadKey, setReloadKey] = useState(0);
+  // A chat card changed records: read the groups again (lib/chatActions.ts).
+  useChatActionRefresh(() => setReloadKey((k) => k + 1));
   // Deep-link seed (see seedFromLink). Recomputed each render, but only the
   // first render's value reaches the useState calls below — after that the
   // controls own the filters.
   const seed = seedFromLink(searchParams);
-  // Demo content is rebased to "now" but still spans a couple of hours; widen the
-  // default window so nothing the seed shipped ages out of view. The /demo-status
-  // probe resolves async (demo is false on first render), so widen via an effect
-  // when it flips rather than in the useState initializer, which only runs once —
-  // otherwise a hard-refresh straight to /alerts keeps the 24h default. demo flips
-  // once, early, before any user pick, so this never clobbers a manual choice.
+  // The demo opens at 30 days: some of its seeded events are older than one day. The
+  // server marks the page of the demo, so the first render knows it and the
+  // screen sends no read of 24 hours first (outside review 2, A5). An explicit
+  // ?range= stays the choice of the operator.
   const demo = useDemo();
-  const [filterTime, setFilterTime] = useState(seed.range ?? DEFAULT_RANGE);
+  const [filterTime, setFilterTime] = useState(seed.range ?? (pageIsDemo() ? '30d' : DEFAULT_RANGE));
   // Frozen at mount: an explicit ?range= IS an operator choice (made on the
-  // Dashboard), so the demo widening above must not overwrite it.
+  // Dashboard). The demo window note leaves such a window alone.
   const rangeFromLink = useRef(seed.range != null);
   // True once a link, a saved view, the demo or the analyst picked the window.
   // The landing widening below leaves a chosen window alone.
-  const windowChosen = useRef(seed.range != null);
-  useEffect(() => {
-    if (demo && !rangeFromLink.current) {
-      windowChosen.current = true;
-      setFilterTime('30d');
-    }
-  }, [demo]);
+  const windowChosen = useRef(seed.range != null || pageIsDemo());
   // The window the screen widened from on landing, for the note that says so.
   const [widenedFrom, setWidenedFrom] = useState<string | null>(null);
   /** The analyst picked a window. The landing note no longer applies. */
@@ -1578,8 +1717,14 @@ export function Alerts() {
   // A rejected write goes out as 'danger': the toaster keeps that tone until
   // it is dismissed, where a 'success' wears the green check and is gone at 6s,
   // which read as the write having landed to anyone who glanced and looked away.
-  const showAckMsg = (m: string, tone: ToastTone = 'success') =>
-    toast({ message: m, tone: m === DEMO_ACTION_NOTE ? 'info' : tone });
+  const showAckMsg = (m: string, tone: ToastTone = 'success', cause: WriteCause | null = null) =>
+    toast({
+      message: m,
+      tone: m === DEMO_ACTION_NOTE ? 'info' : tone,
+      // A write that the audit trail or Security Onion stopped names Status
+      // as its next step, and the toast opens it (walk 2026-12-12).
+      ...(cause ? { action: { label: 'Open Status', onClick: () => navigate(STATUS_HREF) } } : {}),
+    });
 
   // ---- group-hunt reason strip -------------------------------------------
   const [huntReason, setHuntReason] = useState<string | null>(null);
@@ -1662,29 +1807,34 @@ export function Alerts() {
   // in-progress activity slot below: a failed start means `triaging` is false,
   // and any new attempt clears this first.
   const [triageError, setTriageError] = useState<string | null>(null);
+  // The refusal of the demo, once and in the neutral tone, with no toast.
+  const [triageDemo, setTriageDemo] = useState<string | null>(null);
 
-  // A one-line summary of how a batch landed — never let it finish silently.
-  // When the backend carries a per-reason skip breakdown (E2.2), spell it out
-  // ("12 skipped (8 already triaged, 3 in-flight, 1 covered by a prior
-  // verdict)") instead of a bare count so an operator can see WHY work was
-  // skipped.
-  const triageSummary = (s: AutoTriageStatus): string => {
-    const parts = [`${s.hunted} investigated`];
-    if (s.skipped) parts.push(`${s.skipped} skipped${triageSkipDetail(s)}`);
-    if (s.failed) parts.push(`${s.failed} failed`);
-    return parts.join(' · ');
-  };
+  // A summary of how a batch landed — never let it finish silently. When the
+  // backend carries a per-reason skip breakdown (E2.2), each reason is its own
+  // sentence, so an operator can see WHY work was skipped
+  // (bulkInvestigateSummary).
+
+  // The pause of automatic acknowledge. The jobs row of Status stated it, and
+  // this page said nothing while alerts waited (walk 2026-12-12, state D). An
+  // older server, or a test double, can answer with no body.
+  const ackPauseRead = useAsync(async () => (await getAutoTriageStatus()) ?? null, [], {
+    refetchInterval: 60_000,
+  });
+  const ackPause = openAckPause(ackPauseRead.data);
 
   // Pass alertIds to triage exactly that selection; omit for the global sweep.
   // minSeverity only applies to the global sweep (ignored when alertIds given).
   const startTriage = (alertIds?: string[], minSeverity?: string) => {
     const sweep = !alertIds?.length;
     // The summary of a sweep names its window, because the list on screen can
-    // show another one.
+    // show another one. The summary of a finished batch names it in its first
+    // sentence, so only a note of the server takes the head.
     const scoped = (msg: string): string => (sweep ? `${SWEEP_HEAD}: ${msg}` : msg);
     setTriaging(true);
     setTriageSweep(sweep);
     setTriageError(null);
+    setTriageDemo(null);
     setPct(0);
     if (triageTimer.current) clearInterval(triageTimer.current);
     const finish = (msg: string | null) => {
@@ -1695,6 +1845,7 @@ export function Alerts() {
         if (mountedRef.current) setTriaging(false);
       }, 900);
       setReloadKey((k) => k + 1); // pull in the verdicts the batch produced
+      ackPauseRead.refetch(); // a batch can open or close the pause
       if (msg) showTriageMsg(msg);
     };
     const poll = () => {
@@ -1705,7 +1856,7 @@ export function Alerts() {
           const done = s.hunted + s.failed;
           setPct(s.total ? Math.round((100 * done) / s.total) : 0);
           setTriageStatus(s);
-          if (!s.active) finish(scoped(triageSummary(s)));
+          if (!s.active) finish(bulkInvestigateSummary(s, sweep));
         })
         .catch(() => finish('The status check for Bulk Investigate failed'));
     };
@@ -1717,7 +1868,8 @@ export function Alerts() {
         if (!mountedRef.current) return;
         if (!s.active) {
           // nothing to hunt, or the batch already wrapped up — show why
-          finish(scoped(s.note || (s.total ? triageSummary(s) : 'Nothing to investigate')));
+          if (s.note) finish(scoped(s.note));
+          else finish(s.total ? bulkInvestigateSummary(s, sweep) : scoped('Nothing to investigate'));
           return;
         }
         // Surface the backend's start note up-front (e.g. "triaging 6 selected
@@ -1733,6 +1885,11 @@ export function Alerts() {
       .catch((err: unknown) => {
         if (!mountedRef.current) return;
         setTriaging(false);
+        const refused = demoRefusal(err);
+        if (refused) {
+          setTriageDemo(refused);
+          return;
+        }
         const msg = triageStartFailure(err);
         setTriageError(msg);
         // 'danger', so the toaster's own rule applies and it persists until
@@ -1874,6 +2031,11 @@ export function Alerts() {
     });
   const reportStartFailure = (g: AlertGroup, err: unknown, retry: () => void) => {
     const detail = err instanceof Error ? err.message.trim() : '';
+    const refused = demoRefusal(err);
+    if (refused) {
+      showTriageMsg(refused);
+      return;
+    }
     if (err instanceof ApiError && err.status === 409) {
       showTriageMsg(detail || 'An investigation of this alert is in progress.');
       return;
@@ -1964,13 +2126,19 @@ export function Alerts() {
       tone: 'info',
       duration: 0,
     });
+    watchWrite(g, kind, toastId);
+  };
+  /** Keep a write with no answer until the poll shows that it landed. A
+   *  `shared` toast names more groups than this one, so it stays on screen. */
+  const watchWrite = (g: GroupRef, kind: PendingWrite['kind'], toastId: number, shared = false) => {
     const gk = groupKey(g);
     const prior = pendingWrites.current[gk];
-    if (prior) dismissToast(prior.toastId);
+    if (prior && !prior.shared) dismissToast(prior.toastId);
     pendingWrites.current[gk] = {
       kind,
       name: g.name,
       toastId,
+      shared,
       queryKey,
       owner: g.owner ?? '',
       acked: g.ackedCount ?? null,
@@ -1982,7 +2150,7 @@ export function Alerts() {
     const byKey = new Map(groups.map((g) => [groupKey(g), g]));
     for (const [gk, p] of Object.entries(pendingWrites.current)) {
       if (!writeLanded(p, byKey.get(gk), queryKey, me)) continue;
-      dismissToast(p.toastId);
+      if (!p.shared) dismissToast(p.toastId);
       delete pendingWrites.current[gk];
       toast({ message: `The ${WRITE_NOUN[p.kind]} of ${p.name} is complete.`, tone: 'success' });
     }
@@ -1995,13 +2163,18 @@ export function Alerts() {
   // "Acknowledging" while the write is on its way and "Acknowledged" after
   // the answer, until a list read shows the change.
   const [groupAck, setGroupAck] = useState<Record<string, GroupAckMark>>({});
-  const markAck = (entries: Array<[AlertGroup, GroupAckMark['state'] | null]>) =>
+  const markAck = (entries: Array<[AlertGroup, GroupAckMark['state'] | null, AckGroupResult?]>) =>
     setGroupAck((m) => {
       const next = { ...m };
-      for (const [g, state] of entries) {
+      for (const [g, state, r] of entries) {
         const gk = groupKey(g);
         if (state) {
-          next[gk] = { state, queryKey: m[gk]?.queryKey ?? queryKey, acked: m[gk]?.acked ?? g.ackedCount ?? null };
+          next[gk] = {
+            state,
+            queryKey: m[gk]?.queryKey ?? queryKey,
+            acked: m[gk]?.acked ?? g.ackedCount ?? null,
+            ...(r ? { wrote: { acked: r.acked, tried: r.acked + r.failed, left: r.remaining ?? 0 } } : {}),
+          };
         } else {
           delete next[gk];
         }
@@ -2030,6 +2203,17 @@ export function Alerts() {
     const blocked = demoBlocked(demo);
     if (blocked) { showAckMsg(blocked); return; } // demo: no doomed write
     const batch = ids.slice(0, ACK_CAP);
+    // The time of each event as its row holds it. The server then asks
+    // Security Onion to search two days around each event. A row of an alert
+    // that no investigation judged gave no time, and its write searched 365
+    // days (Fable review of round 2, lane 2).
+    const wanted = new Set(batch);
+    const times: Record<string, string> = {};
+    Object.values(groupEvents).forEach((events) =>
+      events.forEach((ev) => {
+        if (ev.id && ev.ts && wanted.has(ev.id)) times[ev.id] = ev.ts;
+      }),
+    );
     const left = ids.length - batch.length;
     const selected = batch.some((id) => selEvents[id]);
     const mark = (state: 'pending' | 'done' | null) =>
@@ -2049,20 +2233,37 @@ export function Alerts() {
       });
     mark('pending');
     try {
-      const r = await ackEvents(batch);
+      const r = await ackEvents(batch, times);
       if (r.failed > 0) {
         // The answer does not say which events failed, so the selection stays
         // whole and the same press tries again.
         mark(null);
+        const head =
+          r.acked === 0
+            ? 'soc-ai acknowledged no event.'
+            : `soc-ai acknowledged ${r.acked.toLocaleString()} of ${plural(r.acked + r.failed, 'event')}.`;
         showAckMsg(
-          `Acknowledged ${r.acked.toLocaleString()} of ${plural(r.acked + r.failed, 'event')}. ${plural(r.failed, 'event')} failed.` +
-            (selected ? ' The events stay selected. Select Acknowledge to try again.' : ''),
+          `${head} The acknowledge of ${plural(r.failed, 'event')} failed. ` +
+            failedNextWords(r.failed_cause, 'acknowledge', 'Acknowledge', r.failed_no_answer ?? false) +
+            (selected ? ' The events stay selected.' : ''),
           'danger',
+          r.failed_cause ?? null,
         );
       } else {
         mark('done');
         unselect();
-        const parts = [r.acked > 0 ? `Acknowledged ${plural(r.acked, 'event')}.` : 'soc-ai wrote nothing.'];
+        // The server reads the state of each event first. An event that
+        // Security Onion holds acknowledged gets no second write (real grid,
+        // 2026-12-21).
+        const already = r.already_acked ?? 0;
+        const parts: string[] = [];
+        if (r.acked > 0) parts.push(`Acknowledged ${plural(r.acked, 'event')}.`);
+        if (already > 0) {
+          parts.push(
+            `${plural(already, 'event')} ${already === 1 ? 'was' : 'were'} already acknowledged in Security Onion.`,
+          );
+        }
+        if (r.acked === 0) parts.push('soc-ai wrote nothing.');
         if (left > 0) parts.push(`${plural(left, 'event')} left. Press again to continue.`);
         showAckMsg(parts.join(' '), r.acked > 0 ? 'success' : 'info');
       }
@@ -2109,8 +2310,8 @@ export function Alerts() {
     markAck([[g, 'pending']]);
     ackGroup(g, alertQuery)
       .then((r) => {
-        markAck([[g, ackWroteNothing(r) ? null : 'done']]);
-        showAckMsg(ackMessage(r, g.name, { unhidable: g.ackedCount === null }), ackTone(r));
+        markAck([[g, ackMarkState(r), r]]);
+        showAckMsg(ackMessage(r, g.name, { unhidable: g.ackedCount === null }), ackTone(r), r.failed_cause ?? null);
         setReloadKey((k) => k + 1);
       })
       .catch((err: unknown) => {
@@ -2138,6 +2339,43 @@ export function Alerts() {
       fresh.forEach((g) => { next[groupKey(g)] = g.name; });
       return next;
     });
+    const settle = (g: GroupRef) =>
+      setEscalating((m) => {
+        const next = { ...m };
+        delete next[groupKey(g)];
+        return next;
+      });
+    // A write that the audit trail or Security Onion stopped names Status as
+    // its next step (walk 2026-12-12).
+    const statusAction = { action: { label: 'Open Status', onClick: () => navigate(STATUS_HREF) } };
+    if (fresh.length > 1) {
+      // One toast for the press: the console shows one toast at a time, so a
+      // toast for each group left the last one only (walk 2026-12-22).
+      void Promise.allSettled(
+        fresh.map((g) => escalateGroup(g, query).finally(() => settle(g))),
+      ).then((answers) => {
+        const outcomes = answers.map((a, i): EscalateOutcome => {
+          const { name } = fresh[i];
+          if (a.status === 'fulfilled') return { name, result: a.value };
+          const text = a.reason instanceof Error ? a.reason.message : '';
+          return isRequestTimeout(a.reason) ? { name, pending: text } : { name, error: text };
+        });
+        const t = escalateManyToast(outcomes);
+        const toastId = toast({
+          message: t.message,
+          tone: t.tone,
+          links: t.links,
+          ...(t.failedCause ? statusAction : {}),
+          duration: t.stays ? 0 : undefined,
+        });
+        answers.forEach((a, i) => {
+          // The poll can still show that a write with no answer landed.
+          if (a.status === 'rejected' && isRequestTimeout(a.reason)) watchWrite(fresh[i], 'escalate', toastId, true);
+        });
+        if (answers.some((a) => a.status === 'fulfilled')) setReloadKey((k) => k + 1);
+      });
+      return;
+    }
     fresh.forEach((g) => {
       escalateGroup(g, query)
         .then((r) => {
@@ -2146,6 +2384,7 @@ export function Alerts() {
             // A press that opened no case wears no success check (R2-D15).
             tone: r.failed > 0 ? 'danger' : escalateWroteNothing(r) ? 'info' : 'success',
             links: escalateLinks(r),
+            ...(r.failed > 0 && r.failed_cause ? statusAction : {}),
             // A case id is something to copy; do not take it away at 6 s.
             duration: escalateNamesCase(r) ? 0 : undefined,
           });
@@ -2159,13 +2398,7 @@ export function Alerts() {
               'danger',
             );
         })
-        .finally(() =>
-          setEscalating((m) => {
-            const next = { ...m };
-            delete next[groupKey(g)];
-            return next;
-          }),
-        );
+        .finally(() => settle(g));
     });
   };
   // Every escalate asks first, with the count of cases it opens (dogfood
@@ -2672,6 +2905,19 @@ export function Alerts() {
         hasFocusedRow: g !== undefined,
       });
       if (!action) return; // not ours — leave the key to the browser/palette
+      // A key on a control belongs to the control. With a highlighted row,
+      // Enter on Clear of the bulk bar opened the drawer of the row and did
+      // not press Clear (review of the bar 2026-12-19, finding 8). Enter
+      // opens the row from no control. A letter key acts on a control inside
+      // the highlighted row only. j and k move from anywhere.
+      if (action.kind !== 'move' && action.kind !== 'open-help' && action.kind !== 'close-help') {
+        const target = e.target instanceof Element ? e.target : null;
+        const control = target?.closest(ROW_KEY_CONTROL);
+        if (control) {
+          const rowEl = g ? rowRefs.current[groupKey(g)] : null;
+          if (action.kind === 'open' || !rowEl?.contains(control)) return;
+        }
+      }
       e.preventDefault();
       switch (action.kind) {
         case 'close-help':
@@ -2722,7 +2968,6 @@ export function Alerts() {
   }, [paletteOpen, modalOpen, keyHelpOpen, visible, focusedIndex, drawerId, escalateAsk]);
   const selCount = sel.count;
   const selectedEventIds = Object.entries(selEvents).filter(([, v]) => v).map(([k]) => k);
-  const hasSelection = selCount > 0 || selectedEventIds.length > 0;
   const rowPad = density === 'compact' ? '7px 14px' : '11px 14px';
 
   // The selection is a PARTITION, computed once and used by every surface that
@@ -2764,15 +3009,38 @@ export function Alerts() {
   };
   selectedRef.current = selCount + selectedEventIds.length;
   const alertsInWindow = selectedGroups.reduce((n, g) => n + (g.count || 0), 0);
-  // What one press of the bulk Acknowledge writes (R2-D8).
-  const ackPlan = pressPlan(selectedGroups, selectedGroups, ACK_CAP);
-  const ackOff = ackButtonOffReason(ackPlan);
-  // Every selected group has an acknowledge on its way: the press waits for
-  // the answer (walk 2026-11-23, Q3).
-  const ackInFlight =
-    selectedGroups.length > 0 && selectedGroups.every((g) => groupAck[groupKey(g)]?.state === 'pending');
+  // The open alerts of the selected groups, as the press counts them: the
+  // count of a group less the alerts Security Onion already handled. The
+  // line of the cap compares this count with the cap of one press.
+  const openPlan = pressPlan(selectedGroups, selectedGroups, Number.POSITIVE_INFINITY);
+  // The plan of the server, when the bar has one: its count of the open
+  // alerts before the cap is the fact. The rows of the page count until the
+  // plan comes (lane C, edit 13, integration 2026-12-15).
+  const [barPreview, setBarPreview] = useState<BulkPreview | null>(null);
+  const ackPlan = barPreview?.plans.find((p) => p.verb === 'acknowledge') ?? null;
+  const planKnows = !!ackPlan && ackPlan.alerts_known;
+  const openInWindow = planKnows
+    ? (ackPlan?.alerts_total ?? ackPlan?.alerts ?? 0)
+    : openPlan
+      ? openPlan.press
+      : alertsInWindow;
+  const openUpTo = planKnows ? false : openPlan ? openPlan.upTo : true;
 
   const toggleSelectAll = () => sel.toggleAll();
+
+  // The filter of the bulk acknowledge of the selected groups: the group
+  // ids `type|rule_name`, the window of the page and its text. Null with no
+  // group selected.
+  const groupAckFilter: BulkFilter | null = selectedGroups.length
+    ? {
+        types: ['alert_group'],
+        rules: selectedGroups.map((g) => `${g.kind}|${g.name}`),
+        ...(filterTime === 'custom' && customRange
+          ? { since: utcBound(customRange.from), until: utcBound(customRange.to) }
+          : bulkWindow(filterTime, null)),
+        q: filterQ || null,
+      }
+    : null;
 
   // A chip badge is a promise about the list clicking it produces, so each one
   // is the preset's own predicate run over the FACETED rows — the same
@@ -3001,11 +3269,12 @@ export function Alerts() {
             {/* What the counts hold: the Dashboard tile counts acknowledged
                 alerts, and this list hides them by default. One window read
                 9,598 on the tile and 1,877 here (dogfood 2026-11-17, AA6). */}
-            {/* The lit toggle of the toolbar states that the list hides the
-                acknowledged alerts, so the line states the other state only.
-                The header, the toggle and the empty list stated it three
-                times (review 2026-12-06, shell-y6). */}
-            {!hideAcked && <span data-testid="alerts-acked-scope"> · acknowledged alerts included</span>}
+            {/* The line states the acknowledge scope in both states. With the
+                toggle on it stated nothing, and the strip of Needs you read
+                18 groups beside 16 here with the scope in a hover only
+                (review N1, review 2 E4). shell-y6 had left the lit toggle
+                to state it. */}
+            <span data-testid="alerts-acked-scope">{hideAcked ? ALERTS_ACKED_HIDDEN : ALERTS_ACKED_SHOWN}</span>
             {/* A muted rule leaves the list. The line states the count and
                 shows the rules on request (range walk 2026-11-22, w9). */}
             {(showMuted || mutedHidden > 0) && (
@@ -3052,6 +3321,7 @@ export function Alerts() {
           that started it until the next attempt. Mutually exclusive with the
           activity slot below by construction, so the header height stays
           bounded. */}
+      {triageDemo && <DemoRefusal text={triageDemo} className="mb-3.5" onDismiss={() => setTriageDemo(null)} />}
       {triageError && (
         <div
           role="alert"
@@ -3060,6 +3330,21 @@ export function Alerts() {
           <span className="mt-px flex flex-shrink-0 text-danger"><Zap size={15} /></span>
           <div className="min-w-0 flex-1 break-words leading-[1.5] text-text-2">{triageError}</div>
           <Button variant="quiet" onClick={() => setTriageError(null)} aria-label="Dismiss" icon={<X size={14} />} />
+        </div>
+      )}
+
+      {/* An open pause of automatic acknowledge: one line in the words of the
+          jobs row of Status, in the frame of a fault on this page. The cause
+          is a fault of the audit trail or of Security Onion. */}
+      {ackPause && (
+        <div
+          role="status"
+          data-testid="alerts-ack-paused"
+          className="mb-3.5 flex items-start gap-2.5 rounded-panel border border-danger/35 bg-danger/[0.08] px-4 py-2.5 text-body"
+        >
+          <span className="mt-px flex flex-shrink-0 text-danger"><Zap size={15} /></span>
+          <div className="min-w-0 flex-1 break-words leading-[1.5] text-text-2"><TimeText text={ackPauseWords(ackPause)} /></div>
+          <NavArrow to={STATUS_HREF} className="flex-none">Open Status</NavArrow>
         </div>
       )}
 
@@ -3137,7 +3422,7 @@ export function Alerts() {
           actions stay in view for a selection low on the page (R2-D16). The
           holder and the toolbar box take no box of their own, so the strip
           sticks for the height of the page and the toolbar keeps its layout. */}
-      <div data-testid="alerts-toolbar" className={STICKY_SELECTION}>
+      <div data-testid="alerts-toolbar">
       <ListToolbar
         presets={TABS.filter((t) => !(authOff && t.id === 'mine')).map((t) => ({
           id: t.id,
@@ -3162,7 +3447,7 @@ export function Alerts() {
           // The density toggle and the sort wrap as one group, on the row of
           // the views. With a custom window the sort alone dropped to a line
           // of its own, and then the group did (review 2026-12-05, triage-f9).
-          <div data-testid="alerts-view-controls" className="flex flex-none items-center gap-3">
+          <div data-testid="alerts-view-controls" className="flex flex-none items-center gap-3 max-sm:min-w-0 max-sm:flex-auto max-sm:flex-wrap max-sm:gap-y-2">
             {/* A filter that is on shows the accent selection state, the look
                 of the shared Toggle. Green said "healthy" (B2). The toggle
                 sits on the row of the views, 28 px tall as the chips there.
@@ -3180,7 +3465,7 @@ export function Alerts() {
                 setHideAcked((v) => !v);
                 views.clearActive();
               }}
-              title="Hide acknowledged and escalated groups"
+              title={HIDE_ACKED_TITLE}
             >
               Hide acknowledged
             </Button>
@@ -3236,225 +3521,6 @@ export function Alerts() {
               </button>
             </div>
           </div>
-        }
-        // The narrow head row has two lines. The selection strip lies over
-        // it, so it is as tall (triage-x5).
-        selectionClassName={wideTable ? undefined : 'min-h-12'}
-        selection={
-          hasSelection
-            ? {
-                count: selCount + looseEventIds.length,
-                offPageCount: sel.offPageCount,
-                onClearOffPage: sel.clearOffPage,
-                onClear: () => {
-                  sel.clear();
-                  setSelEvents({});
-                },
-                summary: (
-                  <span className="font-semibold text-text-2">
-                    {selCount > 0 && (
-                      <>
-                        <span className="font-mono text-accent">{selCount}</span> group{selCount !== 1 ? 's' : ''}
-                        <span
-                          className="ml-1 text-meta font-normal text-faint"
-                          title="The selected detections fired this many times in the current window. Acknowledge a group to cover every alert in it."
-                        >
-                          ({alertsInWindow.toLocaleString()} alert{alertsInWindow !== 1 ? 's' : ''} in window)
-                        </span>
-                      </>
-                    )}
-                    {selCount > 0 && looseEventIds.length > 0 && <span className="mx-1 text-faint">·</span>}
-                    {looseEventIds.length > 0 && (
-                      <>
-                        <span className="font-mono text-accent">{looseEventIds.length}</span>{' '}
-                        {selCount > 0 ? 'more ' : ''}event{looseEventIds.length !== 1 ? 's' : ''}
-                      </>
-                    )}
-                  </span>
-                ),
-                actions: (
-                  <>
-                  <Button
-                    onClick={() => {
-                      // Map the selected STABLE group keys back to each group's CURRENT
-                      // representative event id (fresh from the latest poll) — that id is
-                      // what the triage backend resolves, not the kind:name key.
-                      const groupIds = selectedGroups.map((g) => g.id);
-                      // looseEventIds, NOT selectedEventIds: an event under a
-                      // selected group is already covered by that group's id,
-                      // and sending both investigates the same thing twice.
-                      const allIds = [...groupIds, ...looseEventIds];
-                      if (!allIds.length) return;
-                      startTriage(allIds);
-                      sel.clear();
-                      setSelEvents({});
-                    }}
-                    size="md"
-                    icon={<Zap size={13} />}
-                  >
-                    Bulk Investigate
-                  </Button>
-                  {/* The group actions render only with a group selected. With
-                      events alone they returned early and did nothing, under a
-                      bar that still offered them (RL1). */}
-                  {/* With authentication off no session owns a group, and
-                      the owner controls do not show (triage-13). An assign
-                      here made a group that only the row Release can free
-                      (review 2026-12-06, parity-r2). */}
-                  {selectedGroups.length > 0 && !authOff && (
-                  <Button
-                    size="md"
-                    onClick={() => {
-                      if (!selectedGroups.length) return;
-                      const blocked = demoBlocked(demo);
-                      if (blocked) { showAckMsg(blocked); return; } // demo: no doomed write
-                      const targets = selectedGroups;
-                      const n = targets.length;
-                      // allSettled: a single assign failing must not silently drop the rest.
-                      // Keep failed groups selected so the analyst can retry them.
-                      Promise.allSettled(targets.map((g) => assignAlert(g.name)))
-                        .then((outcomes) => {
-                          const failedIds: string[] = [];
-                          let timedOut = 0;
-                          outcomes.forEach((o, i) => {
-                            if (o.status === 'fulfilled') return;
-                            if (isRequestTimeout(o.reason)) {
-                              timedOut += 1;
-                              noteTimedOut(targets[i], 'assign', o.reason);
-                            } else {
-                              failedIds.push(groupKey(targets[i]));
-                            }
-                          });
-                          const ok = n - failedIds.length - timedOut;
-                          sel.select(failedIds);
-                          dropEventsOutside(targets, failedIds);
-                          if (failedIds.length) {
-                            showAckMsg(`Assigned ${ok} of ${n} group${n !== 1 ? 's' : ''} · ${failedIds.length} failed. The failed groups stay selected. Select Assign to me to try again.`, 'danger');
-                          } else if (ok > 0) {
-                            showAckMsg(`Assigned ${ok} group${ok !== 1 ? 's' : ''} to you`);
-                          }
-                          setReloadKey((k) => k + 1);
-                        });
-                    }}
-                  >
-                    Assign to me
-                  </Button>
-                  )}
-                  {selectedGroups.length > 0 && (
-                  <Button
-                    size="md"
-                    onClick={() => {
-                      if (!selectedGroups.length) return;
-                      const blocked = demoBlocked(demo);
-                      if (blocked) { showAckMsg(blocked); return; } // demo: no doomed write (before setAcking so the strip shows)
-                      const targets = selectedGroups;
-                      const n = targets.length;
-                      setAckingCount(n);
-                      setAckingAlertTotal(ackPlan?.press ?? alertsInWindow);
-                      setAcking(true);
-                      markAck(targets.map((g) => [g, 'pending']));
-                      // allSettled: one group failing must not wipe the whole batch. Keep
-                      // failed groups selected so the analyst can retry them.
-                      Promise.allSettled(targets.map((g) => ackGroup(g, alertQuery)))
-                        .then((outcomes) => {
-                          const failedIds: string[] = [];
-                          const answered: Array<{ g: AlertGroup; r: AckGroupResult }> = [];
-                          let timedOut = 0;
-                          outcomes.forEach((o, i) => {
-                            if (o.status === 'fulfilled') {
-                              answered.push({ g: targets[i], r: o.value });
-                            } else if (isRequestTimeout(o.reason)) {
-                              // Not a failure: the write may still land. Its own
-                              // notice says so, and the poll clears it.
-                              timedOut += 1;
-                              noteTimedOut(targets[i], 'ack', o.reason);
-                            } else {
-                              failedIds.push(groupKey(targets[i]));
-                            }
-                          });
-                          // A group that wrote reads "Acknowledged". A group that
-                          // wrote nothing or failed leaves no mark. A timed-out
-                          // group keeps "Acknowledging" until the poll shows it.
-                          markAck(
-                            outcomes.flatMap((o, i): Array<[AlertGroup, GroupAckMark['state'] | null]> =>
-                              o.status === 'fulfilled'
-                                ? [[targets[i], ackWroteNothing(o.value) ? null : 'done']]
-                                : isRequestTimeout(o.reason)
-                                  ? []
-                                  : [[targets[i], null]],
-                            ),
-                          );
-                          const failedGroups = failedIds.length;
-                          // Clear only the groups that succeeded; retain failed ones for retry.
-                          sel.select(failedIds);
-                          dropEventsOutside(targets, failedIds);
-                          if (answered.length === 1 && !failedGroups && !timedOut) {
-                            // One group: the sentence of the `a` key, so a
-                            // second press names what is already done (R2-D15).
-                            const { g, r } = answered[0];
-                            showAckMsg(ackMessage(r, g.name, { unhidable: g.ackedCount === null }), ackTone(r));
-                          } else if (answered.length > 0 || failedGroups > 0) {
-                            showAckMsg(...bulkAckMessage(answered, failedGroups, timedOut));
-                          }
-                          setReloadKey((k) => k + 1);
-                        })
-                        .finally(() => setAcking(false));
-                    }}
-                    disabled={ackOff != null || ackInFlight}
-                    title={ackInFlight ? 'Security Onion has not answered the acknowledgement yet.' : ackOff ?? ackButtonTitle(ackPlan)}
-                    icon={ackInFlight ? <Spinner size={12} /> : undefined}
-                  >
-                    {ackInFlight
-                      ? `Acknowledging ${plural(selectedGroups.length, 'group')}`
-                      : ackButtonLabel(selectedGroups.length, ackPlan)}
-                  </Button>
-                  )}
-                  {selectedGroups.length > 0 && (
-                    <Button
-                      size="md"
-                      variant="danger"
-                      onClick={() => {
-                        const targets = selectedGroups;
-                        askEscalate(targets, alertQuery, () => {
-                          sel.clear();
-                          dropEventsOutside(targets, []);
-                        });
-                      }}
-                      disabled={selectedGroups.every((g) => !!escalating[groupKey(g)])}
-                      title="Open a Security Onion case for each alert in the selected groups"
-                    >
-                      Escalate to cases
-                    </Button>
-                  )}
-                  {looseEventIds.length > 0 && (
-                    <Button
-                      size="md"
-                      disabled={ackingEvents}
-                      onClick={async () => {
-                        setAckingEvents(true);
-                        try {
-                          await ackSomeEvents(looseEventIds);
-                        } finally {
-                          setAckingEvents(false);
-                        }
-                      }}
-                      title={
-                        looseEventIds.length > ACK_CAP
-                          ? `One press acknowledges at most ${ACK_CAP} events. Press again for the other ${plural(looseEventIds.length - ACK_CAP, 'event')}.`
-                          : undefined
-                      }
-                    >
-                      {ackingEvents
-                        ? 'Acknowledging'
-                        : looseEventIds.length > ACK_CAP
-                          ? `Acknowledge ${ACK_CAP} of ${plural(looseEventIds.length, 'event')}`
-                          : `Acknowledge ${plural(looseEventIds.length, 'event')}`}
-                    </Button>
-                  )}
-                  </>
-                ),
-              }
-            : undefined
         }
       >
         <TimeRangeFilter
@@ -3532,6 +3598,185 @@ export function Alerts() {
         )}
       </ListToolbar>
       </div>
+
+      {/* The one bar at the bottom of the window: the count of the groups
+          and the events, the acknowledge of the selected groups, the other
+          writes of the selection and Clear. The acknowledge goes through the
+          bulk path with the counts of the server plan, for example
+          "Acknowledge 12 groups · 1,531 alerts". The filter holds the window
+          and the text of the page, so the press writes the alerts on screen.
+          The bar stays mounted after the selection clears: the press works
+          in the background and shows its progress and Stop there. The
+          button of one group keeps its label and its step of 199. The tick
+          moves no row (bulk-chat round 2). */}
+      <BulkBar
+        testId="alerts-bulk"
+        scope="alerts"
+        targets={[]}
+        allMatching={groupAckFilter}
+        matchingTotal={selectedGroups.length}
+        verbs={['acknowledge']}
+        onDone={(press) => {
+          if (pressClearsSelection(press)) {
+            sel.clear();
+            setSelEvents({});
+          }
+          setReloadKey((k) => k + 1);
+        }}
+        onPreview={setBarPreview}
+        selection={{
+          count: selCount + looseEventIds.length,
+          offPageCount: sel.offPageCount,
+          onClearOffPage: sel.clearOffPage,
+          onClear: () => {
+            sel.clear();
+            setSelEvents({});
+          },
+          // The count takes the form of each other bar: a blue number and
+          // grey regular text. It stood in bold white text (recheck of
+          // round 2, RC-CON-10).
+          summary: (
+            <span>
+              {selCount > 0 && (
+                <>
+                  {/* One form of the count on each page: "1 selected". The
+                      alerts of the groups follow it, with no parenthesis
+                      (dogfood round 2, R2-BAR-08). */}
+                  <span className="font-mono text-accent">{selCount}</span> selected
+                  <span
+                    className="text-meta font-normal text-faint"
+                    title="The selected detections fired this many times in the current window. Acknowledge a group to cover every alert in it."
+                  >
+                    {` · ${alertsInWindow.toLocaleString()} alert${alertsInWindow !== 1 ? 's' : ''} in window`}
+                  </span>
+                </>
+              )}
+              {selCount > 0 && looseEventIds.length > 0 && <span className="mx-1 text-faint">·</span>}
+              {looseEventIds.length > 0 && (
+                <>
+                  <span className="font-mono text-accent">{looseEventIds.length}</span>{' '}
+                  {selCount > 0 ? 'more ' : ''}event{looseEventIds.length !== 1 ? 's' : ''}
+                </>
+              )}
+            </span>
+          ),
+        }}
+        extra={
+          <>
+            <Button
+              onClick={() => {
+                // Map the selected STABLE group keys back to each group's CURRENT
+                // representative event id (fresh from the latest poll) — that id is
+                // what the triage backend resolves, not the kind:name key.
+                const groupIds = selectedGroups.map((g) => g.id);
+                // looseEventIds, NOT selectedEventIds: an event under a
+                // selected group is already covered by that group's id,
+                // and sending both investigates the same thing twice.
+                const allIds = [...groupIds, ...looseEventIds];
+                if (!allIds.length) return;
+                startTriage(allIds);
+                sel.clear();
+                setSelEvents({});
+              }}
+                icon={<Zap size={13} />}
+            >
+              Bulk Investigate
+            </Button>
+            {/* The group actions render only with a group selected. With
+                events alone they returned early and did nothing, under a
+                bar that still offered them (RL1). */}
+            {/* With authentication off no session owns a group, and
+                the owner controls do not show (triage-13). An assign
+                here made a group that only the row Release can free
+                (review 2026-12-06, parity-r2). */}
+            {selectedGroups.length > 0 && !authOff && (
+            <Button
+                onClick={() => {
+                if (!selectedGroups.length) return;
+                const blocked = demoBlocked(demo);
+                if (blocked) { showAckMsg(blocked); return; } // demo: no doomed write
+                const targets = selectedGroups;
+                const n = targets.length;
+                // allSettled: a single assign failing must not silently drop the rest.
+                // Keep failed groups selected so the analyst can retry them.
+                Promise.allSettled(targets.map((g) => assignAlert(g.name)))
+                  .then((outcomes) => {
+                    const failedIds: string[] = [];
+                    let timedOut = 0;
+                    outcomes.forEach((o, i) => {
+                      if (o.status === 'fulfilled') return;
+                      if (isRequestTimeout(o.reason)) {
+                        timedOut += 1;
+                        noteTimedOut(targets[i], 'assign', o.reason);
+                      } else {
+                        failedIds.push(groupKey(targets[i]));
+                      }
+                    });
+                    const ok = n - failedIds.length - timedOut;
+                    sel.select(failedIds);
+                    dropEventsOutside(targets, failedIds);
+                    if (failedIds.length) {
+                      showAckMsg(`Assigned ${ok} of ${n} group${n !== 1 ? 's' : ''} · ${failedIds.length} failed. The failed groups stay selected. Select Assign to me to try again.`, 'danger');
+                    } else if (ok > 0) {
+                      showAckMsg(`Assigned ${ok} group${ok !== 1 ? 's' : ''} to you`);
+                    }
+                    setReloadKey((k) => k + 1);
+                  });
+              }}
+            >
+              Assign to me
+            </Button>
+            )}
+            {selectedGroups.length > 0 && (
+              <Button
+                    variant="danger"
+                onClick={() => {
+                  const targets = selectedGroups;
+                  askEscalate(targets, alertQuery, () => {
+                    sel.clear();
+                    dropEventsOutside(targets, []);
+                  });
+                }}
+                disabled={selectedGroups.every((g) => !!escalating[groupKey(g)])}
+                title="Open a Security Onion case for each alert in the selected groups"
+              >
+                Escalate to cases
+              </Button>
+            )}
+            {looseEventIds.length > 0 && (
+              <Button
+                    disabled={ackingEvents}
+                onClick={async () => {
+                  setAckingEvents(true);
+                  try {
+                    await ackSomeEvents(looseEventIds);
+                  } finally {
+                    setAckingEvents(false);
+                  }
+                }}
+                title={
+                  looseEventIds.length > ACK_CAP
+                    ? `One press acknowledges at most ${ACK_CAP} events. Press again for the other ${plural(looseEventIds.length - ACK_CAP, 'event')}.`
+                    : undefined
+                }
+              >
+                {ackingEvents
+                  ? 'Acknowledging'
+                  : looseEventIds.length > ACK_CAP
+                    ? `Acknowledge ${ACK_CAP} of ${plural(looseEventIds.length, 'event')}`
+                    : `Acknowledge ${plural(looseEventIds.length, 'event')}`}
+              </Button>
+            )}
+          </>
+        }
+        foot={
+          selectedGroups.length > 0 && openInWindow > GROUP_PRESS_ALERT_CAP ? (
+            <p data-testid="alerts-bulk-cap" className="text-meta text-dim">
+              {groupPressCapLine(openInWindow, openUpTo)}
+            </p>
+          ) : null
+        }
+      />
 
       {/* Group-hunt (pivot) representative reason — a subtle 12px annotation
           attached beneath the context row, not a standalone strip (DESIGN Q4). */}
@@ -3637,7 +3882,7 @@ export function Alerts() {
             role="status"
             className="mx-3 mt-2 flex items-center gap-2 px-1 py-1.5 text-meta text-text-2"
           >
-            Showing the last good read from {readTime(lastUpdated)}. The grid did not answer.
+            Showing the last good read from <TimeText text={readTime(lastUpdated)} />. The grid did not answer.
           </div>
         )}
         {widenedFrom && groups && groups.length > 0 && (
@@ -3648,6 +3893,11 @@ export function Alerts() {
           >
             The last {windowWords(widenedFrom)} held no open detection. The list shows the last{' '}
             {windowWords(filterTime)}.
+          </div>
+        )}
+        {demo && !rangeFromLink.current && filterTime === '30d' && (
+          <div className="mx-3 mt-2 px-1">
+            <DemoWindowNote show />
           </div>
         )}
         <GridGapStrip range={filterTime} custom={customRange} className="mx-3 mt-2" />
@@ -3699,8 +3949,14 @@ export function Alerts() {
           const kbFocused = rowIdx === focusedIndex;
           const threat = isThreatRow(g);
           const reason = rowReason(g);
+          // The row states the first whole sentence of the reason. The
+          // expanded row states the whole text (review 2, finding 3). A
+          // row with no rationale printed a summary of 1,072 characters.
+          const reasonLine = reason ? firstSentence(reason) : null;
+          const compact = density === 'compact';
           const flow = rowFlow(g, { filtered: !!filterQ });
           const later = laterRun(g);
+          const hiddenVerdict = hiddenVerdictLine(g);
           const countChip =
             g.count > 1 ? (
               <span
@@ -3859,7 +4115,17 @@ export function Alerts() {
                   <span className="mt-1 flex flex-none text-faint transition-transform" style={{ transform: isExp ? 'rotate(90deg)' : 'rotate(0deg)' }}>
                     <ChevronRight size={13} />
                   </span>
-                  <div className="flex min-w-0 flex-1 flex-col gap-px">
+                  {/* The compact row is one line: the name, then the flow.
+                      The reason moves to the expanded row (review 2,
+                      finding 3). Density changed only the padding. */}
+                  <div
+                    data-testid="alert-title-stack"
+                    className={
+                      compact
+                        ? 'flex min-w-0 flex-1 flex-row flex-wrap items-baseline gap-x-3'
+                        : 'flex min-w-0 flex-1 flex-col gap-px'
+                    }
+                  >
                     {/* The whole name shows and wraps. A two-line clip cut a
                         name mid-word at 1100 px (owner, 2026-10-07: a cut
                         text shows whole and wraps). A narrow row moves the
@@ -3901,17 +4167,18 @@ export function Alerts() {
                           the name it counts (review 2026-12-06, triage-x8). */}
                       {countChip && <> {countChip}</>}
                     </div>
-                    {/* The reason: the headline of the run behind the verdict.
-                        The whole sentence shows and wraps. A two-line clip
-                        ended it mid-sentence on production. */}
-                    {reason && (
+                    {/* The reason: the first sentence of the headline of the
+                        run behind the verdict. The sentence shows whole and
+                        wraps. A two-line clip ended it mid-sentence on
+                        production. The compact row leaves it out. */}
+                    {reasonLine && !compact && (
                       <div
                         data-testid="alert-reason"
                         className={`min-w-0 break-words text-meta leading-[1.45] ${
                           threat ? 'text-text-2' : 'text-faint'
                         }`}
                       >
-                        {reason}
+                        {reasonLine.line}
                       </div>
                     )}
                     {/* A start that failed, until the next attempt (triage-2). */}
@@ -3946,6 +4213,26 @@ export function Alerts() {
                         </span>
                       </div>
                     )}
+                    {/* The alerts that the verdict of the pill does not close: a
+                        blocklist lists an indicator of the alert itself. */}
+                    {g.heldNote && (
+                      <div
+                        data-testid={`alert-held-${g.id}`}
+                        className="flex min-w-0 items-start gap-1.5 text-meta leading-[1.45] text-text-2"
+                      >
+                        <AlertTriangle size={12} className="mt-0.5 flex-none text-warn" aria-hidden />
+                        <span className="min-w-0 break-words">{g.heldNote}</span>
+                      </div>
+                    )}
+                    {/* The event behind the pill is not in the open group. */}
+                    {hiddenVerdict && (
+                      <div
+                        data-testid="alert-hidden-verdict"
+                        className="min-w-0 break-words text-meta leading-[1.45] text-dim"
+                      >
+                        {hiddenVerdict}
+                      </div>
+                    )}
                     {/* A later investigation that disagrees with the pill. */}
                     {later && (
                       <div
@@ -3970,11 +4257,19 @@ export function Alerts() {
                         showed none of it until it was expanded (dogfood
                         2026-10-06, W3). A host log has no flow, and says so. */}
                     {hasWho && (
-                      <div data-testid="group-who" className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-meta text-faint">
+                      <div
+                        data-testid="group-who"
+                        className={cn(
+                          'flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-meta text-faint',
+                          compact && 'flex-nowrap',
+                        )}
+                      >
                         {/* A flow with no source shows its destination alone.
                             A dash for the source read as debug output (triage-12). */}
+                        {/* The compact row prints the addresses alone. The
+                            hover keeps the names and the roles. */}
                         {flow.src ? (
-                          <FlowBadge src={flow.src} dst={flow.dst ?? undefined} />
+                          <FlowBadge src={flow.src} dst={flow.dst ?? undefined} labels={!compact} />
                         ) : flow.dst ? (
                           <span data-testid="flow-dst-only" className="min-w-0 break-all font-mono text-text-2">
                             {flow.dst}
@@ -3990,7 +4285,7 @@ export function Alerts() {
                         )}
                         {/* The sensor, when it is not the destination already
                             named. */}
-                        {g.host && (!flow.src && flow.dst ? flow.dst !== g.host : true) && (
+                        {g.host && !compact && (!flow.src && flow.dst ? flow.dst !== g.host : true) && (
                           <span className="min-w-0 break-all">
                             {flow.src || flow.dst ? (
                               <>
@@ -4170,7 +4465,7 @@ export function Alerts() {
                       shown once a rule has an owner — an unassigned rule renders no
                       chip here (the dashed "+" in the Owner cell is the affordance). */}
                   {g.owner && <StateChip state={g.state} />}
-                  {groupAck[gk] && <GroupAckChip state={groupAck[gk].state} />}
+                  {groupAck[gk] && <GroupAckChip mark={{ ...groupAck[gk], wrote: wroteNow(groupAck[gk].wrote, g) }} />}
                 </div>
                 {wideTable && (
                   <div className="text-right font-mono text-meta text-dim">
@@ -4196,7 +4491,12 @@ export function Alerts() {
                     can't break mid-word. */}
                 <div
                   data-tour={rowIdx === 0 ? 'alerts-row-actions' : undefined}
-                  className="flex flex-col items-end gap-1"
+                  data-testid="alert-actions-cell"
+                  className={
+                    compact
+                      ? 'flex flex-row flex-wrap items-center justify-end gap-x-2 gap-y-1'
+                      : 'flex flex-col items-end gap-1'
+                  }
                 >
                   {/* The main control of the row comes first, at the same x on
                       every row: Open investigation, or Investigate. The other
@@ -4313,20 +4613,52 @@ export function Alerts() {
                       its own line under them on every row (triage-12). RU2: the
                       link opens the decision page of the rule, which holds the
                       decision and the mute. */}
-                  <NavArrow
-                    to={tuneRule(g.name, g.kind).href}
-                    tone="quiet"
-                    onClick={(e) => e.stopPropagation()}
-                    title={tuneRule(g.name, g.kind).title}
-                  >
-                    Tune rule
-                  </NavArrow>
+                  {/* The compact row moves the link to its expanded row, so
+                      the row keeps one line. */}
+                  {!compact && (
+                    <NavArrow
+                      to={tuneRule(g.name, g.kind).href}
+                      tone="quiet"
+                      onClick={(e) => e.stopPropagation()}
+                      title={pill.verdict === 'true_positive' ? RULE_LINK_TP_TITLE : tuneRule(g.name, g.kind).title}
+                    >
+                      {ruleLinkLabel(pill.verdict)}
+                    </NavArrow>
+                  )}
                 </div>
               </div>
 
               {/* expanded events (lazy-loaded on first open) */}
               {isExp && (
                 <div className="animate-fadeUp-slow border-b border-border-faint bg-bg pb-1.5 pt-1">
+                  {/* The whole reason, when the row states its first
+                      sentence alone or the compact row leaves it out. */}
+                  {reason && reasonLine && (reasonLine.rest || compact) && (
+                    <p
+                      data-testid="alert-reason-full"
+                      className="max-w-[80ch] break-words py-1.5 pl-12 pr-3.5 text-meta leading-[1.5] text-text-2"
+                    >
+                      {reason}
+                    </p>
+                  )}
+                  {/* The sensor and the rule link of a compact row. */}
+                  {compact && (
+                    <div data-testid="alert-compact-more" className="flex flex-wrap items-center gap-x-3 py-1 pl-12 pr-3.5 text-meta text-faint">
+                      {g.host && (
+                        <span>
+                          on <span className="font-mono">{g.host}</span>
+                        </span>
+                      )}
+                      <NavArrow
+                        to={tuneRule(g.name, g.kind).href}
+                        tone="quiet"
+                        onClick={(e) => e.stopPropagation()}
+                        title={pill.verdict === 'true_positive' ? RULE_LINK_TP_TITLE : tuneRule(g.name, g.kind).title}
+                      >
+                        {ruleLinkLabel(pill.verdict)}
+                      </NavArrow>
+                    </div>
+                  )}
                   {eventsLoading[gk] && (
                     <div className="py-2.5 pl-12 text-meta text-faint"><LoadingInline size={11}>Loading events</LoadingInline></div>
                   )}
@@ -4449,6 +4781,7 @@ export function Alerts() {
                             Show each ({b.events.length})
                           </Button>
                         </div>
+                        {b.head.holdNote && <EventHold note={b.head.holdNote} />}
                       </div>
                     );
                   })}
@@ -4625,14 +4958,6 @@ export function rowWalk(
  *  most ACK_CAP ids too. */
 export const ACK_CAP = 199;
 export const ESCALATE_CAP = 25;
-
-/** The classes that hold the selection strip of the list toolbar sticky to
- *  the top of the scroll area (R2-D16). A sticky box stays inside its parent,
- *  and the parent of the strip is the toolbar box, which ends under the strip.
- *  So the holder and the toolbar box take `display: contents`, and the strip
- *  sticks inside the page. */
-const STICKY_SELECTION =
-  'contents [&>div]:contents [&_[data-testid=list-toolbar-selection]]:sticky [&_[data-testid=list-toolbar-selection]]:top-2 [&_[data-testid=list-toolbar-selection]]:z-30 [&_[data-testid=list-toolbar-selection]]:shadow-dropdown';
 
 /** What one press of a group write does, from the rows on screen. */
 export interface PressPlan {
@@ -5084,7 +5409,7 @@ export function GroupPeek({
             )}
             {tuneHref && (
               <NavArrow to={tuneHref} tone="quiet" className="self-start">
-                Tune rule
+                {ruleLinkLabel(rowPill(g).verdict)}
               </NavArrow>
             )}
           </div>

@@ -5,7 +5,7 @@ import { Row } from '../components/ui/Row';
 import { Panel } from '../components/Panel';
 import { ChevronLeft, Globe, Server, User } from 'lucide-react';
 import { useEffect } from 'react';
-import { WindowSegment } from '../components/ui/WindowSegment';
+import { TimeRangeFilter } from '../components/TimeRangeFilter';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { SeverityTag, VerdictPill } from '../components/Badges';
 import { AddressActivity } from '../components/entity/AddressActivity';
@@ -37,12 +37,13 @@ import { isIpKey } from '../lib/ip';
 import { plural } from '../lib/plural';
 import { UtcTime } from '../components/UtcTime';
 import { ENTITY_ADDRESS, ENTITY_NAME } from '../lib/tooltips';
+import type { HostWindow } from '../lib/hostWindow';
+import { useHostWindow } from '../lib/useHostWindow';
 import type {
   EntityDetail,
   EntityTimelineItem,
   EntityType,
   HostActivity,
-  HostActivityRange,
   Severity,
   Verdict,
 } from '../lib/types';
@@ -168,15 +169,12 @@ interface EntityLocationState {
   firstPage?: boolean;
 }
 
-/** The window of the traffic picture. An address page opens on 7 days: the
- *  records of an address are days apart. */
-function readRange(params: URLSearchParams): HostActivityRange {
-  return params.get('range') === '24h' ? '24h' : '7d';
-}
+/** The address params of the page window (`usePageWindow`). */
+const WINDOW_PARAMS = ['range', 'from', 'to'] as const;
 
 export function Entity() {
   const { value = '' } = useParams();
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
   const navigate = useNavigate();
   // The first page of the session: the router gives it the key "default",
   // and no earlier page of the console lies behind it. A press on 24h or 7d
@@ -208,32 +206,43 @@ export function Entity() {
   );
   const machine = machineRead.data?.value === value ? machineRead.data : null;
   const machineSettled = !!machine || (!!machineRead.error && !machineRead.loading);
-  const { data, loading, error, refetch } = useAsync(
-    () => getEntity(value, notMachine ? hint : null),
-    [value, hint],
-  );
+  // The time filter of the console: 24 hours by default, as on the host page
+  // (bulk plan, decision 45; lane D2). The timeline, the counts, the traffic
+  // and the alert count read the window. The page opened on 7 days with a
+  // toggle of two literals for an address only. A change of the window
+  // keeps the decision of the back link in the router state (walk 4,
+  // objects-y1).
+  const page = useHostWindow({ ...(location.state as EntityLocationState | null), firstPage });
+  const win = page.window;
+  // Each answer keeps the window that it read. The read keeps the last
+  // answer while the next read is in work, and the counts of the old window
+  // stood under the words of the new window (review of lane H 2026-12-15).
+  // The host page does the same with `shownWin`.
+  const read = useAsync(() => {
+    const asked = win;
+    return getEntity(value, notMachine ? hint : null, asked.query()).then((payload) => ({ win: asked, payload }));
+  }, [value, hint, win.key]);
+  const { loading, error, refetch } = read;
+  const data = read.data?.payload ?? null;
+  const dataWin = read.data?.win ?? win;
   const type = data && data.value === value ? entityType(data) : null;
 
   // The traffic of an address that no machine holds, from the grid. A user
   // and a domain have no such read. The read waits for the type, so a value
   // that moves on to a machine page asks the grid nothing here.
   const isAddress = (type === 'address' || type === 'external_address') && !(machine?.key && !stay);
-  const range = readRange(params);
+  const activityKey = `${trimmed}|${win.key}`;
   const activity = useAsync<{ key: string; activity: HostActivity } | null>(
     () =>
       isAddress
-        ? getHostActivity(trimmed, range).then((a) => ({ key: `${trimmed}|${range}`, activity: a }))
+        ? getHostActivity(trimmed, win.range === '7d' ? '7d' : '24h', win.query()).then((a) => ({
+            key: activityKey,
+            activity: a,
+          }))
         : Promise.resolve(null),
-    [trimmed, range, isAddress],
+    [trimmed, win.key, isAddress],
   );
-  const shownActivity = activity.data?.key === `${trimmed}|${range}` ? activity.data.activity : null;
-  const setRange = (next: HostActivityRange) => {
-    const p = new URLSearchParams(params);
-    if (next === '7d') p.delete('range');
-    else p.set('range', next);
-    const state: EntityLocationState = { ...(location.state as EntityLocationState | null), firstPage };
-    setParams(p, { replace: true, state });
-  };
+  const shownActivity = activity.data?.key === activityKey ? activity.data.activity : null;
 
   // The top bar names the page by the type of the value.
   const setCrumbName = useOptionalShell()?.setCrumbName;
@@ -248,13 +257,26 @@ export function Entity() {
   // address reads after the entity, and the restore tries again as it lands.
   const pageScrollRef = usePageScroll(type !== null);
 
-  // A machine holds the value: its page is the answer.
-  if (machine?.key && !stay) {
-    const address = isIpKey(trimmed) ? `?address=${encodeURIComponent(trimmed)}` : '';
-    return <Navigate to={`${machineHref(machine.key)}${address}`} replace />;
+  // The window of this page goes with the move to the machine page: the
+  // two pages share the window and its presets. The move dropped it, and
+  // the machine page opened at 24 hours (dogfood 2026-12-15).
+  const keep = new URLSearchParams();
+  for (const name of WINDOW_PARAMS) {
+    const v = params.get(name);
+    if (v) keep.set(name, v);
   }
 
-  const hostLink = machine?.key ? { to: machineHref(machine.key), ip: machine.primaryIp ?? '' } : null;
+  // A machine holds the value: its page is the answer.
+  if (machine?.key && !stay) {
+    if (isIpKey(trimmed)) keep.set('address', trimmed);
+    const query = keep.toString();
+    return <Navigate to={`${machineHref(machine.key)}${query ? `?${query}` : ''}`} replace />;
+  }
+
+  const kept = keep.toString();
+  const hostLink = machine?.key
+    ? { to: `${machineHref(machine.key)}${kept ? `?${kept}` : ''}`, ip: machine.primaryIp ?? '' }
+    : null;
 
   return (
     <div ref={pageScrollRef} className={pageFrame('object', 'font-sans text-text')}>
@@ -287,19 +309,14 @@ export function Entity() {
             crumb: the type of the value, then the value. The chip of the
             Brief names the type too, so the page named the value a third
             time in a second crumb (review 2026-12-06, objects-18). */}
-        {isAddress && (
-          // The time segment of the list pages (walk 4, shell-y4). It
-          // overhangs the row by 6 px above and below.
-          <div className="-my-1.5 ml-auto">
-            <WindowSegment
-              range={range}
-              onChange={setRange}
-              testId="entity-range"
-              label="Window of the traffic"
-              title={(r) => `Show the traffic and the alert count of the last ${r === '7d' ? '7 days' : '24 hours'}.`}
-            />
+        {/* The time filter of the console (decision 45). It overhangs the
+            row by 6 px above and below. Every type of value has it: the
+            timeline and the counts read the window. */}
+        <div className="-my-1.5 ml-auto">
+          <div data-testid="entity-range">
+            <TimeRangeFilter {...page.filterProps} />
           </div>
-        )}
+        </div>
       </div>
 
       <div className="mx-auto max-w-workstation">
@@ -313,10 +330,12 @@ export function Entity() {
           <EntityBody
             data={data}
             hostLink={hostLink}
+            win={dataWin}
+            pageWin={win}
             traffic={
               isAddress
                 ? {
-                    range,
+                    win,
                     activity: shownActivity,
                     error: activity.error,
                     loading: activity.loading,
@@ -333,7 +352,7 @@ export function Entity() {
 
 /** The traffic read of an address page, and its window. */
 interface Traffic {
-  range: HostActivityRange;
+  win: HostWindow;
   activity: HostActivity | null;
   error: Error | null;
   loading: boolean;
@@ -343,20 +362,20 @@ interface Traffic {
 /** The line that opens the alerts of an address. It states the count of the
  *  window when the grid answered. A read in work states no count. */
 function AlertsLine({ value, traffic }: { value: string; traffic: Traffic }) {
-  const window = traffic.range === '7d' ? '7 days' : '24 hours';
+  const window = traffic.win.label;
   const count = traffic.activity ? (traffic.activity.alerts ?? null) : null;
-  const to = alertsHref(value, traffic.range);
+  const to = alertsHref(value, traffic.win);
   return (
     <p data-testid="entity-alerts" className="text-body text-text-2">
       {count === null ? (
         <Link to={to} className="font-semibold text-accent hover:underline">
-          Open the alerts that name this address in the last {window}.
+          Open the alerts that name this address in the {window}.
         </Link>
       ) : count === 0 ? (
-        `No alert names this address in the last ${window}.`
+        `No alert names this address in the ${window}.`
       ) : (
         <>
-          {`${plural(count, 'alert names', 'alerts name')} this address in the last ${window}. `}
+          {`${plural(count, 'alert names', 'alerts name')} this address in the ${window}. `}
           <Link to={to} className="font-semibold text-accent hover:underline">
             Open the alerts.
           </Link>
@@ -369,15 +388,21 @@ function AlertsLine({ value, traffic }: { value: string; traffic: Traffic }) {
 function EntityBody({
   data,
   hostLink,
+  win,
+  pageWin,
   traffic,
 }: {
   data: EntityDetail;
   hostLink: { to: string; ip: string } | null;
+  /** The window that `data` read. The timeline and the counts name it. */
+  win: HostWindow;
+  /** The window of the page. The observations panel reads it on its own. */
+  pageWin: HostWindow;
   traffic: Traffic | null;
 }) {
   const type = entityType(data);
   const empty = nothingKnown(data);
-  const worry = worryLines(data);
+  const worry = worryLines(data, win.label);
   // An external address leads with the answer: what soc-ai found on it. The
   // lead sentence said "external address", which the chip and the top bar
   // say too, and the finding stood in small text (walk 3, objects-x13).
@@ -397,9 +422,11 @@ function EntityBody({
   const noun = ENTITY_NOUN[type];
   // What waits on the analyst for this value (walk 2026-12-06, objects-w6).
   // A true positive that names the value was an item of Needs you, and the
-  // page could not say so.
-  const waiting = empty ? null : (s.waitingCount ?? null);
-  const waitLine = empty ? null : entityWaitLine(waiting, noun);
+  // page could not say so. The count reads every age, so a window with no
+  // record still states a wait (review of lane H 2026-12-15). A value with
+  // no record in the window and no wait keeps the one line of the window.
+  const waiting = s.waitingCount ?? null;
+  const waitLine = !empty || (waiting ?? 0) > 0 ? entityWaitLine(waiting, noun, { anyAge: true }) : null;
   const stated = factsStatedAbove(s);
   return (
     <>
@@ -412,7 +439,7 @@ function EntityBody({
         // always holds one line for a known value ("No open lead names
         // it."), so every known value wore the wait rail (review
         // 2026-12-06, objects-f12).
-        tone={!empty && ((s.openLeadCount ?? 0) > 0 || (waiting ?? 0) > 0) ? 'waits' : 'neutral'}
+        tone={(!empty && (s.openLeadCount ?? 0) > 0) || (waiting ?? 0) > 0 ? 'waits' : 'neutral'}
         className="mb-6"
         asideLabel="What waits on you"
         asideTestId="entity-waits"
@@ -483,7 +510,7 @@ function EntityBody({
                   {/* Every time is in UTC, with the age in the hover (walk
                       2026-12-06, objects-w9). */}
                   <span data-testid="entity-first-record">
-                    first soc-ai record written{' '}
+                    first soc-ai record of the window written{' '}
                     {data.first_seen ? (
                       <UtcTime iso={data.first_seen} seconds={false} age className="font-mono text-text-2" />
                     ) : (
@@ -491,7 +518,7 @@ function EntityBody({
                     )}
                   </span>
                   <span data-testid="entity-last-record">
-                    last soc-ai record written{' '}
+                    last soc-ai record of the window written{' '}
                     {data.last_seen ? (
                       <UtcTime iso={data.last_seen} seconds={false} age className="font-mono text-text-2" />
                     ) : (
@@ -500,12 +527,13 @@ function EntityBody({
                   </span>
                 </>
               ) : (
-                <span>no soc-ai record</span>
+                <span>no soc-ai record in the window</span>
               )}
               {/* Each count states its window beside it. The page time filter
-                  scopes the traffic and the alert count only (walk P8). */}
+                  scopes the counts, the traffic and the alert count (walk P8,
+                  lane D2). */}
               {/* A count that the worry line states shows once (objects-w6). */}
-              {countWindowWords(s)
+              {countWindowWords(s, win.label)
                 .filter((c) => !(c.key === 'investigations' && stated.investigations))
                 .map((c) => (
                   <span
@@ -516,9 +544,12 @@ function EntityBody({
                     {c.text}
                   </span>
                 ))}
+              {/* The server takes the latest verdict from the
+                  investigations of the window, so the words name the window
+                  (review of lane H 2026-12-15). */}
               {s.latestVerdict && !stated.latestVerdict && (
-                <span className="flex items-center gap-1.5">
-                  latest verdict
+                <span data-testid="entity-latest-verdict" className="flex items-center gap-1.5">
+                  latest verdict of the {win.label}
                   <VerdictPill verdict={s.latestVerdict as Verdict} showConf={false} />
                 </span>
               )}
@@ -538,7 +569,7 @@ function EntityBody({
           {!answerLeads && identity}
           {empty ? (
             <p data-testid="entity-nothing-known" className="text-body text-dim">
-              {nothingKnownLine(data.value)}
+              {nothingKnownLine(data.value, win.label)}
             </p>
           ) : (
             <ul data-testid="entity-worry" className={answerLeads ? 'text-lead text-text' : 'text-body text-text-2'}>
@@ -567,7 +598,7 @@ function EntityBody({
               state={activityState(traffic.activity, traffic.error)}
               error={traffic.error}
               loading={traffic.loading}
-              range={traffic.range}
+              win={traffic.win}
               onRetry={traffic.onRetry}
             />
           )}
@@ -578,14 +609,10 @@ function EntityBody({
           work. The list of the records is the history. */}
       <div data-testid="entity-hunting" data-tour="entity-hunting">
         <LeadsStrip entityKey={data.value} status="all" noun={ENTITY_NOUN[type]} className="mb-6" />
-        {/* The panel of an address follows the 24h and 7d toggle, as the
-            host page does. It kept 7 days under 24h (walk 2026-12-06,
-            objects-w14). A user or a domain page has no toggle. */}
-        <HostObservations
-          entityKey={data.value}
-          noun={ENTITY_NOUN[type]}
-          days={traffic ? (traffic.range === '24h' ? 1 : 7) : undefined}
-        />
+        {/* The panel follows the time filter of the page, as the host
+            page does. It kept 7 days under 24h (walk 2026-12-06,
+            objects-w14). */}
+        <HostObservations entityKey={data.value} noun={ENTITY_NOUN[type]} win={pageWin} />
       </div>
 
       <div data-tour="entity-timeline" className="mt-6">
@@ -594,7 +621,7 @@ function EntityBody({
           // 2026-12-05, system-19). A value that soc-ai knows nothing about
           // says so in the header, so the line does not say it again.
           <p data-testid="entity-records-empty" className="break-words text-body text-dim">
-            No investigation or hunt finding names{' '}
+            No investigation or hunt finding of the {win.label} names{' '}
             <span className="font-mono text-text-2">{data.value}</span>.
             {hostLink && (
               <>

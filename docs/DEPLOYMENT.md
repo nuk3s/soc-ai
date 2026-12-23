@@ -50,7 +50,7 @@ The install has this layout:
 
 - **A VM** that runs Fedora 43, or any modern Linux, with sudo. The v1 lab used
   4 vCPU, 8 GB RAM and 20 GB disk. Adjust that for the expected concurrent
-  investigation load.
+  investigation load. [Sizing](SIZING.md) gives the numbers that size the host.
 - **Network reachability** from the soc-ai VM to:
   - Port `:9200` on the SO manager, for Elasticsearch
   - Port `:443` on the SO manager, for the web UI and Kratos
@@ -72,7 +72,7 @@ The install has this layout:
 
 ```bash
 # On a fresh Fedora 43 VM:
-sudo dnf install -y python3.12 git
+sudo dnf install -y python3.12 git nodejs npm
 # uv is the project manager (uv lock + uv sync handle deps).
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
@@ -83,11 +83,12 @@ sudo useradd -r -m -d /opt/soc-ai -s /bin/bash soc-ai
 # the first install if the VM has no deploy key.
 sudo mkdir -p /opt/soc-ai && sudo chown soc-ai:soc-ai /opt/soc-ai
 # From the dev box. NEVER rsync .env. You set it up on the VM in §3, and an
-# rsync of it pushes the config of the dev box to prod. Keep .git, so that
+# rsync of it pushes the config of the dev box to prod. NEVER rsync data/: it
+# holds the store and the signing key of the dev box. Keep .git, so that
 # /opt/soc-ai is a real checkout. Drop the venv, the eval artifacts and the caches.
 rsync -av \
-    --exclude=.venv --exclude=.env --exclude='.env.*' \
-    --exclude=evals/ --exclude='.coverage*' \
+    --exclude=.venv --exclude=.env --exclude='.env.*' --exclude='/data/' \
+    --exclude=evals/ --exclude='.coverage*' --exclude=node_modules \
     --exclude=.pytest_cache --exclude=.mypy_cache --exclude=.ruff_cache \
     --exclude=__pycache__ --exclude=.worktrees --exclude=.claude --exclude=.superpowers \
     <repo-checkout>/ soc-ai@<vm-host>:/opt/soc-ai/
@@ -105,6 +106,22 @@ cd /opt/soc-ai
 uv venv --python /usr/bin/python3.12
 uv sync  # populates /opt/soc-ai/.venv
 ```
+
+Build the console. The repository holds no built console, because `.gitignore` lists
+`dist/`. soc-ai serves the console at `/app` only when `frontend/dist` exists.
+Without the build, `/app` answers 404. The build needs Node 20 or later, and CI builds
+with Node 22. Check the version with `node --version`.
+
+```bash
+# As the soc-ai user on the VM:
+cd /opt/soc-ai/frontend
+npm ci
+npm run build   # writes /opt/soc-ai/frontend/dist
+```
+
+A VM with no access to the npm registry can get the console from the dev box. Run the
+same two npm commands in the checkout of the dev box before the rsync. The rsync then
+copies `frontend/dist`.
 
 ---
 
@@ -128,9 +145,12 @@ SO_CLIENT_ID=
 SO_CLIENT_SECRET=
 
 # --- Elasticsearch (analyst creds; same user as SO_USERNAME) -----------
+# Write the two values again. The unit reads this file as an EnvironmentFile,
+# and systemd does not expand ${...}. ES_USERNAME=${SO_USERNAME} then reaches
+# soc-ai as that literal text, and each Elasticsearch call fails.
 ES_HOSTS=https://198.51.100.10:9200
-ES_USERNAME=${SO_USERNAME}
-ES_PASSWORD=${SO_PASSWORD}
+ES_USERNAME=analyst@yourorg.example.com
+ES_PASSWORD=<analyst-password>
 ES_VERIFY_SSL=false
 
 # --- LiteLLM gateway ---------------------------------------------------
@@ -213,8 +233,9 @@ or from Let's Encrypt.
 
 For a browser-trusted certificate with renewal, run Caddy on the host in front of soc-ai.
 In `/opt/soc-ai/.env`, leave `SOC_AI_TLS_CERT` and `SOC_AI_TLS_KEY` blank. Set
-`SOC_AI_HOST=127.0.0.1` and `PROXY_TRUSTED_IPS=127.0.0.1`. soc-ai then serves plain HTTP
-on `127.0.0.1:8443`. Copy the `Caddyfile` from the repository root to
+`SOC_AI_HOST=127.0.0.1` and `PROXY_TRUSTED_IPS=127.0.0.1`. Then add the drop-in of
+[the proxy path unit](#proxy-path-unit). soc-ai then serves plain HTTP on
+`127.0.0.1:8443`. Copy the `Caddyfile` from the repository root to
 `/etc/caddy/Caddyfile`. Replace `{$SOC_AI_DOMAIN}` with the site name. Replace
 `{$SOC_AI_CADDY_TLS}` with the `tls` directive, or delete that line. Change
 `reverse_proxy soc-ai:8443` to `reverse_proxy 127.0.0.1:8443`. Then run
@@ -249,6 +270,25 @@ update, then run `sudo systemctl daemon-reload`.
 > **Do not use `ProtectSystem=strict`.** That setting makes /opt read-only. That breaks
 > the symlink-based venv layout of uv.
 
+### Proxy path unit
+
+The shipped unit starts uvicorn with `--host 0.0.0.0` and the two TLS files of section 4.
+The unit does not read `SOC_AI_HOST`, `SOC_AI_TLS_CERT` or `SOC_AI_TLS_KEY`. Behind Caddy, the
+shipped unit therefore serves HTTPS on all addresses, and the plain `reverse_proxy` of Caddy
+fails. Add a drop-in that starts `soc-ai serve`. That command reads the bind, the port and
+the TLS settings from `.env`.
+
+```bash
+sudo mkdir -p /etc/systemd/system/soc-ai.service.d
+printf '[Service]\nExecStart=\nExecStart=/opt/soc-ai/.venv/bin/soc-ai serve\n' \
+  | sudo tee /etc/systemd/system/soc-ai.service.d/proxy.conf
+sudo systemctl daemon-reload
+sudo systemctl restart soc-ai
+```
+
+The empty `ExecStart=` line clears the command of the shipped unit. Check the bind with
+`ss -ltn 'sport = :8443'`. The output must show `127.0.0.1:8443` alone.
+
 ---
 
 ## 6. Firewall
@@ -268,8 +308,9 @@ fails with a 403. `journalctl -u soc-ai` shows that failure. A read-only
 investigation still completes, with no forensic trail. soc-ai aborts a write.
 
 soc-ai ships with `AUDIT_FAIL_CLOSED=true`. Under that setting, soc-ai aborts every
-acknowledge, escalate-to-case and add-comment until the grant exists. The tool result
-reads `aborted: ...`. Nothing reaches Security Onion without an audit record. Run the
+acknowledge, escalate-to-case and add-comment until the grant exists. The result of the
+action says that soc-ai could not write the audit record and that nothing changed in
+Security Onion. Nothing reaches Security Onion without an audit record. Run the
 script below before the first write-back. soc-ai drops the audit event and lets the
 action through only if `AUDIT_FAIL_CLOSED=false`.
 
@@ -281,7 +322,12 @@ ssh <admin>@<so-manager> 'sudo bash -s' \
 ```
 
 The script grants the missing privileges to the `analyst` role. The script also
-creates today's audit index.
+creates the audit index of the current month.
+
+soc-ai writes one audit index for each UTC month. soc-ai 1.6.1 and earlier wrote one
+audit index for each day, and each of those indices holds a shard of the cluster. After an
+upgrade, merge the daily indices with `scripts/consolidate-audit-indices.sh`. The
+[upgrade note](SECURITY-ONION-SETUP.md#upgrade) gives the steps.
 
 ---
 
@@ -322,7 +368,7 @@ If `reasoning_content` is not empty, soc-ai picks up the field automatically.
 # Liveness check from any host that can reach the soc-ai VM. This says the
 # server answered and nothing else. It probes no upstream:
 curl -k https://<soc-ai-host>:8443/healthz
-# → {"status":"alive","version":"1.5.0","so_auth":"kratos",...}
+# → {"status":"alive","version":"<version>","so_auth":"kratos",...}
 
 # The health verdict, which does touch every upstream:
 uv run soc-ai doctor
@@ -383,7 +429,9 @@ docker compose exec soc-ai soc-ai users reset-password admin
 ```
 
 The command prints a new random password once. The command ends every session of the
-account and revokes the API tokens that the account created. Sign in with the
+account and revokes the API tokens that the account created. The command writes
+the audit record `user_password_reset`. When the audit write fails, the password
+still changes, and the command prints one warning. Sign in with the
 new password, then change the password. A locked username unlocks after 5 minutes.
 `soc-ai users list` prints each account with the role and the state of the account.
 
@@ -393,7 +441,7 @@ new password, then change the password. A locked username unlocks after 5 minute
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `audit log write failed (event dropped) … indices:admin/auto_create … unauthorized for [analyst]` | The audit-index role grant is missing. `AUDIT_FAIL_CLOSED=true` is the default. Under that setting, soc-ai aborts every ack, escalate and comment until the grant exists. | Run `scripts/setup-audit-index.sh` on the SO manager. |
+| `An audit write failed, so soc-ai drops the record. … Reason: … indices:admin/auto_create … unauthorized for [analyst]` | The audit-index role grant is missing. `AUDIT_FAIL_CLOSED=true` is the default. Under that setting, soc-ai aborts every ack, escalate and comment until the grant exists. | Run `scripts/setup-audit-index.sh` on the SO manager. |
 | `ContextWindowExceededError … input_tokens 65537` | The accumulated tool results exceeded the 64K serving window. | Lower `AGENT_TOOL_CALLS_LIMIT`. The default is 25. Or raise `SYNTHESIS_CONFIDENCE_FLOOR`, so the retask happens later. |
 | "writes fail with `Kratos login flow init failed`" | The Kratos auth prefix is wrong for SO 3.0. | Set `SO_KRATOS_PATH_PREFIX=/auth`. That is the default. A write uses the SO web API and the Kratos session. A write does not use the Connect API. |
 | `TypeError: Failed to fetch` on the first page load of the console | The browser does not trust the self-signed certificate of section 4. | Open `https://<soc-ai-host>:8443/healthz` once in the same browser. Accept the certificate warning. Load the console again. |
@@ -403,13 +451,16 @@ new password, then change the password. A locked username unlocks after 5 minute
 
 ## 11. Update
 
+To remove soc-ai, see [Uninstall](UNINSTALL.md).
+
 ```bash
-# From the dev box. CRITICAL: --exclude=.env (and .env.*) so you do NOT
-# overwrite the VM's prod config; keep .git so the VM stays a clean checkout
-# at the pushed HEAD; drop the venv, eval artifacts and local caches/cruft.
+# From the dev box. CRITICAL: --exclude=.env (and .env.*) and --exclude='/data/'
+# so you do NOT overwrite the VM's prod config, store and signing key; keep .git
+# so the VM stays a clean checkout at the pushed HEAD; drop the venv, eval
+# artifacts and local caches/cruft.
 rsync -av \
-    --exclude=.venv --exclude=.env --exclude='.env.*' \
-    --exclude=evals/ --exclude='.coverage*' \
+    --exclude=.venv --exclude=.env --exclude='.env.*' --exclude='/data/' \
+    --exclude=evals/ --exclude='.coverage*' --exclude=node_modules \
     --exclude=.pytest_cache --exclude=.mypy_cache --exclude=.ruff_cache \
     --exclude=__pycache__ --exclude=.worktrees --exclude=.claude --exclude=.superpowers \
     <repo-checkout>/ soc-ai@<vm-host>:/opt/soc-ai/
@@ -418,6 +469,7 @@ rsync -av \
 ssh soc-ai@<vm-host> '
   cd /opt/soc-ai
   uv sync  # only if pyproject.toml / uv.lock changed
+  (cd frontend && npm ci && npm run build)  # skip if dist came from the dev box
   sudo systemctl restart soc-ai
   sleep 3 && curl -ks https://localhost:8443/healthz
 '

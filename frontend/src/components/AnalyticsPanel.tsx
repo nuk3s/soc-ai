@@ -34,7 +34,7 @@ import {
 } from '../lib/analyticRuns';
 import { useDemo } from '../lib/demo';
 import { plural } from '../lib/plural';
-import { ago } from '../lib/timeRange';
+import { ago, type PageWindow } from '../lib/timeRange';
 import { CHIP_HELD_BY_SYSTEM } from '../lib/tooltips';
 import type { Severity } from '../lib/types';
 import { SeverityTag } from './Badges';
@@ -48,6 +48,7 @@ import { LeadQualityPanel } from './LeadQualityPanel';
 import { ListToolbar } from './ListToolbar';
 import { Panel, PanelHeader } from './Panel';
 import { ErrorState, Freshness, SkeletonRows } from './States';
+import { SidewaysScroll } from './ui/SidewaysScroll';
 
 // ---------------------------------------------------------------------------
 // The Analytics tab — one analytic is one detection logic.
@@ -183,7 +184,7 @@ const TIER_TITLE =
   'Where the analytic is stored. A shipped analytic is a file in the repository. A local analytic is a row in this deployment.';
 
 const WEEK_TITLE =
-  `What this analytic did over the last 7 days: the hits it wrote and the leads it fed. ${HIT_COUNTS_TITLE}`;
+  `What this analytic did over the window that the column heading names: the hits it wrote and the leads it fed. ${HIT_COUNTS_TITLE}`;
 
 /** How fresh the baseline the sweep scored against was, or why a dimension
  *  could not be measured. Empty for a backend that does not say. */
@@ -395,8 +396,11 @@ function Row({
   failure,
   onOpen,
   onChanged,
+  windowLabel,
 }: {
   analytic: AnalyticRow;
+  /** The window of the hit counts in words, such as "last 24 hours". */
+  windowLabel: string;
   /** The failed newest run in one sentence, or null. */
   failure?: string | null;
   coverage: PriorCoverage | null | undefined;
@@ -494,7 +498,7 @@ function Row({
             zeros is one dim line (review 2026-12-05, hunt-14). */}
         {quietWeek(analytic) ? (
           <span data-testid={`quiet-week-${analytic.id}`} className="whitespace-nowrap text-faint">
-            No hits in 7 days
+            {`No hits in the ${windowLabel}`}
           </span>
         ) : (
           <>
@@ -545,6 +549,11 @@ function Row({
   );
 }
 
+/** The first letter of a label in capitals, for a column heading. */
+function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 /**
  * The Analytics tab.
  *
@@ -557,8 +566,12 @@ export function AnalyticsPanel({
   shared,
   sharedCatalog,
   onChanged,
+  window: pageWin,
 }: {
   shared?: UseAsyncResult<AnalyticsList>;
+  /** The time filter of the page. The table counts the hits of this window
+   *  and states it. With no window the table counts 7 days. */
+  window?: PageWindow;
   /** The catalog the screen read for its tab label. The rows and the label
    *  then read one answer. */
   sharedCatalog?: UseAsyncResult<HuntCatalog>;
@@ -592,11 +605,13 @@ export function AnalyticsPanel({
     setSearchParams(params, { replace: true });
   };
   const own = useAsync<AnalyticsList | null>(
-    () => (shared ? Promise.resolve(null) : getAnalytics()),
-    [reload],
+    () => (shared ? Promise.resolve(null) : getAnalytics(pageWin ? pageWin.bounds() : undefined)),
+    [reload, pageWin?.key],
     { refetchInterval: shared ? 0 : 300_000 },
   );
   const list: UseAsyncResult<AnalyticsList | null> = shared ?? own;
+  // The window of the counts of the table, in words.
+  const windowLabel = pageWin?.label ?? 'last 7 days';
   const ownCatalog = useAsync(
     () => (sharedCatalog ? Promise.resolve(null) : getHuntCatalog()),
     [reload],
@@ -747,14 +762,14 @@ export function AnalyticsPanel({
                     (review 2026-12-07, shell-y4). */}
                 <label
                   className="flex h-8 cursor-pointer items-center gap-1.5 text-meta text-dim"
-                  title="Only analytics with a hit new or seen again in the last 7 days."
+                  title={`Only analytics with a hit new or seen again in the ${windowLabel}.`}
                 >
                   <Checkbox
                     checked={filters.active}
-                    aria-label="active in 7 days"
+                    aria-label={`active in the ${windowLabel}`}
                     onChange={(on) => setFilter('active', on ? '1' : '')}
                   />
-                  active in 7 days
+                  {`active in the ${windowLabel}`}
                 </label>
               </ListToolbar>
             </div>
@@ -788,48 +803,51 @@ export function AnalyticsPanel({
                 )}
               </div>
             ) : (
-              <table className="w-full table-auto text-left">
-                <thead>
-                  <tr className="label-caps">
-                    {/* The analytic column holds a floor. At 1100 px it
-                        held about 130 px, and each title wrapped to five
-                        lines (review 2026-12-06, hunt-w11). */}
-                    <th className="min-w-[240px] px-4 py-1.5">Analytic</th>
-                    {/* "shipped with soc-ai" holds one line, and a longer
-                        source wraps. */}
-                    <th className="min-w-[124px] px-2 py-1.5">Source</th>
-                    <th className="px-2 py-1.5">Status</th>
-                    <th className="whitespace-nowrap px-2 py-1.5">Last 7 days</th>
-                    <th className="px-2 py-1.5">Coverage</th>
-                    {/* The action buttons wrapped to two lines below 1024
-                        and doubled the height of every row. */}
-                    <th className="px-4 py-1.5 text-right lg:w-[210px]">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((analytic) => (
-                    <Row
-                      key={analytic.id}
-                      analytic={analytic}
-                      coverage={coverageOf.get(analytic.id)}
-                      blind={blindOf.get(analytic.id) === true}
-                      running={specRunState(
-                        catalog.data,
-                        specOf.get(analytic.id),
-                        analytic.evaluator,
-                      )}
-                      failure={failureLine(specOf.get(analytic.id), triedAt(analytic.id))}
-                      every={intervalWords(
-                        runsInProfileSweep(analytic.evaluator)
-                          ? 60
-                          : catalog.data?.sweep_interval_minutes,
-                      )}
-                      onOpen={() => setOpenId(analytic.id)}
-                      onChanged={changed}
-                    />
-                  ))}
-                </tbody>
-              </table>
+              <SidewaysScroll label="Analytics" testId="analytics-table-scroll">
+                <table className="w-full table-auto text-left">
+                  <thead>
+                    <tr className="label-caps">
+                      {/* The analytic column holds a floor. At 1100 px it
+                          held about 130 px, and each title wrapped to five
+                          lines (review 2026-12-06, hunt-w11). */}
+                      <th className="min-w-[240px] px-4 py-1.5">Analytic</th>
+                      {/* "shipped with soc-ai" holds one line, and a longer
+                          source wraps. */}
+                      <th className="min-w-[124px] px-2 py-1.5">Source</th>
+                      <th className="px-2 py-1.5">Status</th>
+                      <th className="whitespace-nowrap px-2 py-1.5">{capitalize(windowLabel)}</th>
+                      <th className="px-2 py-1.5">Coverage</th>
+                      {/* The action buttons wrapped to two lines below 1024
+                          and doubled the height of every row. */}
+                      <th className="px-4 py-1.5 text-right lg:w-[210px]">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((analytic) => (
+                      <Row
+                        key={analytic.id}
+                        analytic={analytic}
+                        coverage={coverageOf.get(analytic.id)}
+                        blind={blindOf.get(analytic.id) === true}
+                        running={specRunState(
+                          catalog.data,
+                          specOf.get(analytic.id),
+                          analytic.evaluator,
+                        )}
+                        failure={failureLine(specOf.get(analytic.id), triedAt(analytic.id))}
+                        windowLabel={windowLabel}
+                        every={intervalWords(
+                          runsInProfileSweep(analytic.evaluator)
+                            ? 60
+                            : catalog.data?.sweep_interval_minutes,
+                        )}
+                        onOpen={() => setOpenId(analytic.id)}
+                        onChanged={changed}
+                      />
+                    ))}
+                  </tbody>
+                </table>
+              </SidewaysScroll>
             )}
           </>
         )}

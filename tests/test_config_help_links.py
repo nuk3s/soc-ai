@@ -25,6 +25,14 @@ _HELP_TEXT = _ROOT / "frontend" / "src" / "components" / "HelpText.tsx"
 _REF = re.compile(r"Settings > ")
 
 
+def test_the_feed_setting_states_that_a_campaign_counts_and_closes_its_alerts() -> None:
+    """The Alerts page can show no row for an alert that the close acknowledges."""
+    assert (
+        "A campaign counts these alerts with this setting on or off, "
+        "and the close of a campaign acknowledges them."
+    ) in cfg.WHITELIST_BY_KEY["webui_extra_detections"].help
+
+
 def _panel_labels() -> set[str]:
     """The labels of the standalone panels in PANELS of configLayout.ts."""
     return set(re.findall(r"label: '([^']+)'", _LAYOUT.read_text(encoding="utf-8")))

@@ -19,6 +19,7 @@ import httpx
 
 from soc_ai.config import Settings
 from soc_ai.demo.guard import assert_egress_allowed
+from soc_ai.oracle.sanitize import reverse_dns_address
 
 # Host/IP-ish tokens in a free-text query (FQDNs, bare hostnames, IPv4, IPv6).
 # Leading ':' is allowed so IPv6 literals written with a leading '::' (e.g. ``::1``)
@@ -156,6 +157,12 @@ def first_internal_identifier(
             cand = form.rstrip("_")
             if cand and cand not in candidates:
                 candidates.append(cand)
+        # A reverse DNS name names an address in reverse order (finding P16d
+        # of review 3): ``5.0.0.10.in-addr.arpa`` is 10.0.0.5.
+        for cand in list(candidates):
+            addr = reverse_dns_address(cand)
+            if addr is not None and is_internal_ip(addr, settings):
+                return tok
         is_ip = False
         for cand in candidates:
             try:

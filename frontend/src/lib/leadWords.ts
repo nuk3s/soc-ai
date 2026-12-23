@@ -454,6 +454,8 @@ export function leadWaitSentence(facts: {
   dismissedReason?: string | null;
   /** Auto-hunt holds the next move of a new lead. */
   queued?: boolean;
+  /** The console shows the public demo, which starts no hunt. */
+  demo?: boolean;
   /** An investigation of a hunt finding has a verdict the analyst must answer. */
   verdictToDecide?: boolean;
   /** soc-ai closed the lead: after a clean hunt, or on the verdicts of a hunt. */
@@ -477,7 +479,9 @@ export function leadWaitSentence(facts: {
   switch (facts.state) {
     case 'new':
       return facts.queued
-        ? 'The lead waits on auto-hunt. Its hunt starts within a minute.'
+        ? facts.demo
+          ? 'The lead waits on auto-hunt. The demo starts no hunt.'
+          : 'The lead waits on auto-hunt. Its hunt starts within a minute.'
         : 'The lead waits on your decision: hunt it or dismiss it.';
     case 'in_progress':
       return 'The lead waits on the hunt.';
@@ -601,7 +605,8 @@ export function staleHuntSentence(
   ).length;
   if (newer === 0) return null;
   const are = newer === 1 ? '1 observation is' : `${newer} observations are`;
-  return `The hunt ran ${agoWords(hunt.started_at, now)}. ${are} newer than the hunt. Hunt again to read them.`;
+  const them = newer === 1 ? 'it' : 'them';
+  return `The hunt ran ${agoWords(hunt.started_at, now)}. ${are} newer than the hunt. Hunt again to read ${them}.`;
 }
 
 /** The record of every hunt on a lead, in two sentences, or null for fewer
@@ -974,6 +979,8 @@ export function leadRowSentence(
     hunt_outcome?: string | null;
     hunt_answer?: string | null;
     entities: readonly (readonly string[])[];
+    /** The host name of each machine entity, keyed by the stored value. */
+    machine_names?: Readonly<Record<string, string>>;
     kinds: readonly string[];
     observations: readonly { kind: string; born_at: string | null; observed_at?: string | null }[];
   },
@@ -1032,7 +1039,11 @@ export function leadRowSentence(
     if (words.length <= ROW_SENTENCE_MAX) return words;
     return `Hunt result: ${withStop(result.words.split('.')[0])}`;
   }
-  return leadSeenSentence({ ...lead, observations: lead.observations.map((o) => ({ ...o, evidence: null })) });
+  // The host name leads, with the address after it, as on the lead page.
+  return leadSeenSentence(
+    { ...lead, observations: lead.observations.map((o) => ({ ...o, evidence: null })) },
+    lead.machine_names?.[lead.entities[0]?.[1] ?? ''],
+  );
 }
 
 // ---------------------------------------------------------------------------

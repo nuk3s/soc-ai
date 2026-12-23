@@ -11,7 +11,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   reopenLead: vi.fn(),
 }));
 
-import { dismissLead, getLeads, huntLead, promoteLead, reopenLead, type Lead } from '../lib/api';
+import { ApiError, dismissLead, getLeads, huntLead, promoteLead, reopenLead, type Lead } from '../lib/api';
 import {
   ACTION_REOPEN,
   PILL_CLOSED_BY_HUNT,
@@ -447,6 +447,21 @@ describe('LeadsStrip state pills', () => {
     const row = await screen.findByTestId('lead-7');
     fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.hunt }));
     await waitFor(() => expect(huntLead).toHaveBeenCalledWith(7));
+  });
+
+  it('states a refusal of the demo as a status, and another refusal as an alert', async () => {
+    const note = 'The demo is read-only. It replays stored investigations. This action is off.';
+    vi.mocked(huntLead).mockRejectedValueOnce(new ApiError(note, 403, 'demo_mode'));
+    mount();
+    const row = await screen.findByTestId('lead-7');
+    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.hunt }));
+    expect((await within(row).findByTestId('demo-refusal')).textContent).toBe(note);
+    expect(within(row).queryByRole('alert')).toBeNull();
+    // NEGATIVE CONTROL: a refusal of a live deployment stays an alert.
+    vi.mocked(huntLead).mockRejectedValueOnce(new ApiError('The lead changed.', 409, 'conflict'));
+    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.hunt }));
+    expect((await within(row).findByRole('alert')).textContent).toBe('The lead changed.');
+    expect(within(row).queryByTestId('demo-refusal')).toBeNull();
   });
 
   // The hunt investigates what it finds and brings back the verdicts, so a

@@ -59,6 +59,12 @@ from pathlib import Path
 from typing import Any
 
 REPO = Path(__file__).resolve().parents[2]
+if str(REPO) not in sys.path:  # allow ``python scripts/demo/build_fixtures.py``
+    sys.path.insert(0, str(REPO))
+
+from scripts.demo.frames import placeholder_frames  # noqa: E402
+from scripts.encoded_leaks import parse_patterns, scan_text  # noqa: E402
+
 _MIRROR = REPO / "scripts" / "build-public-mirror.sh"
 
 # Crockford base32 (the ULID alphabet) — deterministic demo row ids.
@@ -79,12 +85,18 @@ def leak_patterns() -> list[str]:
     # Assumes the mirror script's only `-e '...'` occurrences ARE the leak-grep
     # block; anything else (say a future `sed -e`) would over-capture — which
     # fails in the safe direction (extra patterns make the gate stricter).
-    return re.findall(r"-e '([^']+)'", _MIRROR.read_text())
+    return parse_patterns(_MIRROR.read_text())
 
 
 def scan_for_leaks(text: str) -> list[str]:
-    """Return every mirror leak pattern that matches *text* (empty == clean)."""
-    return [p for p in leak_patterns() if re.search(p, text)]
+    """Return every mirror leak pattern that matches *text* (empty == clean).
+
+    The second arm decodes each base64 or hex value of *text* and names what it finds
+    there (``scripts/encoded_leaks.py``). The captured frame of an alert is such
+    a value, and the patterns alone do not read it.
+    """
+    patterns = leak_patterns()
+    return [p for p in patterns if re.search(p, text)] + scan_text(text, patterns)
 
 
 def _raw_strings(node: Any, out: list[str]) -> None:
@@ -544,6 +556,17 @@ def build(
         "replays": [sanitize(r, mapping) for r in replays],
         "chats": [sanitize(r, mapping) for r in chats],
     }
+
+    # sanitize() reads text, so the captured frame of an alert still holds the
+    # real addresses in base64. A frame that cannot be rewritten is removed.
+    # The same call replaces the VLAN numbers of the frames and of the fields.
+    fixtures = json.loads(
+        placeholder_frames(
+            json.dumps(fixtures, ensure_ascii=False),
+            mapping.forward,
+            lambda query: str(sanitize(query, mapping)),
+        )
+    )
 
     # ensure_ascii=False keeps the file human-reviewable and identical to what
     # the store holds after seeding. The residue arm scans the RAW string

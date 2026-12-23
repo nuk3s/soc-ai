@@ -212,13 +212,17 @@ def test_the_outcome_comes_from_the_findings_and_their_links() -> None:
 # ── the writes ──────────────────────────────────────────────────────────────
 
 
-async def test_the_head_is_0077_and_holds_the_answer_table(
+async def test_the_newest_schema_holds_the_answer_table(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:
+    from alembic.script import ScriptDirectory
+    from soc_ai.store.db import _migration_config
+
+    newest = ScriptDirectory.from_config(_migration_config()).get_current_head()
     async with maker() as db:
         head = (await db.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
         await db.execute(select(HuntAnswer.id).limit(1))
-    assert head == "0077"
+    assert head == newest
 
 
 async def test_a_clean_scheduled_hunt_answers_the_campaign_and_the_lead_it_read(

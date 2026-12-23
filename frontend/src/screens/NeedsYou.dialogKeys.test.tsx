@@ -43,6 +43,14 @@ import { AuthorizedActivityDialog } from '../components/AuthorizedActivityDialog
 import { CAMPAIGN_CLOSED, CAMPAIGN_WAITS } from '../test/campaign';
 import { flushEffects } from '../test/flushEffects';
 
+/** The key d on a true positive row opens the confirm of the Dismiss (review
+ *  2 B5). The test confirms it. */
+async function confirmKeyDismiss() {
+  const confirm = await screen.findByRole('button', { name: 'Confirm dismiss' });
+  await waitFor(() => expect(confirm).toBeEnabled());
+  fireEvent.click(confirm);
+}
+
 const TP: NeedsYouItem = {
   type: 'investigation',
   id: 'run-tp',
@@ -184,6 +192,7 @@ describe('a dialog over Needs you', () => {
     press('j');
     expect(rows[0]).toHaveAttribute('data-active', 'true');
     press('d');
+    await confirmKeyDismiss();
     await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-tp', 0));
   });
 });

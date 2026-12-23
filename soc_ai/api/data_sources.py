@@ -12,6 +12,8 @@ panel calls stale is the feed whose tool the agent-tools panel calls degraded.
 The rule for the blocklists is the doctor's (``soc_ai.doctor.check_blocklists``):
 a configured feed file older than ``blocklist_stale_threshold_days`` is stale,
 and an absent one is missing. tests/test_data_sources.py pins the two together.
+A file on disk is not a loaded feed. The callers pass the last feed load of the
+app, and a feed that this load does not hold never reads as active.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, SecretStr
 
 from soc_ai.config import Settings
+from soc_ai.enrichment.feed_reload import FeedLoad, feeds_not_loaded, not_loaded_sentence
 from soc_ai.enrichment.refresh import cloud_prefix_staleness_days
 
 # Source -> on-disk filename of each refreshable blocklist feed. The loaders in
@@ -112,24 +115,37 @@ def blocklist_feed_files(
     return out
 
 
-def _blocklists_health(settings: Settings, now: datetime | None) -> LocalFeedHealth:
+def _blocklists_health(
+    settings: Settings, now: datetime | None, feed_load: FeedLoad | None = None
+) -> LocalFeedHealth:
     files = blocklist_feed_files(settings, now=now)
-    if not files:
+    not_loaded = feeds_not_loaded(settings, feed_load) if feed_load is not None else {}
+    failed = feed_load is not None and bool(feed_load.failure)
+    if not files and not not_loaded and not failed:
         return LocalFeedHealth("off", "BLOCKLIST_SOURCES names no refreshable feed.")
     missing = [f.source for f in files if f.state == "missing"]
-    stale = [f for f in files if f.state == "stale"]
+    stale = [f for f in files if f.state == "stale" and f.source not in not_loaded]
     facts: list[str] = []
     if missing:
         facts.append(f"soc-ai finds no file for {_join(missing)}.")
+    facts.extend(not_loaded_sentence(source, cause) for source, cause in not_loaded.items())
+    if feed_load is not None and failed:
+        facts.append(
+            f"The last reload failed because {feed_load.failure}. "
+            "soc-ai uses the feeds of the earlier load."
+        )
     facts.extend(f"The {f.source} feed is {f.age_days or 0:.0f} days old." for f in stale)
     if stale:
         facts.append(f"A feed is stale after {settings.blocklist_stale_threshold_days} days.")
     reason = " ".join(facts)
-    if len(missing) == len(files):
+    # The seed list is not in ``files``. With no other source and a failed
+    # reload, soc-ai still uses the seed list of the earlier load.
+    if (files or not_loaded) and all(f.state == "missing" or f.source in not_loaded for f in files):
         return LocalFeedHealth("missing", reason)
-    if stale:
+    # After a failed reload, soc-ai uses older feeds than the files on disk.
+    if stale or failed:
         return LocalFeedHealth("stale", reason)
-    if missing:
+    if missing or not_loaded:
         return LocalFeedHealth("partial", reason)
     return LocalFeedHealth("active", "")
 
@@ -160,12 +176,39 @@ def _cloud_prefixes_health(settings: Settings) -> LocalFeedHealth:
     return LocalFeedHealth("active", "")
 
 
+def _blocklists_last_refreshed(
+    settings: Settings, files: list[Path], feed_load: FeedLoad | None
+) -> str | None:
+    """The time of the freshest feed file that soc-ai uses.
+
+    A file that soc-ai did not load does not count. After a failed reload,
+    soc-ai uses the files as they were at the last load, so a later file time
+    reads as the time of that load.
+    """
+    if feed_load is None:
+        return _iso_mtime(files)
+    unused = {
+        BLOCKLIST_FEED_FILES[s]
+        for s in feeds_not_loaded(settings, feed_load)
+        if s in BLOCKLIST_FEED_FILES
+    }
+    last = _iso_mtime([p for p in files if p.name not in unused])
+    if last is None or not feed_load.failure:
+        return last
+    loaded_at = feed_load.loaded_at.astimezone(UTC)
+    return min(datetime.fromisoformat(last), loaded_at).isoformat()
+
+
 def local_feed_health(
-    settings: Settings, *, now: datetime | None = None
+    settings: Settings, *, now: datetime | None = None, feed_load: FeedLoad | None = None
 ) -> dict[str, LocalFeedHealth]:
-    """The state of each local feed group, keyed by its data source id."""
+    """The state of each local feed group, keyed by its data source id.
+
+    ``feed_load`` is the last feed load of the app. With none, the blocklists
+    are judged by their files alone.
+    """
     return {
-        "blocklists": _blocklists_health(settings, now),
+        "blocklists": _blocklists_health(settings, now, feed_load),
         "maxmind": _maxmind_health(settings),
         "cloud_prefixes": _cloud_prefixes_health(settings),
     }
@@ -291,15 +334,19 @@ def _grid_row(settings: Settings, grid: Mapping[str, Mapping[str, Any]] | None) 
 
 
 def collect_data_sources(
-    settings: Settings, *, grid: Mapping[str, Mapping[str, Any]] | None = None
+    settings: Settings,
+    *,
+    grid: Mapping[str, Mapping[str, Any]] | None = None,
+    feed_load: FeedLoad | None = None,
 ) -> list[DataSourceOut]:
     """Introspect every data source against the live config + filesystem.
 
     The first row is the grid. ``grid`` is the health probe result the route
-    passes. The enrichment feeds and lookups follow.
+    passes. The enrichment feeds and lookups follow. ``feed_load`` is the last
+    feed load of the app, which the route passes too.
     """
     out: list[DataSourceOut] = [_grid_row(settings, grid)]
-    health = local_feed_health(settings)
+    health = local_feed_health(settings, feed_load=feed_load)
 
     # ── Local-mirror feeds (zero-egress; refreshed by `soc-ai blocklists refresh`) ──
     blocklists = _files(settings.blocklist_data_dir, "*.csv", "*.txt", "*.json")
@@ -311,7 +358,7 @@ def collect_data_sources(
             egress="none",
             enabled=True,
             present=bool(blocklists),
-            last_refreshed=_iso_mtime(blocklists),
+            last_refreshed=_blocklists_last_refreshed(settings, blocklists, feed_load),
             needs_key=False,
             key_configured=False,
             note=_with_reason(

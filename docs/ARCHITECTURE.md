@@ -22,8 +22,8 @@ diagram. The page describes `main` as of the 1.5 line.
   internal identifiers, detection overrides, and operator runbooks.
 - The local database does not hold the audit trail. soc-ai writes the
   tamper-evident audit trail to Elasticsearch. A hash chain makes an edit visible.
-  With the least-privilege credential that SAFETY_MODEL.md recommends, the
-  application also cannot edit that index in place. Read *Audit pipeline* below.
+  The audit writer uses the ES credential of soc-ai, so that credential can edit
+  the index. Read *Audit pipeline* below.
 
 ## Request surface (`soc_ai/api/routes.py`)
 
@@ -475,8 +475,10 @@ shows a trace.
 
 ## Audit pipeline (`soc_ai/audit/`)
 
-`AuditLogger` mirrors every `StepEvent` to a date-stamped Elasticsearch index,
-`{AUDIT_INDEX_ALIAS}-YYYY.MM.dd`. A failed audit write for a read, a triage or
+`AuditLogger` mirrors every `StepEvent` to a monthly Elasticsearch index,
+`{AUDIT_INDEX_ALIAS}-YYYY.MM`. When the cluster has no free shard for a new monthly index,
+`AuditLogger` writes the record to the newest audit index that exists. The hash chain
+continues there. A failed audit write for a read, a triage or
 an enrichment fails open. soc-ai logs the write error locally and drops the
 event, and the in-flight investigation continues. A local fallback queue is a
 noted follow-up.
@@ -485,6 +487,11 @@ A failed audit write for an action that changes SO state fails closed by
 default. Those actions are ack, escalate, comment and auto-ack. `AuditLogger`
 raises `AuditWriteError`, and the action aborts. Set `AUDIT_FAIL_CLOSED=false`
 to make these writes fail open too.
+
+The console writes one record for each account action and each setting change.
+These records fail open, also with `AUDIT_FAIL_CLOSED=true`. The operator must
+be able to repair the audit trail from the console while the trail is down.
+[SAFETY_MODEL.md](SAFETY_MODEL.md) lists the record types and the fields.
 
 Optional regex redaction in `audit/redact.py` runs in place if `AUDIT_REDACT=true`.
 [SAFETY_MODEL.md](SAFETY_MODEL.md) holds the schema and the redaction policy.
@@ -522,7 +529,9 @@ before the data leaves.
 The request path can also call a third-party model, in 2 cases. The first case is the opt-in Oracle second
 opinion, which has a separate sanitizer and refuse gate. The second case is an
 analyst model that the operator points at a cloud provider. `ANALYST_CLOUD_REDACTION`
-covers that second case. [SAFETY_MODEL.md](SAFETY_MODEL.md) describes both.
+applies to that second case. The setting is off by default. With it on, some data still
+leaves in clear, and [SAFETY_MODEL.md](SAFETY_MODEL.md#cloud-route-of-the-installer) lists
+that data.
 
 [`soc_ai/eval/synth_scenarios/README.md`](https://github.com/nuk3s/soc-ai/blob/main/soc_ai/eval/synth_scenarios/README.md)
 documents the synthetic-scenario catalogue that the harness can inject.

@@ -24,12 +24,13 @@ investigation on one lead, and no two leads share that question.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Annotated, Any
 
 from fastapi import Request
 from pydantic import BaseModel, Field
 
+from soc_ai.api.bounds import StoreInt
 from soc_ai.api.security import identify_caller
 from soc_ai.api.webui._errors import api_error
 from soc_ai.api.webui._shared import router
@@ -42,6 +43,7 @@ from soc_ai.api.webui.routes_hunts import (
 from soc_ai.store import hunts as hunt_svc
 from soc_ai.store import leads as leads_store
 from soc_ai.store.models import Hunt, Lead
+from soc_ai.webui import bulk_undo
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -73,6 +75,7 @@ _HINTS: dict[str, str] = {
     "not_closed": "The lead is open. Only a closed lead can reopen.",
     "promoted": "An investigation closed this lead. Reopen it from its own row.",
     "no_dismissal": ("No analyst dismissal comes before the last reopen. The lead stays open."),
+    "not_dismissed_by_press": "The lead does not hold the dismissal of this press now.",
     "write_failed": "The write failed. Select the lead and try again.",
     "could_not_start": _COULD_NOT_START_HINT,
 }
@@ -98,6 +101,25 @@ class LeadBulkDismissIn(LeadBulkIn):
 
     reason: str
     note: str | None = None
+
+
+class UndoOfIn(BaseModel):
+    """The bulk press that a write reverses: ``pressId`` (:mod:`soc_ai.webui.bulk_undo`)."""
+
+    pressId: StoreInt
+
+
+class LeadBulkReopenIn(LeadBulkIn):
+    """The leads of a reopen, and the press of an Undo.
+
+    ``undo`` names the bulk Dismiss whose Undo replays this route. Each lead
+    then reads as before the press: the dismissal and the reopen are an
+    undone pair, the lead takes back its status, and its wait time and its
+    reason do not change (owner decision 2026-12-19). A lead that does not
+    hold the dismissal of the press is skipped with ``not_dismissed_by_press``.
+    """
+
+    undo: UndoOfIn | None = None
 
 
 class LeadBulkDoneOut(BaseModel):
@@ -309,14 +331,18 @@ async def bulk_dismiss_leads(request: Request, body: LeadBulkDismissIn) -> LeadB
 
 
 @router.post("/hunts/leads/bulk-reopen", response_model=LeadBulkOut)
-async def bulk_reopen_leads(request: Request, body: LeadBulkIn) -> LeadBulkOut:
+async def bulk_reopen_leads(request: Request, body: LeadBulkReopenIn) -> LeadBulkOut:
     """Reopen each dismissed lead. The dismissal moves to the lead's history.
 
     A promoted lead is skipped: an investigation closed it, and its reopen is
     one decision on its own row. The Undo of a bulk dismiss sends this route
     with the change tokens of the dismiss, so it reopens only the leads that
-    did not change after it.
+    did not change after it. The Undo of a press of the bulk engine names the
+    press in ``undo`` too, so the lead reads as before the press.
     """
+
+    # The undo records of the press, read once for the request.
+    press: dict[str, dict[str, Mapping[str, Any] | None] | None] = {}
 
     async def decide(lead_id: int, by: str) -> _Outcome:
         async with request.app.state.db_sessionmaker() as db:
@@ -330,12 +356,46 @@ async def bulk_reopen_leads(request: Request, body: LeadBulkIn) -> LeadBulkOut:
             if lead.status == "promoted":
                 return "promoted"
             previous = lead.dismissed_reason
+            if body.undo is not None:
+                if "records" not in press:
+                    press["records"] = await bulk_undo.undo_records(
+                        db, body.undo.pressId, "lead", by=by
+                    )
+                return await _undo_dismissal(db, lead, body.undo.pressId, press["records"], by=by)
             done = await leads_store.reopen(db, lead_id, by)
             return LeadBulkDoneOut(
                 id=lead_id, updated_at=_iso(done.updated_at), previous_reason=previous
             )
 
     return await _press(request, body, "reopen", decide)
+
+
+async def _undo_dismissal(
+    db: Any,
+    lead: Lead,
+    press_id: int,
+    records: Mapping[str, Mapping[str, Any] | None] | None,
+    *,
+    by: str,
+) -> _Outcome:
+    """End the dismissal of a bulk press on one lead, or the code of the skip.
+
+    The press must be a Dismiss whose undo ``by`` runs now, and its result
+    for the lead must hold the change token that the lead holds now.
+    ``records`` holds the undo records of the press, read once for the
+    request (:func:`soc_ai.webui.bulk_undo.undo_records`). The dismissal
+    writes the token, so a lead that changed after the press is no lead of
+    its undo.
+    """
+    lead_id = int(lead.id)
+    previous = lead.dismissed_reason
+    record = None if records is None else records.get(str(lead_id))
+    if record is None or record.get("updated_at") != _iso(lead.updated_at):
+        return "not_dismissed_by_press"
+    done = await leads_store.undo_dismissal(db, lead_id, by, press_id=press_id)
+    if done is None:
+        return "not_dismissed_by_press"
+    return LeadBulkDoneOut(id=lead_id, updated_at=_iso(done.updated_at), previous_reason=previous)
 
 
 @router.post("/hunts/leads/bulk-dismiss-again", response_model=LeadBulkOut)

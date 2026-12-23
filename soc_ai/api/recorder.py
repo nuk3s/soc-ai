@@ -7,6 +7,7 @@ keep per-event write amplification off the SQLite WAL.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Sequence
 from typing import Any
@@ -98,6 +99,12 @@ class InvestigationRecorder:
         # RL5). None until an alert_context event names one.
         self._detection_kind: str | None = None
         self._finished = False
+        # The finalize of the first finish(), and its status. A later finish()
+        # awaits that finalize and writes no other status (review 3, R16a).
+        self._finalizing: asyncio.Future[None] | None = None
+        self.finishing: str | None = None
+        # Set by the runner when the side effects of a completed run ran.
+        self.effects_done = False
         self.investigation_id: str | None = None
         # Promotion provenance (finding-promotion slice 1): kind='hunt' plus the
         # source hunt/finding it was promoted from. Every pre-existing caller
@@ -215,9 +222,11 @@ class InvestigationRecorder:
         if not self._buffer or self.investigation_id is None:
             return
         batch, self._buffer = self._buffer, []
+        written = False
         try:
             async with self._maker() as db:
                 await inv_svc.append_events(db, self.investigation_id, batch)
+                written = True
                 if (
                     self._rule_name
                     or self._src_ip
@@ -238,11 +247,37 @@ class InvestigationRecorder:
                     )
         except Exception:
             _LOGGER.exception("investigation recorder flush failed")
+        except BaseException:
+            # A cancel before the events landed. They go back to the buffer, so
+            # the shielded finish() writes them. A cancel during the flush of
+            # the triage_report lost that event (review 3, R16a).
+            if not written:
+                self._buffer[:0] = batch
+            raise
 
     async def finish(self, status: str) -> None:
-        if self._finished or self.investigation_id is None:
+        """Finalize the row once, with the status of the first call.
+
+        The finalize runs in its own task, and each call awaits it through
+        :func:`asyncio.shield`. A cancel that arrives during the finalize of a
+        completed run therefore does not stop the commit, and a later call
+        with another status awaits the same commit. Before, the first call set
+        ``_finished`` before the commit, a cancel stopped that commit, and each
+        later call returned at once: the row stayed ``running`` until the
+        reaper wrote ``error`` (review 3, R16a).
+        """
+        if self.investigation_id is None:
             return
-        self._finished = True
+        if self._finalizing is None:
+            self._finished = True
+            self.finishing = status
+            self._finalizing = asyncio.ensure_future(self._finalize(status))
+        await asyncio.shield(self._finalizing)
+
+    async def _finalize(self, status: str) -> None:
+        """Write the buffer and the final row. Runs once, in the task of :meth:`finish`."""
+        if self.investigation_id is None:
+            return
         await self._flush()
         report = self._report or {}
         # A stream that finishes without a triage_report is always an error,

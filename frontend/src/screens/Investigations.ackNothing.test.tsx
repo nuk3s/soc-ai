@@ -97,12 +97,14 @@ beforeEach(() => {
   getActionScope.mockResolvedValue(NO_ALERT_SCOPE);
 });
 
-/** Press "Acknowledge 0 alerts" on the line of the ack, and wait for the write. */
+/** Press "Acknowledge this alert" on the line of the ack, and wait for the
+ *  write. The rule has no alert to acknowledge, so the rule button is off
+ *  and the write of the one alert writes nothing (bulk-chat round 2). */
 async function ackNothing() {
   const line = await screen.findByTestId('waiting-action-INV-ACK-0');
-  fireEvent.click(within(line).getByRole('button', { name: /^Acknowledge$/ }));
-  fireEvent.click(await within(line).findByRole('button', { name: 'Acknowledge 0 alerts' }));
-  await waitFor(() => expect(executeAction).toHaveBeenCalledWith('INV-ACK', 0, 'group'));
+  await waitFor(() => expect(within(line).getByRole('button', { name: 'Acknowledge rule · 0 alerts' })).toBeDisabled());
+  fireEvent.click(within(line).getByRole('button', { name: 'Acknowledge this alert' }));
+  await waitFor(() => expect(executeAction).toHaveBeenCalledWith('INV-ACK', 0, 'alert'));
   // The line leaves until the list reads again.
   await waitFor(() => expect(screen.queryByTestId('waiting-action-INV-ACK-0')).toBeNull());
 }
@@ -123,7 +125,7 @@ describe('the line of an ack that wrote nothing on the pending-action list', () 
     await act(async () => answer(list([{ ...row }])));
     const back = await screen.findByTestId('waiting-action-INV-ACK-0');
     expect(screen.getByTestId('inv-name-INV-ACK')).toBeTruthy();
-    expect(within(back).getByRole('button', { name: /^Acknowledge$/ })).toBeEnabled();
+    expect(within(back).getByRole('button', { name: 'Acknowledge this alert' })).toBeEnabled();
     expect(within(back).getByRole('button', { name: /Dismiss/ })).toBeEnabled();
     expect(screen.getByTestId('investigations-count').textContent).toContain('1 investigation ');
   });
@@ -141,7 +143,7 @@ describe('the line of an ack that wrote nothing on the pending-action list', () 
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(screen.queryByTestId('waiting-action-INV-ACK-0')).toBeNull();
-    expect(screen.queryAllByRole('button', { name: /^Acknowledge$/ })).toHaveLength(0);
+    expect(screen.queryAllByRole('button', { name: /^Acknowledge (this alert|rule)/ })).toHaveLength(0);
     expect(executeAction).toHaveBeenCalledTimes(1);
   });
 
@@ -155,8 +157,7 @@ describe('the line of an ack that wrote nothing on the pending-action list', () 
     executeAction.mockReturnValue(new Promise((resolve) => (wrote = resolve)));
     mount();
     const line = await screen.findByTestId('waiting-action-INV-ACK-0');
-    fireEvent.click(within(line).getByRole('button', { name: /^Acknowledge$/ }));
-    fireEvent.click(await within(line).findByRole('button', { name: 'Acknowledge 0 alerts' }));
+    fireEvent.click(within(line).getByRole('button', { name: 'Acknowledge this alert' }));
     await waitFor(() => expect(executeAction).toHaveBeenCalledTimes(1));
     // The tab regains the focus while the ack waits: a list read starts
     // before the answer of the ack.
@@ -173,6 +174,6 @@ describe('the line of an ack that wrote nothing on the pending-action list', () 
     });
     await waitFor(() => expect(listInvestigations).toHaveBeenCalledTimes(3));
     expect(screen.queryByTestId('waiting-action-INV-ACK-0')).toBeNull();
-    expect(screen.queryAllByRole('button', { name: /^Acknowledge$/ })).toHaveLength(0);
+    expect(screen.queryAllByRole('button', { name: /^Acknowledge (this alert|rule)/ })).toHaveLength(0);
   });
 });

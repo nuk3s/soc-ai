@@ -19,7 +19,7 @@ from soc_ai.api.webui._shared import _iso_utc
 from soc_ai.secret_scrub import scrub_secrets
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Collection, Mapping
 
     from soc_ai.campaigns.service import BeyondMachine, BeyondReason, CampaignLink, HostCampaign
 
@@ -35,6 +35,9 @@ class CampaignLinkOut(BaseModel):
     ``authorized``, ``case``, or null while the campaign waits. ``state`` is
     the one state that the console shows: the decision when one is in
     force, else the status (:func:`soc_ai.campaigns.service.api_state`).
+    ``beyondAuthorization`` is true for an investigation of an authorized
+    campaign that the authorization does not cover, with a verdict that does
+    not differ.
     """
 
     id: int
@@ -49,6 +52,16 @@ class CampaignLinkOut(BaseModel):
     # and the count agree: no campaign holds such an investigation. It is no
     # field of the answer.
     beyond: bool = Field(default=False, exclude=True)
+    # The same fact for the chip of a row, with a verdict that does not
+    # differ: the rule of Needs you. The rows of Alerts and Investigations
+    # read "Campaign 2 · Authorized" for an investigation that Needs you, the
+    # bell and the campaign page called beyond the authorization (final
+    # review F6).
+    beyondAuthorization: bool = False
+    # True while such an investigation waits on the analyst, the rule of the
+    # campaign page. The chip took the coverage as a wait, and it said "It
+    # waits on a decision." after the analyst escalated the investigation.
+    beyondWaits: bool = False
 
 
 class HostCampaignOut(CampaignLinkOut):
@@ -64,6 +77,10 @@ class HostCampaignOut(CampaignLinkOut):
     role: str
     firstEvent: str
     lastEvent: str
+    # A campaign of a machine names no one investigation, so no chip of a row
+    # reads this fact. It is no field of the answer.
+    beyondAuthorization: bool = Field(default=False, exclude=True)
+    beyondWaits: bool = Field(default=False, exclude=True)
     alerts: int | None = None
     # The time of the grid read of ``alerts``, and true when the content of
     # the campaign changed after it: the page then states the time (SD5).
@@ -98,8 +115,12 @@ def host_campaign_out(row: HostCampaign) -> HostCampaignOut:
     )
 
 
-def link_out(link: CampaignLink | None) -> CampaignLinkOut | None:
-    """The API form of one link, or None."""
+def link_out(link: CampaignLink | None, *, waits: bool = False) -> CampaignLinkOut | None:
+    """The API form of one link, or None.
+
+    ``waits`` is true when the investigation of the link waits on the analyst
+    (:func:`soc_ai.api.webui.routes_meta.beyond_waiting`).
+    """
     if link is None:
         return None
     return CampaignLinkOut(
@@ -111,12 +132,21 @@ def link_out(link: CampaignLink | None) -> CampaignLinkOut | None:
         decision=link.decision,
         state=link.state,
         beyond=link.beyond,
+        beyondAuthorization=link.beyond and not link.differs,
+        beyondWaits=waits and link.beyond and not link.differs,
     )
 
 
-def link_for(links: Mapping[str, CampaignLink], run_id: str | None) -> CampaignLinkOut | None:
-    """The API form of the link of one investigation id, or None."""
-    return link_out(links.get(run_id)) if run_id else None
+def link_for(
+    links: Mapping[str, CampaignLink],
+    run_id: str | None,
+    waiting: Collection[str] = (),
+) -> CampaignLinkOut | None:
+    """The API form of the link of one investigation id, or None.
+
+    ``waiting`` holds the investigations beyond an authorization that wait.
+    """
+    return link_out(links.get(run_id), waits=run_id in waiting) if run_id else None
 
 
 class BeyondMachineOut(BaseModel):
@@ -179,6 +209,7 @@ def investigation_link_for(
     links: Mapping[str, CampaignLink],
     run_id: str | None,
     reason: BeyondReason | None = None,
+    waiting: Collection[str] = (),
 ) -> InvestigationCampaignOut | None:
     """:func:`link_for` for the investigation page, with ``decidedAt`` and the reason.
 
@@ -187,11 +218,14 @@ def investigation_link_for(
     no investigation beyond the authorization.
     """
     link = links.get(run_id) if run_id else None
-    base = link_out(link)
+    base = link_for(links, run_id, waiting)
     if link is None or base is None:
         return None
+    fields = base.model_dump()
+    # The page states the answer of the campaign page, from the reason.
+    fields.pop("beyondAuthorization", None)
     return InvestigationCampaignOut(
-        **base.model_dump(),
+        **fields,
         beyond=base.beyond,
         decidedAt=_iso_utc(link.decided_at) if link.decided_at is not None else None,
         beyondAuthorization=reason is not None,

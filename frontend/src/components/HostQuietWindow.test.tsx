@@ -4,11 +4,12 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { HostQuietWindow, lastDayAlertsHref } from './HostQuietWindow';
+import { hostWindowOf } from '../lib/hostWindow';
 
 const mount = (lastSeen: string | null, range: '24h' | '7d' = '24h', onShowWeek = vi.fn()) => {
   render(
     <MemoryRouter>
-      <HostQuietWindow ip="10.99.0.40" range={range} lastSeen={lastSeen} onShowWeek={onShowWeek} />
+      <HostQuietWindow ip="10.99.0.40" win={hostWindowOf(range)} lastSeen={lastSeen} onShowWeek={onShowWeek} />
     </MemoryRouter>,
   );
   return onShowWeek;

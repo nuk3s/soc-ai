@@ -6,11 +6,13 @@ abuse. Bounded by a timeout; never raises (returns a graceful ``{"ok": False,
 "error": ...}`` dict).
 
 PRIVACY: SearXNG fans the query out to public search engines, so a query MUST
-contain only EXTERNAL indicators. A query referencing an INTERNAL identifier —
-an internal IP (anything not globally routable, incl. RFC1918/CGNAT/benchmark/
-loopback/link-local and IPv6), an internal FQDN on a configured suffix, or a
-known internal hostname — is refused, so internal IPs/hostnames never leak to
-public search engines.
+contain only EXTERNAL indicators. soc-ai removes each internal part of the
+query before it goes out: an address that is not globally routable in any
+common form (dotted, integer, hex, percent-encoded, reverse DNS), a MAC
+address, a name on an internal suffix, a listed or learned host name, a
+learned user name and a redaction label. When it removed a part and no
+external indicator is left, the search is refused (finding P7 of review 3).
+This holds with the cloud redaction on or off.
 
 Note: requires the SearXNG instance to expose the JSON API
 (``search.formats: [json]`` in its settings.yml). If it doesn't, the probe
@@ -20,12 +22,13 @@ returns a graceful ``HTTP 403`` error.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from typing import Any
 
 import httpx
 
 from soc_ai.demo.guard import assert_egress_allowed
-from soc_ai.tools.online import first_internal_identifier
+from soc_ai.tools.egress_scrub import REFUSAL, InternalTokens, scrub_query
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,6 +39,7 @@ async def web_search(
     settings: Any,
     suffixes: tuple[str, ...] | None = None,
     extra_hosts: tuple[str, ...] | None = None,
+    known: Iterable[tuple[str, str]] = (),
 ) -> dict[str, Any]:
     """Search the configured SearXNG instance for *query*. Never raises.
 
@@ -45,7 +49,13 @@ async def web_search(
 
     ``suffixes`` / ``extra_hosts`` are the *effective* internal-identifier sets
     (env-config unioned with active DB rows) resolved once per run by the caller.
-    ``None`` falls back to the raw settings tuples.
+    ``None`` falls back to the raw settings tuples. ``known`` holds the names
+    that the egress guard or the ledger of the run learned, with their
+    categories.
+
+    Each internal name and address leaves the query before it goes out
+    (:func:`soc_ai.tools.egress_scrub.scrub_query`). The search is refused
+    when soc-ai removed a part and no external indicator is left.
     """
     query = (query or "").strip()
     if not query:
@@ -61,15 +71,11 @@ async def web_search(
     # same predicate the crawl_page + online-enrichment egress paths use, so the
     # three can't drift.  The effective (env + DB) sets are threaded in so a
     # DB-discovered internal name on an empty .env is caught too.
-    leaked = first_internal_identifier(query, settings, suffixes=suffixes, extra_hosts=extra_hosts)
-    if leaked is not None:
-        return {
-            "ok": False,
-            "error": (
-                f"refused: query contains internal identifier {leaked!r}; "
-                "web_search is for EXTERNAL indicators only"
-            ),
-        }
+    rules = InternalTokens(settings, suffixes=suffixes, extra_hosts=extra_hosts, known=known)
+    clean, removed = scrub_query(query, rules)
+    if clean is None:
+        return {"ok": False, "error": REFUSAL, "removed": removed}
+    query = clean
     timeout = float(getattr(settings, "searxng_timeout_s", 10))
     max_results = int(getattr(settings, "web_search_max_results", 5))
     verify = bool(getattr(settings, "searxng_verify_ssl", True))
@@ -100,10 +106,17 @@ async def web_search(
         for r in (data.get("results") or [])[:max_results]
     ]
     answers = [str(a)[:300] for a in (data.get("answers") or [])][:3]
-    return {
+    out: dict[str, Any] = {
         "ok": True,
         "query": query,
         "result_count": len(results),
         "results": results,
         "answers": answers,
     }
+    if removed:
+        out["removed"] = removed
+        out["note"] = (
+            f"soc-ai removed {removed} internal names or addresses from the query. "
+            "The search ran with the query above."
+        )
+    return out

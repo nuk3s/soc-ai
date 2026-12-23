@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+
+{# Link previews in Slack, Discord, forums and search. #}
+{% block extrahead %}
+  {% set preview_title = "soc-ai: AI triage and threat hunting for Security Onion" %}
+  {% if page and page.title and not page.is_homepage %}
+    {% set preview_title = page.title | striptags ~ " | soc-ai" %}
+  {% endif %}
+  {% set preview_text = (page.meta.description if page and page.meta and page.meta.description else config.site_description) | trim %}
+  {% set preview_image = config.site_url ~ "img/social-preview.png" %}
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="soc-ai">
+  <meta property="og:title" content="{{ preview_title }}">
+  <meta property="og:description" content="{{ preview_text }}">
+  {% if page and page.canonical_url %}
+    <meta property="og:url" content="{{ page.canonical_url }}">
+  {% endif %}
+  <meta property="og:image" content="{{ preview_image }}">
+  <meta property="og:image:width" content="2560">
+  <meta property="og:image:height" content="1280">
+  <meta property="og:image:alt" content="soc-ai: AI triage and threat hunting for Security Onion">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{ preview_title }}">
+  <meta name="twitter:description" content="{{ preview_text }}">
+  <meta name="twitter:image" content="{{ preview_image }}">
+{% endblock %}

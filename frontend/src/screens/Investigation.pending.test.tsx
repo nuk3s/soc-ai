@@ -83,7 +83,10 @@ describe('recommended-actions pending count', () => {
     expect(screen.queryByText('Nothing waits on you.')).toBeNull();
     expect(screen.queryByText(/1 action waits for you/)).toBeNull();
     // The write that waits on no one is no primary.
-    expect(screen.getByRole('button', { name: 'Acknowledge' })).toHaveAttribute('data-variant', 'secondary');
+    // The two Acknowledge buttons of the card (bulk-chat round 2).
+    for (const button of screen.getAllByRole('button', { name: /^Acknowledge (this alert|rule)/ })) {
+      expect(button).toHaveAttribute('data-variant', 'secondary');
+    }
   });
 
   // Review 2026-12-05, triage-f2: one primary at most in the block.
@@ -128,7 +131,10 @@ describe('recommended-actions pending count', () => {
     expect(screen.getByText(/1 action waits for you/)).toBeTruthy();
     // The action that waits holds the one primary. The other is secondary.
     expect(screen.getByRole('button', { name: 'Escalate to case' })).toHaveAttribute('data-variant', 'primary');
-    expect(screen.getByRole('button', { name: 'Acknowledge' })).toHaveAttribute('data-variant', 'secondary');
+    // The two Acknowledge buttons of the card (bulk-chat round 2).
+    for (const button of screen.getAllByRole('button', { name: /^Acknowledge (this alert|rule)/ })) {
+      expect(button).toHaveAttribute('data-variant', 'secondary');
+    }
   });
 
   it('still counts a genuinely un-executed action of an older server', () => {

@@ -33,7 +33,6 @@ import {
   stageLabel,
 } from '../../lib/campaignWords';
 import { plural } from '../../lib/plural';
-import { utcStamp } from '../../lib/timeRange';
 import { VerdictPill } from '../Badges';
 import { CHIP_IMPACT } from '../../lib/tooltips';
 import { UNKNOWN, UNKNOWN_TONE } from '../Kpi';
@@ -44,6 +43,7 @@ import { StateChip } from '../ui/Chip';
 import { NavArrow } from '../ui/NavArrow';
 import { selectionHolds, type CampaignSelection } from './selection';
 import { runHref } from './shared';
+import { UtcTime } from '../UtcTime';
 
 
 /** The writes of the rows: the campaign, the answer of a write, and the
@@ -297,7 +297,7 @@ function MemberRow({
       className={`align-top ${confirming ? '' : 'border-b border-border-faint last:border-b-0'}`}
     >
       <td className="whitespace-nowrap px-4 py-2.5 font-mono text-meta text-text-2">
-        {m.eventAt ? utcStamp(m.eventAt, { seconds: true }) : <span className={UNKNOWN_TONE}>{UNKNOWN}</span>}
+        {m.eventAt ? <UtcTime iso={m.eventAt} /> : <span className={UNKNOWN_TONE}>{UNKNOWN}</span>}
       </td>
       <td className="px-2.5 py-2.5 text-text-2">{memberTypeLabel(m.kind)}</td>
       <td className="min-w-[11rem] px-2.5 py-2.5">

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime, time, timedelta
 from time import monotonic
 from typing import Any, NamedTuple
@@ -19,6 +19,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from soc_ai.agent.context import HuntSubject, build_hunt_subject
 from soc_ai.agent.prompts import FocusOrigin
+from soc_ai.api.bounds import StoreInt, StoreTime, check_window
 from soc_ai.api.deps import get_elastic, get_settings_dep
 from soc_ai.api.hunt_runner import sse_encode as hunt_sse_encode
 from soc_ai.api.security import identify_caller
@@ -42,20 +43,23 @@ from soc_ai.api.webui.kind_labels import kind_label
 from soc_ai.api.webui.routes_alerts import _es_api_error_http, _grid_unavailable
 from soc_ai.campaigns import service as campaign_svc
 from soc_ai.config import Settings
-from soc_ai.demo.guard import is_demo
+from soc_ai.demo.guard import DEMO_NO_RECORDING_HINT, is_demo
 from soc_ai.demo.hunt_replay import pick_canned_hunt
 from soc_ai.demo.replay import find_replay, start_background_replay
 from soc_ai.hunting import campaign_block, finding_match
 from soc_ai.secret_scrub import scrub_secrets
+from soc_ai.so_client import id_lookup
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.so_client.fields import get_dotted
 from soc_ai.so_client.inventory import discover_datasets
 from soc_ai.store import analytics as analytics_store
+from soc_ai.store import first_line as first_line_svc
 from soc_ai.store import host_dossier as dossier_store
 from soc_ai.store import hunt_schedules as hs_svc
 from soc_ai.store import hunt_templates as ht_svc
 from soc_ai.store import hunts as hunt_svc
 from soc_ai.store import investigations as inv_svc
+from soc_ai.store.archive import ArchivedMode, archive_state, archived_cond
 from soc_ai.store.models import (
     Hunt,
     HuntEvent,
@@ -108,6 +112,32 @@ class HuntStatOut(BaseModel):
     value: str
     sub: str
     tone: str
+
+
+class ArchiveStateOut(BaseModel):
+    """The archive state of one record (migration 0080).
+
+    ``at`` is the time of the archive as ISO-8601 UTC, ``by`` the operator
+    and ``reason`` the reason of the press. A record that is not archived
+    carries null in place of this object.
+    """
+
+    at: str | None = None
+    by: str | None = None
+    reason: str | None = None
+
+
+def archive_out(row: Any) -> ArchiveStateOut | None:
+    """The archive state of a hunt or a lead for an answer, or None."""
+    found = archive_state(row)
+    if found is None:
+        return None
+    at = found.get("at")
+    return ArchiveStateOut(
+        at=_iso_utc(at) if isinstance(at, datetime) else None,
+        by=found.get("by"),
+        reason=found.get("reason"),
+    )
 
 
 class HuntRowOut(BaseModel):
@@ -191,6 +221,10 @@ class HuntRowOut(BaseModel):
     # campaign started, a lead hunt of a lead of the campaign, or a hunt whose
     # finding investigations one campaign holds. Null for any other hunt.
     campaign: CampaignLinkOut | None = None
+    # The archive state (migration 0080). Null for a hunt that is not
+    # archived. The Archived view of the hunt list (``archived=only``) offers
+    # Restore in its bulk bar.
+    archived: ArchiveStateOut | None = None
 
 
 # Hunt-timeline grouping. The hunt agent emits the same generic tool_call /
@@ -368,7 +402,9 @@ def _finding_matched_docs(f: dict[str, Any]) -> int | None:
 
 
 def _finding_inv_out(
-    inv: Investigation | None, campaigns: Mapping[str, campaign_svc.CampaignLink] | None = None
+    inv: Investigation | None,
+    campaigns: Mapping[str, campaign_svc.CampaignLink] | None = None,
+    beyond_waits: Collection[str] = (),
 ) -> HuntFindingInvOut | None:
     """A finding's promotion-state card, or None when never promoted.
 
@@ -388,7 +424,7 @@ def _finding_inv_out(
         status=_HUNT_STATUS.get(inv.status, "error"),
         verdict=inv.verdict,
         conf=inv.confidence,
-        campaign=link_for(campaigns or {}, inv.id),
+        campaign=link_for(campaigns or {}, inv.id, beyond_waits),
     )
 
 
@@ -753,6 +789,8 @@ class HuntOut(BaseModel):
     # The other objects of the activity of this hunt (soc_ai.webui.related).
     # Null when the read failed.
     related: related_svc.RelatedOut | None = None
+    # The archive state (migration 0080). Null for a hunt that is not archived.
+    archived: ArchiveStateOut | None = None
 
 
 _HUNT_STATUS = {
@@ -931,8 +969,13 @@ async def host_names_for(
     return names
 
 
+def title_confidence(settings: Any) -> float:
+    """The confidence floor of a host name in the title of a lead hunt."""
+    return float(getattr(settings, "dossier_min_confidence", 0.6) or 0.6)
+
+
 def _min_confidence(request: Request) -> float:
-    return float(getattr(request.app.state.settings, "dossier_min_confidence", 0.6) or 0.6)
+    return title_confidence(request.app.state.settings)
 
 
 def _hunt_row(
@@ -977,6 +1020,7 @@ def _hunt_row(
         degraded=(mark := _outcome.degraded_reason(report)),
         degradedNote=_outcome.degraded_note(mark),
         campaign=_campaign_of_hunt(hunt, campaigns),
+        archived=archive_out(hunt),
     )
 
 
@@ -1217,9 +1261,10 @@ async def list_hunts(
     request: Request,
     status: str | None = None,
     kind: str | None = None,
-    limit: int = 100,
-    since: datetime | None = None,
-    until: datetime | None = None,
+    limit: StoreInt = 100,
+    since: StoreTime | None = None,
+    until: StoreTime | None = None,
+    archived: ArchivedMode = "exclude",
 ) -> list[HuntRowOut]:
     """Hunt rows, newest first. ``kind`` narrows to chat | scheduled | triggered
     | lead | campaign, and ``catalog`` is a second name for ``triggered`` (an unknown
@@ -1231,16 +1276,12 @@ async def list_hunts(
     A list with no ``kind`` holds every run, catalog runs included. The bell
     announced eight catalog runs that the list did not show, and the bell was
     the only path to them. Each row's ``starter`` names the type, and a
-    catalog run reads ``catalog``."""
-    if status not in (
-        None,
-        "running",
-        "investigating",
-        "complete",
-        "error",
-        "cancelled",
-        "interrupted",
-    ):
+    catalog run reads ``catalog``.
+
+    ``archived`` keeps the live hunts (``exclude``, the default), the
+    archived hunts (``only``, the Archived view of the list) or both
+    (``include``). An archived hunt is out of the list until a restore."""
+    if status not in (None, *hunt_svc.LIST_STATUSES):
         status = None
     kind = _KIND_ALIASES.get(kind or "", kind)
     if kind not in (None, *HUNT_KINDS):
@@ -1253,6 +1294,7 @@ async def list_hunts(
             limit=min(max(limit, 1), 500),
             since=_naive_utc(since),
             until=_naive_utc(until),
+            archived=archived,
         )
         chat_counts = await hunt_svc.chat_counts_for(db, [h.id for h in rows])
         names = await host_names_for(
@@ -1314,8 +1356,8 @@ class HuntTotalsOut(HuntKindTotalsOut):
 @router.get("/hunts/totals", response_model=HuntTotalsOut)
 async def hunt_totals(
     request: Request,
-    since: datetime | None = None,
-    until: datetime | None = None,
+    since: StoreTime | None = None,
+    until: StoreTime | None = None,
 ) -> HuntTotalsOut:
     """The counts of the whole window that ``GET /hunts`` pages through.
 
@@ -1590,6 +1632,7 @@ async def get_hunt(request: Request, hunt_id: str) -> HuntOut:
     drafted: dict[int, str] = {}
     names: dict[str, str] = {}
     campaigns: dict[str, campaign_svc.CampaignLink] = {}
+    beyond_waits: frozenset[str] = frozenset()
     own_campaign: dict[int, campaign_svc.CampaignLink] = {}
     holders: dict[int, Any] = {}
     async with request.app.state.db_sessionmaker() as db:
@@ -1604,6 +1647,11 @@ async def get_hunt(request: Request, hunt_id: str) -> HuntOut:
             campaigns = await campaign_svc.links_of(
                 db, [run.inv.id for run in runs.values() if run.inv is not None]
             )
+            from soc_ai.api.webui.routes_meta import (  # noqa: PLC0415 - cycle
+                beyond_waiting,
+            )
+
+            beyond_waits = await beyond_waiting(db, campaigns, state=request.app.state)
             own_campaign = await campaign_svc.links_by_id(db, [hunt.campaign_id])
             holders = await campaign_block.campaign_links(
                 db, [run.held_by for run in runs.values() if run.held_by is not None]
@@ -1666,6 +1714,7 @@ async def get_hunt(request: Request, hunt_id: str) -> HuntOut:
     ]
     return HuntOut(
         id=hunt.id,
+        archived=archive_out(hunt),
         objective=hunt.objective,
         kind=hunt.kind,
         status=_HUNT_STATUS.get(hunt.status, "error"),
@@ -1681,7 +1730,7 @@ async def get_hunt(request: Request, hunt_id: str) -> HuntOut:
                 validatorNote=validator_note(f.get("validator_note")),
                 specRationale=_finding_rationale(f),
                 matchedDocs=_finding_matched_docs(f),
-                investigation=_finding_inv_out(run.inv, campaigns),
+                investigation=_finding_inv_out(run.inv, campaigns, beyond_waits),
                 analyticId=drafted.get(i),
                 investigationId=run.inv.id if run.inv is not None else None,
                 verdict=run.inv.verdict if run.inv is not None else None,
@@ -1738,7 +1787,9 @@ async def get_hunt(request: Request, hunt_id: str) -> HuntOut:
         degradedNote=_outcome.degraded_note(mark),
         errorDetail=_error_detail(hunt, events),
         campaign=_campaign_of_hunt(hunt, own_campaign),
-        related=await related_svc.for_hunt(request.app.state.db_sessionmaker, hunt.id),
+        related=await related_svc.for_hunt(
+            request.app.state.db_sessionmaker, hunt.id, request.app.state.settings
+        ),
     )
 
 
@@ -1941,6 +1992,47 @@ async def cancel_hunt_chat(hunt_id: str, request: Request) -> dict[str, bool]:
     return {"cancelled": True}
 
 
+# The audit session of a hunt delete. The record ``hunt_deleted`` comes
+# before the delete and fails closed: no record, no delete.
+_HUNT_DELETE_SESSION = "hunt-delete"
+_HUNT_DELETE_AUDIT_HINT = (
+    "soc-ai could not write the audit record, so it did not delete the hunt. Try again."
+)
+
+
+def _deleted_hunt_record(hunt: Hunt) -> dict[str, Any]:
+    """What the record ``hunt_deleted`` keeps of one hunt: the record is gone after it."""
+    return {
+        "hunt_id": hunt.id,
+        "kind": hunt.kind,
+        "status": hunt.status,
+        "objective": (hunt.objective or "")[:500],
+        "created_at": _iso_utc(hunt.created_at),
+        "lead_id": hunt.lead_id,
+        "campaign_id": hunt.campaign_id,
+    }
+
+
+async def _record_hunt_delete(request: Request, payload: dict[str, Any], by: str) -> None:
+    """Write ``hunt_deleted`` before a delete.
+
+    The record is mutating, so it follows the fail policy of the audit trail,
+    as each mutating record does (``audit_fail_closed``, on by default). With
+    the policy on, a failed write raises, and the route answers 503
+    ``audit_unavailable`` and deletes nothing. With the policy off, the logger
+    logs the failed write, drops the record and returns, and the delete goes
+    on. The operator chose that trade for every mutating action.
+    """
+    audit = getattr(request.app.state, "audit", None)
+    if audit is None:
+        return
+    try:
+        await audit.log_kind(_HUNT_DELETE_SESSION, "hunt_deleted", payload, user=by, mutating=True)
+    except Exception as exc:
+        _LOGGER.warning("hunt delete: the audit record failed, nothing deleted: %s", exc)
+        raise api_error(503, "audit_unavailable", _HUNT_DELETE_AUDIT_HINT) from exc
+
+
 @router.delete("/hunts/{hunt_id}", dependencies=[Depends(require_admin_api)])
 async def delete_hunt(hunt_id: str, request: Request) -> dict[str, bool]:
     """Delete a hunt and its events (admin only).
@@ -1948,7 +2040,13 @@ async def delete_hunt(hunt_id: str, request: Request) -> dict[str, bool]:
     For clearing broken/orphaned or no-longer-wanted hunts. Refuses to delete a
     still-``running`` hunt (409) — cancel it first — so its background drainer
     can't write rows back after the delete (mirrors delete_investigation).
+
+    The audit record ``hunt_deleted`` comes before the delete. When the audit
+    write fails under ``audit_fail_closed`` (the default), the route answers
+    503 ``audit_unavailable`` and deletes nothing. Archive is the verb that
+    keeps the record.
     """
+    by = await identify_caller(request)
     async with request.app.state.db_sessionmaker() as db:
         hunt = await db.get(Hunt, hunt_id)
         if hunt is None:
@@ -1964,6 +2062,7 @@ async def delete_hunt(hunt_id: str, request: Request) -> dict[str, bool]:
                     "hint": "Cancel the running hunt before you delete it.",
                 },
             )
+        await _record_hunt_delete(request, {"ids": [hunt_id], **_deleted_hunt_record(hunt)}, by)
         await hunt_svc.delete(db, hunt_id)
     return {"deleted": True}
 
@@ -2089,7 +2188,13 @@ async def bulk_delete_hunts(request: Request, body: HuntBulkDeleteIn) -> HuntBul
     rows back after the delete (same guard the single DELETE enforces with a 409)
     — and is reported in ``not_found`` so the caller re-lists it; the bulk UI only
     selects terminal rows, so this is the belt-and-braces path.
+
+    One audit record ``hunt_deleted`` names every hunt that the press deletes,
+    before the first delete. When the audit write fails under
+    ``audit_fail_closed`` (the default), the route answers 503
+    ``audit_unavailable`` and deletes nothing.
     """
+    by = await identify_caller(request)
     seen: set[str] = set()
     unique_ids: list[str] = []
     for hunt_id in body.hunt_ids:
@@ -2100,6 +2205,7 @@ async def bulk_delete_hunts(request: Request, body: HuntBulkDeleteIn) -> HuntBul
     deleted: list[str] = []
     not_found: list[str] = []
     async with request.app.state.db_sessionmaker() as db:
+        eligible: list[Hunt] = []
         for hunt_id in unique_ids:
             hunt = await db.get(Hunt, hunt_id)
             if hunt is None:
@@ -2110,6 +2216,17 @@ async def bulk_delete_hunts(request: Request, body: HuntBulkDeleteIn) -> HuntBul
             if hunt.status in hunt_svc.OPEN_STATUSES:
                 not_found.append(hunt_id)
                 continue
+            eligible.append(hunt)
+        if eligible:
+            await _record_hunt_delete(
+                request,
+                {
+                    "ids": [h.id for h in eligible],
+                    "hunts": [_deleted_hunt_record(h) for h in eligible],
+                },
+                by,
+            )
+        for hunt_id in [h.id for h in eligible]:
             if await hunt_svc.delete(db, hunt_id):
                 deleted.append(hunt_id)
             else:
@@ -2130,6 +2247,13 @@ class HuntChatMessageOut(BaseModel):
     role: str  # "user" | "assistant"
     text: str
     tools: str | None = None
+    # The chat action cards of the answer: ``[{id, token?}]``, the field of
+    # ``ChatMessageOut.actions``. ``token`` only for the operator who asked
+    # (:func:`soc_ai.api.webui._timeline.action_refs`).
+    actions: list[dict[str, Any]] | None = None
+    # The console link of the last list that the answer read
+    # (:func:`soc_ai.api.webui._timeline.console_href_of`).
+    consoleHref: str | None = None
 
 
 class HuntChatThreadOut(BaseModel):
@@ -2142,16 +2266,32 @@ class HuntChatThreadOut(BaseModel):
     progress_tools: list[str] = []
 
 
-def _hunt_chat_msg_out(ev: HuntEvent) -> HuntChatMessageOut:
+def _hunt_chat_msg_out(ev: HuntEvent, caller: str | None = None) -> HuntChatMessageOut:
+    """One hunt chat event on the wire. ``caller`` is the reader of the thread.
+
+    Only the operator who asked for a chat action gets the token of its card.
+    With no caller no reader gets one.
+    """
+    from soc_ai.api.webui._timeline import (  # noqa: PLC0415 - the chat serializer
+        action_refs,
+        console_href_of,
+    )
+
     p = ev.payload or {}
     meta = p.get("meta") if isinstance(p.get("meta"), dict) else {}
     tool_names = (meta or {}).get("tools") or []
     tools = ", ".join(tool_names) if tool_names else None
     role = "user" if ev.kind == "chat_user" else "assistant"
-    return HuntChatMessageOut(role=role, text=str(p.get("content") or ""), tools=tools)
+    return HuntChatMessageOut(
+        role=role,
+        text=str(p.get("content") or ""),
+        tools=tools,
+        actions=action_refs(meta or {}, caller),
+        consoleHref=console_href_of(meta or {}),
+    )
 
 
-def _hunt_chat_thread(events: list[HuntEvent]) -> HuntChatThreadOut:
+def _hunt_chat_thread(events: list[HuntEvent], *, reader: str | None = None) -> HuntChatThreadOut:
     # Read live progress off the pending assistant row's meta, the same shape
     # the general/host chat expose (routes_chat.py:_thread). The shared turn
     # engine writes it there via ``hunt_svc.set_progress``.
@@ -2164,7 +2304,7 @@ def _hunt_chat_thread(events: list[HuntEvent]) -> HuntChatThreadOut:
             if isinstance(raw, list):
                 progress = [str(t) for t in raw]
     return HuntChatThreadOut(
-        messages=[_hunt_chat_msg_out(e) for e in events],
+        messages=[_hunt_chat_msg_out(e, reader) for e in events],
         pending=bool(pending_evs),
         progress_tools=progress,
     )
@@ -2222,7 +2362,7 @@ async def get_hunt_chat(request: Request, hunt_id: str) -> HuntChatThreadOut:
             # empty.
             return _hunt_chat_thread([])
         msgs = await hunt_svc.list_chat_messages(db, hunt_id)
-    return _hunt_chat_thread(msgs)
+    return _hunt_chat_thread(msgs, reader=await identify_caller(request))
 
 
 class HuntChatIn2(BaseModel):
@@ -2235,7 +2375,8 @@ class HuntChatIn2(BaseModel):
 async def post_hunt_chat(request: Request, hunt_id: str, body: HuntChatIn2) -> HuntChatThreadOut:
     """Ask a follow-up about a COMPLETED hunt. Writes the user turn + a pending
     assistant turn, spawns the background chat task, and returns the thread (poll
-    GET .../chat until !pending). Read-only — a hunt chat never acks/escalates.
+    GET .../chat until !pending). The turn itself writes nothing to the grid: a
+    change is a chat action card that the operator presses.
 
     On the public demo it neither writes nor spawns anything — see
     :func:`_demo_hunt_chat_thread`.
@@ -2243,6 +2384,11 @@ async def post_hunt_chat(request: Request, hunt_id: str, body: HuntChatIn2) -> H
     text = body.message.strip()
     if not text:
         raise HTTPException(status_code=400, detail={"reason": "empty_message"})
+    from soc_ai.webui.inproc import caller_of  # noqa: PLC0415 - the hunt chat POST only
+
+    # The caller travels to the turn as an argument: its chat actions read and
+    # propose with these credentials, and the user event names its author.
+    caller = await caller_of(request)
     async with request.app.state.db_sessionmaker() as db:
         hunt = await db.get(Hunt, hunt_id)
         if hunt is None:
@@ -2256,20 +2402,28 @@ async def post_hunt_chat(request: Request, hunt_id: str, body: HuntChatIn2) -> H
             # not validate differently. Before the busy check and the writes,
             # which are the two that cross demo visitors.
             return _demo_hunt_chat_thread(
-                text, hunt_console_manager.demo_chat_reply(request.app.state, hunt_id)
+                text, hunt_console_manager.demo_chat_reply(request.app.state, hunt_id, text)
             )
         existing = await hunt_svc.list_chat_messages(db, hunt_id)
         if any((e.payload or {}).get("status") == "pending" for e in existing):
             # A prior turn's assistant is still working — one in-flight turn at a
             # time, or a second POST orphans a duplicate pending row.
             raise HTTPException(status_code=409, detail={"reason": "chat_busy"})
-        await hunt_svc.add_chat_user_message(db, hunt_id, text)
+        # The author of the question goes in the payload of its event, in the
+        # same commit: a hunt thread is shared, and the gate of a chat action
+        # reads the earlier messages of the same author only.
+        asked = await hunt_svc.add_chat_user_message(db, hunt_id, text, author=caller.username)
         pending = await hunt_svc.create_pending_chat_assistant(db, hunt_id)
         msgs = await hunt_svc.list_chat_messages(db, hunt_id)
     hunt_console_manager.get_chat_manager(request.app.state).start(
-        request.app.state, hunt_id=hunt_id, assistant_event_id=pending.id
+        request.app.state,
+        hunt_id=hunt_id,
+        assistant_event_id=pending.id,
+        caller=caller,
+        app=request.app,
+        question_id=asked.id,
     )
-    return _hunt_chat_thread(msgs)
+    return _hunt_chat_thread(msgs, reader=caller.username)
 
 
 # ── Mutations ──────────────────────────────────────────────────────────────
@@ -2287,7 +2441,7 @@ class HuntStartIn(BaseModel):
 
 
 async def resolve_alert_for_hunt(
-    elastic: ElasticClient, settings: Settings, alert_id: str
+    elastic: ElasticClient, settings: Settings, alert_id: str, *, at: datetime | None = None
 ) -> tuple[bool, str | None]:
     """Resolve ``alert_id`` to ``(exists, rule_name)`` in one ES lookup.
 
@@ -2309,12 +2463,13 @@ async def resolve_alert_for_hunt(
     look" is not "not there" — and an unbounded caller holds Investigate, the
     most-clicked button in the product, for the ES client's whole retry budget
     (~90 s at shipped defaults) against an accepting-but-silent grid.
+
+    ``at`` is the event time that the store holds for the alert, from an
+    earlier run. The lookup searches a window around it
+    (:mod:`soc_ai.so_client.id_lookup`). A new alert has no time, and its
+    lookup searches every shard.
     """
-    lookup = await elastic.search(
-        settings.events_index_pattern,
-        {"ids": {"values": [alert_id]}},
-        size=1,
-    )
+    lookup = await id_lookup.find_ids(elastic, settings.events_index_pattern, [alert_id], times=at)
     if not lookup.hits:
         return False, None
     source = lookup.hits[0].get("_source", {})
@@ -2343,17 +2498,26 @@ async def start_hunt(
     """
     started_by = await identify_caller(request)
     # Demo mode (SOC_AI_DEMO): replay this alert's RECORDED run instead of a live
-    # one — no ES resolve, no LLM. An alert with no recording reports through the
-    # SAME 404 below (a recording-less alert IS an unknown alert to the demo), and
-    # the 409 duplicate-guard / 503 / response contract are shared unchanged.
+    # one — no ES resolve, no LLM. An alert with no recording gets the 403
+    # ``demo_mode`` of each other refused action: the Alerts page lists the alert,
+    # so the 404 below ("not on the grid") would be false. The 409 duplicate-guard
+    # / 503 / response contract are shared unchanged.
     demo_replay = None
     if settings.soc_ai_demo:
         demo_replay = find_replay(getattr(request.app.state, "demo_fixtures", None), body.alert_id)
-        exists, rule_name = demo_replay is not None, None
+        if demo_replay is None:
+            raise HTTPException(
+                status_code=403,
+                detail={"reason": "demo_mode", "hint": DEMO_NO_RECORDING_HINT},
+            )
+        exists, rule_name = True, None
     else:
         try:
+            known = await inv_svc.lookup_time(request.app.state.db_sessionmaker, body.alert_id)
             async with asyncio.timeout(settings.webui_grid_timeout_s):
-                exists, rule_name = await resolve_alert_for_hunt(elastic, settings, body.alert_id)
+                exists, rule_name = await resolve_alert_for_hunt(
+                    elastic, settings, body.alert_id, at=known
+                )
         except (TimeoutError, TransportError) as exc:
             # A down grid is a retryable 503, never the 404 below: telling the
             # analyst "alert not found — it may have aged out" when the sensor is
@@ -2811,7 +2975,7 @@ class PromoteFindingIn(BaseModel):
 async def promote_finding(
     request: Request,
     hunt_id: str,
-    ordinal: int,
+    ordinal: StoreInt,
     body: PromoteFindingIn | None = None,
     settings: Settings = Depends(get_settings_dep),
     elastic: ElasticClient = Depends(get_elastic),
@@ -3080,7 +3244,7 @@ async def create_hunt_schedule(request: Request, body: HuntScheduleIn) -> HuntSc
     dependencies=[Depends(require_admin_api)],
 )
 async def update_hunt_schedule(
-    request: Request, schedule_id: int, body: HuntSchedulePatch
+    request: Request, schedule_id: StoreInt, body: HuntSchedulePatch
 ) -> HuntScheduleOut:
     """Update a schedule's fields (admin). 404 if it doesn't exist."""
     async with request.app.state.db_sessionmaker() as db:
@@ -3103,7 +3267,7 @@ async def update_hunt_schedule(
     "/hunt-schedules/{schedule_id}",
     dependencies=[Depends(require_admin_api)],
 )
-async def delete_hunt_schedule(request: Request, schedule_id: int) -> dict[str, bool]:
+async def delete_hunt_schedule(request: Request, schedule_id: StoreInt) -> dict[str, bool]:
     """Delete a schedule (admin). 404 if it doesn't exist."""
     async with request.app.state.db_sessionmaker() as db:
         ok = await hs_svc.delete(db, schedule_id)
@@ -3440,7 +3604,7 @@ async def create_hunt_template(request: Request, body: HuntTemplateIn) -> HuntTe
     dependencies=[Depends(require_admin_api)],
 )
 async def update_hunt_template(
-    request: Request, template_id: int, body: HuntTemplatePatch
+    request: Request, template_id: StoreInt, body: HuntTemplatePatch
 ) -> HuntTemplateOut:
     """Update a template's fields (admin). 404 if it doesn't exist; 409 on a builtin.
 
@@ -3481,7 +3645,7 @@ async def update_hunt_template(
     "/hunt-templates/{template_id}",
     dependencies=[Depends(require_admin_api)],
 )
-async def delete_hunt_template(request: Request, template_id: int) -> dict[str, bool]:
+async def delete_hunt_template(request: Request, template_id: StoreInt) -> dict[str, bool]:
     """Delete a CUSTOM template (admin). 404 if none; 409 refusing a builtin.
 
     Builtin templates are code-owned (re-seeded on every startup) — deleting one
@@ -3559,6 +3723,10 @@ class LeadOut(BaseModel):
     formed_at: str | None
     updated_at: str | None
     entities: list[list[str]]
+    # The host name of each machine entity that the Hosts data names, keyed
+    # by the stored value. The row names the host with its address after it,
+    # as the lead page does (review 2 E3).
+    machine_names: dict[str, str] = {}
     kinds: list[str]
     # The same kinds in the analyst's words, in the same order. `kinds` stays
     # the identifier list the app filters on.
@@ -3656,6 +3824,10 @@ class LeadOut(BaseModel):
     # it. The detail route sends the findings and the decisions instead.
     verdict_to_decide: LeadPromotedFindingOut | None = None
     observations: list[LeadObservationOut]
+    # The archive state (migration 0080). Null for a lead that is not
+    # archived. The chat and the bulk verb ``restore`` put a lead back. The
+    # leads of the console have no Archived view yet.
+    archived: ArchiveStateOut | None = None
 
 
 class LeadRelatedOut(BaseModel):
@@ -3672,6 +3844,9 @@ class LeadRelatedOut(BaseModel):
 
     lead_id: int
     entities: list[list[str]]
+    # The host name of each machine entity, keyed by the stored value, as
+    # :class:`LeadOut` holds it. The panel named the address alone.
+    machine_names: dict[str, str] = {}
     reason: str
     formed_at: str | None = None
     status: str
@@ -3749,6 +3924,10 @@ class LeadDecisionOut(BaseModel):
     note: str | None = None
     hunt_id: str | None = None
     investigation_id: str | None = None
+    # True on both entries of an undone pair: the dismissal of a bulk press
+    # and the reopen of its Undo. No reader of the state, the wait time or
+    # the reason counts them (owner decision 2026-12-19).
+    undone: bool = False
 
 
 def _decision_at(value: Any) -> str | None:
@@ -3759,10 +3938,13 @@ def _decision_at(value: Any) -> str | None:
 
 
 def _decisions_out(lead: Any) -> list[LeadDecisionOut]:
-    from soc_ai.store.leads import decisions_of  # noqa: PLC0415 - lazy
+    """The whole history of the lead, with each entry of an undone pair marked."""
+    from soc_ai.store.leads import history_of, undone_pairs  # noqa: PLC0415 - lazy
 
+    history = history_of(lead)
+    pairs = undone_pairs(history)
     out: list[LeadDecisionOut] = []
-    for d in decisions_of(lead):
+    for at, d in enumerate(history):
         out.append(
             LeadDecisionOut(
                 action=str(d.get("action") or ""),
@@ -3774,6 +3956,7 @@ def _decisions_out(lead: Any) -> list[LeadDecisionOut]:
                 investigation_id=(
                     str(d["investigation_id"]) if d.get("investigation_id") else None
                 ),
+                undone=at in pairs,
             )
         )
     return out
@@ -4034,16 +4217,23 @@ def _where_lead_window(stmt: Any, since: datetime | None, until: datetime | None
     return stmt.where(or_(and_(*by_newest), and_(*by_close)))
 
 
-def _check_lead_window(
-    since: datetime | None, until: datetime | None
-) -> tuple[datetime | None, datetime | None]:
-    """The window bounds as the store keeps them, or a refusal with the fix."""
-    start, end = _naive_utc(since), _naive_utc(until)
-    if start is not None and end is not None and end < start:
-        raise api_error(
-            422, "bad_window", "The window ends before it starts. Check since and until."
-        )
-    return start, end
+def _where_lead_archived(stmt: Any, archived: ArchivedMode) -> Any:
+    """The archive rule of GET /leads, on any select over the lead table.
+
+    ``exclude`` (the default) keeps the live leads, ``only`` keeps the
+    archived leads (the Archived view) and ``include`` keeps both. The list,
+    the counts and the entity scan read this one rule, so a heading count and
+    the rows under it agree.
+    """
+    from soc_ai.store.models import Lead  # noqa: PLC0415 - lazy
+
+    cond = archived_cond(Lead, archived)
+    return stmt if cond is None else stmt.where(cond)
+
+
+# The window check moved to soc_ai.api.bounds.check_window, so every route
+# with since and until reads one rule. The name stays for the lead routes.
+_check_lead_window = check_window
 
 
 def _lead_names(entities: Any, key: str, host_keys: set[str]) -> bool:
@@ -4073,6 +4263,7 @@ async def _lead_ids_naming(
     auto_hunt: bool,
     since: datetime | None = None,
     until: datetime | None = None,
+    archived: ArchivedMode = "exclude",
 ) -> list[int]:
     """The ids of every lead under ``status`` that names ``entity``, newest first.
 
@@ -4091,7 +4282,7 @@ async def _lead_ids_naming(
         status,
         auto_hunt=auto_hunt,
     )
-    stmt = _where_lead_window(stmt, since, until)
+    stmt = _where_lead_archived(_where_lead_window(stmt, since, until), archived)
     rows = (await db.execute(stmt)).all()
     return [int(lead_id) for lead_id, entities in rows if _lead_names(entities, entity, host_keys)]
 
@@ -4120,8 +4311,9 @@ async def count_leads(
     request: Request,
     status: str = "open",
     entity: str | None = None,
-    since: datetime | None = None,
-    until: datetime | None = None,
+    since: StoreTime | None = None,
+    until: StoreTime | None = None,
+    archived: ArchivedMode = "exclude",
 ) -> LeadCountOut:
     """The true total for one ``status`` and ``entity`` filter of GET /leads.
 
@@ -4140,7 +4332,7 @@ async def count_leads(
     async with request.app.state.db_sessionmaker() as db:
         if key is not None:
             ids = await _lead_ids_naming(
-                db, key, status, auto_hunt=auto_hunt, since=start, until=end
+                db, key, status, auto_hunt=auto_hunt, since=start, until=end, archived=archived
             )
             total = len(ids)
             in_campaign = int(
@@ -4152,10 +4344,13 @@ async def count_leads(
                 or 0
             )
         else:
-            stmt = _where_lead_window(
-                _where_lead_status(select(func.count(Lead.id)), status, auto_hunt=auto_hunt),
-                start,
-                end,
+            stmt = _where_lead_archived(
+                _where_lead_window(
+                    _where_lead_status(select(func.count(Lead.id)), status, auto_hunt=auto_hunt),
+                    start,
+                    end,
+                ),
+                archived,
             )
             total = int((await db.scalar(stmt)) or 0)
             in_campaign = int(
@@ -4189,8 +4384,9 @@ class LeadCountsOut(BaseModel):
 async def count_leads_by_status(
     request: Request,
     entity: str | None = None,
-    since: datetime | None = None,
-    until: datetime | None = None,
+    since: StoreTime | None = None,
+    until: StoreTime | None = None,
+    archived: ArchivedMode = "exclude",
 ) -> LeadCountsOut:
     """GET /leads/count for every status, with one entity expansion and one scan.
 
@@ -4220,6 +4416,7 @@ async def count_leads_by_status(
                 *(func.coalesce(func.sum(flag), 0) for flag in (*in_status, *in_campaign))
             ).select_from(Lead)
             stmt = _where_lead_window(stmt.outerjoin(Hunt, Hunt.id == Lead.hunt_id), start, end)
+            stmt = _where_lead_archived(stmt, archived)
             sums = [int(value or 0) for value in (await db.execute(stmt)).one()]
             totals, campaigns = sums[: len(statuses)], sums[len(statuses) :]
         else:
@@ -4227,6 +4424,7 @@ async def count_leads_by_status(
             host_keys = {k.casefold() for k in keys} | {key.casefold()}
             stmt = select(Lead.entities_json, *in_status, *in_campaign).select_from(Lead)
             stmt = _where_lead_window(stmt.outerjoin(Hunt, Hunt.id == Lead.hunt_id), start, end)
+            stmt = _where_lead_archived(stmt, archived)
             for entities, *flags in (await db.execute(stmt)).all():
                 if not _lead_names(entities, key, host_keys):
                     continue
@@ -4255,10 +4453,11 @@ async def count_leads_by_status(
 async def list_leads(
     request: Request,
     status: str = "open",
-    limit: int = 50,
+    limit: StoreInt = 50,
     entity: str | None = None,
-    since: datetime | None = None,
-    until: datetime | None = None,
+    since: StoreTime | None = None,
+    until: StoreTime | None = None,
+    archived: ArchivedMode = "exclude",
 ) -> list[LeadOut]:
     """Leads, newest first, each with the observations that formed it.
 
@@ -4289,6 +4488,11 @@ async def list_leads(
     ``since`` and ``until`` keep the leads whose newest observation is in the
     window. The Hunts page sends its time filter for the tabs that hold
     history, and the tabs of open work read every age.
+
+    ``archived`` keeps the live leads (``exclude``, the default), the
+    archived leads (``only``, the Archived view) or both (``include``). An
+    archived lead returns to the list when soc-ai attaches a new observation
+    to it or an observation of the lead fires again.
     """
     from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
     from soc_ai.store.models import EntityObservation, Lead  # noqa: PLC0415 - lazy
@@ -4302,12 +4506,23 @@ async def list_leads(
         stmt = select(Lead).order_by(Lead.formed_at.desc(), Lead.id.desc()).limit(limit)
         if key is not None:
             ids = (
-                await _lead_ids_naming(db, key, status, auto_hunt=auto_hunt, since=start, until=end)
+                await _lead_ids_naming(
+                    db,
+                    key,
+                    status,
+                    auto_hunt=auto_hunt,
+                    since=start,
+                    until=end,
+                    archived=archived,
+                )
             )[:limit]
             stmt = stmt.where(Lead.id.in_(ids))
         else:
-            stmt = _where_lead_window(
-                _where_lead_status(stmt, status, auto_hunt=auto_hunt), start, end
+            stmt = _where_lead_archived(
+                _where_lead_window(
+                    _where_lead_status(stmt, status, auto_hunt=auto_hunt), start, end
+                ),
+                archived,
             )
         leads = (await db.scalars(stmt)).all()
         if not leads:
@@ -4355,6 +4570,15 @@ async def list_leads(
         # The leads of a campaign on the page: they wait on their campaign.
         campaigns = await leads_store.campaign_leads(db, [int(lead.id) for lead in leads])
         links = await campaign_svc.links_by_id(db, campaigns.values())
+        # The host names of the machine entities, one read for the page.
+        name_values = [
+            v for lead in leads for v in leads_store.lead_title_values(lead.entities_json)
+        ]
+        host_labels = (
+            await first_line_svc.labels_for_settings(db, name_values, request.app.state.settings)
+            if name_values
+            else {}
+        )
     by_lead: dict[int, list[EntityObservation]] = {}
     for o in obs_rows:
         by_lead.setdefault(int(o.lead_id or 0), []).append(o)
@@ -4369,6 +4593,7 @@ async def list_leads(
     return [
         LeadOut(
             id=lead.id,
+            machine_names=_machine_names(lead.entities_json, host_labels),
             hunt_count=tallies[lead.id][0],
             hunt_threat_count=tallies[lead.id][1],
             formed_from_backtest=leads_store.formed_from_backtest(lead),
@@ -4430,6 +4655,7 @@ async def list_leads(
                 )
                 for o in by_lead.get(lead.id, [])
             ],
+            archived=archive_out(lead),
         )
         for lead in leads
     ]
@@ -4901,8 +5127,19 @@ def _auto_hunt(request: Request) -> bool:
     return bool(getattr(request.app.state.settings, "lead_auto_hunt", False))
 
 
+def _machine_names(entities: Any, labels: Mapping[str, Any]) -> dict[str, str]:
+    """The host name of each machine entity of a lead, keyed by the stored value."""
+    from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
+
+    return {
+        value: str(label.name)
+        for value in leads_store.lead_title_values(entities)
+        if (label := labels.get(value)) is not None and label.name
+    }
+
+
 async def _lead_detail_from_db(
-    db: Any, lead: Any, lead_id: int, *, auto_hunt: bool = False
+    db: Any, lead: Any, lead_id: int, *, auto_hunt: bool = False, settings: Any = None
 ) -> LeadDetailOut:
     """The detail page for one lead: its timeline and the hunt attached to it."""
     from soc_ai.hunting.catalog_tiers import effective_catalog  # noqa: PLC0415 - lazy
@@ -4913,6 +5150,13 @@ async def _lead_detail_from_db(
     live = await _investigations_that_exist(db, [lead.investigation_id])
     cat = await effective_catalog(db)
     related = await leads_store.related_leads(db, lead)
+    # The host names of the related leads, one read for the panel.
+    related_values = [v for r in related for v in leads_store.lead_title_values(r.entities)]
+    related_labels = (
+        await first_line_svc.labels_for_settings(db, related_values, settings)
+        if related_values
+        else {}
+    )
     # One query for every related lead's hunt, never one per row.
     related_hunt_ids = [r.hunt_id for r in related if r.hunt_id]
     related_hunts: dict[str, Hunt] = {}
@@ -4950,6 +5194,7 @@ async def _lead_detail_from_db(
         analytics=set(cat.listed),
         related=related,
         related_hunts=related_hunts,
+        related_labels=related_labels,
         auto_hunt=auto_hunt,
         hold_reason=await derived_hold_reason(db, lead),
         lead_hunts=[_lead_hunt_out(h, steps.get(h.id, 0), verdicts.get(h.id)) for h in on_lead],
@@ -5011,6 +5256,7 @@ def _lead_detail(
     analytics: set[str] | None = None,
     related: Sequence[Any] | None = None,
     related_hunts: dict[str, Hunt] | None = None,
+    related_labels: Mapping[str, Any] | None = None,
     auto_hunt: bool = False,
     hold_reason: str | None = None,
     lead_hunts: Sequence[LeadHuntOut] | None = None,
@@ -5116,6 +5362,7 @@ def _lead_detail(
             LeadRelatedOut(
                 lead_id=int(r.lead_id),
                 entities=[list(e) for e in (r.entities or [])],
+                machine_names=_machine_names(r.entities, related_labels or {}),
                 reason=r.reason,
                 formed_at=_iso(r.formed_at),
                 status=r.status,
@@ -5126,6 +5373,7 @@ def _lead_detail(
     hold = hold_reason if hold_reason is not None else hold_reason_of(lead)
     return LeadDetailOut(
         id=lead.id,
+        archived=archive_out(lead),
         hunt_status=hunt_status,
         hunt_outcome_label=hunt_outcome_label,
         hunt_outcome=_lead_hunt_outcome(hunt, hunt_verdicts),
@@ -5174,7 +5422,7 @@ def _lead_detail(
 
 
 @router.get("/hunts/leads/{lead_id}", response_model=LeadDetailOut)
-async def get_lead(request: Request, lead_id: int) -> LeadDetailOut:
+async def get_lead(request: Request, lead_id: StoreInt) -> LeadDetailOut:
     """One lead with its timeline and its live weight."""
     from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
 
@@ -5182,8 +5430,12 @@ async def get_lead(request: Request, lead_id: int) -> LeadDetailOut:
         lead = await leads_store.get(db, lead_id)
         if lead is None:
             raise _lead_not_found(lead_id)
-        out = await _lead_detail_from_db(db, lead, lead_id, auto_hunt=_auto_hunt(request))
-    out.related_activity = await related_svc.for_lead(request.app.state.db_sessionmaker, lead_id)
+        out = await _lead_detail_from_db(
+            db, lead, lead_id, auto_hunt=_auto_hunt(request), settings=request.app.state.settings
+        )
+    out.related_activity = await related_svc.for_lead(
+        request.app.state.db_sessionmaker, lead_id, request.app.state.settings
+    )
     return out
 
 
@@ -5210,7 +5462,7 @@ def _lead_is_closed(lead: Any, verb: str) -> HTTPException:
 
 
 @router.post("/hunts/leads/{lead_id}/dismiss", response_model=LeadDetailOut)
-async def dismiss_lead(request: Request, lead_id: int, body: LeadDismissIn) -> LeadDetailOut:
+async def dismiss_lead(request: Request, lead_id: StoreInt, body: LeadDismissIn) -> LeadDetailOut:
     """Close the lead with a reason. The reason is required.
 
     A second dismissal answers 200 and changes nothing. The analyst clicked a
@@ -5225,7 +5477,13 @@ async def dismiss_lead(request: Request, lead_id: int, body: LeadDismissIn) -> L
         if existing is not None and existing.status == "dismissed":
             # The same read as the detail route, so the second click answers
             # with the same body as the first.
-            return await _lead_detail_from_db(db, existing, lead_id, auto_hunt=_auto_hunt(request))
+            return await _lead_detail_from_db(
+                db,
+                existing,
+                lead_id,
+                auto_hunt=_auto_hunt(request),
+                settings=request.app.state.settings,
+            )
         try:
             await leads_store.dismiss(db, lead_id, reason=body.reason, note=body.note, by=by)
         except ValueError as exc:
@@ -5238,12 +5496,14 @@ async def dismiss_lead(request: Request, lead_id: int, body: LeadDismissIn) -> L
         except LookupError as exc:
             raise _lead_not_found(lead_id) from exc
         lead = await leads_store.get(db, lead_id)
-        return await _lead_detail_from_db(db, lead, lead_id, auto_hunt=_auto_hunt(request))
+        return await _lead_detail_from_db(
+            db, lead, lead_id, auto_hunt=_auto_hunt(request), settings=request.app.state.settings
+        )
 
 
 @router.post("/hunts/leads/{lead_id}/hunt")
 async def hunt_lead(
-    request: Request, lead_id: int, settings: Settings = Depends(get_settings_dep)
+    request: Request, lead_id: StoreInt, settings: Settings = Depends(get_settings_dep)
 ) -> dict[str, str]:
     """Start a hunt from the lead.
 
@@ -5275,7 +5535,7 @@ async def hunt_lead(
 @router.post("/hunts/leads/{lead_id}/promote")
 async def promote_lead(
     request: Request,
-    lead_id: int,
+    lead_id: StoreInt,
     settings: Settings = Depends(get_settings_dep),
     elastic: ElasticClient = Depends(get_elastic),
 ) -> dict[str, str]:
@@ -5348,12 +5608,15 @@ async def promote_lead(
         for e in (lead.entities_json or [])
         if isinstance(e, (list, tuple)) and len(e) == 2
     ]
+    # The title names the host with its address (review 2 E3).
+    async with request.app.state.db_sessionmaker() as db:
+        lead_title = (await leads_store.lead_titles(db, [lead], settings)).get(int(lead.id))
     inv_id = await _start_promotion(
         request,
         settings=settings,
         elastic=elastic,
         started_by=started_by,
-        title=f"Lead {lead_id} on {', '.join(hosts) or 'an entity'}",
+        title=lead_title or f"Lead {lead_id} on {', '.join(hosts) or 'an entity'}",
         detail=" ".join((o.summary or "") for o in rows[:6]),
         hosts=hosts,
         citations=subject.document_ids,
@@ -5375,7 +5638,7 @@ async def promote_lead(
 
 
 @router.post("/hunts/leads/{lead_id}/reopen", response_model=LeadDetailOut)
-async def reopen_lead(request: Request, lead_id: int) -> LeadDetailOut:
+async def reopen_lead(request: Request, lead_id: StoreInt) -> LeadDetailOut:
     """Put a closed lead back to open. The dismissal moves to the history.
 
     A dismissal is reversible. The reason, the note, the hand and the time of
@@ -5390,7 +5653,9 @@ async def reopen_lead(request: Request, lead_id: int) -> LeadDetailOut:
             lead = await leads_store.reopen(db, lead_id, by)
         except LookupError as exc:
             raise _lead_not_found(lead_id) from exc
-        return await _lead_detail_from_db(db, lead, lead_id, auto_hunt=_auto_hunt(request))
+        return await _lead_detail_from_db(
+            db, lead, lead_id, auto_hunt=_auto_hunt(request), settings=request.app.state.settings
+        )
 
 
 class ObservationDismissOut(BaseModel):
@@ -5405,7 +5670,7 @@ class ObservationDismissOut(BaseModel):
 
 @router.post("/hunts/observations/{observation_id}/benign", response_model=ObservationDismissOut)
 async def mark_observation_benign(
-    request: Request, observation_id: int, body: LeadDismissIn
+    request: Request, observation_id: StoreInt, body: LeadDismissIn
 ) -> ObservationDismissOut:
     """Mark one observation benign, with a reason from the dismissal list.
 
@@ -5471,7 +5736,7 @@ async def _finding_investigation(db: Any, lead: Any, investigation_id: str) -> A
 
 @router.post("/hunts/leads/{lead_id}/close-promoted", response_model=LeadDetailOut)
 async def close_lead_as_promoted(
-    request: Request, lead_id: int, body: LeadInvestigationIn
+    request: Request, lead_id: StoreInt, body: LeadInvestigationIn
 ) -> LeadDetailOut:
     """Close the lead as promoted on the verdict of a promoted hunt finding.
 
@@ -5490,7 +5755,13 @@ async def close_lead_as_promoted(
         if lead is None:
             raise _lead_not_found(lead_id)
         if lead.status == "promoted" and lead.investigation_id == body.investigation_id:
-            return await _lead_detail_from_db(db, lead, lead_id, auto_hunt=_auto_hunt(request))
+            return await _lead_detail_from_db(
+                db,
+                lead,
+                lead_id,
+                auto_hunt=_auto_hunt(request),
+                settings=request.app.state.settings,
+            )
         if lead.status in leads_store.CLOSED_STATUSES:
             raise _lead_is_closed(lead, "close")
         await _finding_investigation(db, lead, body.investigation_id)
@@ -5505,12 +5776,14 @@ async def close_lead_as_promoted(
         except ValueError as exc:
             raise _lead_is_closed(await leads_store.get(db, lead_id), "close") from exc
         lead = await leads_store.get(db, lead_id)
-        return await _lead_detail_from_db(db, lead, lead_id, auto_hunt=_auto_hunt(request))
+        return await _lead_detail_from_db(
+            db, lead, lead_id, auto_hunt=_auto_hunt(request), settings=request.app.state.settings
+        )
 
 
 @router.post("/hunts/leads/{lead_id}/keep-open", response_model=LeadDetailOut)
 async def keep_lead_open(
-    request: Request, lead_id: int, body: LeadInvestigationIn
+    request: Request, lead_id: StoreInt, body: LeadInvestigationIn
 ) -> LeadDetailOut:
     """Keep the lead open over the verdict of a promoted hunt finding.
 
@@ -5534,7 +5807,9 @@ async def keep_lead_open(
         lead = await leads_store.keep_open(
             db, lead_id, investigation_id=body.investigation_id, by=by
         )
-        return await _lead_detail_from_db(db, lead, lead_id, auto_hunt=_auto_hunt(request))
+        return await _lead_detail_from_db(
+            db, lead, lead_id, auto_hunt=_auto_hunt(request), settings=request.app.state.settings
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -5706,7 +5981,7 @@ async def lead_quality(db: Any, *, weeks: int = 4, now: datetime | None = None) 
 
 
 @router.get("/leads/quality", response_model=LeadQualityOut)
-async def get_lead_quality(request: Request, weeks: int = 4) -> LeadQualityOut:
+async def get_lead_quality(request: Request, weeks: StoreInt = 4) -> LeadQualityOut:
     """The lead rule and what it produced, for the Analytics tab and the CLI.
 
     The block states the rule and the noise floor beside the numbers. A

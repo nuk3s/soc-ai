@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import logging
 import math
+from contextlib import ExitStack
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from soc_ai.api.webui._admin_audit import (
+    ACCOUNTS_AUDIT_SESSION,
+    ANONYMOUS,
+    write_admin_record,
+)
 from soc_ai.api.webui._shared import (
     _request_is_https,
     client_ip,
@@ -60,6 +66,28 @@ def _failed_hint(throttle: auth_svc.LoginThrottle, ip: str, username: str, locke
     return base
 
 
+async def _record_lock(
+    request: Request, throttle: auth_svc.LoginThrottle, username: str, ip: str, scope: str
+) -> None:
+    """One audit record for a lock that this failure engaged. Fails open.
+
+    The record names the username that was tried and the address. It never
+    holds the password that was tried.
+    """
+    await write_admin_record(
+        request,
+        ACCOUNTS_AUDIT_SESSION,
+        "sign_in_locked",
+        {
+            "username": username,
+            "address": ip,
+            "scope": scope,
+            "cooldown_s": int(throttle.cooldown_s),
+        },
+        actor=ANONYMOUS,
+    )
+
+
 class LoginIn(BaseModel):
     # Bounded so an unauthenticated caller can't force this pre-auth endpoint
     # to buffer/process an arbitrarily large credential string; mirrors the
@@ -74,35 +102,60 @@ async def api_login(body: LoginIn, request: Request) -> JSONResponse:
 
     A per-(client IP, username) sliding-window throttle locks out further
     attempts after repeated failures to blunt online password brute-forcing.
+    Both throttle slots are reserved before the bcrypt await, so a burst of
+    concurrent requests gets at most the limit of password checks per key.
     """
     settings = request.app.state.settings
     caller_ip = client_ip(request, settings)
     throttle = auth_svc.login_throttle
     ip_throttle = auth_svc.login_ip_throttle  # per-IP across all usernames (spray)
-    user_locked = throttle.is_locked(caller_ip, body.username)
-    ip_locked = ip_throttle.is_locked(caller_ip, "")
-    if user_locked or ip_locked:
-        _LOGGER.warning(
-            "login locked out for user=%r from ip=%s (too many failed attempts)",
-            body.username,
-            caller_ip,
-        )
-        if user_locked:
-            raise _locked_response(
-                throttle.retry_after(caller_ip, body.username), "for this username"
+    with ExitStack() as held:
+        try:
+            # The username slot first, so its 429 wins when both keys refuse.
+            # When the address slot refuses, the stack gives the username slot
+            # back as the 429 leaves this block.
+            user_slot = held.enter_context(throttle.attempt(caller_ip, body.username))
+            ip_slot = held.enter_context(ip_throttle.attempt(caller_ip, ""))
+        except auth_svc.ThrottleRefusedError as refused:
+            _LOGGER.warning(
+                "login locked out for user=%r from ip=%s (too many failed attempts)",
+                body.username,
+                caller_ip,
             )
-        raise _locked_response(ip_throttle.retry_after(caller_ip, ""), "from this address")
-    async with request.app.state.db_sessionmaker() as db:
-        user = await auth_svc.authenticate(db, body.username, body.password)
+            scope = "for this username" if refused.throttle is throttle else "from this address"
+            raise _locked_response(refused.retry_after, scope) from None
+        async with request.app.state.db_sessionmaker() as db:
+            user = await auth_svc.authenticate(db, body.username, body.password)
+            if user is not None:
+                user_slot.succeeded()
+                # Also FULLY drain the per-IP spray bucket. That bucket aggregates every
+                # failure from this apparent source across all usernames — behind one NAT
+                # egress (or with proxy_trusted_ips unset behind a reverse proxy, which
+                # collapses every client to the proxy's socket IP) that is a whole SOC's
+                # worth of teammates' typos, and without the drain it only ever grows
+                # until a VALID credential is refused 429 for the cooldown. A successful
+                # login is proof this source is a legitimate egress, so a full clear (not
+                # a decrement) is right: a decrement still locks the shared IP whenever
+                # typos merely outpace logins inside one window, while the spray defence
+                # loses nothing — the per-(ip,username) throttle above independently caps
+                # guessing per account, and a source that only ever fails (a real spray
+                # bot) never reaches this line to clear anything.
+                ip_slot.succeeded()
+                raw = await auth_svc.create_session(db, user, settings.session_ttl_hours)
         if user is None:
-            locked = throttle.record_failure(caller_ip, body.username)
-            ip_throttle.record_failure(caller_ip, "")  # count toward the per-IP spray limit
+            # Settled after the store session closes, so the audit write
+            # below holds no database session open.
+            locked = user_slot.failed()
+            ip_locked = ip_slot.failed()  # count toward the per-IP spray limit
             if locked:
                 _LOGGER.warning(
                     "login throttle engaged for user=%r from ip=%s after repeated failures",
                     body.username,
                     caller_ip,
                 )
+                await _record_lock(request, throttle, body.username, caller_ip, "username")
+            if ip_locked:
+                await _record_lock(request, ip_throttle, body.username, caller_ip, "address")
             raise HTTPException(
                 status_code=401,
                 detail={
@@ -110,21 +163,6 @@ async def api_login(body: LoginIn, request: Request) -> JSONResponse:
                     "hint": _failed_hint(throttle, caller_ip, body.username, locked),
                 },
             )
-        throttle.clear(caller_ip, body.username)
-        # Also FULLY drain the per-IP spray bucket. That bucket aggregates every
-        # failure from this apparent source across all usernames — behind one NAT
-        # egress (or with proxy_trusted_ips unset behind a reverse proxy, which
-        # collapses every client to the proxy's socket IP) that is a whole SOC's
-        # worth of teammates' typos, and without the drain it only ever grows
-        # until a VALID credential is refused 429 for the cooldown. A successful
-        # login is proof this source is a legitimate egress, so a full clear (not
-        # a decrement) is right: a decrement still locks the shared IP whenever
-        # typos merely outpace logins inside one window, while the spray defence
-        # loses nothing — the per-(ip,username) throttle above independently caps
-        # guessing per account, and a source that only ever fails (a real spray
-        # bot) never reaches this line to clear anything.
-        ip_throttle.clear(caller_ip, "")
-        raw = await auth_svc.create_session(db, user, settings.session_ttl_hours)
     resp = JSONResponse({"ok": True, "username": user.username, "role": user.role})
     resp.set_cookie(
         auth_svc.SESSION_COOKIE,

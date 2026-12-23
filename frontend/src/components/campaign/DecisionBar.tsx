@@ -51,6 +51,8 @@ import { demoBlocked, useDemo } from '../../lib/demo';
 import { Button } from '../ui/Button';
 import { DataToken } from '../ui/Chip';
 import { SinceDecisionLines } from './SinceDecision';
+import { TimeText } from '../TimeText';
+import { PressError } from '../PressError';
 
 /** The indent of the lines under the state line: the icon and its gap. */
 const INDENT = 'pl-[27px]';
@@ -153,7 +155,7 @@ export function DecisionBar({
         <div className="flex items-start gap-3">
           <Clock size={15} aria-hidden className="mt-0.5 flex-none text-warn" />
           <span data-testid="campaign-decision-state" className="min-w-0 break-words text-body text-text">
-            {waitsSentence(waitStartsAtReopen(c) ? null : c.waitsSince)}
+            <TimeText text={waitsSentence(waitStartsAtReopen(c) ? null : c.waitsSince)} />
           </span>
         </div>
         {/* The case that Security Onion holds stands above the buttons
@@ -250,10 +252,12 @@ export function DecisionBar({
   return (
     <div data-testid="campaign-decision" data-state={state} className="mt-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <Icon size={15} aria-hidden className="flex-none text-dim" />
-        <span data-testid="campaign-decision-state" className="min-w-0 flex-[1_1_20rem] break-words text-body text-text-2">
-          {onCase ? caseOpenSentence(soCase, decision) : decisionSentence(decision)}
-        </span>
+        <div className="flex min-w-0 flex-[1_1_20rem] items-start gap-3">
+          <Icon size={15} aria-hidden className="mt-0.5 flex-none text-dim" />
+          <span data-testid="campaign-decision-state" className="min-w-0 flex-1 break-words text-body text-text-2">
+            <TimeText text={onCase ? caseOpenSentence(soCase, decision) : decisionSentence(decision)} />
+          </span>
+        </div>
         {soCase?.url && (
           <a
             data-testid="campaign-case-link"
@@ -336,9 +340,7 @@ export function DecisionBar({
         </div>
       )}
       {error && (
-        <div role="alert" className={`mt-1.5 ${INDENT} text-body text-danger`}>
-          {error}
-        </div>
+        <PressError alert text={error} className={`mt-1.5 ${INDENT} text-body text-danger`} />
       )}
     </div>
   );
@@ -447,9 +449,7 @@ export function AcknowledgeRest({
         )}
       </Button>
       {error && (
-        <div role="alert" className="mt-1.5 text-body text-danger">
-          {error}
-        </div>
+        <PressError alert text={error} className="mt-1.5 text-body text-danger" />
       )}
     </div>
   );
@@ -500,30 +500,37 @@ function AuthorizedBar({
   return (
     <div data-testid="campaign-decision" data-state="authorized" className="mt-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <ShieldCheck size={15} aria-hidden className="flex-none text-text-2" />
-        <span data-testid="campaign-decision-state" className="min-w-0 flex-[1_1_20rem] break-words text-body text-text-2">
-          {authorizedSentence(a, c.decision)}
-        </span>
-        {inForce && !confirming && (
-          <Button
-            data-testid="campaign-revoke"
-            onClick={() => {
-              setError(null);
-              setConfirming(true);
-            }}
-          >
-            {REVOKE_ACTION}
-          </Button>
-        )}
-      </div>
-      <div className={`mt-1 flex flex-col gap-0.5 ${INDENT} text-body text-dim`}>
-        <span data-testid="campaign-decision-inside" className="break-words">
-          {`${insideWords(a.inside)}.`}
-        </span>
-        {noteText && (
-          <span data-testid="campaign-decision-note" className="break-words">
-            {noteText}
+        <div className="flex min-w-0 flex-[1_1_20rem] items-start gap-3">
+          <ShieldCheck size={15} aria-hidden className="mt-0.5 flex-none text-text-2" />
+          <span data-testid="campaign-decision-state" className="min-w-0 flex-1 break-words text-body text-text-2">
+            <TimeText text={authorizedSentence(a, c.decision)} />
           </span>
+        </div>
+        {/* On a narrow page the details follow the sentence and Revoke is
+            last, in line with the text. With room, Revoke is beside the
+            sentence. */}
+        <div className={`order-1 -mt-1 flex basis-full flex-col gap-0.5 sm:order-2 ${INDENT} text-body text-dim`}>
+          <span data-testid="campaign-decision-inside" className="break-words">
+            {`${insideWords(a.inside)}.`}
+          </span>
+          {noteText && (
+            <span data-testid="campaign-decision-note" className="break-words">
+              {noteText}
+            </span>
+          )}
+        </div>
+        {inForce && !confirming && (
+          <div className={`order-2 sm:order-1 ${INDENT} sm:pl-0`}>
+            <Button
+              data-testid="campaign-revoke"
+              onClick={() => {
+                setError(null);
+                setConfirming(true);
+              }}
+            >
+              {REVOKE_ACTION}
+            </Button>
+          </div>
         )}
       </div>
       {confirming && (
@@ -564,9 +571,7 @@ function AuthorizedBar({
         </div>
       )}
       {error && (
-        <div role="alert" className={`mt-1.5 ${INDENT} text-body text-danger`}>
-          {error}
-        </div>
+        <PressError alert text={error} className={`mt-1.5 ${INDENT} text-body text-danger`} />
       )}
     </div>
   );
@@ -609,10 +614,12 @@ function PendingCaseBar({
   return (
     <div data-testid="campaign-decision" data-state="case_pending">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <HelpCircle size={15} aria-hidden className="flex-none text-text-2" />
-        <span data-testid="campaign-decision-state" className="min-w-0 flex-[1_1_20rem] break-words text-body text-text">
-          {CASE_PENDING}
-        </span>
+        <div className="flex min-w-0 flex-[1_1_20rem] items-start gap-3">
+          <HelpCircle size={15} aria-hidden className="mt-0.5 flex-none text-text-2" />
+          <span data-testid="campaign-decision-state" className="min-w-0 flex-1 break-words text-body text-text">
+            {CASE_PENDING}
+          </span>
+        </div>
         {!confirming && (
           <Button
             data-testid="campaign-case-retry"
@@ -626,7 +633,7 @@ function PendingCaseBar({
         )}
       </div>
       <div className={`mt-1 flex flex-col gap-0.5 ${INDENT} text-body text-dim`}>
-        {since && <span className="break-words">{since}</span>}
+        {since && <span className="break-words"><TimeText text={since} /></span>}
         <span className="break-words">{CASE_PENDING_DETAIL}</span>
       </div>
       {confirming && (
@@ -650,9 +657,7 @@ function PendingCaseBar({
         </div>
       )}
       {error && (
-        <div role="alert" className={`mt-1.5 ${INDENT} text-body text-danger`}>
-          {error}
-        </div>
+        <PressError alert text={error} className={`mt-1.5 ${INDENT} text-body text-danger`} />
       )}
     </div>
   );

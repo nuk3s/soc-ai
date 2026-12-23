@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getAbout, getAlerts, getCampaigns, getConfig, getHealth, getInvestigations, getLeads, listMachines, searchEntityIndex, signOut } from '../lib/api';
 import type { CampaignRow, Lead } from '../lib/api';
+import { adminRead } from '../lib/adminRead';
 import { releaseNotesUrl } from '../lib/docsSite';
 import { buildConfigLayout, keyToSectionId } from '../lib/configLayout';
 import type { ConfigParent } from '../lib/configLayout';
@@ -203,6 +204,19 @@ function bulkCountLine(check: BulkCheck): string {
   return check.countFailed ? 'soc-ai could not count the alert groups.' : 'Counting the alert groups.';
 }
 
+/** One key for each row of the palette: the group, the label and the
+ *  detail, and a count for a repeat. The selection and the held order read
+ *  it. */
+export function commandKeys(rows: readonly Pick<Command, 'group' | 'label' | 'detail'>[]): string[] {
+  const seen = new Map<string, number>();
+  return rows.map((c) => {
+    const base = `${c.group}:${c.label}:${c.detail ?? ''}`;
+    const n = seen.get(base) ?? 0;
+    seen.set(base, n + 1);
+    return n ? `${base}#${n}` : base;
+  });
+}
+
 // Focusable descendants for the Tab focus-trap while the palette is open.
 const FOCUSABLE =
   'a[href],button:not([disabled]),textarea:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])';
@@ -215,6 +229,7 @@ export function CommandPalette() {
     togglePalette,
     collapsed,
     toggleNav,
+    drawer,
     pushModal,
     popModal,
     openShortcuts,
@@ -224,7 +239,10 @@ export function CommandPalette() {
   const signedOut = isSignedOut(useSession().me);
   const navigate = useNavigate();
   const [q, setQ] = useState('');
-  const [idx, setIdx] = useState(0);
+  // The selected row, by its key. An index did not follow its row: a late
+  // host answer pushed the campaign under a fixed index 0, so a quick Enter
+  // opened the host (review 2, finding 14, A4). Null is the first row.
+  const [selKey, setSelKey] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   // The confirm step of the bulk sweep. The entry started a sweep at once,
@@ -297,7 +315,8 @@ export function CommandPalette() {
       },
       {
         group: 'Action',
-        label: (collapsed ? 'Expand' : 'Collapse') + ' sidebar',
+        // In drawer mode the entry opens the drawer of the sidebar.
+        label: drawer ? 'Open the menu' : (collapsed ? 'Expand' : 'Collapse') + ' sidebar',
         icon: <ChevronsLeft size={15} />,
         run: () => {
           closePalette();
@@ -333,7 +352,7 @@ export function CommandPalette() {
           ] satisfies Command[])),
     ];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [collapsed, navigate, closePalette, toggleNav, signedOut, openShortcuts, version]);
+  }, [collapsed, drawer, navigate, closePalette, toggleNav, signedOut, openShortcuts, version]);
 
   // Entity corpus for the search half of "Search or jump to": fetched once per
   // palette open (fail-soft — a fetch error just means command-only results).
@@ -403,7 +422,7 @@ export function CommandPalette() {
   const hostRows = rowsFor(hostResult, q);
   const indexHits = rowsFor(indexResult, q);
 
-  const filtered = useMemo(() => {
+  const ranked = useMemo(() => {
     const query = q.toLowerCase();
     const base = query
       ? commands.filter(
@@ -491,12 +510,44 @@ export function CommandPalette() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q, commands, hostResult, indexResult, invs, groups, layout, rules, campaigns, leads]);
 
+  // Hold the order once shown. The host and index answers land after the
+  // debounce, up to a second after the rows of the campaigns and the leads.
+  // They went above those rows, so the selected row moved and a quick Enter
+  // opened the host (review 2, finding 14, A4). While the query stays the
+  // same, each row on screen keeps its place. A new query ranks the whole
+  // list again, and a host then ranks above the other records.
+  //
+  // A late row went under the selected row, so each row below the selection
+  // moved down. The analyst aimed the pointer at the second row, the host
+  // answer landed first, and the click opened the host (final review F14,
+  // walker D4). So each row on screen keeps its place, and a late row goes
+  // under the last row on screen, in the order of its rank.
+  const heldOrder = useRef<{ q: string; keys: string[] }>({ q: '', keys: [] });
+  const { filtered, keys } = useMemo(() => {
+    const rankedKeys = commandKeys(ranked);
+    const held = heldOrder.current;
+    let order = ranked.map((_, i) => i);
+    if (held.q === q && held.keys.length > 0) {
+      const at = new Map(rankedKeys.map((k, i) => [k, i]));
+      const shown = held.keys.map((k) => at.get(k)).filter((i): i is number => i !== undefined);
+      const heldSet = new Set(held.keys);
+      order = [...shown, ...order.filter((i) => !heldSet.has(rankedKeys[i]))];
+    }
+    return { filtered: order.map((i) => ranked[i]), keys: order.map((i) => rankedKeys[i]) };
+  }, [ranked, q]);
+  // The index of the selected row. A row that left the list gives the first.
+  const found = selKey === null ? -1 : keys.indexOf(selKey);
+  const idx = found < 0 ? 0 : found;
+  // The order on screen. The next memo of this query keeps it.
+  heldOrder.current = { q, keys };
+  const setIdx = (i: number) => setSelKey(keys[i] ?? null);
+
   // reset query + selection on open; focus the input; refresh the entity corpus;
   // count into the shared modal stack and restore focus to the opener on close.
   useEffect(() => {
     if (!paletteOpen) return;
     setQ('');
-    setIdx(0);
+    setSelKey(null);
     setBulk(null);
     getInvestigations().then(setInvs).catch(() => {});
     getAlerts({ range: '7d' }).then((q) => setGroups(q.groups)).catch(() => {});
@@ -515,7 +566,9 @@ export function CommandPalette() {
     }
     if (!configRequested.current) {
       configRequested.current = true;
-      getConfig()
+      // An admin read: the demo and an analyst got 403 on each first open
+      // (final review F14, walker D3).
+      adminRead(getConfig)
         .then((c) => setLayout(buildConfigLayout(c.groups)))
         .catch(() => {});
     }
@@ -617,16 +670,12 @@ export function CommandPalette() {
           return;
         } else if (e.key === 'ArrowDown') {
           e.preventDefault();
-          setIdx((i) => {
-            const n = filtered.length;
-            return n ? (i + 1) % n : 0;
-          });
+          const n = filtered.length;
+          setIdx(n ? (idx + 1) % n : 0);
         } else if (e.key === 'ArrowUp') {
           e.preventDefault();
-          setIdx((i) => {
-            const n = filtered.length;
-            return n ? (i - 1 + n) % n : 0;
-          });
+          const n = filtered.length;
+          setIdx(n ? (idx - 1 + n) % n : 0);
         } else if (e.key === 'Enter') {
           e.preventDefault();
           filtered[idx]?.run();
@@ -642,7 +691,8 @@ export function CommandPalette() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [paletteOpen, filtered, idx, togglePalette, openPalette, closePalette, bulkOpen]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paletteOpen, filtered, idx, keys, togglePalette, openPalette, closePalette, bulkOpen]);
 
   if (!paletteOpen) return null;
 
@@ -708,7 +758,7 @@ export function CommandPalette() {
             value={q}
             onChange={(e) => {
               setQ(e.target.value);
-              setIdx(0);
+              setSelKey(null);
             }}
             placeholder="Search commands, screens, hosts"
             className="flex-1 border-none bg-transparent text-lead text-text outline-none"
@@ -722,15 +772,23 @@ export function CommandPalette() {
         </div>
         {/* The list grows to 60 percent of the window height. Two hunt
             results filled a list of 344 px (walk 3, 2026-12-06, shell-x15). */}
-        <div className="max-h-[60vh] min-h-0 flex-1 overflow-y-auto p-1.5" role="listbox" id="palette-listbox" aria-label="Results">
+        <div
+          className="max-h-[60vh] min-h-0 flex-1 overflow-y-auto p-1.5"
+          role="listbox"
+          id="palette-listbox"
+          aria-label="Results"
+        >
           {filtered.map((c, i) => (
             <button
-              key={`${c.group}:${c.label}:${c.detail ?? ''}:${i}`}
+              key={keys[i]}
               id={`palette-opt-${i}`}
               role="option"
               aria-selected={i === idx}
+              data-key={keys[i]}
               onClick={c.run}
-              onMouseMove={() => setIdx(i)}
+              // The key of the row under the pointer, read from the row. An
+              // index of an older render can name another row.
+              onMouseMove={(e) => setSelKey(e.currentTarget.dataset.key ?? null)}
               className="relative flex w-full items-center gap-3 rounded-control px-3 py-2 text-left"
               style={{ background: i === idx ? 'rgb(var(--surface-3))' : 'transparent' }}
             >

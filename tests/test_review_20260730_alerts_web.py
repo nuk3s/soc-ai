@@ -139,7 +139,7 @@ def test_ack_group_reports_capped_when_group_exceeds_cap(client: TestClient) -> 
             "soc_ai.api.webui_api.aq.count_group_events",
             AsyncMock(return_value=aq.MAX_EVENTS),
         ),
-        patch("soc_ai.api.webui.routes_alert_actions.execute_write_tool", fake_write),
+        patch("soc_ai.tools.write_exec.execute_write_tool", fake_write),
     ):
         resp = client.post(
             "/api/v1/alerts/ack-group", json={"rule_name": "NOISY RULE", "range": "24h"}

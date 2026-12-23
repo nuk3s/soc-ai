@@ -31,6 +31,9 @@ const proposal = (verdict: 'true_positive' | 'false_positive'): ChatMessage =>
     token: 't',
     validation: 'pass',
     applied: false,
+    // The key of the read of the warning: Apply needs it (round 2, item 11).
+    verdictState: 'k1',
+    warning: [],
     proposal: { verdict, confidence: 0.8, rationale: 'The PCAP shows exfiltration.', citations: [] },
   }) as unknown as ChatMessage;
 
@@ -172,7 +175,7 @@ describe('the investigation scope', () => {
     await act(async () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Apply verdict' }));
     });
-    expect(resolveInvestigation).toHaveBeenCalledWith('INV-1', 7, 't');
+    expect(resolveInvestigation).toHaveBeenCalledWith('INV-1', 7, 't', 'k1');
     await waitFor(() => expect(applied).toHaveBeenCalled());
   });
 

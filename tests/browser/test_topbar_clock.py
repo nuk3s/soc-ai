@@ -91,10 +91,15 @@ def _get(base: str, path: str) -> Any:
 
 
 def _large_count(route: Route) -> None:
-    """The real needs-you answer with 9999 decisions, a floor."""
+    """The real needs-you answer with 9999 decisions, a floor.
+
+    The badge states the threat decisions (bulk plan, decision 41), so the
+    answer holds 9999 of them too. The leads are a threat part.
+    """
     response = route.fetch()
     body = response.json()
     body["decisions"] = 9999
+    body["threat_decisions"] = 9999
     body["leads_needing_decision"] = 9999
     body["unknown"] = ["leads_needing_decision"]
     route.fulfill(response=response, json=body)

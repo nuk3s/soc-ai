@@ -1144,7 +1144,9 @@ def test_promote_finding_skips_prose_citations(kind_client: TestClient) -> None:
 
     assert resp.status_code == 200
     # the prose string never made it into the `ids` query.
-    assert search_mock.call_args.args[1] == {"ids": {"values": ["tel-doc-000001"]}}
+    from tests.anchor_grid import ids_of
+
+    assert ids_of(search_mock.call_args.args[1]) == ["tel-doc-000001"]
     inv = _fetch_inv(kind_client, resp.json()["investigation_id"])
     assert inv is not None
     assert inv.alert_es_id == "tel-doc-000001"

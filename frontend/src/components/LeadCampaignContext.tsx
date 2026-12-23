@@ -13,6 +13,7 @@ import {
 import { HuntAnswerLine, huntAnswerTone } from './campaign/HuntAnswerLine';
 import { Panel, PanelHeader } from './Panel';
 import { UtcTime } from './UtcTime';
+import { TimeText } from './TimeText';
 
 const LINE = 'flex items-start gap-2 text-body leading-snug text-text-2';
 
@@ -42,9 +43,9 @@ export function LeadCampaignContext({ lead }: { lead: Pick<LeadDetail, 'campaign
             <Link to={`/campaigns/${c.id}`} className="text-accent hover:underline">
               {parts.link}
             </Link>
-            {`${parts.after} ${leadCampaignDecisionSentence(c)}`}
+            <TimeText text={`${parts.after} ${leadCampaignDecisionSentence(c)}`} />
             {c.closed_with_campaign && (
-              <span data-testid="lead-context-closed-with"> {closedWithCampaignSentence(c)}</span>
+              <span data-testid="lead-context-closed-with"> <TimeText text={closedWithCampaignSentence(c)} /></span>
             )}
           </span>
         </div>

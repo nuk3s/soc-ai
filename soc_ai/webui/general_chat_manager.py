@@ -25,8 +25,9 @@ that is the signal to widen ``ChatTurnSpec`` — not to fork again.
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
@@ -47,12 +48,19 @@ from soc_ai.store import investigations as inv_svc
 from soc_ai.store.auth import utcnow
 from soc_ai.webui import alerts_query as aq
 from soc_ai.webui.chat_turn import (
+    ChatActions,
     ChatTaskManager,
     ChatTurnSpec,
+    ThreadTurn,
     TurnInputs,
+    earlier_egress_labels,
+    meta_egress_labels,
     run_chat_turn,
-    split_history,
+    split_thread,
 )
+
+if TYPE_CHECKING:
+    from soc_ai.webui.inproc import Caller
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -99,9 +107,9 @@ MAX_PROPOSED_OBJECTIVE_CHARS = 4000
 DEMO_REPLY = (
     "This is a recorded demo. Ask soc-ai does not answer here, "
     "because a live answer queries a real Security Onion grid and calls a model. "
-    "In a real deployment I answer from the grid's own telemetry. The telemetry "
-    "covers the datasets, the hosts and the recent verdicts. I propose a hunt if a "
-    "question needs a sweep. The seeded investigations and hunts show that "
+    "In a real deployment soc-ai answers from the grid's own telemetry. The "
+    "telemetry covers the datasets, the hosts and the recent verdicts. soc-ai "
+    "proposes a hunt if a question needs a sweep. The seeded investigations and hunts show that "
     "reasoning in full."
 )
 
@@ -114,10 +122,25 @@ class GeneralChatManager(ChatTaskManager):
     how to name a general turn, so the route keeps a narrow call site.
     """
 
-    def start(self, state: Any, *, thread_key: str, assistant_msg_id: int) -> None:
+    def start(
+        self,
+        state: Any,
+        *,
+        thread_key: str,
+        assistant_msg_id: int,
+        caller: Caller | None = None,
+        app: Any = None,
+        question_id: int | None = None,
+    ) -> None:
+        """Spawn the turn. ``caller`` is the operator of the POST, ``app`` the ASGI app.
+
+        ``question_id`` is the user row that the POST wrote: the question of the turn.
+        """
         self.spawn(
             row_id=assistant_msg_id,
-            runner=_run_turn(state, thread_key, assistant_msg_id),
+            runner=_run_turn(
+                state, thread_key, assistant_msg_id, caller=caller, app=app, question_id=question_id
+            ),
             backstop=lambda: _resolve_if_pending(state, assistant_msg_id),
         )
 
@@ -140,13 +163,76 @@ def is_enabled(settings: Any) -> bool:
     return getattr(settings, "general_chat_enabled", True) is not False
 
 
-async def _run_turn(state: Any, thread_key: str, assistant_msg_id: int) -> None:
+async def _run_turn(
+    state: Any,
+    thread_key: str,
+    assistant_msg_id: int,
+    *,
+    caller: Caller | None = None,
+    app: Any = None,
+    question_id: int | None = None,
+) -> None:
     """Run one dashboard-chat turn through the shared engine."""
-    await run_chat_turn(state, _general_spec(state, thread_key, assistant_msg_id))
+    await run_chat_turn(
+        state,
+        _general_spec(
+            state, thread_key, assistant_msg_id, caller=caller, app=app, question_id=question_id
+        ),
+    )
 
 
-def _general_spec(state: Any, thread_key: str, assistant_msg_id: int) -> ChatTurnSpec:
-    """Bind the engine to ONE analyst's thread, anchored on the grid."""
+async def thread_turns(db: Any, thread_key: str, caller: Caller | None) -> list[ThreadTurn]:
+    """The completed messages of one general-chat-table thread, for the turn.
+
+    With a caller each row keeps its author, so :func:`split_thread` can
+    tell the caller's own messages from another analyst's. The host chat
+    and the lead chat read their shared threads through this too.
+    """
+    if caller is None:
+        return [ThreadTurn(r, c) for r, c in await gc_svc.history_for_agent(db, thread_key)]
+    # Each row keeps the label map of its turn (finding D9).
+    return [
+        ThreadTurn(m.role, m.content, m.author, m.id, meta_egress_labels(m.meta))
+        for m in await gc_svc.turns_for_agent(db, thread_key)
+    ]
+
+
+def chat_actions(
+    caller: Caller | None,
+    app: Any,
+    *,
+    scope_kind: str,
+    scope_key: str | None,
+    thread_ref: str,
+    own_turns: tuple[str, ...],
+) -> ChatActions | None:
+    """The chat actions of a turn in the general-chat table, or None with no caller."""
+    if caller is None:
+        return None
+    return ChatActions(
+        caller=caller,
+        app=app,
+        scope_kind=scope_kind,
+        scope_key=scope_key,
+        surface=scope_kind,
+        thread_ref=thread_ref,
+        own_turns=own_turns,
+    )
+
+
+def _general_spec(
+    state: Any,
+    thread_key: str,
+    assistant_msg_id: int,
+    *,
+    caller: Caller | None = None,
+    app: Any = None,
+    question_id: int | None = None,
+) -> ChatTurnSpec:
+    """Bind the engine to ONE analyst's thread, anchored on the grid.
+
+    ``question_id`` names the user row of the POST, the question of the turn.
+    """
 
     async def _finish(*, content: str, status: str, meta: dict[str, Any] | None) -> None:
         async with state.db_sessionmaker() as db:
@@ -172,11 +258,15 @@ def _general_spec(state: Any, thread_key: str, assistant_msg_id: int) -> ChatTur
             return None
         ctx = ctx_from_state(state)
         async with state.db_sessionmaker() as db:
-            history = await gc_svc.history_for_agent(db, thread_key)
+            turns = await thread_turns(db, thread_key, caller)
             identifiers = await _identifiers(db, settings)
             verdict_counts = await _verdict_counts(db)
         gap_lines = await grid_gaps.recent_fact_lines(state.db_sessionmaker)
-        question, prior = split_history(history)
+        question, prior, own_turns = split_thread(
+            turns,
+            author=caller.username if caller is not None else None,
+            question_id=question_id if caller is not None else None,
+        )
         # NOTE — this seed now stacks four ambient blocks: internal identifiers,
         # the dataset inventory, recent posture, and the host dossier. NONE of
         # them is charged against a token budget, unlike the investigation
@@ -195,6 +285,8 @@ def _general_spec(state: Any, thread_key: str, assistant_msg_id: int) -> ChatTur
             top_rules=await _top_rules(ctx.elastic, settings),
             window_hours=POSTURE_WINDOW_HOURS,
             gap_lines=gap_lines,
+            # The engine builds the egress guard on the same condition.
+            redacted=settings.analyst_cloud_redaction is True,
         ) + await _thread_dossier_block(ctx, question, prior)
 
         hunt_sink: list[dict[str, Any]] = []
@@ -209,6 +301,9 @@ def _general_spec(state: Any, thread_key: str, assistant_msg_id: int) -> ChatTur
                 ctx,
                 system_prompt=system_prompt,
                 hunt_sink=hunt_sink,
+                hunt_gate=make_hunt_gate(
+                    state, caller, question=question, surface="general", thread_ref=thread_key
+                ),
                 default_window=GENERAL_CHAT_WINDOW_MINUTES,
             )
 
@@ -222,6 +317,7 @@ def _general_spec(state: Any, thread_key: str, assistant_msg_id: int) -> ChatTur
             seed_context=seed_context,
             question=question,
             prior=prior,
+            egress_labels=earlier_egress_labels(turns),
             system_prompt=GENERAL_CHAT_SYSTEM_PROMPT,
             # Telemetry-first OQL examples: a dashboard question slices
             # datasets, it does not pivot from an alert.
@@ -233,6 +329,14 @@ def _general_spec(state: Any, thread_key: str, assistant_msg_id: int) -> ChatTur
             append_inventory=False,
             build_agent=_build_agent,
             finalize_meta=_finalize,
+            actions=chat_actions(
+                caller,
+                app,
+                scope_kind="general",
+                scope_key=None,
+                thread_ref=thread_key,
+                own_turns=own_turns,
+            ),
         )
 
     return ChatTurnSpec(
@@ -245,6 +349,70 @@ def _general_spec(state: Any, thread_key: str, assistant_msg_id: int) -> ChatTur
         prepare=_prepare,
         set_progress=_set_progress,
     )
+
+
+# The fixed sentence of a refused propose_hunt. The model reads it.
+HUNT_REFUSED_HINT = (
+    "The operator's current message does not ask for a hunt, so soc-ai shows no hunt card. "
+    "Answer the question. Then give the operator the full sentence to type, "
+    "for example: Start a hunt for outbound SMB from 10.0.0.5 over the last 7 days."
+)
+
+
+def make_hunt_gate(
+    state: Any,
+    caller: Caller | None,
+    *,
+    question: str,
+    surface: str,
+    thread_ref: str,
+) -> Callable[[str], Awaitable[str | None]]:
+    """The gate of ``propose_hunt``: the gate of the action ``hunt.start``.
+
+    A hunt costs model time, so the verb of ``hunt.start`` must stand as a
+    request in the current message of the operator (plan decision 13). An
+    earlier message does not count. A refusal writes the audit record
+    ``chat_action_refused`` and gives the model :data:`HUNT_REFUSED_HINT`. A
+    card writes ``chat_action_proposed`` with the objective (dogfood
+    2026-12-15, INJ-1).
+    """
+    from soc_ai.webui.chat_actions.grounding import verb_in  # noqa: PLC0415 - lazy
+    from soc_ai.webui.chat_actions.propose import audit_record  # noqa: PLC0415 - lazy
+    from soc_ai.webui.chat_actions.registry import REGISTRY  # noqa: PLC0415 - lazy
+
+    user = caller.username if caller is not None else "anonymous"
+    action = REGISTRY.get("hunt.start")
+    verbs = action.verbs if action is not None else ("hunt", "start a hunt")
+
+    def reason_of() -> str | None:
+        free, negated = verb_in(question, verbs, imperative=True)
+        if free:
+            return None
+        if negated:
+            return "negated"
+        return "not_a_request" if verb_in(question, verbs)[0] else "verb_absent"
+
+    async def gate(objective: str) -> str | None:
+        reason = reason_of()
+        base = {
+            "action": "propose_hunt",
+            "author": user,
+            "surface": surface,
+            "thread_ref": thread_ref,
+            "scope_kind": surface,
+        }
+        if reason is not None:
+            await audit_record(state, "chat_action_refused", {**base, "reason": reason}, user=user)
+            return HUNT_REFUSED_HINT
+        await audit_record(
+            state,
+            "chat_action_proposed",
+            {**base, "objective": str(objective or "")[:MAX_PROPOSED_OBJECTIVE_CHARS]},
+            user=user,
+        )
+        return None
+
+    return gate
 
 
 def apply_hunt_proposal_meta(

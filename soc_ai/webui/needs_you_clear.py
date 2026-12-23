@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.store import investigations as inv_svc
@@ -193,15 +193,6 @@ async def waiting_investigations(
     return out
 
 
-async def _next_sequence(db: AsyncSession, inv_id: str) -> int:
-    top = await db.scalar(
-        select(func.max(InvestigationEvent.sequence)).where(
-            InvestigationEvent.investigation_id == inv_id
-        )
-    )
-    return int(top or 0) + 1
-
-
 def _now_iso() -> str:
     return utcnow().isoformat(timespec="seconds") + "Z"
 
@@ -209,18 +200,28 @@ def _now_iso() -> str:
 async def _waiting_actions(
     db: AsyncSession, inv: Investigation, state: Any
 ) -> list[dict[str, Any]]:
-    """The waiting actions of a true positive: the index, the identity and the tool."""
+    """The waiting actions of a true positive: the index, the identity and the tool.
+
+    A true positive that waits with no waiting action gives the open writes
+    whose Dismiss is its row step (:func:`routes_meta.blocked_dismissals`).
+    The clear dismisses them, and its Undo restores them (R2C-02).
+    """
     from soc_ai.api.webui._timeline import _action_identity  # noqa: PLC0415 - cycle
-    from soc_ai.api.webui.routes_meta import waiting_actions_by_run  # noqa: PLC0415 - cycle
+    from soc_ai.api.webui.routes_meta import (  # noqa: PLC0415 - cycle
+        blocked_dismissals,
+        waiting_actions_by_run,
+    )
 
     if inv.verdict != "true_positive":
         return []
     waiting = (await waiting_actions_by_run(db, [inv], state=state)).get(inv.id, [])
+    indexes = [int(action.index) for action in waiting]
+    if not indexes:
+        indexes = (await blocked_dismissals(db, [inv], state=state)).get(inv.id, [])
     report = inv.report if isinstance(inv.report, dict) else {}
     recs = report.get("recommended_actions") or []
     out: list[dict[str, Any]] = []
-    for action in waiting:
-        index = int(action.index)
+    for index in indexes:
         rec = recs[index] if 0 <= index < len(recs) else None
         if not isinstance(rec, dict):
             continue
@@ -290,10 +291,8 @@ async def clear_items(
             result.error = type(exc).__name__
             break
         inv.report = {**(inv.report if isinstance(inv.report, dict) else {}), _KEY: record}
-        sequence = await _next_sequence(db, inv.id)
         events = [
             dismissal_event(
-                sequence=sequence + n,
                 kind="action_dismissed",
                 index=a["index"],
                 action_key=a["action_key"],
@@ -302,11 +301,11 @@ async def clear_items(
                 at=at,
                 extra={"reason": text, "cleared": clear_id},
             )
-            for n, a in enumerate(actions)
+            for a in actions
         ]
         try:
             # One commit: the record and the dismissals land together.
-            await inv_svc.append_events(db, item.id, events)
+            await inv_svc.append_next_events(db, item.id, events)
         except Exception as exc:
             # The audit record came first. The trail must state that the
             # clear did not happen.
@@ -401,11 +400,9 @@ async def restore(db: AsyncSession, inv_id: str, *, by: str, audit: Any) -> Rest
     )
     verdict = inv.verdict
     inv.report = {k: v for k, v in report.items() if k != _KEY}
-    sequence = await _next_sequence(db, inv_id)
     at = _now_iso()
     events = [
         dismissal_event(
-            sequence=sequence + n,
             kind="action_restored",
             index=int(a.get("index") or 0),
             action_key=str(a.get("action_key") or ""),
@@ -414,10 +411,10 @@ async def restore(db: AsyncSession, inv_id: str, *, by: str, audit: Any) -> Rest
             at=at,
             extra={"cleared": record.get("id")},
         )
-        for n, a in enumerate(undo)
+        for a in undo
     ]
     try:
-        await inv_svc.append_events(db, inv_id, events)
+        await inv_svc.append_next_events(db, inv_id, events)
     except Exception as exc:
         # The audit record came first. The trail must state that the
         # restore did not happen.

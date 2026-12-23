@@ -131,6 +131,20 @@ describe('HuntDetail lead decision', () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it('states the wait on auto-hunt for a lead that opened again, and asks for no decision', async () => {
+    vi.mocked(getHunt).mockResolvedValue(hunt());
+    vi.mocked(getLead).mockResolvedValue({ ...lead('open'), hunt_id: null, hunt_status: null, hunt_queued: true } as never);
+    const { unmount } = mount();
+    expect(await screen.findByText('The lead waits on auto-hunt. Its hunt starts within a minute.')).toBeInTheDocument();
+    expect(screen.queryByTestId('hunt-lead-decision')).toBeNull();
+    expect(screen.queryByText(/Lead 6 waits on you/)).toBeNull();
+    unmount();
+    // NEGATIVE CONTROL: with auto-hunt off, the same lead waits on the analyst.
+    vi.mocked(getLead).mockResolvedValue({ ...lead('open'), hunt_id: null, hunt_status: null, hunt_queued: false } as never);
+    mount();
+    expect((await screen.findByTestId('hunt-lead-decision')).textContent).toContain('Lead 6 waits on you.');
+  });
+
   it('dismisses through the lead route with a reason', async () => {
     vi.mocked(getHunt).mockResolvedValue(hunt());
     vi.mocked(getLead).mockResolvedValue(lead('open'));
@@ -449,7 +463,7 @@ describe('HuntDetail lead decision', () => {
     giveLead(lead('dismissed'));
     await waitFor(() => expect(screen.queryByTestId('hunt-lead-hunt-again')).toBeNull());
     fireEvent.click(screen.getByRole('button', { name: 'Hunt again' }));
-    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/hunts/H-8'));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/hunts/H-8', { state: { startedHunt: true } }));
     expect(huntLead).not.toHaveBeenCalled();
   });
 

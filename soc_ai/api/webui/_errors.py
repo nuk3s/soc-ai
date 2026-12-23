@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 
-from soc_ai.errors import OqlValidationError, TimeBoundError
+from soc_ai.errors import OqlValidationError, TimeBoundError, TimeRangeError
 
 
 def api_error(status_code: int, reason: str, hint: str) -> HTTPException:
@@ -22,10 +22,11 @@ def api_error(status_code: int, reason: str, hint: str) -> HTTPException:
 
 
 def oql_refusal(exc: OqlValidationError) -> HTTPException:
-    """The 400 for a rejected filter or time bound.
+    """The refusal of a rejected filter or time bound: a 400, or a 422 for a range.
 
     A bad ``from`` or ``to`` is reason ``bad_time``: the query was fine and the
     timestamp was not, and ``bad_oql`` sent the analyst to fix the wrong field.
+    A bound out of range answers 422, the status of a value out of range.
     """
     reason = "bad_time" if isinstance(exc, TimeBoundError) else "bad_oql"
-    return api_error(400, reason, str(exc))
+    return api_error(422 if isinstance(exc, TimeRangeError) else 400, reason, str(exc))

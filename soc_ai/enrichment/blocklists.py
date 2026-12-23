@@ -102,6 +102,10 @@ class BlocklistDB:
     loaded_sources: list[str] = field(default_factory=list)
     missing_sources: list[str] = field(default_factory=list)
     file_mtimes: dict[str, datetime] = field(default_factory=dict)
+    entry_counts: dict[str, int] = field(default_factory=dict)
+    """The number of entries each loaded feed added, by feed id."""
+    load_errors: dict[str, Exception] = field(default_factory=dict, repr=False)
+    """The error of each feed whose file exists but did not load, by feed id."""
 
     @classmethod
     def from_dir(
@@ -149,6 +153,7 @@ class BlocklistDB:
                     type(e).__name__,
                     e,
                 )
+                db.load_errors[source] = e
                 db.missing_sources.append(source)
                 continue
             if db._indicator_count() == before:
@@ -164,6 +169,7 @@ class BlocklistDB:
                 )
                 db.missing_sources.append(source)
                 continue
+            db.entry_counts[source] = db._indicator_count() - before
             db.loaded_sources.append(source)
         return db
 
@@ -192,7 +198,7 @@ class BlocklistDB:
         return hits
 
     def lookup_domain(self, domain: str) -> list[BlocklistHit]:
-        return self.domains.get(domain.lower(), [])
+        return self.domains.get(_norm_domain(domain), [])
 
     def lookup_hash(self, sha256: str) -> list[BlocklistHit]:
         return self.hashes.get(sha256.lower(), [])
@@ -213,12 +219,12 @@ def _load_urlhaus(db: BlocklistDB, data_dir: Path) -> None:
         # URLhaus CSV has comment lines starting with '#'
         rows = (row for row in f if not row.startswith("#"))
         reader = csv.reader(rows, quotechar='"')
-        header = next(reader, None)
-        if header is None:
-            return
-        # Header: id,dateadded,url,url_status,threat,tags,urlhaus_link,reporter
+        # Columns: id,dateadded,url,url_status,threat,tags,urlhaus_link,reporter.
+        # The column line of a download is a comment too, so the first line that
+        # is left can be an indicator. Only a line that names the columns is
+        # not one.
         for row in reader:
-            if len(row) < 6:
+            if len(row) < 6 or row[0].strip().lower() == "id":
                 continue
             url_status = row[3].strip().lower() if len(row) > 3 else ""
             if url_status == "offline":
@@ -254,7 +260,7 @@ def _load_urlhaus(db: BlocklistDB, data_dir: Path) -> None:
                     first_seen=first_seen,
                     raw_url=url,
                 )
-                db.domains.setdefault(host.lower(), []).append(domain_hit)
+                db.domains.setdefault(_norm_domain(host), []).append(domain_hit)
 
 
 def _norm_ip(s: str) -> str | None:
@@ -282,6 +288,16 @@ def _norm_ip(s: str) -> str | None:
         return None
 
 
+def _norm_domain(name: str) -> str:
+    """The key of a name in ``domains``: lower case, with no trailing dot.
+
+    ``listed.example.test.`` with the root dot is the same name. The loaders
+    and the lookup both use this key, so the spelling of a feed or of a client
+    decides no match.
+    """
+    return name.lower().removesuffix(".")
+
+
 def _is_ip_literal(s: str) -> bool:
     return _norm_ip(s) is not None
 
@@ -306,6 +322,26 @@ def _strip_port(ioc_value: str) -> str:
         raw = raw.split(":", 1)[0]
     # else: bare v4 or bare v6 — pass through as-is
     return raw if _is_ip_literal(raw) else ""
+
+
+def host_indicator(value: str) -> tuple[str, str]:
+    """A DNS name, TLS name or HTTP host as (indicator, "ip" or "domain").
+
+    A client can name a server by address, and an HTTP host can carry a port.
+    The loaders index a literal address in ``ips`` and no port anywhere, so a
+    domain lookup of ``203.0.113.200:8080`` never matched. A name can end with
+    a dot, before the port too. The client writes the HTTP host, so the dot
+    must not hide a listed name.
+    """
+    if address := _strip_port(value.strip()):
+        return _norm_ip(address) or address, "ip"
+    name, _, port = value.rpartition(":")
+    if not (name and port.isdecimal() and ":" not in name):
+        name = value
+    name = name.removesuffix(".") or value
+    if literal := _norm_ip(name):
+        return literal, "ip"
+    return name, "domain"
 
 
 # The hash rows of a ThreatFox export, by ioc_type.
@@ -365,7 +401,7 @@ def _load_threatfox(db: BlocklistDB, data_dir: Path) -> None:
                     tags=tags,
                     first_seen=first_seen,
                 )
-                db.domains.setdefault(ioc_value.lower(), []).append(hit)
+                db.domains.setdefault(_norm_domain(ioc_value), []).append(hit)
             elif (hash_kind := _THREATFOX_HASH_KINDS.get(ioc_type)) is not None:
                 # The grid stores MD5 and SHA-1 for a Zeek file and no SHA-256,
                 # so a loader that kept SHA-256 rows only could not answer for
@@ -480,7 +516,12 @@ def _load_internal_seed(db: BlocklistDB, data_dir: Path) -> None:
                 tags=tags,
             )
             target = getattr(db, attr)
-            key_norm = (_norm_ip(indicator) or indicator) if ind_type == "ip" else indicator.lower()
+            if ind_type == "ip":
+                key_norm = _norm_ip(indicator) or indicator
+            elif ind_type == "domain":
+                key_norm = _norm_domain(indicator)
+            else:
+                key_norm = indicator.lower()
             target.setdefault(key_norm, []).append(hit)
 
 

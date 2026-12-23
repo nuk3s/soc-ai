@@ -3,6 +3,7 @@ import { type CampaignDetail } from '../../lib/api';
 import { OVERRIDE_FAILED, REASON_REQUIRED } from '../../lib/campaignWords';
 import { demoBlocked, useDemo } from '../../lib/demo';
 import { Button, buttonClasses } from '../ui/Button';
+import { PressError } from '../PressError';
 
 /** The class of a row write (Exclude, Include, Undo): a secondary Button of
  *  the small size, for the rows that keep a class on a Button. */
@@ -90,9 +91,7 @@ export function RowConfirm({
         </Button>
       </div>
       {error && (
-        <div role="alert" className="mt-1.5 break-words text-body text-danger">
-          {error}
-        </div>
+        <PressError alert text={error} className="mt-1.5 break-words text-body text-danger" />
       )}
     </div>
   );

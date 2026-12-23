@@ -67,7 +67,8 @@ from pydantic import BaseModel, Field
 from pydantic_ai.exceptions import AgentRunError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from soc_ai.agent.egress_guard import EgressGuard, EgressResidueError
+from soc_ai.agent.egress_guard import EgressGuard, EgressResidueError, claim_host_identifiers
+from soc_ai.api.bounds import StoreInt
 from soc_ai.api.deps import get_elastic, get_settings_dep
 from soc_ai.api.security import identify_caller
 from soc_ai.api.webui._shared import router
@@ -93,9 +94,11 @@ from soc_ai.hunting.catalog_tiers import effective_catalog
 from soc_ai.hunting.draft_review import alert_rule_repeats, logic_sentence, source_sentence
 from soc_ai.hunting.execute import count_cited_matches, run_spec
 from soc_ai.hunting.spec import HuntSpec, parse_spec
+from soc_ai.so_client import id_lookup
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.so_client.fields import get_dotted
 from soc_ai.store import analytics as analytics_store
+from soc_ai.store import document_spans
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store.models import Hunt, Investigation
 from soc_ai.webui.runbook_promotion import _build_guard
@@ -195,20 +198,56 @@ def _citation_ids(finding: dict[str, Any]) -> list[str]:
     return [str(c) for c in citations if isinstance(c, (str, int))]
 
 
+def _cited_ids(citations: list[str]) -> list[str]:
+    """The id-shaped citations that :func:`_resolve_cited_docs` reads, in order."""
+    return [c for c in citations if _ID_SHAPED.match(c)][:_MAX_CITED_DOCS]
+
+
+async def _cited_times(
+    db: AsyncSession, hunt: Hunt, finding: dict[str, Any]
+) -> document_spans.CitedTimes:
+    """The known times of the citations of ``finding``: the store time of each first.
+
+    Then the span of the lead observation that cites it, then the span of
+    the hunt (:func:`soc_ai.store.document_spans.cited_spans`). The draft
+    read each citation around the start of the hunt only. A lead hunt that
+    cites a document more than 30 days older than its start then fell to the
+    search with no window, and the draft answered 503 on the range (round 3
+    of review 2026-12-12).
+    """
+    return await document_spans.cited_spans(db, _cited_ids(_citation_ids(finding)), hunt=hunt)
+
+
 async def _resolve_cited_docs(
-    elastic: ElasticClient, settings: Settings, citations: list[str]
+    elastic: ElasticClient,
+    settings: Settings,
+    citations: list[str],
+    *,
+    at: datetime | None = None,
+    cited: document_spans.CitedTimes | None = None,
 ) -> list[dict[str, Any]]:
     """Resolve the finding's first few ID-shaped citations to real ES docs.
 
     Bounded at :data:`_MAX_CITED_DOCS` ids — few enough that fetching full
     ``_source`` per doc is fine. Citation order is preserved; ids that don't
     resolve are simply absent from the result.
+
+    ``at`` is the time of the hunt. The lookup searches a window around it
+    (:mod:`soc_ai.so_client.id_lookup`). The time is a hint: a lead hunt can
+    cite a document of its lead that is older than both windows, so an id
+    that they miss is searched with no window too (review 2026-12-12).
+    ``cited`` comes before ``at`` (:func:`_cited_times`). A store time is the
+    time of the document, so it is no hint.
     """
-    ids = [c for c in citations if _ID_SHAPED.match(c)][:_MAX_CITED_DOCS]
+    ids = _cited_ids(citations)
     if not ids:
         return []
-    lookup = await elastic.search(
-        settings.events_index_pattern, {"ids": {"values": ids}}, size=len(ids)
+    times: id_lookup.Times = at
+    hint: bool | set[str] = True
+    if cited is not None:
+        times, hint = cited.of(ids)
+    lookup = await id_lookup.find_ids(
+        elastic, settings.events_index_pattern, ids, times=times, hint=hint
     )
     hits = [h for h in (lookup.hits or []) if isinstance(h, dict)]
     by_id = {h.get("_id"): h for h in hits}
@@ -255,6 +294,26 @@ def _cited_time_anchor(cited_docs: list[dict[str, Any]]) -> datetime | None:
         except ValueError:
             continue
     return None
+
+
+def _teach_drafter_guard(
+    guard: EgressGuard | None, finding: dict[str, Any], cited_docs: list[dict[str, Any]]
+) -> None:
+    """Teach the egress guard the names of a finding and its cited documents.
+
+    The evidence text writes each field as ``host.name=filesrv``, and the
+    finding names its hosts in prose. The guard reads both as text, where no
+    field role marks a name (finding N3 of the recheck). It learns them from
+    the structure first.
+    """
+    if not isinstance(guard, EgressGuard):
+        return
+    hosts = claim_host_identifiers(finding.get("hosts"))
+    if hosts:
+        guard.learn(hosts)
+    sources = [d["_source"] for d in cited_docs if isinstance(d.get("_source"), dict)]
+    if sources:
+        guard.learn(sources)
 
 
 def _build_evidence(finding: dict[str, Any], cited_docs: list[dict[str, Any]]) -> str:
@@ -354,6 +413,8 @@ async def _drafted_detection(
     hunt_id: str,
     ordinal: int,
     investigation_id: str | None,
+    at: datetime | None = None,
+    cited: document_spans.CitedTimes | None = None,
 ) -> SigmaDraft:
     """The shared resolve-evidence → draft → validate → stamp → dry-run
     pipeline both routes run.
@@ -381,7 +442,7 @@ async def _drafted_detection(
     citations = _citation_ids(finding)
     try:
         async with asyncio.timeout(settings.webui_grid_timeout_s):
-            cited_docs = await _resolve_cited_docs(elastic, settings, citations)
+            cited_docs = await _resolve_cited_docs(elastic, settings, citations, at=at, cited=cited)
     except (TimeoutError, TransportError) as exc:
         raise HTTPException(status_code=503, detail=_grid_unavailable(exc)) from exc
     except ApiError as exc:
@@ -398,6 +459,7 @@ async def _drafted_detection(
             },
         )
     evidence = _build_evidence(finding, cited_docs)
+    _teach_drafter_guard(guard, finding, cited_docs)
     time_anchor = _cited_time_anchor(cited_docs)
 
     try:
@@ -463,7 +525,7 @@ async def _guard_for(db: AsyncSession, settings: Settings) -> EgressGuard | None
 async def draft_hunt_finding_detection(
     request: Request,
     hunt_id: str,
-    ordinal: int,
+    ordinal: StoreInt,
     settings: Settings = Depends(get_settings_dep),
     elastic: ElasticClient = Depends(get_elastic),
 ) -> SigmaDraft:
@@ -508,6 +570,7 @@ async def draft_hunt_finding_detection(
             raise HTTPException(status_code=409, detail=dict(_NOT_CONFIRMED_DETAIL))
         investigation_id = promoted.id
         guard = await _guard_for(db, settings)
+        cited = await _cited_times(db, hunt, finding)
     return await _drafted_detection(
         settings,
         elastic,
@@ -516,6 +579,8 @@ async def draft_hunt_finding_detection(
         hunt_id=hunt_id,
         ordinal=ordinal,
         investigation_id=investigation_id,
+        at=hunt.created_at,
+        cited=cited,
     )
 
 
@@ -573,6 +638,7 @@ async def draft_investigation_detection(
             raise HTTPException(status_code=404, detail={"reason": "finding_not_found"})
         finding = findings[ordinal]
         guard = await _guard_for(db, settings)
+        cited = await _cited_times(db, hunt, finding)
     return await _drafted_detection(
         settings,
         elastic,
@@ -581,13 +647,15 @@ async def draft_investigation_detection(
         hunt_id=hunt.id,
         ordinal=ordinal,
         investigation_id=inv_id,
+        at=hunt.created_at,
+        cited=cited,
     )
 
 
 async def _threat_finding_for_draft(
     request: Request, settings: Settings, hunt_id: str, ordinal: int
-) -> tuple[dict[str, Any], EgressGuard | None, list[str]]:
-    """The finding, the guard and the taken analytic ids, in one session.
+) -> tuple[dict[str, Any], EgressGuard | None, list[str], document_spans.CitedTimes]:
+    """The finding, the guard, the taken analytic ids and the cited times, in one session.
 
     Refuses anything that cannot become an analytic: a hunt that is still
     running, an ordinal the report does not hold, and a finding that is not a
@@ -626,7 +694,8 @@ async def _threat_finding_for_draft(
             )
         guard = await _guard_for(db, settings)
         cat = await effective_catalog(db)
-    return finding, guard, list(cat.listed)
+        cited = await _cited_times(db, hunt, finding)
+    return finding, guard, list(cat.listed), cited
 
 
 class AnalyticDraftIn(BaseModel):
@@ -844,7 +913,7 @@ _DRY_RUN_DAYS = 30
 async def draft_hunt_finding_analytic(  # noqa: PLR0915 - one linear path, each failure maps to one answer
     request: Request,
     hunt_id: str,
-    ordinal: int,
+    ordinal: StoreInt,
     body: AnalyticDraftIn | None = None,
     settings: Settings = Depends(get_settings_dep),
     elastic: ElasticClient = Depends(get_elastic),
@@ -874,7 +943,7 @@ async def draft_hunt_finding_analytic(  # noqa: PLR0915 - one linear path, each 
         )
     body = body or AnalyticDraftIn()
     by = await identify_caller(request)
-    finding, guard, catalog_ids = await _threat_finding_for_draft(
+    finding, guard, catalog_ids, cited_times = await _threat_finding_for_draft(
         request, settings, hunt_id, ordinal
     )
     async with request.app.state.db_sessionmaker() as db:
@@ -909,7 +978,9 @@ async def draft_hunt_finding_analytic(  # noqa: PLR0915 - one linear path, each 
         if pins and _citation_ids(finding):
             try:
                 async with asyncio.timeout(settings.webui_grid_timeout_s):
-                    cited = await _resolve_cited_docs(elastic, settings, _citation_ids(finding))
+                    cited = await _resolve_cited_docs(
+                        elastic, settings, _citation_ids(finding), cited=cited_times
+                    )
                 pins = generalization_pins(
                     spec, hosts=hosts, indicators=_indicator_values(finding, cited)
                 )
@@ -937,7 +1008,9 @@ async def draft_hunt_finding_analytic(  # noqa: PLR0915 - one linear path, each 
     # uses, so the two drafters ground on one set of observed values.
     try:
         async with asyncio.timeout(settings.webui_grid_timeout_s):
-            cited_docs = await _resolve_cited_docs(elastic, settings, _citation_ids(finding))
+            cited_docs = await _resolve_cited_docs(
+                elastic, settings, _citation_ids(finding), cited=cited_times
+            )
     except (TimeoutError, TransportError) as exc:
         # The finding is stored, and its title, detail, hosts and citation ids
         # are evidence enough to draft from. The range answered 503 on five of
@@ -948,6 +1021,7 @@ async def draft_hunt_finding_analytic(  # noqa: PLR0915 - one linear path, each 
     except ApiError as exc:
         raise _es_api_error_http(exc) from exc
     evidence = _build_evidence(finding, cited_docs)
+    _teach_drafter_guard(guard, finding, cited_docs)
 
     try:
         async with asyncio.timeout(settings.sigma_draft_timeout_s):

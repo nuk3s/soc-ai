@@ -5,19 +5,46 @@ Every audit record carries a `seq`, the `hash` of the previous record, and the r
 decision makes the recomputation fail. Verify the chain by hand at any time:
 
 ```bash
-soc-ai audit verify              # the whole index
-soc-ai audit verify --days 7     # a window
+soc-ai audit verify              # the newest 7 days
+soc-ai audit verify --days 30    # the newest 30 days
+soc-ai audit verify --all        # the whole index
 ```
 
-Exit code 0 means the chain is intact. Exit code 1 means a break. Exit code 2 means the
-check could not run, because the index was unreachable or half-read. Never read exit
-code 2 as either verdict.
+The plain command verifies the records of the newest 7 days. A window verifies the links
+inside the window. It does not verify the link to the record before the window. Use `--all`
+to verify the whole index. A large index takes minutes.
+
+Exit code 0 means the chain is intact. Exit code 1 means a break: a record was altered,
+deleted or reordered. Exit code 2 means the check could not run, because the index was
+unreachable or half-read. Never read exit code 2 as either verdict. Exit code 3 means
+duplicate positions only. Two writers appended at the same time, and no record was altered.
 
 The same check also runs on a schedule. The scheduled check runs daily over the last 7
 days by default. `AUDIT_VERIFY_SCHEDULE_ENABLED`, `AUDIT_VERIFY_SCHEDULE_INTERVAL_HOURS` and
 `AUDIT_VERIFY_DAYS` control the schedule. A break reaches the operator in 3 ways: an audit
 record, the notification webhook and a standing entry on the bell in the console. The
 webhook fires only if a webhook is configured.
+
+## Grid outage after a start
+
+After a start, soc-ai reads the head of the chain before it writes the first record. A grid
+that does not answer that read gets a second read after a short pause. If the second read
+fails too, soc-ai does not write the record. It does not start a new chain at position 0,
+because a new chain has no link to the records before it.
+
+The audit trail is fail closed. During the outage, soc-ai stops each acknowledge,
+escalate-to-case and add-comment. The result of the action says that soc-ai could not write
+the audit record and that nothing changed in Security Onion. The Audit trail row on the
+Status page states that soc-ai cannot write the audit trail. soc-ai drops the record of a
+read and logs a warning.
+
+The outage ends with no step by the operator. The next write reads the head again. When the
+grid answers, the record links to the newest record before the outage. A 404 answer means
+that no audit index exists yet. Only that answer starts the chain at position 0.
+
+An ES identity with no read privilege on the audit index gets the same stop on each action. The
+row `audit chain head` of `soc-ai doctor` sends the same read. The row is FAIL when the read
+privilege is missing, and its hint names the grant script.
 
 ## Types of break
 

@@ -4,6 +4,7 @@ import { verdictAskSentence } from '../lib/leadWords';
 import { LEAD_VERDICT_EFFECT } from '../lib/tooltips';
 import { Button } from './ui/Button';
 import { NavArrow } from './ui/NavArrow';
+import { PressError } from './PressError';
 
 /** The investigation whose verdict the lead waits on (lib/leadWords.ts
  *  verdictToDecide). */
@@ -109,9 +110,7 @@ export function LeadVerdictAsk({
     </>
   );
   const failed = error && (
-    <p role="alert" className="basis-full text-meta text-danger">
-      {error}
-    </p>
+    <PressError as="p" alert text={error} className="basis-full text-meta text-danger" />
   );
   if (layout === 'row') {
     return (

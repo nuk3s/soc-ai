@@ -40,6 +40,7 @@ from pydantic import BaseModel, Field
 
 from soc_ai.agent import authorized_activity as decision
 from soc_ai.agent.decision_templates import _alert_signals_decoy
+from soc_ai.api.bounds import StoreInt, StoreTime, check_window
 from soc_ai.api.security import identify_caller
 from soc_ai.api.webui._decision_commit import commit_after_record
 from soc_ai.api.webui._errors import api_error
@@ -699,7 +700,7 @@ async def create_authorized_activity(
     response_model=AuthorizedActivityOut,
 )
 async def revoke_authorized_activity(
-    request: Request, authorization_id: int, body: AuthorizedRevokeIn
+    request: Request, authorization_id: StoreInt, body: AuthorizedRevokeIn
 ) -> AuthorizedActivityOut:
     """Revoke one authorized activity record. The reason is required.
 
@@ -850,6 +851,79 @@ async def revoke_campaign_record(
     return row, counts
 
 
+async def _records_in_window(
+    db: Any, *, since: datetime | None, until: datetime | None, ended: bool
+) -> list[AuthorizedActivity]:
+    """The records in force at some time of the window, the active ones first.
+
+    A record is in force from ``starts_at`` to the earlier of its expiry and
+    its revoke. The bounds are naive UTC. ``ended`` False keeps the active
+    records only.
+    """
+    from sqlalchemy import or_, select  # noqa: PLC0415 - lazy
+
+    stmt = select(AuthorizedActivity).order_by(
+        AuthorizedActivity.expires_at.desc(), AuthorizedActivity.id.desc()
+    )
+    if until is not None:
+        stmt = stmt.where(AuthorizedActivity.starts_at <= until)
+    if since is not None:
+        stmt = stmt.where(
+            AuthorizedActivity.expires_at >= since,
+            or_(AuthorizedActivity.revoked_at.is_(None), AuthorizedActivity.revoked_at >= since),
+        )
+    rows = list((await db.scalars(stmt)).all())
+    now = utcnow()
+    active = [r for r in rows if store.state_of(r, now) == store.STATE_ACTIVE]
+    if not ended:
+        return active
+    return active + [r for r in rows if store.state_of(r, now) != store.STATE_ACTIVE]
+
+
+async def _window_run_counts(
+    db: Any, ids: list[int], *, since: datetime | None, until: datetime | None
+) -> dict[int, store.RunCount]:
+    """:func:`store.run_counts` for the runs of the list that a card links to.
+
+    The clock is the event time of a run, the clock of the Investigations
+    list, so the count of a card equals the list that its link opens with
+    the same window. An archived run is out, as on that list (review of
+    lane C, 2026-12-15). With no bound the count takes every run that is
+    not archived.
+    """
+    from sqlalchemy import case, func, select  # noqa: PLC0415 - lazy
+
+    from soc_ai.store.archive import not_archived  # noqa: PLC0415 - lazy
+
+    out = {i: store.RunCount() for i in ids}
+    if not ids:
+        return out
+    since_decision = func.sum(
+        case((Investigation.created_at >= AuthorizedActivity.created_at, 1), else_=0)
+    )
+    stmt = (
+        select(
+            Investigation.authorization_id,
+            func.count(Investigation.id),
+            since_decision,
+            func.max(Investigation.created_at),
+        )
+        .join(AuthorizedActivity, AuthorizedActivity.id == Investigation.authorization_id)
+        .where(Investigation.authorization_id.in_(ids), not_archived(Investigation))
+        .group_by(Investigation.authorization_id)
+    )
+    if since is not None:
+        stmt = stmt.where(Investigation.event_at >= since)
+    if until is not None:
+        stmt = stmt.where(Investigation.event_at <= until)
+    for authorization_id, total, new, last_at in (await db.execute(stmt)).all():
+        fresh = int(new or 0)
+        out[int(authorization_id)] = store.RunCount(
+            total=int(total), since_decision=fresh, earlier=int(total) - fresh, last_at=last_at
+        )
+    return out
+
+
 @router.get("/authorized-activity", response_model=AuthorizedActivityListOut)
 async def list_authorized_activity(
     request: Request,
@@ -857,16 +931,29 @@ async def list_authorized_activity(
         bool,
         Query(description="Include the records that expired or were revoked in the last 7 days."),
     ] = True,
+    since: StoreTime | None = None,
+    until: StoreTime | None = None,
 ) -> AuthorizedActivityListOut:
     """The authorized activity records, the active ones first.
 
     Each row carries the count of the runs that matched it since the
     decision, the count of the earlier runs, and the time of the last match.
     An ended record stays for 7 days after its end.
+
+    ``since`` and ``until`` give the window of the Investigations page. The
+    list then holds each record in force at some time of the window, an
+    ended record too, and the counts of each row take the runs whose event
+    time is in the window. The counts leave out an archived run, as the
+    list that a card links to does. A window that ends before it starts
+    answers 422 ``bad_window``.
     """
+    start, end = check_window(since, until)
     async with request.app.state.db_sessionmaker() as db:
-        rows = await store.list_recent(db, ended=ended)
-        counts = await store.run_counts(db, [int(row.id) for row in rows])
+        if start is None and end is None:
+            rows = await store.list_recent(db, ended=ended)
+        else:
+            rows = await _records_in_window(db, since=start, until=end, ended=ended)
+        counts = await _window_run_counts(db, [int(row.id) for row in rows], since=start, until=end)
     out = [_out(row, counts.get(int(row.id))) for row in rows]
     return AuthorizedActivityListOut(
         rows=out, active=sum(1 for row in out if row.state == store.STATE_ACTIVE)

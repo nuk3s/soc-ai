@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import type { EntityTimelineItem } from '../../lib/types';
 import { RecordTimeline, placeRecords, recordMarkOf, recordTicks } from './RecordTimeline';
+import { localTitle } from '../../lib/timeRange';
 
 const HOUR = 3_600_000;
 const T0 = Date.parse('2026-11-20T08:00:00Z');
@@ -145,8 +146,10 @@ describe('RecordTimeline', () => {
     expect(marks).toHaveLength(1);
     expect(marks[0].getAttribute('data-count')).toBe('2');
     expect(within(screen.getByTestId('record-timeline')).getByTestId('record-timeline-mark-count').textContent).toBe('2');
+    const local = localTitle('2026-11-20T08:00:00Z');
     expect(marks[0].getAttribute('title')).toBe(
-      'Investigation, true positive: Rule 1. 2026-11-20 08:00 UTC.\nInvestigation, true positive: Rule 2. 2026-11-20 08:00 UTC.',
+      `Investigation, true positive: Rule 1. 2026-11-20 08:00 UTC. ${local}\n` +
+        `Investigation, true positive: Rule 2. 2026-11-20 08:00 UTC. ${local}`,
     );
     expect(marks[0].getAttribute('aria-label')).toBe(
       '2 records. Investigation, true positive: Rule 1. 2026-11-20 08:00 UTC. ' +

@@ -46,6 +46,22 @@ services:
       # still bounding scrapers (production default is 1200).
       - key: API_RATE_LIMIT_PER_MIN
         value: "120"
+      # No PROXY_TRUSTED_IPS yet, on purpose. The limiter keys on the socket
+      # peer, which is the Render edge, so visitors can share one bucket. The
+      # Render docs name neither the source range of the edge nor the place of
+      # the client in X-Forwarded-For, and a guessed range lets a visitor forge
+      # its key. The demo logs "demo peer check N of 5: peer=<address> x-forwarded-for=<header>"
+      # for the first 5 different pairs of peer and header after each start. One
+      # page load can use all 5 lines. So close each open page of the demo and
+      # send one request to /api/v1/about from each of two networks. Read those
+      # lines in the Render log, then delete the logged addresses. The full
+      # procedure is in docs/dev/superpowers/specs/2026-07-12-demo-site-design.md,
+      # section "Rate limit behind the proxies of the host". A CDN
+      # can be in front of the edge. Then set PROXY_TRUSTED_IPS to the confirmed
+      # range of each proxy in the chain. With only the nearest proxy in the list,
+      # visitors still share the address of the CDN. The lines stop when
+      # PROXY_TRUSTED_IPS has a value, or when SOC_AI_DEMO_PEER_CHECK is "false". Never trust 0.0.0.0/0. The doctor
+      # row tls is WARN for a block of prefix length 0, such as 0.0.0.0/0 or ::/0.
       - key: ES_HOSTS
         value: "http://127.0.0.1:9200"
       - key: SO_HOST

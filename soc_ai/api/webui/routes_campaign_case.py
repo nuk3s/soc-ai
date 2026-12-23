@@ -42,6 +42,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from soc_ai.api.bounds import StoreInt
 from soc_ai.api.deps import get_elastic, get_settings_dep
 from soc_ai.api.security import identify_caller
 from soc_ai.api.webui._decision_commit import commit_after_record, record_failed
@@ -60,8 +61,16 @@ from soc_ai.store import escalations as esc_svc
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store.auth import utcnow
 from soc_ai.store.models import Campaign, CampaignMember, Investigation
-from soc_ai.tools.escalate_to_case import _EVENT_ID_RE
-from soc_ai.tools.write_exec import CAMPAIGN_CASE_TOOL, execute_write_tool
+from soc_ai.tools.escalate_to_case import _EVENT_ID_RE, fit_case_title
+from soc_ai.tools.write_exec import (
+    CAMPAIGN_CASE_TOOL,
+    SYSTEMIC_AUDIT,
+    WriteError,
+    execute_write_tool,
+    grid_write_record,
+    refused_text,
+    systemic_failure,
+)
 from soc_ai.webui import alerts_query as aq
 from soc_ai.webui import case_links
 
@@ -273,7 +282,7 @@ def existing_out(state: campaign_case.CaseState, settings: Settings) -> Campaign
 @router.get("/campaigns/{campaign_id}/case-scope", response_model=CaseScopeOut)
 async def campaign_case_scope(
     request: Request,
-    campaign_id: int,
+    campaign_id: StoreInt,
     settings: Settings = Depends(get_settings_dep),
     elastic: ElasticClient = Depends(get_elastic),
 ) -> CaseScopeOut:
@@ -358,8 +367,13 @@ _REFUSED_RE = re.compile(r"^open_campaign_case returned (\d{3}): ?(.*)$", re.DOT
 
 
 def refusal_reason(error: str) -> str:
-    """The reason of a press that is known to have opened no case, in words."""
-    if error.startswith("aborted:"):
+    """The stored reason of a press that is known to have opened no case.
+
+    The settle record and the audit record keep it. It holds the raw status
+    and body of Security Onion, for the record. The analyst reads
+    :func:`refusal_answer`.
+    """
+    if systemic_failure(error) == SYSTEMIC_AUDIT:
         return "soc-ai could not write the audit record of the write, so it made no call."
     refused = _REFUSED_RE.match(error)
     if refused is not None:
@@ -368,6 +382,24 @@ def refusal_reason(error: str) -> str:
             f" It answered: {text[:200]}" if text else ""
         )
     return f"soc-ai refused the case text before the call: {error[:200]}"
+
+
+def refusal_answer(error: str) -> str:
+    """The answer of a press that is known to have opened no case, as the analyst reads it.
+
+    The words of the action card (review 2026-12-12, round 4). The answer
+    read "Security Onion refused the case with the status 403. It answered:
+    {...}. soc-ai opened no case." and named a status code and a body. A
+    refused create gets :func:`refused_text`. An audit stop gets the text of
+    :func:`~soc_ai.tools.write_exec.audit_stopped_text`, which is the text of
+    its error. The settle record keeps this answer beside the raw reason, so
+    the campaign page states the same words.
+    """
+    if systemic_failure(error) == SYSTEMIC_AUDIT or (
+        isinstance(error, WriteError) and error.refused
+    ):
+        return str(refused_text(CAMPAIGN_CASE_TOOL, error))
+    return "soc-ai refused the case text before the call, so it opened no case."
 
 
 async def _case_text(
@@ -441,16 +473,29 @@ async def _audit_best_effort(request: Request, kind: str, payload: dict[str, Any
 
 
 async def _settle_failed(
-    request: Request, campaign_id: int, intent_id: str, by: str, reason: str
+    request: Request,
+    campaign_id: int,
+    intent_id: str,
+    by: str,
+    reason: str,
+    *,
+    shown: str | None = None,
 ) -> None:
-    """Settle an intent as failed: the press is known to have opened no case. Best effort."""
+    """Settle an intent as failed: the press is known to have opened no case. Best effort.
+
+    ``reason`` is the stored reason. ``shown`` is the answer that the analyst
+    read, when it differs from the reason (:func:`refusal_answer`).
+    """
+    detail = {"reason": reason, "intentId": intent_id, "by": by}
+    if shown:
+        detail["shown"] = shown
     try:
         async with request.app.state.db_sessionmaker() as db:
             db.add(
                 decisions.change(
                     campaign_id,
                     decisions.CHANGE_CASE_FAILED,
-                    {"reason": reason, "intentId": intent_id, "by": by},
+                    detail,
                     utcnow(),
                 )
             )
@@ -459,6 +504,38 @@ async def _settle_failed(
         _LOGGER.warning(
             "campaign case: the failed press of campaign %s was not stored", campaign_id
         )
+
+
+async def _end_press(request: Request, alert_ids: list[str]) -> None:
+    """Mark the ledger claims of a press that ended with no case id (cloud review 3, Q6)."""
+    from soc_ai.api.webui.routes_alert_actions import _end_press as end  # noqa: PLC0415 - cycle
+
+    await end(request, alert_ids)
+
+
+async def _hold(request: Request, alert_ids: list[str], title: str) -> None:
+    """Hold each alert of a create with no answer, with the title of the case.
+
+    The case can exist, so an escalate of one of the alerts looks for it
+    first (audit 2026-12-22, S-escalate-7).
+    """
+    from soc_ai.api.webui.routes_alert_actions import _hold_no_answer  # noqa: PLC0415 - cycle
+
+    await _hold_no_answer(request, alert_ids, title=fit_case_title(title))
+
+
+async def _hold_unknown(
+    request: Request, answer: dict[str, Any], title: str, case_id: str
+) -> set[str]:
+    """Hold each alert whose attach got no answer. Returns those alerts.
+
+    The claim names the case, so a later escalate of the alert names it too.
+    """
+    from soc_ai.api.webui.routes_alert_actions import _hold_no_answer  # noqa: PLC0415 - cycle
+
+    unknown = {a for a in (answer.get("alerts_attach_unknown") or []) if isinstance(a, str)}
+    await _hold_no_answer(request, unknown, title=fit_case_title(title), case_id=case_id)
+    return unknown
 
 
 async def _release(request: Request, alert_ids: list[str]) -> None:
@@ -475,7 +552,7 @@ async def _release(request: Request, alert_ids: list[str]) -> None:
 @router.post("/campaigns/{campaign_id}/case", response_model=CampaignOut)
 async def open_campaign_case(
     request: Request,
-    campaign_id: int,
+    campaign_id: StoreInt,
     body: CaseIn | None = Body(default=None),
     settings: Settings = Depends(get_settings_dep),
     elastic: ElasticClient = Depends(get_elastic),
@@ -567,7 +644,9 @@ async def _open_locked(
             "store_unavailable",
             "soc-ai could not record the press, so it opened no case. Try again.",
         ) from exc
-    claimed = await _reserve_plan(request, campaign_id, intent_id, plan, by, settings, elastic)
+    claimed = await _reserve_plan(
+        request, campaign_id, intent_id, plan, title, by, settings, elastic
+    )
     result, error = await execute_write_tool(
         CAMPAIGN_CASE_TOOL,
         {"case_title": title, "case_description": description, "alert_ids": claimed},
@@ -576,6 +655,7 @@ async def _open_locked(
         audit=audit,
         session_id=campaign_case.session_id(campaign_id),
         user=by,
+        grid_record=grid_write_record(request.app.state),
     )
     if error is not None:
         await _fail(request, campaign_id, intent_id, title, claimed, error, by)
@@ -584,13 +664,18 @@ async def _open_locked(
     if not case_id:
         # Security Onion took the create and named no case. The intent stays
         # open: a case can exist, and soc-ai cannot name it.
+        await _hold(request, claimed, title)
         raise api_error(
             502,
             "case_unknown",
             f"Security Onion accepted the case and returned no case id. {pending_hint(title)}",
         )
     attached = [a for a in (answer.get("alerts_attached") or []) if isinstance(a, str)]
-    await _ledger(request, attached, case_id)
+    unwritten = await _ledger(request, attached, case_id)
+    # An attach with no answer can still land, so its claim stays in flight
+    # too (cloud review 3, Q16c).
+    unknown = await _hold_unknown(request, answer, title, case_id)
+    await _end_press(request, [a for a in claimed if a not in unwritten | unknown])
     detail = {
         "caseId": case_id,
         "alerts": len(attached),
@@ -615,12 +700,19 @@ async def _reserve_plan(
     campaign_id: int,
     intent_id: str,
     plan: AttachPlan,
+    title: str,
     by: str,
     settings: Settings,
     elastic: ElasticClient,
 ) -> list[str]:
-    """Reserve each alert of the plan in the ledger. A failure settles the intent and refuses."""
-    from soc_ai.api.webui.routes_alert_actions import _reserve  # noqa: PLC0415 - cycle
+    """Reserve each alert of the plan in the ledger. A failure settles the intent and refuses.
+
+    Each claim gets the title of the case before the create leaves.
+    """
+    from soc_ai.api.webui.routes_alert_actions import (  # noqa: PLC0415 - cycle
+        _reserve,
+        _start_create,
+    )
 
     if not plan.attach:
         return []
@@ -641,7 +733,8 @@ async def _reserve_plan(
             "soc-ai could not reserve the alerts in its ledger, so it opened no case. Try again.",
         ) from exc
     held = set(reserved.claimed)
-    return [a for a in plan.attach if a in held]
+    ours = [a for a in plan.attach if a in held]
+    return await _start_create(request, ours, title=fit_case_title(title))
 
 
 async def _fail(
@@ -658,32 +751,37 @@ async def _fail(
 
     if not _no_case_was_opened(error):
         # The call may have reached Security Onion. The intent stays open.
+        await _hold(request, claimed, title)
         raise api_error(502, "case_unknown", pending_hint(title))
+    # The records keep the raw status and body. The analyst reads the answer.
     reason = refusal_reason(error)
+    answer = refusal_answer(error)
     await _release(request, claimed)
-    await _settle_failed(request, campaign_id, intent_id, by, reason)
+    await _settle_failed(request, campaign_id, intent_id, by, reason, shown=answer)
     await _audit_best_effort(
         request,
         "campaign_case_failed",
         {"campaign_id": campaign_id, "title": title, "reason": reason, "intent_id": intent_id},
         by,
     )
-    if error.startswith("aborted:"):
-        raise api_error(
-            503,
-            "audit_unavailable",
-            "soc-ai could not write the audit record of the write, so it opened no case. "
-            "Try again when the grid answers.",
-        )
-    raise api_error(502, "security_onion_refused", f"{reason} soc-ai opened no case.")
+    if systemic_failure(error) == SYSTEMIC_AUDIT:
+        raise api_error(503, "audit_unavailable", answer)
+    raise api_error(502, "security_onion_refused", answer)
 
 
-async def _ledger(request: Request, attached: list[str], case_id: str) -> None:
-    """Write the case onto the ledger claim of each attached alert. Best effort."""
+async def _ledger(request: Request, attached: list[str], case_id: str) -> set[str]:
+    """Write the case onto the ledger claim of each attached alert. Best effort.
+
+    Returns the alerts whose write failed twice. Their claims stay in flight
+    (cloud review 3, Q16c).
+    """
     from soc_ai.api.webui.routes_actions import _record_escalation  # noqa: PLC0415 - cycle
 
-    for alert_id in attached:
-        await _record_escalation(request, alert_id=alert_id, case_id=case_id, linked=True)
+    return {
+        alert_id
+        for alert_id in attached
+        if not await _record_escalation(request, alert_id=alert_id, case_id=case_id, linked=True)
+    }
 
 
 async def _record_opened(
@@ -851,7 +949,7 @@ async def _record_existing(
 
 
 @router.post("/campaigns/{campaign_id}/case/retry", response_model=CampaignOut)
-async def retry_campaign_case(request: Request, campaign_id: int) -> CampaignOut:
+async def retry_campaign_case(request: Request, campaign_id: StoreInt) -> CampaignOut:
     """Clear the open intent of a press whose result soc-ai could not read. A signed-in analyst may.
 
     The analyst looked in Security Onion and found no case with the title.
@@ -911,6 +1009,13 @@ async def retry_campaign_case(request: Request, campaign_id: int) -> CampaignOut
         await commit_after_record(
             request, db, AUDIT_SESSION, "campaign_case_retry", cleared, by=by, action="retry"
         )
+        from soc_ai.api.webui.routes_alert_actions import _end_hold  # noqa: PLC0415 - cycle
+
+        await _end_hold(
+            request,
+            title=fit_case_title(str(held.get("title") or "")),
+            actor=str(held.get("by") or ""),
+        )
         return await _read_out(db, campaign_id, fresh=fresh, state=request.app.state)
 
 
@@ -925,6 +1030,7 @@ __all__ = [
     "existing_out",
     "open_campaign_case",
     "pending_hint",
+    "refusal_answer",
     "refusal_reason",
     "retry_campaign_case",
 ]

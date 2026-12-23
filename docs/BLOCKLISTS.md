@@ -79,7 +79,8 @@ algorithm is one type.
 | `internal_seed` | yes | yes | no | no | yes | no |
 
 A Zeek file record holds an MD5 and a SHA-1. ThreatFox is the one feed that can answer
-for those hashes.
+for those hashes. soc-ai looks up the two hashes of each file in the flow of an alert, and
+a hit holds the automatic acknowledge.
 
 The Tor exit list is an anonymity list. A miss on the Tor exit list says only that the
 address is not a Tor exit. The operator seed list holds only the entries that the operator
@@ -91,6 +92,22 @@ refresh command.
 An older stored record holds `blocklist_sources` and `blocklist_checked`. The console
 still renders such a record. `blocklist_sources` named the loaded feeds. That field
 never named a match.
+
+## Hold of the automatic acknowledge
+
+The loaded feeds decide which alerts soc-ai acknowledges with no person. A feed that lists an
+indicator of an alert holds the automatic acknowledge and the inherited acknowledge. A lookup that
+failed also holds them. A feed that is not loaded holds nothing, and a miss on a stale feed holds
+nothing. When an entry of a feed file stops the load, a hit on an earlier entry of that file still
+holds the acknowledge. So a change of the feeds changes the alerts that wait for a person. The section
+[Auto-acknowledge](SAFETY_MODEL.md#auto-acknowledge) of the safety page states each rule.
+
+A rule decision also leaves such an alert open. The decision uses the stored
+results of each investigation and the blocklist that soc-ai holds now. A later attempt or
+an archive does not take back a stored hit. A feed that lists
+an address today therefore holds an alert of last week. The event of a hold names the
+feed of each hit in `indicator_feeds`. See
+[Rule decision and a feed hit](SAFETY_MODEL.md#rule-decision-and-a-feed-hit).
 
 ## abuse.ch Auth-Key
 
@@ -143,6 +160,63 @@ Auth-Key is set. That state is expected, and the exit code stays 0.
 The job writes only to the configured `blocklist_data_dir` and `cloud_prefix_data_dir`.
 `BLOCKLIST_DATA_DIR` sets the first one, and the default is `/var/lib/soc-ai/blocklists`.
 
+## Reload
+
+A running soc-ai uses new feed files with no restart. Once a minute, soc-ai compares the time and
+the size of each feed file with the values of the last load. A change of a feed setting in `.env`
+needs a restart, because a running soc-ai does not read `.env` again. The same check covers the
+cloud prefix files, because the refresh job writes them too. After a change, soc-ai builds the new
+set beside the current set and then uses the new set. An investigation that started before the
+change keeps the set that it started with.
+
+A reload reads the files on disk only. It downloads nothing, and a feed that `blocklist_sources`
+does not name stays off.
+
+When a new feed file is empty or absent, the new set does not hold that feed. A restart gives the
+same set. An empty `internal_seed.yaml` is a legal state, so it does not stop the reload of the
+other feeds. An empty file of another feed gives a warning in the `blocklists` row.
+
+When the new file of a feed of the current set does not parse, soc-ai keeps the current set. The
+log then holds one line that starts with `threat feeds: the reload failed`. Correct the file. For a
+downloaded feed, run the refresh again. soc-ai tries again at the next change of a file. A restart
+loads each feed that parses. After the restart, the `blocklists` row names each feed that did not
+load.
+
+When soc-ai cannot read a feed file, soc-ai also keeps the current set. The same applies when the
+load fails for a cause outside the files. soc-ai then tries the same files again after 10 minutes.
+
+A new feed can list an indicator of an alert that inherits a false positive. The next sweep then
+leaves the alert open and records it with the reason `ioc_hit`. The Alerts page, Needs you and the
+page of the rule show the alert and the indicator. Examine the hit before you acknowledge the alert.
+
+A cloud prefix file follows another rule. When such a file does not parse, soc-ai uses the new set
+with no tag of that provider. The log then holds one warning that starts with
+`cloud-prefix loader for`. The `blocklists` row does not show this failure. Run the refresh again.
+
+The MCP server is a separate process. It loads the feeds and the cloud prefixes at its start, and it
+does not load them again. Start the MCP server again after a refresh to use the new files.
+
+The `blocklists` row of `soc-ai doctor` states when soc-ai last loaded the feeds. The row also
+gives the number of entries of each feed. The diagnostics of the console show the same row. After
+a failed reload, the row is a warning and states the reason. The hint of the row states when soc-ai
+tries again. The CLI reads these facts from the
+file `feeds_loaded.json` in the data directory of soc-ai, because the CLI runs in another process.
+
+The row is also a warning when a feed has a file and soc-ai did not load it. The row names the feed
+and the cause. It does not count that feed as fresh. The causes are:
+
+- The file does not parse.
+- soc-ai cannot read the file.
+- The file holds no entry that soc-ai can use.
+- The last load did not read the file. A running soc-ai loads a new file within about one minute.
+- An earlier reload failed, so soc-ai did not load the file. soc-ai loads the file at the next
+  reload that succeeds.
+- The feed is `spamhaus_drop`, and `SPAMHAUS_LICENSE_ACKNOWLEDGED` is not true.
+
+The Blocklists row of **Settings > Data sources** reads the same facts. A feed that did not load
+gives the status Partial. When no feed has a loaded file, the status is Missing. After a failed
+reload, the status is Stale, because soc-ai uses the feeds of the earlier load.
+
 ## Systemd timer cadence
 
 Two units live under `scripts/systemd/`:
@@ -183,9 +257,11 @@ daily cron entry works as well. The block below sources the host venv at
 
 ```cron
 # /etc/cron.d/soc-ai-blocklists: runs daily at 03:30 as the soc-ai user.
-30 3 * * * soc-ai cd /opt/soc-ai && set -a && . ./.env && set +a && \
-    /opt/soc-ai/.venv/bin/soc-ai blocklists refresh >> /var/log/soc-ai-blocklists.log 2>&1
+30 3 * * * soc-ai cd /opt/soc-ai && set -a && . ./.env && set +a && /opt/soc-ai/.venv/bin/soc-ai blocklists refresh >> /var/log/soc-ai-blocklists.log 2>&1
 ```
+
+Keep the entry on one line. cron has no line continuation, so a backslash at the end of a line
+makes the file invalid, and the refresh never runs.
 
 The entry sources `.env` first, so `ABUSE_CH_AUTH_KEY` and the data-dir paths reach the
 process. cron does not read `.env` automatically.

@@ -33,7 +33,11 @@ const RETIRED = /(?<![\w/-])est[a]tes?(?![\w])/i;
 const DETERMINER_RUN =
   /\b(a|an|the|this|that|these|each|every|one|no|some|another|earlier|newer|later|newest|last|new|live|recorded|superseded|failed|deep|finished)\s+runs?\b/i;
 const COUNT_RUN = /^ +runs?\b/;
-const runNoun = (text: string) => DETERMINER_RUN.test(text) || COUNT_RUN.test(text);
+/** "9 of 9 runs completed": the Quality section of Settings said it of the
+ *  investigations of an evaluation (final review R27). */
+const RUNS_COMPLETED = /\bruns completed\b/i;
+const runNoun = (text: string) =>
+  DETERMINER_RUN.test(text) || COUNT_RUN.test(text) || RUNS_COMPLETED.test(text);
 const retired = (text: string) => RETIRED.test(text);
 
 /** The files where every "run" is an investigation. A hunt, a sweep, a
@@ -53,6 +57,7 @@ const INVESTIGATION_FILES = [
   './components/WaitingActions.tsx',
   './components/DocumentDrawer.tsx',
   './components/Badges.tsx',
+  './components/QualityLastRun.tsx',
   './lib/runFailure.ts',
   './lib/citations.ts',
   './lib/flowSteps.ts',
@@ -116,6 +121,13 @@ describe('the retired words', () => {
     expect(found).toEqual([]);
   });
 
+  it('finds "runs completed" in no string the console renders', () => {
+    const found = Object.entries(SOURCES).flatMap(([path, source]) =>
+      literalsMatching(path, source, (text) => RUNS_COMPLETED.test(text)),
+    );
+    expect(found).toEqual([]);
+  });
+
   it('names the subject of a status sentence', () => {
     const statuses = ['complete', 'running', 'queued', 'error', 'cancelled', 'interrupted', 'gone'];
     for (const status of statuses) {
@@ -156,7 +168,8 @@ describe('the retired words', () => {
       'const h = <button>Run now</button>;',
       "const k = ['run by', who];",
       "const m = 'run-class-chip';",
+      "const n = '9 of 9 runs completed.';",
     ].join('\n');
-    expect(literalsMatching('probe.tsx', src, runNoun)).toHaveLength(4);
+    expect(literalsMatching('probe.tsx', src, runNoun)).toHaveLength(5);
   });
 });

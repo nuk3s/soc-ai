@@ -5,6 +5,7 @@ import { INCLUDE_ACTION, INCLUDE_AGAIN_CONFIRM, excludedSentence } from '../../l
 import { RowConfirm } from './RowWrite';
 import { Button } from '../ui/Button';
 import { runHref } from './shared';
+import { TimeText } from '../TimeText';
 
 /** The investigations that an analyst excluded from the campaign, newest
  *  first: the investigation, who excluded it, when, the reason, and Include.
@@ -53,7 +54,7 @@ function ExcludedRow({
             {e.label}
           </Link>
           <span data-testid="excluded-words" className="mt-0.5 block break-words text-text-2">
-            {excludedSentence(e)}
+            <TimeText text={excludedSentence(e)} />
           </span>
         </span>
         {!confirming && !record && (

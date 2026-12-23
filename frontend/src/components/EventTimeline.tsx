@@ -16,6 +16,7 @@ import { AboutFold } from './AboutFold';
 import { DocumentChip } from './DocumentDrawer';
 import { Panel } from './Panel';
 import { UtcTime } from './UtcTime';
+import { TimeText } from './TimeText';
 
 // A fact about the row in a quiet tag: no border, no accent (B3).
 const CHIP_CLASS = 'rounded-chip bg-surface-3 px-1.5 text-meta text-dim';
@@ -124,7 +125,7 @@ export function EventTimelinePanel({ timeline }: { timeline: EventTimeline }) {
           <section key={wave.n} data-testid="event-wave" className="border-t border-border-2 pt-1 first:border-t-0">
             <div className="flex flex-wrap items-baseline gap-x-2 px-4 pt-2">
               <span className="text-body font-semibold text-text">{`Wave ${wave.n}`}</span>
-              <span className="font-mono text-meta text-dim">{waveLine(wave)}</span>
+              <span className="font-mono text-meta text-dim"><TimeText text={waveLine(wave)} /></span>
             </div>
             {previous && gap != null && (
               <p data-testid="event-wave-gap" className="px-4 pt-0.5 text-meta italic text-faint">

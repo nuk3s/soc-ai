@@ -1,8 +1,11 @@
 """Best-effort audit-count aggregation over the date-stamped audit indices.
 
-The audit log is written by :class:`soc_ai.audit.logger.AuditLogger` into daily
-indices named ``{audit_index_alias}-YYYY.MM.dd`` (see that module). This helper
-reads them back: a single ES ``terms`` aggregation on ``kind`` over the last N
+The audit log is written by :class:`soc_ai.audit.logger.AuditLogger` into monthly
+indices named ``{audit_index_alias}-YYYY.MM``; a trail from before 2026-12 also
+holds daily ``{audit_index_alias}-YYYY.MM.dd`` indices (see that module). This
+helper reads them all back through the pattern ``{audit_index_alias}-*`` and the
+``timestamp`` field, never through a date in an index name: a single ES
+``terms`` aggregation on ``kind`` over the last N
 days, so a caller (the egress-policy read-model, E5.3) can show "how many times
 did each egress destination actually fire" without a per-kind round trip.
 

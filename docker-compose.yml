@@ -2,8 +2,12 @@
 #
 # Usage:
 #   docker compose up -d                              # build from source + start
-#   SOC_AI_IMAGE_TAG=1.2.9 docker compose pull soc-ai && docker compose up -d
-#     # run a pinned published GHCR image — never pull bare :latest
+#   Set SOC_AI_IMAGE_TAG=<release> in .env, then run the published GHCR image:
+#   docker compose pull soc-ai && docker compose up -d
+#     # Never pull bare :latest. To update, change the pin in .env first. A
+#     # tag in front of one command applies to that command only, so the start
+#     # after "&&" would use the old pin. See docs/DOCKER.md, "Update of a
+#     # prebuilt install".
 #
 # soc-ai talks to a LiteLLM gateway you run separately (most setups put it on a
 # GPU host). The RAG/reranker engine and its vector store arrive with the v1.1
@@ -26,9 +30,10 @@ services:
     # prefers `build:` over pulling) — so the existing setup.sh / `up --build`
     # flow is unchanged. To run the prebuilt release image instead, pull it
     # explicitly first, PINNED to a release (never bare :latest — an
-    # unaudited moving target):
-    #     SOC_AI_IMAGE_TAG=1.2.9 docker compose pull soc-ai && docker compose up -d
-    # (or `./setup.sh --prebuilt`, which pins it for you).
+    # unaudited moving target). Set SOC_AI_IMAGE_TAG=<release> in .env, then:
+    #     docker compose pull soc-ai && docker compose up -d
+    # (or `./setup.sh --prebuilt`, which pins it for you). The pin must be in
+    # .env: both commands read it.
     image: ghcr.io/nuk3s/soc-ai:${SOC_AI_IMAGE_TAG:-latest}
     build:
       context: .
@@ -54,8 +59,9 @@ services:
       - "${SOC_AI_BIND:-0.0.0.0}:${SOC_AI_PORT:-8443}:8443"
 
     # ── Environment & secrets ─────────────────────────────────────────────────
-    # .env is bind-mounted read-only so secrets never bake into an image layer.
-    # pydantic-settings reads it from the working directory (/opt/soc-ai).
+    # Compose passes each line of .env as an environment variable. The file is
+    # not mounted, and .dockerignore keeps it out of every image layer. A value
+    # here overrides the image ENV, so leave SOC_AI_DATA_DIR out of .env.
     env_file:
       - path: .env
         required: true   # fail fast if the operator forgot to create it
@@ -83,7 +89,8 @@ services:
 
       # SQLite database + session store.  Named volume so data survives
       # container replacement (image updates, `docker compose down`).
-      # Maps to SOC_AI_DATA_DIR=/var/lib/soc-ai/data (set in .env or default).
+      # The image sets SOC_AI_DATA_DIR=/var/lib/soc-ai/data. Another value in .env
+      # puts the store outside this volume. See docs/DOCKER.md, Data directory.
       - soc_ai_data:/var/lib/soc-ai/data
 
       # Blocklist cache (URLhaus, Feodo, Tor, etc.) — optional but recommended.

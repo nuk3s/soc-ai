@@ -20,8 +20,11 @@ import { NavArrow } from '../ui/NavArrow';
 //   2. the verdicts on those groups, each count a link to the same list;
 //   3. the system state in one sentence, a link to Status.
 //
-// The alert counts include acknowledged alerts, and each link opens the Alerts
-// list with acknowledged alerts shown, so the list holds the number.
+// The alert counts leave out the acknowledged and escalated alerts, as the
+// Alerts page and the sidebar badge do. Each link opens the Alerts list with
+// its default filter, so the list holds the number. The strip counted the
+// acknowledged alerts, and read 18 groups beside 16 on Alerts (review N1,
+// review 2 E4).
 // ---------------------------------------------------------------------------
 
 /** The window of the strip. */
@@ -29,8 +32,10 @@ export const SITUATION_RANGE = '24h';
 export const SITUATION_WINDOW = 'last 24 hours';
 /** The note of a read that stopped at the group limit of the grid. */
 export const SITUATION_FLOOR = 'The grid stopped at its group limit. Each count is a minimum.';
+/** The scope of the alert counts, on screen in the label of the alert cell. */
+export const SITUATION_ACKED_SHORT = 'acknowledged hidden';
 /** The scope of the alert counts: the hover text of the alert cell. */
-export const SITUATION_ACKED = 'Acknowledged alerts are included.';
+export const SITUATION_ACKED = 'Acknowledged and escalated alerts are hidden, as on the Alerts page.';
 
 const label = 'text-meta text-dim';
 
@@ -51,7 +56,7 @@ export function verdictShareWords(m: { groups: number; verdict: Record<string, n
 }
 
 export function SituationStrip() {
-  const alerts = useAsync(() => getAlerts({ range: SITUATION_RANGE }), [], { refetchInterval: 60_000 });
+  const alerts = useAsync(() => getAlerts({ range: SITUATION_RANGE, hideAcked: true }), [], { refetchInterval: 60_000 });
   const m = useMemo(() => computeAlertMetrics(alerts.data?.groups ?? []), [alerts.data]);
   const system = useSystemState();
   const warnings = systemWarningCount(system);
@@ -69,8 +74,10 @@ export function SituationStrip() {
   // Two failed polls in a row: the numbers on screen are old.
   const stale = alerts.failCount >= 2 && !!alerts.data;
   const systemOk = warnings === 0;
-  // A dependency that does not answer is a failure. A check that warns is a
-  // warning. Neither takes red: red is a threat that waits on the analyst.
+  // A dependency that is down is a fault: the mark is red, in the form of the
+  // health pill. A degraded dependency and a check that warns are amber. The
+  // strip showed a failing audit trail with the amber triangle of six setup
+  // warnings, beside a red pill (walk 2026-12-12, state C).
   const systemDown = deps.some((d) => d.tone === 'danger');
 
   return (
@@ -88,10 +95,12 @@ export function SituationStrip() {
       className="grid overflow-hidden rounded-panel border border-border bg-surface-1 md:grid-cols-2 xl:grid-cols-[minmax(0,3fr)_minmax(0,5fr)_minmax(0,4fr)]"
     >
       <div data-testid="situation-alerts" title={SITUATION_ACKED} className="px-4 py-2">
-        <div className={label}>Alerts · {SITUATION_WINDOW}</div>
+        <div className={label}>
+          Alerts · {SITUATION_WINDOW} · <span data-testid="situation-acked">{SITUATION_ACKED_SHORT}</span>
+        </div>
         <div className="mt-1 text-body text-text-2">
           <Link
-            to={alertEventsDestination(SITUATION_RANGE, null)}
+            to={alertEventsDestination(SITUATION_RANGE, null, true)}
             className="font-semibold text-text hover:text-accent hover:underline"
           >
             <span data-testid="situation-groups" className="font-mono tabular-nums">
@@ -146,7 +155,7 @@ export function SituationStrip() {
           {VERDICT_ORDER.filter((v) => v !== 'inconclusive' || m.verdict[v] > 0).map((v) => (
             <Link
               key={v}
-              to={verdictDestination(v, SITUATION_RANGE, null)}
+              to={verdictDestination(v, SITUATION_RANGE, null, true)}
               data-testid={`situation-verdict-${v}`}
               className="inline-flex items-center gap-1.5 text-text-2 hover:text-text hover:underline"
             >
@@ -180,9 +189,14 @@ export function SituationStrip() {
         <div className="mt-1 flex items-start gap-1.5 text-body text-text-2">
           {warnings !== null &&
             (systemOk ? (
-              <CheckCircle2 size={13} aria-hidden className="mt-0.5 flex-none text-success" />
+              <CheckCircle2 data-testid="situation-system-mark" size={13} aria-hidden className="mt-0.5 flex-none text-success" />
             ) : (
-              <AlertTriangle size={13} aria-hidden className="mt-0.5 flex-none text-warn" />
+              <AlertTriangle
+                data-testid="situation-system-mark"
+                size={13}
+                aria-hidden
+                className={`mt-0.5 flex-none ${systemDown ? 'text-danger' : 'text-warn'}`}
+              />
             ))}
           <span data-testid="situation-system-sentence" data-state={warnings === null ? 'unknown' : systemOk ? 'ok' : systemDown ? 'down' : 'warn'}>
             {systemStateSentence(system)}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -245,7 +246,8 @@ def test_audit_event_defaults() -> None:
 
 
 @pytest.mark.asyncio
-async def test_audit_logger_writes_to_dated_index(settings_kratos: Settings) -> None:
+async def test_audit_logger_writes_to_the_monthly_index(settings_kratos: Settings) -> None:
+    """One index per UTC month. A daily index cost the grid a shard a day."""
     fake_es = AsyncMock()
     fake_es.index = AsyncMock()
     with patch("soc_ai.so_client.elastic.AsyncElasticsearch", return_value=fake_es):
@@ -262,7 +264,7 @@ async def test_audit_logger_writes_to_dated_index(settings_kratos: Settings) -> 
 
     fake_es.index.assert_awaited_once()
     call = fake_es.index.call_args.kwargs
-    assert call["index"] == "soc-ai-audit-2026.05.07"
+    assert call["index"] == "soc-ai-audit-2026.05"
     assert call["body"]["session_id"] == "s1"
 
 
@@ -852,6 +854,35 @@ async def test_read_write_stays_fail_open_even_with_fail_closed(
 
     # mutating defaults to False — must NOT raise even though audit_fail_closed.
     await logger.log_kind("s", "alert_context", {"x": 1})
+
+
+@pytest.mark.asyncio
+async def test_dropped_write_warning_names_the_event_type_and_the_seq(
+    settings_kratos: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The fail-open warning names the event type and the seq, in plain sentences.
+
+    The old line, "audit log write failed (event dropped): ...", held an aside
+    in parentheses and no event type. An operator could not tell which account
+    action lost its record (review 2026-12-13). The new line has the form of
+    the other warnings of the logger, for example the one of a write that did
+    not answer.
+    """
+    settings = settings_kratos.model_copy(update={"audit_fail_closed": False})
+    logger = _logger_with(_CapturingES(fail=True), settings)
+
+    with caplog.at_level(logging.WARNING, logger="soc_ai.audit.logger"):
+        await logger.log_kind("accounts", "user_password_reset", {"user_id": 1})
+
+    dropped = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "soc_ai.audit.logger" and r.levelno == logging.WARNING
+    ]
+    assert dropped == [
+        "An audit write failed, so soc-ai drops the record. The event type is "
+        "user_password_reset, and the seq is 0. Reason: ES down"
+    ]
 
 
 @pytest.mark.asyncio

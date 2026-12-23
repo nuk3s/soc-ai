@@ -230,7 +230,10 @@ async def investigate_endpoint(
     try:
         async with asyncio.timeout(ctx.settings.webui_grid_timeout_s):
             exists, seed_rule_name = await resolve_alert_for_hunt(
-                elastic, ctx.settings, req.alert_id
+                elastic,
+                ctx.settings,
+                req.alert_id,
+                at=await inv_svc.lookup_time(request.app.state.db_sessionmaker, req.alert_id),
             )
     except Exception:
         exists, seed_rule_name = True, None
@@ -354,12 +357,20 @@ async def find_alert_endpoint(
     # Two-stage matching: try a tight ~2s window around the row's timestamp
     # first; if that misses (timestamp couldn't be parsed, clock skew, or
     # the row is older than the default lookback), widen to max_age_minutes.
-    parsed_ts: datetime | None = None
+    tight_range: dict[str, str] | None = None
     if req.timestamp:
         try:
             parsed_ts = _parse_so_timestamp(req.timestamp)
-        except ValueError as e:
-            _LOGGER.info("find_alert: could not parse timestamp %r: %s", req.timestamp, e)
+            window = timedelta(seconds=2)
+            tight_range = {
+                "gte": (parsed_ts - window).isoformat(),
+                "lte": (parsed_ts + window).isoformat(),
+            }
+        except (ValueError, OverflowError) as e:
+            # OverflowError: the window of a time at either end of the
+            # calendar passed the end, and the route answered 500 (review
+            # 2026-12-12, round 2). The lookback stage still searches.
+            _LOGGER.info("find_alert: could not use timestamp %r: %s", req.timestamp, e)
 
     async def _search_with_filter(time_filter: dict[str, Any]) -> tuple[Any, int]:
         return await _find_alert_search(elastic, settings, must, time_filter)
@@ -368,17 +379,8 @@ async def find_alert_endpoint(
     total = 0
     found_via_stage = "no_match"
 
-    if parsed_ts is not None:
-        window = timedelta(seconds=2)
-        tight_filter = {
-            "range": {
-                "@timestamp": {
-                    "gte": (parsed_ts - window).isoformat(),
-                    "lte": (parsed_ts + window).isoformat(),
-                }
-            }
-        }
-        hit, total = await _search_with_filter(tight_filter)
+    if tight_range is not None:
+        hit, total = await _search_with_filter({"range": {"@timestamp": tight_range}})
         if hit is not None:
             found_via_stage = "timestamp"
 

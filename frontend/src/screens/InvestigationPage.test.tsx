@@ -72,6 +72,7 @@ vi.mock('./Investigation', async () => {
 });
 
 import { ApiError, deleteInvestigation, getInvestigation } from '../lib/api';
+import { emitChatActionDone } from '../lib/chatActions';
 import { ToastProvider } from '../lib/toast';
 import { PreviousPageTracker } from '../shell/PreviousPageTracker';
 import { ShellProvider } from '../shell/ShellContext';
@@ -214,22 +215,22 @@ describe('InvestigationPage title and Delete', () => {
   });
 
   // Review of the design refresh, R37. Two investigation tabs read
-  // "Investigation · soc·ai". The tab names the rule, as the title does.
+  // "Investigation · soc-ai". The tab names the rule, as the title does.
   it('names the browser tab with the rule name', async () => {
-    document.title = 'Investigation · soc·ai';
+    document.title = 'Investigation · soc-ai';
     const { unmount } = at('/investigation/INV-1');
-    await waitFor(() => expect(document.title).toBe('Beaconing to rare external IP · soc·ai'));
+    await waitFor(() => expect(document.title).toBe('Beaconing to rare external IP · soc-ai'));
     unmount();
-    expect(document.title).toBe('Investigation · soc·ai');
+    expect(document.title).toBe('Investigation · soc-ai');
   });
 
   // NEGATIVE CONTROL. A page that holds no investigation names no record.
   it('keeps the tab title of the shell while no investigation is read', async () => {
-    document.title = 'Investigation · soc·ai';
+    document.title = 'Investigation · soc-ai';
     vi.mocked(getInvestigation).mockReturnValue(new Promise<Inv>(() => {}));
     at('/investigation/INV-1');
     await screen.findByText('Loading investigation');
-    expect(document.title).toBe('Investigation · soc·ai');
+    expect(document.title).toBe('Investigation · soc-ai');
   });
 
   it('keeps Delete in the More menu, behind a confirm', async () => {
@@ -675,5 +676,22 @@ describe('the campaign strip after a write', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Read the investigation again' })); });
     await waitFor(() => expect(getInvestigation).toHaveBeenCalledTimes(3));
     expect(screen.queryByTestId('investigation-campaign')).toBeNull();
+  });
+});
+
+// F11 (dogfood 2026-12-15): the record page under the chat did not read again
+// after a press or an undo from a card. The lists listened to the event of a
+// card, and the record pages did not, so the page showed the old state until a
+// reload.
+describe('InvestigationPage and a chat card', () => {
+  it('reads the investigation again after a press of a card', async () => {
+    vi.mocked(getInvestigation).mockClear();
+    at('/investigation/INV-1');
+    expect(await screen.findByTestId('investigation-page-title')).toHaveTextContent('Beaconing to rare external IP');
+    vi.mocked(getInvestigation).mockResolvedValue({ ...baseInv, name: 'Archived from the chat' });
+    act(() => emitChatActionDone());
+    await waitFor(() =>
+      expect(screen.getByTestId('investigation-page-title')).toHaveTextContent('Archived from the chat'),
+    );
   });
 });

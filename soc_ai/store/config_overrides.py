@@ -238,7 +238,9 @@ WHITELIST: tuple[SettingSpec, ...] = (
         hot=True,
         help=(
             "The alerts feed also shows Sigma hits and Zeek ATTACK notices. "
-            "Each one carries a tag for its type."
+            "Each one carries a tag for its type. "
+            "A campaign counts these alerts with this setting on or off, "
+            "and the close of a campaign acknowledges them."
         ),
     ),
     SettingSpec(
@@ -262,9 +264,12 @@ WHITELIST: tuple[SettingSpec, ...] = (
         section="Agent",
         hot=True,
         help=(
-            "soc-ai replaces internal IP addresses, hostnames and usernames with "
-            "opaque labels. The labels cover the context, the prompts and the tool "
-            "results. soc-ai restores the real values in the model output. The "
+            "soc-ai replaces internal identifiers with opaque labels. These are private "
+            "IP addresses, MAC addresses, names on an internal suffix, logon names and "
+            "NetBIOS names. The user and host names in a fixed list of fields get labels "
+            "too. A name that no rule finds "
+            "leaves as it is. The redaction covers the context, the prompts and the "
+            "tool results. soc-ai restores the real values in the model output. The "
             "model reasons over labels, so verdict quality drops. Leave this off "
             "for a local model."
         ),
@@ -273,14 +278,15 @@ WHITELIST: tuple[SettingSpec, ...] = (
         key="analyst_redaction_fail_closed",
         attr="analyst_redaction_fail_closed",
         type="bool",
-        label="Block a payload that still holds an internal identifier",
+        label="Block a payload when the residue check finds an internal identifier",
         section="Agent",
         hot=True,
         help=(
-            "This setting applies only if the redaction above is on. On, soc-ai "
-            "blocks a payload that still holds an internal identifier. soc-ai then "
-            "does not call the model. The investigation fails and records the "
-            "count of leaked identifiers. Off, soc-ai sends the payload even if an "
+            "This setting applies only if the redaction above is on. On, a residue "
+            "check reads each payload. When the check finds an internal identifier, "
+            "soc-ai blocks the payload and does not call the model. The investigation "
+            "fails and records the count of identifiers. The check does not find a "
+            "name that no rule finds. Off, soc-ai sends the payload even if an "
             "internal identifier remains."
         ),
     ),
@@ -393,6 +399,20 @@ WHITELIST: tuple[SettingSpec, ...] = (
             "capacity. The general scope then leaves the console. The "
             "investigation, host, lead and hunt scopes stay on. "
             "This setting applies live."
+        ),
+    ),
+    SettingSpec(
+        key="chat_actions_enabled",
+        attr="chat_actions_enabled",
+        type="bool",
+        label="Chat actions",
+        section="Agent",
+        hot=True,
+        help=(
+            "A chat can propose a change when the operator asks for it in a message. "
+            "The operator presses the card to make the change. The default is on. "
+            "Turn it off to remove the proposal cards from every chat. The chat "
+            "then answers questions only. This setting applies live."
         ),
     ),
     SettingSpec(
@@ -527,7 +547,7 @@ WHITELIST: tuple[SettingSpec, ...] = (
             "its verdict is False positive at or above the threshold below. An "
             "Auto-Investigate run also acknowledges an alert that inherits such a "
             "verdict inside the inherit window. The alert must share the rule, the "
-            "source and the destination. The default is on, and soc-ai audits every "
+            "source and the destination. The default is off. soc-ai audits every "
             "unattended acknowledgement. soc-ai never acknowledges a critical "
             "severity alert, and never a malware or exploit alert. soc-ai "
             "acknowledges an alert with the severity high only if each of these "
@@ -2026,8 +2046,8 @@ WHITELIST: tuple[SettingSpec, ...] = (
         hot=True,
         help=(
             "soc-ai notifies if the scheduled check finds the tamper-evident audit "
-            "chain broken. The bell in the app reports the break whatever this "
-            "setting is."
+            "chain broken. soc-ai also notifies if the audit writes keep failing. "
+            "The bell in the app reports both whatever this setting is."
         ),
     ),
     SettingSpec(

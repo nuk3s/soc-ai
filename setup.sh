@@ -50,7 +50,16 @@ hr(){ printf '%s\n' "───────────────────�
 
 genfernet(){ head -c32 /dev/urandom | base64 | tr '+/' '-_'; }   # 44-char urlsafe = valid Fernet key
 genpw(){ openssl rand -base64 15 2>/dev/null | tr -d '/+=' || head -c12 /dev/urandom | base64 | tr -d '/+='; }
-b2yn(){ [[ ${1:-} == true ]] && echo y || echo n; }
+# y or n for a boolean setting: $1 is its name, $2 its value. It takes each form
+# that soc-ai reads (pydantic: true, t, 1, on, y, yes and their opposites, in any
+# case) and stops on any other value. Before, True or 1 read as false, which
+# turned off a TLS check or the API login with no message. Call it in a plain
+# assignment, so that set -e ends the script when it stops.
+b2yn(){ case ${2,,} in
+    true|t|1|on|y|yes) echo y ;;
+    false|f|0|off|n|no|'') echo n ;;
+    *) die "$1 must be true or false. The value is '$2'." ;;
+  esac; }
 trim(){ local s=$1; s="${s#"${s%%[![:space:]]*}"}"; s="${s%"${s##*[![:space:]]}"}"; printf '%s' "$s"; }
 
 # The managed .env block writes every free-text value single-quoted — the one
@@ -72,10 +81,17 @@ envsafe(){ local name v
 # Last-wins read of one key from .env, quotes stripped. The managed block is
 # APPENDED after .env.example's own defaults, so the file carries duplicate
 # keys and dotenv takes the last one; a first-match read returns the placeholder.
+# A hand-set line can carry spaces, `export` or a comment after the value. The
+# read drops them as compose does: a reconfigure writes the value back, and a
+# comment inside CONFIG_SECRET_KEY would be a different key.
 env_readback(){ local v
-  v=$(grep "^$1=" .env 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '\r') || true
-  [[ $v == \'*\' && $v == *\' ]] && v=${v:1:-1}
-  [[ $v == \"*\" && $v == *\" ]] && v=${v:1:-1}
+  v=$(grep -E "^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=" .env 2>/dev/null \
+    | tail -1 | cut -d= -f2- | tr -d '\r') || true
+  case $(trim "$v") in
+    \'*\'*) v=${v#*\'}; v=${v%%\'*} ;;
+    \"*\"*) v=${v#*\"}; v=${v%%\"*} ;;
+    *) v=$(trim "${v%%[[:space:]]#*}") ;;
+  esac
   printf '%s' "$v"
 }
 
@@ -178,17 +194,197 @@ yesno(){ local __v=$1 __p=$2 __d=${3:-y} ans
   read -rp "  $__p ($([[ $__d == y ]] && echo 'Y/n' || echo 'y/N')): " ans || true
   ans=${ans:-$__d}; [[ $ans =~ ^[Yy] ]] && printf -v "$__v" '%s' y || printf -v "$__v" '%s' n; }
 
-httpcode(){ curl -k -s -o /dev/null -w '%{http_code}' -m "${2:-8}" "$1" 2>/dev/null || echo 000; }
+# The HTTP status of a URL, or 000 when no answer came. curl prints 000 itself
+# and exits nonzero on a failed connection, so an echo after || gave 000000.
+# Arguments after the URL go to curl.
+httpcode(){ local u=$1 c; shift
+  c=$(curl -k -s -o /dev/null -w '%{http_code}' -m 8 "$@" "$u" 2>/dev/null) || true
+  printf '%s' "${c:-000}"; }
 
 # Fetch a gateway/provider's /v1/models ids, sorted, one per line. Silent on
 # any failure (empty output) — callers tell "reachable but empty" from
-# "fetch failed" via `${#MODELS[@]}`. Shared by both LLM_ROUTE branches below.
+# "fetch failed" via `${#MODELS[@]}`.
+# The gateway base with every trailing slash and then one trailing /v1 dropped.
+# Every client adds /v1 itself (fetch_gateway_models below, and each client of
+# the app), so a base that ends in /v1 asked for /v1/v1 (cloud review 3, I2). A
+# /v1 segment inside the path stays. soc_ai/config.py drops the same suffix.
+gateway_base(){
+  local u=$1
+  while [[ $u == */ ]]; do u=${u%/}; done
+  [[ $u == */v1 ]] && u=${u%/v1}
+  printf '%s' "$u"
+}
+
+# The gateway base that goes to .env. The app drops one trailing /v1 from that
+# value. A base that still ends in /v1 after the drop, for a gateway under a root
+# path of /v1, therefore keeps the /v1 that the app drops.
+env_gateway_base(){
+  local u=$1 base
+  while [[ $u == */ ]]; do u=${u%/}; done
+  base=$(gateway_base "$u")
+  [[ $(gateway_base "$base") == "$base" ]] || base=$u
+  printf '%s' "$base"
+}
+
+# Each address of an ES_HOSTS value, one on a line. The value is a comma list or a
+# JSON list. Only the outer brackets of a JSON list go, because an IPv6 address
+# has brackets of its own.
+es_urls(){ local v u urls=()
+  v=$(trim "$1")
+  if [[ $v == \[*\] ]]; then v=${v#\[}; v=${v%\]}; v=${v//\"/}; fi
+  IFS=',' read -ra urls <<< "$v" || true
+  for u in "${urls[@]}"; do
+    u=$(trim "$u")
+    [[ -z $u ]] || printf '%s\n' "$u"
+  done
+}
+
+# True for an IPv6 address: 8 groups of 1 to 4 hexadecimal digits, or fewer groups
+# and one ::. A dotted IPv4 address can stand for the last two groups.
+ipv6_ok(){ local h=$1 left right side part parts n=0
+  if [[ $h == *.* ]]; then
+    ipv4_host "${h##*:}" && [[ $h == *:* ]] || return 1
+    h=${h%:*}:0:0
+  fi
+  left=$h; right=""
+  if [[ $h == *::* ]]; then left=${h%%::*}; right=${h#*::}; fi
+  for side in "$left" "$right"; do
+    [[ -z $side ]] && continue
+    # read drops one empty group at the end, so a colon at the end fails here.
+    [[ $side != *: ]] || return 1
+    IFS=: read -ra parts <<< "$side"
+    for part in "${parts[@]}"; do
+      [[ $part =~ ^[0-9a-fA-F]{1,4}$ ]] || return 1
+      n=$((n+1))
+    done
+  done
+  if [[ $h == *::* ]]; then (( n <= 7 )); else (( n == 8 )); fi
+}
+
+# True for a host that the app can read. $1 is the host with no brackets, and $2
+# is y for an IPv6 address in brackets. The check covers the common typing errors:
+# a character that no host has, a dotted number that is no IPv4 address, and a
+# wrong IPv6 address. It does not decode a name that starts with xn--. The app
+# makes the full check.
+host_ok(){ local h=$1 part parts bad='[]%<>^|[]'
+  if [[ $2 == y ]]; then ipv6_ok "$h"; return; fi
+  [[ $h =~ $bad ]] && return 1
+  h=${h%.}
+  # A host is a dotted number when its last part is a number.
+  [[ $h =~ \.[0-9]+$ ]] || return 0
+  IFS=. read -ra parts <<< "$h"
+  (( ${#parts[@]} <= 4 )) || return 1
+  for part in "${parts[@]}"; do
+    # A part with a zero in front is octal, for the app and for the shell.
+    [[ $part =~ ^(0[0-7]{0,9}|[1-9][0-9]{0,2})$ ]] && (( part <= 255 )) || return 1
+  done
+}
+
+# Refuse a URL setting that the app refuses: no scheme, white space, no host, a
+# host that host_ok refuses, or a port that is no number up to 65535. $1 is the name of the setting. The app
+# does not start with such a value. --auto stops here. An interactive run gets a
+# warning and status 1, and the caller asks again. A blank value passes. ES_HOSTS
+# takes a list. $2 is the text that the operator typed, for a value that setup.sh
+# changed. The message then shows that text.
+url_ok(){ local name=$1 v=${!1:-} typed=${2:-} u auth host port msg urls v6
+  local json_list='^\[[[:space:]]*"[^"\]+"([[:space:]]*,[[:space:]]*"[^"\]+")*[[:space:]]*\]$'
+  urls=("$v")
+  if [[ $name == ES_HOSTS ]]; then
+    v=$(trim "$v")
+    if [[ $v == \[* && ! $v =~ $json_list ]]; then
+      msg="${name} must be a comma list or a JSON list of quoted URLs. The value is '${v}'."
+      [[ $AUTO -eq 1 ]] && die "$msg"
+      warn "$msg"
+      return 1
+    fi
+    mapfile -t urls < <(es_urls "$v")
+  fi
+  for u in "${urls[@]}"; do
+    u=$(trim "$u")
+    [[ -z $u ]] && continue
+    # The authority: no path, no user and no password.
+    auth=${u#*://}; auth=${auth%%[/?#]*}; auth=${auth##*@}
+    v6=n
+    if [[ $auth == \[*\]* ]]; then v6=y; host=${auth%%]*}; host=${host#\[}; port=${auth#*]}
+    else host=${auth%%:*}; port=${auth#"$host"}; fi
+    # The base of http://v1 is http:/, because the cut takes the host.
+    if [[ -n $typed && ${u,,} =~ ^https?:/?$ ]]; then msg="${name} must name a host before /v1."
+    elif [[ ! ${u,,} =~ ^https?:// ]]; then msg="${name} must start with http:// or https://."
+    elif [[ $u == *[[:space:]]* ]]; then msg="${name} must hold no white space."
+    elif [[ -z $host ]]; then msg="${name} must name a host."
+    elif ! host_ok "$host" "$v6"; then msg="The host of ${name} must be a valid name or address."
+    elif [[ ! $port =~ ^(:0*[0-9]{0,5})?$ ]] || (( 10#0${port#:} > 65535 )); then
+      msg="The port of ${name} must be a number up to 65535."
+    else continue; fi
+    msg+=" The value is '${typed:-$u}'."
+    [[ $AUTO -eq 1 ]] && die "$msg"
+    warn "$msg"
+    return 1
+  done
+}
+
+# The default Elasticsearch URL of a grid URL: port 9200 on the same host.
+es_default(){ local u=${1%/} auth
+  auth=${u#*://}; auth=${auth%%[/?#]*}
+  [[ $auth =~ ^(.*):[0-9]*$ ]] && auth=${BASH_REMATCH[1]}
+  printf '%s://%s:9200' "${u%%://*}" "$auth"
+}
+
+# The host part of a gateway URL, in lower case, with no port, no brackets and
+# no trailing dot. The host ends at the first /, ? or #.
+gateway_host(){
+  local u=${1#*://}
+  u=${u%%[/?#]*}; u=${u##*@}
+  if [[ $u == \[* ]]; then u=${u#\[}; u=${u%%]*}; else u=${u%%:*}; fi
+  u=${u%.}
+  printf '%s' "${u,,}"
+}
+
+# True for a full dotted IPv4 address. A name such as 10.example.com is not one,
+# so the address ranges below never match it.
+ipv4_host(){
+  local octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+  [[ $1 =~ ^${octet}\.${octet}\.${octet}\.${octet}$ ]]
+}
+
+# True for a loopback name or address. In the soc-ai container, such a host is
+# the container itself (cloud review 3, I16c).
+loopback_host(){
+  case $1 in localhost|*.localhost|::1) return 0 ;; esac
+  ipv4_host "$1" && [[ $1 == 127.* ]]
+}
+
+# True for a host that is in the network: a loopback, private or link-local
+# address, a name with one label, or a name on a special-use or local suffix.
+# The local route turns on no redaction, so a gateway at any other host gets
+# each prompt in clear (cloud review 3, I16a).
+internal_host(){
+  local h=$1
+  loopback_host "$h" && return 0
+  if [[ $h == *:* ]]; then
+    case $h in f[cd][0-9a-f][0-9a-f]:*|fe80:*) return 0 ;; esac
+    return 1
+  fi
+  if ipv4_host "$h"; then
+    case $h in 10.*|192.168.*|169.254.*) return 0 ;; esac
+    [[ $h =~ ^172\.(1[6-9]|2[0-9]|3[01])\. ]] && return 0
+    [[ $h =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\. ]] && return 0
+    return 1
+  fi
+  case $h in *.local|*.lan|*.internal|*.home.arpa) return 0 ;; esac
+  # A number is an IPv4 address in another form. It is no name with one label.
+  [[ $h =~ ^([0-9]+|0x[0-9a-f]*)$ ]] && return 1
+  [[ -n $h && $h != *.* ]] && return 0
+  return 1
+}
+
 fetch_gateway_models(){
-  local base=$1 key=$2 insecure=$3 vflag=""
+  local base key=$2 insecure=$3 vflag=""
+  base=$(gateway_base "$1")
   local hdr=()
   [[ $insecure == n ]] && vflag="-k"
   [[ -n $key ]] && hdr=(-H "Authorization: Bearer ${key}")
-  curl -fsS $vflag -m 12 "${hdr[@]}" "${base%/}/v1/models" 2>/dev/null \
+  curl -fsS $vflag -m 12 "${hdr[@]}" "${base}/v1/models" 2>/dev/null \
     | grep -oE '"id"[[:space:]]*:[[:space:]]*"[^"]+"' | sed -E 's/.*"([^"]+)"$/\1/' | sort
 }
 
@@ -211,18 +407,22 @@ resolve_release_version(){
 # on a single-node grid (local `logs-*` data streams) AND a multi-node one
 # (reached cross-cluster as `*:logs-*`). Counts Suricata alerts under each
 # prefix and picks the one with hits — querying both and unioning would
-# double-count on a grid that registers a self-remote cluster.
+# double-count on a grid that registers a self-remote cluster. Prints nothing
+# when no search gave a count, because the grid type is then unknown. $1 is one
+# Elasticsearch address.
 detect_events_pattern(){
-  local pfx cnt
+  local es=$1 pfx cnt answered=n
   for pfx in '' '*:'; do
     cnt=$(curl -k -s -m 8 -u "${SO_USERNAME}:${SO_PASSWORD}" \
-      "${ES_HOSTS%/}/${pfx}logs-*/_search?ignore_unavailable=true&allow_no_indices=true" \
+      "${es%/}/${pfx}logs-*/_search?ignore_unavailable=true&allow_no_indices=true" \
       -H 'Content-Type: application/json' \
       -d '{"size":0,"track_total_hits":1,"query":{"term":{"event.dataset":"suricata.alert"}}}' 2>/dev/null \
       | grep -oE '"value"[[:space:]]*:[[:space:]]*[0-9]+' | head -1 | grep -oE '[0-9]+$')
+    [[ -n ${cnt:-} ]] && answered=y
     [[ -n ${cnt:-} && $cnt -gt 0 ]] && { printf '%slogs-*' "$pfx"; return 0; }
   done
-  printf 'logs-*'   # fallback: the single-node form
+  # No alert under either prefix: the single-node form.
+  [[ $answered == n ]] || printf 'logs-*'
 }
 
 echo
@@ -303,15 +503,45 @@ RECFG=y
 # leave it behind while the console shows an empty store.
 FRESH_ENV=1; [[ -f .env ]] && FRESH_ENV=0
 if [[ -f .env ]]; then yesno RECFG ".env already exists — reconfigure it?" n
-  [[ $RECFG == n ]] && info "Keeping the existing .env."; fi
+  if [[ $RECFG == n ]]; then
+    info "Keeping the existing .env."
+    # --auto answers no here, so a changed setup file has no effect on .env.
+    if [[ -n $CONF ]]; then
+      _again="./setup.sh"; [[ $CONF == "$DEFAULT_CONF" ]] || _again+=" --config ${CONF}"
+      info "setup.sh applies no connection setting of ${CONF}. To apply them, run ${_again} with no --auto and answer y."
+    fi
+  fi
+fi
 
 if [[ $RECFG == y ]]; then
+  # Read before the first question, so a bad value stops the install here.
+  _so_tls=$(b2yn SO_VERIFY_SSL "${SO_VERIFY_SSL:-false}")
+  _llm_tls=$(b2yn LITELLM_VERIFY_SSL "${LITELLM_VERIFY_SSL:-true}")
+  _api_auth=$(b2yn API_AUTH_REQUIRED "${API_AUTH_REQUIRED:-true}")
+  # The redaction setting of setup.conf or the environment, else the one of the
+  # existing .env.
+  _redact=$(b2yn ANALYST_CLOUD_REDACTION "${ANALYST_CLOUD_REDACTION:-$(env_readback ANALYST_CLOUD_REDACTION)}")
+  # A reconfigure keeps these two values of .env, so envsafe would stop on them
+  # after the last question.
+  for _kept in CONFIG_SECRET_KEY BOOTSTRAP_ADMIN_PASSWORD; do
+    [[ -z ${!_kept:-} && $(env_readback "$_kept") == *[\'\\]* ]] || continue
+    die "${_kept} in .env contains a single quote or a backslash. setup.sh cannot keep that value. Set another value for ${_kept} in .env or in setup.conf."
+  done
   info "Security Onion connection:"
-  ask SO_HOST "  Security Onion URL" "${SO_HOST:-https://your-so-grid}"
-  yesno SO_TLS "  Verify the grid's TLS cert? (No for a self-signed SO)" "$(b2yn "${SO_VERIFY_SSL:-false}")"
+  # A refused value is no default of the next question.
+  while :; do
+    ask SO_HOST "  Security Onion URL" "${SO_HOST:-https://your-so-grid}"
+    url_ok SO_HOST && break
+    SO_HOST=""
+  done
+  yesno SO_TLS "  Verify the grid's TLS cert? (No for a self-signed SO)" "$_so_tls"
   ask SO_USERNAME "  SO analyst username" "${SO_USERNAME:-}"
   asksecret SO_PASSWORD "  SO analyst password"
-  ask ES_HOSTS "  Elasticsearch URL" "${ES_HOSTS:-${SO_HOST%/}:9200}"
+  while :; do
+    ask ES_HOSTS "  Elasticsearch URL" "${ES_HOSTS:-$(es_default "$SO_HOST")}"
+    url_ok ES_HOSTS && break
+    ES_HOSTS=""
+  done
   [[ -n ${SO_HOST:-} && -n ${SO_USERNAME:-} && -n ${SO_PASSWORD:-} ]] \
     || die "SO_HOST, SO_USERNAME and SO_PASSWORD are required."
   envsafe SO_HOST SO_USERNAME SO_PASSWORD ES_HOSTS
@@ -322,122 +552,117 @@ if [[ $RECFG == y ]]; then
   code=$(httpcode "$SO_HOST")
   [[ $code == 000 ]] && warn "Can't reach SO at $SO_HOST (no response) — check the URL/network." \
                      || ok "Security Onion reachable (HTTP $code)."
-  ecode=$(curl -k -s -o /dev/null -w '%{http_code}' -m 8 -u "${SO_USERNAME}:${SO_PASSWORD}" "$ES_HOSTS" 2>/dev/null || echo 000)
+  # curl takes one URL, so the check and the pattern detection read the first
+  # address of a list, as the doctor does.
+  _es_first=""; read -r _es_first < <(es_urls "$ES_HOSTS") || true
+  ecode=$(httpcode "$_es_first" -u "${SO_USERNAME}:${SO_PASSWORD}")
   case "$ecode" in
     200|201) ok "Elasticsearch credentials OK." ;;
     401|403) warn "Elasticsearch rejected those credentials (HTTP $ecode) — double-check the username/password." ;;
-    000)     warn "Can't reach Elasticsearch at $ES_HOSTS — check the URL/network." ;;
+    000)     warn "Can't reach Elasticsearch at $_es_first — check the URL/network." ;;
     *)       ok  "Elasticsearch reachable (HTTP $ecode)." ;;
   esac
 
   echo
-  info "AI model — how will soc-ai reach one?"
-  echo "      1) Local / self-hosted endpoint you run (LiteLLM gateway, vLLM, Ollama) — nothing leaves your network"
-  echo "      2) Cloud API key (OpenRouter or another OpenAI-compatible provider) — no local infra, redacted egress"
-  ask LLM_ROUTE "  Route" "${LLM_ROUTE:-1}"
-  case $LLM_ROUTE in
-    1|2) ;;
-    *) die "LLM_ROUTE must be 1 (local) or 2 (cloud) — got '${LLM_ROUTE}'" ;;
+  # This release offers no cloud route. Three reviews in a row found internal
+  # names and credentials that the redaction leaves in clear, so the installer
+  # asks for the address of a gateway that the operator runs. The redaction code and its
+  # settings stay. docs/SAFETY_MODEL.md, section "Egress redaction for a cloud
+  # model", states the settings of a cloud provider by hand.
+  case ${LLM_ROUTE:-1} in
+    1) ;;
+    2) die "LLM_ROUTE=2 asks for the cloud route. This release of setup.sh offers no cloud route. For a provider outside the network, set ANALYST_CLOUD_REDACTION=true in setup.conf. Then set LLM_ROUTE=1. docs/SAFETY_MODEL.md, section 'Cloud route of the installer', states why and lists what the redaction leaves in clear." ;;
+    *) die "LLM_ROUTE must be 1, the local route. The value is '${LLM_ROUTE}'." ;;
   esac
-  if [[ $LLM_ROUTE == 2 ]]; then
-    info "Cloud route — triage prompts leave this box, redacted first (disclosure below)."
-    ask LITELLM_BASE_URL "  Provider base URL" "${LITELLM_BASE_URL:-https://openrouter.ai/api/v1}"
-    asksecret LITELLM_API_KEY "  Provider API key"
-    yesno LLM_TLS "  Verify the provider's TLS cert? (Yes for real cloud providers; No only behind a TLS-inspecting proxy)" "$(b2yn "${LITELLM_VERIFY_SSL:-true}")"
-    ANALYST_CLOUD_REDACTION=true
-  else
-    info "LLM gateway (local / self-hosted; no backend yet? see docs/LESSER_MODELS.md → 'Standing one up'):"
-    ask LITELLM_BASE_URL "  Gateway URL" "${LITELLM_BASE_URL:-http://localhost:4000}"
-    asksecret LITELLM_API_KEY "  Gateway API key (blank if none)"
-    yesno LLM_TLS "  Verify the gateway's TLS cert? (No for a self-signed gateway)" "$(b2yn "${LITELLM_VERIFY_SSL:-true}")"
-    ANALYST_CLOUD_REDACTION=""
+  LLM_ROUTE=1
+  info "AI model: soc-ai reaches it through a gateway that you run, such as LiteLLM, vLLM or Ollama."
+  info "For an install with no backend, see docs/LESSER_MODELS.md, section Standing one up."
+  # No default address. In the container, localhost is the container itself,
+  # so the old default http://localhost:4000 reached no gateway (I16c).
+  # The app refuses a URL with no scheme and does not start, so setup.sh takes
+  # none. The refused value is no default of the next question: Enter then
+  # leaves the URL blank, which gets the warning below.
+  while :; do
+    ask LITELLM_BASE_URL "  Gateway URL, for example http://your-litellm-gateway:4000" "${LITELLM_BASE_URL:-}"
+    # The first check reads the value that the operator typed, so its message
+    # shows that value. The second one reads the base that the app uses: the
+    # base of http://v1 has no host.
+    if url_ok LITELLM_BASE_URL; then
+      _given_base=$(trim "$LITELLM_BASE_URL"); _typed_base=$_given_base
+      while [[ $_given_base == */ ]]; do _given_base=${_given_base%/}; done
+      LITELLM_BASE_URL=$(gateway_base "$_given_base")
+      if url_ok LITELLM_BASE_URL "$_typed_base"; then
+        LITELLM_BASE_URL=$(env_gateway_base "$_given_base")
+        break
+      fi
+    fi
+    LITELLM_BASE_URL=""
+  done
+  asksecret LITELLM_API_KEY "  Gateway API key (blank if none)"
+  yesno LLM_TLS "  Verify the gateway's TLS cert? (No for a self-signed gateway)" "$_llm_tls"
+  if [[ $_given_base != "$LITELLM_BASE_URL" ]]; then
+    info "The base URL ends in /v1. soc-ai adds /v1 to each call, so setup.sh writes ${LITELLM_BASE_URL}."
   fi
   envsafe LITELLM_BASE_URL LITELLM_API_KEY
+  # A blank or loopback gateway gets a warning only. A gateway outside the
+  # network with the redaction off stops --auto and asks for a typed yes in an
+  # interactive run (final review F3).
+  _gw_host=$(gateway_host "$LITELLM_BASE_URL")
+  if [[ -z $LITELLM_BASE_URL ]]; then
+    warn "No gateway URL. soc-ai cannot reach a model until LITELLM_BASE_URL holds a URL."
+  elif loopback_host "$_gw_host"; then
+    warn "The gateway URL names ${_gw_host}. In the soc-ai container, ${_gw_host} is the container itself."
+    warn "soc-ai then reaches no gateway, also when the gateway runs on this host."
+    warn "Use an address that the container can reach. See docs/DOCKER.md, section 'A gateway on the soc-ai host'."
+  elif ! internal_host "$_gw_host" && [[ $_redact == y ]]; then
+    warn "The gateway ${_gw_host} is not an internal address. The redaction is on."
+    warn "Some data still leaves the network in clear with the redaction on."
+    warn "docs/SAFETY_MODEL.md, section 'Cloud route of the installer', lists that data."
+  elif ! internal_host "$_gw_host"; then
+    warn "The gateway ${_gw_host} is not an internal address. setup.sh turns on no redaction."
+    warn "Each prompt then goes to that host with the alert data in clear."
+    _clear_stop="Use a gateway in the network, or set ANALYST_CLOUD_REDACTION=true in setup.conf. docs/SAFETY_MODEL.md, section 'Cloud route of the installer', lists what the redaction leaves in clear."
+    # setup.sh reads the name and resolves nothing. A gateway in the network can
+    # have a name on a public domain, so the message names the ways to pass.
+    if ! ipv4_host "$_gw_host" && [[ $_gw_host != *:* ]]; then
+      _clear_stop="setup.sh reads the gateway name and does not resolve it. For a gateway in the network, use its private IP address. A name that ends in .lan, .local, .internal or .home.arpa also passes. ${_clear_stop}"
+    fi
+    if [[ $AUTO -eq 1 ]]; then
+      die "ANALYST_CLOUD_REDACTION is off, so setup.sh stops before it writes .env. ${_clear_stop}"
+    fi
+    read -rp "  Type yes to send the alert data to ${_gw_host} in clear: " _clear_ok || true
+    [[ ${_clear_ok:-} == yes ]] \
+      || die "You did not type yes. setup.sh stops before it writes .env. ${_clear_stop}"
+  fi
 
   # HEAVY_MODEL is the old name for ANALYST_MODEL — honor it if a config file
   # still uses it, so upgrades don't silently lose the setting.
   ANALYST_MODEL="${ANALYST_MODEL:-${HEAVY_MODEL:-}}"
 
-  if [[ $LLM_ROUTE == 2 ]]; then
-    # A cloud provider's /v1/models is a public catalog hundreds of ids long
-    # (OpenRouter's alone runs 400+) — enumerating it here the way the local
-    # route does below would bury a first-timer in irrelevant choices. Curated
-    # shortlist instead, with an escape hatch for any other id the provider
-    # serves.
-    #
-    # Curated cloud defaults — verified against openrouter.ai 2026-08-19
-    # (curl -s https://openrouter.ai/api/v1/models | python3 -c "import
-    # json,sys; [print(m['id']) for m in json.load(sys.stdin)['data']]" |
-    # sort): one id per family, the newest stable (non-preview, non-free-tier)
-    # release, each confirmed to advertise tools/tool_choice support. Any
-    # other OpenAI-compatible id works too — qualify it first with:
-    #   soc-ai model-probe --model <id>
-    CLOUD_MODELS=(
-      "anthropic/claude-sonnet-5"          # Anthropic — Sonnet-class
-      "openai/gpt-5.4-mini"                # OpenAI — flagship-mini, tool-calling
-      "deepseek/deepseek-v4-flash"         # DeepSeek — chat-class, non-reasoning
-      "qwen/qwen3-next-80b-a3b-instruct"   # Qwen — large instruct
-    )
+  # Fetch the gateway's model list so ANALYST_MODEL can't be silently wrong (a
+  # wrong value answers /v1/models fine but 400s every hunt). No python needed.
+  mapfile -t MODELS < <(fetch_gateway_models "$LITELLM_BASE_URL" "${LITELLM_API_KEY:-}" "$LLM_TLS")
+  if [[ ${#MODELS[@]} -gt 0 ]]; then
+    ok "Gateway serves ${#MODELS[@]} models."
+    # default: existing value, else a sensible reasoning model if present
+    hv="${ANALYST_MODEL:-}"
+    if [[ -z $hv ]]; then for m in "${MODELS[@]}"; do [[ $m == *deepseek* || $m == *70b* || $m == *qwen*reason* ]] && { hv=$m; break; }; done; fi
     if [[ $AUTO -eq 1 ]]; then
-      ANALYST_MODEL="${ANALYST_MODEL:-${CLOUD_MODELS[0]}}"
+      ANALYST_MODEL="${ANALYST_MODEL:-$hv}"
     else
-      echo "    Known-good cloud models (tool-calling verified classes):"
-      i=1; for m in "${CLOUD_MODELS[@]}"; do printf '      %2d) %s\n' "$i" "$m"; i=$((i+1)); done
-      read -rp "  Number, or any model id from your provider [1]: " sel || true
-      sel=${sel:-1}
-      if [[ $sel =~ ^[0-9]+$ ]] && (( sel>=1 && sel<=${#CLOUD_MODELS[@]} )); then
-        ANALYST_MODEL="${CLOUD_MODELS[$((sel-1))]}"
-      else
-        ANALYST_MODEL="$sel"
-      fi
+      echo "    Pick the analyst model (used for every hunt):"
+      i=1; for m in "${MODELS[@]}"; do printf '      %2d) %s%s\n' "$i" "$m" "$([[ $m == "$hv" ]] && echo '   ← suggested')"; i=$((i+1)); done
+      read -rp "  Number or model name [${hv:-1}]: " sel || true
+      sel=${sel:-${hv:-1}}
+      if [[ $sel =~ ^[0-9]+$ ]] && (( sel>=1 && sel<=${#MODELS[@]} )); then ANALYST_MODEL="${MODELS[$((sel-1))]}"
+      else ANALYST_MODEL="$sel"; fi
     fi
-    # Best-effort, silent validation against the provider's real list — same
-    # fetch the local route uses below, just not rendered as a picker.
-    mapfile -t MODELS < <(fetch_gateway_models "$LITELLM_BASE_URL" "${LITELLM_API_KEY:-}" "$LLM_TLS")
-    if [[ ${#MODELS[@]} -gt 0 ]]; then
-      printf '%s\n' " ${MODELS[*]} " | grep -q " ${ANALYST_MODEL} " \
-        && ok "Analyst model: ${B}${ANALYST_MODEL}${N}" \
-        || warn "ANALYST_MODEL '${ANALYST_MODEL}' isn't in the gateway list — hunts will fail until it is."
-    else
-      warn "Couldn't list gateway models (unreachable / wrong key / TLS mismatch)."
-    fi
+    printf '%s\n' " ${MODELS[*]} " | grep -q " ${ANALYST_MODEL} " \
+      && ok "Analyst model: ${B}${ANALYST_MODEL}${N}" \
+      || warn "ANALYST_MODEL '${ANALYST_MODEL}' is not in the gateway list. Hunts fail until it is."
   else
-    # Fetch the gateway's model list so ANALYST_MODEL can't be silently wrong (a
-    # wrong value answers /v1/models fine but 400s every hunt). No python needed.
-    mapfile -t MODELS < <(fetch_gateway_models "$LITELLM_BASE_URL" "${LITELLM_API_KEY:-}" "$LLM_TLS")
-    if [[ ${#MODELS[@]} -gt 0 ]]; then
-      ok "Gateway serves ${#MODELS[@]} models."
-      # default: existing value, else a sensible reasoning model if present
-      hv="${ANALYST_MODEL:-}"
-      if [[ -z $hv ]]; then for m in "${MODELS[@]}"; do [[ $m == *deepseek* || $m == *70b* || $m == *qwen*reason* ]] && { hv=$m; break; }; done; fi
-      if [[ $AUTO -eq 1 ]]; then
-        ANALYST_MODEL="${ANALYST_MODEL:-$hv}"
-      else
-        echo "    Pick the analyst model (used for every hunt):"
-        i=1; for m in "${MODELS[@]}"; do printf '      %2d) %s%s\n' "$i" "$m" "$([[ $m == "$hv" ]] && echo '   ← suggested')"; i=$((i+1)); done
-        read -rp "  Number or model name [${hv:-1}]: " sel || true
-        sel=${sel:-$hv}
-        if [[ $sel =~ ^[0-9]+$ ]] && (( sel>=1 && sel<=${#MODELS[@]} )); then ANALYST_MODEL="${MODELS[$((sel-1))]}"
-        else ANALYST_MODEL="$sel"; fi
-      fi
-      printf '%s\n' " ${MODELS[*]} " | grep -q " ${ANALYST_MODEL} " \
-        && ok "Analyst model: ${B}${ANALYST_MODEL}${N}" \
-        || warn "ANALYST_MODEL '${ANALYST_MODEL}' isn't in the gateway list — hunts will fail until it is."
-    else
-      warn "Couldn't list gateway models (unreachable / wrong key / TLS mismatch)."
-      ask ANALYST_MODEL "  Analyst model your gateway serves" "${ANALYST_MODEL:-soc-ai-analyst}"
-    fi
-  fi
-
-  if [[ $LLM_ROUTE == 2 ]]; then
-    echo
-    info "Cloud egress disclosure — per investigation/hunt/chat turn, the provider sees:"
-    echo "      SENT:     the triage prompts — alert fields, related-event summaries, enrichment"
-    echo "                results, runbook excerpts — with internal IPs, hostnames, usernames,"
-    echo "                MACs, and internal-domain emails replaced by opaque tokens (the"
-    echo "                reversal map never leaves this box)."
-    echo "      NOT SENT: raw pcap files, credentials or .env contents, the audit trail."
-    echo "      Details:  docs/SAFETY_MODEL.md (redaction — Oracle + cloud analyst models)."
+    warn "setup.sh could not list the gateway models. The gateway is unreachable, the key is wrong, or the TLS setting does not match."
+    ask ANALYST_MODEL "  Analyst model your gateway serves" "${ANALYST_MODEL:-soc-ai-analyst}"
   fi
 
   echo
@@ -453,8 +678,10 @@ if [[ $RECFG == y ]]; then
   # left the console empty.
   if [[ -z ${EVENTS_INDEX_PATTERN:-} && -n ${SO_USERNAME:-} && -n ${SO_PASSWORD:-} && -n ${ES_HOSTS:-} ]]; then
     info "  Detecting the events index pattern from the grid…"
-    EVENTS_INDEX_PATTERN=$(detect_events_pattern)
-    if [[ ${EVENTS_INDEX_PATTERN} == \*:* ]]; then
+    EVENTS_INDEX_PATTERN=$(detect_events_pattern "$_es_first")
+    if [[ -z $EVENTS_INDEX_PATTERN ]]; then
+      warn "  The grid gave no alert count, so setup.sh did not detect the pattern. The default is logs-*."
+    elif [[ ${EVENTS_INDEX_PATTERN} == \*:* ]]; then
       ok "  Multi-node / cross-cluster grid → ${B}${EVENTS_INDEX_PATTERN}${N}"
     else
       ok "  Single-node grid → ${B}${EVENTS_INDEX_PATTERN}${N}"
@@ -463,7 +690,7 @@ if [[ $RECFG == y ]]; then
   ask EVENTS_INDEX_PATTERN "  Events index pattern (single-node: logs-*  ·  multi-node: *:logs-*)" "${EVENTS_INDEX_PATTERN:-logs-*}"
   # Carry the same cross-cluster prefix to the cases/detections/playbooks indices.
   EIDX_PFX=""; [[ ${EVENTS_INDEX_PATTERN} == \*:* ]] && EIDX_PFX="*:"
-  yesno APIAUTH "  Require login/token for the API? (recommended)" "$(b2yn "${API_AUTH_REQUIRED:-true}")"
+  yesno APIAUTH "  Require login/token for the API? (recommended)" "$_api_auth"
   if [[ $APIAUTH == n ]]; then
     warn "API auth OFF — admin endpoints answer ANY caller that can reach the port."
     warn "  Not just writes (secret edits, user/token creation) but admin READS:"
@@ -521,8 +748,17 @@ if [[ $RECFG == y ]]; then
     fi
   fi
 
-  CONFIG_SECRET_KEY=${CONFIG_SECRET_KEY:-$(genfernet)}
-  BOOTSTRAP_ADMIN_PASSWORD=${BOOTSTRAP_ADMIN_PASSWORD:-$(genpw)}
+  # A reconfigure keeps the key and the password of the existing .env. A new key
+  # cannot decrypt the secrets that the console saved, and soc-ai reads the
+  # password only when it creates the first admin.
+  _env_key=$(env_readback CONFIG_SECRET_KEY)
+  _env_pw=$(env_readback BOOTSTRAP_ADMIN_PASSWORD)
+  CONFIG_SECRET_KEY=${CONFIG_SECRET_KEY:-${_env_key:-$(genfernet)}}
+  BOOTSTRAP_ADMIN_PASSWORD=${BOOTSTRAP_ADMIN_PASSWORD:-${_env_pw:-$(genpw)}}
+  if [[ -n $_env_key && $CONFIG_SECRET_KEY != "$_env_key" ]]; then
+    warn "The given CONFIG_SECRET_KEY replaces the key of .env. soc-ai cannot decrypt the secrets saved with the old key."
+  fi
+  _pw_kept=n; [[ -n $_env_pw && $BOOTSTRAP_ADMIN_PASSWORD == "$_env_pw" ]] && _pw_kept=y
   # Pin the prebuilt image to the release version, so --prebuilt never rides the
   # mutable :latest tag. Resolved from pyproject.toml (fallback: newest v* tag).
   SOC_AI_IMAGE_TAG=${SOC_AI_IMAGE_TAG:-$(resolve_release_version)}
@@ -531,6 +767,11 @@ if [[ $RECFG == y ]]; then
 
   [[ -f .env ]] || cp .env.example .env
   sed -i '/# >>> soc-ai setup.sh >>>/,/# <<< soc-ai setup.sh <<</d' .env 2>/dev/null || true
+  # A line outside the managed block can still set the redaction. An off value
+  # then needs a line of its own in the block.
+  _redact_line=""
+  if [[ $_redact == y ]]; then _redact_line="ANALYST_CLOUD_REDACTION=true"
+  elif [[ -n $(env_readback ANALYST_CLOUD_REDACTION) ]]; then _redact_line="ANALYST_CLOUD_REDACTION=false"; fi
   {
     echo "# >>> soc-ai setup.sh >>>   (this block wins — dotenv last value applies)"
     # Free-text values are single-quoted: literal for compose and dotenv alike
@@ -547,7 +788,9 @@ if [[ $RECFG == y ]]; then
     echo "LITELLM_API_KEY='${LITELLM_API_KEY}'"
     echo "LITELLM_VERIFY_SSL=$([[ $LLM_TLS == y ]] && echo true || echo false)"
     echo "ANALYST_MODEL='${ANALYST_MODEL}'"
-    [[ -n ${ANALYST_CLOUD_REDACTION:-} ]] && echo "ANALYST_CLOUD_REDACTION=true"
+    # The installer offers no cloud route, so it turns on no redaction. A true
+    # value in setup.conf, in the environment or in the old .env lands in .env.
+    [[ -n $_redact_line ]] && echo "$_redact_line"
     [[ -n ${MAXMIND_LICENSE_KEY:-} ]] && echo "MAXMIND_LICENSE_KEY='${MAXMIND_LICENSE_KEY}'"
     [[ ${AUTO_TRIAGE:-n} == y ]] && echo "AUTO_TRIAGE_SCHEDULE_ENABLED=true"
     [[ -n ${ABUSE_CH_AUTH_KEY:-} ]] && echo "ABUSE_CH_AUTH_KEY='${ABUSE_CH_AUTH_KEY}'"
@@ -595,6 +838,7 @@ if [[ $RECFG == y ]]; then
         echo "# Contains secrets; keep private (chmod 600, gitignored)."
         for k in SO_HOST SO_VERIFY_SSL SO_USERNAME SO_PASSWORD ES_HOSTS ES_VERIFY_SSL \
                  LLM_ROUTE LITELLM_BASE_URL LITELLM_API_KEY LITELLM_VERIFY_SSL ANALYST_MODEL \
+                 ANALYST_CLOUD_REDACTION \
                  WEBUI_ALERTS_QUERY EVENTS_INDEX_PATTERN API_AUTH_REQUIRED \
                  MAXMIND_LICENSE_KEY AUTO_TRIAGE STARTER_PACK STORE_POSTGRES \
                  HTTPS_DOMAIN HTTPS_CA \
@@ -602,6 +846,7 @@ if [[ $RECFG == y ]]; then
           case $k in
             SO_VERIFY_SSL|ES_VERIFY_SSL) v=$([[ $SO_TLS == y ]] && echo true || echo false) ;;
             LITELLM_VERIFY_SSL)          v=$([[ $LLM_TLS == y ]] && echo true || echo false) ;;
+            ANALYST_CLOUD_REDACTION)     v=$([[ $_redact == y ]] && echo true || echo '') ;;
             API_AUTH_REQUIRED)           v=$([[ $APIAUTH == y ]] && echo true || echo false) ;;
             *)                           v="${!k:-}" ;;
           esac
@@ -611,7 +856,14 @@ if [[ $RECFG == y ]]; then
           echo "$k='$v'"
         done
       } > "$DEFAULT_CONF"
-      ok "Saved ${DEFAULT_CONF} (chmod 600). Reuse it on another host with: ./setup.sh --auto"
+      if [[ ${_clear_ok:-} == yes ]]; then
+        # The typed yes covers this install only, so --auto stops on this file.
+        ok "Saved ${DEFAULT_CONF} (chmod 600)."
+        warn "./setup.sh --auto stops on this file, because the redaction is off and ${_gw_host} is not internal."
+        warn "Before you reuse it, set ANALYST_CLOUD_REDACTION=true in ${DEFAULT_CONF} or name a gateway in the network."
+      else
+        ok "Saved ${DEFAULT_CONF} (chmod 600). Reuse it on another host with: ./setup.sh --auto"
+      fi
     fi
   fi
 fi
@@ -700,10 +952,25 @@ if [[ $PREBUILT -eq 1 ]]; then
   # `denied` — catch that and offer to build from source in the same run, so a
   # stranger who copy-pasted --prebuilt still gets to a running stack. Everything
   # up to here (config, cert) is already done, so there's nothing to redo.
-  if ! $DC pull soc-ai; then
+  # The pull output goes to the screen and to a file, so the warning below can
+  # name the real cause. Only a registry answer of "no such tag" (manifest
+  # unknown) or "access denied" means the image is not there; a DNS, proxy,
+  # disk or socket fault prints its own last lines. "permission denied" on the
+  # Docker socket is a local fault, so it is kept out of the registry match.
+  _pull_log=$(mktemp)
+  _pull_rc=0
+  $DC pull soc-ai 2>&1 | tee "$_pull_log" || _pull_rc=${PIPESTATUS[0]}
+  if [[ $_pull_rc -ne 0 ]]; then
     echo
     warn "Couldn't pull the prebuilt image ghcr.io/nuk3s/soc-ai:${SOC_AI_IMAGE_TAG:-<unpinned>}."
-    warn "No tagged release is published yet, so there's no image to pull — this is expected right now."
+    _pull_reg=$(grep -v -i 'permission denied' "$_pull_log" || true)
+    if grep -qiE 'manifest unknown|manifest for [^ ]+ not found|requested access to the resource is denied|(registry|daemon|response): denied|^denied' <<<"$_pull_reg"; then
+      warn "The registry refused this tag or holds no image for it. Check SOC_AI_IMAGE_TAG in .env against the releases page."
+    else
+      warn "The pull failed. The last lines of the pull output follow:"
+      grep -v '^[[:space:]]*$' "$_pull_log" | tail -n 5 | sed 's/^/    /' || true
+    fi
+    rm -f "$_pull_log"
     yesno BUILD_NOW "Build the image from source instead? (~3 min)" y
     if [[ $BUILD_NOW == y ]]; then
       info "Building and starting the stack (first build pulls deps — ~3 min)…"
@@ -713,6 +980,7 @@ if [[ $PREBUILT -eq 1 ]]; then
       die "no image to run yet."
     fi
   else
+    rm -f "$_pull_log"
     start_stack
   fi
 else
@@ -755,8 +1023,16 @@ fi
 # install path ends in the same live check.
 hr
 info "Preflight — the doctor checks every dependency, the model's fitness, and the audit grant…"
-if $DC exec -T soc-ai python -m soc_ai doctor; then
-  ok "Preflight clean."
+# The doctor exits 0 on a WARN row, so the output goes to the screen and to a
+# file. pipefail keeps the exit code of the doctor. A row starts with its status,
+# after a color code at most.
+_doctor_log=$(mktemp)
+if $DC exec -T soc-ai python -m soc_ai doctor | tee "$_doctor_log"; then
+  if grep -qE $'^(\e\\[[0-9;]*m)*WARN' "$_doctor_log"; then
+    warn "The doctor found no FAIL line. Read each WARN line above."
+  else
+    ok "Preflight clean."
+  fi
 elif [[ -z $($DC ps -q soc-ai 2>/dev/null) ]]; then
   # `ps -q` (no -a) lists only currently-RUNNING containers for the service —
   # empty means the exec above never reached the doctor at all (build/start
@@ -767,9 +1043,10 @@ elif [[ -z $($DC ps -q soc-ai 2>/dev/null) ]]; then
   printf '        %s\n' "${B}${DC} ps${N}   /   ${B}${DC} logs soc-ai${N}"
 else
   warn "Doctor reported FAIL lines above — each carries its fix."
-  warn "The audit-grant one is the classic: without it every ack/escalate/comment silently aborts."
+  warn "Without the audit grant, soc-ai stops each acknowledge, escalate and comment, and the console shows the reason."
   printf '        %s\n' "${B}ssh <admin>@<so-manager> 'sudo bash -s' < scripts/setup-audit-index.sh${N}"
 fi
+rm -f "$_doctor_log"
 
 # ── seed the runbook starter pack ─────────────────────────────────────────────
 if [[ ${STARTER_PACK:-y} == y ]]; then
@@ -808,8 +1085,8 @@ fi
 
 # ── 5. seed enrichment ────────────────────────────────────────────────────────
 hr
-if [[ -n ${ABUSE_CH_AUTH_KEY:-} ]]; then _seed_q="Seed enrichment data now (Tor + AWS/GCP/Cloudflare + abuse.ch)?"
-else _seed_q="Seed enrichment data now (Tor + AWS/GCP/Cloudflare; abuse.ch skipped — no key)?"; fi
+if [[ -n ${ABUSE_CH_AUTH_KEY:-} ]]; then _seed_q="Seed enrichment data now (Tor + AWS/GCP/Azure/Cloudflare + abuse.ch)?"
+else _seed_q="Seed enrichment data now (Tor + AWS/GCP/Azure/Cloudflare; abuse.ch skipped, no key)?"; fi
 yesno SEED "$_seed_q" y
 [[ $SEED == y ]] && { info "Seeding…"; $DC run --rm soc-ai python -m soc_ai blocklists refresh \
   || warn "Some optional feeds were skipped (see above) — non-fatal."; }
@@ -824,14 +1101,24 @@ else
   echo "    Open:     ${C}https://${ipshow}:${_port}/app${N}   Accept the self-signed cert on the first visit."
 fi
 echo "    Sign in:  admin"
-if [[ $RECFG == y ]]; then
+if [[ $RECFG == y && $_pw_kept == y ]]; then
+  echo "    Password: unchanged."
+  echo "              The first admin password is BOOTSTRAP_ADMIN_PASSWORD in .env."
+elif [[ $RECFG == y ]]; then
   echo "    Password: ${B}${BOOTSTRAP_ADMIN_PASSWORD}${N}    ← save this now; change it after first login"
+  [[ $FRESH_ENV -eq 1 ]] || echo "              This host had a .env before. An admin account that exists keeps its old password."
 else
   echo "    Password: unchanged (your existing .env, or the first-boot logs)"
 fi
 echo
 if [[ $PREBUILT -eq 1 ]]; then
-  echo "    Logs:   ${DC} logs -f soc-ai      Stop: ${DC} down      Update: git pull && ${DC} pull soc-ai && ${DC} up -d"
+  # setup.sh pins SOC_AI_IMAGE_TAG in .env, and compose reads the pin for the
+  # pull and for the start. A tag in front of the pull alone changes only the
+  # pull, so the update moves the pin in .env first (cloud review 3, I8).
+  echo "    Logs:   ${DC} logs -f soc-ai      Stop: ${DC} down"
+  echo "    Update: run git pull, and set SOC_AI_IMAGE_TAG in .env to the new release."
+  echo "            Then run ${DC} pull soc-ai && ${DC} up -d, and read the version in /healthz."
+  echo "            docs/DOCKER.md, section \"Update of a prebuilt install\", gives each step."
 else
   echo "    Logs:   ${DC} logs -f soc-ai      Stop: ${DC} down      Update: git pull && ${DC} up -d --build"
 fi
@@ -839,11 +1126,7 @@ echo
 echo "    ${B}Recommended next steps:${N}"
 if [[ ${AUTO_TRIAGE:-n} == y ]]; then
   echo "      • Auto-triage is ON — a sweep runs every 5 min (≤25 alerts, high-severity+)."
-  echo "        Turn it off in Config → Triage automation, or set AUTO_TRIAGE_SCHEDULE_ENABLED=false in .env."
-  if [[ ${LLM_ROUTE:-} == 2 ]]; then
-    echo "        Each sweep calls your cloud provider — metered spend starts now; cap or"
-    echo "        disable in Config → Triage automation."
-  fi
+  echo "        Turn it off in Settings, Triage automation, or set AUTO_TRIAGE_SCHEDULE_ENABLED=false in .env."
 fi
 if [[ -n ${HTTPS_DOMAIN:-} && ${HTTPS_CA:-} == internal ]]; then
   echo "      • Trust the Caddy root certificate on each client. The file is ./caddy-root.crt."
@@ -856,7 +1139,13 @@ fi
 if [[ -n ${HTTPS_DOMAIN:-} ]]; then
   echo "      • Go back to the direct path at any time:  scripts/tls-proxy.sh disable"
 fi
-echo "      • Back up before every upgrade:  ${DC} exec soc-ai python -m soc_ai backup --out /var/lib/soc-ai/data/backup.tar.gz"
+# `soc-ai backup` refuses a PostgreSQL store. .env names the store also when
+# this install kept an existing .env and asked no store question.
+if [[ $(env_readback SOC_AI_DATABASE_URL) == postgres* ]]; then
+  echo "      • Back up before every upgrade. See docs/DOCKER.md, section PostgreSQL store backup."
+else
+  echo "      • Back up before every upgrade:  ${DC} exec soc-ai python -m soc_ai backup --out /var/lib/soc-ai/data/backup.tar.gz"
+fi
 echo "      • Schedule the blocklist refresh (feeds go stale without it):"
 echo "          cp scripts/cron.d/soc-ai-blocklists.example /etc/cron.d/soc-ai-blocklists   # edit the path first"
 echo "      • Schedule backups with retention — see docs/DOCKER.md → Backup and restore."

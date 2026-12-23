@@ -1,7 +1,7 @@
-// When a tour starts by itself, where the state goes, and the "?" menu.
+// The tours open from the "?" menu only. Where the state goes, and the menu.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
@@ -14,17 +14,15 @@ import { ApiError, getMe, getMyTours, putMyTours } from '../lib/api';
 import { ToastProvider } from '../lib/toast';
 import { SessionProvider } from '../shell/Session';
 import { ShellProvider, useShell } from '../shell/ShellContext';
-import { ALERTS_TOUR, HOSTS_TOUR, WELCOME_TOUR } from './content';
+import type { WaitOptions } from './anchors';
+import { ALERTS_TOUR, HOSTS_TOUR, SETTINGS_TOUR, WELCOME_TOUR } from './content';
 import { HelpMenu } from './HelpMenu';
-import { OFF_KEY, STATE_KEY } from './state';
+import { INTRO_CARD, OFF_KEY, STATE_KEY } from './state';
 import { allowTourAutoStartInTests, resetTourAutoStartForTests } from './testing';
-import { type TourTimings, TourProvider } from './TourProvider';
+import { TourProvider, preloadTours } from './TourProvider';
 import type { Tour, ToursState } from './types';
 
-const FAST: TourTimings = {
-  auto: { pollMs: 5, settleMs: 0, maxMs: 60 },
-  manual: { pollMs: 5, settleMs: 0, maxMs: 60 },
-};
+const FAST: WaitOptions = { pollMs: 5, settleMs: 0, maxMs: 60 };
 
 const SIGNED_IN = { username: 'admin', role: 'admin', status: '', signed_in: true };
 const AUTH_OFF = { username: 'anonymous', role: 'admin', status: '', signed_in: false };
@@ -65,7 +63,7 @@ function mount(path = '/alerts', opts: { welcomeSkip?: string[] } = {}) {
       <ShellProvider>
         <ToastProvider>
           <SessionProvider>
-            <TourProvider timings={FAST}>
+            <TourProvider wait={FAST}>
               <div>
                 {WELCOME_TOUR.steps
                   .filter((s) => s.scope !== 'page' && s.anchor !== 'help')
@@ -115,6 +113,10 @@ async function finish() {
   await settle();
 }
 
+// The text and the overlay of the tours load on first need (review 1, C4).
+// The tests load them once, so a tour shows in the same tick as before.
+beforeAll(() => preloadTours());
+
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
@@ -129,117 +131,110 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe('auto-start', () => {
-  beforeEach(() => allowTourAutoStartInTests());
+// The store of an operator who closed the first-visit card (IntroCard.test.tsx).
+const CARD = { [INTRO_CARD.id]: INTRO_CARD.version };
 
-  it('runs the welcome tour first, then the tour of the page, and marks each seen on the server', async () => {
-    mount('/alerts');
-    await settle();
-    expect(screen.getAllByRole('dialog')).toHaveLength(1);
-    expect(cardTitle()).toBe(WELCOME_TOUR.steps[0].title);
-    await finish();
-    expect(lastPut().seen).toEqual({ welcome: WELCOME_TOUR.version });
-    // The page tour follows. Never two tours at once.
-    expect(screen.getAllByRole('dialog')).toHaveLength(1);
-    expect(cardTitle()).toBe(ALERTS_TOUR.steps[0].title);
-    await finish();
-    expect(lastPut().seen).toEqual({ welcome: WELCOME_TOUR.version, alerts: ALERTS_TOUR.version });
-    expect(card()).toBeNull();
+/** Open a tour from the "?" menu. */
+async function openFromMenu(name: 'Tour this page' | 'Tour soc-ai from the start') {
+  fireEvent.click(screen.getByRole('button', { name: 'Help' }));
+  fireEvent.click(screen.getByRole('menuitem', { name }));
+  await settle();
+}
+
+const escape = async () => {
+  act(() => {
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+  });
+  await settle();
+};
+
+// At 390 px the welcome tour has no step for the sidebar, and at each width it
+// holds the page time filter. The hint names no part of the console.
+it('describes the welcome tour in words that are true at each width', async () => {
+  mount('/alerts');
+  fireEvent.click(screen.getByRole('button', { name: 'Help' }));
+  const item = screen.getByRole('menuitem', { name: 'Tour soc-ai from the start' });
+  expect(item).toHaveAccessibleDescription('The welcome tour of the main controls.');
+});
+
+describe('no tour starts by itself', () => {
+  beforeEach(() => {
+    allowTourAutoStartInTests();
+    vi.mocked(getMyTours).mockResolvedValue({ off: false, seen: { ...CARD } });
+    localStorage.setItem(STATE_KEY, JSON.stringify({ off: false, seen: CARD }));
   });
 
-  it('starts a page tour once', async () => {
-    vi.mocked(getMyTours).mockResolvedValue({ off: false, seen: { welcome: WELCOME_TOUR.version } });
+  it.each([
+    ['the operator saw the card only', { ...CARD }],
+    ['the operator saw the welcome tour', { welcome: WELCOME_TOUR.version }],
+    ['the stored version of the page tour is lower', { welcome: WELCOME_TOUR.version, alerts: ALERTS_TOUR.version - 1 }],
+  ])('starts none on the first visit to a page when %s', async (_name, seen) => {
+    vi.mocked(getMyTours).mockResolvedValue({ off: false, seen });
     mount('/alerts');
     await settle();
-    expect(cardTitle()).toBe(ALERTS_TOUR.steps[0].title);
-    act(() => {
-      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
-    });
-    await settle();
-    expect(lastPut().seen.alerts).toBe(ALERTS_TOUR.version);
-    // Away and back: the tour does not start again.
+    // The state was read, so a tour had its chance to start.
+    expect(getMyTours).toHaveBeenCalledTimes(1);
+    expect(card()).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'go /hosts' }));
-    await settle();
-    expect(cardTitle()).toBe(HOSTS_TOUR.steps[0].title);
-    act(() => {
-      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'go /alerts' }));
-    await settle();
-    expect(card()).toBeNull();
-  });
-
-  it('starts a tour again when its version is higher than the stored one', async () => {
-    vi.mocked(getMyTours).mockResolvedValue({
-      off: false,
-      seen: { welcome: WELCOME_TOUR.version, alerts: ALERTS_TOUR.version - 1 },
-    });
-    mount('/alerts');
-    await settle();
-    expect(cardTitle()).toBe(ALERTS_TOUR.steps[0].title);
-  });
-
-  it('starts nothing when the stored version is current', async () => {
-    vi.mocked(getMyTours).mockResolvedValue({
-      off: false,
-      seen: { welcome: WELCOME_TOUR.version, alerts: ALERTS_TOUR.version },
-    });
-    mount('/alerts');
-    await settle();
-    expect(card()).toBeNull();
-  });
-
-  it('holds the page tour after the operator closes the welcome tour, until the route changes', async () => {
-    mount('/alerts');
-    await settle();
-    expect(cardTitle()).toBe(WELCOME_TOUR.steps[0].title);
-    act(() => {
-      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
-    });
-    await settle();
-    expect(card()).toBeNull();
-    expect(lastPut().seen).toEqual({ welcome: WELCOME_TOUR.version });
-    fireEvent.click(screen.getByRole('button', { name: 'go /hosts' }));
-    await settle();
-    expect(cardTitle()).toBe(HOSTS_TOUR.steps[0].title);
-  });
-
-  it('starts nothing when the operator turned the tours off', async () => {
-    vi.mocked(getMyTours).mockResolvedValue({ off: true, seen: {} });
-    mount('/alerts');
-    await settle();
-    expect(card()).toBeNull();
-  });
-
-  it('turns the tours off from the last step, and the "?" menu turns them on', async () => {
-    mount('/alerts');
-    await settle();
-    for (let i = 0; i < 10 && !screen.queryByRole('button', { name: 'Done' }); i++) {
-      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    }
-    fireEvent.click(screen.getByRole('button', { name: 'Turn off tours' }));
-    await settle();
-    expect(lastPut()).toEqual({ off: true, seen: { welcome: WELCOME_TOUR.version } });
-    // Off: the page tour does not follow.
-    expect(card()).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Help' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Turn on tours' }));
-    await settle();
-    expect(lastPut().off).toBe(false);
-  });
-
-  it('starts nothing when no anchor of the tour is on the page, and marks nothing', async () => {
-    vi.mocked(getMyTours).mockResolvedValue({ off: false, seen: { welcome: WELCOME_TOUR.version } });
-    mount('/nowhere');
     await settle();
     expect(card()).toBeNull();
     expect(putMyTours).not.toHaveBeenCalled();
   });
 
-  it('ends a page tour on a route change and marks nothing', async () => {
-    vi.mocked(getMyTours).mockResolvedValue({ off: false, seen: { welcome: WELCOME_TOUR.version } });
+  it('starts no page tour after the welcome tour ends', async () => {
     mount('/alerts');
     await settle();
+    await openFromMenu('Tour soc-ai from the start');
+    expect(cardTitle()).toBe(WELCOME_TOUR.steps[0].title);
+    await finish();
+    expect(lastPut().seen).toEqual({ ...CARD, welcome: WELCOME_TOUR.version });
+    await settle();
+    expect(card()).toBeNull();
+  });
+
+  it('offers no control that turns the tours off or on', async () => {
+    vi.mocked(getMyTours).mockResolvedValue({ off: true, seen: {} });
+    mount('/alerts');
+    await settle();
+    fireEvent.click(screen.getByRole('button', { name: 'Help' }));
+    await settle();
+    expect(screen.getByRole('menuitem', { name: 'Tour this page' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /Turn o/ })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Tour this page' }));
+    await settle();
+    expect(cardTitle()).toBe(ALERTS_TOUR.steps[0].title);
+    expect(screen.queryByRole('button', { name: /Turn off/ })).toBeNull();
+  });
+});
+
+describe('a tour from the "?" menu', () => {
+  beforeEach(() => {
+    allowTourAutoStartInTests();
+    vi.mocked(getMyTours).mockResolvedValue({ off: false, seen: { ...CARD } });
+    localStorage.setItem(STATE_KEY, JSON.stringify({ off: false, seen: CARD }));
+  });
+
+  // The menu turns the item off on a page with no control of its tour. The
+  // message is for controls that leave after the menu looked.
+  it('says so when no anchor of the tour is on the page, and marks nothing', async () => {
+    mount('/hosts');
+    await settle();
+    fireEvent.click(screen.getByRole('button', { name: 'Help' }));
+    const item = screen.getByRole('menuitem', { name: 'Tour this page' });
+    document.querySelectorAll('[data-tour]').forEach((el) => {
+      if (HOSTS_TOUR.steps.some((s) => s.anchor === el.getAttribute('data-tour'))) el.removeAttribute('data-tour');
+    });
+    fireEvent.click(item);
+    await settle();
+    expect(card()).toBeNull();
+    expect(screen.getByText(/The tour found nothing to show on this page/)).toBeInTheDocument();
+    expect(putMyTours).not.toHaveBeenCalled();
+  });
+
+  it('ends a page tour on a route change and marks nothing', async () => {
+    mount('/alerts');
+    await settle();
+    await openFromMenu('Tour this page');
     expect(cardTitle()).toBe(ALERTS_TOUR.steps[0].title);
     // The overlay blocks page clicks; a route change can still come from the
     // history, a key or a link outside the page. Navigate under the overlay.
@@ -252,6 +247,7 @@ describe('auto-start', () => {
   it('keeps the welcome tour on a route change while its step is in the shell', async () => {
     mount('/alerts');
     await settle();
+    await openFromMenu('Tour soc-ai from the start');
     expect(cardTitle()).toBe(WELCOME_TOUR.steps[0].title);
     fireEvent.click(screen.getByRole('button', { name: 'go /hosts' }));
     await settle();
@@ -262,14 +258,11 @@ describe('auto-start', () => {
     vi.mocked(getMe).mockResolvedValue(AUTH_OFF);
     mount('/alerts');
     await settle();
-    expect(cardTitle()).toBe(WELCOME_TOUR.steps[0].title);
-    act(() => {
-      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
-    });
-    await settle();
+    await openFromMenu('Tour soc-ai from the start');
+    await escape();
     expect(getMyTours).not.toHaveBeenCalled();
     expect(putMyTours).not.toHaveBeenCalled();
-    expect(JSON.parse(localStorage.getItem(STATE_KEY)!)).toEqual({ off: false, seen: { welcome: 1 } });
+    expect(JSON.parse(localStorage.getItem(STATE_KEY)!)).toEqual({ off: false, seen: { ...CARD, welcome: 1 } });
   });
 
   it('falls back to the browser when the server has no user for the request', async () => {
@@ -277,33 +270,49 @@ describe('auto-start', () => {
     vi.mocked(getMyTours).mockRejectedValue(new ApiError('no session', 401, 'no_session'));
     mount('/alerts');
     await settle();
-    expect(cardTitle()).toBe(WELCOME_TOUR.steps[0].title);
+    await openFromMenu('Tour this page');
+    await escape();
+    expect(putMyTours).not.toHaveBeenCalled();
+    expect(JSON.parse(localStorage.getItem(STATE_KEY)!).seen).toEqual({ ...CARD, alerts: ALERTS_TOUR.version });
   });
 
-  it('starts nothing when the state read fails for another reason', async () => {
+  it('writes nothing when the state read fails for another reason', async () => {
     vi.mocked(getMyTours).mockRejectedValue(new ApiError('down', 503));
     mount('/alerts');
     await settle();
     expect(card()).toBeNull();
+    await openFromMenu('Tour this page');
+    expect(cardTitle()).toBe(ALERTS_TOUR.steps[0].title);
+    await escape();
+    expect(putMyTours).not.toHaveBeenCalled();
+  });
+});
+
+describe('an automated browser', () => {
+  // The operator saw nothing, so the first-visit card is due.
+  beforeEach(() => allowTourAutoStartInTests());
+
+  it('NEGATIVE CONTROL: shows the first-visit card with no switch', async () => {
+    mount('/alerts');
+    await settle();
+    expect(screen.getByTestId('intro-card')).toBeInTheDocument();
   });
 
   it.each([
     ['navigator.webdriver', () => Object.defineProperty(navigator, 'webdriver', { configurable: true, get: () => true })],
     ['the localStorage switch', () => localStorage.setItem(OFF_KEY, '1')],
-  ])('starts nothing under %s, and the "?" menu still opens a tour', async (_name, block) => {
+  ])('sees no card under %s, and the "?" menu still opens a tour', async (_name, block) => {
     block();
     mount('/alerts');
     await settle();
     expect(card()).toBeNull();
     // An automated browser that never opens the menu sends no request.
     expect(getMyTours).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Help' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Tour this page' }));
-    await settle();
+    await openFromMenu('Tour this page');
     expect(cardTitle()).toBe(ALERTS_TOUR.steps[0].title);
   });
 
-  it('starts nothing for ?tour=off, and the tab keeps the switch', async () => {
+  it('sees no card for ?tour=off, and the tab keeps the switch', async () => {
     window.history.pushState({}, '', '/app/alerts?tour=off');
     try {
       mount('/alerts');
@@ -343,20 +352,23 @@ describe('the "?" menu', () => {
     expect(items.map((i) => i.getAttribute('aria-labelledby') ? document.getElementById(i.getAttribute('aria-labelledby')!)?.textContent : i.textContent)).toEqual([
       'Tour this page',
       'Tour soc-ai from the start',
+      'About soc-ai',
       'Keyboard shortcuts',
+      'Glossary',
       'Open the guide',
       'Release notes',
+      'Copy test report',
     ]);
     await waitFor(() => expect(items[0]).toHaveFocus());
     fireEvent.keyDown(menu, { key: 'ArrowDown' });
     expect(items[1]).toHaveFocus();
     fireEvent.keyDown(menu, { key: 'ArrowUp' });
     fireEvent.keyDown(menu, { key: 'ArrowUp' });
-    expect(items[4]).toHaveFocus();
+    expect(items[7]).toHaveFocus();
     fireEvent.keyDown(menu, { key: 'Home' });
     expect(items[0]).toHaveFocus();
     fireEvent.keyDown(menu, { key: 'End' });
-    expect(items[4]).toHaveFocus();
+    expect(items[7]).toHaveFocus();
     fireEvent.keyDown(menu, { key: 'Escape' });
     expect(screen.queryByRole('menu')).toBeNull();
     expect(button).toHaveFocus();
@@ -392,6 +404,32 @@ describe('the "?" menu', () => {
     expect(card()).toBeNull();
   });
 
+  // Walk 2026-12-22, card-3: Settings of the demo shows no control of its
+  // tour. The item was on, and a press gave a message and no tour.
+  it('turns off Tour this page while the page shows no control of its tour', async () => {
+    mount('/config');
+    fireEvent.click(screen.getByRole('button', { name: 'Help' }));
+    const item = screen.getByRole('menuitem', { name: 'Tour this page' });
+    expect(item).toHaveAttribute('aria-disabled', 'true');
+    expect(item).toHaveAccessibleDescription('The page does not show the controls of its tour.');
+    fireEvent.click(item);
+    await settle();
+    expect(card()).toBeNull();
+    // The page loads its controls while the menu is open: the item comes on.
+    const late = document.createElement('div');
+    late.setAttribute('data-tour', SETTINGS_TOUR.steps[0].anchor);
+    document.body.appendChild(late);
+    try {
+      await waitFor(() => expect(item).not.toHaveAttribute('aria-disabled'));
+      expect(item).not.toHaveAccessibleDescription();
+      fireEvent.click(item);
+      await settle();
+      expect(cardTitle()).toBe(SETTINGS_TOUR.steps[0].title);
+    } finally {
+      late.remove();
+    }
+  });
+
   it('opens the tour of the page and returns the focus to the button on close', async () => {
     mount('/hosts');
     const button = screen.getByRole('button', { name: 'Help' });
@@ -410,7 +448,7 @@ describe('the "?" menu', () => {
 
   it('tours soc-ai from the start: the welcome tour only, and the page tours keep their state', async () => {
     // The owner decided on 2026-10-22: "from the start" replays the welcome
-    // tour. It does not reset the page tours and does not turn the tours on.
+    // tour. It does not reset the page tours and does not clear the opt-out.
     vi.mocked(getMyTours).mockResolvedValue({
       off: true,
       seen: { welcome: WELCOME_TOUR.version, alerts: ALERTS_TOUR.version, hosts: HOSTS_TOUR.version },

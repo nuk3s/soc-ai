@@ -11,6 +11,8 @@ private disclosure process described in the policy above.
 ## Related reading
 
 - [Safety model](../SAFETY_MODEL.md): the approval flow, the audit hash chain and the Oracle
-  redaction. These controls keep soc-ai read-only by default. The controls also keep the
-  network data on the premises of the operator.
+  redaction. These controls keep soc-ai read-only by default. With a local model and the
+  default settings, the alert data stays on the network of the operator. The
+  [egress table](../SAFETY_MODEL.md#unattended-writes-and-egress) of the safety model lists
+  each path on which data can leave.
 - [Architecture](../ARCHITECTURE.md): the trust boundaries and the audit pipeline.

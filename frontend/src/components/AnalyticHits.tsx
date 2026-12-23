@@ -19,6 +19,7 @@ import {
   type AnalyticHits as AnalyticHitsPage,
   type HuntCatalog,
 } from '../lib/api';
+import { STARTED_HUNT, demoRefusal } from '../lib/demo';
 import { evaluations, loopRuns, runsInProfileSweep } from '../lib/analyticRuns';
 import { entityPath as pathOfEntity } from '../lib/entityPath';
 import { plural } from '../lib/plural';
@@ -64,6 +65,7 @@ import { DocumentChip } from './DocumentDrawer';
 import { CollapseChevron, Panel } from './Panel';
 import { LoadingInline, StaleNotice } from './States';
 import { filterChipClass, filterChipCountClass } from './ListToolbar';
+import { PressError } from './PressError';
 
 // ---------------------------------------------------------------------------
 // Analytic hits — every hit an analytic wrote in the last 7 days, live and
@@ -411,7 +413,7 @@ function BenignForm({
       <button type="button" onClick={onCancel} className="text-dim">
         Cancel
       </button>
-      {failed && <span className="basis-full text-meta text-danger">{failed}</span>}
+      {failed && <PressError as="span" text={failed} className="basis-full text-meta text-danger" />}
     </div>
   );
 }
@@ -462,7 +464,9 @@ function Evidence({ hit }: { hit: AnalyticHit }) {
         {ids.length === 0 ? (
           <span className="text-dim">No document id.</span>
         ) : (
-          ids.map((id) => <DocumentChip key={id} id={id} />)
+          // The hit is an observation. The server searches its span, and a
+          // read with no time searched every shard of the grid.
+          ids.map((id) => <DocumentChip key={id} id={id} at={hit.born_at} observationId={hit.id} />)
         )}
       </Group>
       {dry && (
@@ -588,8 +592,9 @@ function HitCard({
     try {
       await markShadowHitRead(hit.id);
       onRead(hit.id);
-    } catch {
-      setFailed('The hit was not marked read. Try again.');
+    } catch (e) {
+      // A second press cannot work in the demo, so the demo sentence shows.
+      setFailed(demoRefusal(e) ?? 'The hit was not marked read. Try again.');
     }
   };
 
@@ -604,9 +609,9 @@ function HitCard({
     try {
       await markRead();
       const started = await startHuntConsole(huntObjective(hit));
-      navigate(`/hunts/${started.hunt_id}`);
-    } catch {
-      setFailed('The hunt did not start. Try again.');
+      navigate(`/hunts/${started.hunt_id}`, STARTED_HUNT);
+    } catch (e) {
+      setFailed(demoRefusal(e) ?? 'The hunt did not start. Try again.');
     } finally {
       setBusy(false);
     }
@@ -759,7 +764,7 @@ function HitCard({
             </span>
           )}
         </div>
-        {failed && <div className="mt-1.5 text-meta text-warn">{failed}</div>}
+        {failed && <PressError text={failed} className="mt-1.5 text-meta text-warn" />}
       </div>
 
       <div className="flex flex-col items-stretch gap-1.5 self-start">
@@ -1080,7 +1085,10 @@ function HitGroupBlock({
       className="border-t border-border"
     >
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 bg-surface-2/40 px-4 py-2.5">
-        <div className="min-w-0 flex-1">
+        {/* The text keeps 16rem, or the buttons go to a line of their own
+            under it. Beside two buttons the text was 58 px wide at 390 px
+            (final review R56). */}
+        <div className="min-w-0 flex-[1_1_16rem]">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-meta text-dim">
               Analytic:
@@ -1244,9 +1252,7 @@ function HitGroupBlock({
           </div>
         )}
         {failed && (
-          <div data-testid="analytic-group-failed" className="basis-full text-meta text-warn">
-            {failed}
-          </div>
+          <PressError testId="analytic-group-failed" text={failed} className="basis-full text-meta text-warn" />
         )}
       </div>
       {shown.length > 0 && (

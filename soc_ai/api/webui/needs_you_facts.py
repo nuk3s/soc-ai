@@ -18,9 +18,10 @@ type. Each takes the ids of the items it fills.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -878,6 +879,188 @@ def part_counts(parts: Mapping[str, int | None]) -> tuple[int, int]:
     threat = sum(parts.get(key) or 0 for key in THREAT_COUNT_PARTS)
     housekeeping = sum(parts.get(key) or 0 for key in HOUSEKEEPING_COUNT_PARTS)
     return threat, housekeeping
+
+
+# ── The filter of the list (bulk plan, decisions 45 and 46) ─────────────────
+
+# The words of the type filter of GET /needs-you/items. ``alerts`` and
+# ``alert_group`` name the one item of the alert groups: the list names it
+# ``alerts``, and the bulk verbs name its targets ``alert_group``.
+ItemTypeWord = Literal["campaign", "investigation", "lead", "rule", "alerts", "alert_group"]
+ITEM_TYPE_WORDS: tuple[str, ...] = get_args(ItemTypeWord)
+# The keys of ``counts_by_type``: the item types of the bulk verbs.
+COUNT_KEYS: tuple[str, ...] = ("investigation", "rule", "lead", "campaign", "alert_group")
+# The span of the line "N investigations and M open false positives are older
+# than 30 days. Show them."
+OLDER_DAYS = 30
+# The share of the queue that the largest rules hold: "5 rules hold 56%".
+TOP_RULES = 5
+
+
+def count_key(item_type: str) -> str:
+    """The key of ``counts_by_type`` for an item type of the list."""
+    return "alert_group" if item_type in ("alerts", "alert_group") else item_type
+
+
+@dataclass(frozen=True)
+class ItemsFilter:
+    """The filter of the Needs you list: the window, the types, the reasons and the archive.
+
+    ``since`` and ``until`` bound the event time of an item, as naive UTC:
+    the event of an investigation, the newest observation of a lead, the
+    last activity of a campaign and each open false positive of a rule. An
+    item with no event time is in no window that has a bound. ``types`` holds
+    the type words of the list (``alerts`` for the alert groups). ``reasons``
+    names hold reasons or groups of the open false positives. Only a rule
+    item has one, so a reason filter leaves out every other type.
+    ``archived`` ``only`` lists the archived items.
+    """
+
+    since: datetime | None = None
+    until: datetime | None = None
+    types: frozenset[str] = frozenset()
+    reasons: tuple[str, ...] = ()
+    archived: str = "exclude"
+
+    @property
+    def windowed(self) -> bool:
+        return self.since is not None or self.until is not None
+
+    @property
+    def narrows(self) -> bool:
+        """True when the filter can leave out an item of the whole queue."""
+        return self.windowed or bool(self.types) or bool(self.reasons) or self.archived != "exclude"
+
+    def wants(self, item_type: str) -> bool:
+        """Whether the items of a type can match the filter."""
+        if self.reasons and item_type != "rule":
+            return False
+        if not self.types:
+            return True
+        return item_type in self.types or count_key(item_type) in {count_key(t) for t in self.types}
+
+    def holds(self, at: datetime | None) -> bool:
+        """Whether a naive UTC event time is in the window."""
+        if not self.windowed:
+            return True
+        if at is None:
+            return False
+        moment = at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo is not None else at
+        return (self.since is None or moment >= self.since) and (
+            self.until is None or moment <= self.until
+        )
+
+
+def window_span(window: str) -> timedelta:
+    """A range word as a span: "7d" is 7 days. A word that does not parse is 7 days."""
+    number, unit = window[:-1], window[-1:]
+    if not number.isdigit() or unit not in _WINDOW_UNITS:
+        return WEEK
+    return int(number) * _WINDOW_UNITS[unit]
+
+
+def window_overlaps(
+    since: datetime | None, until: datetime | None, span: timedelta, now: datetime
+) -> bool:
+    """Whether a window of naive UTC bounds meets the last ``span`` before ``now``.
+
+    The item of the alert groups counts its own window of 7 days. It stays in
+    a filtered list only when the window of the page meets that window, and
+    its line states its own window.
+    """
+    start = now - span
+    return (until is None or until >= start) and (since is None or since <= now)
+
+
+class NeedsYouAutoAckFailedOut(BaseModel):
+    """The open false positives whose automatic acknowledge failed (decision 42).
+
+    ``alerts`` counts them, ``rules`` counts their rules, and ``first`` and
+    ``last`` are the oldest and the newest event, ISO-8601 UTC. The banner of
+    Needs you states them, and its one press acknowledges them.
+    """
+
+    alerts: int = 0
+    rules: int = 0
+    first: str | None = None
+    last: str | None = None
+
+
+class NeedsYouRuleFactsOut(BaseModel):
+    """The facts of the section "Rules with open false positives", under the filter.
+
+    ``rules`` and ``false_positives`` count the rule items and their open
+    false positives. ``top_rules`` is the count of the largest rules, at most
+    5, and ``top_share`` the share of the false positives that they hold, in
+    percent. ``reasons`` counts the open false positives of each hold reason
+    and of each group (``confident``, ``weak``) under the window, before the
+    reason filter, so each chip states its count. ``auto_ack_failed`` is
+    null when no open false positive of the window holds that reason.
+    ``alerts_known`` is False when the last health probe found the grid
+    down: the count of the open alerts of a rule row is then not known, and
+    the row button counts the false positives of the store.
+    """
+
+    rules: int = 0
+    false_positives: int = 0
+    top_rules: int = 0
+    top_share: int = 0
+    reasons: dict[str, int] = {}
+    auto_ack_failed: NeedsYouAutoAckFailedOut | None = None
+    alerts_known: bool = True
+    # The alerts of the rule items that inherit a false positive and that
+    # soc-ai leaves open for a blocklist or MISP fact of their own.
+    held_alerts: int = 0
+
+
+class NeedsYouOlderOut(BaseModel):
+    """The items that are older than ``days`` days, for the line under the header.
+
+    "21 investigations and 1,207 open false positives are older than 30
+    days. Show them." ``investigations`` counts the investigations that wait
+    with an event older than the cut, and ``false_positives`` the open false
+    positives of the rule items with such an event. ``until`` is the cut,
+    ISO-8601 UTC.
+    """
+
+    days: int = OLDER_DAYS
+    until: str
+    investigations: int = 0
+    false_positives: int = 0
+
+
+def rule_facts(window_rows: Sequence[Any], counts: Sequence[int]) -> NeedsYouRuleFactsOut:
+    """The facts of the rule section.
+
+    ``window_rows`` are the open false positives under the window, before the
+    reason filter. ``counts`` holds the count of each rule item under the
+    whole filter.
+    """
+    total = sum(counts)
+    top = sorted(counts, reverse=True)[:TOP_RULES]
+    reasons: dict[str, int] = {}
+    failed = [row for row in window_rows if row.reason == "auto_ack_failed"]
+    for row in window_rows:
+        reasons[row.reason] = reasons.get(row.reason, 0) + 1
+        reasons[row.group] = reasons.get(row.group, 0) + 1
+    times = [row.event_at for row in failed if row.event_at is not None]
+    return NeedsYouRuleFactsOut(
+        rules=len(counts),
+        false_positives=total,
+        top_rules=len(top),
+        top_share=round(100 * sum(top) / total) if total else 0,
+        reasons=reasons,
+        auto_ack_failed=(
+            NeedsYouAutoAckFailedOut(
+                alerts=len(failed),
+                rules=len({row.rule_name for row in failed}),
+                first=iso(min(times)) if times else None,
+                last=iso(max(times)) if times else None,
+            )
+            if failed
+            else None
+        ),
+    )
 
 
 def order_key(item: Any) -> tuple[int, int, int, int, float, str, str]:

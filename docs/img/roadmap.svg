@@ -18,7 +18,7 @@
   <rect x="0" y="0" width="1040" height="400" rx="12" fill="#0d1117"/>
 
   <text x="40" y="48" class="title">The soc-ai roadmap</text>
-  <text x="40" y="70" class="subtitle">Updated December 2026 &#183; current release 1.6.1</text>
+  <text x="40" y="70" class="subtitle">Updated December 2026 &#183; current release 1.6.2</text>
 
   <!-- legend -->
   <circle cx="750" cy="44" r="5" fill="#3fb950"/>

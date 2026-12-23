@@ -24,6 +24,7 @@ import {
   padDomain,
   stageColor,
   tickLabel,
+  tickLabelX,
   timeTicks,
   timelineLanes,
   type TimePoint,
@@ -532,5 +533,14 @@ describe('joinForCounts', () => {
     // NEGATIVE CONTROL: on a wide scale each count fits, and no mark joins.
     const marks = marksAt(2000, true);
     expect(marks.map((m) => m.count)).toEqual(counts);
+  });
+});
+
+describe('tickLabelX', () => {
+  it('keeps a midnight label near the right edge inside the chart', () => {
+    // At 04:30 UTC the label "12-23 00:00" ended past the edge of a phone.
+    expect(tickLabelX(695, '12-23 00:00', 700) + (11 * 7) / 2).toBeLessThanOrEqual(700);
+    // NEGATIVE CONTROL: a label with room stays under its tick.
+    expect(tickLabelX(300, '12-23 00:00', 700)).toBe(300);
   });
 });

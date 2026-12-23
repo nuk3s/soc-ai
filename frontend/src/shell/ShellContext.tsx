@@ -2,10 +2,68 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import type { ReactNode } from 'react';
 
 const NAV_KEY = 'soc-ai:navCollapsed';
+/** Below this width the sidebar is a drawer over the page: closed at the
+ *  start, opened by the menu button of the top bar. At 390 px the open
+ *  sidebar left the page 178 px, and the rail of 64 px still left the page
+ *  326 px (dogfood 2026-12-15, review M1). The stored choice of the operator
+ *  does not apply here. */
+export const DRAWER_SCREEN = '(max-width: 639px)';
+/** Below this width, and with no choice of the operator, the sidebar starts
+ *  as the rail of 64 px. At 768 px the open sidebar took 212 px of the
+ *  window (review G3). */
+export const RAIL_SCREEN = '(max-width: 899px)';
+
+/** The id of the sidebar, the target of the menu button of the top bar. */
+export const SIDEBAR_ID = 'shell-sidebar';
+
+function mediaMatches(query: string): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia(query).matches;
+}
+
+/** Whether a media query matches, kept current as the window changes. With
+ *  no matchMedia, as in a test, nothing matches. */
+function useScreen(query: string): boolean {
+  const [on, setOn] = useState(() => mediaMatches(query));
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const list = window.matchMedia(query);
+    const update = () => setOn(list.matches);
+    update();
+    // An old engine has addListener only.
+    if (typeof list.addEventListener === 'function') {
+      list.addEventListener('change', update);
+      return () => list.removeEventListener('change', update);
+    }
+    list.addListener?.(update);
+    return () => list.removeListener?.(update);
+  }, [query]);
+  return on;
+}
+
+function readStoredNav(): '1' | '0' | null {
+  try {
+    const stored = localStorage.getItem(NAV_KEY);
+    return stored === '1' || stored === '0' ? stored : null;
+  } catch {
+    return null;
+  }
+}
 
 interface ShellState {
+  /** The sidebar shows as the rail of 64 px. Always false in drawer mode:
+   *  the drawer holds the whole sidebar. */
   collapsed: boolean;
+  /** The rail toggles between 64 and 212 px. In drawer mode the press opens
+   *  or closes the drawer, and the store keeps no choice. */
   toggleNav: () => void;
+  /** True below 640 px: the sidebar is a drawer over the page, and it takes
+   *  no room in the row of the shell. */
+  drawer: boolean;
+  /** The drawer is open. Always false out of drawer mode. */
+  drawerOpen: boolean;
+  openDrawer: () => void;
+  closeDrawer: () => void;
   paletteOpen: boolean;
   openPalette: () => void;
   closePalette: () => void;
@@ -74,7 +132,10 @@ export interface CrumbName {
 const Ctx = createContext<ShellState | null>(null);
 
 export function ShellProvider({ children }: { children: ReactNode }) {
-  const [collapsed, setCollapsed] = useState(false);
+  const [stored, setStored] = useState<'1' | '0' | null>(readStoredNav);
+  const drawer = useScreen(DRAWER_SCREEN);
+  const railDefault = useScreen(RAIL_SCREEN);
+  const [drawerOpenRaw, setDrawerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [modalCount, setModalCount] = useState(0);
   const [ws, setWs] = useState('');
@@ -84,26 +145,33 @@ export function ShellProvider({ children }: { children: ReactNode }) {
   const [previousPage, setPreviousPage] = useState<PreviousPage | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
-  // hydrate persisted sidebar state
+  // The form of the sidebar. In drawer mode the drawer holds the whole
+  // sidebar, so it is never the rail. Else the choice of the operator wins,
+  // and with no choice a window under 900 px starts with the rail. The
+  // default goes to no store, and a resize moves the default only.
+  const collapsed = drawer ? false : stored !== null ? stored === '1' : railDefault;
+  const drawerOpen = drawer && drawerOpenRaw;
+  // A window that grows out of drawer mode forgets the open drawer, so a
+  // later narrow window starts with the drawer closed.
   useEffect(() => {
+    if (!drawer) setDrawerOpen(false);
+  }, [drawer]);
+  const openDrawer = useCallback(() => setDrawerOpen(true), []);
+  const closeDrawer = useCallback(() => setDrawerOpen(false), []);
+
+  const toggleNav = useCallback(() => {
+    if (drawer) {
+      setDrawerOpen((o) => !o);
+      return;
+    }
+    const next = collapsed ? '0' : '1';
+    setStored(next);
     try {
-      if (localStorage.getItem(NAV_KEY) === '1') setCollapsed(true);
+      localStorage.setItem(NAV_KEY, next);
     } catch {
       /* ignore */
     }
-  }, []);
-
-  const toggleNav = useCallback(() => {
-    setCollapsed((c) => {
-      const next = !c;
-      try {
-        localStorage.setItem(NAV_KEY, next ? '1' : '0');
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
-  }, []);
+  }, [drawer, collapsed]);
 
   const openPalette = useCallback(() => setPaletteOpen(true), []);
   const closePalette = useCallback(() => setPaletteOpen(false), []);
@@ -123,6 +191,10 @@ export function ShellProvider({ children }: { children: ReactNode }) {
     () => ({
       collapsed,
       toggleNav,
+      drawer,
+      drawerOpen,
+      openDrawer,
+      closeDrawer,
       paletteOpen,
       openPalette,
       closePalette,
@@ -155,6 +227,10 @@ export function ShellProvider({ children }: { children: ReactNode }) {
       closeShortcuts,
       collapsed,
       toggleNav,
+      drawer,
+      drawerOpen,
+      openDrawer,
+      closeDrawer,
       paletteOpen,
       openPalette,
       closePalette,

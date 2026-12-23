@@ -100,7 +100,7 @@ _ALL_SIX_PRIVILEGES = {
 
 
 def _today_index_name() -> str:
-    return f"soc-ai-audit-{datetime.now(tz=UTC):%Y.%m.%d}"
+    return f"soc-ai-audit-{datetime.now(tz=UTC):%Y.%m}"
 
 
 async def test_audit_grant_pass(monkeypatch: pytest.MonkeyPatch, settings_kratos: Settings) -> None:
@@ -167,6 +167,14 @@ async def test_audit_grant_read_only_missing_warns(
     assert "chain" in result.detail
 
 
+# Two hints said that an action can fail "with no error". The card of the action
+# shows why soc-ai stopped it.
+_STOPS_WITHOUT_GRANT = (
+    "Without the audit grant, soc-ai stops each acknowledge, escalation and comment "
+    "while the audit is fail-closed."
+)
+
+
 async def test_audit_grant_unexpected_shape_warns(
     monkeypatch: pytest.MonkeyPatch, settings_kratos: Settings
 ) -> None:
@@ -175,6 +183,8 @@ async def test_audit_grant_unexpected_shape_warns(
     result = await doctor.check_audit_write_privileges(settings_kratos)
     assert result.status == "WARN"
     assert "unexpected" in result.detail.lower()
+    assert _STOPS_WITHOUT_GRANT in result.hint
+    assert "no error" not in result.hint
 
 
 async def test_audit_grant_api_unavailable_warns(
@@ -185,6 +195,8 @@ async def test_audit_grant_api_unavailable_warns(
     result = await doctor.check_audit_write_privileges(settings_kratos)
     assert result.status == "WARN"
     assert "setup-audit-index.sh" in result.hint
+    assert _STOPS_WITHOUT_GRANT in result.hint
+    assert "no error" not in result.hint
 
 
 async def test_audit_grant_pass_unwraps_object_api_response(

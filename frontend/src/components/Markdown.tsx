@@ -1,7 +1,13 @@
-import { Suspense } from 'react';
+import { Children, Suspense, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
 import { lazyWithReload } from '../lib/lazyWithReload';
+import { TimeText } from './TimeText';
+
+/** The text of an element with the local time in the tooltip of each time. */
+function withTimes(children: ReactNode): ReactNode {
+  return Children.map(children, (c) => (typeof c === 'string' ? <TimeText text={c} /> : c));
+}
 
 /** A same-app path: one leading "/" and no scheme. `safeUrl` has already
  *  dropped every other kind of target. */
@@ -69,16 +75,16 @@ const LazyMarkdown = lazyWithReload(async () => {
         components={{
           // Prose holds to 80 characters a line: a longer line loses the eye
           // at each return (design system, 2026-12-05, finding system-11).
-          p: ({ children }) => <p className="mb-1.5 max-w-[80ch] last:mb-0">{children}</p>,
+          p: ({ children }) => <p className="mb-1.5 max-w-[80ch] last:mb-0">{withTimes(children)}</p>,
           ul: ({ children }) => (
             <ul className="mb-1.5 ml-4 max-w-[80ch] list-disc space-y-0.5 last:mb-0">{children}</ul>
           ),
           ol: ({ children }) => (
             <ol className="mb-1.5 ml-4 max-w-[80ch] list-decimal space-y-0.5 last:mb-0">{children}</ol>
           ),
-          li: ({ children }) => <li className="leading-[1.5]">{children}</li>,
-          strong: ({ children }) => <strong className="font-semibold text-text">{children}</strong>,
-          em: ({ children }) => <em className="italic">{children}</em>,
+          li: ({ children }) => <li className="leading-[1.5]">{withTimes(children)}</li>,
+          strong: ({ children }) => <strong className="font-semibold text-text">{withTimes(children)}</strong>,
+          em: ({ children }) => <em className="italic">{withTimes(children)}</em>,
           code: ({ children }) => (
             // A command is data: neutral mono on the raised surface. Amber
             // is for a wait only (design system, 2026-12-05, system-8).
@@ -92,25 +98,28 @@ const LazyMarkdown = lazyWithReload(async () => {
             </pre>
           ),
           h1: ({ children }) => (
-            <div className="mb-1 mt-2 text-body font-semibold text-text first:mt-0">{children}</div>
+            <div className="mb-1 mt-2 text-body font-semibold text-text first:mt-0">{withTimes(children)}</div>
           ),
           h2: ({ children }) => (
-            <div className="mb-1 mt-2 text-body font-semibold text-text first:mt-0">{children}</div>
+            <div className="mb-1 mt-2 text-body font-semibold text-text first:mt-0">{withTimes(children)}</div>
           ),
           h3: ({ children }) => (
-            <div className="mb-1 mt-2 text-body font-semibold text-text-2 first:mt-0">{children}</div>
+            <div className="mb-1 mt-2 text-body font-semibold text-text-2 first:mt-0">{withTimes(children)}</div>
           ),
+          h4: ({ children }) => <h4>{withTimes(children)}</h4>,
+          h5: ({ children }) => <h5>{withTimes(children)}</h5>,
+          h6: ({ children }) => <h6>{withTimes(children)}</h6>,
           // With `appLinks`, a same-app path opens in the console. The chat
           // answer's addresses, leads and investigations are such links
           // (lib/chatLinks.ts). Every other link opens a new tab.
           a: ({ children, href }) =>
             appLinks && isAppPath(href) ? (
               <Link to={href} className="text-accent underline">
-                {children}
+                {withTimes(children)}
               </Link>
             ) : (
               <a href={href} target="_blank" rel="noopener noreferrer" className="text-accent underline">
-                {children}
+                {withTimes(children)}
               </a>
             ),
           // Tables always get an overflow-x-auto wrapper: at narrow widths (the
@@ -125,10 +134,10 @@ const LazyMarkdown = lazyWithReload(async () => {
           ),
           th: ({ children }) => (
             <th className="whitespace-nowrap border border-border px-2 py-1 text-left font-semibold">
-              {children}
+              {withTimes(children)}
             </th>
           ),
-          td: ({ children }) => <td className="border border-border px-2 py-1">{children}</td>,
+          td: ({ children }) => <td className="border border-border px-2 py-1">{withTimes(children)}</td>,
         }}
       >
         {children}

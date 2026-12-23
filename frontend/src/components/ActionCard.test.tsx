@@ -1,7 +1,8 @@
 // The recommended action card (dogfood 2026-10-06). An ack states its scope
-// before the click, every write and every dismissal asks for a confirm, a
-// dismissal shows who and when with an undo. The negative controls: the
-// first click never writes, and Cancel writes nothing.
+// before the click, and its two buttons write at once (bulk-chat round 2).
+// Every other write and every dismissal asks for a confirm, a dismissal
+// shows who and when with an undo. The negative controls: the first click
+// of an escalate never writes, and Cancel writes nothing.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,7 +21,18 @@ vi.mock('../lib/api', () => ({
   },
 }));
 
-import { ACK_COUNTING, ACK_COUNT_FAILED, ACK_RULE_LABEL, ActionCard, UNDO_DISMISSAL, clockTime, confirmLabel } from './ActionCard';
+import {
+  ACK_COUNTING,
+  ACK_COUNT_FAILED,
+  ACK_RULE_COUNTING,
+  ACK_RULE_LABEL,
+  ACK_RULE_NOT_KNOWN,
+  ACK_RULE_PLAIN,
+  ActionCard,
+  UNDO_DISMISSAL,
+  clockTime,
+  confirmLabel,
+} from './ActionCard';
 import { DISMISS_SCOPE_FAILED, DISMISS_SCOPE_READING } from '../lib/dismissScope';
 
 const ack: RecommendedAction = { id: 'a0', title: 'Acknowledge alert', tag: 'ack', rationale: 'Benign.' };
@@ -59,32 +71,32 @@ beforeEach(() => {
 });
 
 describe('ActionCard', () => {
-  it('states the ack scope before the click and confirms before it writes', async () => {
+  // Bulk-chat round 2, owner decision B: the card asks no question before
+  // an ack. Two buttons each write at once, and each label states what one
+  // press writes. The scope line states the count before the click.
+  it('states the ack scope before the click, and the rule button writes the group at once', async () => {
     getActionScope.mockResolvedValueOnce(GROUP_SCOPE);
     const p = mount(ack);
     await waitFor(() =>
       expect(screen.getByTestId('action-scope').textContent).toBe(GROUP_SCOPE.sentence),
     );
-    fireEvent.click(screen.getByRole('button', { name: /^Acknowledge$/ }));
-    // Negative control: the first click opens the confirm and writes nothing.
-    expect(p.onExecute).not.toHaveBeenCalled();
-    const confirm = screen.getByTestId('action-confirm');
-    expect(confirm.textContent).toContain('This writes to Security Onion.');
-    // RU3f: no route removes an acknowledge, and the form says so.
-    expect(screen.getByTestId('action-no-undo').textContent).toContain(
-      'soc-ai has no undo for this write. Change it in Security Onion.',
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge 9 alerts' }));
-    expect(p.onExecute).toHaveBeenCalledWith('group');
+    const rule = screen.getByRole('button', { name: 'Acknowledge rule · 9 alerts' });
+    // RU3f: no route removes an acknowledge, and the hover says so.
+    expect(rule.title).toBe(`${GROUP_SCOPE.sentence} soc-ai has no undo for this write. Change it in Security Onion.`);
+    fireEvent.click(rule);
+    // The press carries the count of the label (review of the bar 2026-12-19).
+    expect(p.onExecute).toHaveBeenCalledWith('group', { expected: 9 });
+    // NEGATIVE CONTROL: no confirm opens.
+    expect(screen.queryByTestId('action-confirm')).toBeNull();
   });
 
-  it('offers "Acknowledge this alert only" on a group ack', async () => {
+  it('writes the one alert at once from "Acknowledge this alert"', async () => {
     getActionScope.mockResolvedValueOnce(GROUP_SCOPE);
     const p = mount(ack);
     await waitFor(() => screen.getByText(GROUP_SCOPE.sentence));
-    fireEvent.click(screen.getByRole('button', { name: /^Acknowledge$/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge this alert only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge this alert' }));
     expect(p.onExecute).toHaveBeenCalledWith('alert');
+    expect(screen.queryByTestId('action-confirm')).toBeNull();
   });
 
   it('says what an escalate does and writes nothing on Cancel', () => {
@@ -633,7 +645,7 @@ describe('ActionCard case on the campaign', () => {
     getActionScope.mockResolvedValue(GROUP_SCOPE);
     routed({ ...ack, noteCode: 'campaign', note: blocked.note, noteHref: '/campaigns/7' }, held);
     expect(screen.queryByTestId('action-campaign-case')).toBeNull();
-    expect(screen.getByRole('button', { name: /^Acknowledge$/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Acknowledge this alert' })).toBeEnabled();
   });
 });
 
@@ -641,87 +653,128 @@ describe('ActionCard case on the campaign', () => {
 // confirm of an ack read "Acknowledge this alert" while soc-ai counted the
 // alerts and when the count failed. The press sent the group scope, and
 // Security Onion acknowledged the alerts of the rule. A label states what the
-// press writes.
-describe('the ack confirm of a card with no count', () => {
+// press writes. Bulk-chat round 2: the two buttons state it with no confirm.
+describe('the ack buttons of a card with no count', () => {
   const press = () => within(screen.getByTestId('action-confirm')).getAllByRole('button')[0];
+  const rule = () => screen.getByTestId('action-ack-rule') as HTMLButtonElement;
+  const one = () => screen.getByTestId('action-ack-alert') as HTMLButtonElement;
   const ALERT_SCOPE = { ...GROUP_SCOPE, scope: 'alert', count: 1, hosts: 1, sentence: 'Acknowledge this alert in Security Onion.' };
   const UNREAD_SCOPE = { ...GROUP_SCOPE, scope: 'group', count: null, hosts: null, sentence: ACK_COUNT_FAILED };
 
-  it('holds the press while soc-ai counts the alerts, and names no single alert', async () => {
+  it('holds the rule button while soc-ai counts the alerts, and the alert button writes', async () => {
     let answer: (s: unknown) => void = () => {};
     getActionScope.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
     const p = mount(ack);
-    fireEvent.click(screen.getByRole('button', { name: /^Acknowledge$/ }));
-    expect(screen.getByTestId('action-confirm')).toHaveTextContent(ACK_COUNTING);
-    expect(press()).toHaveTextContent(ACK_RULE_LABEL);
-    expect(screen.getByTestId('action-confirm')).not.toHaveTextContent('Acknowledge this alert');
-    expect(press()).toBeDisabled();
-    fireEvent.click(press());
+    expect(screen.getByTestId('action-scope')).toHaveTextContent(ACK_COUNTING);
+    expect(rule()).toHaveTextContent(ACK_RULE_COUNTING);
+    expect(rule()).toBeDisabled();
+    fireEvent.click(rule());
     expect(p.onExecute).not.toHaveBeenCalled();
     await act(async () => answer(GROUP_SCOPE));
-    expect(press()).toBeEnabled();
-    expect(press()).toHaveTextContent('Acknowledge 9 alerts');
-  });
-
-  it('names the alerts of the rule when the count read fails, and the press writes the group', async () => {
-    getActionScope.mockRejectedValueOnce(new Error('grid down'));
-    const p = mount(ack);
-    fireEvent.click(screen.getByRole('button', { name: /^Acknowledge$/ }));
-    await waitFor(() => expect(screen.getByTestId('action-confirm')).toHaveTextContent(ACK_COUNT_FAILED));
-    expect(press()).toHaveTextContent(ACK_RULE_LABEL);
-    expect(press()).not.toHaveTextContent('Acknowledge this alert');
-    expect(press()).toBeEnabled();
-    fireEvent.click(press());
-    expect(p.onExecute).toHaveBeenCalledWith('group');
-  });
-
-  // Owner decision 2026-11-23: both states with no count offer the same
-  // buttons. A failed scope read offered no "Acknowledge this alert only".
-  it('offers "Acknowledge this alert only" when the scope read fails', async () => {
-    getActionScope.mockRejectedValueOnce(new Error('request failed'));
-    const p = mount(ack);
-    fireEvent.click(screen.getByRole('button', { name: /^Acknowledge$/ }));
-    await waitFor(() => expect(screen.getByTestId('action-confirm')).toHaveTextContent(ACK_COUNT_FAILED));
-    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge this alert only' }));
+    expect(rule()).toBeEnabled();
+    expect(rule()).toHaveTextContent('Acknowledge rule · 9 alerts');
+    fireEvent.click(one());
     expect(p.onExecute).toHaveBeenCalledWith('alert');
   });
 
-  // Owner decision 2026-11-23. The grid did not answer the group read, and the
-  // scope read answered "this alert". The press planned the group again and
-  // could acknowledge the alerts of the rule.
-  it('names the alerts of the rule when the grid did not answer the group read', async () => {
+  // Review of the bar 2026-12-19, finding 3: the press sends the count of the
+  // label, and the server writes nothing when its plan holds another count.
+  it('sends the count of the rule button with the press', async () => {
+    getActionScope.mockResolvedValueOnce(GROUP_SCOPE);
+    const p = mount(ack);
+    await waitFor(() => expect(rule()).toHaveTextContent('Acknowledge rule · 9 alerts'));
+    fireEvent.click(rule());
+    expect(p.onExecute).toHaveBeenCalledWith('group', { expected: 9 });
+    // NEGATIVE CONTROL: the alert button sends no count.
+    fireEvent.click(one());
+    expect(p.onExecute).toHaveBeenLastCalledWith('alert');
+  });
+
+  // Review of the bar 2026-12-19, finding 6: a card that cannot write read no
+  // scope, and its rule button stated "counting alerts" with no end.
+  it('shows the plain rule button, off, with the reason, on a card that cannot write', async () => {
+    getActionScope.mockClear();
+    getActionScope.mockResolvedValue(GROUP_SCOPE);
+    mount(ack, { disabledReason: 'The demo changes no record.' });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(rule().textContent).toBe(ACK_RULE_PLAIN);
+    expect(rule()).toBeDisabled();
+    expect(rule().title).toBe('The demo changes no record.');
+    expect(screen.queryByText(/counting alerts/)).toBeNull();
+    expect(getActionScope).not.toHaveBeenCalled();
+  });
+
+  // Range, 2026-12-21, ACK2-1: the grid no longer held the alert, and the
+  // card offered "Acknowledge this alert". A press sent the write of 365 days.
+  it('offers no write for an alert that the grid no longer holds', async () => {
+    const gone = 'The grid no longer holds this alert. soc-ai cannot acknowledge it.';
+    getActionScope.mockResolvedValueOnce({ ...ALERT_SCOPE, count: 0, sentence: gone, alertGone: true });
+    const p = mount(ack);
+    await waitFor(() => expect(screen.getByTestId('action-scope')).toHaveTextContent(gone));
+    expect(one()).toBeDisabled();
+    expect(one().title).toBe(gone);
+    fireEvent.click(one());
+    expect(p.onExecute).not.toHaveBeenCalled();
+  });
+
+  it('keeps the alert button for an alert of one alert scope that the grid holds', async () => {
+    // NEGATIVE CONTROL: a scope of one alert with no gone mark writes.
+    getActionScope.mockResolvedValueOnce(ALERT_SCOPE);
+    const p = mount(ack);
+    await waitFor(() => expect(screen.getByTestId('action-scope')).toHaveTextContent(ALERT_SCOPE.sentence));
+    expect(one()).toBeEnabled();
+    fireEvent.click(one());
+    expect(p.onExecute).toHaveBeenCalledWith('alert');
+  });
+
+  it('states that the count is not known when the read fails, and the rule press writes the group', async () => {
+    getActionScope.mockRejectedValueOnce(new Error('grid down'));
+    const p = mount(ack);
+    await waitFor(() => expect(screen.getByTestId('action-scope')).toHaveTextContent(ACK_COUNT_FAILED));
+    expect(rule()).toHaveTextContent(ACK_RULE_NOT_KNOWN);
+    expect(rule()).toBeEnabled();
+    fireEvent.click(rule());
+    expect(p.onExecute).toHaveBeenCalledWith('group');
+    fireEvent.click(one());
+    expect(p.onExecute).toHaveBeenLastCalledWith('alert');
+  });
+
+  // Owner decision 2026-11-23. The grid did not answer the group read. The
+  // press plans the group again and can acknowledge the alerts of the rule.
+  it('states that the count is not known when the grid did not answer the group read', async () => {
     getActionScope.mockResolvedValueOnce(UNREAD_SCOPE);
     const p = mount(ack);
     await waitFor(() => expect(screen.getByTestId('action-scope')).toHaveTextContent(ACK_COUNT_FAILED));
-    fireEvent.click(screen.getByRole('button', { name: /^Acknowledge$/ }));
-    expect(press()).toHaveTextContent(ACK_RULE_LABEL);
-    expect(screen.getByTestId('action-confirm')).toHaveTextContent(`This writes to Security Onion. ${ACK_COUNT_FAILED}`);
-    expect(screen.getByTestId('action-confirm')).not.toHaveTextContent('Acknowledge this alert in Security Onion');
-    fireEvent.click(press());
+    expect(rule()).toHaveTextContent(ACK_RULE_NOT_KNOWN);
+    fireEvent.click(rule());
     expect(p.onExecute).toHaveBeenCalledWith('group');
-    fireEvent.click(screen.getByRole('button', { name: /^Acknowledge$/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge this alert only' }));
-    expect(p.onExecute).toHaveBeenLastCalledWith('alert');
   });
 
   // backend tests/test_dogfood_20261006_investigation.py pins the same words
   // for _ACK_GROUP_UNREAD. The two sides stay the same.
   it('keeps the words of the server for a failed count', () => {
     expect(ACK_COUNT_FAILED).toBe(
-      'soc-ai could not count the alerts. The ack covers the unacknowledged alerts of this rule from the last 7 days. If the grid does not answer again, the ack covers this alert only.',
+      'soc-ai could not count the alerts. The acknowledge covers the unacknowledged alerts of this rule from the last 7 days. If the grid does not answer again, the acknowledge covers this alert only.',
     );
   });
 
-  it('NEGATIVE CONTROL: an ack of one alert keeps "Acknowledge this alert"', async () => {
+  it('NEGATIVE CONTROL: an ack of one alert shows the alert button only', async () => {
     getActionScope.mockResolvedValueOnce(ALERT_SCOPE);
     const p = mount(ack);
     await waitFor(() => expect(screen.getByTestId('action-scope')).toHaveTextContent(ALERT_SCOPE.sentence));
-    fireEvent.click(screen.getByRole('button', { name: /^Acknowledge$/ }));
-    expect(press()).toHaveTextContent('Acknowledge this alert');
-    expect(press()).not.toHaveTextContent(ACK_RULE_LABEL);
-    expect(screen.queryByRole('button', { name: 'Acknowledge this alert only' })).toBeNull();
-    fireEvent.click(press());
-    expect(p.onExecute).toHaveBeenCalledWith('group');
+    expect(screen.queryByTestId('action-ack-rule')).toBeNull();
+    expect(one().getAttribute('data-variant')).toBe('primary');
+    fireEvent.click(one());
+    expect(p.onExecute).toHaveBeenCalledWith('alert');
+  });
+
+  it('NEGATIVE CONTROL: a request of the chat opens no confirm for an ack', async () => {
+    getActionScope.mockResolvedValueOnce(GROUP_SCOPE);
+    mount(ack, { confirmRequest: 1 });
+    await waitFor(() => expect(rule()).toHaveTextContent('Acknowledge rule · 9 alerts'));
+    expect(screen.queryByTestId('action-confirm')).toBeNull();
   });
 
   it('NEGATIVE CONTROL: an escalate holds no press while nothing counts', () => {

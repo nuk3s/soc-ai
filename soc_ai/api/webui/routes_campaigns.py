@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -30,10 +30,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.agent import authorized_activity as authorized_decision
+from soc_ai.api.bounds import TIME_HINT, StoreInt, StoreTime, check_window, time_in_range
 from soc_ai.api.deps import get_elastic, get_settings_dep
 from soc_ai.api.security import identify_caller
 from soc_ai.api.webui import action_rules
 from soc_ai.api.webui import needs_you_facts as ny_facts
+from soc_ai.api.webui._archive_out import ArchiveStateOut, archive_out
 from soc_ai.api.webui._campaign_link import (
     BeyondMachineOut,
     CampaignLinkOut,
@@ -71,6 +73,7 @@ from soc_ai.store.models import (
     Hunt,
     Investigation,
 )
+from soc_ai.webui import bulk_undo
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -328,8 +331,20 @@ class CampaignRowOut(BaseModel):
     decided: RowDecisionOut | None = None
 
 
+class CampaignListRowOut(CampaignRowOut):
+    """One row of ``GET /campaigns``: the campaign row and its archive state.
+
+    ``archived`` is null for a live campaign. The Archived view of the list
+    shows it and offers Restore. The threats route builds on
+    :class:`CampaignRowOut` and holds no archived campaign, so it has no such
+    field.
+    """
+
+    archived: ArchiveStateOut | None = None
+
+
 class CampaignsOut(BaseModel):
-    rows: list[CampaignRowOut] = Field(default_factory=list)
+    rows: list[CampaignListRowOut] = Field(default_factory=list)
     total: int = 0
     # True when the rebuild failed and the rows are the stored ones.
     stale: bool = False
@@ -532,9 +547,12 @@ class EventRuleOut(BaseModel):
     """The alert events of one rule between two machines. ``verdict`` is
     ``true_positive`` for a confirmed rule. Another rule takes the verdict of
     the standing investigations of that rule between the two machines:
-    ``false_positive``, ``needs_more_info`` or ``not_judged``."""
+    ``false_positive``, ``needs_more_info`` or ``not_judged``. ``nameField``
+    is the grid field that names the rule: ``rule.name``, or ``notice.note``
+    for a Zeek notice."""
 
     name: str
+    nameField: str = "rule.name"
     alerts: int
     firstAt: str
     lastAt: str
@@ -629,16 +647,24 @@ class CampaignChangeOut(BaseModel):
     note?, was?}`` with the cause ``revoked`` for a revoke and ``was`` the
     decision that the reopen ended ``{decision, reason, note, by, decidedAt,
     basis, label?}`` (absent on a change of an earlier release), ``acknowledged`` ``{alerts,
-    failed}``, ``beyond`` ``{runId, why}``, ``excluded`` and ``included``
+    failed, heldBack?, unconfirmed?, refused?, cause?}``, ``beyond``
+    ``{runId, why}``, ``excluded`` and ``included``
     ``{runId, by}``, ``case_intent`` ``{intentId, by, title, alerts}``,
     ``case`` ``{caseId, alerts, by, intentId?, url, link, existing?}``,
     ``case_failed`` ``{reason, intentId, by, cleared?}`` and ``case_comment``
-    ``{caseId, for, changeId}`` with ``for`` ``stage`` or ``party``."""
+    ``{caseId, for, changeId}`` with ``for`` ``stage`` or ``party``.
+
+    A ``reopened`` change with the cause ``undo`` holds ``{by, pressId,
+    undoes, was}``: the Undo of a bulk Dismiss ended the close of the press,
+    and ``undoes`` is the id of its ``decided`` change. ``undone`` is true on
+    both changes of such a pair. No reader of the wait time or the reason
+    counts them."""
 
     id: int
     type: str
     at: str
     detail: dict[str, Any] = Field(default_factory=dict)
+    undone: bool = False
 
 
 class CampaignCaseOut(BaseModel):
@@ -761,8 +787,10 @@ class HuntAnswerOut(BaseModel):
     finding, as the hunt page shows it, read at request time.
     ``findingVerdict`` and ``findingConfidence`` are its verdict once it
     completed, else null. ``findingWaits`` is true for a true positive that
-    waits on the analyst by the rule of Needs you. The answer row stores no
-    verdict: a Re-run or an override of the investigation moves these at once.
+    waits on the analyst by the rule of Needs you. It is false for an
+    investigation that a campaign holds, because the campaign waits in its
+    place. The answer row stores no verdict: a Re-run or an override of the
+    investigation moves these at once.
     """
 
     huntId: str
@@ -794,6 +822,9 @@ class CampaignOut(BaseModel):
     title: str
     status: str
     state: str = ""
+    # The archive state of the campaign, or null. The page states it and
+    # offers Restore.
+    archived: ArchiveStateOut | None = None
     mergedInto: int | None = None
     earlierCampaign: EarlierCampaignOut | None = None
     bottomLine: str
@@ -983,6 +1014,7 @@ def _events_out(events: CampaignEvents, *, built_at: datetime | None = None) -> 
                 rules=[
                     EventRuleOut(
                         name=scrub_secrets(r.name),
+                        nameField=r.name_field,
                         alerts=r.alerts,
                         firstAt=_iso_utc(r.first_at),
                         lastAt=_iso_utc(r.last_at),
@@ -1108,6 +1140,8 @@ def _campaign_out(
     alerts = _edge_alerts(view)
     held = headlines or {}
     earlier = held_by({s.stage: s.first_at for s in view.ladder if s.reached})
+    # The two changes of the Undo of a bulk Dismiss: both stay in the log, marked.
+    undone = decisions.undone_pairs(view.changes)
     return CampaignOut(
         id=view.id,
         title=view.title,
@@ -1229,7 +1263,8 @@ def _campaign_out(
                 id=c.id,
                 type=c.type,
                 at=_iso_utc(c.created_at),
-                detail=c.detail if isinstance(c.detail, dict) else {},
+                detail=campaign_case.change_detail(c),
+                undone=int(c.id) in undone,
             )
             for c in view.changes
         ],
@@ -1273,25 +1308,63 @@ def _campaign_out(
     )
 
 
+def _in_window(at: datetime, since: datetime | None, until: datetime | None) -> bool:
+    """Whether a stored time (naive UTC) is inside the window, the bounds included."""
+    return (since is None or at >= since) and (until is None or at <= until)
+
+
+async def _archive_states(db: AsyncSession, ids: Sequence[int]) -> dict[int, ArchiveStateOut]:
+    """The archive state of each archived campaign of ``ids``, by its id."""
+    out: dict[int, ArchiveStateOut] = {}
+    for chunk in chunked(sorted(set(ids))):
+        rows = await db.scalars(select(Campaign).where(Campaign.id.in_(chunk)))
+        for row in rows.all():
+            state = archive_out(row)
+            if state is not None:
+                out[int(row.id)] = state
+    return out
+
+
 @router.get("/campaigns", response_model=CampaignsOut)
-async def list_campaigns(request: Request) -> CampaignsOut:
+async def list_campaigns(
+    request: Request,
+    since: StoreTime | None = None,
+    until: StoreTime | None = None,
+    archived: Literal["exclude", "only", "include"] = "exclude",
+) -> CampaignsOut:
     """The active campaigns, the newest last event first.
 
     ``status`` is ``open`` while the last activity is inside one horizon,
     else ``ended``. The last activity is the later of the last investigation
     event and the last alert event of a confirmed rule. ``stale`` is true
     when the rebuild failed.
+
+    ``since`` and ``until`` bound ``lastEvent``: the page window of the
+    Campaigns page. The rows and ``total`` obey it. ``archived`` keeps the
+    live campaigns (``exclude``, the default), the archived campaigns
+    (``only``, the Archived view) or both (``include``). A campaign with an
+    event after its archive is live again. Each row carries ``archived``:
+    the archive state, or null.
     """
+    start, end = check_window(since, until)
     async with request.app.state.db_sessionmaker() as db:
         fresh = await campaign_svc.ensure_fresh(db, audit=getattr(request.app.state, "audit", None))
-        rows = await campaign_svc.list_campaigns(db)
-    return CampaignsOut(rows=[_row_out(row) for row in rows], total=len(rows), stale=not fresh)
+        rows = await campaign_svc.list_campaigns(db, archived=archived)
+        rows = [row for row in rows if _in_window(row.last_event, start, end)]
+        states = (
+            await _archive_states(db, [row.id for row in rows]) if archived != "exclude" else {}
+        )
+    out = [
+        CampaignListRowOut(**_row_out(row).model_dump(), archived=states.get(row.id))
+        for row in rows
+    ]
+    return CampaignsOut(rows=out, total=len(rows), stale=not fresh)
 
 
 @router.get("/campaigns/{campaign_id}", response_model=CampaignOut)
 async def get_campaign(
     request: Request,
-    campaign_id: int,
+    campaign_id: StoreInt,
     settings: Settings = Depends(get_settings_dep),
     elastic: ElasticClient = Depends(get_elastic),
 ) -> CampaignOut:
@@ -1373,6 +1446,11 @@ async def _answer_findings(db: AsyncSession, answers: list[HuntAnswerOut], *, st
     alarm of new activity on the campaign page (dogfood 2026-11-22, C10).
     ``state`` is the app state: the rule of Needs you asks the grid through it
     whether the anchor of an alert is a Security Onion alert.
+
+    An investigation that a campaign holds waits on nothing of its own
+    (``campaign_svc.held_sql``, as ``routes_meta._needs_you_sql``). The page
+    read "It waits on you." for a member of the campaign, and the page of that
+    investigation read "Nothing waits on you."
     """
     wanted = [
         a
@@ -1410,6 +1488,18 @@ async def _answer_findings(db: AsyncSession, answers: list[HuntAnswerOut], *, st
             answer.findingVerdict = str(inv.verdict)
             answer.findingConfidence = inv.confidence
     standing = [inv for inv in chosen.values() if action_rules.run_requests(inv)]
+    if standing:
+        ids = [inv.id for inv in standing]
+        held = set(
+            (
+                await db.scalars(
+                    select(Investigation.id).where(
+                        Investigation.id.in_(ids), campaign_svc.held_sql()
+                    )
+                )
+            ).all()
+        )
+        standing = [inv for inv in standing if inv.id not in held]
     waits = await waiting_of(db, standing, state=state) if standing else {}
     for answer in wanted:
         answer.findingWaits = answer.findingRunId in waits
@@ -1468,6 +1558,8 @@ async def _read_out(
     if out.sinceDecision is not None and view.since_decision is not None:
         out.sinceDecision.reopenHunt = await _reopen_hunt(db, view.since_decision, hunt_rows)
     out.case = await _case_out(db, campaign_id)
+    row = await db.get(Campaign, campaign_id, populate_existing=True)
+    out.archived = archive_out(row) if row is not None else None
     await _beyond_waits(db, out.beyond, state=state)
     # A merged or a withdrawn campaign has empty sections.
     if view.status not in (campaign_svc.STATUS_MERGED, campaign_svc.STATUS_WITHDRAWN):
@@ -1584,8 +1676,22 @@ class CloseIn(BaseModel):
     acknowledge: bool = False
 
 
+class UndoOfIn(BaseModel):
+    """The bulk press that a write reverses: ``pressId`` (:mod:`soc_ai.webui.bulk_undo`)."""
+
+    pressId: StoreInt
+
+
 class ReopenIn(BaseModel):
+    """The note of an "Open again", and the press of an Undo.
+
+    ``undo`` names the bulk Dismiss whose Undo replays this route. The reopen
+    then ends the close of the press as an undone pair: the campaign waits as
+    before the press, with the same reason, and no hunt starts.
+    """
+
     note: str = Field(default="", max_length=2000)
+    undo: UndoOfIn | None = None
 
 
 def _note(text: str) -> str:
@@ -1595,7 +1701,7 @@ def _note(text: str) -> str:
 @router.get("/campaigns/{campaign_id}/close-scope", response_model=CloseScopeOut)
 async def campaign_close_scope(
     request: Request,
-    campaign_id: int,
+    campaign_id: StoreInt,
     settings: Settings = Depends(get_settings_dep),
     elastic: ElasticClient = Depends(get_elastic),
 ) -> CloseScopeOut:
@@ -1615,23 +1721,44 @@ async def campaign_close_scope(
 
 
 async def _acknowledge_ids(
-    request: Request, campaign_id: int, alert_ids: Sequence[str], by: str
+    request: Request,
+    campaign_id: int,
+    alert_ids: Sequence[str],
+    by: str,
+    times: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Acknowledge *alert_ids* through the acknowledge path of the Alerts page.
 
-    ``_ack_many`` gives each write its own audit records. The detail of the
+    ``_ack_tally`` gives each write its own audit records. The detail of the
     ``acknowledged`` change: the count acknowledged and the count that failed.
+    A press with failed writes also keeps the parts of ``failed``
+    (``heldBack``, ``unconfirmed``, ``refused``) and the ``cause`` that stopped the writes,
+    so a bulk press of campaigns stops on a grid outage (review of lane C,
+    2026-12-15). A press with no failure keeps the two counts only.
     """
-    from soc_ai.api.webui.routes_alert_actions import _ack_many  # noqa: PLC0415 - cycle
+    from soc_ai.api.webui.routes_alert_actions import _ack_tally  # noqa: PLC0415 - cycle
 
-    acked, failed = (
-        await _ack_many(
-            request, list(alert_ids), session_id=f"campaign-close:{campaign_id}", caller=by
-        )
-        if alert_ids
-        else (0, 0)
+    if not alert_ids:
+        return {"alerts": 0, "failed": 0}
+    tally = await _ack_tally(
+        request,
+        list(alert_ids),
+        session_id=f"campaign-close:{campaign_id}",
+        caller=by,
+        times=times,
     )
-    return {"alerts": acked, "failed": failed}
+    detail: dict[str, Any] = {"alerts": tally.acked, "failed": tally.failed}
+    if tally.held_back:
+        detail["heldBack"] = tally.held_back
+    if tally.unconfirmed:
+        detail["unconfirmed"] = tally.unconfirmed
+    if tally.refused:
+        detail["refused"] = tally.refused
+    if tally.cause is not None:
+        detail["cause"] = tally.cause
+    if tally.cause == "grid" and not tally.no_answer:
+        detail["answered"] = True
+    return detail
 
 
 async def _acknowledge_after_close(
@@ -1657,7 +1784,9 @@ async def _acknowledge_after_close(
         if scope is None or scope.alerts is None:
             detail = {"alerts": 0, "failed": 0, "unread": True}
         else:
-            detail = await _acknowledge_ids(request, campaign_id, scope.alert_ids, by)
+            detail = await _acknowledge_ids(
+                request, campaign_id, scope.alert_ids, by, scope.alert_times
+            )
         async with maker() as db:
             db.add(decisions.change(campaign_id, decisions.CHANGE_ACKNOWLEDGED, detail, utcnow()))
             await db.commit()
@@ -1696,7 +1825,7 @@ async def _close_campaign_leads(db: AsyncSession, campaign_id: int, reason: str)
 @router.post("/campaigns/{campaign_id}/close", response_model=CampaignOut)
 async def close_campaign(
     request: Request,
-    campaign_id: int,
+    campaign_id: StoreInt,
     body: CloseIn,
     background: BackgroundTasks,
     settings: Settings = Depends(get_settings_dep),
@@ -1792,7 +1921,7 @@ async def close_campaign(
 @router.post("/campaigns/{campaign_id}/acknowledge", response_model=CampaignOut)
 async def acknowledge_campaign(
     request: Request,
-    campaign_id: int,
+    campaign_id: StoreInt,
     settings: Settings = Depends(get_settings_dep),
     elastic: ElasticClient = Depends(get_elastic),
 ) -> CampaignOut:
@@ -1828,7 +1957,7 @@ async def acknowledge_campaign(
             "grid_unavailable",
             "soc-ai could not read the alerts of the campaign from the grid. Try again.",
         )
-    detail = await _acknowledge_ids(request, campaign_id, scope.alert_ids, by)
+    detail = await _acknowledge_ids(request, campaign_id, scope.alert_ids, by, scope.alert_times)
     async with request.app.state.db_sessionmaker() as db:
         db.add(decisions.change(campaign_id, decisions.CHANGE_ACKNOWLEDGED, detail, utcnow()))
         await db.commit()
@@ -1851,14 +1980,20 @@ def _refuse_closed(row: Campaign) -> None:
 
 
 @router.post("/campaigns/{campaign_id}/reopen", response_model=CampaignOut)
-async def reopen_campaign(request: Request, campaign_id: int, body: ReopenIn) -> CampaignOut:
+async def reopen_campaign(request: Request, campaign_id: StoreInt, body: ReopenIn) -> CampaignOut:
     """Open a decided campaign again. A signed-in analyst may open it.
 
     The decision is cleared, one ``reopened`` change states the analyst, and
     the campaign waits in Needs you again. The audit record
     ``campaign_reopened`` follows the commit.
 
-    Refusals: 404 ``campaign_not_found``; 409 ``campaign_not_decided``; 503
+    With ``undo``, the Undo of a bulk Dismiss replays the route. The campaign
+    must hold the close of that press (:func:`_undo_of_press`). The change
+    then has the cause ``undo`` and names the ``decided`` change of the close,
+    so the campaign reads as before the press (owner decision 2026-12-19).
+
+    Refusals: 404 ``campaign_not_found``; 409 ``campaign_not_decided``,
+    ``campaign_authorized`` and ``not_closed_by_press``; 503
     ``store_unavailable``.
     """
     by = await identify_caller(request)
@@ -1879,8 +2014,29 @@ async def reopen_campaign(request: Request, campaign_id: int, body: ReopenIn) ->
                 "campaign_authorized",
                 "This campaign holds an authorization. Revoke the authorization to open it again.",
             )
-        held = {"decision": row.decision, "reason": row.close_reason}
-        decisions.write_reopen(db, row, by=by, note=note, now=utcnow())
+        held: dict[str, Any] = {"decision": row.decision, "reason": row.close_reason}
+        if body.undo is not None:
+            undoes = await _undo_of_press(db, row, body.undo.pressId, by=by)
+            closed_at = row.decided_at
+            now = utcnow()
+            decisions.write_undo(db, row, by=by, press_id=body.undo.pressId, undoes=undoes, now=now)
+            # The leads that the close closed with the campaign read as before
+            # the press too, in the same commit.
+            leads = (
+                await lead_tags.undo_close_leads(
+                    db,
+                    campaign_id,
+                    closed_at=closed_at,
+                    by=by,
+                    press_id=body.undo.pressId,
+                    now=now,
+                )
+                if closed_at is not None
+                else []
+            )
+            held["undo"] = {"pressId": body.undo.pressId, "undoes": undoes, "leads": leads}
+        else:
+            decisions.write_reopen(db, row, by=by, note=note, now=utcnow())
         try:
             await db.commit()
         except Exception as exc:
@@ -1895,6 +2051,27 @@ async def reopen_campaign(request: Request, campaign_id: int, body: ReopenIn) ->
             by,
         )
         return await _read_out(db, campaign_id, fresh=fresh, state=request.app.state)
+
+
+async def _undo_of_press(db: AsyncSession, row: Campaign, press_id: int, *, by: str) -> int:
+    """The id of the ``decided`` change of the close of a bulk press that ``row`` holds now.
+
+    The press must be a Dismiss whose undo ``by`` runs now, and its result
+    for the campaign must name the decision time that the row holds
+    (:func:`soc_ai.webui.bulk_undo.undo_record`). Else 409
+    ``not_closed_by_press``: a later close is the decision of an analyst, and
+    the undo keeps it.
+    """
+    record = await bulk_undo.undo_record(db, press_id, "campaign", str(row.id), by=by)
+    held_at = row.decided_at.isoformat() if row.decided_at is not None else None
+    change = await decisions.close_change(db, row)
+    if record is None or record.get("decided_at") != held_at or change is None:
+        raise api_error(
+            409,
+            "not_closed_by_press",
+            "The campaign does not hold the close of this press now.",
+        )
+    return int(change.id)
 
 
 # ── The authorization of a campaign ────────────────────────────────────────
@@ -2012,6 +2189,11 @@ def _parse_expiry(text: str) -> datetime:
         raise api_error(
             422, "bad_expiry", "The expiry is not a time. Send an ISO time in UTC."
         ) from exc
+    # A time before 1970 or past the calendar in UTC overflowed when the
+    # route made it UTC, and the route answered 500 before the campaign
+    # lookup (review 2026-12-12, round 2).
+    if not time_in_range(value):
+        raise api_error(422, "bad_expiry", f"The expiry is out of range. {TIME_HINT}")
     return value.astimezone(UTC).replace(tzinfo=None) if value.tzinfo is not None else value
 
 
@@ -2020,7 +2202,7 @@ def _parse_expiry(text: str) -> datetime:
     response_model=AuthorizeDraftOut,
     dependencies=[Depends(require_admin_api)],
 )
-async def campaign_authorize_draft(request: Request, campaign_id: int) -> AuthorizeDraftOut:
+async def campaign_authorize_draft(request: Request, campaign_id: StoreInt) -> AuthorizeDraftOut:
     """What an authorization of the campaign covers, before the press. Admin only.
 
     Each party is listed by default. The counts read the scope with every
@@ -2081,7 +2263,9 @@ async def campaign_authorize_draft(request: Request, campaign_id: int) -> Author
     response_model=CampaignOut,
     dependencies=[Depends(require_admin_api)],
 )
-async def authorize_campaign(request: Request, campaign_id: int, body: AuthorizeIn) -> CampaignOut:
+async def authorize_campaign(
+    request: Request, campaign_id: StoreInt, body: AuthorizeIn
+) -> CampaignOut:
     """Record the activity of the campaign as authorized. Admin only.
 
     The record lists the machines of ``machineKeys``, each with its role in
@@ -2190,7 +2374,7 @@ async def authorize_campaign(request: Request, campaign_id: int, body: Authorize
 
 @router.post("/campaigns/{campaign_id}/revoke-authorization", response_model=CampaignOut)
 async def revoke_campaign_authorization(
-    request: Request, campaign_id: int, body: RevokeAuthorizationIn
+    request: Request, campaign_id: StoreInt, body: RevokeAuthorizationIn
 ) -> CampaignOut:
     """Revoke the authorization of a campaign. A signed-in analyst may revoke.
 
@@ -2309,7 +2493,9 @@ class ExcludeScopeOut(BaseModel):
 
 
 @router.get("/campaigns/{campaign_id}/exclude-scope", response_model=ExcludeScopeOut)
-async def campaign_exclude_scope(request: Request, campaign_id: int, runId: str) -> ExcludeScopeOut:
+async def campaign_exclude_scope(
+    request: Request, campaign_id: StoreInt, runId: str
+) -> ExcludeScopeOut:
     """What an exclusion of ``runId`` does to the campaign, for the confirm.
 
     A dry run of the rebuild with the investigation excluded: the rule that
@@ -2331,7 +2517,7 @@ async def campaign_exclude_scope(request: Request, campaign_id: int, runId: str)
 
 @router.post("/campaigns/{campaign_id}/exclude", response_model=CampaignOut)
 async def exclude_from_campaign(
-    request: Request, campaign_id: int, body: OverrideIn
+    request: Request, campaign_id: StoreInt, body: OverrideIn
 ) -> CampaignOut:
     """Take one investigation out of the campaign. A signed-in analyst may do it.
 
@@ -2415,7 +2601,9 @@ async def _clear_campaign_mark(db: AsyncSession, run_id: str) -> int | None:
 
 
 @router.post("/campaigns/{campaign_id}/include", response_model=CampaignOut)
-async def include_in_campaign(request: Request, campaign_id: int, body: OverrideIn) -> CampaignOut:
+async def include_in_campaign(
+    request: Request, campaign_id: StoreInt, body: OverrideIn
+) -> CampaignOut:
     """Join one investigation of "Related, not proven" to the campaign. A signed-in analyst may.
 
     The anchor is the seed of the campaign now: the investigation joins the
@@ -2484,7 +2672,7 @@ async def include_in_campaign(request: Request, campaign_id: int, body: Override
 
 
 @router.post("/campaigns/{campaign_id}/overrides/{run_id}/undo", response_model=CampaignOut)
-async def undo_override(request: Request, campaign_id: int, run_id: str) -> CampaignOut:
+async def undo_override(request: Request, campaign_id: StoreInt, run_id: str) -> CampaignOut:
     """Undo an exclusion or an inclusion. A signed-in analyst may undo.
 
     The override goes, and the next rebuild reads the investigation as the

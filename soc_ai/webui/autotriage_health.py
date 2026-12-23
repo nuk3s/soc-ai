@@ -43,6 +43,25 @@ each time. 33 alerts kept an error and no verdict. So a fourth guard exists:
   that error. The alerts that failed on the gateway then run again at once:
   their failed runs before the recovery no longer count toward the retry
   wait.
+
+For about 27 hours to 2026-12-12 the audit trail could not take a record. Each
+unattended acknowledge is fail-closed, so each one aborted, and the inherited
+acknowledge loop went on to the next alert. Each sweep tried the full list
+again: 125,843 aborted writes, about one each second, against a grid at its
+shard limit. So a fifth guard exists:
+
+- The write pause (:class:`WritePause`). A write that the audit trail refuses
+  opens the pause at once. A write that Security Onion does not accept opens
+  it only when the write of the next alert fails too, because one alert can
+  answer 502 or time out while the grid answers the others. The open pause
+  stops the unattended acknowledges of the sweep. After one minute one
+  acknowledge is the test. A test that passes ends the pause, and the sweep
+  acknowledges the other alerts. When the grid fails the test, the sweep
+  writes the next alert, and an answer to that write ends the pause too. When
+  that write fails too, or no other alert waits, the wait doubles, up to 30
+  minutes. A test that the audit trail refuses doubles it too. A pass after
+  the wait that finds no alert to acknowledge ends the pause. A failure of
+  one alert, such as a 404, does not open it.
 """
 
 from __future__ import annotations
@@ -53,6 +72,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from soc_ai.audit.write_health import AUDIT_FAILING
 from soc_ai.oracle import breaker
 from soc_ai.store.investigations import FailedRuns
 
@@ -92,6 +112,22 @@ RETRY_LIMIT = "retry_limit"
 
 GATEWAY_PAUSE_AFTER = 2
 """Gateway connection errors in sequence that open the gateway pause."""
+
+WRITE_PAUSE_FIRST = timedelta(minutes=1)
+"""The wait before the first test write of an open write pause. Each failed test doubles it."""
+WRITE_PAUSE_MAX = timedelta(minutes=30)
+"""The longest wait between two test writes."""
+# The causes of the write pause. They are the values of
+# soc_ai.tools.write_exec.systemic_failure.
+WRITE_CAUSE_AUDIT = "audit"
+WRITE_CAUSE_GRID = "grid"
+# The cause words of the log lines. The audit cause is the sentence of the
+# console (soc_ai.audit.write_health.AUDIT_FAILING) with no stop, because the
+# line adds it.
+_WRITE_CAUSE_WORDS = {
+    WRITE_CAUSE_AUDIT: AUDIT_FAILING.removesuffix("."),
+    WRITE_CAUSE_GRID: "Security Onion did not accept an acknowledge",
+}
 
 # The words of a connection that did not open, in the text of a model error.
 # The production body: "litellm.InternalServerError: Hosted_vllmException -
@@ -577,6 +613,126 @@ class TriageHealth:
         }
 
 
+@dataclass
+class WritePause:
+    """The pause of the unattended acknowledges of auto-triage. Every time is aware UTC.
+
+    The shape of the Oracle route breaker (:mod:`soc_ai.oracle.breaker`): a
+    failure opens it, it holds a wait, and an answer closes it. The caller
+    (:func:`soc_ai.webui.autotriage._ack_inherited_fps`) decides what a
+    failure is. An audit abort opens the pause at once. A grid failure opens
+    it only when the write of the next alert fails too, because one alert can
+    answer 502 while the grid answers the others (review 2026-12-12).
+
+    The difference from the breaker is the test: when the wait is over, the
+    pause stays open and lets one write through. A write that the audit trail
+    takes and the grid answers closes it. When the grid fails the test, the
+    caller writes the next alert, and an answer to that write closes it too.
+    A test that fails with the write after it, or with no next alert, doubles
+    the wait, up to WRITE_PAUSE_MAX.
+
+    A pass after the wait that finds no alert to acknowledge closes it too
+    (:meth:`record_idle`). No alert waits then, so nothing is paused. Review
+    2026-12-12: an analyst acknowledged the waiting alerts by hand, and the
+    pause stayed open with its wait in the past until a restart.
+    """
+
+    # The first failure of the open pause. None while no pause is open.
+    pause_since: datetime | None = None
+    # The end of the wait: from then one write runs as a test.
+    paused_until: datetime | None = None
+    # WRITE_CAUSE_AUDIT or WRITE_CAUSE_GRID, the cause of the last failure.
+    cause: str | None = None
+    # Failures since the pause opened. Each one doubles the next wait.
+    failures: int = 0
+    # The alerts that the last pass with a failed write held back: the alert
+    # of that write, and each later one that passed every guard. A pass inside
+    # the wait reads nothing, so it reports this count.
+    waiting: int = 0
+
+    def allows(self, at: datetime | None = None) -> bool:
+        """True when a write may run: no pause is open, or its wait is over."""
+        if self.paused_until is None:
+            return True
+        return (at or _now()) >= self.paused_until
+
+    def record_failure(self, cause: str, *, at: datetime | None = None) -> bool:
+        """Record a write that every next write fails too. True when this opened the pause.
+
+        Only the transition logs a warning. A failed test moves the wait and
+        logs at debug level, so an outage of a day writes one warning.
+        """
+        at = at or _now()
+        self.paused_until = at + min(WRITE_PAUSE_FIRST * _doubled(self.failures), WRITE_PAUSE_MAX)
+        self.failures += 1
+        self.cause = cause
+        words = _WRITE_CAUSE_WORDS.get(cause, "An acknowledge failed")
+        if self.pause_since is not None:
+            _LOGGER.debug(
+                "auto-triage: the test acknowledge failed. %s. The next test is at %s.",
+                words,
+                breaker.iso(self.paused_until),
+            )
+            return False
+        self.pause_since = at
+        _LOGGER.warning(
+            "auto-triage: %s. Automatic acknowledge is paused. soc-ai tests one acknowledge "
+            "at %s. A test that passes ends the pause.",
+            words,
+            breaker.iso(self.paused_until),
+        )
+        return True
+
+    def record_answer(self, *, at: datetime | None = None) -> bool:
+        """Record a write that the audit trail took and the grid answered.
+
+        True when this closed the pause. A 404 for one alert counts: the
+        intent record landed, and the grid answered.
+        """
+        if self.pause_since is None:
+            return False
+        _LOGGER.info(
+            "auto-triage: a test acknowledge passed. Automatic acknowledge continues. "
+            "The pause started at %s.",
+            breaker.iso(self._close()),
+        )
+        return True
+
+    def record_idle(self, *, at: datetime | None = None) -> bool:
+        """Record a pass after the wait that made no write. True when this closed the pause.
+
+        The pass found no alert to acknowledge: each candidate was acknowledged
+        already or held back by a guard, or the sweep planned no candidate.
+        Inside the wait the pause holds, because the failure is recent.
+        """
+        if self.pause_since is None or not self.allows(at):
+            return False
+        _LOGGER.info(
+            "auto-triage: no alert waits for an automatic acknowledge. The pause ends. "
+            "The pause started at %s.",
+            breaker.iso(self._close()),
+        )
+        return True
+
+    def _close(self) -> datetime | None:
+        """Close the pause and return its start."""
+        since = self.pause_since
+        self.pause_since = None
+        self.paused_until = None
+        self.cause = None
+        self.failures = 0
+        self.waiting = 0
+        return since
+
+    def status_fields(self) -> dict[str, Any]:
+        """The fields GET /auto-triage adds for the console."""
+        return {
+            "ack_paused_since": breaker.iso(self.pause_since),
+            "ack_paused_until": breaker.iso(self.paused_until),
+            "ack_pause_cause": self.cause,
+        }
+
+
 __all__ = [
     "ALARM_AFTER",
     "ALARM_STALE",
@@ -591,8 +747,13 @@ __all__ = [
     "RETRY_LIMIT",
     "RETRY_SLOW_WAIT",
     "RETRY_WAIT",
+    "WRITE_CAUSE_AUDIT",
+    "WRITE_CAUSE_GRID",
+    "WRITE_PAUSE_FIRST",
+    "WRITE_PAUSE_MAX",
     "ErrorAlarm",
     "TriageHealth",
+    "WritePause",
     "alarm_text",
     "describe",
     "error_key",

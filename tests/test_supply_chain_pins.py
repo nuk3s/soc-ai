@@ -52,20 +52,33 @@ def test_dockerfile_base_images_pinned_by_digest() -> None:
 def test_compose_quickstart_pull_command_pins_a_tag() -> None:
     """F50: docker-compose.yml's own documented quick-start
     (``docker compose pull soc-ai && docker compose up -d``) must not be
-    copy-pasteable into an unpinned ``:latest`` deploy — every example of
-    that command in the file's comments must set SOC_AI_IMAGE_TAG inline."""
-    text = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    pull_examples = [line for line in text.splitlines() if "docker compose pull soc-ai" in line]
-    assert len(pull_examples) >= 2, (
+    copy-pasteable into an unpinned ``:latest`` deploy. Every example of that
+    command must follow a line that pins SOC_AI_IMAGE_TAG in .env.
+
+    The pin lives in .env, not inline (cloud review 3, I8). Compose reads .env
+    for the pull AND for the start. An inline ``SOC_AI_IMAGE_TAG=x docker
+    compose pull soc-ai && docker compose up -d`` pinned the pull alone, so the
+    start after ``&&`` ran the old pin (or :latest with no pin)."""
+    lines = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8").splitlines()
+    pull_at = [i for i, line in enumerate(lines) if "docker compose pull soc-ai" in line]
+    assert len(pull_at) >= 2, (
         f"expected >=2 documented 'docker compose pull soc-ai' examples in "
-        f"docker-compose.yml, found {len(pull_examples)} — did the quick-start "
+        f"docker-compose.yml, found {len(pull_at)} — did the quick-start "
         "comment move or get reworded? Update this test."
     )
-    unpinned = [line for line in pull_examples if "SOC_AI_IMAGE_TAG=" not in line]
+    inline = [lines[i] for i in pull_at if "SOC_AI_IMAGE_TAG=" in lines[i]]
+    assert not inline, "a pull example scopes the tag to the pull alone: " + "; ".join(inline)
+    unpinned = [
+        lines[i]
+        for i in pull_at
+        if not any(
+            "SOC_AI_IMAGE_TAG=" in prev and ".env" in prev for prev in lines[max(0, i - 2) : i]
+        )
+    ]
     assert not unpinned, (
         "docker-compose.yml documents a 'docker compose pull soc-ai' quick-start "
-        "that does not set SOC_AI_IMAGE_TAG inline, so copy-pasting it rides the "
-        "mutable :latest tag: " + "; ".join(unpinned)
+        "with no SOC_AI_IMAGE_TAG pin in .env on the line before it, so "
+        "copy-pasting it rides the mutable :latest tag: " + "; ".join(unpinned)
     )
 
 

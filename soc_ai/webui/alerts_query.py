@@ -9,19 +9,22 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-from collections.abc import Mapping
+import logging
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from soc_ai.config import Settings
-from soc_ai.errors import OqlValidationError, TimeBoundError
+from soc_ai.errors import OqlValidationError, TimeBoundError, TimeRangeError
 from soc_ai.so_client import fields as so_fields
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.so_client.fields import ENVELOPE_FIELD, detection_kind, envelope
 from soc_ai.so_client.oql import filter_to_dsl, parse_oql, validate_oql
 from soc_ai.so_client.widen import widen_filter
 from soc_ai.tools._synth_scope import synth_scope_must_not
+
+_LOGGER = logging.getLogger(__name__)
 
 TIME_RANGES: dict[str, str] = {
     "15m": "now-15m",
@@ -294,6 +297,11 @@ class AlertEvent:
     # server name, the HTTP host and the DNS query, in that order. The rule
     # prior reads them (soc_ai.agent.rule_prior, safeguard 1).
     external_names: tuple[str, ...] = ()
+    # The indicators that the document names, as ``(indicator, type)``, for the
+    # feed check of a rule decision and the scope of an acknowledge. Empty when
+    # the caller did not ask for them, and None when soc-ai cannot read the
+    # document.
+    indicators: tuple[tuple[str, str], ...] | None = ()
 
     @property
     def subject_host(self) -> str | None:
@@ -341,16 +349,30 @@ def _oql_filter_dsl(oql: str, *, widen: bool = False) -> dict[str, Any]:
 _MAX_ABS_WINDOW = timedelta(days=366)
 
 
-def _parse_abs_ts(value: str, *, bound: str) -> datetime:
-    """Parse an absolute-range bound, rejecting non-ISO input as OqlValidationError."""
+def _parse_abs_ts(value: str, *, bound: str, time_zone: str | None = None) -> datetime:
+    """Parse an absolute-range bound, rejecting non-ISO input as OqlValidationError.
+
+    A bound out of range raises :class:`TimeRangeError`. A bound without an
+    offset is a wall time in ``time_zone``, as the grid and the verdict mix
+    read it. The check read it in UTC, and the mix answered 500 for
+    ``9999-12-31T23:59:59`` in a zone west of UTC (review 2026-12-12, round 4).
+    """
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as exc:
         raise TimeBoundError(
             f"{bound} must be an ISO 8601 timestamp, for example 2026-08-10T00:00:00Z. "
             f"soc-ai got {value[:60]!r}.",
             fragment=value,
         ) from exc
+    # soc_ai.api imports this module through its routes.
+    from soc_ai.api.bounds import TIME_HINT, time_in_range, zone_of  # noqa: PLC0415
+
+    zone = zone_of(time_zone)
+    if not time_in_range(parsed, zone):
+        naive = f" soc-ai reads a time without an offset in {zone}." if not parsed.tzinfo else ""
+        raise TimeRangeError(f"{bound} is out of range. {TIME_HINT}{naive}", fragment=value)
+    return parsed
 
 
 def _utc_text(value: datetime) -> str:
@@ -436,8 +458,8 @@ def build_filter(
             )
         must.append(_oql_filter_dsl(oql, widen=True))
     if abs_from and abs_to:
-        lo = _parse_abs_ts(abs_from, bound="from")
-        hi = _parse_abs_ts(abs_to, bound="to")
+        lo = _parse_abs_ts(abs_from, bound="from", time_zone=time_zone)
+        hi = _parse_abs_ts(abs_to, bound="to", time_zone=time_zone)
         if lo.tzinfo is not None and hi.tzinfo is not None:
             # Both bounds name an instant. The grid gets them in UTC and no
             # zone, so ``time_zone`` cannot move them. The console read the
@@ -855,6 +877,53 @@ def _source_count(bucket: dict[str, Any]) -> int | None:
     return int(value) if isinstance(value, int | float) else None
 
 
+async def closed_states(
+    elastic: ElasticClient,
+    settings: Settings,
+    ids: Sequence[str],
+    *,
+    time_range: str = DEFAULT_RANGE,
+    abs_from: str | None = None,
+    abs_to: str | None = None,
+    time_zone: str | None = None,
+) -> dict[str, str]:
+    """``escalated`` or ``acknowledged`` for each alert of ``ids`` that the toggle hides.
+
+    One search in the window of the page. An alert that is open, or outside
+    the window, has no entry. The flags come from ``_source``, because an
+    endpoint alert index maps neither of them.
+    """
+    wanted = list(dict.fromkeys(i for i in ids if i))
+    if not wanted:
+        return {}
+    query = build_filter(
+        settings,
+        time_range=time_range,
+        severity=None,
+        oql=None,
+        dataset_oqls=feed_sources(settings),
+        abs_from=abs_from,
+        abs_to=abs_to,
+        time_zone=time_zone,
+    )
+    query["bool"]["filter"].append({"ids": {"values": wanted}})
+    found = await elastic.search(
+        settings.events_index_pattern,
+        query,
+        size=len(wanted),
+        source=["event.acknowledged", "event.escalated"],
+    )
+    out: dict[str, str] = {}
+    for hit in found.hits:
+        source = hit.get("_source") or {}
+        # An escalated alert is acknowledged too, and the case says more.
+        if _dig(source, "event.escalated") is True:
+            out[str(hit.get("_id"))] = "escalated"
+        elif _dig(source, "event.acknowledged") is True:
+            out[str(hit.get("_id"))] = "acknowledged"
+    return out
+
+
 async def fetch_groups(
     elastic: ElasticClient,
     settings: Settings,
@@ -1148,6 +1217,7 @@ async def fetch_group_events(
     abs_to: str | None = None,
     time_zone: str | None = None,
     hide_acked: bool = False,
+    read_indicators: bool = False,
 ) -> list[AlertEvent]:
     """Flat event list for one group, newest first. ``kind`` selects the source
     scope + the name field: notices filter ``notice.note`` within zeek.notice;
@@ -1163,7 +1233,10 @@ async def fetch_group_events(
     That filter only reaches events on an index that maps
     ``event.acknowledged``; :attr:`AlertEvent.acknowledged` and
     :attr:`AlertEvent.escalated` carry what the document itself says, for
-    callers that must not write twice."""
+    callers that must not write twice.
+
+    ``read_indicators=True`` fills :attr:`AlertEvent.indicators`, for the feed
+    check of a rule decision and for the hit in the scope of an acknowledge."""
     size = min(max(size, 1), MAX_EVENTS)
     offset = max(offset, 0)
     query = _group_query(
@@ -1185,34 +1258,49 @@ async def fetch_group_events(
         from_=offset,
         sort=[{"@timestamp": {"order": "desc"}}],
     )
-    events: list[AlertEvent] = []
-    for hit in result.hits:
-        source = hit.get("_source", {})
-        env = envelope(source)
-        src_ip = _first_ip(_ev(source, env, "source.ip"))
-        dst_ip = _first_ip(_ev(source, env, "destination.ip"))
-        # `_first_ip` is the list-or-scalar narrow, not an address check; a port
-        # carries the same Elasticsearch non-guarantee every other field does.
-        dst_port_text = _first_ip(_ev(source, env, "destination.port"))
-        events.append(
-            AlertEvent(
-                es_id=str(hit.get("_id", "")),
-                timestamp=str(_dig(source, "@timestamp") or ""),
-                src=_endpoint(src_ip),
-                dst=_endpoint(dst_ip),
-                severity=str(_dig(source, "event.severity_label") or "unknown").lower(),
-                host=_host_name(source, env),
-                src_ip=src_ip,
-                dst_ip=dst_ip,
-                dst_port=int(dst_port_text) if dst_port_text is not None else None,
-                kind=_kind_for(_dig(source, "event.dataset"), _dig(source, "event.module")),
-                host_ip=_host_ip(source, env),
-                acknowledged=_source_acknowledged(source),
-                escalated=_source_escalated(source),
-                external_names=_external_names(source, env),
-            )
-        )
-    return events
+    return [event_of_hit(hit, read_indicators=read_indicators) for hit in result.hits]
+
+
+def event_of_hit(hit: Mapping[str, Any], *, read_indicators: bool = False) -> AlertEvent:
+    """The event of one alert document of the grid."""
+    source = hit.get("_source", {})
+    env = envelope(source)
+    src_ip = _first_ip(_ev(source, env, "source.ip"))
+    dst_ip = _first_ip(_ev(source, env, "destination.ip"))
+    # `_first_ip` is the list-or-scalar narrow, not an address check; a port
+    # carries the same Elasticsearch non-guarantee every other field does.
+    dst_port_text = _first_ip(_ev(source, env, "destination.port"))
+    return AlertEvent(
+        es_id=str(hit.get("_id", "")),
+        timestamp=str(_dig(source, "@timestamp") or ""),
+        src=_endpoint(src_ip),
+        dst=_endpoint(dst_ip),
+        severity=str(_dig(source, "event.severity_label") or "unknown").lower(),
+        host=_host_name(source, env),
+        src_ip=src_ip,
+        dst_ip=dst_ip,
+        dst_port=int(dst_port_text) if dst_port_text is not None else None,
+        kind=_kind_for(_dig(source, "event.dataset"), _dig(source, "event.module")),
+        host_ip=_host_ip(source, env),
+        acknowledged=_source_acknowledged(source),
+        escalated=_source_escalated(source),
+        external_names=_external_names(source, env),
+        indicators=_indicators_of(hit) if read_indicators else (),
+    )
+
+
+def _indicators_of(hit: Mapping[str, Any]) -> tuple[tuple[str, str], ...] | None:
+    """The indicators of one alert document, or None when soc-ai cannot read it."""
+    from soc_ai.so_client.models import SoAlert  # noqa: PLC0415 - lazy
+    from soc_ai.tools.get_alert_context import (  # noqa: PLC0415 - lazy: a heavy module
+        alert_document_indicators,
+    )
+
+    try:
+        return tuple(alert_document_indicators(SoAlert.from_es_hit(dict(hit))).items())
+    except Exception:
+        _LOGGER.warning("alerts: soc-ai cannot read the indicators of an alert document")
+        return None
 
 
 def _external_names(source: Mapping[str, Any], env: Mapping[str, Any]) -> tuple[str, ...]:

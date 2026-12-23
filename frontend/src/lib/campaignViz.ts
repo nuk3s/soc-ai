@@ -548,6 +548,16 @@ export function tickLabel(t: number, step: number): string {
   return time === '00:00' ? `${date} ${time}` : time;
 }
 
+/** The most width of one character of a tick label, in px. */
+const TICK_CHAR = 7;
+
+/** The middle of a tick label. A label near the right edge of the chart moves
+ *  left, so the edge does not cut it. The label "12-23 00:00" is wider than
+ *  the space right of the plot. */
+export function tickLabelX(x: number, label: string, chartWidth: number): number {
+  return Math.min(x, chartWidth - (label.length * TICK_CHAR) / 2);
+}
+
 /** The left gutter of a time chart of the campaign page: the lane names. */
 export const TIMELINE_GUTTER = 148;
 /** The space right of the plot of a time chart. */
@@ -571,7 +581,10 @@ export function huntChanges(changes: readonly CampaignChange[]): CampaignChange[
   return changes
     .filter((c) => {
       if (Number.isNaN(Date.parse(c.at))) return false;
-      if (c.type === 'reopened') return c.detail?.cause !== 'analyst' && c.detail?.cause !== 'revoked';
+      // The close of a bulk press and the reopen of its Undo start no hunt.
+      if (c.undone === true) return false;
+      if (c.type === 'reopened')
+        return c.detail?.cause !== 'analyst' && c.detail?.cause !== 'revoked' && c.detail?.cause !== 'undo';
       return c.type === 'formed' || c.type === 'stage' || c.type === 'party' || c.type === 'beyond';
     })
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id - b.id);

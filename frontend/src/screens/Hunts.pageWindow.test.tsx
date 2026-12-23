@@ -2,8 +2,8 @@
 // WI1). The filter sat above the hunt list, the fifth block, and only that
 // list took it. The confirmed threats and the hits read 7 days, and the lead
 // tabs read every age (study 2026-11-22, D5).
-import { render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DemoProvider } from '../lib/demo';
 
@@ -14,6 +14,7 @@ const getAnalyticHitsMock = vi.hoisted(() =>
   vi.fn().mockResolvedValue({ hits: [], counts: { all: 0, unread: 0, live: 0, shadow: 0 } }),
 );
 const getLeadsMock = vi.hoisted(() => vi.fn().mockResolvedValue([]));
+const listSavedViewsMock = vi.hoisted(() => vi.fn().mockResolvedValue([]));
 const getNeedsYouMock = vi.hoisted(() =>
   vi.fn().mockResolvedValue({ unread_shadow_hits: 0, leads_needing_decision: 0, total: 0 }),
 );
@@ -46,6 +47,8 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getLeads: getLeadsMock,
   getLeadCounts: getLeadCountsMock,
   getThreats: getThreatsMock,
+  getMe: vi.fn().mockResolvedValue({ signed_in: true, username: 'casey', role: 'admin' }),
+  listSavedViews: listSavedViewsMock,
 }));
 
 import { ShellProvider } from '../shell/ShellContext';
@@ -85,7 +88,7 @@ describe('the time filter of the Hunts page', () => {
     const notes: [string, RegExp | null][] = [
       ['/hunts', null],
       ['/hunts?tab=hunts', /^The filter sets the window of the hunt list and of the counts above\.$/],
-      ['/hunts?tab=analytics', /^The filter sets the window of the hits\./],
+      ['/hunts?tab=analytics', /^The filter sets the window of the hits and of the table of the analytics\./],
     ];
     for (const [path, note] of notes) {
       const view = renderHunts(path);
@@ -101,20 +104,21 @@ describe('the time filter of the Hunts page', () => {
   // Review R19: the note of the Leads tab read "The filter sets the window of
   // the closed leads." on each tab of the strip. The tab Fleet condition reads
   // the window too, and the leads of one host read no window. The All tab
-  // reads every age (browser walk 2026-11-23, O6).
+  // reads the window too (bulk plan, decision 45): the two tabs of open work
+  // state "at any age" on screen.
   it('states what the filter scopes on the tab of the strip on screen', async () => {
     // A tab of open work states no note: the head of the list states "at
     // any age" (review 2026-12-05, hunt-7).
     const OPEN_WORK = null;
     const WINDOWED =
       'The filter sets the window of this tab. A lead shows when its newest observation or its dismissal is in the window. ' +
-      'The tabs Needs decision, In progress and All show each lead at any age.';
+      'The tabs Needs decision and In progress show each lead at any age.';
     const notes: [string, string | null][] = [
       ['/hunts', OPEN_WORK],
       ['/hunts?leads=in_progress', OPEN_WORK],
       ['/hunts?leads=closed', WINDOWED],
       ['/hunts?leads=fleet_condition', WINDOWED],
-      ['/hunts?leads=all', OPEN_WORK],
+      ['/hunts?leads=all', WINDOWED],
       [
         '/hunts?lead_entity=10.20.30.5&leads=all#leads',
         'The filter does not change the leads of one host. Each tab shows the leads of the host at any age.',
@@ -164,14 +168,18 @@ describe('the time filter of the Hunts page', () => {
     const windowed = getLeadCountsMock.mock.calls.find(([q]) => q?.since)?.[0];
     expect(hoursBack(windowed.since)).toBeCloseTo(24, 1);
     expect(getLeadCountsMock).toHaveBeenCalledWith();
-    for (const tab of ['closed', 'fleet_condition']) {
+    for (const tab of ['closed', 'fleet_condition', 'all']) {
       await waitFor(() => expect(screen.getByTestId(`leads-tab-count-${tab}`).textContent).toBe('1'));
     }
-    // The tab of leads that wait counts every age, and it says so. The All
-    // tab counts every age, so it never reads below another tab (O6).
-    for (const tab of ['needs_decision', 'in_progress', 'all']) {
+    // The tabs of leads that wait count every age, and each says so on
+    // screen (bulk plan, decision 45). The All tab counts the window.
+    for (const tab of ['needs_decision', 'in_progress']) {
       expect(screen.getByTestId(`leads-tab-count-${tab}`).textContent).toBe('2');
+      expect(screen.getByTestId(`leads-tab-anyage-${tab}`).textContent).toBe('· at any age');
     }
+    // NEGATIVE CONTROL: a tab that reads the window states no "at any age".
+    expect(screen.queryByTestId('leads-tab-anyage-all')).toBeNull();
+    expect(screen.queryByTestId('leads-tab-anyage-closed')).toBeNull();
     expect(getLeadsMock).toHaveBeenCalledWith('needs_decision');
     await waitFor(() => expect(screen.getByTestId('leads-scope').textContent).toBe('at any age'));
   });
@@ -189,5 +197,108 @@ describe('the time filter of the Hunts page', () => {
     await waitFor(() => expect(getLeadsMock).toHaveBeenCalled());
     expect(getLeadsMock).toHaveBeenCalledWith('all', { entity: '192.0.2.10' });
     await waitFor(() => expect(screen.getByTestId('leads-scope').textContent).toBe('all time'));
+  });
+});
+
+// Bulk plan, decision 45: the window of the page lives in the address. A
+// custom window was component state, and a reload lost it.
+describe('a custom window of the Hunts page', () => {
+  const FROM = '2026-11-01T00:00';
+  const TO = '2026-11-08T12:00';
+  const PATH = `/hunts?tab=hunts&range=custom&from=${FROM}&to=${TO}`;
+
+  function LocationProbe() {
+    const location = useLocation();
+    return <div data-testid="loc">{location.pathname + location.search}</div>;
+  }
+
+  function renderAt(path: string) {
+    return render(
+      <MemoryRouter initialEntries={[path]}>
+        <DemoProvider demo={false}>
+          <ShellProvider>
+            <Routes>
+              <Route
+                path="/hunts"
+                element={
+                  <>
+                    <Hunts />
+                    <LocationProbe />
+                  </>
+                }
+              />
+            </Routes>
+          </ShellProvider>
+        </DemoProvider>
+      </MemoryRouter>,
+    );
+  }
+
+  it('is still there after a reload: the address keeps it and each read sends it', async () => {
+    const api = await import('../lib/api');
+    const getHunts = vi.mocked(api.getHunts);
+    getHunts.mockClear();
+    const first = renderAt(PATH);
+    await waitFor(() => expect(getHunts).toHaveBeenCalled());
+    const sent = getHunts.mock.calls[0][0] as { since?: string; until?: string };
+    // The custom fields read as wall time (lib/timeRange.ts wireBound).
+    expect(sent.since).toBe(new Date(FROM).toISOString());
+    expect(sent.until).toBe(new Date(TO).toISOString());
+    // The page wrote nothing over the window in the address.
+    const loc = new URLSearchParams(screen.getByTestId('loc').textContent!.split('?')[1]);
+    expect([loc.get('range'), loc.get('from'), loc.get('to')]).toEqual(['custom', FROM, TO]);
+    first.unmount();
+
+    // The reload: the same address opens the same window.
+    getHunts.mockClear();
+    renderAt(PATH);
+    await waitFor(() => expect(getHunts).toHaveBeenCalled());
+    expect(getHunts.mock.calls[0][0]).toMatchObject({
+      since: new Date(FROM).toISOString(),
+      until: new Date(TO).toISOString(),
+    });
+    // NEGATIVE CONTROL: the default window sends a span of 7 days and no end.
+    getHunts.mockClear();
+    renderAt('/hunts?tab=hunts');
+    await waitFor(() => expect(getHunts).toHaveBeenCalled());
+    const plain = getHunts.mock.lastCall![0] as { since?: string; until?: string };
+    expect(hoursBack(plain.since!)).toBeCloseTo(24 * 7, 0);
+    expect(plain.until).toBeUndefined();
+  });
+});
+
+// Review of lane D, finding 3: the Hunts page kept the presets of the
+// filter, "as now" (bulk plan, decision 45). The hook offered 24h, 7d and
+// 30d only, and a link or a saved view with range=3d read 7 days.
+describe('the presets of the Hunts page', () => {
+  const PRESETS = ['15m', '1h', '4h', '24h', '3d', '7d', '30d'];
+
+  it('keeps each preset of the filter, and a link with range=3d reads 3 days', async () => {
+    const api = await import('../lib/api');
+    const getHunts = vi.mocked(api.getHunts);
+    getHunts.mockClear();
+    renderHunts('/hunts?tab=hunts&range=3d');
+    await waitFor(() => expect(getHunts).toHaveBeenCalled());
+    const sent = getHunts.mock.lastCall![0] as { since?: string };
+    expect(hoursBack(sent.since!)).toBeCloseTo(72, 0);
+    const segments = within(await screen.findByTestId('time-segments'));
+    for (const preset of PRESETS) expect(segments.getByRole('button', { name: preset })).toBeTruthy();
+    expect(segments.getByRole('button', { name: '3d' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('applies a saved view with range=3d as 3 days', async () => {
+    listSavedViewsMock.mockResolvedValue([
+      { id: 4, screen: 'hunts', name: 'Three days', query: { range: '3d' }, created_at: null },
+    ]);
+    const api = await import('../lib/api');
+    const getHunts = vi.mocked(api.getHunts);
+    renderHunts('/hunts?tab=hunts');
+    const chip = await screen.findByTitle('Apply the saved view "Three days"');
+    getHunts.mockClear();
+    fireEvent.click(chip);
+    await waitFor(() => expect(getHunts).toHaveBeenCalled());
+    const sent = getHunts.mock.lastCall![0] as { since?: string };
+    expect(hoursBack(sent.since!)).toBeCloseTo(72, 0);
+    listSavedViewsMock.mockResolvedValue([]);
   });
 });

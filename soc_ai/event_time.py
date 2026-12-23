@@ -74,17 +74,24 @@ def as_utc(value: Any) -> datetime | None:
     """An ISO string or a datetime as an aware UTC datetime, else None.
 
     A naive time is UTC: the grid stores ``@timestamp`` in UTC and a shipper
-    can drop the zone suffix. Never raises.
+    can drop the zone suffix. A time whose UTC form leaves the calendar of
+    Python, such as 0001-01-01T00:00:00+05:00, is no time: the conversion
+    raised OverflowError, and the acknowledge of events answered 500 (round 2
+    dogfood, safety S5). Never raises.
     """
-    if isinstance(value, datetime):
-        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
-    if not isinstance(value, str) or not value.strip():
+    if isinstance(value, str):
+        if not value.strip():
+            return None
+        try:
+            value = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
         return None
     try:
-        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-    except ValueError:
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    except OverflowError:
         return None
-    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
 
 @dataclass(frozen=True)

@@ -114,3 +114,70 @@ async def test_get_event_raw_empty_source(settings_kratos: Settings) -> None:
     result = await get_event_raw("ev2", elastic=elastic, settings=settings_kratos)
 
     assert result == {}
+
+
+async def _tool_answer(
+    settings: Settings, event_id: str, docs: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """What the agent tool ``t_get_event_raw`` gives the model of a hunt."""
+    from pydantic_ai import Agent
+    from pydantic_ai.models.test import TestModel
+    from soc_ai.agent.context import InvestigationContext
+    from soc_ai.agent.toolset import register_read_tools
+
+    elastic, fake_es = _make_elastic(settings, [])
+    fake_es.search.side_effect = None
+    fake_es.search.return_value = _hits(docs)
+    ctx = InvestigationContext(settings=settings, auth=AsyncMock(), elastic=elastic)
+    agent = Agent(TestModel())
+    register_read_tools(agent, ctx, role="hunt")
+    tool = agent._function_toolset.tools["t_get_event_raw"]
+    answer: dict[str, Any] = await tool.function(event_id=event_id)  # type: ignore[call-arg, misc]
+    return answer
+
+
+@pytest.mark.asyncio
+async def test_a_citation_of_a_raw_document_resolves(settings_kratos: Settings) -> None:
+    """P8: the objective of a lead hunt names the document and the model read it."""
+    from soc_ai.agent.hunt_gates import (
+        _citation_resolves,
+        _corroborating_results,
+        _gathered_evidence_tokens,
+    )
+
+    event_id = "Yz0123456789abcdefgh"
+    other = "Qq9876543210zyxwvuts"
+    # A field of the document with the same name never replaces the id.
+    source = {"event": {"dataset": "zeek.dns"}, "_id": other, "source": {"ip": "192.0.2.10"}}
+    answer = await _tool_answer(settings_kratos, event_id, [_doc(source, doc_id=event_id)])
+    results = [{"tool_name": "t_get_event_raw", "result": answer}]
+    ids = _gathered_evidence_tokens(results)
+    assert _citation_resolves(f"(id {event_id})", "", ids)
+    assert not _citation_resolves(f"(id {other})", "", ids)
+    # Telemetry corroborates, as the same document from a search does.
+    assert _corroborating_results(results) == [answer]
+
+
+@pytest.mark.asyncio
+async def test_control_an_id_that_no_document_has_resolves_nothing(
+    settings_kratos: Settings,
+) -> None:
+    from soc_ai.agent.hunt_gates import _citation_resolves, _gathered_evidence_tokens
+
+    event_id = "Yz0123456789abcdefgh"
+    answer = await _tool_answer(settings_kratos, event_id, [])
+    assert answer["error"] == "event not found"
+    ids = _gathered_evidence_tokens([{"tool_name": "t_get_event_raw", "result": answer}])
+    assert not _citation_resolves(f"(id {event_id})", "", ids)
+
+
+@pytest.mark.asyncio
+async def test_control_the_raw_form_of_a_detector_alert_corroborates_nothing(
+    settings_kratos: Settings,
+) -> None:
+    from soc_ai.agent.hunt_gates import _corroborating_results
+
+    event_id = "Yz0123456789abcdefgh"
+    source = {"event": {"dataset": "suricata.alert", "kind": "alert"}}
+    answer = await _tool_answer(settings_kratos, event_id, [_doc(source, doc_id=event_id)])
+    assert _corroborating_results([{"tool_name": "t_get_event_raw", "result": answer}]) == []

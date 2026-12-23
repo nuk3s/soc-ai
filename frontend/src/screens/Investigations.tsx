@@ -9,9 +9,9 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { plainReason } from '../lib/alertReason';
+import { firstSentence, plainReason } from '../lib/alertReason';
 import { PageHeader } from '../components/ui/PageHeader';
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   Link,
   useLocation,
@@ -22,22 +22,17 @@ import {
 import { PipelineErrorChip, VerdictPill } from "../components/Badges";
 import { isBacktestReplay } from "../components/BacktestReplayChip";
 import { FlowBadge } from "../components/FlowBadge";
-import { AuthorizedActivityCards } from "../components/AuthorizedActivityCards";
+import { AuthorizedActivityCards, type CardsWindow } from "../components/AuthorizedActivityCards";
 import { ImpactChip } from "../components/ConfirmedThreats";
 import { RowTags, TAGS_COLUMN, TagsHeader } from "../components/RowTags";
 import { WaitingActions, waitingKey } from "../components/WaitingActions";
 import { MARK_HANDLED_ACTION } from "../components/MarkHandled";
 import {
-  BulkDismissConfirm,
-  BulkDismissResultLine,
-  actionCount,
-  bulkDismissTargets,
-  dismissEach,
-  restoreEach,
-  type BulkDismissEntry,
-  type BulkDismissTarget,
+  InvestigationBulkBar,
+  investigationMatchFilter,
 } from "../components/WaitingActionsBulk";
 import { ListToolbar } from "../components/ListToolbar";
+import { pressClearsSelection } from "../components/BulkBar";
 import { MultiSelect } from "../components/MultiSelect";
 import {
   TimeRangeFilter,
@@ -48,6 +43,8 @@ import {
   ago,
   agoFromLabel,
   rangeToSinceUntil,
+  utcStamp,
+  withLocalTime,
 } from "../lib/timeRange";
 import { RelTime } from "../components/RelTime";
 import { Checkbox } from "../components/Controls";
@@ -70,9 +67,12 @@ import {
   verdictFilterFromSearch,
 } from "../lib/investigationFilters";
 import { plural } from "../lib/plural";
+import { ARCHIVED_CHIP, ARCHIVED_CHIP_TITLE } from "../lib/archiveViews";
+import { countWaitingInWindow } from "../lib/investigationCounts";
+import { useSession } from "../shell/Session";
 import { partPhrases, partTone } from "../lib/truePositiveParts";
 import { CHIP_RUN_CLASS } from "../lib/tooltips";
-import { demoBlocked, useDemo } from "../lib/demo";
+import { DEMO_ACTION_NOTE, DemoListNote, DemoWindowNote, demoBlocked, pageIsDemo, useDemo } from "../lib/demo";
 import { useAsync } from "../lib/useAsync";
 import { useListSelection } from "../lib/useListSelection";
 import { AUTH_OFF, useSavedViews } from "../lib/useSavedViews";
@@ -89,10 +89,13 @@ import { WIDE_TABLE_QUERY, useMediaQuery } from "../lib/useMediaQuery";
 import type {
   InvestigationRow,
   RehuntResult,
+  RowHandled,
   SavedViewQuery,
   Verdict,
 } from "../lib/types";
 import type { ThreatImpact } from "../lib/api";
+import { useChatActionRefresh } from '../lib/chatActions';
+import { useConsoleTimeZone } from "../lib/clock";
 
 // Raw rehunt skip-reason codes (routes_investigations.py::bulk_rehunt) → friendly
 // text. Unknown codes fall through to the raw code so a new backend reason is
@@ -496,6 +499,28 @@ export function windowPhrase(range: string): string {
   return `the last ${n} ${unit}${n === 1 ? "" : "s"}`;
 }
 
+/** The hover of the Needs you chip when its count obeys a bounded window of
+ *  the page. The hover of the badge says "at any age", and it stood beside a
+ *  count of 24 hours (review of lane C, 2026-12-15). `pressRange` is the
+ *  window that a press of the chip opens: the window of the badge. */
+export function needsYouChipWindowTitle(range: string, pressRange: string): string {
+  return `The investigations with an event in ${windowPhrase(range)} that need more info or have a recommended action that waits for you. A press opens the Needs you view for ${windowPhrase(pressRange)}.`;
+}
+
+/** The count of the Needs you chip when the window of the page differs from
+ *  the window of the badge: both counts, each with its window, for example
+ *  "0 in 30 days · 5 at any age". The chip read "Needs you 0" beside a badge
+ *  of 5, and only the two hovers named the windows (review N3, range
+ *  R2C-04). */
+export function needsYouChipBothWords(inWindow: number, badge: number, range: string, badgeWindow: string): string {
+  const span = (r: string) => {
+    if (r === ALL_TIME) return "at any age";
+    const phrase = windowPhrase(r);
+    return phrase.startsWith("the last ") ? `in ${phrase.slice("the last ".length)}` : `in ${phrase}`;
+  };
+  return `${inWindow.toLocaleString()} ${span(range)} · ${badge.toLocaleString()} ${span(badgeWindow)}`;
+}
+
 /** The figures over the list, with the backtest replays they leave out or
  *  hold. A backtest replay measures the model on an alert an analyst already
  *  closed. The server leaves replays out of the rows and the figures by
@@ -656,13 +681,71 @@ function VerdictCell({ r }: { r: InvestigationRow }) {
 
 /** The status cell. Error, cancelled and interrupted read "Failed", and the
  *  title names the cause. */
+/** The word of the chip of an applied action, and its hover (review 2 B6).
+ *  The list showed no sign that a person escalated, acknowledged or
+ *  dismissed an investigation. */
+const HANDLED_WORD: Record<string, string> = {
+  escalated: "Escalated",
+  acknowledged: "Acknowledged",
+  commented: "Commented",
+  dismissed: "Dismissed",
+};
+export function handledWords(h: RowHandled): { word: string; title: string } {
+  const base = HANDLED_WORD[h.action] ?? h.action;
+  const verb = base.toLowerCase();
+  // The row names the person who pressed: "Escalated by r.patel" (review 2
+  // B6, owner question).
+  const word = h.by ? `${base} by ${h.by}` : base;
+  const what = h.action === "dismissed" ? "the recommended action of this investigation" : "this investigation";
+  const at = h.at ? ` at ${utcStamp(h.at)}` : "";
+  const onCase = h.caseId ? ` The case is ${h.caseId}.` : "";
+  return { word, title: `${h.by ?? "A person"} ${verb} ${what}${at}.${onCase}` };
+}
+
+// The words may wrap in the Status column of 88 px. "Escalated by r.patel"
+// kept one line and ran into the When cell (final review F16).
+function HandledChip({ handled }: { handled?: RowHandled | null }) {
+  const timeZone = useConsoleTimeZone();
+  if (!handled) return null;
+  const { word, title } = handledWords(handled);
+  return (
+    <span
+      data-testid="inv-handled"
+      title={withLocalTime(title, { timeZone })}
+      className="mt-0.5 block break-words text-meta text-text-2"
+    >
+      {word}
+    </span>
+  );
+}
+
+/** The hover of the status of a fallback report. */
+export const FALLBACK_STATUS_TITLE =
+  "The model failed before it reached a verdict. soc-ai stored a fallback report, and the investigation counts as failed.";
+
 function StatusCell({
   status,
   small = false,
+  fallback = false,
 }: {
   status: InvestigationRow["status"];
   small?: boolean;
+  /** A complete investigation with a fallback report. The row read "Failed"
+   *  in the verdict cell and "Complete" in the status cell (review 2 B6). */
+  fallback?: boolean;
 }) {
+  if (status === "complete" && fallback) {
+    return (
+      <span
+        data-testid="status-cell"
+        data-status="fallback"
+        className={`${small ? "text-micro" : "text-meta"} text-text-2`}
+        title={FALLBACK_STATUS_TITLE}
+      >
+        Failed
+      </span>
+    );
+  }
   const st = statusMeta(status);
   const pulse = status === "running";
   // A finished investigation is the common case: plain faint words with no
@@ -833,10 +916,9 @@ export function impactOrder(view: string | null, sort: { key: string; dir: strin
 export function Investigations() {
   const navigate = useNavigate();
   const location = useLocation();
-  // Demo seeded runs span a couple of hours; widen the default window in demo so
-  // none age out. useDemo() is false outside a DemoProvider — normal deploys keep
-  // 24h. The /demo-status probe resolves async, so the widening happens in an
-  // effect below once `demo` flips (the useState initializer runs before it does).
+  // The demo opens at 30 days: some of its seeded events are older than one day. The
+  // server marks the page of the demo, so the first render knows it and the
+  // screen sends no read of 24 hours first (outside review 2, A5).
   const demo = useDemo();
 
   // Every filter starts from the URL and goes back into it on change (see
@@ -877,6 +959,11 @@ export function Investigations() {
   );
   // The time that the window bounds (`?clock=investigated`). The time of the
   // event by default. The Failed view reads the time of the investigation.
+  // The Archived view of the list (`?archived=only`): the archived
+  // investigations only, with Restore in the bulk bar.
+  const [archivedOnly, setArchivedOnly] = useState(
+    () => new URLSearchParams(location.search).get("archived") === "only",
+  );
   const [clock, setClock] = useState<ListClock>(() =>
     clockFromSearch(location.search),
   );
@@ -894,7 +981,7 @@ export function Investigations() {
   // also name the window it counted over (`?range=30d`), so the page opens on
   // the rows the link promised instead of an empty 24h.
   const [range, setRange] = useState(
-    () => seed.range ?? impliedRange(seed.verdicts, false),
+    () => seed.range ?? (pageIsDemo() ? "30d" : impliedRange(seed.verdicts, false)),
   );
   // True while the landing window is still the screen's own guess. A link that
   // named a window, and every later pick, owns it instead.
@@ -998,14 +1085,8 @@ export function Investigations() {
   const [widenedFor, setWidenedFor] = useState<string | null>(null);
   // True once a link, a saved view, the demo or the analyst picked the
   // window. The URL then names the window, also when it is the default.
-  const windowChosen = useRef(seed.range != null);
-  useEffect(() => {
-    // A window the URL names is the analyst's own. The demo leaves it alone.
-    if (demo && seed.range == null) {
-      windowChosen.current = true;
-      setRange("30d");
-    }
-  }, [demo, seed.range]);
+  // A window the URL names is the analyst's own. The demo leaves it alone.
+  const windowChosen = useRef(seed.range != null || pageIsDemo());
   const [custom, setCustom] = useState<CustomRange | null>(seed.custom);
   // The window of the analyst before a view that owns a window, and the
   // window that the view set. Read by applyPreset only.
@@ -1073,6 +1154,8 @@ export function Investigations() {
     if (authorizationFilter == null) next.delete("authorization");
     if (campaignFilter == null) next.delete("campaign");
     if (!waitsOnly) next.delete("waits");
+    if (archivedOnly) next.set("archived", "only");
+    else next.delete("archived");
     const search = next.toString() ? `?${next.toString()}` : "";
     if (search !== location.search)
       setSearchParams(next, { replace: true, state: FILTER_WRITE });
@@ -1097,6 +1180,7 @@ export function Investigations() {
     authorizationFilter,
     campaignFilter,
     waitsOnly,
+    archivedOnly,
   ]);
 
   // useAsync captures pauseWhen at setup and can't see `data` there, so track
@@ -1142,6 +1226,7 @@ export function Investigations() {
     pendingOnly,
     needsYouOnly,
     clock,
+    archivedOnly,
   ]);
   const numbered = <T extends object>(answer: Promise<T>) => {
     const read = ++reads.current;
@@ -1169,7 +1254,7 @@ export function Investigations() {
         sort: impactOrder(view, sort) ? "impact" : undefined,
         limit: PAGE_SIZE,
         offset,
-      })),
+      }, archivedOnly ? { archived: "only" } : undefined)),
     [
       entityFilter?.value ?? "",
       authorizationFilter ?? 0,
@@ -1188,12 +1273,29 @@ export function Investigations() {
       clock,
       offset,
       impactOrder(view, sort),
+      archivedOnly,
     ],
     {
       refetchInterval: 10000, // live status (running → complete) without a reload
       pauseWhen: () => !activeRef.current,
     },
   );
+  // The count of the Needs you chip in the window of the page. The Needs you
+  // view and an unbounded window need no read: the list and the badge state it.
+  const waitingInWindow = useAsync<number | null>(
+    () =>
+      view === "needs_you" || range === ALL_TIME
+        ? Promise.resolve(null)
+        : countWaitingInWindow(rangeToSinceUntil(range, custom)),
+    [view === "needs_you", range, custom?.from, custom?.to],
+    { refetchInterval: 60_000 },
+  );
+  // A chat card changed records: read the list and the chip again
+  // (lib/chatActions.ts).
+  useChatActionRefresh(() => {
+    refetch();
+    waitingInWindow.refetch();
+  });
 
   // The landing window, decided once and only when the default came back
   // empty over a store that is not. ONE extra read, for the newest run's
@@ -1439,99 +1541,50 @@ export function Investigations() {
   const showDepth = visible.some(
     (r) => !!r.runClass && r.runClass in CHIP_RUN_CLASS,
   );
-  const sel = useListSelection(bulkEligible.map((r) => r.id));
-  const selCount = sel.count;
-
-  // Dismiss for the selection, on the pending-action list only (dogfood
-  // 2026-10-20). One confirm dismisses the waiting actions of the selected
-  // rows, through the route of each row. The result line names each row and
-  // offers the Undo of the press.
-  const [dismissAsk, setDismissAsk] = useState<{
-    targets: BulkDismissTarget[];
-    offList: number;
-  } | null>(null);
-  const [bulkDismiss, setBulkDismiss] = useState<BulkDismissEntry | null>(
-    null,
+  // The window of the page for the cards of authorized activity: the strip,
+  // the counts and the link of each card obey it.
+  const cardsKey = `${range}|${custom?.from ?? ""}|${custom?.to ?? ""}`;
+  const cardsWindow = useMemo<CardsWindow>(
+    () => ({
+      key: cardsKey,
+      query: () => (range === ALL_TIME ? {} : rangeToSinceUntil(range, custom)),
+      linkParams: (range === "custom" && custom
+        ? { range: "custom", from: custom.from, to: custom.to }
+        : { range }) as Record<string, string>,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cardsKey],
   );
-  const [bulkDismissBusy, setBulkDismissBusy] = useState(false);
-  const dismissOpener = useRef<HTMLButtonElement>(null);
-  const dismissTargets =
-    pendingOnly || needsYouOnly
-      ? bulkDismissTargets(
-          data?.rows ?? [],
-          sel.ids,
-          new Set(doneActions.keys()),
-        )
-      : [];
-  const dismissTotal = actionCount(dismissTargets);
-  const closeDismissAsk = () => {
-    setDismissAsk(null);
-    dismissOpener.current?.focus();
-  };
-  const markDone = (keys: string[], done: boolean) => {
-    const before = reads.current;
-    setDoneActions((cur) => {
-      const next = new Map(cur);
-      for (const k of keys) {
-        if (done) next.set(k, before);
-        else next.delete(k);
-      }
-      return next;
-    });
-    refetch();
-  };
-  const runBulkDismiss = async () => {
-    const ask = dismissAsk;
-    if (!ask) return;
-    const blocked = demoBlocked(demo);
-    if (blocked) {
-      setBulkDismiss({ rows: [], undo: null, error: blocked });
-      setDismissAsk(null);
-      return;
-    }
-    setBulkDismissBusy(true);
-    try {
-      const results = await dismissEach(ask.targets);
-      const done = results.flatMap((r) =>
-        r.done.map((index) => ({ runId: r.runId, name: r.name, index })),
-      );
-      // The rows that did not land stay selected: "try them again" is one
-      // press.
-      const failedRuns = results
-        .filter((r) => r.failed.length > 0)
-        .map((r) => r.runId);
-      if (failedRuns.length) sel.select(failedRuns);
-      else sel.clear();
-      setBulkDismiss({ rows: results, undo: done.length ? done : null });
-      markDone(
-        done.map((d) => waitingKey(d.runId, d.index)),
-        true,
-      );
-    } finally {
-      setBulkDismissBusy(false);
-      setDismissAsk(null);
-    }
-  };
-  const runBulkUndo = async () => {
-    const entry = bulkDismiss;
-    if (!entry?.undo) return;
-    const blocked = demoBlocked(demo);
-    if (blocked) {
-      setBulkDismiss({ ...entry, error: blocked });
-      return;
-    }
-    setBulkDismissBusy(true);
-    try {
-      const results = await restoreEach(entry.undo);
-      setBulkDismiss({ rows: results, undo: null, undoOf: true });
-      markDone(
-        results.flatMap((r) => r.done.map((i) => waitingKey(r.runId, i))),
-        false,
-      );
-    } finally {
-      setBulkDismissBusy(false);
-    }
-  };
+  // "Select all that match the filter": the filter of the list as the bulk
+  // filter can state it, or null for a filter it cannot state.
+  const matchFilter = investigationMatchFilter({
+    range,
+    custom,
+    verdicts: filterVerdicts,
+    q: debouncedQ,
+    archived: archivedOnly,
+    needsYou: needsYouOnly,
+    pendingOnly,
+    other:
+      filterStatuses.length > 0 ||
+      errorState !== null ||
+      showReplays ||
+      clock === "investigated" ||
+      !!entityFilter ||
+      authorizationFilter != null ||
+      campaignFilter != null ||
+      waitsOnly,
+  });
+  const matchKey = JSON.stringify(matchFilter);
+  const sel = useListSelection(
+    bulkEligible.map((r) => r.id),
+    matchKey,
+  );
+  const selCount = sel.count;
+  const { me } = useSession();
+  // The server holds the admin rule. A session the console cannot read
+  // keeps the button.
+  const canDelete = !me || me.role === "admin";
 
   // Saved views. The filter state travels as one object, so a chip restores the
   // whole set at once — half-applying a view is how a "saved" view stops being
@@ -1616,25 +1669,62 @@ export function Investigations() {
     setEntityFilter(null);
     setAuthorizationFilter(null);
     setWaitsOnly(false);
+    setArchivedOnly(false);
     setOffset(0);
     views.clearActive();
   };
+  // The Needs you chip obeys the window of the page. In the Needs you view
+  // the list is the count. With no bound the badge number is the count: the
+  // server counts it with the query of the view. Else one read of the view
+  // in the window. A dim bar holds its place until the count lands
+  // (triage-w5).
+  // The list total counts only when the read of the current view is back:
+  // useAsync keeps the answer of the old view during a new read, and the
+  // chip read "Needs you 4812" for a moment after a press (review of lane C,
+  // 2026-12-15).
+  const badgeChipCount: number | null | undefined = needsYou.data
+    ? (investigationsWaiting(needsYou.data) ?? undefined)
+    : needsYou.failed
+      ? undefined
+      : null;
+  const badgeWindow = needsYou.data?.verdict_window ?? ALL_TIME;
+  const needsYouChipCount: number | null | undefined =
+    view === "needs_you"
+      ? countRead && data
+        ? data.total
+        : range === ALL_TIME || range === badgeWindow
+          ? badgeChipCount
+          : null
+      : range === ALL_TIME
+        ? badgeChipCount
+        : waitingInWindow.data !== undefined && waitingInWindow.data !== null
+          ? waitingInWindow.data
+          : waitingInWindow.error
+            ? undefined
+            : null;
+  // Under a window that differs from the window of the badge, the chip
+  // states both counts with their windows on screen. A hover is no help at
+  // 390 px (review N3, range R2C-04).
+  const windowsDiffer = range !== ALL_TIME && range !== badgeWindow;
+  const needsYouChipShown: number | string | null | undefined =
+    windowsDiffer && typeof needsYouChipCount === "number" && typeof badgeChipCount === "number"
+      ? needsYouChipBothWords(needsYouChipCount, badgeChipCount, range, badgeWindow)
+      : needsYouChipCount;
+  // The chip counts the window of the page under a bounded window, and its
+  // hover then names that window.
+  const needsYouChipTitle =
+    range === ALL_TIME || (view === "needs_you" && range === badgeWindow)
+      ? PRESET_LABEL.needs_you.title
+      : needsYouChipWindowTitle(range, badgeWindow);
   const presetChips = [
     ...PRESET_IDS.map((id) => ({
       id,
       label: PRESET_LABEL[id].label,
-      title: PRESET_LABEL[id].title,
+      title: id === "needs_you" ? needsYouChipTitle : PRESET_LABEL[id].title,
       active: view === id,
       // The Needs you chip states the badge number: one server query. A dim
       // bar holds its place until the count lands (triage-w5).
-      count:
-        id === "needs_you"
-          ? needsYou.data
-            ? (investigationsWaiting(needsYou.data) ?? undefined)
-            : needsYou.failed
-              ? undefined
-              : null
-          : undefined,
+      count: id === "needs_you" ? needsYouChipShown : undefined,
     })),
     {
       id: "all",
@@ -1670,6 +1760,7 @@ export function Investigations() {
     const f = filtersFromSearch(location.search);
     setPendingOnly(pendingActionsFromSearch(location.search));
     setNeedsYouOnly(presetFromSearch(location.search) === "needs_you");
+    setArchivedOnly(params.get("archived") === "only");
     setClock(clockFromSearch(location.search));
     // The link applies its whole filter set. A host or an authorization the
     // link does not name leaves the list, so the list is the one the link
@@ -1894,7 +1985,7 @@ export function Investigations() {
 
       {/* One card for each authorized activity record, with the count of its
           runs. The runs stay in the list below. */}
-      <AuthorizedActivityCards className="mb-4" />
+      <AuthorizedActivityCards className="mb-4" pageWindow={cardsWindow} />
 
       {/* The shared list toolbar: saved-view chips, the search box, this
           screen's own facets, and the selection strip that takes the facet
@@ -1921,79 +2012,21 @@ export function Investigations() {
           label: "Search investigations",
         }}
         note={rehuntMsg}
-        selection={{
-          count: selCount,
-          offPageCount: sel.offPageCount,
-          onClearOffPage: sel.clearOffPage,
-          onClear: sel.clear,
-          actions: (
-            <>
-              {(pendingOnly || needsYouOnly) && (
-                <Button
-                  ref={dismissOpener}
-                  size="md"
-                  icon={<X size={12} />}
-                  disabled={dismissTotal === 0 || bulkDismissBusy}
-                  title={
-                    dismissTotal === 0
-                      ? "The selected rows hold no waiting action."
-                      : "Dismiss the waiting actions of the selected rows."
-                  }
-                  aria-expanded={!!dismissAsk}
-                  onClick={() =>
-                    dismissAsk
-                      ? closeDismissAsk()
-                      : setDismissAsk({
-                          targets: dismissTargets,
-                          offList: sel.ids.length - dismissTargets.length,
-                        })
-                  }
-                >
-                  Dismiss actions ({dismissTotal})
-                </Button>
-              )}
-              <Button
-                size="md"
-                disabled={rehunting}
-                onClick={() => {
-                  void handleRehunt();
-                }}
-                icon={<RefreshCw size={12} className={rehunting ? "animate-spin" : ""} />}
-              >
-                {rehunting ? "Starting" : `Re-investigate (${selCount})`}
-              </Button>
-              {confirmDelete ? (
-                <>
-                  <Button
-                    size="md"
-                    variant="danger"
-                    disabled={deleting}
-                    onClick={() => {
-                      void handleDelete();
-                    }}
-                    icon={<Trash2 size={12} />}
-                  >
-                    {deleting ? "Deleting" : `Confirm delete (${selCount})`}
-                  </Button>
-                  <Button size="md" variant="quiet" onClick={() => setConfirmDelete(false)}>
-                    Cancel
-                  </Button>
-                </>
-              ) : (
-                <Button
-                  size="md"
-                  variant="quiet"
-                  onClick={() => setConfirmDelete(true)}
-                  title="Delete the selected investigations. Only an admin can delete."
-                  icon={<Trash2 size={12} />}
-                >
-                  Delete
-                </Button>
-              )}
-            </>
-          ),
-        }}
       >
+        <Button
+          size="sm"
+          variant={archivedOnly ? "secondary" : "quiet"}
+          data-testid="inv-archived-chip"
+          aria-pressed={archivedOnly}
+          title={ARCHIVED_CHIP_TITLE}
+          onClick={() => {
+            setArchivedOnly((on) => !on);
+            setOffset(0);
+            sel.clear();
+          }}
+        >
+          {ARCHIVED_CHIP}
+        </Button>
         {entityFilter && (
           <span
             data-testid="inv-entity-filter"
@@ -2247,27 +2280,82 @@ export function Investigations() {
           header expands to the per-id detail the API already returns — WHICH
           detections re-ran and WHY each skip happened — so a mixed batch is
           never an opaque count. */}
-      {dismissAsk && (
-        <BulkDismissConfirm
-          targets={dismissAsk.targets}
-          offList={dismissAsk.offList}
-          busy={bulkDismissBusy}
-          onCancel={closeDismissAsk}
-          onConfirm={() => {
-            void runBulkDismiss();
-          }}
-        />
-      )}
-      {bulkDismiss && (
-        <BulkDismissResultLine
-          entry={bulkDismiss}
-          busy={bulkDismissBusy}
-          onUndo={() => {
-            void runBulkUndo();
-          }}
-          onClose={() => setBulkDismiss(null)}
-        />
-      )}
+      {/* The one bar at the bottom of the window: the count, the verbs with
+          the counts of the server plan, Re-investigate, Delete and Clear. A
+          press opens no dialog, and its toast holds Undo. The bar stays
+          mounted with an empty selection, so a press in the background shows
+          its progress. The tick moves no row (bulk-chat round 2). */}
+      <InvestigationBulkBar
+        selection={{
+          count: selCount,
+          offPageCount: sel.offPageCount,
+          onClearOffPage: sel.clearOffPage,
+          onClear: sel.clear,
+          matching: matchFilter
+            ? {
+                total: data?.total ?? 0,
+                active: sel.matching,
+                allVisibleSelected: sel.allVisibleSelected,
+                onSelectAll: sel.selectMatching,
+                noun: "investigations",
+              }
+            : undefined,
+        }}
+        selectedIds={sel.ids}
+        matching={sel.matching ? matchFilter : null}
+        total={data?.total ?? 0}
+        archivedView={archivedOnly}
+        armed={confirmDelete ? { onCancel: () => setConfirmDelete(false) } : null}
+        onDone={(press) => {
+          if (pressClearsSelection(press)) sel.clear();
+          refetch();
+          // A press changes what waits in Needs you. The bulk bar announces
+          // it to the badge and the other pages. The chip reads it here.
+          waitingInWindow.refetch();
+        }}
+        extra={
+          sel.matching ? null : (
+            <>
+              <Button
+                disabled={rehunting}
+                onClick={() => {
+                  void handleRehunt();
+                }}
+                icon={<RefreshCw size={12} className={rehunting ? "animate-spin" : ""} />}
+              >
+                {rehunting ? "Starting" : `Re-investigate (${selCount})`}
+              </Button>
+              {canDelete &&
+                (confirmDelete ? (
+                  <>
+                    <Button
+                      variant="danger"
+                      disabled={deleting}
+                      onClick={() => {
+                        void handleDelete();
+                      }}
+                      icon={<Trash2 size={12} />}
+                    >
+                      {deleting ? "Deleting" : `Confirm delete (${selCount})`}
+                    </Button>
+                    <Button variant="quiet" onClick={() => setConfirmDelete(false)}>
+                      Cancel
+                    </Button>
+                  </>
+                ) : (
+                  <Button
+                    variant="quiet"
+                    onClick={() => setConfirmDelete(true)}
+                    title="Delete the selected investigations. Only an admin can delete. A delete has no undo."
+                    icon={<Trash2 size={12} />}
+                  >
+                    Delete
+                  </Button>
+                ))}
+            </>
+          )
+        }
+      />
       {rehuntResult &&
         (() => {
           const started = rehuntResult.started;
@@ -2516,6 +2604,15 @@ export function Investigations() {
                         : "No investigations in this time range. Widen the time range above."}
           </EmptyState>
         )}
+        {/* The demo window note, once above the rows (outside review 2, A5). */}
+        {(countRead || !loading) && <DemoWindowNote className="px-4 py-2" show={demo && seed.range == null && range === "30d"} />}
+        {/* The demo note, once above the rows (review 2, finding 3). */}
+        {(countRead || !loading) && (
+          <DemoListNote
+            className="px-4 py-2"
+            show={displayRows.some((r) => (r.waitingActions ?? []).some((a) => !a.executable && a.reason === DEMO_ACTION_NOTE))}
+          />
+        )}
         {(countRead || !loading) && displayRows.map((r, i) => {
           const failedNewer = latestRunFailure(r);
           const retries = retriesByAlert.get(r.alertId ?? "") ?? [];
@@ -2651,9 +2748,14 @@ export function Investigations() {
                     sel.toggle(r.id);
                   }}
                 >
+                  {/* The name of the row is the name of the box. Each box was
+                    "Select", so a screen reader heard 25 boxes with one name
+                    (review F4). Alerts, Hosts, Leads and Campaigns name the
+                    row. */}
                   <Checkbox
                     checked={sel.isSelected(r.id)}
                     disabled={r.kind === "hunt"}
+                    aria-label={`Select ${r.name}`}
                     title={
                       r.kind === "hunt"
                         ? "A bulk re-investigation skips a promoted finding. Use Re-run on the investigation of the finding."
@@ -2685,15 +2787,23 @@ export function Investigations() {
                     sentence the Alerts row and the investigation page state.
                     The first line repeated the verdict chip and the Source →
                     Dest cells of this row (polish review 2026-11-13). The
-                    whole sentence shows and wraps. */}
-                  {r.headline?.trim() && (
-                    <div
-                      data-testid={`inv-headline-${r.id}`}
-                      className="mt-0.5 min-w-0 whitespace-normal break-words text-meta leading-[1.45] text-faint"
-                    >
-                      {plainReason(r.headline)}
-                    </div>
-                  )}
+                    first whole sentence shows and wraps. A headline that
+                    held the whole summary printed a paragraph (review 2,
+                    finding 3). The hover and the investigation page hold
+                    the whole text. */}
+                  {r.headline?.trim() && (() => {
+                    const reason = plainReason(r.headline);
+                    const { line, rest } = firstSentence(reason);
+                    return (
+                      <div
+                        data-testid={`inv-headline-${r.id}`}
+                        title={rest ? reason : undefined}
+                        className="mt-0.5 min-w-0 whitespace-normal break-words text-meta leading-[1.45] text-faint"
+                      >
+                        {line}
+                      </div>
+                    );
+                  })()}
                   {/* The cause of a failed investigation, and the verdict
                     of a later investigation of its alert (QU5). */}
                   {r.failureCause && (
@@ -2742,7 +2852,8 @@ export function Investigations() {
                   {confidenceText(r.conf, "")}
                 </div>
                 <div>
-                  <StatusCell status={r.status} />
+                  <StatusCell status={r.status} fallback={!!r.fallback} />
+                  <HandledChip handled={r.handled} />
                 </div>
                 <WhenCell r={r} className="font-mono text-meta text-dim" />
                 {wideTable && tagsCell}
@@ -2789,8 +2900,11 @@ export function Investigations() {
                       ? "investigations-waiting-actions"
                       : undefined
                   }
-                  className="border-b border-border-faint bg-surface-2/30 py-2 pl-[46px] pr-3.5"
-                  style={{ minWidth: gridMinWidth }}
+                  // The line keeps the width of the list in view and stays in
+                  // view when the list scrolls sideways. With the width of
+                  // the grid, the rule button and Dismiss lay past the right
+                  // edge of a window of 390 px (dogfood round 2, R2-BAR-03).
+                  className="sticky left-0 border-b border-border-faint bg-surface-2/30 py-2 pl-[46px] pr-3.5"
                 >
                   <WaitingActions
                     row={{
@@ -2869,7 +2983,7 @@ export function Investigations() {
                         {confidenceText(rt.conf, "")}
                       </div>
                       <div>
-                        <StatusCell status={rt.status} small />
+                        <StatusCell status={rt.status} small fallback={!!rt.fallback} />
                       </div>
                       <WhenCell
                         r={rt}

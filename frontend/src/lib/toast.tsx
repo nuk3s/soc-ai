@@ -1,9 +1,9 @@
 import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 import { Button } from '../components/ui/Button';
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
-export type ToastTone = 'success' | 'danger' | 'info';
+export type ToastTone = 'success' | 'warn' | 'danger' | 'info';
 
 export interface ToastOptions {
   message: string;
@@ -26,7 +26,17 @@ interface Toast {
   message: string;
   action?: ToastOptions['action'];
   links?: ToastOptions['links'];
+  /** True when the toast does not close by itself (duration 0). */
+  persist: boolean;
 }
+
+/** The space of a toast that stays, above and below it: bottom-4 is 16 px
+ *  under the toast, and 8 px stay above it. */
+export const TOAST_RESERVE_GAP_PX = 24;
+
+// The band that a toast which does not close by itself takes under the page,
+// in px. Null while no such toast is on screen.
+const ReserveCtx = createContext<number | null>(null);
 
 interface ToastApi {
   /** Push a toast. Global, bottom right, one at a time: a new toast replaces
@@ -40,6 +50,10 @@ interface ToastApi {
   /** The Ask soc-ai panel calls this while it is open. The toast then docks
    *  at the left of the panel, so it never covers the Send button. */
   reserveRight: (on: boolean) => void;
+  /** The bulk bar at the bottom of the window calls this with its height,
+   *  and with 0 when it closes. The toast then sits above the bar, so the
+   *  result line and its Undo cover no control of the bar. */
+  reserveBottom: (px: number) => void;
 }
 
 const Ctx = createContext<ToastApi | null>(null);
@@ -54,6 +68,13 @@ const Ctx = createContext<ToastApi | null>(null);
  * new toast replaces the old one. Two stacked toasts of seven lines covered
  * the next row of Needs you. A row that keeps a receipt of the decision
  * pushes no toast: the receipt states the fact once.
+ *
+ * A toast that does not close by itself, such as a failed write, takes a band
+ * of its height under the page (ToastReserve), so the page ends above it. The
+ * red toast of a failed escalation was 150 px high and covered the row actions
+ * of two Alerts rows until the analyst closed it (walk 2026-12-13, 1d). A toast
+ * that closes by itself takes no band, so the end of the page does not move
+ * each few seconds.
  */
 export function ToastProvider({ children }: { children: ReactNode }) {
   // `shown` is the one toast on screen. `held` is a toast of a lower tone
@@ -65,6 +86,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     held: null,
   });
   const [askOpen, setAskOpen] = useState(false);
+  // The height of the bulk bar under the page, or 0.
+  const [barHeight, setBarHeight] = useState(0);
+  // The height of the toast on screen, as the Toaster measures it.
+  const [toastHeight, setToastHeight] = useState(0);
   const idRef = useRef(0);
   const durations = useRef(new Map<number, number>());
 
@@ -92,7 +117,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     const tone = opts.tone ?? 'info';
     const id = (idRef.current += 1);
     durations.current.set(id, opts.duration ?? (tone === 'danger' ? 0 : 6000));
-    const next: Toast = { id, tone, message: opts.message, action: opts.action, links: opts.links };
+    const duration = durations.current.get(id) ?? 0;
+    const next: Toast = {
+      id,
+      tone,
+      message: opts.message,
+      action: opts.action,
+      links: opts.links,
+      persist: duration <= 0,
+    };
     setQueue((q) => {
       // One toast at a time. A new toast replaces the old one, except that
       // a lower tone never replaces an open danger toast: it waits.
@@ -107,14 +140,46 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const reserveRight = useCallback((on: boolean) => setAskOpen(on), []);
+  const reserveBottom = useCallback((px: number) => setBarHeight(Math.max(0, Math.round(px))), []);
 
-  const api = useMemo(() => ({ toast, dismiss, reserveRight }), [toast, dismiss, reserveRight]);
+  const api = useMemo(
+    () => ({ toast, dismiss, reserveRight, reserveBottom }),
+    [toast, dismiss, reserveRight, reserveBottom],
+  );
+  const reserve = queue.shown?.persist ? toastHeight + TOAST_RESERVE_GAP_PX : null;
 
   return (
     <Ctx.Provider value={api}>
-      {children}
-      <Toaster toast={queue.shown} askOpen={askOpen} onDismiss={dismiss} />
+      <ReserveCtx.Provider value={reserve}>
+        {children}
+        <Toaster
+          toast={queue.shown}
+          askOpen={askOpen}
+          barHeight={barHeight}
+          onDismiss={dismiss}
+          onHeight={setToastHeight}
+        />
+      </ReserveCtx.Provider>
     </Ctx.Provider>
+  );
+}
+
+/**
+ * The band under the page for a toast that does not close by itself. The
+ * shell puts it in the column of the page, after the scrolling content, so
+ * the content ends above the toast. Its height is 0 while no such toast is on
+ * screen.
+ */
+export function ToastReserve() {
+  const reserve = useContext(ReserveCtx);
+  return (
+    <div
+      data-testid="toast-reserve"
+      data-reserved={reserve !== null ? '' : undefined}
+      aria-hidden="true"
+      className="flex-none"
+      style={{ height: `${reserve ?? 0}px` }}
+    />
   );
 }
 
@@ -125,13 +190,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 export function useToast(): ToastApi {
   return useContext(Ctx) ?? NOOP;
 }
-const NOOP: ToastApi = { toast: () => 0, dismiss: () => {}, reserveRight: () => {} };
+const NOOP: ToastApi = { toast: () => 0, dismiss: () => {}, reserveRight: () => {}, reserveBottom: () => {} };
 
 // The tone is in the icon alone. The surface is one solid token, so the row
 // under the toast never shows through (walk 2026-11-23, Q1). A failed write is
 // the one red. Info is neutral: accent is for a thing to press.
 const TONE: Record<ToastTone, { Icon: typeof Info; tint: string }> = {
   success: { Icon: CheckCircle2, tint: 'text-success' },
+  warn: { Icon: AlertTriangle, tint: 'text-warn' },
   danger: { Icon: AlertTriangle, tint: 'text-danger' },
   info: { Icon: Info, tint: 'text-dim' },
 };
@@ -139,16 +205,40 @@ const TONE: Record<ToastTone, { Icon: typeof Info; tint: string }> = {
 function Toaster({
   toast,
   askOpen,
+  barHeight,
   onDismiss,
+  onHeight,
 }: {
   toast: Toast | null;
   askOpen: boolean;
+  /** The height of the bulk bar at the bottom of the window, or 0. */
+  barHeight: number;
   onDismiss: (id: number) => void;
+  /** The height of the region on screen, for the band of ToastReserve. */
+  onHeight: (px: number) => void;
 }) {
+  const region = useRef<HTMLDivElement>(null);
+  const shownId = toast?.id;
+  // The band follows the height of the toast: a new toast, a wrap at another
+  // width, a font that loads late.
+  useLayoutEffect(() => {
+    const el = region.current;
+    if (!el) {
+      onHeight(0);
+      return;
+    }
+    const read = () => onHeight(el.offsetHeight);
+    read();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(read);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [shownId, onHeight]);
   if (!toast) return null;
   const toasts = [toast];
   return (
     <div
+      ref={region}
       role="region"
       aria-label="Notifications"
       // Bottom right, at most 360 px wide, one toast (design system,
@@ -160,9 +250,13 @@ function Toaster({
       // While the Ask soc-ai panel is open, the toast docks at the left of
       // the panel (review 2026-12-05, F1). The panel is 440 px wide and its
       // Send button is at its bottom right.
+      // The toast sits 16 px above the bulk bar at the bottom of the window,
+      // and 16 px above the edge with no bar. Over the bar it covered Clear
+      // and the verbs (bulk-chat round 2, lane 4).
       data-placement="bottom-right"
       data-beside-ask={askOpen ? '' : undefined}
-      className={`pointer-events-none fixed bottom-4 z-[60] flex w-[360px] flex-col ${
+      style={{ bottom: `calc(1rem + ${barHeight}px)` }}
+      className={`pointer-events-none fixed z-[60] flex w-[360px] flex-col ${
         askOpen ? 'right-[calc(440px+1rem)] max-w-[calc(100vw-440px-2rem)]' : 'right-4 max-w-[calc(100vw-2rem)]'
       }`}
     >
@@ -178,11 +272,27 @@ function Toaster({
             <span className={`mt-0.5 flex-none ${meta.tint}`}>
               <meta.Icon size={14} aria-hidden />
             </span>
-            <div className="min-w-0 flex-1 break-words text-body text-text">
+            {/* The action sits under the text, with the links. Beside the
+                text it took the width of the text, and a failed acknowledge
+                wrapped to 11 lines and covered the actions of 3 rows
+                (review 2026-12-12, round 3). */}
+            <div data-testid="toast-body" className="min-w-0 flex-1 break-words text-body text-text">
               {t.message}
-              {t.links && t.links.length > 0 && (
-                <span className="mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5">
-                  {t.links.map((l) => (
+              {(t.action || (t.links && t.links.length > 0)) && (
+                <span className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                  {t.action && (
+                    <Button
+                      variant="quiet"
+                      className="-ml-2.5"
+                      onClick={() => {
+                        t.action!.onClick();
+                        onDismiss(t.id);
+                      }}
+                    >
+                      {t.action.label}
+                    </Button>
+                  )}
+                  {t.links?.map((l) => (
                     <a
                       key={l.href}
                       href={l.href}
@@ -196,18 +306,6 @@ function Toaster({
                 </span>
               )}
             </div>
-            {t.action && (
-              <Button
-                variant="quiet"
-                className="-my-0.5"
-                onClick={() => {
-                  t.action!.onClick();
-                  onDismiss(t.id);
-                }}
-              >
-                {t.action.label}
-              </Button>
-            )}
             <Button
               variant="quiet"
               className="-my-0.5 w-7 px-0"

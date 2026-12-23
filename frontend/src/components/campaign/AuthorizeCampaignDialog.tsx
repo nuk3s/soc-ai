@@ -32,11 +32,13 @@ import {
   partyName,
   unlistedSentence,
 } from '../../lib/campaignWords';
-import { demoBlocked, useDemo } from '../../lib/demo';
+import { DEMO_ACTION_NOTE, demoBlocked, demoRefusal, useDemo } from '../../lib/demo';
 import { Spinner } from '../States';
 import { MachinesPicture } from './MachinesPicture';
 import { Button } from '../ui/Button';
 import { useModalSurface } from '../../lib/useModalSurface';
+import { TimeText } from '../TimeText';
+import { PressError } from '../PressError';
 
 const LABEL = 'mb-1.5 block text-meta font-semibold text-dim';
 const FIELD =
@@ -67,6 +69,7 @@ export function expiryFor(day: string, draft: Pick<CampaignAuthorizeDraft, 'expi
 }
 
 function errorText(err: unknown): string {
+  if (demoRefusal(err)) return DEMO_ACTION_NOTE;
   if (err instanceof ApiError && (err.reason === 'admin_required' || err.status === 403)) return AUTHORIZE_ADMIN_ONLY;
   return err instanceof Error && err.message ? err.message : AUTHORIZE_FAILED;
 }
@@ -119,6 +122,13 @@ export function AuthorizeCampaignDialog({
     setLoadError(null);
     setError(null);
     setNote('');
+    // The demo refuses the read of the draft, so the dialog states the demo
+    // sentence and sends no request.
+    const blocked = demoBlocked(demo);
+    if (blocked) {
+      setLoadError(blocked);
+      return;
+    }
     getCampaignAuthorizeDraft(campaign.id)
       .then((answer) => {
         if (!alive) return;
@@ -129,12 +139,13 @@ export function AuthorizeCampaignDialog({
       })
       .catch((err: unknown) => {
         if (!alive) return;
-        setLoadError(err instanceof ApiError && err.status === 403 ? AUTHORIZE_ADMIN_ONLY : AUTHORIZE_DRAFT_FAILED);
+        if (demoRefusal(err)) setLoadError(DEMO_ACTION_NOTE);
+        else setLoadError(err instanceof ApiError && err.status === 403 ? AUTHORIZE_ADMIN_ONLY : AUTHORIZE_DRAFT_FAILED);
       });
     return () => {
       alive = false;
     };
-  }, [open, campaign.id]);
+  }, [open, campaign.id, demo]);
 
   // The dialog keeps the modal contract: the row keys of the page under it
   // stop, focus moves in and comes back, Tab stays inside, Escape closes it
@@ -219,11 +230,7 @@ export function AuthorizeCampaignDialog({
         </div>
         <p className="mb-4 break-words pr-6 text-body leading-[1.5] text-dim">{campaign.title}</p>
 
-        {loadError && (
-          <div role="alert" className="mb-3 break-words text-body text-danger">
-            {loadError}
-          </div>
-        )}
+        {loadError && <PressError alert text={loadError} className="mb-3 break-words text-body text-danger" />}
         {!draft && !loadError && (
           <div className="mb-4 flex items-center gap-2 text-body text-dim">
             <Spinner size={13} /> {AUTHORIZE_READING}
@@ -247,7 +254,7 @@ export function AuthorizeCampaignDialog({
             )}
 
             <p data-testid="authorize-period" className="mb-3 break-words text-body leading-[1.5] text-text-2">
-              {authorizationPeriodSentence(draft.startsAt, expiresAt ?? draft.expiresAt)}
+              <TimeText text={authorizationPeriodSentence(draft.startsAt, expiresAt ?? draft.expiresAt)} />
             </p>
 
             {unlisted.size > 0 && (
@@ -338,7 +345,7 @@ export function AuthorizeCampaignDialog({
                 className={`${FIELD} max-w-[13rem]`}
               />
               <div data-testid="authorize-expiry-limit" className="mt-1 text-meta text-faint">
-                {expiryLimitSentence(draft.maxExpiresAt)}
+                <TimeText text={expiryLimitSentence(draft.maxExpiresAt)} />
               </div>
             </div>
 
@@ -354,11 +361,7 @@ export function AuthorizeCampaignDialog({
           </>
         )}
 
-        {error && (
-          <div role="alert" className="mb-3 break-words text-body text-danger">
-            {error}
-          </div>
-        )}
+        {error && <PressError alert text={error} className="mb-3 break-words text-body text-danger" />}
 
         {/* The buttons stay in view at the foot of a dialog that scrolls.
             At 1100 by 800 the primary sat under the visible area (walk 3,

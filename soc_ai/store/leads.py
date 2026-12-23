@@ -17,8 +17,10 @@ from functools import lru_cache
 from typing import Any
 
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from soc_ai.store.archive import ArchivedMode, archived_cond
 from soc_ai.store.models import (
     Campaign,
     CampaignMember,
@@ -39,6 +41,8 @@ __all__ = [
     "CAMPAIGN_CLOSED_REASON",
     "CLOSED_STATUSES",
     "DISMISS_REASONS",
+    "FROM_CHANGED_KEY",
+    "FROM_STATUS_KEY",
     "GRID_GAP_REASON",
     "HOLD_EARLIER_THREAT",
     "HOLD_LATER_FINDING",
@@ -54,12 +58,15 @@ __all__ = [
     "PROMOTED_FINDING_REASON",
     "RELATED_WINDOW_DAYS",
     "SYSTEM_DISMISS_REASONS",
+    "UNDOES_KEY",
     "RelatedLead",
     "alert_rule_of",
     "analyst_dismissed",
     "campaign_lead_clause",
     "campaign_leads",
+    "changed_at",
     "cites_documents",
+    "clear_archive",
     "closed_at_of",
     "decisions_of",
     "derived_hold_reason",
@@ -68,6 +75,7 @@ __all__ = [
     "evidence_block_for",
     "formed_from_backtest",
     "get",
+    "history_of",
     "hold_reason_of",
     "hold_sentence_of",
     "hunt_did_not_run",
@@ -89,6 +97,8 @@ __all__ = [
     "settle_after_hunt",
     "settle_finished_hunts",
     "timeline",
+    "undo_dismissal",
+    "undone_pairs",
     "waits_on_campaign_clause",
 ]
 
@@ -404,7 +414,7 @@ async def campaign_leads(db: AsyncSession, lead_ids: Sequence[int]) -> dict[int,
     return out
 
 
-def needs_decision_clause(*, auto_hunt: bool) -> Any:
+def needs_decision_clause(*, auto_hunt: bool, archived: ArchivedMode = "exclude") -> Any:
     """The SQL for a lead that waits on a decision.
 
     A lead waits when its hunt has finished, and when nothing will start one
@@ -431,9 +441,19 @@ def needs_decision_clause(*, auto_hunt: bool) -> Any:
     not on its own decision. The analyst decides on the campaign, and the
     campaign is one item of Needs you. The clause leaves such a lead out, so
     the count, the list and the tab leave it out by one rule.
+
+    An archived lead waits on nobody (migration 0080). A new observation
+    clears the archive (:func:`clear_archive`), and the lead waits again.
+    ``archived`` reads the archive as the list routes do: ``only`` gives the
+    archived leads that the rule would hold, for the Archived view of Needs
+    you.
     """
     waits = _waits_on_a_decision(auto_hunt=auto_hunt)
-    return and_(~campaign_lead_clause(), waits)
+    conds: list[Any] = [~campaign_lead_clause(), waits]
+    archive_cond = archived_cond(Lead, archived)
+    if archive_cond is not None:
+        conds.append(archive_cond)
+    return and_(*conds)
 
 
 def _waits_on_a_decision(*, auto_hunt: bool) -> Any:
@@ -454,6 +474,28 @@ def _waits_on_a_decision(*, auto_hunt: bool) -> Any:
         )
         return or_(and_(no_hunt_yet, left_to_analyst), hunt_finished)
     return or_(no_hunt_yet, hunt_finished)
+
+
+def clear_archive(lead: Lead) -> bool:
+    """Clear the archive of a lead that got new activity.
+
+    An archived lead returns on new activity (decision 22 of the bulk plan):
+    the store attaches a new observation to it, or an observation that it
+    holds gets a fresh sighting. The caller commits. True when the lead was
+    archived.
+    """
+    if lead.archived_at is None:
+        return False
+    _LOGGER.info(
+        "lead %s returns from the archive of press %s: an observation joined it or fired again",
+        lead.id,
+        lead.archive_press_id,
+    )
+    lead.archived_at = None
+    lead.archived_by = None
+    lead.archive_reason = None
+    lead.archive_press_id = None
+    return True
 
 
 def hunt_is_queued(lead: Lead, *, auto_hunt: bool, of_campaign: bool = False) -> bool:
@@ -544,8 +586,32 @@ def _iso_at(at: datetime | None) -> str | None:
     return at.replace(tzinfo=None).isoformat() if isinstance(at, datetime) else None
 
 
-def decisions_of(lead: Lead) -> list[dict[str, Any]]:
-    """Every decision on the lead, oldest first.
+def _parsed_at(value: Any) -> datetime | None:
+    """A time of the history as naive UTC, or None."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return _naive_utc(datetime.fromisoformat(value))
+    except ValueError:
+        return None
+
+
+# The key of the ``reopened`` entry of the Undo of a bulk press: the index of
+# the ``dismissed`` entry that it ends in the history.
+UNDOES_KEY = "undoes"
+# The key of a ``dismissed`` entry that holds the status of the lead before it.
+FROM_STATUS_KEY = "from_status"
+# The key of a ``dismissed`` entry that holds the time of the last change of
+# the lead before it (:func:`changed_at`).
+FROM_CHANGED_KEY = "from_changed_at"
+
+
+def history_of(lead: Lead) -> list[dict[str, Any]]:
+    """Every decision on the lead, oldest first, the undone pairs too.
+
+    The history is append-only. A writer appends to this list, and the lead
+    page lists it whole, with each record of an undone pair marked
+    (:func:`undone_pairs`). Each other reader reads :func:`decisions_of`.
 
     A row written before migration 0053 that the upgrade did not reach has no
     history. Its current dismissal is the one decision it can show.
@@ -569,16 +635,71 @@ def decisions_of(lead: Lead) -> list[dict[str, Any]]:
     return out
 
 
+def undone_pairs(history: Sequence[dict[str, Any]]) -> frozenset[int]:
+    """The indexes of each undone pair of a history: the reopen of an undo and its dismissal.
+
+    The Undo of a bulk Dismiss appends a ``reopened`` entry that names the
+    index of the ``dismissed`` entry in ``undoes`` (:func:`undo_dismissal`).
+    """
+    out: set[int] = set()
+    for at, entry in enumerate(history):
+        undoes = entry.get(UNDOES_KEY)
+        if entry.get("action") != "reopened" or isinstance(undoes, bool):
+            continue
+        if isinstance(undoes, int) and 0 <= undoes < at:
+            out.update((at, undoes))
+    return frozenset(out)
+
+
+def decisions_of(lead: Lead) -> list[dict[str, Any]]:
+    """Every decision on the lead that is in force, oldest first.
+
+    The undone pairs are left out (owner decision 2026-12-19). The dismissal
+    of a bulk press and the reopen of its Undo then leave no trace on the
+    state, the wait time and the reason of the lead. The lead page reads the
+    whole history (:func:`history_of`).
+    """
+    history = history_of(lead)
+    pairs = undone_pairs(history)
+    return [entry for at, entry in enumerate(history) if at not in pairs]
+
+
+def changed_at(lead: Lead) -> datetime | None:
+    """The time of the newest change of the lead that is in force, as naive UTC.
+
+    ``updated_at`` is the change token of the bulk routes, so the Undo of a
+    bulk Dismiss moves it. A page that states the time of the last change of
+    a lead reads this time: the host page as "Last seen", and the open leads
+    of the hunt brief. When the newest change is the reopen of an Undo, the
+    answer is the time that the lead held before the press. The dismissal
+    records it in ``from_changed_at`` (review of the lane, 2026-12-19). A
+    dismissal of an earlier build holds no time, and the answer is then
+    ``updated_at``. So is the answer after any later change.
+    """
+    history = history_of(lead)
+    last = len(history) - 1
+    if (
+        last > 0
+        and history[last].get("action") == "reopened"
+        and last in undone_pairs(history)
+        and history[last].get("at") == _iso_at(lead.updated_at)
+    ):
+        before = _parsed_at(history[int(history[last][UNDOES_KEY])].get(FROM_CHANGED_KEY))
+        if before is not None:
+            return before
+    return _naive_utc(lead.updated_at)
+
+
 def record_decision(lead: Lead, action: str, at: datetime, **fields: Any) -> None:
     """Append one decision to the lead's history.
 
     The list is written back whole. The JSON column does not track an
     in-place append, and a decision the session did not see is a decision
-    the page never shows.
+    the page never shows. The undone pairs stay: the history is append-only.
     """
     entry: dict[str, Any] = {"action": action, "at": _iso_at(at)}
     entry.update(fields)
-    lead.decisions_json = [*decisions_of(lead), entry]
+    lead.decisions_json = [*history_of(lead), entry]
 
 
 def _clear_dismissal(lead: Lead) -> None:
@@ -717,7 +838,7 @@ def _record_hold(lead: Lead, at: datetime, *, by: str, hold: _Hold, hunt_id: str
         )
         lead.updated_at = at
         return True
-    history = decisions_of(lead)
+    history = history_of(lead)
     for entry in reversed(history):
         if entry.get("action") == "held":
             if entry.get("note") == hold.note:
@@ -770,9 +891,24 @@ async def dismiss(
         return lead
     at = (now or datetime.now(UTC)).replace(tzinfo=None)
     clean_note = (note or "").strip()[:2000] or None
+    if "updated_at" in sa_inspect(lead).expired_attributes:
+        # A flush of this session wrote the lead, and the server sets the
+        # column. Load it here: a read in the history below cannot await.
+        await db.refresh(lead, ["updated_at"])
     # The history first. A row with no history yet reads its decisions off
-    # the dismissal columns, and they must not hold this one twice.
-    record_decision(lead, "dismissed", at, by=by[:80], reason=reason, note=clean_note)
+    # the dismissal columns, and they must not hold this one twice. The status
+    # and the time of the last change before the dismissal go with it: the
+    # Undo of a bulk press gives them back (:func:`undo_dismissal`,
+    # :func:`changed_at`).
+    record_decision(
+        lead,
+        "dismissed",
+        at,
+        by=by[:80],
+        reason=reason,
+        note=clean_note,
+        **{FROM_STATUS_KEY: lead.status, FROM_CHANGED_KEY: _iso_at(changed_at(lead))},
+    )
     lead.status = "dismissed"
     lead.dismissed_reason = reason
     lead.dismissed_note = clean_note
@@ -933,6 +1069,114 @@ async def reopen(db: AsyncSession, lead_id: int, by: str, *, now: datetime | Non
     await db.commit()
     await db.refresh(lead)
     _LOGGER.info("lead %s reopened by %s", lead.id, by[:80])
+    return lead
+
+
+def _undoable_dismissal(lead: Lead) -> int | None:
+    """The index in the history of the dismissal that closed the lead, or None.
+
+    The lead must be dismissed, and its newest decision that opens or closes
+    it must be that dismissal.
+    """
+    if lead.status != "dismissed":
+        return None
+    history = history_of(lead)
+    pairs = undone_pairs(history)
+    for at in range(len(history) - 1, -1, -1):
+        if at in pairs:
+            continue
+        action = history[at].get("action")
+        if action in ("dismissed", "closed_by_hunt", "promoted", "reopened"):
+            return at if action == "dismissed" else None
+    return None
+
+
+async def _status_before_older(db: AsyncSession, lead: Lead, index: int) -> str:
+    """The status of the lead before the dismissal at ``index``, for an entry with no status.
+
+    A dismissal of an earlier release holds no ``from_status`` (review of the
+    lane, 2026-12-19). Its Undo gave back ``open``, so a hunted lead that
+    waited went back to the lead loop for a new hunt. The answer now comes
+    from the hunt that the lead names and from its history, by the rules
+    that write the status:
+
+    - No hunt: ``open``. Only the start of a hunt marks a lead ``hunting``.
+    - A reopen in force before the dismissal, later than the start of the
+      hunt: ``open``. A reopen keeps the hunt of the lead, and only a new
+      hunt marks the lead ``hunting`` again.
+    - A hunt that runs, or a hunt row that is gone: ``hunting``.
+    - A finished hunt that the settle rule gives back to open: ``open``. The
+      hunt did not run, and no verdict of a subject decides the lead
+      (:func:`settle_after_hunt`). Each other finished hunt: ``hunting``,
+      because the lead waited on the analyst after its hunt.
+
+    So the undo starts no work that the lead did not have before the press.
+    """
+    if not lead.hunt_id:
+        return "open"
+    hunt = await db.get(Hunt, str(lead.hunt_id))
+    started = _naive_utc(hunt.created_at) if hunt is not None else None
+    history = history_of(lead)
+    pairs = undone_pairs(history)
+    for at in range(index - 1, -1, -1):
+        if at in pairs:
+            continue
+        action = history[at].get("action")
+        if action in ("dismissed", "closed_by_hunt", "promoted"):
+            break
+        if action == "reopened":
+            reopened = _parsed_at(history[at].get("at"))
+            if reopened is not None and started is not None and reopened > started:
+                return "open"
+            break
+    if hunt is None or hunt.status in HUNT_RUNNING_STATUSES:
+        return "hunting"
+    decided_by_verdicts = _verdicts_decide(hunt) and bool(_subject_links(hunt))
+    return "open" if hunt_did_not_run(hunt) and not decided_by_verdicts else "hunting"
+
+
+async def undo_dismissal(
+    db: AsyncSession,
+    lead_id: int,
+    by: str,
+    *,
+    press_id: int,
+    now: datetime | None = None,
+    commit: bool = True,
+) -> Lead | None:
+    """End the dismissal of a bulk press: the lead reads as before the press.
+
+    The owner decided on 2026-12-19 that the Undo of a bulk Dismiss gives the
+    earlier state back. The dismissal stays in the history, and one
+    ``reopened`` entry names it in ``undoes``. The two entries are an undone
+    pair (:func:`undone_pairs`), so the wait time and the reason of the lead
+    do not change. The status before the dismissal comes back. A dismissal
+    of an earlier release holds no status, and :func:`_status_before_older`
+    reads it from the hunt and the history of the lead. ``reopened_at`` keeps
+    its value: the lead is no more the analyst's than before the press, so
+    the loop treats it as before.
+
+    None when the lead is not closed by a dismissal that is its newest
+    decision. The caller checked that the dismissal is the one of the press.
+    """
+    lead = await db.get(Lead, int(lead_id))
+    if lead is None:
+        raise LookupError(lead_id)
+    index = _undoable_dismissal(lead)
+    if index is None:
+        return None
+    at = (now or datetime.now(UTC)).replace(tzinfo=None)
+    before = history_of(lead)[index].get(FROM_STATUS_KEY)
+    if not isinstance(before, str) or not before or before in CLOSED_STATUSES:
+        before = await _status_before_older(db, lead, index)
+    record_decision(lead, "reopened", at, by=by[:80], press_id=int(press_id), **{UNDOES_KEY: index})
+    lead.status = before
+    _clear_dismissal(lead)
+    lead.updated_at = at
+    if commit:
+        await db.commit()
+        await db.refresh(lead)
+    _LOGGER.info("lead %s: the undo of bulk press %s ended its dismissal", lead.id, press_id)
     return lead
 
 
@@ -2090,3 +2334,52 @@ async def related_counts(
             if other_id != int(lead.id) and _reason(mine, facts[other_id]) is not None
         )
     return counts
+
+
+# ── The title of a lead ─────────────────────────────────────────────────────
+
+# The entity kinds of a lead that name a machine.
+_TITLE_MACHINE_KINDS = frozenset({"host", "ip", "address"})
+
+
+def _entity_pairs(entities: Any) -> list[tuple[str, str]]:
+    return [
+        (str(e[0] or "").strip().lower(), str(e[1]))
+        for e in (entities or [])
+        if isinstance(e, list | tuple) and len(e) == 2
+    ]
+
+
+def lead_title_values(entities: Any) -> list[str]:
+    """The entity values of a lead that name a machine, for one read of the host names."""
+    pairs = _entity_pairs(entities)
+    return [v.strip() for k, v in pairs if k in _TITLE_MACHINE_KINDS and v.strip()]
+
+
+def lead_title(lead_id: int, entities: Any, labels: Any = None, *, verb: str = "on") -> str:
+    """The title of a lead: "Lead 5 on ws-it-02 at 10.20.10.12, it-admin-07".
+
+    An address with a host name in ``labels`` reads as the name with the
+    address after it. A lead stores its host entity as the address of the
+    observation, and the titles named the address alone while the lead page
+    named the machine (review 2 E3). ``labels`` maps a value to a label with
+    a ``name``, as :func:`soc_ai.store.first_line.labels_for_settings` gives.
+    """
+    names = labels or {}
+    parts: list[str] = []
+    for kind, value in _entity_pairs(entities):
+        label = names.get(value.strip()) if kind in _TITLE_MACHINE_KINDS else None
+        name = getattr(label, "name", None) if label is not None else None
+        parts.append(f"{name} at {value}" if name and name != value else value)
+    return f"Lead {lead_id} {verb} {', '.join(parts) or 'an entity'}"
+
+
+async def lead_titles(
+    db: AsyncSession, leads: Sequence[Lead], settings: Any = None
+) -> dict[int, str]:
+    """The title of each lead, with one read of the host names (review 2 E3)."""
+    from soc_ai.store import first_line as first_line_svc  # noqa: PLC0415 - import cycle
+
+    values = [v for lead in leads for v in lead_title_values(lead.entities_json)]
+    labels = await first_line_svc.labels_for_settings(db, values, settings) if values else {}
+    return {int(lead.id): lead_title(int(lead.id), lead.entities_json, labels) for lead in leads}

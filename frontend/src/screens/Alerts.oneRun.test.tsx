@@ -17,7 +17,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 
 import { getAlerts } from '../lib/api';
 import { queueOf } from '../test/alertQueue';
-import { Alerts, laterRun, reportRunId, rowFlow } from './Alerts';
+import { Alerts, hiddenVerdictLine, laterRun, reportRunId, rowFlow } from './Alerts';
 
 /** A true positive in the window under a newer false positive. */
 const mixed = (o: Partial<AlertGroup> = {}): AlertGroup => ({
@@ -62,6 +62,19 @@ describe('the run behind the pill', () => {
 
   it('states no later line when the later run agrees (NEGATIVE CONTROL)', () => {
     expect(laterRun(mixed({ verdict: 'true_positive' }))).toBeNull();
+  });
+
+  // v-first9-6: the row named an escalated event that the open group did not list.
+  it('states that the event behind the pill is hidden', () => {
+    expect(hiddenVerdictLine(mixed({ windowClosed: 'escalated' }))).toBe(
+      'The verdict comes from an escalated event. The list hides that event.',
+    );
+    expect(hiddenVerdictLine(mixed({ windowVerdict: null, windowInvId: null, verdictClosed: 'acknowledged' }))).toBe(
+      'The verdict comes from an acknowledged event. The list hides that event.',
+    );
+    // NEGATIVE CONTROL: the state of another run, and no state.
+    expect(hiddenVerdictLine(mixed({ verdictClosed: 'escalated' }))).toBeNull();
+    expect(hiddenVerdictLine(mixed())).toBeNull();
   });
 
   // WI5: the host link of a host page keeps its filter, and the row showed

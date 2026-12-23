@@ -8,6 +8,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import type { HostActivity, HostActivityRange } from '../../lib/types';
 import { AddressActivity, talkersLine } from './AddressActivity';
+import { hostWindowOf } from '../../lib/hostWindow';
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -38,7 +39,7 @@ const mount = (a: HostActivity, range: HostActivityRange = '7d') =>
         state="ok"
         error={null}
         loading={false}
-        range={range}
+        win={hostWindowOf(range)}
         onRetry={() => {}}
       />
     </MemoryRouter>,

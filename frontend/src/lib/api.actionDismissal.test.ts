@@ -29,6 +29,7 @@ describe('the action card moves the needs-you count', () => {
     await restoreAction('INV-1', 0);
     expect(String(fetchMock.mock.calls[1][0])).toBe('/api/v1/investigations/INV-1/actions/0/restore');
     expect(heard).toHaveBeenCalledTimes(2);
+    fetchMock.mockImplementationOnce(() => ok({ status: 'executed', title: 'Acknowledge', detail: 'done', error: null }));
     await executeAction('INV-1', 0, 'alert');
     expect(heard).toHaveBeenCalledTimes(3);
     stop();

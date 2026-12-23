@@ -39,19 +39,29 @@ export function PageHeader({ title, sentence, actions, note, children, testId, t
           stands at one y on every list page: Alerts, with actions, set its
           h1 2 px lower than Hosts. The skeleton of a page (ListSkeleton)
           draws no actions and keeps the y of the loaded page (review
-          2026-12-06, shell-w2). */}
+          2026-12-06, shell-w2).
+          The h1 starts at the width of its words. A basis of 0 kept the
+          actions on line 1 at 390 px and broke the title one letter for each
+          line (review M1, range R2C-06). Now the actions wrap under the
+          title first, and the title breaks only when it is wider than the
+          line. */}
       <div className="flex min-h-8 flex-wrap items-center gap-x-4 gap-y-2">
-        <h1 className="min-w-0 flex-1 break-words text-title font-semibold text-text">{title}</h1>
-        {actions != null && <div className="flex flex-none flex-wrap items-center gap-2">{actions}</div>}
+        <h1 className="min-w-0 flex-[1_1_auto] break-words text-title font-semibold text-text">{title}</h1>
+        {actions != null && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{actions}</div>}
       </div>
+      {/* The sentence starts at the width of its words, as the h1 does. A
+          basis of 0 beside a long note that could not shrink broke "24
+          machines · 24 addresses" one character for each line at 390 px
+          (final review F4). The note may wrap too, so a long note goes to its
+          own line under the sentence. */}
       {(sentence != null || note != null) && (
         <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
           {sentence != null && (
-            <p data-testid={testId ? `${testId}-sentence` : undefined} className="min-w-0 max-w-[80ch] flex-1 break-words text-body text-dim">
+            <p data-testid={testId ? `${testId}-sentence` : undefined} className="min-w-0 max-w-[80ch] flex-[1_1_auto] break-words text-body text-dim">
               {sentence}
             </p>
           )}
-          {note != null && <span className="ml-auto flex-none text-meta text-faint">{note}</span>}
+          {note != null && <span className="ml-auto min-w-0 max-w-full flex-[0_1_auto] text-meta text-faint">{note}</span>}
         </div>
       )}
       {children != null && <div className="mt-3">{children}</div>}

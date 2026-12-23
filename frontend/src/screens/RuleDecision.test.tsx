@@ -149,6 +149,47 @@ describe('RuleDecision', () => {
     expect(before(alarm, screen.getByTestId('rule-day-bars'))).toBe(true);
   });
 
+  // Review D6: a rule with a true positive and no open false positive
+  // showed a False positive pill, an empty section of open false positives,
+  // an empty machine panel and two empty groups. The page leads with the
+  // alarm of the true positive.
+  it('leads with the true positive and leaves out the empty parts when no false positive is open', async () => {
+    const none = { count: 0, reasons: [], sources: 0, destinations: 0, firstEvent: null, lastEvent: null };
+    vi.mocked(getRuleDecision).mockResolvedValue(
+      ruleDetail({
+        confident: none,
+        weak: none,
+        machines: [],
+        samples: [],
+        histogram: [],
+        truePositives: [{ id: 'inv-tp', eventAt: '2026-11-09T22:00:00Z', title: 'ET POLICY Example TLS client' }],
+      } as never),
+    );
+    mount();
+    await screen.findByTestId('rule-true-positives');
+    const brief = screen.getByTestId('rule-brief');
+    expect(within(brief).queryByText('False positive')).toBeNull();
+    expect(within(brief).queryByText('Open false positives')).toBeNull();
+    expect(screen.queryByTestId('rule-summary')).toBeNull();
+    expect(screen.queryByText('Machines')).toBeNull();
+    expect(screen.queryByTestId('rule-group-confident')).toBeNull();
+    expect(screen.queryByTestId('rule-group-weak')).toBeNull();
+    // The chart keeps the day mark of the true positive.
+    expect(screen.getByTestId('rule-day-bars')).toBeInTheDocument();
+  });
+
+  it('NEGATIVE CONTROL: keeps the pill and the open false positives beside a true positive', async () => {
+    vi.mocked(getRuleDecision).mockResolvedValue(
+      ruleDetail({ truePositives: [{ id: 'inv-tp', eventAt: '2026-11-09T22:00:00Z', title: 'ET POLICY Example TLS client' }] }),
+    );
+    mount();
+    await screen.findByTestId('rule-true-positives');
+    const brief = screen.getByTestId('rule-brief');
+    expect(within(brief).getByText('False positive')).toBeInTheDocument();
+    expect(screen.getByTestId('rule-summary')).toBeInTheDocument();
+    expect(screen.getByTestId('rule-group-confident')).toBeInTheDocument();
+  });
+
   // NEGATIVE CONTROL: no true positive, no alarm.
   it('shows no alarm for a rule with no true positive', async () => {
     mount();

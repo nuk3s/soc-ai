@@ -317,8 +317,9 @@ describe("HuntDetail — a catalog finding's authoring-time prose vs this run", 
     await screen.findByText(catalogFinding.title);
     expect(screen.queryByText(/the author wrote this text before this run/i)).toBeNull();
     // Round 3 part 2, P1: the detail states each ISO time in the UTC form.
-    expect(screen.getByText(utcTimesInText(catalogFinding.detail))).toBeInTheDocument();
-    expect(screen.getByText(/first at 2026-09-04 17:58:42 UTC, last at 2026-09-04 18:02:11 UTC/)).toBeInTheDocument();
+    // Each time is a <time> of its own, so the sentence is read from the page.
+    expect(document.body.textContent).toContain(utcTimesInText(catalogFinding.detail));
+    expect(document.body).toHaveTextContent('first at 2026-09-04 17:58:42 UTC, last at 2026-09-04 18:02:11 UTC');
   });
 });
 
@@ -340,7 +341,13 @@ describe('HuntDetail — a catalog finding’s citation chips', () => {
     // the finding is real, so each one opens its document.
     for (const c of CITATIONS) expect(screen.getByRole('button', { name: c })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: CITATIONS[0] }));
-    await waitFor(() => expect(getEvent).toHaveBeenCalledWith(CITATIONS[0]));
+    // The read carries the start of the hunt, so the grid searches a window
+    // around it and not every shard (review 2026-12-12). It carries the hunt
+    // too, so the server reads the span of the hunt (review 2026-12-12, round
+    // 3: the chip passed no hunt).
+    await waitFor(() =>
+      expect(getEvent).toHaveBeenCalledWith(CITATIONS[0], '2026-09-04T18:02:12Z', { hunt: HUNT_ID }),
+    );
     const dialog = await screen.findByRole('dialog');
     // The dialog opens before the read lands. Wait for the fields.
     expect(await within(dialog).findByText('source.ip')).toBeTruthy();
@@ -497,6 +504,6 @@ describe('HuntDetail: the starter of a catalog hunt', () => {
     // reads the name of the breadcrumb and the top bar (O13).
     const name = screen.getByTestId('hunt-page-name').textContent ?? '';
     expect(name).not.toBe('Hunt');
-    await waitFor(() => expect(document.title).toBe(`${name} · soc·ai`));
+    await waitFor(() => expect(document.title).toBe(`${name} · soc-ai`));
   });
 });

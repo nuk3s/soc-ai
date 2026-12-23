@@ -11,7 +11,7 @@ const src = (p: string) => readFileSync(resolve(__dirname, p), 'utf8');
 describe('one instant on one line', () => {
   it.each([
     ['HostHero.tsx', 'data-testid="hero-last-report"'],
-    ['HostQuietWindow.tsx', 'data-testid="host-quiet-last-time"'],
+    ['HostQuietWindow.tsx', 'testId="host-quiet-last-time"'],
     ['campaign/StageLadder.tsx', '<UtcTime iso={step.firstAt} />'],
   ])('%s keeps %s on one line', (file, anchor) => {
     const text = src(file);

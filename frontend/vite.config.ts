@@ -2,6 +2,7 @@
 // one file configures both the build and the unit-test runner (Vite 5 idiom).
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
+import { entryBudget, vendorChunk } from './src/lib/entryBudget'
 
 // The SPA is served under /app by FastAPI (parallel to the legacy /ui during
 // migration), so `base` makes built asset URLs absolute under /app/. The dev
@@ -16,7 +17,18 @@ const apiTarget = process.env.VITE_API_PROXY || 'https://127.0.0.1:8443'
 // https://vite.dev/config/
 export default defineConfig({
   base: '/app/',
-  plugins: [react()],
+  // The entry budget fails the build when the entry chunk grows over its
+  // limit (src/lib/entryBudget.ts, review 1 C4).
+  plugins: [react(), entryBudget()],
+  build: {
+    rollupOptions: {
+      output: {
+        // React, React DOM and the router in one vendor chunk. It changes
+        // only with a dependency, so the browser keeps it across deploys.
+        manualChunks: vendorChunk,
+      },
+    },
+  },
   server: {
     proxy: {
       '/api': { target: apiTarget, changeOrigin: true, secure: false },

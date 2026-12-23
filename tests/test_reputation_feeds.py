@@ -21,7 +21,7 @@ import pytest
 from soc_ai.agent.decision_templates import _blocklist_feeds_missing
 from soc_ai.agent.evidence import _materialize_prefetch_evidence
 from soc_ai.agent.prompts import build_synth_first_system_prompt
-from soc_ai.api.webui._timeline import _blocklist_unchecked, _tool_outcome
+from soc_ai.api.webui._timeline import _reputation_unchecked, _tool_outcome
 from soc_ai.config import Settings
 from soc_ai.enrichment.blocklists import FEED_PROFILES, BlocklistDB, BlocklistHit, feed_of_hit
 from soc_ai.enrichment.zeek_parser import TypedZeekFields
@@ -247,7 +247,7 @@ async def test_the_timeline_does_not_call_a_tor_only_miss_a_clean_miss(
     e = await enrich_ip(TIME_SERVER, settings=settings_kratos, blocklist=_production_db())
     label = _tool_outcome(e.model_dump(mode="json"))
     assert label == "reputation not checked. No malware feed is loaded"
-    assert _blocklist_unchecked({TIME_SERVER: e.model_dump(mode="json")}) is True
+    assert _reputation_unchecked(e.model_dump(mode="json")) is True
 
 
 @pytest.mark.asyncio
@@ -287,8 +287,8 @@ def test_an_old_stored_record_renders_as_it_did() -> None:
     assert _tool_outcome(_old_record()) == "no blocklist/MISP match"
     unloaded = _old_record(blocklist_sources=[], blocklist_checked=False)
     assert _tool_outcome(unloaded) == "no blocklist loaded. soc-ai checked nothing"
-    assert _blocklist_unchecked({TIME_SERVER: unloaded}) is True
-    assert _blocklist_unchecked({TIME_SERVER: _old_record()}) is False
+    assert _reputation_unchecked(unloaded) is True
+    assert _reputation_unchecked(_old_record()) is False
 
 
 def test_an_old_stored_record_still_validates_and_keeps_its_meaning() -> None:
@@ -469,7 +469,7 @@ async def test_an_internal_address_is_not_a_gap_in_the_feeds(settings_kratos: Se
     assert not [b for b in _materialize_prefetch_evidence(ctx) if "coverage gap" in b]
     dumped = internal.model_dump(mode="json")
     assert _tool_outcome(dumped) == "internal address"
-    assert _blocklist_unchecked({"10.0.0.7": dumped}) is False
+    assert _reputation_unchecked(dumped) is False
 
 
 @pytest.mark.asyncio

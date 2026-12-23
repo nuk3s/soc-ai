@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { closeWithNoVerdict, putBackInNeedsYou } from '../lib/api';
 import { demoBlocked, useDemo } from '../lib/demo';
 import { Button } from './ui/Button';
+import { PressError } from './PressError';
 
 // "Close with no verdict" and "Put back in Needs you" (lab round 2026-11-22,
 // EX4). An investigation with no settled verdict left Needs you only by an
@@ -111,9 +112,7 @@ export function CloseNoVerdict({
         </Button>
       </div>
       {error && (
-        <div role="alert" className="mt-1.5 break-words text-body text-danger">
-          {error}
-        </div>
+        <PressError alert text={error} className="mt-1.5 break-words text-body text-danger" />
       )}
     </div>
   );
@@ -147,9 +146,7 @@ export function PutBackInNeedsYou({ invId, onDone }: { invId: string; onDone: ()
         {PUT_BACK_ACTION}
       </Button>
       {error && (
-        <span role="alert" className="break-words text-body text-danger">
-          {error}
-        </span>
+        <PressError as="span" alert text={error} className="break-words text-body text-danger" />
       )}
     </span>
   );

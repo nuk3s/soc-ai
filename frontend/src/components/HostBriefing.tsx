@@ -20,6 +20,7 @@ import { useDossierWrite } from '../lib/useDossierWrite';
 import { Spinner } from './States';
 import { FactRow } from './HostFacts';
 import { RelTime } from './RelTime';
+import { PressError } from './PressError';
 
 /** What kind-specific words an open disagreement opens with. */
 function conflictLead(kind: string | null, label: string): string {
@@ -142,9 +143,7 @@ function ConflictCard({
         </div>
       )}
       {err && (
-        <div className="mt-2 rounded-control border border-danger/35 bg-danger/[0.07] px-3 py-2 text-meta text-danger">
-          {err}
-        </div>
+        <PressError text={err} className="mt-2 rounded-control border border-danger/35 bg-danger/[0.07] px-3 py-2 text-meta text-danger" />
       )}
     </div>
   );

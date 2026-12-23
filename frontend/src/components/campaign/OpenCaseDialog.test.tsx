@@ -261,7 +261,7 @@ describe('OpenCaseDialog', () => {
     mount({ demo: true });
     await screen.findByTestId('case-alerts');
     fireEvent.click(submit());
-    expect(screen.getByRole('alert')).toHaveTextContent(DEMO_ACTION_NOTE);
+    expect(screen.getByTestId('demo-refusal')).toHaveTextContent(DEMO_ACTION_NOTE);
     expect(openCampaignCase).not.toHaveBeenCalled();
   });
 });

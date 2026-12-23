@@ -10,6 +10,10 @@
 import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { localTitle } from '../lib/timeRange';
+
+// The time of the Dismiss of the test rows, as the tooltip states it.
+const LOCAL = localTitle('2026-11-24T10:02:41+00:00');
 
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
@@ -196,7 +200,7 @@ describe('the tags cell', () => {
     expect(screen.getByText('Dismissed')).toHaveAttribute(
       'title',
       'Dismissed by casey at 2026-11-24 10:02 UTC. Status does not count this investigation. ' +
-        'The investigation page offers Undo.',
+        `The investigation page offers Undo. ${LOCAL}`,
     );
     unmount();
     // A row dismissed before the store held an actor states the time alone.
@@ -204,7 +208,7 @@ describe('the tags cell', () => {
     expect(screen.getByText('Dismissed')).toHaveAttribute(
       'title',
       'Dismissed at 2026-11-24 10:02 UTC. Status does not count this investigation. ' +
-        'The investigation page offers Undo.',
+        `The investigation page offers Undo. ${LOCAL}`,
     );
   });
 
@@ -329,7 +333,7 @@ describe('the Investigations list', () => {
     expect(within(tags).getByText('Dismissed')).toHaveAttribute(
       'title',
       'Dismissed by token:ci at 2026-11-24 10:02 UTC. Status does not count this investigation. ' +
-        'The investigation page offers Undo.',
+        `The investigation page offers Undo. ${LOCAL}`,
     );
   });
 });

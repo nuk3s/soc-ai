@@ -29,6 +29,8 @@ from soc_ai.store.models import Hunt, Investigation
 from sqlalchemy import func, select, text
 from sqlalchemy.dialects import postgresql, sqlite
 
+from tests.pg_driver import require_asyncpg
+
 _PASSWORD = "s3cret-pw-for-the-test"
 
 
@@ -98,6 +100,8 @@ def test_describe_store_never_shows_the_password(settings_kratos: Settings) -> N
 
 
 async def test_make_engine_picks_the_dialect_from_the_url(settings_kratos: Settings) -> None:
+    # The engine imports the driver, with no server. Skip without the postgres extra, but not in CI.
+    require_asyncpg()
     pg = make_engine(_with_url(settings_kratos, "postgresql://soc:pw@db.example.test/soc_ai"))
     try:
         assert pg.dialect.name == "postgresql"
@@ -327,9 +331,12 @@ async def test_a_postgres_start_waits_for_the_server_then_gives_up(
 
     The compose profile starts PostgreSQL and soc-ai together. Without the
     wait, the first start failed on a refused connection and logged a corrupt
-    store. Port 1 on loopback refuses, so no server is needed.
+    store. Port 1 on loopback refuses, so no server is needed. The driver is
+    needed, so a local install without the postgres extra skips.
     """
     import logging
+
+    require_asyncpg()
 
     from soc_ai.store import db as store_db
 

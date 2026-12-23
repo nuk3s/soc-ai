@@ -153,7 +153,11 @@ export function Brief({
           )}
         </div>
         {(chips != null || toolbar != null) && (
-          <div className="flex flex-none flex-wrap items-center justify-end gap-2">
+          // The group keeps its width on a wide head, and at most the width
+          // of the head on a narrow window, where its buttons wrap. At 390 px
+          // "Re-run investigation" ran past the window (recheck of round 2,
+          // RC-CON-11).
+          <div className="flex max-w-full flex-none flex-wrap items-center justify-end gap-2">
             {chips}
             {toolbar}
           </div>

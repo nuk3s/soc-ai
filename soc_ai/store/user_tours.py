@@ -1,14 +1,14 @@
-"""Per-user tour state: the console's tutorial mode.
+"""Per-user tour state: the first-visit card and the tours of the console.
 
-The console runs a welcome tour at the first sign-in and a page tour at the
-first visit to each page. It keeps one small object per user on the user row
-(``users.tours_state``, migration 0065)::
+The console shows a card at the first sign-in. No tour starts by itself: the
+Help menu opens the welcome tour and the tour of a page. The console keeps one
+small object per user on the user row (``users.tours_state``, migration 0065)::
 
     {"off": bool, "seen": {"<tour-id>": <version>}}
 
-``off`` is the global opt-out. ``seen`` maps a tour id to the version of that
-tour the user saw. A tour starts again on a first visit only when its version
-is higher than the stored one.
+``off`` is the opt-out. ``seen`` maps a tour id, or the id of the card, to the
+version that the user saw. The card shows only to a user with an empty ``seen``
+and no opt-out.
 
 Every function takes ``user_id`` and puts it in the WHERE clause, the same
 model as :mod:`soc_ai.store.dashboard_layout`: another user's state is not

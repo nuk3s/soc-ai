@@ -209,6 +209,20 @@ describe('campaigns and leads in the palette', () => {
     expect(searchLeads('lead kerberos', leads)).toEqual([]);
   });
 
+  it('finds a lead by the host name of its machine and names the machine', () => {
+    const leads = [
+      lead(4, '10.20.0.50', { machine_names: { '10.20.0.50': 'jump01' } }),
+      lead(5, '10.20.0.60', { machine_names: {} }),
+    ];
+    const [hit, ...rest] = searchLeads('JUMP01', leads);
+    expect(rest).toEqual([]);
+    expect(hit.label).toBe('jump01 at 10.20.0.50');
+    expect(hit.to).toBe('/leads/4');
+    expect(searchLeads('10.20.0.50', leads).map((h) => h.to)).toEqual(['/leads/4']);
+    // NEGATIVE CONTROL: a lead with no host name keeps its address.
+    expect(searchLeads('10.20.0.60', leads)[0].label).toBe('10.20.0.60');
+  });
+
   it('puts the record with the number of the query first and keeps five', () => {
     const leads = Array.from({ length: 8 }, (_, i) => lead(100 + i, `10.0.0.${i}`, { entities: [['address', `10.0.0.${i}`], ['address', '10.0.0.107']] }));
     const hits = searchLeads('107', leads);

@@ -382,6 +382,85 @@ async def test_progress_write_failure_never_fails_the_turn() -> None:
     assert finish.last["status"] == "done"
 
 
+class _FailingAgent(_Agent):
+    """Agent double that reports its tools and then fails, as a gateway error does."""
+
+    async def run(self, prompt: str) -> _Result:
+        await super().run(prompt)
+        raise RuntimeError("the gateway closed the stream")
+
+
+def _slow_progress(order: list[str]) -> Callable[[list[str]], Any]:
+    """A progress writer that is still in flight when the agent run ends."""
+
+    async def _write(tools: list[str]) -> None:
+        await asyncio.sleep(0.05)
+        order.append(f"progress {len(tools)}")
+
+    return _write
+
+
+async def test_the_answer_waits_for_the_progress_writes_of_its_turn() -> None:
+    """A progress write that lands after the answer replaced the meta of the answer.
+
+    The store write of the progress reads the row and then writes the meta. When
+    the answer committed between the two, the answer lost its tools and the cards
+    of its proposals (review 2026-12-15). The engine now waits for the progress
+    writes of the turn before it writes the answer.
+    """
+    state = _state()
+    ctx = _ctx(state)
+    order: list[str] = []
+
+    async def _finish(*, content: str, status: str, meta: Any) -> None:
+        order.append(f"finish {status}")
+
+    async def _prepare() -> TurnInputs:
+        return TurnInputs(
+            ctx=ctx,
+            seed_context="Grid: lab",
+            question="q",
+            system_prompt=_TEMPLATE,
+            build_agent=lambda _m, c, _p: _Agent(
+                c, ["Nothing unusual."], tools=["t_soc_list", "propose_bulk"]
+            ),
+        )
+
+    with _patched():
+        await run_chat_turn(
+            state, _spec(prepare=_prepare, finish=_finish, set_progress=_slow_progress(order))
+        )
+
+    assert order[-1] == "finish done", order
+    assert sorted(order[:-1]) == ["progress 1", "progress 2"], order
+
+
+async def test_the_error_row_waits_for_the_progress_writes_of_its_turn() -> None:
+    """The terminal error row of a failed turn also comes after its progress writes."""
+    state = _state()
+    ctx = _ctx(state)
+    order: list[str] = []
+
+    async def _finish(*, content: str, status: str, meta: Any) -> None:
+        order.append(f"finish {status}")
+
+    async def _prepare() -> TurnInputs:
+        return TurnInputs(
+            ctx=ctx,
+            seed_context="Grid: lab",
+            question="q",
+            system_prompt=_TEMPLATE,
+            build_agent=lambda _m, c, _p: _FailingAgent(c, ["unused"], tools=["t_soc_list"]),
+        )
+
+    with _patched():
+        await run_chat_turn(
+            state, _spec(prepare=_prepare, finish=_finish, set_progress=_slow_progress(order))
+        )
+
+    assert order == ["progress 1", "finish error"], order
+
+
 async def test_inventory_is_appended_by_default() -> None:
     """The investigation/hunt chats get the dataset inventory appended to their
     system prompt — they have no other route to knowing what telemetry exists."""

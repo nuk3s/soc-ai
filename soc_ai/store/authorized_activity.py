@@ -49,6 +49,7 @@ from typing import Any
 from sqlalchemy import and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from soc_ai.store.archive import not_archived
 from soc_ai.store.auth import utcnow
 from soc_ai.store.models import AuthorizedActivity, HostDossier, HostMachine, Investigation
 
@@ -970,7 +971,13 @@ def address_problem(
 
 
 async def run_counts(db: AsyncSession, ids: Iterable[int]) -> dict[int, RunCount]:
-    """The runs that matched each authorization, keyed by its id."""
+    """The runs that matched each authorization, keyed by its id.
+
+    An archived run is no part of a count (migration 0080), as on the list of
+    ``GET /authorized-activity``. The card after a create or a revoke, the
+    audit record of a revoke and the row of an expiry then state the count
+    of the list.
+    """
     wanted = sorted({int(i) for i in ids})
     if not wanted:
         return {}
@@ -984,7 +991,7 @@ async def run_counts(db: AsyncSession, ids: Iterable[int]) -> dict[int, RunCount
                 func.max(Investigation.created_at),
             )
             .join(AuthorizedActivity, AuthorizedActivity.id == Investigation.authorization_id)
-            .where(Investigation.authorization_id.in_(wanted))
+            .where(Investigation.authorization_id.in_(wanted), not_archived(Investigation))
             .group_by(Investigation.authorization_id)
         )
     ).all()

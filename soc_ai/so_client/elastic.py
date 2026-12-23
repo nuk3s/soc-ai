@@ -177,6 +177,45 @@ def _first_failure_reason(shards: dict[str, Any]) -> str | None:
     return None
 
 
+# The `_clusters` counters of a cross-cluster answer that mean a cluster did
+# not answer in full (review 3, R10). With `skip_unavailable=true`, the default
+# since Elasticsearch 8.15, an unreachable remote is `skipped`: the answer is
+# HTTP 200, and the top level `_shards` counts only the clusters that answered.
+_INCOMPLETE_CLUSTER_STATES: tuple[str, ...] = ("skipped", "partial", "failed")
+
+
+def _incomplete_clusters(response: Any) -> tuple[str, int] | None:
+    """The clusters of a cross-cluster answer that did not answer in full.
+
+    ``(text, total)``, where ``text`` names each such cluster and its state,
+    for example ``"1 of 3 clusters did not answer in full (sensor-b skipped)"``.
+    ``None`` when the answer has no ``_clusters`` part (a local search, a test
+    stub, a demo replay fixture) or when every cluster answered. A
+    single-cluster answer (total 1, successful 1) is ``None``.
+    """
+    # The client returns an ``ObjectApiResponse``, which is no ``dict``: read its body.
+    body = getattr(response, "body", response)
+    clusters = body.get("_clusters") if isinstance(body, dict) else None
+    if not isinstance(clusters, dict):
+        return None
+    counts = {state: _as_int(clusters.get(state)) for state in _INCOMPLETE_CLUSTER_STATES}
+    bad = sum(counts.values())
+    if bad <= 0:
+        return None
+    total = _as_int(clusters.get("total"))
+    named: list[str] = []
+    details = clusters.get("details")
+    if isinstance(details, dict):
+        for name, detail in sorted(details.items()):
+            status = detail.get("status") if isinstance(detail, dict) else None
+            if status in _INCOMPLETE_CLUSTER_STATES:
+                named.append(f"{name} {status}")
+    if not named:
+        named = [f"{count} {state}" for state, count in counts.items() if count]
+    text = f"{bad} of {total} clusters did not answer in full ({', '.join(named)})"
+    return text, total
+
+
 def _render_failure(node: dict[str, Any]) -> str | None:
     """One failure object as ``type: reason``."""
     kind = str(node.get("type") or "").strip()
@@ -438,7 +477,11 @@ class ElasticClient:
         shards_failed = _as_int(shards.get("failed"))
         shards_total = _as_int(shards.get("total"))
         timed_out = bool(response.get("timed_out") or False)
+        clusters = _incomplete_clusters(response)
         if not shards_failed and not timed_out:
+            if clusters is None:
+                return
+            self._check_clusters(index, clusters[0], require_complete=require_complete)
             return
 
         rejected = _rejected_query_reason(shards) if shards_failed and not timed_out else None
@@ -448,6 +491,8 @@ class ElasticClient:
             parts.append(f"{shards_failed} of {shards_total} shards failed")
         if timed_out:
             parts.append("the search timed out before all shards answered")
+        if clusters is not None:
+            parts.append(clusters[0])
         detail = f" ({reason})" if reason else ""
         message = (
             f"partial search results from {index}: {' and '.join(parts)}{detail}. "
@@ -477,6 +522,25 @@ class ElasticClient:
             timed_out=timed_out,
             reason=reason,
         )
+
+    def _check_clusters(self, index: str, clusters: str, *, require_complete: bool) -> None:
+        """Raise for a cross-cluster answer that left out a cluster, under ``require_complete``.
+
+        The shards that answered are all complete here. A read with
+        ``require_complete=True`` treats an empty answer as a fact about the
+        network, so a missing cluster makes it unknown. The
+        ``es_fail_on_partial_results`` opt-out does not apply. An ordinary read
+        keeps the answer of the clusters that answered, and logs a warning.
+        """
+        message = (
+            f"partial search results from {index}: {clusters}. "
+            "The returned hits are incomplete. An empty or short answer here means "
+            "unknown."
+        )
+        if not require_complete:
+            _LOGGER.warning("%s; returning them anyway for an ordinary read", message)
+            return
+        raise GridPartialResultsError(message, reason=clusters)
 
     async def field_types(
         self, index: str, fields: Iterable[str]

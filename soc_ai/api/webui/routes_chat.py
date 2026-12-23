@@ -10,6 +10,16 @@ rather than a coincidence.
 Both surfaces' routes carry a demo branch (:func:`_demo_thread`): on the public
 demo every visitor is the same caller and the threads they'd write to are shared,
 so a demo chat answers without persisting anything at all.
+
+Each POST resolves the caller (:func:`soc_ai.webui.inproc.caller_of`), stores
+the caller as the ``author`` of the user row, and passes the caller, the app
+and the id of that row to ``manager.start``: the chat actions of the turn read
+and propose with that caller's credentials, and the turn answers that row.
+Two POSTs on one shared thread can pass the pending check at one moment, so
+the latest row of the thread can be the message of another analyst. Each
+thread answer names its reader to the serializer, so the token of a chat
+action card reaches the operator who asked only
+(:func:`soc_ai.api.webui._timeline.action_refs`).
 """
 
 from __future__ import annotations
@@ -21,7 +31,9 @@ from typing import Any
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
 
+from soc_ai.api.bounds import StoreInt
 from soc_ai.api.security import identify_caller
+from soc_ai.api.webui import _verdict_card as verdict_card
 from soc_ai.api.webui._errors import api_error
 from soc_ai.api.webui._shared import (
     router,
@@ -31,6 +43,7 @@ from soc_ai.api.webui._timeline import (
     _chat_msg_out,
 )
 from soc_ai.api.webui.routes_dossier import _require_ip
+from soc_ai.demo.chat import canned_reply
 from soc_ai.demo.guard import is_demo
 from soc_ai.store import chat as chat_svc
 from soc_ai.store import general_chat as gc_svc
@@ -41,6 +54,7 @@ from soc_ai.webui import (
     host_chat_manager,
     lead_chat_manager,
 )
+from soc_ai.webui.inproc import Caller, caller_of
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -54,7 +68,12 @@ class ChatThreadOut(BaseModel):
     progress_tools: list[str] = []
 
 
-def _thread(msgs: list[Any]) -> ChatThreadOut:
+def _thread(msgs: list[Any], *, reader: str | None = None) -> ChatThreadOut:
+    """The thread on the wire. ``reader`` is the actor name of the request.
+
+    Only the operator who asked for a chat action gets the token of its card.
+    With no reader no message carries a token.
+    """
     pending_rows = [m for m in msgs if m.status == "pending"]
     progress: list[str] = []
     if pending_rows:
@@ -64,10 +83,26 @@ def _thread(msgs: list[Any]) -> ChatThreadOut:
             if isinstance(raw, list):
                 progress = [str(t) for t in raw]
     return ChatThreadOut(
-        messages=[_chat_msg_out(m) for m in msgs],
+        messages=[_chat_msg_out(m, caller=reader) for m in msgs],
         pending=bool(pending_rows),
         progress_tools=progress,
     )
+
+
+async def _inv_thread(
+    request: Request, db: Any, inv: Investigation, msgs: list[Any], reader: Caller
+) -> ChatThreadOut:
+    """The thread of an investigation, with the warning and the Undo of each verdict card.
+
+    :func:`soc_ai.api.webui._verdict_card.decorate` reads the store for the
+    warning of an open card, and gives the token of an Undo only to the
+    operator who pressed and to an admin.
+    """
+    thread = _thread(msgs, reader=reader.username)
+    await verdict_card.decorate(
+        db, inv, msgs, thread.messages, reader=reader, state=request.app.state
+    )
+    return thread
 
 
 @router.get("/investigations/{inv_id}/chat", response_model=ChatThreadOut)
@@ -82,13 +117,15 @@ async def get_chat(request: Request, inv_id: str) -> ChatThreadOut:
         # unconditionally keeps "no visitor sees another's messages" a property
         # of this route instead of a bet on the table having stayed empty.
         return _thread([])
+    reader = await caller_of(request)
     async with request.app.state.db_sessionmaker() as db:
         # An unknown id is a 404, like GET /hunts/{id}/chat. An empty thread
         # for an investigation that does not exist read as "nobody asked yet".
-        if await db.get(Investigation, inv_id) is None:
+        inv = await db.get(Investigation, inv_id)
+        if inv is None:
             raise HTTPException(status_code=404, detail={"reason": "not_found"})
         msgs = await chat_svc.list_messages(db, inv_id)
-    return _thread(msgs)
+        return await _inv_thread(request, db, inv, msgs, reader)
 
 
 class ChatIn(BaseModel):
@@ -109,6 +146,7 @@ async def post_chat(request: Request, inv_id: str, body: ChatIn) -> ChatThreadOu
     text = body.message.strip()
     if not text:
         raise HTTPException(status_code=400, detail={"reason": "empty_message"})
+    caller = await caller_of(request)
     async with request.app.state.db_sessionmaker() as db:
         inv = await db.get(Investigation, inv_id)
         if inv is None:
@@ -120,20 +158,26 @@ async def post_chat(request: Request, inv_id: str, body: ChatIn) -> ChatThreadOu
             # requests a real deployment does — it answers differently, it does
             # not validate differently. Before the busy check and the writes,
             # which are the two that cross demo visitors.
-            return _demo_thread(text, chat_manager.demo_reply(request.app.state, inv_id))
+            return _demo_thread(text, chat_manager.demo_reply(request.app.state, inv_id, text))
         existing = await chat_svc.list_messages(db, inv_id)
         if any(m.status == "pending" for m in existing):
             # A prior turn's assistant is still working — one in-flight turn at a
             # time, or a second POST orphans a duplicate pending row and spawns a
             # duplicate agent run (mirrors the hunt-chat guard in routes_hunts.py).
             raise HTTPException(status_code=409, detail={"reason": "chat_busy"})
-        await chat_svc.add_user_message(db, inv_id, text)
+        asked = await chat_svc.add_user_message(db, inv_id, text, author=caller.username)
         pending = await chat_svc.create_pending_assistant(db, inv_id)
         msgs = await chat_svc.list_messages(db, inv_id)
+        thread = await _inv_thread(request, db, inv, msgs, caller)
     chat_manager.get_manager(request.app.state).start(
-        request.app.state, inv_id=inv_id, assistant_msg_id=pending.id
+        request.app.state,
+        inv_id=inv_id,
+        assistant_msg_id=pending.id,
+        caller=caller,
+        app=request.app,
+        question_id=asked.id,
     )
-    return _thread(msgs)
+    return thread
 
 
 # ── The Dashboard's general chat ────────────────────────────────────────────
@@ -166,6 +210,12 @@ async def _thread_key(request: Request) -> str:
     return _thread_key_for(await identify_caller(request))
 
 
+async def _reader_and_key(request: Request) -> tuple[str, str]:
+    """The actor name of the request and its thread key, from one identity read."""
+    actor = await identify_caller(request)
+    return actor, _thread_key_for(actor)
+
+
 def _require_general_chat(request: Request) -> None:
     """Refuse when the feature is switched off.
 
@@ -185,6 +235,16 @@ def _require_general_chat(request: Request) -> None:
 
 
 # ── the public demo: an answer nobody else can read ─────────────────────────
+
+
+def _demo_answer(request: Request, target: str, target_id: str, text: str, fallback: str) -> str:
+    """The recorded sample answer to *text* on a page of the demo, or *fallback*.
+
+    Each suggested question of a page has a recorded answer in the fixture set
+    (cloud review 1, D3). Any other question gets the fallback of the surface.
+    """
+    fixtures = getattr(request.app.state, "demo_fixtures", None)
+    return canned_reply(fixtures, target, target_id, text, fallback)
 
 
 def _demo_thread(text: str, reply: str) -> ChatThreadOut:
@@ -248,9 +308,10 @@ async def get_general_chat(request: Request) -> ChatThreadOut:
         # keeps "no visitor sees another's messages" a property of this route
         # instead of a bet on the table having stayed empty.
         return _thread([])
+    reader, key = await _reader_and_key(request)
     async with request.app.state.db_sessionmaker() as db:
-        msgs = await gc_svc.list_messages(db, await _thread_key(request))
-    return _thread(msgs)
+        msgs = await gc_svc.list_messages(db, key)
+    return _thread(msgs, reader=reader)
 
 
 @router.post("/chat", response_model=ChatThreadOut)
@@ -274,8 +335,11 @@ async def post_general_chat(request: Request, body: ChatIn) -> ChatThreadOut:
         # After validation, so the demo rejects the same requests a real
         # deployment does — it answers differently, it does not validate
         # differently.
-        return _demo_thread(text, general_chat_manager.DEMO_REPLY)
-    key = await _thread_key(request)
+        return _demo_thread(
+            text, _demo_answer(request, "general", "general", text, general_chat_manager.DEMO_REPLY)
+        )
+    caller = await caller_of(request)
+    key = _thread_key_for(caller.username)
     async with request.app.state.db_sessionmaker() as db:
         existing = await gc_svc.list_messages(db, key)
         if any(m.status == "pending" for m in existing):
@@ -283,13 +347,18 @@ async def post_general_chat(request: Request, body: ChatIn) -> ChatThreadOut:
             # duplicate pending row and spawn a duplicate agent run (the same
             # guard the investigation and hunt chats carry).
             raise HTTPException(status_code=409, detail={"reason": "chat_busy"})
-        await gc_svc.add_user_message(db, key, text)
+        asked = await gc_svc.add_user_message(db, key, text, author=caller.username)
         pending = await gc_svc.create_pending_assistant(db, key)
         msgs = await gc_svc.list_messages(db, key)
     general_chat_manager.get_manager(request.app.state).start(
-        request.app.state, thread_key=key, assistant_msg_id=pending.id
+        request.app.state,
+        thread_key=key,
+        assistant_msg_id=pending.id,
+        caller=caller,
+        app=request.app,
+        question_id=asked.id,
     )
-    return _thread(msgs)
+    return _thread(msgs, reader=caller.username)
 
 
 # ── The host page chat ──────────────────────────────────────────────────────
@@ -318,7 +387,7 @@ async def get_host_chat(request: Request, ip: str) -> ChatThreadOut:
         return _thread([])
     async with request.app.state.db_sessionmaker() as db:
         msgs = await gc_svc.list_messages(db, key)
-    return _thread(msgs)
+    return _thread(msgs, reader=await identify_caller(request))
 
 
 @router.post("/dossiers/{ip}/chat", response_model=ChatThreadOut)
@@ -338,7 +407,10 @@ async def post_host_chat(request: Request, ip: str, body: ChatIn) -> ChatThreadO
         # After validation, so the demo rejects the same requests a real
         # deployment does — it answers differently, it does not validate
         # differently.
-        return _demo_thread(text, host_chat_manager.DEMO_REPLY)
+        return _demo_thread(
+            text, _demo_answer(request, "host", str(host), text, host_chat_manager.DEMO_REPLY)
+        )
+    caller = await caller_of(request)
     key = host_chat_manager.thread_key_for(host)
     async with request.app.state.db_sessionmaker() as db:
         existing = await gc_svc.list_messages(db, key)
@@ -348,13 +420,18 @@ async def post_host_chat(request: Request, ip: str, body: ChatIn) -> ChatThreadO
             # a second analyst's question waits for the first answer, exactly
             # as it does on a shared investigation thread.
             raise HTTPException(status_code=409, detail={"reason": "chat_busy"})
-        await gc_svc.add_user_message(db, key, text)
+        asked = await gc_svc.add_user_message(db, key, text, author=caller.username)
         pending = await gc_svc.create_pending_assistant(db, key)
         msgs = await gc_svc.list_messages(db, key)
     host_chat_manager.get_manager(request.app.state).start(
-        request.app.state, ip=host, assistant_msg_id=pending.id
+        request.app.state,
+        ip=host,
+        assistant_msg_id=pending.id,
+        caller=caller,
+        app=request.app,
+        question_id=asked.id,
     )
-    return _thread(msgs)
+    return _thread(msgs, reader=caller.username)
 
 
 @router.delete("/dossiers/{ip}/chat", response_model=ChatThreadOut)
@@ -397,7 +474,7 @@ async def _require_lead(db: Any, lead_id: int) -> None:
 
 
 @router.get("/hunts/leads/{lead_id}/chat", response_model=ChatThreadOut)
-async def get_lead_chat(request: Request, lead_id: int) -> ChatThreadOut:
+async def get_lead_chat(request: Request, lead_id: StoreInt) -> ChatThreadOut:
     """Poll target: this lead's shared thread, pending flag while a turn runs.
 
     On the public demo it is always empty. See :func:`_demo_thread`.
@@ -407,11 +484,11 @@ async def get_lead_chat(request: Request, lead_id: int) -> ChatThreadOut:
         if is_demo(request.app.state.settings):
             return _thread([])
         msgs = await gc_svc.list_messages(db, lead_chat_manager.thread_key_for(lead_id))
-    return _thread(msgs)
+    return _thread(msgs, reader=await identify_caller(request))
 
 
 @router.post("/hunts/leads/{lead_id}/chat", response_model=ChatThreadOut)
-async def post_lead_chat(request: Request, lead_id: int, body: ChatIn) -> ChatThreadOut:
+async def post_lead_chat(request: Request, lead_id: StoreInt, body: ChatIn) -> ChatThreadOut:
     """Ask about this lead. Writes the user turn and a pending assistant turn,
     spawns the background turn, and returns the thread (poll GET until
     ``!pending``).
@@ -423,27 +500,34 @@ async def post_lead_chat(request: Request, lead_id: int, body: ChatIn) -> ChatTh
     if not text:
         raise HTTPException(status_code=400, detail={"reason": "empty_message"})
     key = lead_chat_manager.thread_key_for(lead_id)
+    caller = await caller_of(request)
     async with request.app.state.db_sessionmaker() as db:
         await _require_lead(db, lead_id)
         if is_demo(request.app.state.settings):
             # After validation, so the demo rejects the same requests a real
             # deployment does.
-            return _demo_thread(text, lead_chat_manager.DEMO_REPLY)
+            reply = _demo_answer(request, "lead", str(lead_id), text, lead_chat_manager.DEMO_REPLY)
+            return _demo_thread(text, reply)
         existing = await gc_svc.list_messages(db, key)
         if any(m.status == "pending" for m in existing):
             # One in-flight turn per thread, the guard every chat surface carries.
             raise HTTPException(status_code=409, detail={"reason": "chat_busy"})
-        await gc_svc.add_user_message(db, key, text)
+        asked = await gc_svc.add_user_message(db, key, text, author=caller.username)
         pending = await gc_svc.create_pending_assistant(db, key)
         msgs = await gc_svc.list_messages(db, key)
     lead_chat_manager.get_manager(request.app.state).start(
-        request.app.state, lead_id=lead_id, assistant_msg_id=pending.id
+        request.app.state,
+        lead_id=lead_id,
+        assistant_msg_id=pending.id,
+        caller=caller,
+        app=request.app,
+        question_id=asked.id,
     )
-    return _thread(msgs)
+    return _thread(msgs, reader=caller.username)
 
 
 @router.delete("/hunts/leads/{lead_id}/chat", response_model=ChatThreadOut)
-async def clear_lead_chat(request: Request, lead_id: int) -> ChatThreadOut:
+async def clear_lead_chat(request: Request, lead_id: StoreInt) -> ChatThreadOut:
     """Start over. Deletes THIS lead's thread only, and returns it empty.
 
     Safe while a turn is in flight, for the host chat's reason. On the public

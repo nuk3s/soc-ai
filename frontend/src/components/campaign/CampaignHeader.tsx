@@ -21,6 +21,7 @@ import {
   WITHDRAWN_DECISION_WORDS,
   WITHDRAWN_WORDS,
 } from '../../lib/campaignWords';
+import { campaignStory } from '../../lib/campaignStory';
 import { useAsync } from '../../lib/useAsync';
 
 import { Brief, BriefSection, type BriefTone } from '../ui/Brief';
@@ -29,6 +30,7 @@ import { AcknowledgeRest, DecisionBar, sinceInBar, type RestState } from './Deci
 import { HuntAnswerLine } from './HuntAnswerLine';
 import { SinceDecisionLines } from './SinceDecision';
 import { CampaignStageChip, CampaignStateChip } from './shared';
+import { TimeText } from '../TimeText';
 
 const LINK = 'text-accent hover:underline';
 
@@ -106,6 +108,7 @@ export function CampaignHeader({
 }) {
   const outside = outsideFacts(c.events, (c.parties ?? []).map((p) => p.machineKey));
   const bottomLine = c.bottomLine ? shownBottomLine(c.bottomLine, outside) : '';
+  const story = campaignStory(c);
   const state = decisionState(c);
   // The decision bar states the authorization on the campaign. The lines
   // under it state the stored records with a rule list.
@@ -230,7 +233,7 @@ export function CampaignHeader({
     >
       {bottomLine && (
         <p data-testid="campaign-bottom-line" className="max-w-[80ch] break-words text-lead text-text">
-          {bottomLine}
+          <TimeText text={bottomLine} />
         </p>
       )}
       {/* The engine stores the bottom line at the build: "No activity beyond
@@ -266,6 +269,36 @@ export function CampaignHeader({
           the timeline and the graph (walk 2026-12-06, objects-w4). */}
       {!answerInAside && answer && <div data-testid="campaign-answer-fact">{answerLine}</div>}
       <div data-testid="campaign-rows" className="flex flex-col gap-5">
+        {/* What happened, in the order of time, between which machines
+            (review 2, E2). The story sat in the stage ladder under the two
+            charts. It is a short list here, and the charts still lead the
+            body of the page. */}
+        {story.length >= 2 && (
+          <BriefSection label="What happened" testId="campaign-story">
+            <ol className="flex flex-col gap-1 text-body text-text-2">
+              {story.map((step) => (
+                <li key={step.stage} data-testid="campaign-story-step" className="break-words">
+                  <TimeText text={step.text} />
+                  {/* The words of the proof investigation, marked as its
+                      own. Code wrote the line above (E2, owner question:
+                      may the page quote the model headlines). */}
+                  {step.headline && (
+                    <span data-testid="campaign-story-quote" className="block text-meta text-dim">
+                      {step.runId ? (
+                        <Link to={`/investigation/${step.runId}`} className={LINK}>
+                          The investigation states
+                        </Link>
+                      ) : (
+                        'The investigation states'
+                      )}
+                      <TimeText text={`: ${step.headline}`} />
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ol>
+          </BriefSection>
+        )}
         <BriefSection label={HEADER_ROW.decision} testId="campaign-row-decision">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-body text-text-2">
             {/* The chip states a decision. A campaign with no decision has
@@ -281,7 +314,7 @@ export function CampaignHeader({
             )}
             {storedDecision && (
               <span data-testid="campaign-stored-decision" className="break-words">
-                {decisionSentence(storedDecision)} {WITHDRAWN_DECISION_WORDS}
+                <TimeText text={decisionSentence(storedDecision)} /> {WITHDRAWN_DECISION_WORDS}
               </span>
             )}
           </div>
@@ -305,7 +338,7 @@ export function CampaignHeader({
                 <li key={a.id} className="flex items-start gap-2 text-body text-text-2">
                   <ShieldCheck size={14} aria-hidden className="mt-0.5 flex-none text-dim" />
                   <span className="min-w-0 break-words">
-                    {authorizationSentence(a, heldInvestigations(c.members), c.authorization)}
+                    <TimeText text={authorizationSentence(a, heldInvestigations(c.members), c.authorization)} />
                   </span>
                 </li>
               ))}

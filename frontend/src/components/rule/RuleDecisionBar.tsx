@@ -30,8 +30,11 @@ import {
   leaveOpenRefusedWords,
   leaveOpenWrites,
   leftOpenInForceWords,
+  openCounts,
   planFor,
   planWrites,
+  RULE_NO_WRITE,
+  RULE_WAY_OUT,
   progressWords,
   resultWords,
   standingInForceWords,
@@ -39,10 +42,13 @@ import {
   standingRefusedWords,
   standingWrites,
 } from '../../lib/ruleDecision';
+import { UNDONE_MARK } from '../../lib/leadDecisions';
 import { NO_UNDO } from '../../lib/writeWords';
 import { Button } from '../ui/Button';
 import { RuleMute } from './RuleMute';
 import { RuleNextStep } from './RuleNextStep';
+import { TimeText } from '../TimeText';
+import { PressError } from '../PressError';
 
 /** How often the bar reads the rule again while soc-ai writes. */
 export const PROGRESS_POLL_MS = 1500;
@@ -124,18 +130,35 @@ export function RuleDecisionBar({
 
   // The false positives on the machines of a true positive are a third
   // choice, off by default: the main button leaves them out (F4).
-  const tpConfident = Math.min(d.confident.count, d.truePositivePairs?.confident ?? 0);
-  const tpWeak = Math.min(d.weak.count, d.truePositivePairs?.weak ?? 0);
-  const confident = d.confident.count - tpConfident;
-  const weak = d.weak.count - tpWeak;
+  // No choice takes a false positive that a feed lists (openCounts).
+  const { confident, weak, tpConfident, tpWeak } = openCounts(d);
   // A rule with none that has checked evidence offers the group with weak
   // evidence on the main button, and the check box goes.
   const weakOnly = confident === 0 && weak > 0;
   const withWeak = weakOnly || (includeWeak && weak > 0);
-  const tpN = tpConfident + (withWeak ? tpWeak : 0);
+  // With no other false positive with weak evidence, the check box of the
+  // true positive pairs takes the weak pairs too. The bar subtracted a weak
+  // pair first, both boxes hid, and the rule waited in Needs you with a plan
+  // of 0 for every choice on its page (review 2 B3).
+  const weakForTp = weak === 0 && tpWeak > 0;
+  const tpWeakOn = withWeak || weakForTp;
+  const tpN = tpConfident + (tpWeakOn ? tpWeak : 0);
   const withTp = includeTp && tpN > 0;
+  // The press sends the group with weak evidence for the weak pairs too.
+  const sendWeak = withWeak || (withTp && weakForTp);
   const n = confident + (withWeak ? weak : 0) + (withTp ? tpN : 0);
-  const plan = planFor(d.plans, withWeak, withTp);
+  const plan = planFor(d.plans, sendWeak, withTp);
+  // Every choice of the server acknowledges no alert: the page states the
+  // way out (review 2 B3).
+  const noWayHere =
+    d.planKnown === true &&
+    (d.plans ?? []).length > 0 &&
+    (d.plans ?? []).every((p) => planWrites(p) === 0) &&
+    d.confident.count + d.weak.count > 0;
+  // The alerts that a feed hit holds open. When the choice writes none, the
+  // server refuses the press, so the bar offers no button for it.
+  const feedNote = (plan?.heldFeed ?? 0) > 0 ? (plan?.heldFeedNote ?? '') : '';
+  const feedOnly = feedNote !== '' && planWrites(plan) === 0;
   const locked = busy !== null || writing;
   const offerStanding = d.canStanding && !d.standing;
 
@@ -151,9 +174,12 @@ export function RuleDecisionBar({
     const selects = decision !== 'leave_open';
     postRuleDecision(d.ruleKey, {
       decision,
-      includeWeak: selects && withWeak,
+      includeWeak: selects && sendWeak,
       note: note.trim(),
       ...(selects && withTp ? { includeTruePositivePairs: true } : {}),
+      // An acknowledge has no undo, so it writes the alerts that the label
+      // counted. A standing decision also covers the later alerts.
+      ...(decision === 'acknowledge' && plan?.countedAlerts ? { countedAlerts: plan.countedAlerts } : {}),
     })
       .then((answer) => {
         setPressed(answer);
@@ -179,6 +205,53 @@ export function RuleDecisionBar({
       .finally(() => setBusy(null));
   };
 
+  // The choice that writes nothing, and the note of each choice. A rule that
+  // waits for its held alerts alone offers them too: the analyst can examine
+  // the hit and leave the alert open.
+  const leaveOpenChoice = d.canLeaveOpen ? (
+    <div className="mt-2.5">
+      <Button
+        size="md"
+        data-testid="rule-leave-open"
+        disabled={locked}
+        loading={busy === 'leave_open'}
+        onClick={() => decide('leave_open')}
+      >
+        {leaveOpenLabel(d.standingDays)}
+      </Button>
+      <div data-testid="rule-leave-open-writes" className={WRITES}>
+        {leaveOpenWrites(d.standingDays)}
+      </div>
+    </div>
+  ) : (
+    !d.leftOpen &&
+    d.canLeaveOpenWhy && (
+      <p data-testid="rule-leave-open-refused" className="mt-2.5 flex items-start gap-2 break-words text-meta text-dim">
+        <ShieldOff size={13} aria-hidden className="mt-0.5 flex-none" />
+        <span className="min-w-0">{leaveOpenRefusedWords(d.canLeaveOpenWhy)}</span>
+      </p>
+    )
+  );
+  const noteField = (
+    <div className="mt-2.5">
+      <label htmlFor={noteId} className="mb-1 block text-meta font-semibold text-dim">
+        {NOTE_LABEL}
+      </label>
+      <textarea
+        id={noteId}
+        data-testid="rule-note"
+        value={note}
+        maxLength={2000}
+        rows={2}
+        disabled={locked}
+        onChange={(e) => setNote(e.target.value)}
+        className="w-full max-w-[640px] rounded-control border border-border-input bg-bg px-3 py-2 text-body text-text outline-none focus:border-accent"
+      />
+      <div className="mt-0.5 text-meta text-faint">{NOTE_HINT}</div>
+    </div>
+  );
+  const heldOnly = d.confident.count + d.weak.count === 0 && (d.heldAlertsTotal ?? 0) > 0;
+
   return (
     <section
       aria-label="The decision on the rule"
@@ -186,13 +259,13 @@ export function RuleDecisionBar({
       // The one tinted frame of the page while a decision waits: an amber
       // wash with no border (design system, 2026-12-05). With nothing open
       // the bar holds the result, the mute and the history, with no frame.
-      className={d.confident.count + d.weak.count > 0 ? 'rounded-control bg-warn/[0.06] px-4 py-3' : ''}
+      className={d.confident.count + d.weak.count > 0 || (heldOnly && d.canLeaveOpen) ? 'rounded-control bg-warn/[0.06] px-4 py-3' : ''}
     >
       {d.standing && (
         <div data-testid="rule-standing" className="mb-2.5 border-b border-border-2 pb-2.5">
           <div className="flex items-start gap-2 text-body leading-[1.5] text-text">
             <CalendarClock size={14} aria-hidden className="mt-1 flex-none text-dim" />
-            <span className="min-w-0 break-words">{standingInForceWords(d.standing)}</span>
+            <span className="min-w-0 break-words"><TimeText text={standingInForceWords(d.standing)} /></span>
           </div>
           <div className="mt-2 pl-6">
             <Button size="md" disabled={locked} loading={busy === 'end'} onClick={() => end()}>
@@ -209,7 +282,7 @@ export function RuleDecisionBar({
         <div data-testid="rule-left-open" className="mb-2.5 border-b border-border-2 pb-2.5">
           <div className="flex items-start gap-2 text-body leading-[1.5] text-text">
             <EyeOff size={14} aria-hidden className="mt-1 flex-none text-dim" />
-            <span className="min-w-0 break-words">{leftOpenInForceWords(d.leftOpen)}</span>
+            <span className="min-w-0 break-words"><TimeText text={leftOpenInForceWords(d.leftOpen)} /></span>
           </div>
           <div className="mt-2 pl-6">
             <Button
@@ -254,8 +327,19 @@ export function RuleDecisionBar({
             <>
               <span className="flex items-start gap-2 font-medium text-text">
                 <CheckCircle2 size={14} aria-hidden className="mt-1 flex-none text-success" />
-                <span className="min-w-0 break-words">{doneReceiptWords(record)}</span>
+                <span className="min-w-0 break-words"><TimeText text={doneReceiptWords(record)} /></span>
               </span>
+              {(record.notCounted ?? 0) > 0 && record.notCountedNote && (
+                <p data-testid="rule-result-not-counted" className="mt-1 max-w-[80ch] break-words pl-6 text-text-2">
+                  {record.notCountedNote}
+                </p>
+              )}
+              {/* The choices below state the same words while the alerts stay open. */}
+              {(record.heldFeed ?? 0) > 0 && record.heldFeedNote && record.heldFeedNote !== feedNote && (
+                <p data-testid="rule-result-feed-hold" className="mt-1 max-w-[80ch] break-words pl-6 text-text-2">
+                  {record.heldFeedNote}
+                </p>
+              )}
               {/* The decision is done: the next decision, and the way back
                   (finding queue-14). */}
               <RuleNextStep ruleKey={d.ruleKey} />
@@ -264,7 +348,12 @@ export function RuleDecisionBar({
         </div>
       )}
 
-      {d.confident.count + d.weak.count === 0 ? (
+      {heldOnly ? (
+        <>
+          {leaveOpenChoice}
+          {d.canLeaveOpen && noteField}
+        </>
+      ) : d.confident.count + d.weak.count === 0 ? (
         nothingOpenLine && (
           <p data-testid="rule-nothing-open" className="break-words text-body text-text-2">
             No open false positive of this rule waits on you.
@@ -273,48 +362,69 @@ export function RuleDecisionBar({
       ) : (
         <>
           <div>
-            {/* The one primary of the page (finding queue-15). */}
-            <Button
-              variant="primary"
-              size="md"
-              data-testid="rule-acknowledge"
-              disabled={locked || n === 0}
-              loading={busy === 'acknowledge'}
-              onClick={() => decide('acknowledge')}
-            >
-              {acknowledgeLabel(
-                confident + (withTp ? tpConfident : 0),
-                weak + (withTp && withWeak ? tpWeak : 0),
-                withWeak,
-                plan,
-              )}
-            </Button>
-            {/* The label states the count of the alerts (RU3a). The line
-                of the write names the false positives that the press takes:
-                one line for the two counts (finding queue-15). */}
-            {weakOnly && (
-              <div data-testid="rule-weak-first" className="mt-1 break-words text-meta font-semibold text-warn">
-                {INCLUDE_WEAK_HINT}
-              </div>
+            {!feedOnly && (
+              <>
+                {/* The one primary of the page (finding queue-15). */}
+                <Button
+                  variant="primary"
+                  size="md"
+                  data-testid="rule-acknowledge"
+                  // The label names a count and a group, so it wraps on a
+                  // narrow page. The button was wider than its card at 390 px.
+                  className="!h-auto min-h-8 max-w-full !whitespace-normal py-1 text-left"
+                  disabled={locked || n === 0}
+                  loading={busy === 'acknowledge'}
+                  onClick={() => decide('acknowledge')}
+                >
+                  {acknowledgeLabel(
+                    confident + (withTp ? tpConfident : 0),
+                    weak + (withTp && tpWeakOn ? tpWeak : 0),
+                    sendWeak,
+                    plan,
+                  )}
+                </Button>
+                {/* The label states the count of the alerts (RU3a). The line
+                    of the write names the false positives that the press takes:
+                    one line for the two counts (finding queue-15). */}
+                {weakOnly && (
+                  <div data-testid="rule-weak-first" className="mt-1 break-words text-meta font-semibold text-warn">
+                    {INCLUDE_WEAK_HINT}
+                  </div>
+                )}
+                <div data-testid="rule-acknowledge-writes" className={WRITES}>
+                  {acknowledgeWrites(n, plan, {
+                    known: d.planKnown,
+                    scanMax: d.scanMax,
+                    days: d.openAlertsDays,
+                    selection:
+                      planWrites(plan) > 0 && n > 0
+                        ? acknowledgeSelection(
+                            confident + (withTp ? tpConfident : 0),
+                            weak + (withTp && tpWeakOn ? tpWeak : 0),
+                            sendWeak,
+                          )
+                        : undefined,
+                  })}
+                </div>
+                <div data-testid="rule-acknowledge-undo" className={WRITES}>
+                  {NO_UNDO}
+                </div>
+              </>
             )}
-            <div data-testid="rule-acknowledge-writes" className={WRITES}>
-              {acknowledgeWrites(n, plan, {
-                known: d.planKnown,
-                scanMax: d.scanMax,
-                days: d.openAlertsDays,
-                selection:
-                  planWrites(plan) > 0 && n > 0
-                    ? acknowledgeSelection(
-                        confident + (withTp ? tpConfident : 0),
-                        weak + (withTp && withWeak ? tpWeak : 0),
-                        withWeak,
-                      )
-                    : undefined,
-              })}
-            </div>
-            <div data-testid="rule-acknowledge-undo" className={WRITES}>
-              {NO_UNDO}
-            </div>
+            {feedNote ? (
+              <p
+                data-testid="rule-feed-hold"
+                className="mt-1.5 max-w-[80ch] break-words text-meta font-semibold text-text-2"
+              >
+                {noWayHere ? `${RULE_NO_WRITE} ${feedNote}` : feedNote}
+              </p>
+            ) : (
+              noWayHere && (
+                <p data-testid="rule-way-out" className="mt-1.5 break-words text-meta font-semibold text-text-2">
+                  {RULE_WAY_OUT}
+                </p>
+              )
+            )}
           </div>
 
           {weak > 0 && !weakOnly && (
@@ -356,7 +466,8 @@ export function RuleDecisionBar({
               <Button
                 size="md"
                 data-testid="rule-standing-choice"
-                disabled={locked || n === 0}
+                // A standing decision also acts on the later false positives.
+                disabled={locked || (n === 0 && !feedOnly)}
                 loading={busy === 'standing'}
                 onClick={() => decide('standing')}
               >
@@ -375,54 +486,14 @@ export function RuleDecisionBar({
             )
           )}
 
-          {d.canLeaveOpen ? (
-            <div className="mt-2.5">
-              <Button
-                size="md"
-                data-testid="rule-leave-open"
-                disabled={locked}
-                loading={busy === 'leave_open'}
-                onClick={() => decide('leave_open')}
-              >
-                {leaveOpenLabel(d.standingDays)}
-              </Button>
-              <div data-testid="rule-leave-open-writes" className={WRITES}>
-                {leaveOpenWrites(d.standingDays)}
-              </div>
-            </div>
-          ) : (
-            !d.leftOpen &&
-            d.canLeaveOpenWhy && (
-              <p data-testid="rule-leave-open-refused" className="mt-2.5 flex items-start gap-2 break-words text-meta text-dim">
-                <ShieldOff size={13} aria-hidden className="mt-0.5 flex-none" />
-                <span className="min-w-0">{leaveOpenRefusedWords(d.canLeaveOpenWhy)}</span>
-              </p>
-            )
-          )}
+          {leaveOpenChoice}
 
-          <div className="mt-2.5">
-            <label htmlFor={noteId} className="mb-1 block text-meta font-semibold text-dim">
-              {NOTE_LABEL}
-            </label>
-            <textarea
-              id={noteId}
-              data-testid="rule-note"
-              value={note}
-              maxLength={2000}
-              rows={2}
-              disabled={locked}
-              onChange={(e) => setNote(e.target.value)}
-              className="w-full max-w-[640px] rounded-control border border-border-input bg-bg px-3 py-2 text-body text-text outline-none focus:border-accent"
-            />
-            <div className="mt-0.5 text-meta text-faint">{NOTE_HINT}</div>
-          </div>
+          {noteField}
         </>
       )}
 
       {error && (
-        <div role="alert" data-testid="rule-decision-error" className="mt-2 break-words text-body text-danger">
-          {error}
-        </div>
+        <PressError alert testId="rule-decision-error" text={error} className="mt-2 break-words text-body text-danger" />
       )}
 
       {/* Mute and the rule decision are one place (RU2). */}
@@ -451,8 +522,17 @@ export function RuleHistory({
     <ul data-testid="rule-history" className={`flex flex-col gap-0.5 ${className ?? ''}`}>
       {history.map((h) => (
         <li key={String(h.id)} className="break-words text-meta leading-[1.5] text-text-2">
-          {historyWords(h)}
+          <TimeText text={historyWords(h)} />
           {h.note && <span className="text-dim"> Note: {h.note}</span>}
+          {/* The decision of a bulk Dismiss that its Undo ended keeps its
+              record, with the mark of the campaign change log and the lead
+              history (dogfood round 2, U-7). */}
+          {h.endCause === 'undone' && (
+            <span data-testid="rule-history-undone" className="text-dim">
+              {' '}
+              {UNDONE_MARK}
+            </span>
+          )}
         </li>
       ))}
     </ul>

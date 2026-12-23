@@ -31,6 +31,7 @@ import { demoBlocked, useDemo } from '../../lib/demo';
 import { Spinner } from '../States';
 import { Button } from '../ui/Button';
 import { useModalSurface } from '../../lib/useModalSurface';
+import { PressError } from '../PressError';
 
 const LABEL = 'mb-1.5 block text-meta font-semibold text-dim';
 /** The scope of a failed read: an unknown count, never a zero. */
@@ -258,9 +259,7 @@ export function CloseCampaignDialog({
         </div>
 
         {error && (
-          <div role="alert" className="mb-3 break-words text-body text-danger">
-            {error}
-          </div>
+          <PressError alert text={error} className="mb-3 break-words text-body text-danger" />
         )}
 
         {/* The buttons stay in view at the foot of a dialog that scrolls.

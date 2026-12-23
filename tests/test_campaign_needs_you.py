@@ -187,8 +187,19 @@ def test_an_ended_campaign_with_no_decision_still_waits(client: TestClient) -> N
 def test_the_items_list_each_decision_once_the_most_important_first(client: TestClient) -> None:
     runs = _seed(client)
     body = _items(client)
-    assert set(body) == {"items", "total", "unknown"}
+    assert set(body) == {
+        "items",
+        "total",
+        "unknown",
+        "matching",
+        "window_total",
+        "counts_by_type",
+        "rule_facts",
+        "older",
+    }
     assert body["unknown"] == []
+    # No window: the whole of the header is the total.
+    assert body["window_total"] is None
     items = body["items"]
     assert {item["type"] for item in items} == {"campaign", "investigation"}
     from tests.test_needs_you_items_facts import FIELDS

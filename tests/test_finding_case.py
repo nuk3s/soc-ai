@@ -535,7 +535,12 @@ def test_a_refused_create_is_an_error_and_the_card_stays_open(client: TestClient
     res, _grid = _execute(client, "INV-FINDING", _SecurityOnion(create_status=500))
     body = res.json()
     assert body["status"] == "error", body
-    assert "open_finding_case returned 500" in body["error"]
+    # The analyst reads the words of the console. The raw answer stays in the
+    # log (review 2026-12-12, round 4).
+    assert body["error"].startswith("Security Onion did not confirm that it opened the case. "), (
+        body
+    )
+    assert "returned 500" not in body["error"]
     assert _detail(client, "INV-FINDING")["actions"][0]["applied"] is False
     assert _needs_you_actions(client) == 1
 
@@ -746,7 +751,7 @@ def test_a_press_that_cannot_record_its_intent_opens_no_case(client: TestClient)
     _setup(client)
     grid = _SecurityOnion()
     with patch.object(
-        routes_actions.inv_svc, "append_events", side_effect=RuntimeError("database is locked")
+        routes_actions.inv_svc, "append_next_events", side_effect=RuntimeError("database is locked")
     ):
         first, _ = _execute(client, "INV-FINDING", grid)
     assert first.json()["status"] == "error"
@@ -767,7 +772,7 @@ def test_a_lost_result_opens_no_second_case(client: TestClient) -> None:  # noqa
 
     _setup(client)
     grid = _SecurityOnion()
-    real = routes_actions.inv_svc.append_events
+    real = routes_actions.inv_svc.append_next_events
     writes: list[str] = []
 
     async def lose_the_result(db: Any, inv_id: str, events: list[dict[str, Any]]) -> Any:
@@ -777,7 +782,7 @@ def test_a_lost_result_opens_no_second_case(client: TestClient) -> None:  # noqa
             raise RuntimeError("database is locked")
         return await real(db, inv_id, events)
 
-    with patch.object(routes_actions.inv_svc, "append_events", lose_the_result):
+    with patch.object(routes_actions.inv_svc, "append_next_events", lose_the_result):
         first, _ = _execute(client, "INV-FINDING", grid)
     assert writes == ["intent", "done"]
     assert first.json()["status"] == "executed"
@@ -813,7 +818,15 @@ def test_only_a_create_that_was_refused_lets_the_next_press_run(
     _setup(client)
     first, _ = _execute(client, "INV-FINDING", _SecurityOnion(create_status=status))
     assert first.json()["status"] == "error"
-    assert f"open_finding_case returned {status}" in first.json()["error"]
+    # A 4xx proves that no case exists. A 5xx proves nothing, so its sentence
+    # claims no refusal (review 2026-12-12, round 4).
+    head = (
+        "Security Onion did not open the case. Try to open the case again."
+        if retry
+        else "Security Onion did not confirm that it opened the case. "
+    )
+    assert first.json()["error"].startswith(head)
+    assert f"returned {status}" not in first.json()["error"]
     again, grid = _execute(client, "INV-FINDING")
     assert (again.json()["status"] == "executed") is retry, again.text
     assert len(grid.created) == (1 if retry else 0)
@@ -1011,3 +1024,134 @@ def test_the_row_of_a_fresh_or_settled_finding_carries_no_retry(client: TestClie
     assert first.json()["status"] == "executed"
     for row in _pending_rows(client):
         assert all(a["retry"] is False for a in row["waitingActions"])
+
+
+def test_a_press_that_the_audit_trail_stopped_stores_the_cause(client: TestClient) -> None:  # noqa: F811
+    """The doctor reads a stopped press as the evidence of a failed audit write.
+
+    The CLI doctor cannot read the record of the server, so the failed
+    receipt keeps the cause "audit" (review 2026-12-12).
+    """
+    from soc_ai import doctor
+    from soc_ai.audit.logger import AuditWriteError
+    from soc_ai.store.models import InvestigationEvent
+    from sqlalchemy import select
+
+    _setup(client)
+
+    async def refuse_the_intent(*args: Any, **kwargs: Any) -> None:
+        if kwargs.get("mutating"):
+            raise AuditWriteError(failure="shard_limit")
+
+    audit = AsyncMock()
+    audit.log_kind.side_effect = refuse_the_intent
+    with patch.object(client.app.state, "audit", audit):
+        res, grid = _execute(client, "INV-FINDING")
+    assert res.json()["status"] == "error"
+    assert "Nothing changed in Security Onion." in res.json()["error"]
+    assert grid.created == []
+
+    async def receipts() -> list[dict[str, Any]]:
+        async with client.app.state.db_sessionmaker() as db:
+            rows = await db.scalars(
+                select(InvestigationEvent.payload).where(
+                    InvestigationEvent.investigation_id == "INV-FINDING",
+                    InvestigationEvent.kind == "action_executed",
+                )
+            )
+            return [dict(r) for r in rows]
+
+    failed = [r for r in asyncio.run(receipts()) if r.get("phase") == "failed"]
+    assert [r.get("cause") for r in failed] == ["audit"]
+    since = datetime.now(UTC) - timedelta(days=1)
+    stopped = asyncio.run(doctor._audit_stopped_since(client.app.state.settings, since))
+    assert stopped == 1
+
+
+# ── The claim of each cited alert (cloud review 3, Q6 and Q16c) ─────────────
+
+
+def _in_flight(client: TestClient, alert_id: str) -> bool | None:  # noqa: F811
+    """True or False for an open claim, None when the alert has no open claim."""
+    from soc_ai.store import escalations as esc_svc
+
+    async def read() -> bool | None:
+        now = datetime.now(UTC).replace(tzinfo=None)
+        async with client.app.state.db_sessionmaker() as db:  # type: ignore[attr-defined]
+            claims = await esc_svc.open_claims(db, [alert_id], now=now)
+        return claims[alert_id].in_flight if alert_id in claims else None
+
+    return asyncio.run(read())
+
+
+@pytest.mark.parametrize("answer", ["500", "no case id"])
+def test_a_press_with_no_answer_holds_its_alerts_with_the_title_of_the_case(
+    client: TestClient,  # noqa: F811
+    answer: str,
+) -> None:
+    """A 5xx can follow a create that took effect. The claim had no title, so
+    an escalate of the alert found no case link, made no search and opened a
+    second case (audit 2026-12-22, S-escalate-7)."""
+    from soc_ai.store import escalations as esc_svc
+
+    _setup(client)
+    grid = _SecurityOnion(create_status=500 if answer == "500" else 200)
+    if answer != "500":
+        real = grid.request
+
+        async def no_id(method: str, url: str, **kwargs: Any) -> httpx.Response:
+            if url == "/api/case/":
+                return httpx.Response(200, text="")
+            return await real(method, url, **kwargs)
+
+        grid.request = no_id  # type: ignore[method-assign]
+    first, _ = _execute(client, "INV-FINDING", grid)
+    assert first.json()["status"] == "error"
+    assert _ledger(client, _CITED_ALERT) == (True, None)
+
+    async def read() -> esc_svc.OpenClaim:
+        now = datetime.now(UTC).replace(tzinfo=None)
+        async with client.app.state.db_sessionmaker() as db:  # type: ignore[attr-defined]
+            return (await esc_svc.open_claims(db, [_CITED_ALERT], now=now))[_CITED_ALERT]
+
+    claim = asyncio.run(read())
+    assert (claim.in_flight, claim.no_answer, claim.no_answer_title) == (True, True, _TITLE)
+
+
+def test_a_refused_create_frees_the_claims_of_its_alerts(client: TestClient) -> None:  # noqa: F811
+    _setup(client)
+    first, _ = _execute(client, "INV-FINDING", _SecurityOnion(create_status=400))
+    assert first.json()["status"] == "error"
+    assert _ledger(client, _CITED_ALERT) == (False, None)
+
+
+def test_a_press_that_cannot_record_its_intent_frees_the_claims(client: TestClient) -> None:  # noqa: F811
+    from soc_ai.api.webui import routes_actions
+
+    _setup(client)
+    with patch.object(
+        routes_actions.inv_svc, "append_next_events", side_effect=RuntimeError("database is locked")
+    ):
+        first, grid = _execute(client, "INV-FINDING", _SecurityOnion())
+    assert first.json()["status"] == "error"
+    assert grid.created == []
+    assert _ledger(client, _CITED_ALERT) == (False, None)
+
+
+def test_an_attach_with_no_answer_keeps_the_claim_in_flight(client: TestClient) -> None:  # noqa: F811
+    """The attach of the alert raised and can land later. A claim ended now
+    lets the next escalate compare it with a case index that is behind, and
+    open a second case for the alert."""
+    _setup(client)
+    res, grid = _execute(client, "INV-FINDING", _SecurityOnion(attach_raises=True))
+    assert res.json()["status"] == "executed", res.text
+    assert grid.created and grid.attached == [_CITED_ALERT]
+    assert _ledger(client, _CITED_ALERT) == (True, None)
+    assert _in_flight(client, _CITED_ALERT) is True
+    # The claim names the case, so a later escalate of the alert names it.
+    from soc_ai.webui.no_answer import note_for_alert
+
+    maker = client.app.state.db_sessionmaker  # type: ignore[attr-defined]
+    note, held = asyncio.run(note_for_alert(maker, _CITED_ALERT))
+    assert held is True
+    assert note is not None and "created case case-91," in note

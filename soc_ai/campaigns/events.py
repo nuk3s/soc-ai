@@ -101,9 +101,33 @@ INTERVALS: tuple[tuple[str, int], ...] = (
     ("1d", 86400),
 )
 
+# The field that names the rule of an alert event: ``rule.name``, or
+# ``notice.note`` for a Zeek notice, which has no ``rule`` block.
+_RULE_FIELD = "rule.name"
+_NOTE_FIELD = "notice.note"
+NAME_FIELDS = (_RULE_FIELD, _NOTE_FIELD)
+
 # An alert event: a record of a dataset whose name ends in ".alert", the rule
-# that the facts of a run apply to a stored document.
-_ALERT_CLAUSE: dict[str, Any] = {"wildcard": {"event.dataset": {"value": "*.alert"}}}
+# that the facts of a run apply to a stored document. A Zeek ATTACK notice is
+# an alert too, as on the Alerts page (alerts_query.NOTICE_SOURCE_OQL). The
+# other notices are operational records of the sensor. The clause does not read
+# ``webui_extra_detections``: that setting selects the rows of the Alerts page.
+_ALERT_CLAUSE: dict[str, Any] = {
+    "bool": {
+        "should": [
+            {"wildcard": {"event.dataset": {"value": "*.alert"}}},
+            {
+                "bool": {
+                    "filter": [
+                        {"term": {"event.dataset": "zeek.notice"}},
+                        {"wildcard": {_NOTE_FIELD: {"value": "ATTACK*"}}},
+                    ]
+                }
+            },
+        ],
+        "minimum_should_match": 1,
+    }
+}
 
 _READ_LINE = (
     "campaigns: soc-ai could not read the events of the campaign from the grid. "
@@ -120,6 +144,8 @@ class RuleEvents:
 
     ``verdict`` is ``true_positive`` for a confirmed rule. The service gives
     every other rule ``false_positive``, ``needs_more_info`` or ``not_judged``.
+    ``name_field`` is the field that names the rule, one of :data:`NAME_FIELDS`.
+    The link to the Alerts page filters on it.
     """
 
     name: str
@@ -127,6 +153,7 @@ class RuleEvents:
     first_at: datetime
     last_at: datetime
     verdict: str = VERDICT_NOT_JUDGED
+    name_field: str = _RULE_FIELD
 
 
 @dataclass(frozen=True)
@@ -404,6 +431,7 @@ class _RuleAcc:
     alerts: int = 0
     first: datetime | None = None
     last: datetime | None = None
+    name_field: str = _RULE_FIELD
 
     def add(self, at: datetime, count: int = 1) -> None:
         self.alerts += count
@@ -431,7 +459,7 @@ def _pair_events(
         if acc.first is None or acc.last is None:
             continue
         verdict = VERDICT_CONFIRMED if rule_name_key(name) in confirmed else VERDICT_NOT_JUDGED
-        listed.append(RuleEvents(name, acc.alerts, acc.first, acc.last, verdict))
+        listed.append(RuleEvents(name, acc.alerts, acc.first, acc.last, verdict, acc.name_field))
     listed.sort(key=lambda r: (-r.alerts, r.name))
     held = [r for r in listed if r.verdict == VERDICT_CONFIRMED]
     return PairEvents(
@@ -600,6 +628,44 @@ def _between(a: Sequence[str], b: Sequence[str]) -> dict[str, Any]:
     return {"bool": {"should": ways, "minimum_should_match": 1}}
 
 
+def _of_rules(names: Iterable[str]) -> dict[str, Any]:
+    """The records of the named rules, by either field that names a rule."""
+    held = sorted(names)
+    return {
+        "bool": {
+            "should": [{"terms": {_RULE_FIELD: held}}, {"terms": {_NOTE_FIELD: held}}],
+            "minimum_should_match": 1,
+        }
+    }
+
+
+def _name_aggs(aggs: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The counts by rule, one aggregation for each field that names a rule."""
+    extra = {"aggs": dict(aggs)} if aggs else {}
+    return {
+        "by_rule": {"terms": {"field": _RULE_FIELD, "size": MAX_RULES}, **extra},
+        "by_note": {"terms": {"field": _NOTE_FIELD, "size": MAX_RULES}, **extra},
+    }
+
+
+def _name_buckets(held: Mapping[str, Any]) -> list[tuple[str, Mapping[str, Any]]]:
+    """The buckets of :func:`_name_aggs`, each with the field that names its rule."""
+    return [
+        (name_field, b)
+        for agg, name_field in (("by_rule", _RULE_FIELD), ("by_note", _NOTE_FIELD))
+        for b in _list(_mapping(held.get(agg)).get("buckets"))
+    ]
+
+
+def _rule_of(held: Mapping[str, Any]) -> str | None:
+    """The rule of an alert document, by either field that names a rule."""
+    for path in (_RULE_FIELD, _NOTE_FIELD):
+        name = _dig(held, path)
+        if isinstance(name, str) and name:
+            return name
+    return None
+
+
 def _search(
     pairs: Sequence[PairSpec],
     lo: datetime,
@@ -634,15 +700,12 @@ def _search(
                 "datasets": {"terms": {"field": "event.dataset", "size": MAX_DATASETS}},
                 "alerts": {
                     "filter": _ALERT_CLAUSE,
-                    "aggs": {
-                        "by_rule": {
-                            "terms": {"field": "rule.name", "size": MAX_RULES},
-                            "aggs": {
-                                "first": {"min": {"field": "@timestamp"}},
-                                "last": {"max": {"field": "@timestamp"}},
-                            },
+                    "aggs": _name_aggs(
+                        {
+                            "first": {"min": {"field": "@timestamp"}},
+                            "last": {"max": {"field": "@timestamp"}},
                         }
-                    },
+                    ),
                 },
             },
         }
@@ -653,7 +716,7 @@ def _search(
                 "filter": [
                     clauses[str(n)],
                     _ALERT_CLAUSE,
-                    {"terms": {"rule.name": sorted(p.confirmed)}},
+                    _of_rules(p.confirmed),
                 ]
             }
         }
@@ -689,7 +752,7 @@ def _search(
                     }
                 },
                 "aggs": {
-                    "by_rule": {"terms": {"field": "rule.name", "size": MAX_RULES}},
+                    **_name_aggs(),
                     "last": {"max": {"field": "@timestamp"}},
                 },
             }
@@ -740,7 +803,7 @@ def _later(value: Any, after: datetime | None, *, asked: bool) -> LaterAlerts | 
         return LaterAlerts(after=after, known=False)
     names = {
         rule_name_key(str(item["key"]))
-        for item in _list(_mapping(held.get("by_rule")).get("buckets"))
+        for _field, item in _name_buckets(held)
         if isinstance(item.get("key"), str) and item.get("key") and _count(item.get("doc_count"))
     }
     alerts = _count(held.get("doc_count"))
@@ -769,12 +832,12 @@ def _parse(
         bucket = _mapping(by_pair.get(str(n)))
         alerts = _mapping(bucket.get("alerts"))
         rules: dict[str, _RuleAcc] = {}
-        for item in _list(_mapping(alerts.get("by_rule")).get("buckets")):
+        for name_field, item in _name_buckets(alerts):
             name, first = item.get("key"), _metric_time(item.get("first"))
             last = _metric_time(item.get("last")) or first
             if not isinstance(name, str) or not name or first is None or last is None:
                 continue
-            rules[name] = _RuleAcc(_count(item.get("doc_count")), first, last)
+            rules[name] = _RuleAcc(_count(item.get("doc_count")), first, last, name_field)
         confirmed = _mapping(by_confirmed.get(str(n)))
         held = _count(confirmed.get("doc_count"))
         for slot in _list(_mapping(confirmed.get("timeline")).get("buckets")):
@@ -895,13 +958,16 @@ class CloseScope:
     ``alerts`` and ``rules`` are None when the grid read failed: the count
     is unknown, never zero. ``capped`` is true when more than
     :data:`CLOSE_SCOPE_MAX` alert events wait. ``alert_ids`` holds the ids
-    of the alert events, at most :data:`CLOSE_SCOPE_MAX`.
+    of the alert events, at most :data:`CLOSE_SCOPE_MAX`. ``alert_times``
+    holds the ``@timestamp`` of each of them, so the acknowledge of each
+    searches a narrow range (soc_ai.tools.ack_alert).
     """
 
     alerts: int | None
     rules: int | None
     capped: bool = False
     alert_ids: tuple[str, ...] = ()
+    alert_times: Mapping[str, str] = field(default_factory=dict)
 
 
 def _dig(source: Mapping[str, Any], path: str) -> Any:
@@ -936,7 +1002,7 @@ def _scope_query(
             "bool": {
                 "filter": [
                     _between(p.source_addresses, p.target_addresses),
-                    {"terms": {"rule.name": sorted(p.confirmed)}},
+                    _of_rules(p.confirmed),
                 ]
             }
         }
@@ -991,7 +1057,13 @@ async def read_close_scope(
                 settings.events_index_pattern,
                 _scope_query(covered, *read_window(start, end, until)),
                 size=CLOSE_SCOPE_MAX + 1,
-                source=["rule.name", "event.acknowledged", "event.escalated"],
+                source=[
+                    "@timestamp",
+                    _RULE_FIELD,
+                    _NOTE_FIELD,
+                    "event.acknowledged",
+                    "event.escalated",
+                ],
                 sort=[{"@timestamp": {"order": "asc"}}],
                 require_complete=True,
             ),
@@ -1001,6 +1073,7 @@ async def read_close_scope(
         _LOGGER.warning(_SCOPE_LINE, exc_info=True)
         return CloseScope(alerts=None, rules=None)
     ids: list[str] = []
+    times: dict[str, str] = {}
     rules: set[str] = set()
     for hit in result.hits:
         source = hit.get("_source")
@@ -1011,12 +1084,21 @@ async def read_close_scope(
         if _dig(held, "event.acknowledged") is True or _dig(held, "event.escalated") is True:
             continue
         ids.append(doc_id)
-        name = _dig(held, "rule.name")
-        if isinstance(name, str) and name:
+        stamp = held.get("@timestamp")
+        if isinstance(stamp, str) and stamp:
+            times[doc_id] = stamp
+        name = _rule_of(held)
+        if name is not None:
             rules.add(rule_name_key(name))
     capped = len(result.hits) > CLOSE_SCOPE_MAX
     kept = tuple(ids[:CLOSE_SCOPE_MAX])
-    return CloseScope(alerts=len(kept), rules=len(rules), capped=capped, alert_ids=kept)
+    return CloseScope(
+        alerts=len(kept),
+        rules=len(rules),
+        capped=capped,
+        alert_ids=kept,
+        alert_times={doc_id: times[doc_id] for doc_id in kept if doc_id in times},
+    )
 
 
 # ── The activity after a close (G4) ────────────────────────────────────────
@@ -1072,7 +1154,13 @@ async def read_activity(
                 settings.events_index_pattern,
                 _scope_query(covered, after, until, after=True),
                 size=ACTIVITY_MAX,
-                source=["@timestamp", "rule.name", "event.acknowledged", "event.escalated"],
+                source=[
+                    "@timestamp",
+                    _RULE_FIELD,
+                    _NOTE_FIELD,
+                    "event.acknowledged",
+                    "event.escalated",
+                ],
                 sort=[{"@timestamp": {"order": "asc"}}],
                 require_complete=True,
             ),
@@ -1092,8 +1180,8 @@ async def read_activity(
         if at is None or at <= after or at > until:
             continue
         times.append(at)
-        name = _dig(held, "rule.name")
-        if isinstance(name, str) and name:
+        name = _rule_of(held)
+        if name is not None:
             rules.add(rule_name_key(name))
     return Activity(
         alerts=len(times),
@@ -1203,6 +1291,8 @@ def _events_of(data: Any) -> CampaignEvents:
                     first,
                     last,
                     verdict if verdict in VERDICTS else VERDICT_NOT_JUDGED,
+                    # A stored read of an earlier release holds no field.
+                    _NOTE_FIELD if rule.get("name_field") == _NOTE_FIELD else _RULE_FIELD,
                 )
             )
         records = item.get("records")

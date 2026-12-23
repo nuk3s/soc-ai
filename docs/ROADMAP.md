@@ -11,8 +11,9 @@ shipped, what the operator can turn on today, and what comes next.
 alert on a Security Onion grid. The agent calls tools to investigate the alert.
 The agent writes a verdict and attaches the evidence.
 
-Each verdict needs evidence, and each write waits for a click from the analyst.
-No data leaves the network. The console shipped in release 1.0, and the console
+Each verdict needs evidence, and the model has read-only tools.
+With a local model and each egress setting at its default, no alert data leaves the
+network. The console shipped in release 1.0, and the console
 runs all the time.
 
 **The 1.0.x releases added tools for daily work.** The Hunt Console took a
@@ -73,10 +74,10 @@ follow the same rule. soc-ai treats a false all-clear as worse than any visible
 error.
 
 **Release 1.2.9 was the first-run release.** The release covered the first 30
-minutes after an install. The installer asks how the operator reaches a model. A
-local endpoint stays the
-primary route. A cloud key gets redacted egress by default and a printed
-disclosure.
+minutes after an install. The installer asked how the operator reaches a model. A
+local endpoint was the primary route. A cloud key got redacted egress by default
+and a printed disclosure. The installer now offers no cloud route. The
+[safety model](SAFETY_MODEL.md#egress-redaction-for-a-cloud-model) states why.
 
 The doctor checks for the setup faults that used to take an afternoon to find.
 The faults are the audit write grant, a narrowed index pattern, and DNS and TLS inside the container. The
@@ -266,6 +267,11 @@ lead whose investigations one campaign holds waits on that campaign. Release
 1.6.1 also gives the console one design system. A decision leaves a receipt with
 an undo in its row, and a list returns to its place after Back.
 
+**Release 1.6.2 does more with one press.** The bulk bar takes many records at
+once, and a chat can propose a change as a card. The operator makes the change
+with one press. A threat feed hit now holds the automatic acknowledge, and two
+Escalate presses on one alert open one case.
+
 ## Options that ship off
 
 Many parts of soc-ai ship off. Each part is built and tested, and each part is
@@ -322,5 +328,7 @@ upgrade steps. The [1.5.1 release notes](releases/1.5.1.md) list the review
 fixes made after 1.5.0. The [1.5.2 release notes](releases/1.5.2.md) describe the two TLS
 paths. The [1.5.3 release notes](releases/1.5.3.md) describe the detection ladder. The
 [1.6.0 release notes](releases/1.6.0.md) describe the grid gaps and the operator workflow. The
-[1.6.1 release notes](releases/1.6.1.md) describe the console design system and the fixes. The [hunting guide](HUNTING.md) covers the pipeline. The
+[1.6.1 release notes](releases/1.6.1.md) describe the console design system and the fixes. The
+[1.6.2 release notes](releases/1.6.2.md) describe the bulk actions and the chat actions. The
+[hunting guide](HUNTING.md) covers the pipeline. The
 [changelog](project/changelog.md) holds the full version-by-version record.

@@ -29,9 +29,30 @@ from soc_ai.store import auth as auth_svc
 # the SANITIZE pass catches them; never real deployment values.
 _IP = "10.61.72.83"
 _HOST = "dc01.corp.lan"
-# Forms that SURVIVE sanitize (it has no NetBIOS/credential rule) but that the
-# independent residue sweep flags — the exact gap the fail-closed sweep closes.
+# Forms the independent residue sweep flags. The analyst guard had no NetBIOS
+# or credential rule when these tests were written, so they survived sanitize.
+# Since finding P1 of review 3 the guard runs the Oracle's field-aware pass and
+# replaces them (see test_residue_only_forms_are_now_replaced). The fail-closed
+# tests below therefore simulate a sanitize miss with ``_sanitize_misses``: the
+# sweep exists to catch a bug in the sanitize pass, and that is what they prove.
 _RESIDUE_ONLY = "user=jdoe on DESKTOP-AB12"
+
+
+def _sanitize_misses() -> Any:
+    """Patch the guard's field-aware pass to return its input unchanged."""
+    return patch.object(EgressGuard, "_case", lambda _self, case: case)
+
+
+def test_residue_only_forms_are_now_replaced() -> None:
+    """The forms above no longer reach the sweep: the guard replaces them."""
+    guard = EgressGuard(extra_hosts=(), extra_suffixes=())
+    out = guard.sanitize_text(f"check the logons {_RESIDUE_ONLY}")
+    assert "jdoe" not in out
+    assert "DESKTOP-AB12" not in out
+    assert guard.residue(out) == []
+    with _sanitize_misses():
+        missed = EgressGuard(extra_hosts=(), extra_suffixes=())
+        assert missed.residue(missed.sanitize_text(_RESIDUE_ONLY))
 
 
 def test_audit_harness_gives_distinct_analyst_and_admin_sessions(
@@ -155,6 +176,7 @@ def test_hunt_prompt_residue_fails_closed_before_the_model(
     with (
         patch.object(hunt_runner, "build_investigator_model", MagicMock()),
         patch.object(hunt_runner, "build_hunt_agent", MagicMock()),
+        _sanitize_misses(),
         pytest.raises(EgressResidueError),
     ):
         asyncio.run(
@@ -185,10 +207,9 @@ def test_hunt_earlier_block_residue_is_dropped_and_the_hunt_still_runs(
 
     # The second value names the parts that were dropped. A block with one
     # part reads "block".
-    assert asyncio.run(hunt_runner._vetted_earlier(_hunt_ctx(settings_kratos), block)) == (
-        None,
-        ["block"],
-    )
+    with _sanitize_misses():
+        vetted = asyncio.run(hunt_runner._vetted_earlier(_hunt_ctx(settings_kratos), block))
+    assert vetted == (None, ["block"])
 
     captured: list[dict[str, Any]] = []
     real_build = hunt_runner._build_hunt_run
@@ -213,6 +234,7 @@ def test_hunt_earlier_block_residue_is_dropped_and_the_hunt_still_runs(
                 "soc_ai.agent.toolset.query_events_oql",
                 AsyncMock(return_value=EsSearchResult(total=0, took_ms=1)),
             ),
+            _sanitize_misses(),
         ):
             async for ev in hunt_runner.run_hunt(
                 _hunt_ctx(settings_kratos), objective="hunt for new external beacons", earlier=block
@@ -338,9 +360,10 @@ def test_chat_turn_residue_fails_closed_before_the_model(
 
     prompts_run: list[str] = []
     sys_prompts: list[str] = []
-    finish = _run_chat_turn_with(
-        settings_kratos, f"was the logon {_RESIDUE_ONLY} expected?", prompts_run, sys_prompts
-    )
+    with _sanitize_misses():
+        finish = _run_chat_turn_with(
+            settings_kratos, f"was the logon {_RESIDUE_ONLY} expected?", prompts_run, sys_prompts
+        )
 
     assert prompts_run == [], "the model was called despite residual identifiers"
     assert finish.calls, "the pending row was never resolved"
@@ -963,7 +986,7 @@ def test_rag_gateway_residue_fails_closed_without_egress(
     )
 
     captured: list[str] = []
-    with _patched_rag_gateway(captured), pytest.raises(EgressResidueError):
+    with _patched_rag_gateway(captured), _sanitize_misses(), pytest.raises(EgressResidueError):
         asyncio.run(
             rag_svc.embed_texts([f"escalate when {_RESIDUE_ONLY} appears"], settings=settings)
         )
@@ -1427,7 +1450,7 @@ def test_ack_events_refuses_a_promoted_finding_anchor(
     )
 
     with patch(
-        "soc_ai.api.webui.routes_alert_actions.execute_write_tool",
+        "soc_ai.tools.write_exec.execute_write_tool",
         new=AsyncMock(return_value=({}, None)),
     ) as write_spy:
         resp = analyst.post("/api/v1/alerts/ack-events", json={"es_ids": [anchor]}, headers=_ORIGIN)
@@ -1446,7 +1469,7 @@ def test_ack_events_still_acks_ordinary_alerts(
     ordinary = "ordinary-alert-000001"
 
     with patch(
-        "soc_ai.api.webui.routes_alert_actions.execute_write_tool",
+        "soc_ai.tools.write_exec.execute_write_tool",
         new=AsyncMock(return_value=({}, None)),
     ) as write_spy:
         resp = analyst.post(

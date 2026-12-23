@@ -12,7 +12,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 }));
 
 import { getThreats, type ThreatCampaign, type ThreatList, type ThreatRow } from '../lib/api';
-import { utcWindow } from '../lib/timeRange';
+import { utcWindow, withLocalTime } from '../lib/timeRange';
 import { forbiddenWords } from '../test/analystWords';
 import { THREAT_CAMPAIGN } from '../test/campaign';
 import {
@@ -525,7 +525,7 @@ describe('ConfirmedThreats campaigns', () => {
       ]),
     );
     expect(screen.getByTestId('campaign-state').getAttribute('title')).toBe(
-      'The authorization of this campaign expired 2026-11-01 09:00 UTC. A later event keeps normal handling.',
+      withLocalTime('The authorization of this campaign expired 2026-11-01 09:00 UTC. A later event keeps normal handling.'),
     );
   });
 

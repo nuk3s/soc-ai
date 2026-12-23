@@ -38,12 +38,13 @@ export function EgressPolicyPanel({
           {error && <ErrorState error={error} />}
           {data && (
             <>
-              <div className="mb-3 text-body leading-[1.55] text-dim">
-                The table lists every path that can send data out of this network. Each row gives
-                the enable state and the redaction. Each row counts the calls of the last 7 days
-                from the audit trail. A count of <span className="font-mono">—</span> has two
-                causes. The destination has no audit type of its own. The audit index did not
-                answer.
+              <div data-testid="egress-intro" className="mb-3 text-body leading-[1.55] text-dim">
+                The table lists {data.destinations.length} paths that can send data out of this
+                network. Each row gives the enable state and the redaction. Each row counts the
+                calls of the last 7 days from the audit trail. A count with no number has one
+                of two causes. The destination has no audit type of its own, or the audit index did
+                not answer. The table has no row for the quality eval and the feed refresh of the
+                blocklists. The safety model in the docs lists each path.
               </div>
 
               {data.zero_egress ? (
@@ -52,8 +53,11 @@ export function EgressPolicyPanel({
                     <ShieldCheck size={15} />
                   </span>
                   <span>
-                    <strong>Zero egress.</strong> Every destination below is off. No data leaves
-                    this network.
+                    <strong>Zero egress.</strong> Each optional destination below is off. The
+                    investigation model gets each investigation at the gateway{' '}
+                    <span className="font-mono">{data.gateway_host ?? 'unset'}</span>, a host on
+                    this network. Data leaves the network only if that gateway routes the model to
+                    a cloud provider.
                   </span>
                 </div>
               ) : (
@@ -65,6 +69,14 @@ export function EgressPolicyPanel({
                     </strong>{' '}
                     egress destinations are on. Data can leave this network. Review each
                     destination that is on.
+                    {data.gateway_local === false && (
+                      <>
+                        {' '}
+                        The gateway{' '}
+                        <span className="font-mono">{data.gateway_host ?? 'unset'}</span> is
+                        outside this network, so each investigation leaves the network.
+                      </>
+                    )}
                   </span>
                 </div>
               )}

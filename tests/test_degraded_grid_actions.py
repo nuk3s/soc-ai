@@ -198,7 +198,7 @@ def test_ack_group_acknowledges_nothing_when_the_event_fetch_fails(client: TestC
     """
     writes = AsyncMock(return_value=(None, None))
     with (
-        patch("soc_ai.api.webui.routes_alert_actions.execute_write_tool", writes),
+        patch("soc_ai.tools.write_exec.execute_write_tool", writes),
         _grid_down("connection_refused"),
     ):
         resp = client.post("/api/v1/alerts/ack-group", json={"rule_name": _RULE})
@@ -227,7 +227,7 @@ def test_ack_group_write_spy_fires_on_a_healthy_grid(client: TestClient) -> None
     ]
     writes = AsyncMock(return_value=(None, None))
     with (
-        patch("soc_ai.api.webui.routes_alert_actions.execute_write_tool", writes),
+        patch("soc_ai.tools.write_exec.execute_write_tool", writes),
         patch(
             "soc_ai.webui.alerts_query.fetch_group_events",
             AsyncMock(return_value=events),

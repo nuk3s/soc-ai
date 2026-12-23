@@ -305,9 +305,10 @@ def test_the_read_writes_nothing_and_the_queue_read_takes_no_what_if(client: Tes
     # The functions of the real queue read hold no argument that takes an
     # action as dismissed. ``rows`` only leaves out the list rows (Y2), and
     # ``handled_marks`` only leaves out a mark of "Mark as handled" (owner
-    # decision 2026-11-23).
+    # decision 2026-11-23). ``archived`` only reads the archived runs for the
+    # Archived view of Needs you (migration 0080).
     for read, names in (
-        (routes_meta.needs_you_runs, {"db", "since", "until", "state", "clock"}),
+        (routes_meta.needs_you_runs, {"db", "since", "until", "state", "clock", "archived"}),
         (routes_meta.waiting_of, {"db", "runs", "state"}),
         (
             routes_meta.action_reads,

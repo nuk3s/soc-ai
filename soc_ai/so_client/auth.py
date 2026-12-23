@@ -18,6 +18,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, runtime_checkable
 
@@ -25,7 +28,7 @@ import httpx
 
 from soc_ai.config import Settings
 from soc_ai.demo.guard import assert_loopback_only
-from soc_ai.errors import SoAuthError
+from soc_ai.errors import SoAuthError, SoWriteRefusedError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -34,6 +37,58 @@ _LOGGER = logging.getLogger(__name__)
 # path never catches it. Refresh proactively well under that deadline —
 # SO's own web UI re-fetches its srv-token roughly every 60s.
 _SRV_TOKEN_TTL_S = 240.0
+
+# A write that goes out inside :func:`no_retry_after_400` takes no retry after
+# the generic 400. The wide fallback of ``ack_alert`` comes right after a
+# narrow write whose retry got a new srv-token, so its 400 is a real answer.
+# The retry sent each wide 400 twice: two searches of 365 days for one
+# acknowledge (Fable review of round 2, lane 2). A context variable keeps the
+# signature of ``request`` the same for each auth client.
+_NO_400_RETRY: ContextVar[bool] = ContextVar("so_no_400_retry", default=False)
+
+
+@contextmanager
+def no_retry_after_400() -> Iterator[None]:
+    """The writes inside the block take no retry after the generic 400 of Security Onion."""
+    token = _NO_400_RETRY.set(True)
+    try:
+        yield
+    finally:
+        _NO_400_RETRY.reset(token)
+
+
+# A write that goes out inside :func:`sent_once` leaves soc-ai at most one time.
+# A case create is not idempotent: Security Onion can store the case and then
+# answer the generic 400, and the retry opened a second case (audit
+# 2026-12-22, S-escalate-4).
+_SENT_ONCE: ContextVar[bool] = ContextVar("so_sent_once", default=False)
+
+# The age of the srv-token that such a write accepts. No retry follows it, so a
+# fresh token is what keeps an expired token out of its answer.
+_SENT_ONCE_TOKEN_TTL_S = 60.0
+
+# The start of the generic answer of Security Onion to a failed request.
+GENERIC_400_TEXT = "The request could not be processed"
+
+
+@contextmanager
+def sent_once() -> Iterator[None]:
+    """The writes inside the block are not idempotent: no retry after the generic 400.
+
+    The retry after a 401 stays. Security Onion answers it before the handler
+    of the request, so the first request did nothing.
+    """
+    token = _SENT_ONCE.set(True)
+    try:
+        yield
+    finally:
+        _SENT_ONCE.reset(token)
+
+
+def is_generic_400(resp: httpx.Response) -> bool:
+    """Whether ``resp`` is the generic 400 of Security Onion, which names no cause."""
+    return resp.status_code == httpx.codes.BAD_REQUEST and resp.text.startswith(GENERIC_400_TEXT)
+
 
 # The cookie the Kratos browser flow sets. The httpx cookie jar holds it and
 # sends it on every later request to the grid.
@@ -611,8 +666,10 @@ class KratosAuth:
                 # Proactive refresh: SO expires the srv-token after 600s and
                 # signals it with a 400 (not 401), so refresh on age here
                 # rather than waiting for a failure the 401 path can't see.
+                once = _SENT_ONCE.get()
+                ttl = _SENT_ONCE_TOKEN_TTL_S if once else _SRV_TOKEN_TTL_S
                 if self._logged_in and (
-                    not self._srv_token or time.monotonic() - self._srv_token_at > _SRV_TOKEN_TTL_S
+                    not self._srv_token or time.monotonic() - self._srv_token_at > ttl
                 ):
                     await self._refresh_srv_token()
                 resp = await self._send(method, url, headers=caller_headers, **kwargs)
@@ -620,10 +677,13 @@ class KratosAuth:
                 # a generic 400 "The request could not be processed". Refresh
                 # and retry ONCE — SO writes like ack are idempotent, so the
                 # retry is harmless even if the 400 was a benign zero-match /
-                # already-acknowledged response.
-                if resp.status_code == httpx.codes.BAD_REQUEST and resp.text.startswith(
-                    "The request could not be processed"
-                ):
+                # already-acknowledged response. A case create is not
+                # idempotent (:func:`sent_once`). It drops the token, so the
+                # next write gets a new one.
+                if is_generic_400(resp) and once:
+                    self._srv_token_at = float("-inf")
+                    return resp
+                if is_generic_400(resp) and not _NO_400_RETRY.get():
                     _LOGGER.info(
                         "SO write %s %s returned 400 (possible expired srv-token); "
                         "refreshing srv-token and retrying once",
@@ -720,6 +780,35 @@ class ConnectAuth:
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+
+# The HTTP methods that change nothing in Security Onion.
+_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+class ReadOnlyAuth:
+    """An SO client that refuses each write before any request goes out.
+
+    The eval contexts hold one (``soc_ai.eval.harness``,
+    ``soc_ai.eval.journey_runner``). An eval investigates real alerts and has
+    no audit logger, so no write of it can be recorded. A setting decides
+    whether the automatic acknowledge runs. This client does not read the
+    settings, so no later setting and no later write tool opens the path.
+
+    ``execute_write_tool`` refuses this client by type before it calls a tool.
+    The check here holds a write tool that something calls directly.
+    """
+
+    def __init__(self, inner: SoAuthClient) -> None:
+        self._inner = inner
+
+    async def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        if method.upper() not in _READ_METHODS:
+            raise SoWriteRefusedError(method, url)
+        return await self._inner.request(method, url, **kwargs)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
 
 
 def make_auth(settings: Settings) -> SoAuthClient:

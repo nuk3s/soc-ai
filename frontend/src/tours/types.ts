@@ -29,9 +29,8 @@ export interface TourStep {
 export interface Tour {
   /** Stable id, the key of the stored "seen" map. Lowercase and hyphens. */
   id: string;
-  /** Bump only when the tour changes in a way a returning operator needs to
-   *  see. A tour starts again on a first visit when the stored version is
-   *  lower than this one. */
+  /** The version that the `seen` map records at the end of the tour. No tour
+   *  starts by itself, so a higher version starts nothing. */
   version: number;
   /** The page name, for the "?" menu and the card. */
   name: string;
@@ -47,8 +46,9 @@ export interface Tour {
   steps: TourStep[];
 }
 
-/** What the store keeps per user: the global opt-out and, per tour id, the
- *  version the operator saw. The server and localStorage hold the same shape. */
+/** What the store keeps per user: the opt-out and, per tour id, the version the
+ *  operator saw. Both keep the first-visit card away. The server and
+ *  localStorage hold the same shape. */
 export interface ToursState {
   off: boolean;
   seen: Record<string, number>;

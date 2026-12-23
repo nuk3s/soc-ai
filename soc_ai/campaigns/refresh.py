@@ -96,12 +96,17 @@ def _listen() -> Iterator[asyncio.Event]:
             _LISTENER = None
 
 
+def _is_demo(app: Any) -> bool:
+    settings = getattr(getattr(app, "state", None), "settings", None)
+    return getattr(settings, "soc_ai_demo", False) is True
+
+
 async def _refresh_counts(app: Any, service: Any) -> None:
     """Read the grid for the campaigns whose stored alert count is behind (SD5).
 
     A rebuild that adds an investigation changes the pairs of a campaign,
-    and every surface reads the stored count. The demo has no grid, and an
-    app with no grid client or settings reads nothing. The step has a time
+    and every surface reads the stored count. An app with no grid client or
+    settings reads nothing. The step has a time
     budget, so a grid that does not answer holds the next rebuild back by at
     most :data:`soc_ai.campaigns.service.EVENTS_REFRESH_BUDGET_S`.
 
@@ -110,16 +115,29 @@ async def _refresh_counts(app: Any, service: Any) -> None:
     the reads of the counts share the one limit of reads of a wake. The end
     check of each ended campaign (E2, :func:`soc_ai.campaigns.service.check_end`)
     comes last, inside the same limit.
+
+    The demo reads the counts of its bundled mock grid once, after the first
+    rebuild that made a campaign. The mock can start after the first wake, so
+    each wake reads again until every active campaign holds a count. The demo
+    opens no closed campaign again and runs no end check, because its story
+    decides which campaign is open.
     """
     state = getattr(app, "state", None)
     elastic = getattr(state, "elastic", None)
     settings = getattr(state, "settings", None)
-    if elastic is None or settings is None or getattr(settings, "soc_ai_demo", False):
+    if elastic is None or settings is None:
+        return
+    demo = _is_demo(app)
+    if demo and getattr(state, "demo_campaign_counts_read", False):
         return
     try:
         async with asyncio.timeout(service.EVENTS_REFRESH_BUDGET_S):
             async with app.state.db_sessionmaker() as db:
                 at = _naive_now()
+                if demo:
+                    await service.refresh_behind(db, elastic, settings, now=at, end_checks=False)
+                    app.state.demo_campaign_counts_read = not await service.counts_unread(db)
+                    return
                 asked = await service.reopen_on_activity(db, elastic, settings, now=at)
                 await service.refresh_behind(
                     db,
@@ -149,6 +167,10 @@ async def refresh_loop(app: Any, *, idle_s: float = IDLE_S, join_s: float = JOIN
     )
 
     with _listen() as event:
+        if _is_demo(app):
+            # The demo seeds its campaigns at startup, and no request names
+            # them. The first wake then reads their alert counts.
+            event.set()
         while True:
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout(idle_s):

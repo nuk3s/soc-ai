@@ -516,6 +516,12 @@ BACKTEST_PEER = "198.51.100.77"
 # The outside host of the remote tools in the lead hunts of the study states
 # (scripts/demo/story_states.py).
 REMOTE_TOOL_HOST = "198.51.100.61"
+# The cloud host of an appliance that ws-mkt-01 looked up next to the IP
+# lookup. It replaces the address of the recorded vendor (review 3, T2).
+APPLIANCE_CLOUD = "203.0.113.180"
+# The outside peers in the host profile of the Bonjour investigation. They
+# replace the vendor addresses that the recorded device used.
+VENDOR_PEERS = tuple(f"192.0.2.{n}" for n in range(11, 20))
 
 # MAC addresses come from the RFC 7042 documentation block.
 DOC_MAC = "00:00:5e:00:53:{:02x}"
@@ -537,7 +543,7 @@ def story_addresses() -> set[str]:
     out = {m.ip for m in MACHINES}
     out.update(IP_LABELS.values())
     out.update({FIRMWARE_CDN, PYPI_MIRROR, CLOUD_SYNC, BACKUP_PROVIDER, BACKTEST_PEER})
-    out.add(REMOTE_TOOL_HOST)
+    out.update({REMOTE_TOOL_HOST, APPLIANCE_CLOUD, *VENDOR_PEERS})
     out.update(mac for m in MACHINES if (mac := mac_of(m)))
     return out
 

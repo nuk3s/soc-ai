@@ -1,6 +1,7 @@
 import { Radar } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { HUNT_ANSWER_TITLE, huntAnswerAlarm, huntAnswerSentence, type HuntFindingFacts } from '../../lib/campaignWords';
+import { TimeText } from '../TimeText';
 
 /** The tone of an answer. An outcome alone: new activity is an alarm, the
  *  other two are calm. An answer with the facts of its finding is an alarm
@@ -47,7 +48,7 @@ export function HuntAnswerLine({
       <Radar size={14} aria-hidden className="mt-px flex-none" style={{ color: tone }} />
       <span className="min-w-0 break-words">
         <span className={alarm ? 'font-semibold text-text' : undefined}>
-          {huntAnswerSentence(subject, answer)}
+          <TimeText text={huntAnswerSentence(subject, answer)} />
         </span>{' '}
         {later && (
           <>

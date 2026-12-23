@@ -152,6 +152,7 @@ async def test_zeek_pivot_asks_for_the_file_log_under_both_dataset_names(
 _TABLE_DATASETS: tuple[tuple[str, str], ...] = (
     ("DNS_QUERY", "zeek.dns"),
     ("DNS_RESOLVED_IP", "zeek.dns"),
+    ("DNS_ANSWERS", "zeek.dns"),
     ("DNS_REGISTERED_DOMAIN", "zeek.dns"),
     ("DNS_TOP_LEVEL_DOMAIN", "zeek.dns"),
     ("DNS_RCODE", "zeek.dns"),
@@ -181,6 +182,7 @@ _TABLE_DATASETS: tuple[tuple[str, str], ...] = (
     ("HTTP_USER_AGENT", "zeek.http"),
     ("FILE_MIME", "zeek.file"),
     ("FILE_MD5", "zeek.file"),
+    ("FILE_SHA1", "zeek.file"),
     ("FILE_SIZE", "zeek.file"),
     ("FILE_NAME", "zeek.file"),
     ("KERBEROS_CIPHER", "zeek.kerberos"),

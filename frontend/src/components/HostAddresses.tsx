@@ -29,6 +29,7 @@ import type { MachineAddress, MachineContainer, MachineDetail } from '../lib/typ
 import { useAsync } from '../lib/useAsync';
 import { Panel, PanelHeader } from './Panel';
 import { Spinner } from './States';
+import { SidewaysScroll } from './ui/SidewaysScroll';
 
 /** The facts the sweep holds about one address, read-only. A declaration on
  *  this address is made on its own record page. */
@@ -71,7 +72,9 @@ function AddressFacts({
                 : 'The sweep has confirmed no fact for this address yet.'}
             </div>
           ) : (
-            <dl className="grid grid-cols-[140px_1fr] gap-x-3 gap-y-1 text-meta">
+            // On a phone the label is above the value. The two columns left
+            // the value 144 px at 360 px, and the panel cut its source phrase.
+            <dl className="grid grid-cols-1 gap-x-3 text-meta sm:grid-cols-[140px_minmax(0,1fr)] sm:gap-y-1">
               {partitionFields(d.fields).known.map((f) => {
                 const phrase = provenancePhrase(f);
                 return (
@@ -87,16 +90,17 @@ function AddressFacts({
                     <dt className="text-meta text-dim">
                       {fieldLabel(f.field)}
                     </dt>
-                    <dd className="min-w-0 text-text-2">
+                    <dd className="min-w-0 text-text-2 [overflow-wrap:anywhere] max-sm:pb-1.5">
                       {/* Mono is for data. A note and a role are words, so
                           they read in sans (walk 3, objects-x14). */}
                       <span
                         data-testid={`address-fact-${f.field}`}
-                        className={PROSE_FIELDS.has(f.field) ? 'break-words' : 'font-mono'}
+                        className={cn('mr-1', !PROSE_FIELDS.has(f.field) && 'font-mono')}
                       >
                         {valueText(f.field, f.value, f.value_json) ?? ''}
-                      </span>
-                      {phrase && <span className="ml-2 text-micro text-faint">{phrase}</span>}
+                      </span>{' '}
+                      {/* The space lets the line break before the phrase. */}
+                      {phrase && <span className="inline-block text-micro text-faint">{phrase}</span>}
                     </dd>
                   </div>
                 );
@@ -184,8 +188,12 @@ function AddressRow({
       </tr>
       {open && (
         <tr className="border-b border-border-faint bg-surface-2/50">
-          <td colSpan={6}>
-            <AddressFacts ip={a.ip} primary={a.primary} focusField={focused ? focusField : null} />
+          <td colSpan={6} className="p-0">
+            {/* The facts keep the width and the place of the scroll box, so a
+                press on Facts at the right end shows them whole. */}
+            <div className="sticky left-0 max-w-[100cqw]">
+              <AddressFacts ip={a.ip} primary={a.primary} focusField={focused ? focusField : null} />
+            </div>
           </td>
         </tr>
       )}
@@ -219,7 +227,7 @@ export interface HostAddressesProps {
   /** The field the URL names (`?field=`), highlighted in the focused facts. */
   focusField: string | null;
   /** The days of events each sweep counts. The Events columns say it in
-   *  their header, because the 24h and 7d buttons do not change them. */
+   *  their header, because the time filter does not change them. */
   windowDays?: number | null;
   /** The time of the sweep of the primary address. An old sweep names its
    *  date in the Events header. */
@@ -285,42 +293,44 @@ export function HostAddresses({
             The link named {focusAddress}. This machine does not hold that address now.
           </div>
         )}
-        <table className="w-full text-body">
-          <thead className="label-caps border-b border-border bg-surface-2">
-            <tr>
-              <th scope="col" className="px-4 py-2 text-left font-semibold">
-                Address
-              </th>
-              <th scope="col" className="px-2.5 py-2 text-left font-semibold">
-                Type
-              </th>
-              <th scope="col" className="px-2.5 py-2 text-right font-semibold">
-                First seen
-              </th>
-              <th scope="col" className="px-2.5 py-2 text-right font-semibold">
-                Last seen
-              </th>
-              <th scope="col" className="px-2.5 py-2 text-right font-semibold">
-                {eventsHeader}
-              </th>
-              <th scope="col" className="px-4 py-2 text-right font-semibold">
-                <span className="sr-only">Facts</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {addresses.map((a) => (
-              <AddressRow
-                key={a.ip}
-                a={a}
-                open={open.has(a.ip)}
-                focused={a.ip === focusAddress}
-                onToggle={() => toggle(a.ip)}
-                focusField={focusField}
-              />
-            ))}
-          </tbody>
-        </table>
+        <SidewaysScroll label="Addresses" testId="host-addresses-scroll">
+          <table className="w-full text-body">
+            <thead className="label-caps border-b border-border bg-surface-2">
+              <tr>
+                <th scope="col" className="px-4 py-2 text-left font-semibold">
+                  Address
+                </th>
+                <th scope="col" className="px-2.5 py-2 text-left font-semibold">
+                  Type
+                </th>
+                <th scope="col" className="px-2.5 py-2 text-right font-semibold">
+                  First seen
+                </th>
+                <th scope="col" className="px-2.5 py-2 text-right font-semibold">
+                  Last seen
+                </th>
+                <th scope="col" className="px-2.5 py-2 text-right font-semibold">
+                  {eventsHeader}
+                </th>
+                <th scope="col" className="px-4 py-2 text-right font-semibold">
+                  <span className="sr-only">Facts</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {addresses.map((a) => (
+                <AddressRow
+                  key={a.ip}
+                  a={a}
+                  open={open.has(a.ip)}
+                  focused={a.ip === focusAddress}
+                  onToggle={() => toggle(a.ip)}
+                  focusField={focusField}
+                />
+              ))}
+            </tbody>
+          </table>
+        </SidewaysScroll>
         {containers.length > 0 && (
           <details data-testid="host-containers" className="border-t border-border">
             <summary className="cursor-pointer px-4 py-2.5 text-body font-semibold text-text-2 hover:text-text">
@@ -330,29 +340,31 @@ export function HostAddresses({
               A container address is in a bridge network that this machine owns. Only the
               endpoint sensor of this machine sees it.
             </div>
-            <table className="w-full text-body">
-              <thead className="label-caps border-b border-border-faint">
-                <tr>
-                  <th scope="col" className="px-4 py-1.5 text-left font-semibold">
-                    Address
-                  </th>
-                  <th scope="col" className="px-2.5 py-1.5 text-right font-semibold">
-                    First seen
-                  </th>
-                  <th scope="col" className="px-2.5 py-1.5 text-right font-semibold">
-                    Last seen
-                  </th>
-                  <th scope="col" className="px-4 py-1.5 text-right font-semibold">
-                    {eventsHeader}
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {containers.map((c) => (
-                  <ContainerRow key={c.ip} c={c} />
-                ))}
-              </tbody>
-            </table>
+            <SidewaysScroll label="Containers" testId="host-containers-scroll">
+              <table className="w-full text-body">
+                <thead className="label-caps border-b border-border-faint">
+                  <tr>
+                    <th scope="col" className="px-4 py-1.5 text-left font-semibold">
+                      Address
+                    </th>
+                    <th scope="col" className="px-2.5 py-1.5 text-right font-semibold">
+                      First seen
+                    </th>
+                    <th scope="col" className="px-2.5 py-1.5 text-right font-semibold">
+                      Last seen
+                    </th>
+                    <th scope="col" className="px-4 py-1.5 text-right font-semibold">
+                      {eventsHeader}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {containers.map((c) => (
+                    <ContainerRow key={c.ip} c={c} />
+                  ))}
+                </tbody>
+              </table>
+            </SidewaysScroll>
           </details>
         )}
       </Panel>

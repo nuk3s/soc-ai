@@ -178,12 +178,28 @@ class EnrichmentContext:
 
     The orchestrator constructs ONE EnrichmentContext per process at
     startup and reuses it across alerts. Keeps the t_enrich_* tools
-    ignorant of the file-loading mechanics.
+    ignorant of the file-loading mechanics. The app replaces the whole
+    object when the threat feeds change (soc_ai.enrichment.feed_reload),
+    so a holder never sees a half-built set.
     """
 
     blocklist: BlocklistDB
     maxmind: MaxmindReader
     cloud: CloudPrefixDB
+
+
+def load_blocklist(settings: Settings) -> BlocklistDB:
+    """Load the threat feeds that ``settings`` names from their data dir.
+
+    The start and the reload of :mod:`soc_ai.enrichment.feed_reload` both
+    call this, so a reload reads the same files with the same settings.
+    It reads local files only.
+    """
+    return BlocklistDB.from_dir(
+        settings.blocklist_data_dir,
+        sources=settings.blocklist_sources,
+        spamhaus_license_acknowledged=settings.spamhaus_license_acknowledged,
+    )
 
 
 def build_local_enrichment_context(settings: Settings) -> EnrichmentContext:
@@ -195,11 +211,7 @@ def build_local_enrichment_context(settings: Settings) -> EnrichmentContext:
     synth-first pipeline, and the MCP server so every entry point gets the same
     local enrichment sources.
     """
-    blocklist = BlocklistDB.from_dir(
-        settings.blocklist_data_dir,
-        sources=settings.blocklist_sources,
-        spamhaus_license_acknowledged=settings.spamhaus_license_acknowledged,
-    )
+    blocklist = load_blocklist(settings)
     # One high-signal warning when NOTHING loaded — the Docker deploy seeds the
     # blocklist volume with a manual `soc-ai blocklists refresh`, and if that step
     # is skipped the agent silently loses the local-threat-intel signal (every IOC
@@ -216,6 +228,14 @@ def build_local_enrichment_context(settings: Settings) -> EnrichmentContext:
     maxmind = MaxmindReader.from_dir(settings.maxmind_data_dir)
     cloud = CloudPrefixDB.from_dir(settings.cloud_prefix_data_dir)
     return EnrichmentContext(blocklist=blocklist, maxmind=maxmind, cloud=cloud)
+
+
+class MispLookupError(Exception):
+    """MISP gave no answer about an indicator.
+
+    The message names the cause and no URL, because the ``errors`` of an
+    enrichment reach the prompt and the stored record.
+    """
 
 
 class MispClient:
@@ -261,8 +281,12 @@ class MispClient:
     ) -> list[dict[str, Any]]:
         """POST /attributes/restSearch and return the ``Attribute`` array.
 
-        Returns ``[]`` on transport / HTTP / decode failures - enrichment is
-        a soft dependency, never a triage blocker.
+        ``[]`` means that MISP answered and holds no such attribute. Raises
+        :class:`MispLookupError` on a transport, HTTP or decode failure and on
+        a body with no ``Attribute`` list. Each ``enrich_*`` caller catches it
+        and records ``misp lookup failed``, so a failure blocks no triage and
+        holds the unattended acknowledge. An empty list for a failure read as
+        a clean answer there.
         """
         body: dict[str, Any] = {"value": value, "returnFormat": "json"}
         if ioc_type:
@@ -273,10 +297,18 @@ class MispClient:
             payload = resp.json()
         except (httpx.HTTPError, ValueError) as e:
             _LOGGER.warning("MISP lookup failed for %s: %s", value, e)
-            return []
-        response = payload.get("response", {})
-        attribute = response.get("Attribute", [])
-        return list(attribute) if isinstance(attribute, list) else []
+            cause = (
+                f"HTTP {e.response.status_code}"
+                if isinstance(e, httpx.HTTPStatusError)
+                else type(e).__name__
+            )
+            raise MispLookupError(cause) from e
+        response = payload.get("response") if isinstance(payload, dict) else None
+        attribute = response.get("Attribute") if isinstance(response, dict) else None
+        if not isinstance(attribute, list):
+            _LOGGER.warning("MISP lookup failed for %s: the answer has no Attribute list", value)
+            raise MispLookupError("the answer has no Attribute list")
+        return list(attribute)
 
     async def aclose(self) -> None:
         await self._client.aclose()

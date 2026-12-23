@@ -425,6 +425,19 @@ from soc_ai.api.webui.routes_rule_decisions import (  # noqa: F401 - registers t
 )
 
 # isort: split
+# The bulk verbs (soc_ai.webui.bulk_verbs). After the routes of each item
+# type, because the handlers of the types read their stores and route helpers.
+from soc_ai.api.webui.routes_bulk import (  # noqa: F401 - registers the /bulk routes
+    BulkPressOut,
+    BulkPreviewOut,
+)
+
+# isort: split
+# The card routes of the chat actions (soc_ai.webui.chat_actions). After the
+# bulk routes: the press of a bulk card replays POST /bulk/execute.
+from soc_ai.api.webui import routes_chat_actions  # noqa: F401 - registers the card routes
+
+# isort: split
 from soc_ai.api.webui.routes_quality import (
     QualityEvalStatusOut,
     QualityPointOut,

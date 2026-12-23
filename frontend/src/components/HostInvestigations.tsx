@@ -10,7 +10,7 @@ import { partPhrases, partTone } from '../lib/truePositiveParts';
 import type { InvestigationRow, TruePositiveParts } from '../lib/types';
 import { useAsync } from '../lib/useAsync';
 import { PipelineErrorChip, VerdictPill } from './Badges';
-import { windowNote } from './HostKpis';
+import type { HostWindow } from '../lib/hostWindow';
 import { Panel, PanelHeader } from './Panel';
 import { LoadingState } from './States';
 
@@ -64,12 +64,15 @@ export function worstFirst(newest: InvestigationRow[], truePositives: Investigat
 export function investigationsHref(
   entityKey: string,
   label?: string | null,
-  range: 'all' | '24h' | '7d' = 'all',
+  range: 'all' | '24h' | '7d' | HostWindow = 'all',
 ): string {
   const p = new URLSearchParams();
   p.set('entity', entityKey);
   if (label?.trim()) p.set('entity_label', label.trim());
-  p.set('range', range);
+  // The window of the page: a preset, or the two bounds of a custom window
+  // (lane D2).
+  if (typeof range === 'string') p.set('range', range);
+  else for (const [k, v] of Object.entries(range.params)) p.set(k, v);
   return `/investigations?${p.toString()}`;
 }
 
@@ -143,18 +146,20 @@ export function TruePositiveSplit({ total, parts }: { total: number; parts: True
 /** The read behind the block, for the block and the hero line. Each answer
  *  carries the key it answers for: useAsync keeps the last answer while the
  *  next one loads. */
-export function useHostInvestigations(entityKey: string, range?: '24h' | '7d') {
+export function useHostInvestigations(entityKey: string, win?: HostWindow) {
   return useAsync(
     async () => {
       if (!entityKey) return null;
       // The page window bounds the time of the event, the clock of the
       // Investigations list (dogfood 2026-11-17, AB1 and AB2). The parts of
       // the true positives are the count that waits and the count in a
-      // decided campaign (round "decide once", DC5).
-      const since = range ? windowSince(range) : undefined;
+      // decided campaign (round "decide once", DC5). A custom window sends
+      // its end too (lane D2).
+      const { since, until } = win ? win.query() : { since: undefined, until: undefined };
       const list = await listInvestigations({
         entity: entityKey,
         since,
+        until,
         limit: HOST_INVESTIGATIONS_SHOWN,
         tpParts: true,
       });
@@ -168,14 +173,20 @@ export function useHostInvestigations(entityKey: string, range?: '24h' | '7d') {
               await listInvestigations({
                 entity: entityKey,
                 since,
+                until,
                 verdict: ['true_positive'],
                 limit: HOST_INVESTIGATIONS_SHOWN,
               }).catch(() => null)
             )?.rows ?? []
           : [];
-      return { key: entityKey, range, list: { ...list, rows: worstFirst(list.rows, tps) } };
+      return {
+        key: entityKey,
+        windowKey: win?.key ?? null,
+        win: win ?? null,
+        list: { ...list, rows: worstFirst(list.rows, tps) },
+      };
     },
-    [entityKey, range],
+    [entityKey, win?.key],
     { refetchInterval: 300_000 },
   );
 }
@@ -199,8 +210,8 @@ export function HostRowVerdict({ inv }: { inv: InvestigationRow }) {
 
 /** The window of the block in the form of the other host panels: "Last
  *  24h", "Last 7d", or "All time" (HostKpis windowNote, shell-w10). */
-function windowNoteOf(range: '24h' | '7d' | undefined): string {
-  return range ? windowNote(range) : 'All time';
+function windowNoteOf(win: HostWindow | null | undefined): string {
+  return win ? win.note : 'All time';
 }
 
 export function HostInvestigations({
@@ -221,11 +232,11 @@ export function HostInvestigations({
   // other host panels: a note "Last 24h", and the count as the badge of the
   // head. The title read "Investigations on this host · 24h · 0" (review
   // 2026-12-06, shell-w10).
-  const range = read.data?.range;
+  const win = read.data?.win ?? null;
   const title = 'Investigations on this host';
   // An empty window is one line: the title and the sentence, with no panel
   // body (review 2026-12-05, system-19).
-  if (data && range && data.total === 0) {
+  if (data && win && data.total === 0) {
     return (
       <Panel className={className}>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
@@ -234,7 +245,7 @@ export function HostInvestigations({
             {title}
           </span>
           <span data-testid="host-investigations-count" className="min-w-0 break-words text-body text-dim">
-            {`No investigation of this host judges an event of the last ${range === '7d' ? '7 days' : '24 hours'}.`}
+            {`No investigation of this host judges an event of the ${win.label}.`}
           </span>
         </div>
       </Panel>
@@ -249,12 +260,12 @@ export function HostInvestigations({
         count={data ? data.total : read.error ? undefined : null}
         // The window shows with the read: before it, the block knows no
         // window and would state "All time".
-        note={read.data ? <span data-testid="host-investigations-window">{windowNoteOf(range)}</span> : undefined}
+        note={read.data ? <span data-testid="host-investigations-window">{windowNoteOf(win)}</span> : undefined}
         right={
           data && data.total > 0 ? (
             <Link
               data-testid="host-investigations-all"
-              to={investigationsHref(entityKey, label, range ?? 'all')}
+              to={investigationsHref(entityKey, label, win ?? 'all')}
               className="text-meta font-semibold text-accent hover:underline"
             >
               {data.total === 1 ? 'Open the investigation' : `Open the ${data.total.toLocaleString()} investigations`}
@@ -282,8 +293,8 @@ export function HostInvestigations({
             data-testid="host-investigations-count"
             className={`px-4 pt-3 text-body ${data.truePositives > 0 && !data.truePositiveParts ? 'text-danger' : 'text-text-2'} ${data.rows.length ? '' : 'pb-3'}`}
           >
-            {range && data.total === 0 ? (
-              `No investigation of this host judges an event of the last ${range === '7d' ? '7 days' : '24 hours'}.`
+            {win && data.total === 0 ? (
+              `No investigation of this host judges an event of the ${win.label}.`
             ) : data.truePositiveParts && data.truePositives > 0 ? (
               <TruePositiveSplit total={data.total} parts={data.truePositiveParts} />
             ) : (
@@ -297,9 +308,11 @@ export function HostInvestigations({
                   <Link
                     data-testid="host-investigation-row"
                     to={`/investigation/${encodeURIComponent(inv.id)}`}
-                    className="flex items-center gap-3 rounded-panel border border-border bg-surface-2 px-3 py-2 hover:border-accent"
+                    className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-panel border border-border bg-surface-2 px-3 py-2 hover:border-accent lg:flex-nowrap"
                   >
-                    <span className="min-w-0 flex-1 break-words text-body text-text">
+                    {/* Under the lg width the name has a line of its own. It
+                        was 0 px wide beside the time and the verdict at 390 px. */}
+                    <span className="min-w-0 flex-1 break-words text-body text-text max-lg:basis-full">
                       {inv.name || 'Investigation'}
                     </span>
                     {/* The time of the event that the investigation judges,

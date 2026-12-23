@@ -1,8 +1,7 @@
 # Contributing to soc-ai
 
-Thanks for the interest in the project. soc-ai is an open, self-hosted LLM triage
-assistant for Security Onion. soc-ai is a companion service. The service does not
-fork Security Onion.
+Thanks for the interest in the project. soc-ai is open source AI triage and threat hunting
+for Security Onion. soc-ai is a companion service. The service does not fork Security Onion.
 
 ## Ground rules
 
@@ -15,8 +14,10 @@ fork Security Onion.
 
 ## Scope and privacy
 
-**By default, soc-ai sends no data off the host.** A feature must not add
-default-on egress. Any new network destination has to be
+**With a local model and each egress setting at its default, no alert data
+leaves the network.** soc-ai still writes its audit records to the Elasticsearch
+of the grid and sends each model call to the gateway of the operator. A feature
+must not add default-on egress. Any new network destination has to be
 opt-in, off by default, and visible on the egress-policy page. A feed, an API, a
 telemetry endpoint and a model call all count as destinations.
 
@@ -65,6 +66,10 @@ Frontend unit tests use vitest and Testing Library. The tests live in
 `frontend/src/**/*.test.{ts,tsx}` and run in the happy-dom environment.
 `npm run test:watch` gives the watch mode.
 
+`npm run build` fails when the entry chunk of the console grows over the limit in
+`frontend/src/lib/entryBudget.ts`. Load new shell code on first use with a dynamic
+import. Raise the limit only with a reason in the commit message.
+
 `pre-commit` hooks are available: `uv run pre-commit install`.
 
 ### Browser smoke test
@@ -88,10 +93,39 @@ uv run pytest --override-ini "addopts=" --no-header -v -m browser tests/browser/
    live grid and no live model. Mock the upstreams with `AsyncMock` and `respx`.
 3. Behavior changes need a changelog entry under `[Unreleased]` in
    [CHANGELOG.md](CHANGELOG.md). That file follows
-   [Keep a Changelog](https://keepachangelog.com/).
+   [Keep a Changelog](https://keepachangelog.com/). It keeps the last 3 releases. At each
+   release, move the oldest section to the top of
+   [docs/project/changelog-archive.md](docs/project/changelog-archive.md).
 4. All the checks above must pass.
 5. Open the PR with a clear description of the change and the motivation for the
    change.
+
+## Public mirror
+
+The GitHub repository is a public mirror of a private canonical repository. The script
+`scripts/build-public-mirror.sh` of the canonical repository builds the mirror tree. The script
+copies each tracked file. Then it removes each path that `scripts/public-mirror-exclude.txt` lists.
+
+The mirror leaves out these paths:
+
+- The internal docs under `docs/dev/` and `docs/superpowers/`, and the pre-publish checklist of a
+  release.
+- The design review packets and the dogfood notes.
+- The mirror and publish scripts, the exclude list itself, and the dev-only scripts under
+  `scripts/dev/`.
+- The CI file of the canonical repository and its pin test. GitHub runs
+  `.github/workflows/ci.yml`.
+- `CLAUDE.md`. This file states the public rules.
+
+The script stops when a top-level page under `docs/` or a page under `docs/releases/` is not on its
+allowlist. It also stops when a file of the tree holds a lab host name or a lab address.
+
+A contributor works on the public tree. Each test, each doc link and each check must pass on that
+tree. A change must not need a path that the mirror leaves out.
+
+The maintainer applies an accepted pull request to the canonical repository. The next mirror build
+then carries the change to GitHub. So the commit on GitHub has a different hash from the commit of
+the pull request.
 
 ## Conventions
 
@@ -100,8 +134,10 @@ uv run pytest --override-ini "addopts=" --no-header -v -m browser tests/browser/
 - **Types:** `mypy --strict` is the gate. Add no new `# type: ignore` without a
   reason.
 - **Security boundary:** OQL goes through the field-whitelist validator before
-  Elasticsearch. Write tools always go through the human approval gate. Anything
-  sent to the Oracle is sanitized first. Do not route around these boundaries.
+  Elasticsearch. A press of the analyst starts each write, except the three
+  unattended writes of the safety model. soc-ai replaces the internal
+  identifiers that its rules find before it sends a case to the Oracle. A name
+  that no rule finds leaves as it is. Do not route around these boundaries.
 
 ## Writing style
 
@@ -124,8 +160,8 @@ Install the hook with `uv run pre-commit install --hook-type commit-msg`.
 The docs site is built from `mkdocs.yml` and the Markdown files under `docs/`. Serve the site on
 the local host with `uv run --group docs mkdocs serve`, then open <http://127.0.0.1:8000/>. Run
 `uv run --group docs mkdocs build --strict` before each push of a docs change. A new top-level page
-also goes into the `nav` in `mkdocs.yml` and into `PUBLIC_DOCS` in
-`scripts/build-public-mirror.sh`.
+also goes into the `nav` in `mkdocs.yml`. The maintainer adds the page to the allowlist of the
+mirror build, so that the page ships. [Public mirror](#public-mirror) states that rule.
 
 ## Architecture pointers
 

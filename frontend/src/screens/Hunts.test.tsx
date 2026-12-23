@@ -9,6 +9,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DemoProvider } from '../lib/demo';
+import { ToastProvider } from '../lib/toast';
+import { SelectionBarProvider, SelectionBarSlot } from '../components/SelectionBar';
 
 const SCHEDULE = vi.hoisted(() => ({
   id: 1,
@@ -279,15 +281,56 @@ describe('Hunts selection does not cost the only filter', () => {
     expect(screen.getByText('24h')).toBeTruthy();
     expect(screen.getByText('7d')).toBeTruthy();
     expect(within(strip).queryByText('24h')).toBeNull();
-    // hunt-x12 (review 2026-12-06): the strip lies in a holder of no height,
-    // so the tick moves no row under the pointer.
-    const holder = screen.getByTestId('list-toolbar-selection-holder');
-    expect(holder.className).toContain('h-0');
-    expect(holder).toContainElement(strip);
-    expect(strip.className).toContain('absolute');
-    // NEGATIVE CONTROL: Clear removes the holder with the strip.
+    // NEGATIVE CONTROL: Clear closes the bar with the strip.
     fireEvent.click(within(strip).getByRole('button', { name: 'Clear' }));
-    await waitFor(() => expect(screen.queryByTestId('list-toolbar-selection-holder')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('list-toolbar-selection')).toBeNull());
+  });
+
+  // hunt-x12 (review 2026-12-06): the tick moved each row under the pointer.
+  // The strip then lay over the head row, and under 1024 px it wrapped over
+  // the first hunt row (recheck 2026-12-16, finding 15). The selection now
+  // goes to the one bar at the bottom of the window, out of the page, so
+  // the page gains no node and no row moves (bulk-chat round 2).
+  it('puts the selection of a hunt in the bar at the bottom of the window, so no row moves', async () => {
+    vi.mocked(getHunts).mockResolvedValue([
+      {
+        id: 'H1',
+        objective: 'Look for hosts beaconing to rare external IPs',
+        status: 'complete',
+        findings: 2,
+        hosts: 1,
+        started: '20m',
+        startedTs: '2026-08-12T10:00:00+00:00',
+      } as unknown as HuntRow,
+    ]);
+    render(
+      <ToastProvider>
+        <SelectionBarProvider>
+          <MemoryRouter initialEntries={['/hunts?tab=hunts']}>
+            <ShellProvider>
+              <main data-testid="page">
+                <Routes>
+                  <Route path="/hunts" element={<Hunts />} />
+                </Routes>
+              </main>
+            </ShellProvider>
+          </MemoryRouter>
+          <SelectionBarSlot />
+        </SelectionBarProvider>
+      </ToastProvider>,
+    );
+    await screen.findByText('Hosts beaconing to rare external IPs');
+    const page = screen.getByTestId('page');
+    // The mark of a ticked box is an svg, so the count leaves the svg out.
+    const count = () => [...page.querySelectorAll('*')].filter((el) => !el.closest('svg')).length;
+    const nodes = count();
+    const boxes = screen.getAllByRole('checkbox');
+    fireEvent.click(boxes[boxes.length - 1]);
+    const bar = await screen.findByTestId('hunts-bulk');
+    expect(screen.getByTestId('selection-bar-slot')).toContainElement(bar);
+    expect(within(bar).getByText(/^Hunt again \(1\)$/)).toBeTruthy();
+    expect(count()).toBe(nodes);
+    expect(screen.queryByTestId('list-toolbar-selection-holder')).toBeNull();
   });
 });
 
@@ -295,6 +338,28 @@ describe('Hunts selection does not cost the only filter', () => {
 // unwindowed (all-time) — while the table below is server-filtered to the
 // screen's time range. "89 hunts" over a 1-row table read as broken. The
 // header must instead be derived from the same windowed rows the table shows.
+describe('Hunts row boxes', () => {
+  // Review F4: each box had the name "Select" from its title, so the boxes
+  // of the list shared one name. The box now names the objective of its row.
+  it('name each box with the objective of its row', async () => {
+    vi.mocked(getHunts).mockResolvedValue([
+      {
+        id: 'H1',
+        objective: 'Look for hosts beaconing to rare external IPs',
+        status: 'complete',
+        findings: 2,
+        hosts: 1,
+        started: '20m',
+        startedTs: '2026-08-12T10:00:00+00:00',
+      } as unknown as HuntRow,
+    ]);
+    renderHunts();
+    await screen.findByText('Hosts beaconing to rare external IPs');
+    expect(screen.getByRole('checkbox', { name: 'Select Hosts beaconing to rare external IPs' })).toBeTruthy();
+    expect(screen.queryByRole('checkbox', { name: 'Select' })).toBeNull();
+  });
+});
+
 // hunt-x9 (review 2026-12-06): the Custom range of the Hunts page showed the
 // 12-hour clock of the browser zone. It takes UTC text as on Alerts and
 // Investigations, Escape closes it, and the focus goes back to its button.

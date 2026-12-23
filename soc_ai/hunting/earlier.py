@@ -65,7 +65,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from soc_ai.detection.untrusted import UNTRUSTED_BEGIN, UNTRUSTED_END, neutralize_untrusted
 from soc_ai.hunting.findings import (
@@ -79,7 +79,7 @@ from soc_ai.hunting.hunt_words import first_sentence
 from soc_ai.hunting.outcome import degraded_reason
 from soc_ai.store import hunts as hunt_svc
 from soc_ai.store import investigations as inv_svc
-from soc_ai.store.leads import decisions_of
+from soc_ai.store.leads import changed_at, decisions_of
 from soc_ai.store.models import (
     EntityObservation,
     Hunt,
@@ -1278,6 +1278,51 @@ def _finding_record(c: _ConfirmedFinding) -> str:
     return " ".join(parts)
 
 
+async def _changed_since(db: Any, query: Any, cutoff: datetime) -> list[Lead]:
+    """The leads of ``query`` that changed at or after ``cutoff``, the newest change first.
+
+    At most :data:`_WINDOW_LEAD_ROWS_MAX`. The time of a change is
+    :func:`soc_ai.store.leads.changed_at`, so the Undo of a bulk Dismiss
+    does not move a lead into the window or up the list (review of the lane,
+    2026-12-19). That time is never later than ``updated_at``. So the query
+    reads the rows by ``updated_at``, page by page, and stops when no row
+    behind the page can enter the list.
+    """
+    kept: list[tuple[datetime, int, Lead]] = []
+    after: tuple[datetime, int] | None = None
+    while True:
+        page = query
+        if after is not None:
+            page = page.where(
+                or_(
+                    Lead.updated_at < after[0],
+                    and_(Lead.updated_at == after[0], Lead.id < after[1]),
+                )
+            )
+        rows = list(
+            (
+                await db.scalars(
+                    page.order_by(Lead.updated_at.desc(), Lead.id.desc()).limit(
+                        _WINDOW_LEAD_ROWS_MAX
+                    )
+                )
+            ).all()
+        )
+        for lead in rows:
+            at = changed_at(lead)
+            if at is not None and at >= cutoff:
+                kept.append((at, int(lead.id), lead))
+        kept.sort(key=lambda row: (row[0], row[1]), reverse=True)
+        del kept[_WINDOW_LEAD_ROWS_MAX:]
+        if len(rows) < _WINDOW_LEAD_ROWS_MAX:
+            break
+        last = rows[-1]
+        if len(kept) >= _WINDOW_LEAD_ROWS_MAX and kept[-1][0] >= _naive(last.updated_at):
+            break
+        after = (last.updated_at, int(last.id))
+    return [lead for _at, _id, lead in kept]
+
+
 async def _window_leads(
     db: Any, cutoff: datetime, skip: frozenset[int] = frozenset()
 ) -> tuple[list[str], list[str]]:
@@ -1296,13 +1341,7 @@ async def _window_leads(
     )
     if skip:
         query = query.where(Lead.id.not_in(sorted(skip)))
-    leads = list(
-        (
-            await db.scalars(
-                query.order_by(Lead.updated_at.desc(), Lead.id.desc()).limit(_WINDOW_LEAD_ROWS_MAX)
-            )
-        ).all()
-    )
+    leads = await _changed_since(db, query, cutoff)
     if not leads:
         return [], []
     shown = leads[:WINDOW_LEADS_MAX]

@@ -467,8 +467,13 @@ def _apply_proposal(
             return str(inv.id), int(msg.id)
 
     inv_id, msg_id = asyncio.run(seed())
+    # The console sends the key of the card that it read. A card with a
+    # warning refuses a press with no key (round 2 dogfood, safety S3).
+    thread = client.get(f"/api/v1/investigations/{inv_id}/chat").json()["messages"]
+    seen = next(m for m in thread if m.get("messageId") == msg_id).get("verdictState")
     res = client.post(
-        f"/api/v1/investigations/{inv_id}/resolve", json={"message_id": msg_id, "token": "tok"}
+        f"/api/v1/investigations/{inv_id}/resolve",
+        json={"message_id": msg_id, "token": "tok", "seen": seen},
     )
     assert res.status_code == 200, res.text
 

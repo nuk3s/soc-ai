@@ -22,6 +22,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { absTime } from '../lib/timeRange';
+import { emitChatActionDone } from '../lib/chatActions';
 import { flushEffects } from '../test/flushEffects';
 import type {
   Dossier,
@@ -353,9 +354,8 @@ const mount = (url = `/hosts/${IP}`) =>
   );
 
 /** The NON-admin sweep read: the closed sweep-health projection
- *  (GET /api/v1/dossiers/sweep-health), stubbed at the fetch boundary because
- *  the screen deliberately does not route it through lib/api (that file
- *  belongs to another branch). Only this one path answers; any other URL keeps
+ *  (GET /api/v1/dossiers/sweep-health), stubbed at the fetch boundary, so the
+ *  real read of lib/api is in the test. Only this one path answers; any other URL keeps
  *  the shared setup's unmocked-fetch failure, and the shared afterEach
  *  unstubs. */
 const stubSweepHealth = (health: {
@@ -445,6 +445,17 @@ describe('HostDetail — an address the sweep has never seen', () => {
     expect(screen.queryByText(/dossier_min_events/)).toBeNull();
     expect(screen.queryByText(/dossier_lookback_days/)).toBeNull();
     expect(screen.queryByText(/Could not load/i)).toBeNull();
+  });
+
+  // F11 (dogfood 2026-12-15): the record page did not read again after a
+  // press or an undo from a chat card.
+  it('reads the host again after a press of a chat card', async () => {
+    vi.mocked(getDossier).mockResolvedValue(neverSeen());
+    mount();
+    await screen.findByText(/different from "nothing notable"/i);
+    const before = vi.mocked(getDossier).mock.calls.length;
+    act(() => emitChatActionDone());
+    await waitFor(() => expect(vi.mocked(getDossier).mock.calls.length).toBeGreaterThan(before));
   });
 
   it('answers "is this address even monitored?" and offers the sweep', async () => {
@@ -2333,11 +2344,11 @@ describe('HostDetail — the activity window', () => {
     // One connection record, so the window cards show (system-19).
     vi.mocked(getHostActivity).mockResolvedValue(activity({ volume: [{ ts: '2026-08-07T09:00:00Z', events: 1 }] }));
     mount();
-    await waitFor(() => expect(getHostActivity).toHaveBeenCalledWith(IP, '24h'));
+    await waitFor(() => expect(getHostActivity).toHaveBeenCalledWith(IP, '24h', expect.objectContaining({ since: expect.any(String) })));
 
     // The call is on record before the row renders its window buttons.
     fireEvent.click(await screen.findByRole('button', { name: '7d' }));
-    await waitFor(() => expect(getHostActivity).toHaveBeenCalledWith(IP, '7d'));
+    await waitFor(() => expect(getHostActivity).toHaveBeenCalledWith(IP, '7d', expect.objectContaining({ since: expect.any(String) })));
     expect(await within(await screen.findByTestId('kpi-events')).findByText(/7d/i)).toBeTruthy();
   });
 
@@ -2353,7 +2364,7 @@ describe('HostDetail — the activity window', () => {
 
     vi.mocked(getHostActivity).mockReturnValue(new Promise<never>(() => {}));
     fireEvent.click(screen.getByRole('button', { name: '7d' }));
-    await waitFor(() => expect(getHostActivity).toHaveBeenCalledWith(IP, '7d'));
+    await waitFor(() => expect(getHostActivity).toHaveBeenCalledWith(IP, '7d', expect.objectContaining({ since: expect.any(String) })));
 
     expect(within(events).getByText('42')).toBeTruthy();
     expect(events.textContent).toContain('24h');

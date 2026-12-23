@@ -387,7 +387,7 @@ describe('hunt-kind recommended actions', () => {
         <Investigation inv={baseInv({ kind: 'suricata', actions: [ackAction] })} layout="page" />
       </MemoryRouter>,
     );
-    const approve = screen.getByRole('button', { name: /^Acknowledge$/i });
+    const approve = screen.getByRole('button', { name: 'Acknowledge this alert' });
     expect(approve).not.toBeDisabled();
   });
 

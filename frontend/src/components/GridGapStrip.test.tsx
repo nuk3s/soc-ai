@@ -5,7 +5,7 @@
 // keeps a ledger of grid gaps, and this strip names each gap that overlaps the
 // page window. A failed read and an empty ledger show nothing: the strip only
 // states a gap the server recorded.
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/api', async (importOriginal) => ({
@@ -150,6 +150,36 @@ describe('the grid gap strip', () => {
     render(<GridGapStrip range="7d" />);
     await screen.findByTestId('grid-gap-strip');
     expect(screen.getAllByTestId('grid-gap').map((l) => l.textContent)).toEqual([SHORT_TEXT, CLOSED_TEXT]);
+  });
+
+  // Range 2026-12-21, R2C-03: 29 gaps took 29 lines, about 590 px, and the
+  // list started below the window. More than two gaps fold into one line.
+  it('folds more than two gaps into one line, and a press shows each gap', async () => {
+    vi.mocked(getGridGaps).mockResolvedValue(
+      reply([
+        { ...SHORT, id: 11 },
+        { ...CLOSED, id: 12, hits_to_review: 2 },
+        { ...SHORT, id: 13 },
+      ]),
+    );
+    render(<GridGapStrip range="7d" />);
+    const fold = await screen.findByTestId('grid-gap-fold');
+    expect(fold.textContent).toMatch(/^The grid has 3 gaps from .+ to .+\. Counts in this window are incomplete\. 2 hits in these gaps wait for review\. Show the 3 gaps$/);
+    expect(screen.queryAllByTestId('grid-gap')).toHaveLength(0);
+    fireEvent.click(screen.getByTestId('grid-gap-toggle'));
+    expect(screen.getAllByTestId('grid-gap')).toHaveLength(3);
+    expect(screen.getByTestId('grid-gap-toggle')).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  // Dogfood 2026-12-16: on Needs you the strip reads 24 hours under a page
+  // window of "older than 30 days", and "this window" read as the window of
+  // the page. The strip states its own window there.
+  it('states its own window when the page names one', async () => {
+    vi.mocked(getGridGaps).mockResolvedValue(reply([OPEN]));
+    render(<GridGapStrip range="24h" windowWords="the last 24 hours" />);
+    expect((await screen.findByTestId('grid-gap')).textContent).toBe(
+      `The grid is unreadable since ${T15} (93 h so far). Counts of the last 24 hours are incomplete.`,
+    );
   });
 
   it('shows nothing when the window holds no gap', async () => {

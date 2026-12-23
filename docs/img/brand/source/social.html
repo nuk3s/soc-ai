@@ -1,0 +1,11 @@
+<!doctype html><link rel=stylesheet href=tokens.css><style>
+body{width:1280px;height:640px;background:radial-gradient(760px 420px at 50% 6%,var(--bg2),transparent 70%),var(--bg);position:relative;overflow:hidden;}
+svg.r{position:absolute;inset:0}
+.c{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.c img{height:140px;filter:drop-shadow(0 14px 38px var(--glow))}
+h1{font-size:48px;font-weight:600;letter-spacing:-.6px;margin-top:42px}h1 span{font-weight:400;color:var(--dim)}
+p{font-size:26px;color:var(--fg2);margin-top:16px}
+.k{display:flex;gap:34px;margin-top:42px;font:500 19px M;color:var(--fg2)}.k i{display:inline-block;width:8px;height:8px;border-radius:9px;margin-right:9px;vertical-align:1px}
+</style><body><svg class=r viewBox="0 -90 1280 640" fill=none stroke="var(--ring)"><circle cx=640 cy=126 r=150 /><circle cx=640 cy=126 r=262 /><circle cx=640 cy=126 r=392 /><circle cx=640 cy=126 r=540 /><path d="M640 126 L1190 -40 A575 575 0 0 1 1214 150Z" fill="var(--tint)" stroke=none /><g stroke=none><circle cx=1019 cy=25 r=6 fill="var(--am)"/><circle cx=1019 cy=25 r=15 fill="var(--am)" opacity=.16 /><circle cx=384 cy=182 r=3.5 fill="var(--ac)" opacity=.7 /><circle cx=893 cy=192 r=3.5 fill="var(--ac)" opacity=.7 /><circle cx=132 cy=316 r=3.5 fill="var(--ac)" opacity=.4 /></g></svg>
+<div class=c><img id=l><h1>AI triage and threat hunting <span>for Security Onion</span></h1><p>Works the alerts that fire. Hunts for the attacks that raise none.</p><div class=k><span><i style="background:var(--gr)"></i>runs on a model you choose</span><span><i style="background:var(--ac)"></i>the model has read-only tools</span><span><i style="background:var(--am)"></i>free, Apache-2.0</span></div></div>
+<script>const t=location.hash.slice(1)||'dark';document.body.className=t;document.querySelectorAll('.k i').forEach(e=>e.style.cssText+=';width:10px;height:10px');l.src='../logo-on-'+t+'.svg'</script>

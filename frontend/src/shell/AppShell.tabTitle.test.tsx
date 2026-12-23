@@ -21,7 +21,7 @@ describe('shellTabTitle', () => {
     ['/config', 'Settings'],
   ])('names %s with the name of its page', (path, name) => {
     expect(shellTabTitle(path, '')).toBe(name);
-    expect(tabTitle(shellTabTitle(path, ''))).toBe(`${name} · soc·ai`);
+    expect(tabTitle(shellTabTitle(path, ''))).toBe(`${name} · soc-ai`);
   });
 
   it('names the record of a host page and of an entity page', () => {
@@ -39,7 +39,7 @@ describe('shellTabTitle', () => {
   // An address that is no page says so in the top bar and in the tab, as
   // every page names itself (review 2026-12-06, round 4). It read nothing.
   it('names an unknown address "No page"', () => {
-    expect(tabTitle(shellTabTitle('/no-such-page', ''))).toBe('No page · soc·ai');
+    expect(tabTitle(shellTabTitle('/no-such-page', ''))).toBe('No page · soc-ai');
   });
 
   // NEGATIVE CONTROL. The root leads to Needs you and keeps the title of

@@ -219,10 +219,22 @@ def test_the_tooltip_of_a_graphic_stays_whole_in_the_window(
     _no_failure(page)
 
 
-_LINK_KEYS = {"id", "title", "status", "stage", "differs", "decision", "state"}
+_LINK_KEYS = {
+    "id",
+    "title",
+    "status",
+    "stage",
+    "differs",
+    "decision",
+    "state",
+    "beyondAuthorization",
+    "beyondWaits",
+}
 
 
 def _link(row: dict[str, Any], *, differs: bool = False) -> dict[str, Any]:
+    # The campaign of these tests holds no authorization, so no investigation
+    # is beyond one (final review F6 added the field to each row link).
     return {
         "id": row["id"],
         "title": row["title"],
@@ -231,6 +243,8 @@ def _link(row: dict[str, Any], *, differs: bool = False) -> dict[str, Any]:
         "differs": differs,
         "decision": row["decision"],
         "state": row["state"],
+        "beyondAuthorization": False,
+        "beyondWaits": False,
     }
 
 
@@ -263,7 +277,9 @@ def test_the_investigations_of_the_demo_name_their_campaign(demo_mode_stack: dic
     # The page link also states an investigation beyond an authorization
     # (lab round of 2026-11-22). No investigation of this campaign is beyond one.
     page_only = {"decidedAt", "beyondAuthorization", "beyondWhy", "beyondMachine"}
-    assert {k: v for k, v in page["campaign"].items() if k not in page_only} == _link(row)
+    assert {k: v for k, v in page["campaign"].items() if k not in page_only} == {
+        k: v for k, v in _link(row).items() if k not in page_only
+    }
     assert (page["campaign"]["decidedAt"] is not None) == decided
     assert page["campaign"]["beyondAuthorization"] is False
     assert page["campaign"]["beyondWhy"] is None
@@ -305,9 +321,13 @@ def test_the_confirmed_threats_of_the_demo_lead_with_the_campaign(demo_mode_stac
     members = {m["runId"] for m in detail["members"] if not m["verdictDiffers"]}
     threats = _get(base, "/api/v1/threats?since=2000-01-01T00:00:00Z")
     (entry,) = [c for c in threats["campaigns"] if c["id"] == row["id"]]
-    # The detail read can refresh the alert count, so it is not compared.
-    assert {k: entry[k] for k in row if k != "alerts"} == {
-        k: v for k, v in row.items() if k != "alerts"
+    # The detail read can refresh the alert count, so it is not compared. A
+    # row of GET /campaigns holds the archive state, and the rows of the
+    # threats keep their shape (lane C, deviation 3): the field is no part of
+    # the compare.
+    skip = {"alerts", "archived"}
+    assert {k: entry[k] for k in row if k not in skip} == {
+        k: v for k, v in row.items() if k not in skip
     }
     assert 1 <= entry["investigations"] <= len(members)
     assert entry["waiting"] + entry["authorized"] <= entry["investigations"]
@@ -340,8 +360,12 @@ def test_the_campaign_of_the_demo_waits_on_a_decision_with_its_changes(
     # The startup build formed the campaign. The newest change is first.
     assert detail["changes"], detail["changes"]
     assert detail["changes"][-1]["type"] == "formed"
+    # A change states ``undone`` (round 2): true on both changes of the
+    # close of a bulk press and the reopen of its Undo. The demo holds no
+    # press, so no change of it is undone.
     for change in detail["changes"]:
-        assert set(change) == {"id", "type", "at", "detail"}, change
+        assert set(change) == {"id", "type", "at", "detail", "undone"}, change
+        assert change["undone"] is False, change
 
 
 def test_the_campaign_of_the_demo_lists_its_leads_and_its_hunts(demo_mode_stack: dict) -> None:
@@ -504,8 +528,9 @@ def test_the_top_bar_the_sidebar_and_the_needs_you_page_state_one_number(
     """The top bar counted each waiting action, and the page counted each investigation.
 
     The number of ``GET /needs-you`` is the total of ``GET /needs-you/items``,
-    and the bell badge, the sidebar badge and the heading of the Needs you
-    page state it. The two counts of the header add up to it. The page lists the campaign first.
+    and the heading of the Needs you page states it. The two counts of the
+    header add up to it. The bell badge and the sidebar badge state the threat
+    decisions (bulk plan, decision 41). The page lists the campaign first.
     """
     base = demo_mode_stack["base_url"]
     count = _get(base, "/api/v1/needs-you")
@@ -524,11 +549,19 @@ def test_the_top_bar_the_sidebar_and_the_needs_you_page_state_one_number(
 
     _open(page, base, "/needs-you")
     heading = page.get_by_test_id("needs-you-total")
-    words = re.compile(r"^[\d,]+ decisions? waits? on you\.$")
+    # With both parts in the queue, the sentence states each part: "11 threat
+    # decisions and 9 housekeeping decisions wait on you." (dogfood
+    # 2026-12-16). A queue of one part keeps the sentence of the total.
+    words = re.compile(
+        r"^(?:[\d,]+ decisions? waits? on you"
+        r"|[\d,]+ threat decisions? and [\d,]+ housekeeping decisions? wait on you)\.$"
+    )
     expect(heading).to_have_text(words, timeout=_WAIT_MS)
     badge = page.get_by_test_id("notif-badge")
     expect(badge).to_have_text(re.compile(r"^\d+$"), timeout=_WAIT_MS)
-    assert _number(badge.inner_text()) == _number(heading.inner_text()) == count["decisions"]
+    parts = [int(n.replace(",", "")) for n in re.findall(r"\d[\d,]*", heading.inner_text())]
+    assert sum(parts) == count["decisions"], (parts, count)
+    assert _number(badge.inner_text()) == count["threat_decisions"]
     # The campaign is the unit of work: its row leads the list.
     first = page.get_by_test_id("needs-you-item").first
     expect(first).to_have_attribute("data-type", "campaign", timeout=_WAIT_MS)
@@ -540,14 +573,16 @@ def test_the_top_bar_the_sidebar_and_the_needs_you_page_state_one_number(
     expect(first.get_by_test_id("stage-meter")).to_have_count(0)
     _no_failure(page)
 
-    # The two counts of the header add up to the number, and the sidebar
-    # badge states it. The Dashboard tile held this place until the design
-    # refresh of 2026-11-22.
+    # The two counts of the header add up to the number. The sidebar badge
+    # states the threat decisions (bulk plan, decision 41). The Dashboard
+    # tile held this place until the design refresh of 2026-11-22.
     threat = page.get_by_test_id("needs-you-count-threat")
     housekeeping = page.get_by_test_id("needs-you-count-housekeeping")
     expect(threat).to_be_visible(timeout=_WAIT_MS)
     assert _number(threat.inner_text()) + _number(housekeeping.inner_text()) == count["decisions"]
-    expect(page.get_by_test_id("sidebar-needs-you-total")).to_have_text(str(count["decisions"]))
+    expect(page.get_by_test_id("sidebar-needs-you-total")).to_have_text(
+        str(count["threat_decisions"])
+    )
     expect(page.get_by_text("last all")).to_have_count(0)
 
 

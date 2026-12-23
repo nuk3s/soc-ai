@@ -216,7 +216,10 @@ async def _recorded(db: AsyncSession, item: _Due) -> bool:
 
 
 async def _comment(db: AsyncSession, state: Any, item: _Due) -> bool:
-    from soc_ai.tools.write_exec import execute_write_tool  # noqa: PLC0415 - tool registry
+    from soc_ai.tools.write_exec import (  # noqa: PLC0415 - tool registry
+        execute_write_tool,
+        grid_write_record,
+    )
 
     if await _recorded(db, item):
         return False
@@ -229,6 +232,7 @@ async def _comment(db: AsyncSession, state: Any, item: _Due) -> bool:
         audit=audit,
         session_id=campaign_case.session_id(item.campaign_id),
         user=SYSTEM_USER,
+        grid_record=grid_write_record(state),
     )
     if error is not None:
         _LOGGER.warning(

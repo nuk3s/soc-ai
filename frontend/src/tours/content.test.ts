@@ -6,6 +6,9 @@ import { describe, expect, it } from 'vitest';
 import {
   ALERTS_TOUR,
   ALL_TOURS,
+  DEMO_EXAMPLE_PATH,
+  INTRO_CARD_LINK,
+  INTRO_CARD_TEXT,
   INVESTIGATION_TOUR,
   NEEDS_YOU_TOUR,
   PAGE_TOURS,
@@ -14,6 +17,7 @@ import {
   pageTourFor,
   tourById,
 } from './content';
+import { INTRO_CARD } from './state';
 import type { Tour } from './types';
 
 const BANNED: RegExp[] = [
@@ -143,6 +147,8 @@ describe('tour content', () => {
     expect(ALERTS_TOUR.steps.map((s) => s.anchor).slice(0, 2)).toEqual(['alerts-header', 'alerts-outcomes']);
     // NEGATIVE CONTROL. The steps that pin owner rules stay: Acknowledge
     // writes with no confirm, and the window of Bulk Investigate.
+    // The bar stands at the bottom of the window, not under the filters.
+    expect(body(ALERTS_TOUR, 'alerts-select')).toContain('the bar of group actions at the bottom of the page.');
     expect(body(ALERTS_TOUR, 'alerts-select')).toContain('Acknowledge writes to Security Onion with no confirm.');
     expect(body(ALERTS_TOUR, 'alerts-header')).toContain('The page time filter does not change this window.');
   });
@@ -156,8 +162,20 @@ describe('tour content', () => {
     for (const s of INVESTIGATION_TOUR.steps) {
       expect(`${s.title} ${s.body}`).not.toMatch(/\breport\b/i);
     }
+    // The header shows no id: Alert details holds it.
+    expect(header?.body).not.toMatch(/\bid\b/);
     // NEGATIVE CONTROL. The step keeps the facts of the header.
-    expect(header?.body).toContain('The header shows the name and the id of the investigation, its status and its duration.');
+    expect(header?.body).toContain('The header shows the name of the investigation, its status and its duration.');
+  });
+
+  it('names the time filter of the host page, not the old 24h and 7d buttons', () => {
+    // The host page has the time filter of the console (lane H). The tour
+    // step still named the toggle that the page no longer shows.
+    const step = ALL_TOURS.flatMap((t) => t.steps).find((s) => s.anchor === 'host-activity');
+    expect(step?.body).toContain('The time filter at the top of the page sets the window');
+    for (const t of ALL_TOURS) {
+      for (const s of t.steps) expect(s.body).not.toMatch(/24h and 7d buttons/);
+    }
   });
 
   it('gives every tour a unique id and a positive version', () => {
@@ -249,5 +267,91 @@ describe('the Needs you tour', () => {
     const body = NEEDS_YOU_TOUR.steps[0].body;
     expect(body).not.toMatch(/two counts/);
     expect(body).toContain('The header states the count.');
+  });
+});
+
+// Review 2, finding 6, G1: the badge of the bell counts the threat decisions
+// (campaigns, investigations and leads). The step named the alert groups as
+// a part of the badge, and it did not name the rule decisions at all.
+describe('the Notifications step of the welcome tour', () => {
+  const bell = WELCOME_TOUR.steps.find((s) => s.anchor === 'bell')!;
+
+  it('names the three parts of the badge and the housekeeping that the badge leaves out', () => {
+    expect(bell.body).toContain('threat decisions');
+    expect(bell.body).toContain('the campaigns, the investigations and the leads');
+    expect(bell.body).toContain(
+      'The rule decisions and the alert groups with no verdict are housekeeping on the Needs you page.',
+    );
+  });
+
+  it('NEGATIVE CONTROL: does not put the alert groups in the list of the badge', () => {
+    expect(bell.body).not.toMatch(/open leads and alert groups/);
+  });
+});
+
+// The first-visit card shows in place of the automatic tours (2026-12-22). The
+// last step said that each page shows its tour on the first visit.
+describe('the Help menu step of the welcome tour', () => {
+  it('states that no tour starts by itself', () => {
+    const help = WELCOME_TOUR.steps.find((s) => s.anchor === 'help')!;
+    expect(help.body).toContain('No tour starts by itself.');
+    for (const t of ALL_TOURS) for (const s of t.steps) expect(s.body).not.toMatch(/first visit/i);
+  });
+});
+
+// Review 2, finding 6, G1: the first-visit card states what soc-ai does and
+// what the model may do, in at most four short sentences.
+describe('the first-visit card', () => {
+  const all = [...INTRO_CARD_TEXT.sentences, INTRO_CARD_TEXT.demo];
+  const text = [INTRO_CARD_TEXT.title, ...all, INTRO_CARD_TEXT.example, INTRO_CARD_TEXT.close].join(' ');
+
+  it('holds at most four sentences in STE, with the demo sentence apart', () => {
+    expect(all.length).toBeLessThanOrEqual(4);
+    for (const s of all) {
+      expect(sentences(s), s).toHaveLength(1);
+      expect(s.endsWith('.'), s).toBe(true);
+      expect(words(s), s).toBeLessThanOrEqual(20);
+    }
+    expect(textProblems(text)).toEqual([]);
+  });
+
+  // The owner took these sentences word for word on 2026-12-22.
+  it('states the sentences of the owner', () => {
+    expect(INTRO_CARD_TEXT.sentences.join(' ')).toBe(
+      'soc-ai investigates the alerts on your Security Onion grid and hunts for threats that raised none. ' +
+        'The model can only read. You approve its actions, except for a few automatic writes.',
+    );
+    expect(INTRO_CARD_TEXT.demo).toBe('This is sample data, and actions are off.');
+    expect(INTRO_CARD_TEXT.example).toBe('See an example attack');
+  });
+
+  it('links the last words of the last sentence to the list of the automatic writes', () => {
+    // Review 2026-12-22, CARD-1: the comment on the case of a campaign has no
+    // setting, so the link opens the safety model and no settings page.
+    const last = INTRO_CARD_TEXT.sentences[INTRO_CARD_TEXT.sentences.length - 1];
+    expect(last.endsWith(`${INTRO_CARD_LINK.text}.`)).toBe(true);
+    expect(INTRO_CARD_TEXT.sentences.join(' ').split(INTRO_CARD_LINK.text)).toHaveLength(2);
+    expect(INTRO_CARD_LINK.href).toMatch(/\/SAFETY_MODEL\/#unattended-writes-and-egress$/);
+  });
+
+  it('opens the page of one campaign from the button of the demo', () => {
+    // tests/test_demo_fixtures.py checks that the demo holds this campaign.
+    expect(DEMO_EXAMPLE_PATH).toMatch(/^\/campaigns\/\d+$/);
+    expect(pageTourFor(DEMO_EXAMPLE_PATH)?.id).toBe('campaign');
+  });
+
+  it('writes the product name as soc-ai and leaves out the retired phrases', () => {
+    expect(text).not.toContain('\u00b7');
+    expect(text).toMatch(/^About soc-ai\b/);
+    // tests/test_public_wording.py checks this file and content.ts for the
+    // retired comparison with Onion AI, so that phrase is not written here.
+    for (const banned of [/verdict with citations/i, /you own every write/i, /\bestate\b/i]) {
+      expect(text).not.toMatch(banned);
+    }
+  });
+
+  it('keeps the id of the card apart from every tour id', () => {
+    expect(tourById(INTRO_CARD.id)).toBeUndefined();
+    expect(INTRO_CARD.id).toMatch(/^[a-z][a-z0-9-]{0,47}$/);
   });
 });

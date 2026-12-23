@@ -10,6 +10,7 @@ touched.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -34,12 +35,15 @@ from soc_ai.store.models import EntityObservation, Hunt, Lead
 from soc_ai.store.relay import is_internal
 
 __all__ = [
+    "ALERT_DROP_NOTE",
     "ALERT_SPEC_ID",
     "HUNT_SPEC_ID",
+    "alert_snapshot",
     "internal_hosts",
     "observe_alert_verdict",
     "observe_catalog_hits",
     "observe_hunt_finding",
+    "restore_alert",
 ]
 
 # The spec_id an alert or a hunt finding is recorded under. Neither is an
@@ -48,6 +52,16 @@ ALERT_SPEC_ID = "alert"
 HUNT_SPEC_ID = "hunt"
 
 _SCOPE_TO_ENTITY = {"host": "host", "ip": "host", "user": "user"}
+
+# The note and the hand of the dismissal of a lead that lost its last alert
+# observation to a false positive (:func:`_drop_from_leads`). The undo of a
+# chat apply reads both to find that dismissal (:func:`restore_alert`).
+ALERT_DROP_NOTE = "A later triage marked the alert that formed this lead as a false positive."
+ALERT_DROP_BY = "soc-ai"
+# The time columns of an observation, as the snapshot of the undo holds them.
+_OBSERVATION_TIMES = frozenset(
+    {"born_at", "first_seen_at", "observed_at", "read_at", "dismissed_at"}
+)
 
 
 def internal_hosts(values: Iterable[str | None]) -> list[str]:
@@ -274,8 +288,8 @@ async def _drop_from_leads(db: AsyncSession, lead_ids: Sequence[int], *, now: da
                 db,
                 lead.id,
                 reason="other",
-                note="A later triage marked the alert that formed this lead as a false positive.",
-                by="soc-ai",
+                note=ALERT_DROP_NOTE,
+                by=ALERT_DROP_BY,
                 now=now,
             )
             continue
@@ -288,6 +302,186 @@ async def _drop_from_leads(db: AsyncSession, lead_ids: Sequence[int], *, now: da
         lead.scope_count = len(subjects)
         lead.updated_at = now.replace(tzinfo=None)
         await db.commit()
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def _naive(value: Any) -> datetime | None:
+    """An ISO time of the snapshot as naive UTC, the form of the stored columns."""
+    if not isinstance(value, str) or not value:
+        return None
+    at = datetime.fromisoformat(value)
+    return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo is not None else at
+
+
+async def alert_snapshot(db: AsyncSession, alert_id: str) -> dict[str, Any]:
+    """The observations of an alert and their open leads, for the undo of a chat apply.
+
+    A false positive deletes the observations of its alert, and a lead that
+    holds nothing else is dismissed (:func:`observe_alert_verdict`). The undo
+    puts both back from this snapshot (:func:`restore_alert`). Each
+    observation keeps every column but its id. Each open lead keeps its id,
+    the time of its last write, its shape and the length of its history. A
+    lead that holds another observation is reshaped and not dismissed
+    (:func:`_drop_from_leads`), and the undo puts back its shape and its time
+    too. The value is JSON: it lives in the meta of the proposal message.
+    """
+    from soc_ai.store.leads import history_of  # noqa: PLC0415 - avoids an import cycle
+
+    rows = (
+        await db.scalars(
+            select(EntityObservation)
+            .where(
+                EntityObservation.spec_id == ALERT_SPEC_ID,
+                EntityObservation.fingerprint == alert_id,
+            )
+            .order_by(EntityObservation.id)
+        )
+    ).all()
+    keys = [c.key for c in EntityObservation.__table__.columns if c.key != "id"]
+    observations = [
+        {
+            key: _iso(value) if isinstance(value := getattr(row, key), datetime) else value
+            for key in keys
+        }
+        for row in rows
+    ]
+    lead_ids = sorted({int(row.lead_id) for row in rows if row.lead_id is not None})
+    leads = (
+        (
+            await db.scalars(select(Lead).where(Lead.id.in_(lead_ids), Lead.status == STATUS_OPEN))
+        ).all()
+        if lead_ids
+        else []
+    )
+    return {
+        "observations": observations,
+        "leads": [
+            {
+                "id": int(lead.id),
+                "updated_at": _iso(lead.updated_at),
+                "kinds": copy.deepcopy(lead.kinds_json),
+                "entities": copy.deepcopy(lead.entities_json),
+                "scope_count": lead.scope_count,
+                "history": len(history_of(lead)),
+            }
+            for lead in leads
+        ],
+    }
+
+
+def _dropped(lead: Lead) -> bool:
+    """Whether the newest decision on the lead is the dismissal of :func:`_drop_from_leads`.
+
+    The whole history is read (:func:`soc_ai.store.leads.history_of`), so the
+    entry that :func:`restore_alert` takes off is the entry this checks.
+    """
+    from soc_ai.store.leads import history_of  # noqa: PLC0415 - avoids an import cycle
+
+    history = history_of(lead)
+    last = history[-1] if history else {}
+    return (
+        lead.status == "dismissed"
+        and lead.dismissed_by == ALERT_DROP_BY
+        and lead.dismissed_note == ALERT_DROP_NOTE
+        and last.get("action") == "dismissed"
+        and last.get("by") == ALERT_DROP_BY
+        and last.get("note") == ALERT_DROP_NOTE
+    )
+
+
+def _restore_shape(lead: Lead, entry: dict[str, Any], *, history: int) -> None:
+    """Put back the shape and the time of an open lead of the snapshot that holds no new decision.
+
+    An entry of a snapshot written before round 2 dogfood holds no shape, and
+    the lead stays as it is.
+    """
+    if lead.status != STATUS_OPEN or entry.get("history") != history or "kinds" not in entry:
+        return
+    earlier = _naive(entry.get("updated_at"))
+    scope = entry.get("scope_count")
+    if earlier is None or not isinstance(scope, int):
+        return
+    lead.kinds_json = entry.get("kinds")
+    lead.entities_json = entry.get("entities")
+    lead.scope_count = scope
+    lead.updated_at = earlier
+
+
+async def restore_alert(db: AsyncSession, snapshot: Any) -> list[int]:
+    """Put back the observations and the leads of :func:`alert_snapshot`. The caller commits.
+
+    A lead that was open at the snapshot and whose newest decision is the
+    dismissal of :func:`_drop_from_leads` opens again: the dismissal leaves
+    the history, and the lead takes back the time of its last write when the
+    dismissal was the last write. The observation that comes back is the
+    reason for the dismissal no more. A lead with a later decision of an
+    operator stays as the operator left it.
+
+    A lead that is still open with no decision since the snapshot takes back
+    its shape and the time of its last write. :func:`_drop_from_leads`
+    reshaped it from its other observations and wrote the time of the apply.
+    The refresh of the alert after the commit then shaped it again and wrote
+    the time of the undo (round 2 dogfood, U-6). With the shape of the
+    snapshot back, that refresh finds no change and keeps the time. A shape
+    that a sweep changed after the apply differs from the shape of the
+    snapshot, so the refresh writes it again with its own time.
+
+    An observation that the store no longer holds comes back with its
+    columns, under a new id, and with its lead when that lead is open. A new
+    verdict of the alert then refreshes it like any repeat, so no second lead
+    forms. Returns the ids of the leads that opened again.
+    """
+    from soc_ai.store.leads import _clear_dismissal, history_of  # noqa: PLC0415 - cycle
+
+    held = snapshot if isinstance(snapshot, dict) else {}
+    reopened: list[int] = []
+    for entry in held.get("leads") or []:
+        lead = await db.get(Lead, int(entry.get("id") or 0)) if isinstance(entry, dict) else None
+        if lead is None:
+            continue
+        if not _dropped(lead):
+            _restore_shape(lead, entry, history=len(history_of(lead)))
+            continue
+        last_write = lead.updated_at == lead.dismissed_at
+        # history_of keeps the undone pairs of a bulk Undo: decisions_of
+        # leaves them out, and a write of it would drop them from the store.
+        lead.decisions_json = history_of(lead)[:-1]
+        lead.status = STATUS_OPEN
+        _clear_dismissal(lead)
+        if last_write and (earlier := _naive(entry.get("updated_at"))) is not None:
+            lead.updated_at = earlier
+        reopened.append(int(lead.id))
+    observations = [o for o in held.get("observations") or [] if isinstance(o, dict)]
+    named = sorted({int(o["lead_id"]) for o in observations if o.get("lead_id")})
+    open_ids = set(reopened)
+    if named:
+        found = await db.scalars(
+            select(Lead.id).where(Lead.id.in_(named), Lead.status == STATUS_OPEN)
+        )
+        open_ids |= {int(i) for i in found.all()}
+    for values in observations:
+        same = await db.scalar(
+            select(EntityObservation.id).where(
+                EntityObservation.entity_kind == values.get("entity_kind"),
+                EntityObservation.entity_key == values.get("entity_key"),
+                EntityObservation.spec_id == values.get("spec_id"),
+                EntityObservation.fingerprint == values.get("fingerprint"),
+            )
+        )
+        if same is not None:
+            continue
+        row = {
+            key: _naive(value) if key in _OBSERVATION_TIMES else value
+            for key, value in values.items()
+            if key in EntityObservation.__table__.columns and key != "id"
+        }
+        if row.get("lead_id") not in open_ids:
+            row["lead_id"] = None
+        db.add(EntityObservation(**row))
+    return reopened
 
 
 async def observe_hunt_finding(

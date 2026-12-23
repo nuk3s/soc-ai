@@ -405,7 +405,7 @@ describe('HostDetail: the first screen leads with leads and verdicts', () => {
     await waitFor(() => expect(card.textContent).toMatch(/^Alerts raised · Last 24h3/));
     expect(within(card).queryByTestId('kpi-alerts-fixed')).toBeNull();
     expect(within(card).getByRole('link').getAttribute('href')).toMatch(/^\/alerts\?range=24h&/);
-    await waitFor(() => expect(getObservations).toHaveBeenCalledWith(PRIMARY, 1));
+    await waitFor(() => expect(getObservations).toHaveBeenCalledWith(PRIMARY, 1, expect.objectContaining({ since: expect.any(String) })));
     const lines = await screen.findByTestId('host-situation');
     await waitFor(() => expect(lines.textContent).toContain('last 24 hours'));
     expect(lines.textContent).not.toContain('last 7 days');
@@ -609,7 +609,7 @@ describe('HostDetail: every card names its window', () => {
     // sits after the window counts (AB1).
     expect(card.textContent).toMatch(/^Services · profile/);
     expect(card.getAttribute('data-fact')).toBe('true');
-    expect(card.getAttribute('title')).toMatch(/up to 30 days\. .*The 24h and 7d buttons do not change it\.$/);
+    expect(card.getAttribute('title')).toMatch(/up to 30 days\. This is a fact of the machine now\. The time filter does not change it\.$/);
     // The two live cards follow the buttons and say the window they show.
     // The Users panel states the users, so the strip has no Users card
     // (review 2026-12-06, shell-f8).
@@ -790,21 +790,67 @@ describe('HostDetail: a declaration on one host', () => {
 describe('HostDetail: the activity window lives in the URL', () => {
   it('opens on the window the URL names', async () => {
     mount('/hosts/agent%3Aea2d?range=7d');
-    await waitFor(() => expect(getHostActivity).toHaveBeenCalledWith(PRIMARY, '7d'));
+    await waitFor(() => expect(getHostActivity).toHaveBeenCalledWith(PRIMARY, '7d', expect.objectContaining({ since: expect.any(String) })));
   });
 
   it('writes the chosen window to the URL', async () => {
     mount('/hosts/agent%3Aea2d');
-    await waitFor(() => expect(getHostActivity).toHaveBeenCalledWith(PRIMARY, '24h'));
+    await waitFor(() => expect(getHostActivity).toHaveBeenCalledWith(PRIMARY, '24h', expect.objectContaining({ since: expect.any(String) })));
     fireEvent.click(await screen.findByRole('button', { name: '7d' }));
     await waitFor(() => expect(screen.getByTestId('url').textContent).toContain('range=7d'));
-    await waitFor(() => expect(getHostActivity).toHaveBeenCalledWith(PRIMARY, '7d'));
+    await waitFor(() => expect(getHostActivity).toHaveBeenCalledWith(PRIMARY, '7d', expect.objectContaining({ since: expect.any(String) })));
   });
 
   it('opens on 24h for a window it does not know', async () => {
     // NEGATIVE CONTROL: an odd value is no window.
     mount('/hosts/agent%3Aea2d?range=90d');
-    await waitFor(() => expect(getHostActivity).toHaveBeenCalledWith(PRIMARY, '24h'));
+    await waitFor(() => expect(getHostActivity).toHaveBeenCalledWith(PRIMARY, '24h', expect.objectContaining({ since: expect.any(String) })));
+  });
+});
+
+// Decision 45 of the bulk plan (lane D2): the host page takes the time filter
+// of the console in place of the 24h and 7d toggle. A preset of 30 days and a
+// custom window read the grid, the observations and the investigations of
+// the window, and a custom window stays in the URL.
+describe('HostDetail: the time filter of the page', () => {
+  const DAY = 86_400_000;
+  const lastCall = <T,>(calls: T[][]): T[] => calls[calls.length - 1] ?? [];
+
+  it('offers 24h, 7d, 30d and a custom window, with 24h pressed by default', async () => {
+    mount('/hosts/agent%3Aea2d');
+    const segments = await screen.findByTestId('time-segments');
+    expect(within(segments).getAllByRole('button').map((b) => b.textContent?.trim())).toEqual(['24h', '7d', '30d', 'Custom']);
+    expect(within(segments).getByRole('button', { name: '24h' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('reads 30 days on every windowed read', async () => {
+    mount('/hosts/agent%3Aea2d?range=30d');
+    await waitFor(() => expect(getHostActivity).toHaveBeenCalled());
+    const [, , opts] = lastCall(vi.mocked(getHostActivity).mock.calls) as [string, string, { since: string }];
+    expect((Date.now() - new Date(opts.since).getTime()) / DAY).toBeGreaterThan(29.9);
+    await waitFor(() => expect(getObservations).toHaveBeenCalledWith(PRIMARY, 30, expect.objectContaining({ since: expect.any(String) })));
+    await waitFor(() =>
+      expect(
+        vi.mocked(listInvestigations).mock.calls.some(
+          ([q]) => typeof q?.since === 'string' && (Date.now() - new Date(q.since).getTime()) / DAY > 29.9,
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it('sends both bounds of a custom window from the URL', async () => {
+    const from = '2026-11-01T00:00:00.000Z';
+    const to = '2026-11-03T00:00:00.000Z';
+    mount(`/hosts/agent%3Aea2d?range=custom&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+    await waitFor(() =>
+      expect(getHostActivity).toHaveBeenCalledWith(PRIMARY, '24h', { since: from, until: to }),
+    );
+    await waitFor(() => expect(getObservations).toHaveBeenCalledWith(PRIMARY, 2, { since: from, until: to }));
+    await waitFor(() =>
+      expect(vi.mocked(listInvestigations).mock.calls.some(([q]) => q?.since === from && q?.until === to)).toBe(true),
+    );
+    // The URL keeps the window.
+    expect(screen.getByTestId('url').textContent).toContain('range=custom');
   });
 });
 

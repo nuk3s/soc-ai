@@ -301,7 +301,7 @@ def test_a_failed_store_write_states_on_the_trail_that_the_mark_did_not_happen(
     client: TestClient,
 ) -> None:
     run = _text_run(client)
-    with patch.object(inv_svc, "append_events", side_effect=RuntimeError("disk full")):
+    with patch.object(inv_svc, "append_next_events", side_effect=RuntimeError("disk full")):
         res = _mark(client, run)
     assert (res.status_code, res.json()["detail"]["reason"]) == (503, "mark_failed")
     assert _audit_kinds(client) == ["needs_you_handled", "needs_you_handled_failed"]
@@ -309,7 +309,7 @@ def test_a_failed_store_write_states_on_the_trail_that_the_mark_did_not_happen(
     assert run in _items(client)
     # The undo fails the same way and keeps the mark.
     assert _mark(client, run).status_code == 200
-    with patch.object(inv_svc, "append_events", side_effect=RuntimeError("disk full")):
+    with patch.object(inv_svc, "append_next_events", side_effect=RuntimeError("disk full")):
         res = _undo(client, run)
     assert (res.status_code, res.json()["detail"]["reason"]) == (503, "restore_failed")
     assert _audit_kinds(client)[-2:] == [
@@ -454,7 +454,12 @@ def test_a_later_write_brings_the_item_back_and_ends_the_put_back(client: TestCl
 def test_a_later_verdict_states_the_change_on_the_line(client: TestClient) -> None:
     run = _text_run(client)
     assert _mark(client, run).status_code == 200
-    res = client.post(f"/api/v1/investigations/{run}/override", json={"verdict": "false_positive"})
+    # A true positive that turns into a false positive states a rationale
+    # (review 2 B5).
+    res = client.post(
+        f"/api/v1/investigations/{run}/override",
+        json={"verdict": "false_positive", "rationale": "A test of the override."},
+    )
     assert res.status_code == 200, res.text
     page = _page(client, run)
     assert page["needsYouHandled"].endswith(

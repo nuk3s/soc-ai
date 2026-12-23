@@ -446,6 +446,48 @@ async def close_leads(
     return closed
 
 
+async def undo_close_leads(
+    db: AsyncSession,
+    campaign_id: int,
+    *,
+    closed_at: datetime,
+    by: str,
+    press_id: int,
+    now: datetime,
+) -> list[int]:
+    """Give back each lead that the close of a bulk press closed with the campaign. The ids.
+
+    The close of the campaign dismissed its open leads with the reason
+    ``campaign_closed`` (:func:`close_leads`), at the close or at a later
+    step while the close held. The Undo of the press ends each such
+    dismissal as an undone pair (:func:`soc_ai.store.leads.undo_dismissal`),
+    so each lead takes back its status, its wait time and its reason. A lead
+    that an analyst decided on after the close keeps that decision. The
+    caller commits.
+    """
+    from soc_ai.store import leads as leads_store  # noqa: PLC0415 - the store reads this module
+
+    ids = (
+        await db.scalars(
+            select(Lead.id).where(
+                Lead.campaign_id == int(campaign_id),
+                Lead.status == "dismissed",
+                Lead.dismissed_by == leads_store.CAMPAIGN_ACTOR,
+                Lead.dismissed_reason == leads_store.CAMPAIGN_CLOSED_REASON,
+                Lead.dismissed_at >= closed_at,
+            )
+        )
+    ).all()
+    opened: list[int] = []
+    for lead_id in ids:
+        done = await leads_store.undo_dismissal(
+            db, int(lead_id), by, press_id=press_id, now=now, commit=False
+        )
+        if done is not None:
+            opened.append(int(lead_id))
+    return opened
+
+
 async def _close_decided(db: AsyncSession, campaign_ids: Iterable[int], *, now: datetime) -> int:
     """Close the open leads of each decided campaign. A lead can join after the decision."""
     from soc_ai.hunting import campaign_hunt  # noqa: PLC0415 - the hunting package reads this
@@ -635,10 +677,12 @@ async def leads_of(db: AsyncSession, campaign_id: int) -> list[CampaignLead]:
     )
     related = await _related(db, row, {int(lead.id) for lead in own})
     hunted = await _hunted(db, [*own, *related])
+    # The title names the host with its address (review 2 E3).
+    titles = await leads_store.lead_titles(db, [*own, *related])
     return [
         CampaignLead(
             id=int(lead.id),
-            title=_lead_title(lead),
+            title=titles.get(int(lead.id)) or _lead_title(lead),
             state=str(lead.status),
             hunted=int(lead.id) in hunted,
             related=flag,

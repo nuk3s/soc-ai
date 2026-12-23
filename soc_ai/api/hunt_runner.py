@@ -30,7 +30,8 @@ from soc_ai.agent._partial_replay import (
     repair_dangling_tool_calls,
     replay_reasoning_context,
 )
-from soc_ai.agent.egress_guard import EgressGuard
+from soc_ai.agent.egress_guard import EgressGuard, entity_identifiers, teach_egress_guard
+from soc_ai.agent.evidence import is_refused_call
 from soc_ai.agent.hunt import (
     HUNT_SYSTEM_PROMPT,
     HuntFinding,
@@ -105,7 +106,7 @@ async def _build_hunt_run(
     """
     guard = await _egress_guard_for(ctx)
     # The hunt agent runs OQL — append the primer so it writes VALID queries
-    # (no parentheses, no leading wildcards) instead of churning through parse
+    # (no leading wildcards, no unknown fields) instead of churning through parse
     # errors. And append the auto-discovered dataset inventory so the hunt knows
     # what data ACTUALLY exists on this grid (network today, host logs later)
     # instead of guessing from a hardcoded list.
@@ -121,20 +122,24 @@ async def _build_hunt_run(
     # range outage reported zero counts as facts (dogfood 2026-10-19, R3-D3).
     gap_lines = await grid_gaps.recent_fact_lines(ctx.db_sessionmaker)
     gaps = "\n" + "\n".join(gap_lines) + "\n" if gap_lines else ""
+    primer = oql_primer_block(flavor="hunt")
     system_prompt = (
-        HUNT_SYSTEM_PROMPT.format(objective=objective)
-        + oql_primer_block(flavor="hunt")
-        + inventory
-        + gaps
-        + dossier
+        HUNT_SYSTEM_PROMPT.format(objective=objective) + primer + inventory + gaps + dossier
     )
     user_msg = build_hunt_prompt(
         objective, prior=prior, earlier=earlier, campaigns=campaigns, authorized=authorized
     )
     if guard is not None:
         # The objective is analyst-typed free text that may name internal
-        # hosts, and the inventory block carries grid dataset detail.
-        system_prompt = guard.sanitize_text(system_prompt)
+        # hosts, and the inventory block carries grid dataset detail. Only the
+        # DYNAMIC parts go through the pass: the template and the OQL primer
+        # are static repo text, and the field-aware pass would label their
+        # worked examples (`workstation-01`, `DC-attack`) as NetBIOS names.
+        system_prompt = (
+            HUNT_SYSTEM_PROMPT.format(objective=guard.sanitize_text(objective))
+            + primer
+            + guard.sanitize_text(inventory + gaps + dossier)
+        )
         user_msg = guard.sanitize_text(user_msg)
         # Independent fail-closed residue sweep, on the DYNAMIC (untrusted)
         # fragments only: the objective + prior (user_msg carries both), the
@@ -208,6 +213,12 @@ async def _vetted_earlier(
     # A window whose every record a campaign block states has no text.
     parts = list(earlier.parts) or ([("block", earlier.text)] if earlier.text else [])
     guard = await _egress_guard_for(ctx)
+    if guard is not None:
+        # Each name and address of a confirmed target machine (finding N3 of
+        # the recheck). The text names them in prose.
+        hosts = [h for fact in earlier.confirmed for h in fact.hosts]
+        if hosts:
+            guard.learn(entity_identifiers([["host", h] for h in hosts]))
     kept: list[str] = []
     dropped: list[str] = []
     for name, text in parts:
@@ -248,6 +259,13 @@ async def _vetted_campaigns(
     kept: list[campaign_block.CampaignBlock] = []
     dropped: list[int] = []
     for block in blocks:
+        if guard is not None:
+            # The machine names of the block come from DHCP, DNS and the agents.
+            # The guard learns them from the stored facts before it reads the
+            # text (finding N3 of the recheck).
+            names = [*block.machine_names, *(h for fact in block.confirmed for h in fact.hosts)]
+            if names:
+                guard.learn(entity_identifiers([["host", n] for n in names]))
         if guard is not None and ctx.settings.analyst_redaction_fail_closed is True:
             leaked = guard.residue(guard.sanitize_text(block.text))
             if leaked:
@@ -357,7 +375,35 @@ async def _egress_guard_for(ctx: InvestigationContext) -> EgressGuard | None:
     """
     if ctx.settings.analyst_cloud_redaction is True and ctx.egress_guard is None:
         ctx.egress_guard = await EgressGuard.for_settings(ctx.settings, ctx.db_sessionmaker)
+        # The names soc-ai taught before the guard existed: the entities of
+        # the lead of a lead hunt (finding N3 of the recheck).
+        for identifiers in getattr(ctx, "egress_teach", None) or ():
+            ctx.egress_guard.learn(identifiers)
     return ctx.egress_guard
+
+
+async def _teach_lead_entities(state: Any, ctx: InvestigationContext, lead_id: int) -> None:
+    """Teach the egress guard of a lead hunt the entities of its lead.
+
+    The objective and the earlier conclusions of a lead hunt name the
+    entities in prose (finding N3 of the recheck). A read failure costs the
+    teach only, never the hunt.
+    """
+    from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
+
+    maker = getattr(state, "db_sessionmaker", None)
+    if maker is None:
+        return
+    try:
+        async with maker() as db:
+            lead = await leads_store.get(db, lead_id)
+    except Exception:
+        _LOGGER.warning("hunt: the lead %s did not load for the egress guard", lead_id)
+        return
+    pairs = getattr(lead, "entities_json", None) if lead is not None else None
+    identifiers = entity_identifiers(pairs)
+    if identifiers:
+        teach_egress_guard(ctx, identifiers)
 
 
 def _desanitize_hunt_report(report: Any, guard: EgressGuard | None) -> Any:
@@ -586,7 +632,9 @@ async def _stream_node(
             if guard is None
             else ev.model_copy(update={"payload": guard.desanitize_obj(ev.payload)})
         )
-        if disp.kind == "tool_result":
+        refused = is_refused_call(disp.payload.get("result"))
+        # A call that soc-ai refused gathered nothing, so no gate reads it.
+        if disp.kind == "tool_result" and not refused:
             # Capture a LABELED evidence item ({tool_name, result}) — not just the
             # bare result. The E1.3 finding gate resolves citations against
             # ``result`` (unchanged — the JSON dump still contains it, so existing
@@ -1626,6 +1674,8 @@ async def hunt_recorded_run(
     # per-host findings scan and the schedule's freshness marker), and a blind
     # hunt covered nothing.
     grid_blind = False
+    if lead_id is not None:
+        await _teach_lead_entities(state, ctx, lead_id)
     try:
         async for ev in run_hunt(
             ctx, objective=objective, prior=prior, earlier=earlier, campaign_scope=scope

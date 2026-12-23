@@ -83,6 +83,26 @@ def _terminate(proc: subprocess.Popen[bytes] | None) -> None:
         proc.wait(timeout=5)
 
 
+# The writable stack of the bulk bar and of the two Acknowledge buttons
+# (bulk-chat round 2, lane 4): test_selection_bar and test_ack_buttons.
+BAR_ES_PORT = int(os.environ.get("SMOKE_BAR_ES_PORT", "19416"))
+BAR_APP_PORT = int(os.environ.get("SMOKE_BAR_APP_PORT", "8927"))
+
+
+@pytest.fixture(scope="session")
+def bar_stack() -> Iterator[dict[str, object]]:
+    """The seeded stack of the bulk tests, with more records.
+
+    The records add campaigns, leads, a list that scrolls and a waiting ack
+    (``tests/browser/bar_seed.py``). The admin may write.
+    """
+    from tests.browser.bar_seed import ACK, LISTS
+    from tests.browser.test_bulk_needs_you import _SEED, seeded_stack
+
+    with seeded_stack([_SEED, LISTS, ACK], es_port=BAR_ES_PORT, app_port=BAR_APP_PORT) as stack:
+        yield stack
+
+
 @pytest.fixture(scope="session")
 def demo_stack() -> Iterator[dict]:
     """Launch seed + mock_es + uvicorn; yield ``{base_url, manifest}``.

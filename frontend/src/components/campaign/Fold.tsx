@@ -1,6 +1,7 @@
 import { useId, type ReactNode, type Ref } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { SectionHead } from '../ui/SectionHead';
+import { TimeText } from '../TimeText';
 
 /** One table of the campaign page under the graphics, as one section of the
  *  panel of the folds (review 2026-12-05, objects-8): the folds read as one
@@ -77,7 +78,7 @@ export function Fold({
         controls={open ? bodyId : undefined}
         count={count === null ? undefined : count}
         countTestId={`${testId}-count`}
-        note={detail}
+        note={detail ? <TimeText text={detail} /> : undefined}
         noteTestId={`${testId}-detail`}
         actions={
           waits ? (

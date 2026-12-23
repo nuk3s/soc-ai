@@ -4,6 +4,23 @@ This guide covers how to run soc-ai as a Docker container. The Docker path is an
 to the rsync + systemd path in [DEPLOYMENT.md](DEPLOYMENT.md). The Docker path can replace
 that path later.
 
+!!! danger "A manual install of 1.6.1 or earlier: check the data directory first"
+
+    Up to 1.6.1, `.env.example` held the line `SOC_AI_DATA_DIR=data`. In Docker, that line
+    puts the store, the sessions and the signing key in the container layer. An update, a
+    rebuild or a `docker compose down` recreates the container and deletes them. Before any
+    of these commands, run this command:
+
+    ```bash
+    docker exec soc-ai printenv SOC_AI_DATA_DIR
+    ```
+
+    If the command prints a value other than `/var/lib/soc-ai/data`, do the steps in
+    [Data directory](#data-directory) first. These steps move the data to the volume. The
+    command needs a running container. For a stopped container, run `docker start soc-ai`
+    first. Do not use `docker compose up`, because it can recreate the container. An install made by `./setup.sh` writes
+    `/var/lib/soc-ai/data` and needs no step.
+
 ---
 
 ## Quick start
@@ -21,9 +38,10 @@ Copy `.env.example` to `.env` in the repo root. Fill in every required value.
 
 > The Security Onion account requirements live in
 > [SECURITY-ONION-SETUP.md](SECURITY-ONION-SETUP.md). That page says which login and
-> role each feature needs. The page also covers the audit-log grant. Ack and escalate
-> fail without the grant, and the failure shows no error. Read the page before the first
-> write-back.
+> role each feature needs. The page also covers the audit-log grant. Without
+> the grant, soc-ai stops each ack and each escalate. The console shows the reason:
+> "soc-ai could not write the audit record of this action, so it stopped the action." Read
+> the page before the first write-back.
 
 ```ini
 # Security Onion grid
@@ -48,12 +66,17 @@ SOC_AI_PORT=8443
 SOC_AI_TLS_CERT=/etc/soc-ai/cert.pem
 SOC_AI_TLS_KEY=/etc/soc-ai/key.pem
 
+# Data directory: the soc_ai_data volume. Never a relative path.
+SOC_AI_DATA_DIR=/var/lib/soc-ai/data
+
 # Config-console secret encryption (required; see note below)
 CONFIG_SECRET_KEY=<fernet-key>
 ```
 
-Docker bind-mounts the `.env` file read-only into the container at runtime.
-`.dockerignore` lists the file, so no image layer ever holds the file.
+Compose passes each line of `.env` to the container as an environment variable through
+`env_file`. The container holds no copy of the file. `.dockerignore` lists the file, so no
+image layer ever holds the file. A value in `.env` overrides the value of the image. See
+[Data directory](#data-directory).
 
 #### CONFIG_SECRET_KEY
 
@@ -250,7 +273,7 @@ Run the liveness check. The check says whether the server answers:
 ```bash
 curl -k https://localhost:8443/healthz
 # → {"status":"alive","checks":"None. This is a liveness probe only. It probes no dependency. …",
-#    "version":"1.5.0","so_auth":"kratos",...}
+#    "version":"<version>","so_auth":"kratos",...}
 ```
 
 This check probes nothing. The check passes when the grid is unreachable, the model gateway
@@ -300,7 +323,7 @@ The image serves two surfaces on the same port. Bare `/` redirects to `/app`.
 |--------------------------|-------------------------------------|------|--------------------------------------------|
 | `./certs/cert.pem`       | `/etc/soc-ai/cert.pem`              | ro   | TLS certificate                            |
 | `./certs/key.pem`        | `/etc/soc-ai/key.pem`               | ro   | TLS private key                            |
-| `.env` (via `env_file`)  | `/opt/soc-ai/.env` (bind by Docker) | ro   | All configuration + secrets                |
+| `.env` (via `env_file`)  | none, environment variables only    | n/a  | All configuration + secrets                |
 | `soc_ai_data` (volume)   | `/var/lib/soc-ai/data`              | rw   | SQLite DB + session store                  |
 | `soc_ai_blocklists` (vol)| `/var/lib/soc-ai/blocklists`        | rw   | URLhaus/Feodo/Tor/internal blocklist cache |
 | `soc_ai_maxmind` (vol)   | `/var/lib/soc-ai/maxmind`           | rw   | MaxMind GeoLite2 .mmdb files               |
@@ -359,6 +382,10 @@ ASN enrichment report nothing. Everything else still works. `MAXMIND_LICENSE_KEY
 
 ## Update
 
+**Check the data directory first.** Run `docker exec soc-ai printenv SOC_AI_DATA_DIR`. If the
+command prints a value other than `/var/lib/soc-ai/data`, do not update yet. Do the steps in [Data directory](#data-directory)
+first, because the update deletes a store in the container layer.
+
 **Back up first.** Migrations run automatically at startup, and soc-ai does not
 support a schema downgrade. An old image refuses to start against a migrated database.
 To undo a bad upgrade, restore a snapshot. Take a snapshot before every upgrade.
@@ -372,7 +399,9 @@ docker cp soc-ai:/var/lib/soc-ai/data/backup.tar.gz \
 docker exec soc-ai rm /var/lib/soc-ai/data/backup.tar.gz
 ```
 
-Then update with one command:
+Then update a source install with one command. An install made by `./setup.sh --prebuilt`
+runs a published image, and this command does not update it. Use
+[Update of a prebuilt install](#update-of-a-prebuilt-install) for that install.
 
 ```bash
 git pull && docker compose up -d --build
@@ -386,7 +415,8 @@ needed:
   A manual `alembic` command is never necessary.
 - **The data stays in place.** The SQLite DB, the sessions and the enrichment caches
   live in named Docker volumes. A volume survives a container replacement. Only
-  `docker compose down -v` deletes a volume.
+  `docker compose down -v` deletes a volume. This holds only when `.env` sets no other
+  `SOC_AI_DATA_DIR`. See [Data directory](#data-directory).
 - **The existing `.env` keeps working.** soc-ai ignores an unknown key. A setting that
   a new version removed or renamed therefore does not stop the container from booting.
 - **A new release can add a volume.** `docker compose up -d` reads the mounts
@@ -397,11 +427,11 @@ needed:
 
 !!! warning "One new volume for an upgrade from 1.2.7 or earlier"
 
-    This release adds a fifth named volume, `soc_ai_evals`, mounted at
+    Release 1.2.8 added a fifth named volume, `soc_ai_evals`, mounted at
     `/var/lib/soc-ai/evals`. The volume holds the nightly quality-eval bundles. Those
     bundles are the per-alert artifacts and the Oracle critiques behind every
     point on the Verdict quality panel on Status. The bundles are the only
-    evidence for or against a regression alarm. Before this release soc-ai wrote
+    evidence for or against a regression alarm. Before release 1.2.8, soc-ai wrote
     the bundles inside the container, so every `docker compose up -d` deleted the bundles.
 
     With the repo compose file, the upgrade command above is all that is necessary. The
@@ -431,6 +461,45 @@ docker compose exec soc-ai python -m soc_ai doctor   # the actual verdict
 The first two commands say that the process is up again. Only the doctor says the
 install still works. The doctor is the check that touches Elasticsearch, the
 Security Onion API, the model gateway and the audit-write grant.
+
+### Update of a prebuilt install
+
+An install made by `./setup.sh --prebuilt` runs the published image from GHCR. The line
+`SOC_AI_IMAGE_TAG` in `.env` pins the release. Compose reads that pin for
+`docker compose pull` and for `docker compose up -d`. A tag in front of one command applies
+to that command only. Thus `SOC_AI_IMAGE_TAG=1.6.1 docker compose pull soc-ai && docker
+compose up -d` pulls 1.6.1, but it starts the release of the pin in `.env` again.
+
+Do these steps in this order. The commands use 1.6.2 as the example of a new release.
+
+1. Check the data directory and make a backup, as the section [Update](#update) says.
+2. Run `git pull`. A new compose file can add a volume.
+3. Set the new release in `.env`, and read the line again:
+
+    ```bash
+    sed -i 's/^SOC_AI_IMAGE_TAG=.*/SOC_AI_IMAGE_TAG=1.6.2/' .env
+    grep '^SOC_AI_IMAGE_TAG=' .env
+    ```
+
+    If `.env` has no `SOC_AI_IMAGE_TAG` line, add the line `SOC_AI_IMAGE_TAG=1.6.2`.
+
+4. Pull the image and start the container:
+
+    ```bash
+    docker compose pull soc-ai
+    docker compose up -d
+    ```
+
+5. Check the version:
+
+    ```bash
+    docker compose images soc-ai
+    curl -k https://localhost:8443/healthz
+    docker compose exec soc-ai python -m soc_ai doctor
+    ```
+
+    The image tag and the `version` field of `/healthz` show 1.6.2. If they show the old
+    release, step 3 did not change `.env`.
 
 ### Backup and restore
 
@@ -628,6 +697,11 @@ docker compose exec -T postgres \
   pg_dump --username=soc_ai --format=custom soc_ai > "soc-ai-$(date -u +%Y%m%dT%H%M%SZ).dump"
 ```
 
+## Uninstall
+
+[Uninstall](UNINSTALL.md) removes the stack, its volumes and the objects of soc-ai on
+Security Onion.
+
 ## Comparison with rsync and systemd
 
 The Docker path and the rsync + systemd path have the same production capability.
@@ -741,6 +815,33 @@ connection error. There are 3 fixes:
   ```
 - Point the names at a DNS server that the container can reach.
 
+### A gateway on the soc-ai host
+
+The `soc-ai` service does not use the network of the host. In the container,
+`localhost` and `127.0.0.1` are the container itself. So
+`LITELLM_BASE_URL=http://localhost:4000` reaches no gateway, also when the
+gateway runs on the same host. `setup.sh` fetches the model list from the host,
+where that URL works. The installer then reports a model list, and each model
+call of the app fails.
+
+To reach a gateway on the host from the container, do these steps:
+
+1. Add an `extra_hosts:` entry to the `soc-ai` service in `docker-compose.yml`.
+   The `host-gateway` value is the address of the host on the bridge network.
+
+   ```yaml
+       extra_hosts:
+         - "host.docker.internal:host-gateway"
+   ```
+
+2. Set `LITELLM_BASE_URL=http://host.docker.internal:4000` in `.env`.
+3. Make the gateway listen on an address that the bridge network can reach. A
+   gateway that listens on `127.0.0.1` alone refuses the container.
+4. Run `docker compose up -d`. A `restart` does not read `.env` again.
+
+The bundled backend of [Lesser models](LESSER_MODELS.md#standing-one-up) needs
+none of these steps. Its gateway joins the compose network as `http://litellm:4000`.
+
 ### PCAP key mount
 
 The `./certs/so_pcap` SSH-key bind mount in `docker-compose.yml` is commented out
@@ -750,8 +851,18 @@ by default, so live PCAP retrieval is off. To turn live PCAP retrieval on:
    ```yaml
        - ./certs/so_pcap:/etc/soc-ai/so_pcap:ro,Z
    ```
-2. Put a de-privileged sensor SSH key at `./certs/so_pcap`. Make the key readable
-   by the in-container uid 1000 with `chmod 644 ./certs/so_pcap`.
+2. Put a de-privileged sensor SSH key at `./certs/so_pcap`. Give the key to the
+   in-container uid 1000, and make it readable by that uid alone:
+
+   ```bash
+   sudo chown 1000:1000 ./certs/so_pcap
+   sudo chmod 600 ./certs/so_pcap
+   ```
+
+   Do not use mode 0644. Each user of the host can then read the private key.
+   When the host user has uid 1000, the container user owns that key too.
+   OpenSSH then refuses the key, because other users can read it, and the PCAP
+   fetch fails.
 3. Set in `.env`:
    ```ini
    PCAP_ENABLED=true
@@ -813,7 +924,7 @@ scheduler: the toggle, or this host cron:
 
 soc-ai picks the mode. With `oracle_enabled` on, the Oracle grades each run. That
 mode makes one cloud call per alert, and the agreement rate joins the trend.
-Otherwise the run uses zero-egress local mode, with no Oracle call. The trend
+Otherwise soc-ai uses the local mode, with no Oracle call. The trend
 then carries the fallback and error rates, the verdict distribution and the latency.
 The Verdict quality panel labels which mode measured each point.
 
@@ -858,11 +969,13 @@ record is the file `synth_documents.json` in the batch directory. soc-ai deletes
 each document by that address. The run sends no delete by query, so the run cannot
 delete a document that the run did not write.
 
-If a delete fails, the run reports the failure. The report is on the line with the last
-attempt and in the snapshot. The record keeps the documents that are left, and
-the next run tries again. A run that stops before the end cannot remove the synthetic
-documents of that run. The next run removes these documents from the record of that run.
-To remove these documents by hand, run `soc-ai synth-clean`.
+If a delete fails, the eval reports the failure. The report is on the line with the last
+attempt and in the snapshot. The record keeps the documents that are left. An eval that
+stops before the end cannot remove its synthetic documents. In both cases the documents
+stay in the record. The first eval that starts 12 hours or more after the write reads
+the record and deletes these documents. An earlier eval does not read the record,
+because the batch of that record can still be active. To remove these documents earlier,
+run `soc-ai synth-clean`.
 
 #### Alarm rules
 
@@ -966,15 +1079,126 @@ larger or remove files from the volume. Old backup archives, unused container im
 Docker build cache use the most space. `docker image prune` and `docker builder prune`
 remove the last two.
 
+### Data directory
+
+The data directory holds the SQLite store, the sessions, the signing key and the pinned
+`known_hosts`. In the container, the data directory must be `/var/lib/soc-ai/data`.
+Compose mounts the `soc_ai_data` volume there, and the image sets that value.
+
+A `SOC_AI_DATA_DIR` line in `.env` overrides the image value. Up to 1.6.1, `.env.example`
+held the line `SOC_AI_DATA_DIR=data`. That relative value puts the data in
+`/opt/soc-ai/data`, in the container layer. The next recreate of the container deletes
+the data, and no error shows. A PostgreSQL store keeps its rows, but the signing key and
+`known_hosts` are still lost. An install made by `./setup.sh` writes the correct value.
+
+The doctor row `data volume` is WARN when the data directory in a container is not on a
+mounted volume. To read the value of a running container, use this command:
+
+```bash
+docker exec soc-ai printenv SOC_AI_DATA_DIR
+```
+
+If the command prints a value other than `/var/lib/soc-ai/data`, the data is not on the
+volume. A relative value such as `data` or `./data` puts it in the container layer. Do not
+run `docker compose up -d`, `docker compose down`, `docker compose pull` or a rebuild until
+the steps are done. The container keeps the data while it exists, also when it is stopped.
+`docker exec` needs a running container, so start a stopped one with `docker start soc-ai`.
+That command does not recreate the container.
+
+With a PostgreSQL store, use the steps in [Data directory of a PostgreSQL
+store](#data-directory-of-a-postgresql-store). With the SQLite store, do these steps in the
+directory of `docker-compose.yml`:
+
+1. Make a backup in the running container. The backup reads the store in the container
+   layer and writes the archive to the volume. Then copy the archive to the host:
+
+    ```bash
+    docker exec soc-ai python -m soc_ai backup --out /var/lib/soc-ai/data/recovery.tar.gz
+    docker cp soc-ai:/var/lib/soc-ai/data/recovery.tar.gz ./soc-ai-recovery.tar.gz
+    ```
+
+2. Remove the `SOC_AI_DATA_DIR` line from `.env`, or set it to `/var/lib/soc-ai/data`.
+3. Stop the container. Do not remove it yet:
+
+    ```bash
+    docker compose stop soc-ai
+    ```
+
+4. Restore the archive onto the volume in a one-off container. The one-off container reads
+   the corrected `.env`:
+
+    ```bash
+    docker compose run --rm soc-ai \
+      python -m soc_ai restore /var/lib/soc-ai/data/recovery.tar.gz
+    ```
+
+    The restore refuses when the volume already holds a store. That store is older than the
+    store in the archive. Add `--yes` to replace it.
+
+5. Start the container, and check the data directory and the store:
+
+    ```bash
+    docker compose up -d soc-ai
+    docker exec soc-ai printenv SOC_AI_DATA_DIR
+    docker compose exec soc-ai python -m soc_ai doctor
+    ```
+
+    The first command prints `/var/lib/soc-ai/data`. The doctor row `data volume` is PASS.
+    Sign in with the old accounts.
+
+6. Remove the archive from the volume. Keep `./soc-ai-recovery.tar.gz` on the host with mode
+   `0600` until the update is done:
+
+    ```bash
+    docker exec soc-ai rm /var/lib/soc-ai/data/recovery.tar.gz
+    ```
+
+#### Data directory of a PostgreSQL store
+
+With `SOC_AI_DATABASE_URL` set, `soc-ai backup` refuses with exit 2, because the store is
+not a SQLite file. The rows stay in PostgreSQL. The files to save are the signing key,
+`known_hosts` and the other files in the data directory. The volume is mounted at
+`/var/lib/soc-ai/data` in the running container too, so the container can copy the files
+there. The example uses the value `data`, which is `/opt/soc-ai/data` in the container.
+Do these steps in the directory of `docker-compose.yml`:
+
+1. Copy the files from the container layer to the volume. The copy keeps the owner and the
+   mode of each file, and it replaces no file that the volume holds:
+
+    ```bash
+    docker exec soc-ai cp -a -n /opt/soc-ai/data/. /var/lib/soc-ai/data/
+    docker exec soc-ai ls -l /var/lib/soc-ai/data
+    ```
+
+2. Remove the `SOC_AI_DATA_DIR` line from `.env`, or set it to `/var/lib/soc-ai/data`.
+3. Recreate the container, and check the data directory:
+
+    ```bash
+    docker compose up -d soc-ai
+    docker exec soc-ai printenv SOC_AI_DATA_DIR
+    docker compose exec soc-ai python -m soc_ai doctor
+    ```
+
+    The second command prints `/var/lib/soc-ai/data`. The doctor row `data volume` is PASS.
+    Sign in with the old accounts.
+
+Then update as the section [Update](#update) says.
+
 ---
 
 ## Troubleshooting
 
 **Run the doctor first.** `docker exec soc-ai python -m soc_ai doctor` checks every
-dependency. The doctor covers the config, the store and the migration head of the store,
-Security Onion, Elasticsearch, the audit grant, the gateway and the model fitness. The doctor
-prints a pass and fail table with a fix hint on every failing line. Start there, before the
-per-symptom entries below.
+dependency. The doctor covers these items:
+
+- the config
+- the store and the migration head of the store
+- Security Onion, Elasticsearch and the audit grant
+- the gateway, and the redaction for a gateway outside the network
+- the model fitness
+
+The doctor prints a pass and fail table with a fix hint on every failing line. Start there,
+before the per-symptom entries below.
 
 **Container exits immediately after start**
 Check that `.env` exists. Check that `SOC_AI_TLS_CERT` and `SOC_AI_TLS_KEY` point at

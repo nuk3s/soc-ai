@@ -1,4 +1,8 @@
-"""Admin: API tokens and user management."""
+"""Admin: API tokens and user management.
+
+Each action writes one audit record after its store write. The records fail
+open. :mod:`soc_ai.api.webui._admin_audit` states the reason and the payloads.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +13,13 @@ from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
+from soc_ai.api.bounds import StoreInt
+from soc_ai.api.webui._admin_audit import (
+    ACCOUNTS_AUDIT_SESSION,
+    actor_of,
+    request_actor,
+    write_admin_record,
+)
 from soc_ai.api.webui._shared import (
     require_admin_api,
     router,
@@ -51,14 +62,39 @@ async def create_token(request: Request, body: TokenCreateIn) -> dict[str, str]:
             },
         )
     async with request.app.state.db_sessionmaker() as db:
-        raw = await auth_svc.create_api_token(db, name, user.id)
+        raw, token = await auth_svc.mint_api_token(db, name, user.id)
+        token_id, token_name = token.id, token.name
+    # The record names the token by id and name. The raw value and its hash
+    # never go into a record.
+    await write_admin_record(
+        request,
+        ACCOUNTS_AUDIT_SESSION,
+        "api_token_created",
+        {"token_id": token_id, "token_name": token_name},
+        actor=actor_of(user),
+    )
     return {"token": raw}
 
 
 @router.post("/config/tokens/{token_id}/revoke", dependencies=[Depends(require_admin_api)])
-async def revoke_token(request: Request, token_id: int) -> dict[str, bool]:
+async def revoke_token(request: Request, token_id: StoreInt) -> dict[str, bool]:
+    """Revoke an API token. An unknown id answers ok and writes no audit record.
+
+    The route names the caller before the revoke. A token that revokes itself
+    is no longer valid after the revoke, and the record would name nobody.
+    """
+    actor = await request_actor(request)
     async with request.app.state.db_sessionmaker() as db:
-        await auth_svc.revoke_api_token(db, token_id)
+        token = await auth_svc.revoke_api_token(db, token_id)
+        token_name = token.name if token is not None else None
+    if token is not None:
+        await write_admin_record(
+            request,
+            ACCOUNTS_AUDIT_SESSION,
+            "api_token_revoked",
+            {"token_id": token_id, "token_name": token_name},
+            actor=actor,
+        )
     return {"ok": True}
 
 
@@ -86,6 +122,16 @@ class CreateUserIn(BaseModel):
 
 class SetRoleIn(BaseModel):
     role: str
+
+
+class ToggleDisabledIn(BaseModel):
+    """The state that the caller wants. With none, the route inverts the state.
+
+    A chat card names the state it wants, so a stale card "Disable the user"
+    does not enable a user that another admin disabled (review 2026-12-15).
+    """
+
+    disabled: bool | None = None
 
 
 @router.get("/config/users", response_model=UsersListOut, dependencies=[Depends(require_admin_api)])
@@ -118,7 +164,8 @@ async def create_user_endpoint(request: Request, body: CreateUserIn) -> dict[str
     working after the operator flips auth on. A logged-in admin session works
     either way.
     """
-    if await current_user(request) is None:
+    caller = await current_user(request)
+    if caller is None:
         raise HTTPException(
             status_code=403,
             detail={
@@ -160,7 +207,7 @@ async def create_user_endpoint(request: Request, body: CreateUserIn) -> dict[str
                 },
             )
         try:
-            await auth_svc.create_user(db, username, body.password, role=body.role)
+            created = await auth_svc.create_user(db, username, body.password, role=body.role)
         except IntegrityError as exc:
             raise HTTPException(
                 status_code=400,
@@ -177,6 +224,14 @@ async def create_user_endpoint(request: Request, body: CreateUserIn) -> dict[str
                     "hint": "The password is too long. Use 72 bytes or fewer.",
                 },
             ) from exc
+        created_id = created.id
+    await write_admin_record(
+        request,
+        ACCOUNTS_AUDIT_SESSION,
+        "user_created",
+        {"user_id": created_id, "username": username, "role": body.role},
+        actor=actor_of(caller),
+    )
     return {"ok": True}
 
 
@@ -184,7 +239,9 @@ async def create_user_endpoint(request: Request, body: CreateUserIn) -> dict[str
     "/config/users/{user_id}/toggle-disabled",
     dependencies=[Depends(require_admin_api)],
 )
-async def toggle_user_disabled(request: Request, user_id: int) -> dict[str, bool | int]:
+async def toggle_user_disabled(
+    request: Request, user_id: StoreInt, body: ToggleDisabledIn | None = None
+) -> dict[str, bool | int]:
     # require_admin_api already guarantees only a session-authenticated admin
     # reaches this point (a bearer-token-only caller is rejected before the
     # handler runs whenever api_auth_required is True), so the self-disable
@@ -198,6 +255,7 @@ async def toggle_user_disabled(request: Request, user_id: int) -> dict[str, bool
                 "hint": "You cannot disable your own account.",
             },
         )
+    actor = actor_of(caller) if caller is not None else await request_actor(request)
     async with request.app.state.db_sessionmaker() as db:
         target = await auth_svc.get_user_by_id(db, user_id)
         if target is None:
@@ -206,6 +264,18 @@ async def toggle_user_disabled(request: Request, user_id: int) -> dict[str, bool
                 detail={"reason": "user_not_found", "hint": f"No user with id {user_id}."},
             )
         will_disable = not target.disabled
+        if body is not None and body.disabled is not None and body.disabled != will_disable:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "reason": "no_change",
+                    "hint": (
+                        "The user is disabled already."
+                        if target.disabled
+                        else "The user is enabled already."
+                    ),
+                },
+            )
         if will_disable and target.role == "admin":
             count = await auth_svc.count_enabled_admins(db)
             if count <= 1:
@@ -216,7 +286,15 @@ async def toggle_user_disabled(request: Request, user_id: int) -> dict[str, bool
                         "hint": "Cannot disable the last enabled admin.",
                     },
                 )
+        target_name = target.username
         await auth_svc.set_user_disabled(db, user_id, will_disable)
+    await write_admin_record(
+        request,
+        ACCOUNTS_AUDIT_SESSION,
+        "user_disabled" if will_disable else "user_enabled",
+        {"user_id": user_id, "username": target_name},
+        actor=actor,
+    )
     return {"ok": True, "disabled": will_disable}
 
 
@@ -224,7 +302,9 @@ async def toggle_user_disabled(request: Request, user_id: int) -> dict[str, bool
     "/config/users/{user_id}/reset-password",
     dependencies=[Depends(require_admin_api)],
 )
-async def reset_user_password_endpoint(request: Request, user_id: int) -> dict[str, str | bool]:
+async def reset_user_password_endpoint(
+    request: Request, user_id: StoreInt
+) -> dict[str, str | bool]:
     """Reset a user's password to a fresh random value (returned once, in plaintext).
 
     Requires a real authenticated session user — mirroring :func:`create_token`'s
@@ -278,6 +358,14 @@ async def reset_user_password_endpoint(request: Request, user_id: int) -> dict[s
     # dead credential lingers at mode 0600 in the data dir with nothing to tell
     # the operator it is stale.
     clear_bootstrap_credential(request.app.state.settings, username)
+    # The new password goes to the caller once. It never goes into a record.
+    await write_admin_record(
+        request,
+        ACCOUNTS_AUDIT_SESSION,
+        "user_password_reset",
+        {"user_id": user_id, "username": username},
+        actor=actor_of(caller),
+    )
     return {"ok": True, "password": new_pw}
 
 
@@ -286,7 +374,7 @@ async def reset_user_password_endpoint(request: Request, user_id: int) -> dict[s
     dependencies=[Depends(require_admin_api)],
 )
 async def set_user_role_endpoint(
-    request: Request, user_id: int, body: SetRoleIn
+    request: Request, user_id: StoreInt, body: SetRoleIn
 ) -> dict[str, bool]:
     """Change a user's role.
 
@@ -294,7 +382,8 @@ async def set_user_role_endpoint(
     credential as creating one, so it carries the same ``no_session_user``
     floor for the auth-off posture (see :func:`create_user_endpoint`).
     """
-    if await current_user(request) is None:
+    caller = await current_user(request)
+    if caller is None:
         raise HTTPException(
             status_code=403,
             detail={
@@ -325,5 +414,18 @@ async def set_user_role_endpoint(
                     status_code=400,
                     detail={"reason": "last_admin", "hint": "Cannot demote the last admin."},
                 )
+        old_role, target_name = target.role, target.username
         await auth_svc.set_user_role(db, user_id, body.role)
+    await write_admin_record(
+        request,
+        ACCOUNTS_AUDIT_SESSION,
+        "user_role_changed",
+        {
+            "user_id": user_id,
+            "username": target_name,
+            "old_role": old_role,
+            "new_role": body.role,
+        },
+        actor=actor_of(caller),
+    )
     return {"ok": True}

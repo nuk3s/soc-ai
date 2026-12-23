@@ -521,3 +521,56 @@ describe('the brief of a hunt that asks for Hunt again', () => {
     ).toBe(false);
   });
 });
+
+// Brand screenshot feature-hunt.png: the control read "Show the 3
+// observations" under a sentence that named four signals. It then read "Show
+// the 4 observations" over a fold of three lines. It now states both counts
+// when the fold holds fewer lines than the lead has observations.
+describe('the control of the observations fold', () => {
+  const kinds = [
+    ['alert', 'Triaged alert'],
+    ['off_hours', 'Off-hours sighting'],
+    ['analytic', 'Analytic match'],
+    ['rate_collapse', 'Collapsed rate'],
+  ];
+  const lead = (n: number) =>
+    ({
+      ...LEAD,
+      kinds: kinds.slice(0, n).map(([k]) => k),
+      observations: Array.from({ length: n }, (_, i) => ({
+        id: i + 1,
+        kind: kinds[i % kinds.length][0],
+        kind_label: kinds[i % kinds.length][1],
+        summary: `signal ${i + 1}`,
+        born_at: `2026-11-24T1${i}:31:00Z`,
+        observed_at: `2026-11-24T1${i}:30:00Z`,
+        evidence: {},
+      })),
+    }) as unknown as LeadDetail;
+
+  it.each([
+    [4, 'Show 3 of 4 observations', '1 more observation is on the lead page.'],
+    [10, 'Show 3 of 10 observations', '7 more observations are on the lead page.'],
+  ])('states both counts for %i observations, and the fold states the rest', (n, label, rest) => {
+    mount(hunt(), { lead: lead(n) });
+    const why = screen.getByTestId('hunt-why');
+    const toggle = within(why).getByTestId('hunt-observations-toggle');
+    expect(toggle.textContent).toBe(label);
+    fireEvent.click(toggle);
+    expect(within(why).getAllByRole('listitem')).toHaveLength(3);
+    expect(within(why).getByRole('link', { name: rest })).toBeInTheDocument();
+  });
+
+  it.each([
+    [1, 'Show the observation'],
+    [3, 'Show the 3 observations'],
+  ])('NEGATIVE CONTROL: %i observations all show, so the control states one count', (n, label) => {
+    mount(hunt(), { lead: lead(n) });
+    const why = screen.getByTestId('hunt-why');
+    const toggle = within(why).getByTestId('hunt-observations-toggle');
+    expect(toggle.textContent).toBe(label);
+    fireEvent.click(toggle);
+    expect(within(why).getAllByRole('listitem')).toHaveLength(n);
+    expect(within(why).queryByText(/on the lead page/)).toBeNull();
+  });
+});

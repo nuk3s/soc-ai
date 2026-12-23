@@ -102,7 +102,7 @@ export function SameFlowChip({ verdict, siblings, count, partial = false, onShow
         // Alerts screen renders this chip. The tour points at the first one.
         data-tour="alerts-same-flow"
         data-tone={opposite ? 'warning' : 'neutral'}
-        aria-label={`${opposite ? `${opposite} ` : ''}${share} Show them.`}
+        aria-label={`${opposite ? `${opposite} ` : ''}${share} ${count === 1 && !partial ? 'Show it.' : 'Show them.'}`}
         aria-expanded={open}
         title={`${opposite ? `${opposite} ` : ''}${share}`}
         onClick={() => setOpen((o) => !o)}

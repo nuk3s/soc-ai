@@ -680,7 +680,12 @@ def test_changelog_day1_claim_matches_curation() -> None:
 
     day1 = sum(1 for s in cfg.WHITELIST if s.day1)
     root = Path(__file__).resolve().parent.parent
-    text = (root / "CHANGELOG.md").read_text().lower()
+    # The claim shipped in 1.2.9. Review 1, C5 moved that section into the
+    # archive, so the gate reads the changelog and the archive together.
+    text = "\n".join(
+        (root / name).read_text().lower()
+        for name in ("CHANGELOG.md", "docs/project/changelog-archive.md")
+    )
     assert f"config opens on {_NUMBER_WORDS[day1]} decisions" in text, (
         f"CHANGELOG's day-1 claim doesn't match the curated count ({day1})"
     )
@@ -708,6 +713,7 @@ DEPLOYMENT_DOC = DOCS_DIR / "DEPLOYMENT.md"
 HUNTING_DOC = DOCS_DIR / "HUNTING.md"
 BLOCKLISTS_DOC = DOCS_DIR / "BLOCKLISTS.md"
 ARCHITECTURE_DOC = DOCS_DIR / "ARCHITECTURE.md"
+SAFETY_MODEL_DOC = DOCS_DIR / "SAFETY_MODEL.md"
 ENV_EXAMPLE = REPO_ROOT / ".env.example"
 COMPOSE_FILE = REPO_ROOT / "docker-compose.yml"
 DEMO_COMPOSE_FILE = REPO_ROOT / "docker-compose.demo.yml"
@@ -884,12 +890,18 @@ def test_deployment_doc_audit_section_states_fail_closed() -> None:
     section = _section(text, "7. Audit-index role grant")
     assert "AUDIT_FAIL_CLOSED" in section
     assert "not fatal" not in section
+    # The symptom is the warning of a dropped write, in the words of the logger.
+    # The source is read too, so a new wording of the warning fails here until
+    # the row follows it (review 2026-12-13).
+    symptom = "An audit write failed, so soc-ai drops the record."
     row = next(
-        (line for line in text.splitlines() if line.startswith("| `audit log write failed")),
+        (line for line in text.splitlines() if line.startswith(f"| `{symptom}")),
         None,
     )
     assert row is not None, "DEPLOYMENT.md §10 lost its audit-write symptom row"
     assert "AUDIT_FAIL_CLOSED" in row, "the §10 audit row does not say the write is aborted"
+    logger_source = (REPO_ROOT / "soc_ai" / "audit" / "logger.py").read_text()
+    assert symptom in logger_source, "the logger no longer writes the warning of the §10 row"
 
 
 def test_bootstrap_password_docs_name_the_sidecar() -> None:
@@ -973,3 +985,516 @@ def test_docker_doc_describes_both_tls_paths() -> None:
     assert "docker-compose.proxy.yml" not in text
     assert "/config/tls" in text or "TLS panel" in text
     assert "no reverse proxy" not in text.lower()
+
+
+def test_safety_model_write_pause_states_the_confirm_rule() -> None:
+    """The write pause text states when a grid failure opens the pause.
+
+    Review 2026-12-12: the repair 2ad9e9b4 made a grid failure open the pause
+    only when the write of the next alert fails too. A failed test write is
+    followed by the write of the next alert, and an answer to that write ends
+    the pause. The safety model still said that the sweep tries no other alert
+    and that one acknowledge runs as a test. The module note of
+    autotriage_health and the WritePause docstring said the same.
+    tests/test_autotriage_write_pause.py pins the behaviour of the code.
+    """
+    from soc_ai.webui import autotriage_health
+
+    section = _section(SAFETY_MODEL_DOC.read_text(encoding="utf-8"), "Auto-acknowledge")
+    para = next((p for p in _paragraphs(section) if "write pause" in p or "pauses" in p), None)
+    assert para is not None, "SAFETY_MODEL.md lost the paragraph of the write pause"
+    texts = {
+        "SAFETY_MODEL.md": para,
+        "the module note of autotriage_health": autotriage_health.__doc__ or "",
+        "the WritePause docstring": autotriage_health.WritePause.__doc__ or "",
+    }
+    for where, text in texts.items():
+        flat = " ".join(text.split())
+        for stale in ("tries no other alert", "one acknowledge runs as a test", "ONE write"):
+            assert stale not in flat, f"{where} still says {stale!r}"
+        assert "at once" in flat, f"{where} does not say that an audit abort pauses at once"
+        assert "the write of the next alert fails too" in flat, (
+            f"{where} does not say that a grid failure needs a second failed write"
+        )
+        assert "an answer to that write" in flat.lower(), (
+            f"{where} does not say that an answer after a failed test ends the pause"
+        )
+
+
+_PULL_ONLY_TAG = re.compile(
+    r"SOC_AI_IMAGE_TAG=\S+\s+docker compose pull soc-ai\s*&&\s*docker compose up -d"
+)
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "docker-compose.yml",
+        "docs/releases/1.6.2.md",
+        "docs/releases/1.6.1.md",
+        "docs/releases/1.6.0.md",
+        "docs/releases/1.5.3.md",
+    ],
+)
+def test_no_update_step_scopes_the_image_tag_to_the_pull_alone(rel: str) -> None:
+    """Cloud review 3, I8: ``SOC_AI_IMAGE_TAG=1.6.1 docker compose pull soc-ai &&
+    docker compose up -d`` sets the tag for the pull only. The start after ``&&``
+    reads the pin in .env and starts the old release again.
+    """
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    assert not _PULL_ONLY_TAG.search(text)
+
+
+@pytest.mark.parametrize("release", ["1.6.2", "1.6.1", "1.6.0", "1.5.3", "1.5.2"])
+def test_a_release_page_checks_the_data_directory_before_the_update(release: str) -> None:
+    """R22 of the final review: ``.env.example`` of these releases held
+    ``SOC_AI_DATA_DIR=data``, and the recreate of the update deletes such a store.
+    The page also has to copy the backup out of the container.
+    """
+    text = (REPO_ROOT / "docs" / "releases" / f"{release}.md").read_text(encoding="utf-8")
+    upgrade = _section(text, "Upgrade")
+    check = upgrade.index("docker exec soc-ai printenv SOC_AI_DATA_DIR")
+    backup = upgrade.index("python -m soc_ai backup --out /var/lib/soc-ai/data/backup.tar.gz")
+    copy = upgrade.index("docker cp soc-ai:/var/lib/soc-ai/data/backup.tar.gz")
+    update = upgrade.index("docker compose")
+    assert check < backup < copy < update
+    assert "(../DOCKER.md#data-directory)" in upgrade
+    assert "Keep the backup from step 2." in upgrade or release in ("1.5.3", "1.5.2")
+
+
+def test_docker_md_has_the_section_that_setup_names() -> None:
+    """setup.sh --prebuilt prints a pointer to this section of docs/DOCKER.md."""
+    lines = (REPO_ROOT / "docs" / "DOCKER.md").read_text(encoding="utf-8").splitlines()
+    assert "### Update of a prebuilt install" in lines
+    assert 'section \\"Update of a prebuilt install\\"' in (REPO_ROOT / "setup.sh").read_text()
+
+
+def test_docker_md_sends_a_prebuilt_install_to_its_section_before_the_build() -> None:
+    """Review of item 6, R-12: the source update command came with no pointer."""
+    text = (REPO_ROOT / "docs" / "DOCKER.md").read_text(encoding="utf-8")
+    build = text.index("git pull && docker compose up -d --build")
+    pointer = text.rfind("[Update of a prebuilt install](#update-of-a-prebuilt-install)", 0, build)
+    assert pointer != -1
+    assert build - pointer < 300
+
+
+def test_the_changelog_upgrade_section_states_the_prebuilt_order() -> None:
+    text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    start = text.index("### Upgrade")
+    upgrade = text[start : text.index("\n### ", start + 1)]
+    assert "**Prebuilt image.**" in upgrade
+    assert "`/healthz` reports the new" in upgrade
+
+
+# ---------------------------------------------------------------------------
+# Install and operations docs (cloud review 3, I14 and I16)
+# ---------------------------------------------------------------------------
+
+
+def _unquote(text: str) -> str:
+    """The text with the `> ` of each blockquote line removed, and the lines joined."""
+    return " ".join(re.sub(r"^\s*>\s?", "", line) for line in text.splitlines())
+
+
+def test_so_setup_env_edits_name_the_command_that_reads_env_again() -> None:
+    """Pins cloud review 3, I16d: SECURITY-ONION-SETUP.md said "restart" after a
+    change in `.env`. A container created from an env file keeps the old values
+    after `docker compose restart`, so the change did not apply and no error said
+    why. Each such sentence now names `docker compose up -d` and the systemd
+    restart.
+    """
+    text = _unquote((DOCS_DIR / "SECURITY-ONION-SETUP.md").read_text())
+    assert "applies at the next restart" not in text
+    assert "and restart." not in text
+    for setting in ("`SO_LOGIN_FLOW=browser` in `.env`", "`EVENTS_INDEX_PATTERN=logs-*` in `.env`"):
+        start = text.index(setting)
+        window = text[start : start + 300]
+        assert "`docker compose up -d`" in window, setting
+        assert "`sudo systemctl restart soc-ai`" in window, setting
+    flow = text[text.index("A change of `SO_LOGIN_FLOW` in `.env`") :][:400]
+    assert "`docker compose up -d`" in flow
+    assert "`sudo systemctl restart soc-ai`" in flow
+
+
+def test_docker_doc_gives_the_pcap_key_to_the_container_user_alone() -> None:
+    """Pins cloud review 3, I16e: DOCKER.md said `chmod 644 ./certs/so_pcap`. Each
+    host user could then read the sensor key, and OpenSSH refuses a 0644 key
+    that its own user owns, which is the case on a host user of uid 1000. The
+    doc now gives the key to uid 1000 with mode 0600.
+    """
+    text = (DOCS_DIR / "DOCKER.md").read_text()
+    section = text[text.index("### PCAP key mount") :]
+    section = section[: section.index("\n### ", 1)]
+    assert "chmod 644 ./certs/so_pcap" not in section
+    assert "sudo chown 1000:1000 ./certs/so_pcap" in section
+    assert "sudo chmod 600 ./certs/so_pcap" in section
+
+
+def test_no_cron_block_in_the_docs_continues_a_line() -> None:
+    """Pins cloud review 3, I16f: BLOCKLISTS.md split its cron entry over two lines
+    with a trailing backslash. cron has no line continuation, and
+    `crontab -T` reports "bad minute" on the second line, so the refresh never
+    ran. Each line of a cron block must stand alone.
+    """
+    blocks: list[tuple[str, str]] = []
+    for path in sorted(DOCS_DIR.rglob("*.md")):
+        for block in re.findall(r"```cron\n(.*?)```", path.read_text(), flags=re.S):
+            blocks.append((path.name, block))
+    assert any(name == "BLOCKLISTS.md" for name, _ in blocks), "the scan found no cron block"
+    for name, block in blocks:
+        for line in block.splitlines():
+            assert not line.rstrip().endswith("\\"), f"{name}: {line}"
+
+
+def test_quickstart_clones_the_repository_before_the_steps_that_need_it() -> None:
+    """Pins cloud review 3, I16h: the only `git clone` of the quickstart was in the
+    optional demo. A reader who skipped the demo reached the audit grant, which
+    reads `scripts/setup-audit-index.sh`, and `./setup.sh` with no clone. The demo
+    also ran `docker compose` before the page named Docker.
+    """
+    text = QUICKSTART_DOC.read_text()
+    sections = re.split(r"(?m)^(?=## )", text)
+    demo = next(s for s in sections if s.startswith("## 0. Demo"))
+    assert "Docker" in demo.split("```", 1)[0], "the demo names Docker before its command"
+    rest = text[text.index(demo) + len(demo) :]
+    clone = rest.index("git clone https://github.com/nuk3s/soc-ai.git")
+    assert clone < rest.index("scripts/setup-audit-index.sh")
+    assert clone < rest.index("./setup.sh")
+    numbers = [int(n) for n in re.findall(r"(?m)^## (\d+)\. ", text)]
+    assert numbers == list(range(len(numbers))), numbers
+
+
+DEPLOYMENT_DOC = DOCS_DIR / "DEPLOYMENT.md"
+
+
+def _fenced_blocks(text: str, lang: str) -> list[str]:
+    return re.findall(rf"```{lang}\n(.*?)```", text, flags=re.S)
+
+
+def test_bare_metal_guide_builds_the_console() -> None:
+    """Pins cloud review 3, I14 (1): `frontend/dist` is gitignored and soc-ai mounts
+    the console only when the directory exists. The bare-metal guide had no Node
+    and no build step, so a clone had no console and `/app` answered 404.
+    """
+    assert re.search(r"(?m)^dist/$", (REPO_ROOT / ".gitignore").read_text())
+    text = DEPLOYMENT_DOC.read_text()
+    systemd = text.index("## 5. systemd service")
+    assert -1 < text.index("npm ci") < systemd
+    assert -1 < text.index("npm run build") < systemd
+    assert "nodejs" in text[:systemd]
+
+
+def test_bare_metal_env_holds_no_variable_reference() -> None:
+    """Pins cloud review 3, I14 (2): the unit reads `.env` as an EnvironmentFile,
+    and systemd passes `ES_USERNAME=${SO_USERNAME}` as that literal text. The
+    environment wins over the `.env` file in Settings, so each ES call failed.
+    """
+    unit = (REPO_ROOT / "scripts" / "systemd" / "soc-ai.service").read_text()
+    assert "EnvironmentFile=/opt/soc-ai/.env" in unit
+    for block in _fenced_blocks(DEPLOYMENT_DOC.read_text(), "ini"):
+        for line in block.splitlines():
+            if not line.lstrip().startswith("#"):
+                assert "${" not in line, line
+
+
+def test_bare_metal_rsync_keeps_the_data_directory_of_the_vm() -> None:
+    """Pins cloud review 3, I14 (4): both rsync blocks of the guide excluded
+    `evals/` but not `data/`. A dev tree holds `data/soc-ai.db` and the signing
+    key, so the documented command overwrote the store and the key of the VM.
+    `scripts/deploy.sh` already excludes `/data/`.
+    """
+    assert "--exclude='/data/'" in (REPO_ROOT / "scripts" / "deploy.sh").read_text()
+    blocks = [b for b in _fenced_blocks(DEPLOYMENT_DOC.read_text(), "bash") if "rsync -av" in b]
+    assert len(blocks) == 2, "the guide has a first-install rsync and an update rsync"
+    for block in blocks:
+        assert "--exclude='/data/'" in block
+
+
+def test_bare_metal_proxy_path_replaces_the_command_of_the_unit() -> None:
+    """Pins cloud review 3, I14 (3): the shipped unit hard-codes `--host 0.0.0.0`
+    and the TLS files, so `SOC_AI_HOST=127.0.0.1` and blank TLS in `.env` had no
+    effect behind Caddy. The guide now gives a drop-in that starts `soc-ai serve`,
+    which reads the bind and the TLS settings from the settings.
+    """
+    unit = (REPO_ROOT / "scripts" / "systemd" / "soc-ai.service").read_text()
+    assert "--host 0.0.0.0" in unit
+    cli = (REPO_ROOT / "soc_ai" / "cli.py").read_text()
+    assert "host=settings.soc_ai_host" in cli
+    assert "ssl_certfile=str(settings.soc_ai_tls_cert) if settings.soc_ai_tls_cert" in cli
+    text = DEPLOYMENT_DOC.read_text()
+    caddy = text[text.index("For a browser-trusted certificate") :]
+    caddy = caddy[: caddy.index("\n---")]
+    assert "(#proxy-path-unit)" in caddy
+    section = text[text.index("### Proxy path unit") :]
+    section = section[: section.index("\n---")]
+    assert "ExecStart=\\nExecStart=/opt/soc-ai/.venv/bin/soc-ai serve" in section
+    assert "/etc/systemd/system/soc-ai.service.d/" in section
+    assert "sudo systemctl daemon-reload" in section
+
+
+_MIRROR_EXCLUDE = REPO_ROOT / "scripts" / "public-mirror-exclude.txt"
+
+
+def _mirror_excludes() -> list[str]:
+    lines = _MIRROR_EXCLUDE.read_text().splitlines()
+    return [line.strip() for line in lines if line.strip() and not line.startswith("#")]
+
+
+def _contributing_mirror_section() -> tuple[str, str]:
+    """The section on the public mirror, and the rest of CONTRIBUTING.md."""
+    text = (REPO_ROOT / "CONTRIBUTING.md").read_text()
+    start = text.index("## Public mirror")
+    end = text.index("\n## ", start + 1)
+    return text[start:end], text[:start] + text[end:]
+
+
+def test_contributing_states_the_public_mirror() -> None:
+    """Pins cloud review 3, I16k: CONTRIBUTING.md did not say that GitHub is a
+    mirror of a private repository. The guide now has a section on the mirror.
+    """
+    section, _ = _contributing_mirror_section()
+    for path in (
+        "scripts/build-public-mirror.sh",
+        "scripts/public-mirror-exclude.txt",
+        "docs/dev/",
+    ):
+        assert path in section, path
+    assert "A contributor works on the public tree." in section
+    # Owner default of I16k: a pull request on GitHub is accepted and ported.
+    assert "The maintainer applies an accepted pull request to the canonical repository." in section
+
+
+@pytest.mark.skipif(
+    not _MIRROR_EXCLUDE.is_file(), reason="the public mirror leaves out the exclude list"
+)
+def test_contributing_names_no_path_that_the_mirror_leaves_out() -> None:
+    """Pins cloud review 3, I16k: CONTRIBUTING.md told a contributor to edit
+    `scripts/build-public-mirror.sh`, which the mirror leaves out. Outside the
+    section on the mirror, the guide names no path that the mirror leaves out,
+    because a contributor on GitHub cannot see one.
+    """
+    _, rest = _contributing_mirror_section()
+    excludes = _mirror_excludes()
+    assert "scripts/build-public-mirror.sh" in excludes, "the exclude list moved"
+    for path in excludes:
+        assert path.rstrip("/") not in rest, path
+
+
+def test_sizing_page_numbers_match_their_sources() -> None:
+    """Pins the sizing page of cloud review 3, I16j. Each number on the page names
+    a file of the repository. This test reads each such file, so a change of a
+    default or a limit fails here until the page follows.
+    """
+    import yaml
+    from soc_ai.audit.logger import _AUDIT_INDEX_SETTINGS
+    from soc_ai.config import Settings
+    from soc_ai.doctor import _DISK_MIN_FREE_BYTES, _DISK_MIN_FREE_FRACTION
+
+    page = re.sub(r"\s+", " ", (DOCS_DIR / "SIZING.md").read_text())
+    compose = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text())
+    app = compose["services"]["soc-ai"]
+    assert app["deploy"]["resources"]["limits"]["memory"] == "3G"
+    assert "| Memory limit of the container | 3 GB |" in page
+    assert app["deploy"]["resources"]["reservations"]["memory"] == "256M"
+    assert "| Memory reservation of the container | 256 MB |" in page
+    assert "cpus" not in app["deploy"]["resources"]["limits"]
+    assert app["logging"]["options"] == {"max-size": "50m", "max-file": "5"}
+    assert "5 files of 50 MB, so 250 MB at most" in page
+    for name in ("caddy", "postgres"):
+        assert compose["services"][name]["logging"]["options"] == {
+            "max-size": "20m",
+            "max-file": "3",
+        }
+    assert "3 files of 20 MB each" in page
+    unit = (REPO_ROOT / "scripts" / "systemd" / "soc-ai.service").read_text()
+    assert not re.search(r"(?m)^(MemoryMax|MemoryHigh|CPUQuota)=", unit)
+    compose_text = re.sub(r"\n\s*#\s*", " ", (REPO_ROOT / "docker-compose.yml").read_text())
+    assert "6,631 times in nine days" in compose_text
+    assert "6,631 times in nine days" in page
+    assert "4 vCPU, 8 GB RAM and 20 GB disk" in DEPLOYMENT_DOC.read_text()
+
+    defaults = {name: field.default for name, field in Settings.model_fields.items()}
+    rows = {
+        "auto_triage_schedule_interval_minutes": 5,
+        "auto_triage_max_targets": 25,
+        "lead_auto_hunt_concurrency": 2,
+        "agent_tool_calls_limit": 25,
+        "agent_request_limit": 18,
+    }
+    for name, value in rows.items():
+        assert defaults[name] == value, name
+        assert f"| `{name}` | {value} |" in page, name
+    assert defaults["auto_triage_schedule_enabled"] is False
+    assert defaults["soc_ai_database_pool_size"] == 10
+    assert "keeps 10 connections by default" in page
+    assert defaults["model_context_window_tokens"] == 0
+    assert "`MODEL_CONTEXT_WINDOW_TOKENS` is 0 by default" in page
+
+    assert _AUDIT_INDEX_SETTINGS["index"]["number_of_shards"] == 1
+    assert _AUDIT_INDEX_SETTINGS["index"]["number_of_replicas"] == 0
+    assert "one shard and no replica" in page
+    assert _DISK_MIN_FREE_BYTES == 2 * 1024**3
+    assert _DISK_MIN_FREE_FRACTION == 0.15
+    assert "less than 15% or less than 2 GiB" in page
+
+
+def test_uninstall_page_names_what_the_install_leaves() -> None:
+    """Pins the uninstall page of cloud review 3, I16j. The page must name each
+    named volume of the compose files, each unit file, the cron file, the Caddy
+    trust file and the audit template that the install creates.
+    """
+    import yaml
+    from soc_ai.config import Settings
+
+    page = (DOCS_DIR / "UNINSTALL.md").read_text()
+    compose = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text())
+    for volume in compose["volumes"]:
+        assert f"`{volume}`" in page, volume
+    llm = yaml.safe_load((REPO_ROOT / "docker-compose.llm.yml").read_text())
+    assert llm["networks"]["default"]["external"] is True
+    assert page.index("docker-compose.llm.yml down") < page.index("--profile postgres down")
+    for unit in ("soc-ai.service", "soc-ai-blocklists.service", "soc-ai-blocklists.timer"):
+        assert (REPO_ROOT / "scripts" / "systemd" / unit).exists(), unit
+        assert f"/etc/systemd/system/{unit}" in page, unit
+    assert "/etc/systemd/system/soc-ai.service.d" in page
+    assert "/etc/cron.d/soc-ai-blocklists" in (REPO_ROOT / "setup.sh").read_text()
+    assert "/etc/cron.d/soc-ai-blocklists" in page
+    proxy = (REPO_ROOT / "scripts" / "tls-proxy.sh").read_text()
+    for anchor in (
+        "/etc/pki/ca-trust/source/anchors/soc-ai-caddy.crt",
+        "/usr/local/share/ca-certificates/soc-ai-caddy.crt",
+    ):
+        assert anchor in proxy and anchor in page, anchor
+    alias = Settings.model_fields["audit_index_alias"].default
+    assert f"'_index_template/{alias}-template'" in page
+    logger = (REPO_ROOT / "soc_ai" / "audit" / "logger.py").read_text()
+    assert 'name=f"{alias}-template"' in logger
+    assert "includehost|removehost" in (DOCS_DIR / "SECURITY-ONION-SETUP.md").read_text()
+    assert "so-firewall removehost" in page
+
+
+# R36 of the final review: four statements that the code contradicts.
+@pytest.mark.parametrize(
+    "path", ["docs/DOCKER.md", "docs/quickstart.md", "docs/SECURITY-ONION-SETUP.md"]
+)
+def test_each_guide_states_what_a_stopped_write_shows(path: str) -> None:
+    from soc_ai.tools.write_exec import audit_stopped_text
+
+    text = " ".join((REPO_ROOT / path).read_text(encoding="utf-8").replace("\n>", " ").split())
+    shown = "soc-ai could not write the audit record of this action, so it stopped the action."
+    assert audit_stopped_text("denied").startswith(shown)
+    assert shown in text
+    assert "do nothing" not in text
+    assert "the failure shows no error" not in text
+
+
+def test_the_quickstart_states_the_default_of_the_packet_fetch() -> None:
+    from soc_ai.config import Settings
+
+    text = " ".join((REPO_ROOT / "docs/quickstart.md").read_text(encoding="utf-8").split())
+    assert Settings.model_fields["pcap_enabled"].default is False
+    assert "Zeek and PCAP context" not in text
+    assert "Packet fetch is off by default." in text
+
+
+@pytest.mark.parametrize("path", ["docs/DOCKER.md", "docs/DEPLOYMENT.md"])
+def test_no_health_example_names_an_old_release(path: str) -> None:
+    text = (REPO_ROOT / path).read_text(encoding="utf-8")
+    assert '"version":"<version>"' in text
+    assert re.search(r'"version":"\d', text) is None
+    assert "This release adds a fifth named volume" not in text
+
+
+def test_docker_guide_claims_no_zero_egress_for_the_nightly_eval() -> None:
+    """The local mode still sends the alert data to the analyst model on the gateway.
+    The help of `soc-ai eval-nightly` sends the reader to this page."""
+    guide = _normalized_whitespace((REPO_ROOT / "docs" / "DOCKER.md").read_text())
+    assert "Otherwise soc-ai uses the local mode, with no Oracle call." in guide
+    assert "zero-egress" not in guide
+
+
+def test_the_safety_model_names_each_read_that_can_send_the_case_comment() -> None:
+    """ensure_fresh posts the case comment after a rebuild, and four reads call it.
+    The page named the read of the campaign list only."""
+    source = (REPO_ROOT / "soc_ai/api/webui/routes_campaigns.py").read_text(encoding="utf-8")
+    handlers = re.split(r"(?m)^(?=@router\.)", source)[1:]
+    reads = [h for h in handlers if h.startswith("@router.get(") and "ensure_fresh(" in h]
+    assert len(reads) > 1
+    text = " ".join((REPO_ROOT / "docs/SAFETY_MODEL.md").read_text(encoding="utf-8").split())
+    assert "on each read or change of a campaign that rebuilds the campaigns" in text
+    assert "a read of one campaign and a change of a campaign can run it" in text
+
+
+def test_the_security_policy_does_not_claim_a_complete_oracle_redaction() -> None:
+    """soc_ai/oracle/sanitize.py replaces the forms that its rules know. A bare
+    codename and other forms leave in clear, as the same page states."""
+    text = " ".join((REPO_ROOT / ".github/SECURITY.md").read_text(encoding="utf-8").split())
+    assert "redacts everything" not in text
+    assert "soc-ai replaces the internal identifiers that its rules find before it sends" in text
+
+
+def test_the_guide_names_the_time_limit_of_an_investigation() -> None:
+    """soc_ai/main.py waits for investigation_run_timeout_s and the margin. The
+    changelog names the setting the time limit, so the guide does too."""
+    from soc_ai.main import INVESTIGATION_REAP_MARGIN_MIN
+
+    text = " ".join((REPO_ROOT / "docs/WEBUI_GUIDE.md").read_text(encoding="utf-8").split())
+    assert "run limit" not in text
+    assert (
+        "When the time limit `investigation_run_timeout_s` is longer, the check waits for the "
+        f"time limit and {INVESTIGATION_REAP_MARGIN_MIN} more minutes."
+    ) in text
+
+
+def test_the_env_example_names_the_time_limits_of_an_investigation_and_a_hunt() -> None:
+    """Settings.investigation_run_timeout_s bounds all turns of one investigation, and
+    Settings.hunt_run_timeout_s bounds one hunt. The guide and
+    the changelog name the first one the time limit."""
+    from soc_ai.config import Settings
+
+    text = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "whole-run" not in text.lower()
+    for comment, field in (
+        (
+            "# Time limit of an interactive investigation, for all turns together.",
+            "investigation_run_timeout_s",
+        ),
+        (
+            "# Time limit of a background hunt. It is larger, because a hunt sweeps"
+            "\n# many alerts.",
+            "hunt_run_timeout_s",
+        ),
+    ):
+        default = Settings.model_fields[field].default
+        assert f"{comment}\n# {field.upper()}={default}\n" in text
+
+
+def _testbed_fault_row(state: str) -> str:
+    """The row of one fault state of the grid in the guide of the test harness."""
+    page = (REPO_ROOT / "scripts" / "testbed" / "README.md").read_text(encoding="utf-8")
+    [row] = [line for line in page.splitlines() if line.startswith(f"| `{state}` |")]
+    return row
+
+
+def test_the_testbed_guide_states_one_case_for_two_presses_with_no_answer() -> None:
+    """The row said that a second press opens a second case. A test agent then read the
+    hold of the alert as a defect."""
+    from soc_ai.store.escalations import SETTLING
+
+    row = _testbed_fault_row("write-lost")
+    assert "opens a second case" not in row
+    assert "A second case is a defect." in row
+    assert f"For {int(SETTLING.total_seconds() // 60)} minutes, a second press opens no case" in row
+
+
+def test_the_testbed_guide_states_the_time_of_the_header_status() -> None:
+    """The row said about 30 seconds. The header polls each 60 seconds, and the server
+    keeps a result for 15 seconds."""
+    from soc_ai.api.webui.routes_meta import _HEALTH_PROBE_TTL_S
+
+    topbar = (REPO_ROOT / "frontend" / "src" / "shell" / "Topbar.tsx").read_text(encoding="utf-8")
+    poll = topbar.split("refresh once on return to visible.", 1)[1]
+    found = re.search(r"\}, ([\d_]+)\);", poll)
+    assert found
+    longest = int(found.group(1)) // 1000 + int(_HEALTH_PROBE_TTL_S)
+    assert f"after at most about {longest} seconds" in _testbed_fault_row("remote-skipped")

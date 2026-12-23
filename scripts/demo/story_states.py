@@ -52,6 +52,7 @@ from typing import Any
 
 from scripts.demo import build_story as bs
 from scripts.demo import story as st
+from soc_ai.agent.context import HuntSubject, _id_shaped, _subject_findings
 
 ago, iso, at_iso = st.ago, st.iso, bs.at_iso
 demo_id, es_id, community_id = bs.demo_id, bs.es_id, bs.community_id
@@ -131,6 +132,44 @@ def _with_questions(run: dict[str, Any], questions: list[str]) -> dict[str, Any]
     return run
 
 
+def _hunt_subject(hunt: dict[str, Any], ordinal: int) -> dict[str, Any]:
+    """The ``subject_json`` of a finding run, as the store writes it.
+
+    The record comes from ``HuntSubject.as_record()``, the one writer of the
+    column, so the demo row holds each key that a live row holds. The demo
+    left out ``finding_ordinals`` and ``document_ids``, and the page of each
+    hunt investigation crashed on the missing list (outside review 2, A1).
+
+    ``document_ids`` are the cited ids of the promoted finding, then those of
+    the other findings, as ``build_hunt_subject`` orders them. Each one is a
+    document of the mock grid. ``observation_ids`` stays empty here:
+    ``_lead_observations`` fills it when the lead rows exist.
+    """
+    findings = _subject_findings(hunt["report"], ordinal)
+    record = HuntSubject(
+        hunt_id=hunt["id"],
+        objective=hunt["objective"],
+        findings=findings,
+        lead_id=hunt.get("lead_id"),
+    ).as_record()
+    first = [c for f in findings if f.promoted for c in f.citations]
+    rest = [c for f in findings if not f.promoted for c in f.citations]
+    record["document_ids"] = _id_shaped(first + rest)
+    return record
+
+
+def _lead_observations(runs: list[dict[str, Any]], observations: list[dict[str, Any]]) -> None:
+    """Give each hunt subject of a lead the ids of the lead's observations."""
+    by_lead: dict[int, list[int]] = {}
+    for row in observations:
+        if row.get("lead_id") is not None:
+            by_lead.setdefault(int(row["lead_id"]), []).append(int(row["id"]))
+    for run in runs:
+        subject = run.get("subject_json") or {}
+        if subject.get("type") == "hunt" and subject.get("lead_id") is not None:
+            subject["observation_ids"] = sorted(by_lead.get(int(subject["lead_id"]), []))
+
+
 def finding_run(
     *,
     inv_id: str,
@@ -178,12 +217,7 @@ def finding_run(
         finding_ordinal=ordinal,
         rule_name=finding["title"],
         community_id=None,
-        subject_json={
-            "type": "hunt",
-            "hunt_id": hunt["id"],
-            "objective": hunt["objective"],
-            "lead_id": hunt.get("lead_id"),
-        },
+        subject_json=_hunt_subject(hunt, ordinal),
     )
     if questions:
         _with_questions(run, questions)
@@ -562,6 +596,21 @@ def queue(out: States) -> None:
                 "end_cause": None,
                 "ended_by": None,
                 "detail": None,
+            }
+        ],
+    )
+    # The analyst who left the rule open closed the triage of its group. No
+    # investigation of the rule waits, so "Done" on the Alerts row states no
+    # wait that Needs you still lists (outside review 1, F2).
+    out.add(
+        "alert_assignments",
+        [
+            {
+                "id": 4,
+                "rule_name": LEFT_OPEN_RULE,
+                "owner": st.ANALYSTS[1],
+                "state": "done",
+                "assigned_at": iso(decided),
             }
         ],
     )
@@ -1059,8 +1108,17 @@ def _attack_run(
     summary: str,
     opening: str,
     actions: list[dict[str, Any]] | None = None,
+    rows: list[dict[str, Any]] | None = None,
+    extra_step: tuple[str, dict[str, Any], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """A true positive between two machines of the Hosts data: the engine reads it as an attack."""
+    """A true positive between two machines of the Hosts data: the engine reads it as an attack.
+
+    ``rows`` are the Zeek rows of the step. The open step of the page shows them
+    (wave 2b detail lane, F1). A run with no rows shows the summary alone. The
+    report cites each row by its id: the impact gate of a live deployment keeps
+    ``succeeded`` on such a citation alone. ``extra_step`` is a second read, and
+    the report cites its rows too.
+    """
     alert = bs._flat_alert(
         es_id(seed),
         at,
@@ -1072,6 +1130,13 @@ def _attack_run(
         flow=community_id(seed),
         classtype="Web Application Attack",
     )
+    result: dict[str, Any] = {"total": 3, "summary": "the requests of the alert and their answers"}
+    if rows:
+        result["hits"] = rows
+    steps = [("t_query_zeek_logs", {"src_ip": src, "log_types": ["http"]}, result)]
+    if extra_step:
+        steps.append(extra_step)
+    ids = [str(row["_id"]) for _tool, _args, got in steps for row in got.get("hits") or []]
     return bs.authored_run(
         inv_id=demo_id(seed),
         alert=alert,
@@ -1081,18 +1146,127 @@ def _attack_run(
         confidence=confidence,
         summary=summary,
         opening=opening,
-        steps=[
-            (
-                "t_query_zeek_logs",
-                {"src_ip": src, "log_types": ["http"]},
-                {"total": 3, "summary": "the requests of the alert and their answers"},
-            )
-        ],
+        steps=steps,
         evidence=["The request and the answer of the server (tool t_query_zeek_logs)"],
-        citations=["tool t_query_zeek_logs returned 3 hits", "path alert.rule_name"],
+        citations=[*(ids or ["tool t_query_zeek_logs returned 3 hits"]), "path alert.rule_name"],
         actions=actions or [],
         report_extra={"impact": impact},
     )
+
+
+def _zeek_row(
+    doc_id: str,
+    at: datetime,
+    dataset: str,
+    source: tuple[str, int],
+    destination: tuple[str, int],
+    fields: dict[str, Any],
+) -> dict[str, Any]:
+    """One row of a Zeek read, with the id and the index of its document."""
+    return {
+        "_id": doc_id,
+        "_index": f"logs-{dataset}-default",
+        "@timestamp": iso(at),
+        "event": {"dataset": dataset, "module": "zeek"},
+        "source": {"ip": source[0], "port": source[1]},
+        "destination": {"ip": destination[0], "port": destination[1]},
+        **fields,
+    }
+
+
+def _http_rows(
+    seed: str,
+    src: str,
+    dst: str,
+    at: datetime,
+    requests: tuple[tuple[str, str, int, int, int], ...],
+    agent: str,
+) -> list[dict[str, Any]]:
+    """The Zeek HTTP rows of an attack step: the requests and their answers.
+
+    A request is its method, its URI, the status of the answer, and the number
+    of body bytes sent and received.
+    """
+    sport = 51000 + sum(seed.encode()) % 900
+    return [
+        _zeek_row(
+            es_id(f"{seed}-http-{i}"),
+            at + timedelta(seconds=20 * i),
+            "zeek.http",
+            (src, sport + i),
+            (dst, 8080),
+            {
+                "http": {
+                    "method": method,
+                    "uri": uri,
+                    "status_code": status,
+                    "request_body_length": sent,
+                    "response_body_length": got,
+                },
+                "user_agent": {"original": agent},
+            },
+        )
+        for i, (method, uri, status, sent, got) in enumerate(requests)
+    ]
+
+
+# The console answers 401 with no account, and 200 with the default one.
+_LOGIN_REQUESTS = (
+    ("GET", "/manager/html", 401, 0, 2499),
+    ("GET", "/manager/html", 200, 0, 18210),
+    ("GET", "/manager/text/list", 200, 0, 164),
+)
+# The upload, the list that holds the new application, and its first page.
+_UPLOAD_REQUESTS = (
+    ("PUT", "/manager/text/deploy?path=/console", 200, 1204, 57),
+    ("GET", "/manager/text/list", 200, 0, 201),
+    ("GET", "/console/", 200, 0, 88),
+)
+_WEB_SHELL_REQUESTS = tuple(
+    ("POST", "/console/cmd.jsp", 200, sent, got) for sent, got in ((58, 96), (61, 212), (74, 1840))
+)
+
+
+def _group_query_step(
+    seed: str, src: str, dst: str, at: datetime
+) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """The read that shows the group query of the web shell host to a domain controller."""
+    row = _zeek_row(
+        es_id(f"{seed}-group-query"),
+        at,
+        "zeek.dce_rpc",
+        (src, 50122),
+        (dst, 445),
+        {"dce_rpc": {"endpoint": "samr", "operation": "SamrGetMembersInGroup"}},
+    )
+    return (
+        "t_query_zeek_logs",
+        {"src_ip": src, "log_types": ["dce_rpc"]},
+        {"total": 1, "summary": "the group query of app01 to dc02", "hits": [row]},
+    )
+
+
+def _row_documents(run: dict[str, Any]) -> list[dict[str, Any]]:
+    """The documents of the rows that the steps of a run read, for the mock grid."""
+    docs = []
+    for event in run["events"]:
+        if event["kind"] != "tool_result":
+            continue
+        for row in event["payload"]["result"].get("hits") or []:
+            source = {k: v for k, v in row.items() if k not in ("_id", "_index", "@timestamp")}
+            docs.append(
+                {
+                    "_index": row["_index"],
+                    "_id": row["_id"],
+                    "_source": {
+                        "@timestamp": st.es_time(bs._parse(row["@timestamp"])),
+                        **source,
+                        "network": {"community_id": community_id(row["_id"])},
+                        "host": {"name": st.SENSOR},
+                    },
+                }
+            )
+    return docs
 
 
 def _machine_keys(tables: dict[str, list[dict[str, Any]]]) -> dict[str, str]:
@@ -1141,6 +1315,9 @@ def campaigns(out: States, tables: dict[str, list[dict[str, Any]]]) -> None:
             "default account. The server answered 200 and opened a session."
         ),
         opening="The request carries the default account. I check the answer.",
+        rows=_http_rows(
+            "campaign-app01-tomcat-login", ops, app, ago(hours=44), _LOGIN_REQUESTS, "curl/8.5.0"
+        ),
     )
     b1b = _attack_run(
         "campaign-app01-sqli",
@@ -1165,6 +1342,9 @@ def campaigns(out: States, tables: dict[str, list[dict[str, Any]]]) -> None:
         confidence=0.88,
         summary="ws-ops-01 uploaded a WAR file to the Tomcat manager of app01, and app01 deployed it.",
         opening="I check whether app01 deployed the file.",
+        rows=_http_rows(
+            "campaign-app01-war-upload", ops, app, ago(hours=20), _UPLOAD_REQUESTS, "curl/8.5.0"
+        ),
     )
     b3_alert = es_id("campaign-app01-webshell")
     b3 = _attack_run(
@@ -1181,6 +1361,20 @@ def campaigns(out: States, tables: dict[str, list[dict[str, Any]]]) -> None:
             "for the members of the Domain Admins group."
         ),
         opening="The request runs a command. I read what the command did.",
+        rows=_http_rows(
+            "campaign-app01-webshell",
+            ops,
+            app,
+            ago(hours=5),
+            _WEB_SHELL_REQUESTS,
+            "python-requests/2.31",
+        ),
+        extra_step=_group_query_step(
+            "campaign-app01-webshell",
+            app,
+            st.ip_of("dc02"),
+            ago(hours=5) + timedelta(seconds=41),
+        ),
         actions=[
             {
                 "tool_name": "escalate_to_case",
@@ -1224,6 +1418,7 @@ def campaigns(out: States, tables: dict[str, list[dict[str, Any]]]) -> None:
         opening="The request holds an OGNL expression. I check the answer of web01.",
     )
     out.investigations += [b1, b1b, b2, b3, c1]
+    out.documents += [doc for run in (b1, b2, b3) for doc in _row_documents(run)]
 
     parties = [
         {
@@ -1894,4 +2089,5 @@ def build_states(
     campaign_hunts(out, by_id)
     failed(out)
     suspicious(out)
+    _lead_observations(out.investigations, observations + out.tables.get("entity_observations", []))
     return copy.deepcopy(out)

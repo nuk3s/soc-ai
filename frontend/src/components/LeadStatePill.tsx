@@ -24,11 +24,13 @@ import {
   PILL_DISMISSED,
   PILL_FLEET_CONDITION,
   PILL_HUNT_QUEUED,
+  PILL_HUNT_QUEUED_DEMO,
   PILL_HUNTED,
   PILL_IN_PROGRESS,
   PILL_NEW,
   PILL_PROMOTED,
 } from "../lib/tooltips";
+import { useDemo } from "../lib/demo";
 import { StateChip, stateTone, type StateTone } from "./ui/Chip";
 import { type InvestigationCampaign } from "../lib/api";
 import { huntOutcome, outcomeLabel, outcomeMeta } from "../lib/labels";
@@ -97,6 +99,7 @@ export function LeadStatePill({
     reopened?: boolean;
   };
 }) {
+  const demo = useDemo();
   const state = leadState(lead);
   // A new lead that closed before reads Reopened. It keeps the state and the
   // actions of a new lead.
@@ -161,7 +164,9 @@ export function LeadStatePill({
     : onVerdicts
       ? PILL_CLOSED_ON_VERDICTS
       : queued
-        ? PILL_HUNT_QUEUED
+        ? demo
+          ? PILL_HUNT_QUEUED_DEMO
+          : PILL_HUNT_QUEUED
         : held
           ? LEAD_OF_CAMPAIGN_TITLE
           : reopened

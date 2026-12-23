@@ -71,6 +71,15 @@ describe('Status auto-investigate tile — blind sweep vs quiet queue', () => {
     expect(screen.queryByTestId('autotriage-summary')).toBeNull();
   });
 
+  it('states what the plan of the last batch left out (review 3, Q11)', async () => {
+    await mount({ ...BASE, total: 25, hunted: 25, events_not_read: 40, pairs_over_cap: 2 });
+    const line = await screen.findByTestId('autotriage-left-out');
+    expect(line.textContent).toBe(
+      'The plan did not read 40 alerts of these rules. It reads the newest 20 alerts of each rule. ' +
+        'The cap of one sweep left out 2 alert pairs. The next sweep can take them.',
+    );
+  });
+
   it('shows the ordinary summary when the queue is genuinely drained', async () => {
     // Identical counters — the ONLY difference is `degraded`. If the tile ever
     // starts inferring the state from `total === 0` again, this pair breaks.

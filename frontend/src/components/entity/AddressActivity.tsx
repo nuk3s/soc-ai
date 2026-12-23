@@ -2,12 +2,14 @@ import { AlertTriangle, RotateCw, Share2 } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import type { ActivityState } from '../../lib/hostActivity';
 import { plural } from '../../lib/plural';
-import type { HostActivity, HostActivityRange } from '../../lib/types';
+import { hostWindowOf, type HostWindow } from '../../lib/hostWindow';
+import type { HostActivity } from '../../lib/types';
 import { VolumeChart } from '../HostActivityRow';
 import { PeerGraph } from '../PeerGraph';
 import { Panel, PanelHeader } from '../Panel';
 import { LoadingInline } from '../States';
 import { Button } from '../ui/Button';
+import { TimeText } from '../TimeText';
 
 // ---------------------------------------------------------------------------
 // The picture of an address that no machine holds: the machines that
@@ -19,8 +21,6 @@ import { Button } from '../ui/Button';
 // grid answers the question with the read that the host page uses.
 // ---------------------------------------------------------------------------
 
-/** The words of the window: "24 hours", "7 days". */
-const WINDOW_WORDS: Record<HostActivityRange, string> = { '24h': '24 hours', '7d': '7 days' };
 
 /** True when the window holds a connection record of the address: the chart
  *  beside the graph draws a line. The peer list leaves out the address itself
@@ -35,10 +35,11 @@ function holdsRecords(activity: Pick<HostActivity, 'volume'>): boolean {
  *  internal. A loading read and a failed read state no count. */
 export function talkersLine(
   activity: Pick<HostActivity, 'peers' | 'peers_truncated' | 'volume'>,
-  range: HostActivityRange,
+  range: string | HostWindow,
 ): string {
   const n = activity.peers.length;
-  const window = `the last ${WINDOW_WORDS[range]}`;
+  // The window of the page: "the last 24 hours", or a custom window (lane D2).
+  const window = `the ${(typeof range === 'string' ? hostWindowOf(range) : range).label}`;
   if (n === 0 && holdsRecords(activity)) return `No other machine exchanged traffic with this address in ${window}.`;
   if (n === 0) return `No address exchanged traffic with this address in ${window}.`;
   const head = activity.peers_truncated
@@ -53,11 +54,12 @@ export interface AddressActivityProps {
   state: ActivityState;
   error: Error | null;
   loading: boolean;
-  range: HostActivityRange;
+  /** The window of the page (lib/hostWindow.ts). */
+  win: HostWindow;
   onRetry: () => void;
 }
 
-export function AddressActivity({ ip, activity, state, error, loading, range, onRetry }: AddressActivityProps) {
+export function AddressActivity({ ip, activity, state, error, loading, win, onRetry }: AddressActivityProps) {
   if (state === 'down') {
     return (
       <div
@@ -99,7 +101,7 @@ export function AddressActivity({ ip, activity, state, error, loading, range, on
           <p className="flex items-baseline gap-2.5 px-4 py-2.5 text-body text-dim">
             <Share2 size={14} aria-hidden className="flex-none translate-y-0.5 text-faint" />
             <span className="min-w-0 break-words">
-              <span data-testid="address-talkers-line">{talkersLine(activity, range)}</span>{' '}
+              <span data-testid="address-talkers-line"><TimeText text={talkersLine(activity, win)} /></span>{' '}
               <span data-testid="address-peers-empty">
                 The grid answered. It holds no connection record of this address in the window.
               </span>
@@ -112,9 +114,9 @@ export function AddressActivity({ ip, activity, state, error, loading, range, on
   return (
     <div data-testid="address-activity" className="grid grid-cols-1 gap-3 lg:grid-cols-3">
       <Panel className={cn('lg:col-span-2', loading && 'opacity-60')}>
-        <PanelHeader title="Machines that talked with this address" note={`Last ${range}`} />
+        <PanelHeader title="Machines that talked with this address" note={win.note} />
         <p data-testid="address-talkers-line" className="border-b border-border-faint px-4 py-2 text-body text-text-2">
-          {talkersLine(activity, range)}
+          <TimeText text={talkersLine(activity, win)} />
           {state === 'stale' && (
             <span className="text-warn"> The console could not read the grid again. This is the last good read.</span>
           )}
@@ -132,9 +134,15 @@ export function AddressActivity({ ip, activity, state, error, loading, range, on
         )}
       </Panel>
       <Panel className={cn(loading && 'opacity-60')}>
-        <PanelHeader title="Connection records" note={`Last ${range}`} />
+        <PanelHeader title="Connection records" note={win.note} />
         <div data-testid="address-volume">
-          <VolumeChart volume={activity.volume} range={range} datasets={activity.conn_datasets} noun="address" />
+          <VolumeChart
+            volume={activity.volume}
+            win={win}
+            interval={activity.interval}
+            datasets={activity.conn_datasets}
+            noun="address"
+          />
         </div>
       </Panel>
     </div>

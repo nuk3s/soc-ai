@@ -143,7 +143,7 @@ export const NEEDS_YOU_ROW_KEY_HELP: Array<{ keys: string; alt?: string; label: 
   { keys: 'o  ↵', label: 'Open the highlighted item' },
   { keys: 'h', label: 'Mark the highlighted investigation as handled' },
   { keys: 'e', label: 'Escalate the highlighted investigation to a case' },
-  { keys: 'd', label: 'Dismiss the first waiting action of the highlighted item, or open the Dismiss form of a lead' },
+  { keys: 'd', label: 'Dismiss the first waiting action of the highlighted item. A true positive asks first. A lead opens the Dismiss form' },
   { keys: 'u', label: 'Undo the decision of the highlighted item' },
 ];
 

@@ -17,6 +17,7 @@ import { DISMISS_REASONS, LEAD_ACTION, heldByCampaign, huntQueued, leadFoundThre
 import { LeadVerdictAsk } from '../LeadVerdictAsk';
 import { Button, ButtonLink } from '../ui/Button';
 import { NavArrow } from '../ui/NavArrow';
+import { PressError } from '../PressError';
 
 /**
  * The decision line of a lead row on Needs you: the line of the lead row of
@@ -283,9 +284,7 @@ export function LeadQueueDecision({
       {/* The form and the confirm state their own words. */}
       {!dismissing && !confirmAgain && after(consequence)}
       {failed && (
-        <span role="alert" className="basis-full text-meta text-danger">
-          {failed}
-        </span>
+        <PressError as="span" alert text={failed} className="basis-full text-meta text-danger" />
       )}
     </>
   );

@@ -27,14 +27,15 @@ from soc_ai.api.deps import ctx_from_state
 from soc_ai.api.runner import run_recorded
 from soc_ai.errors import OqlValidationError
 from soc_ai.oracle import retry as oracle_retry
+from soc_ai.so_client import id_lookup
 from soc_ai.so_client.elastic import GridQueryRejectedError
 from soc_ai.so_client.fields import get_dotted
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store import rule_prior as rule_prior_store
 from soc_ai.triage_models import is_pipeline_fallback
 from soc_ai.webui import alerts_query as aq
-from soc_ai.webui import autotriage_health, rule_decisions
-from soc_ai.webui.autotriage_health import TriageHealth
+from soc_ai.webui import autotriage_health, feed_hold, rule_decisions
+from soc_ai.webui.autotriage_health import TriageHealth, WritePause
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -68,6 +69,10 @@ class Target:
     # the Oracle, so the rule prior does not cover it, and its actor names
     # the queue. Empty on every other target.
     oracle_retry_of: str = ""
+    # The @timestamp of the alert, from the grid read that planned the sweep.
+    # The prefetch of the run looks the alert up in a window around it
+    # (InvestigationContext.alert_time_hint). None: the run asks the store.
+    event_time: str | None = None
 
 
 @dataclass
@@ -85,6 +90,9 @@ class InheritedAck:
     rule_name: str
     inherited_from: str  # investigation id the verdict was inherited from
     confidence: float
+    # The @timestamp of the alert, from the grid read that planned the sweep.
+    # The lookup of the worker searches a window around it. None: no window.
+    event_time: str | None = None
 
 
 @dataclass
@@ -116,7 +124,8 @@ class AutoTriageStatus:
     # Why inherited acks were held back this run (reason code -> count):
     # ``no_investigation`` (the source verdict retrieved nothing),
     # ``high_stakes``, ``analyst_verdict``, ``earlier_true_positive`` (an
-    # earlier run of the alert leaned true positive), ``earlier_runs_unread``.
+    # earlier run of the alert leaned true positive), ``earlier_runs_unread``,
+    # ``ack_paused`` (the write pause is open, see ``write_pause``).
     # Reset per run alongside ``inherited_acked``.
     inherited_refused: dict[str, int] = field(default_factory=dict)
     # per-reason breakdown of ``skipped`` for this run (reason code -> count).
@@ -135,6 +144,14 @@ class AutoTriageStatus:
     # A sweep that could not look must not report a drained queue: while this is
     # non-empty the dashboard tile says "degraded", not "0 investigated".
     grid_errors: list[str] = field(default_factory=list)
+    # What the plan of this run left out (review 3, Q11). ``events_not_read``:
+    # the alerts of the planned rules past the newest
+    # :data:`EVENTS_PER_RULE` of each rule, from the count of each group of the
+    # band. The plan saw none of them. ``pairs_over_cap``: the pairs that the
+    # plan found and ``auto_triage_max_targets`` cut. The next sweep can take
+    # them. Written by the planner on the contract of ``skipped_reasons``.
+    events_not_read: int = 0
+    pairs_over_cap: int = 0
     # Targets the rule prior covered this run with no model call (live mode).
     # Kept apart from ``hunted``: no model investigated them.
     prior_covered: int = 0
@@ -143,6 +160,9 @@ class AutoTriageStatus:
     # The retry alarm, the pause and the heals (soc_ai.webui.autotriage_health).
     # They span runs, so reset() does not touch them.
     health: TriageHealth = field(default_factory=TriageHealth, repr=False, compare=False)
+    # The pause of the unattended acknowledges (autotriage_health.WritePause).
+    # It spans runs, so reset() does not touch it.
+    write_pause: WritePause = field(default_factory=WritePause, repr=False, compare=False)
     # internal: keep a reference to the running task to prevent GC
     _task: asyncio.Task[None] | None = field(default=None, repr=False, compare=False)
 
@@ -179,6 +199,30 @@ class AutoTriageStatus:
         self.prior_covered = 0
         self.cancelled = False
 
+    def claim(self) -> None:
+        """Take the single-flight slot before the planning reads.
+
+        A Stop from this point on stands. :meth:`stopped_in_planning` reads it
+        after the plan, because :meth:`reset` clears ``cancelled``. A Stop of
+        an earlier sweep does not carry into this one.
+        """
+        self.active = True
+        self.cancelled = False
+
+    def stopped_in_planning(self, *, skipped: int, severities: tuple[str, ...]) -> bool:
+        """True when a Stop came while the sweep planned. The sweep then ends with no target.
+
+        Review 3, Q16d: :meth:`reset` cleared the Stop of the planning window,
+        and the whole batch ran. The sweep now lands as finished and stopped,
+        with no investigation and no inherited acknowledge.
+        """
+        if not self.cancelled:
+            return False
+        self.reset(active=False, total=0, skipped=skipped, severities=severities)
+        self.cancelled = True
+        self.finished_at = datetime.now(UTC).isoformat()
+        return True
+
 
 def request_stop(state: Any) -> bool:
     """Signal an in-flight auto-triage run to stop after the current target.
@@ -201,6 +245,11 @@ def get_status(state: Any) -> AutoTriageStatus:
     return getattr(state, _STATE_ATTR)  # type: ignore[no-any-return]
 
 
+# The newest alerts of one rule that the plan of a sweep reads. The plan counts
+# the rest in ``events_not_read`` (review 3, Q11).
+EVENTS_PER_RULE = 20
+
+
 def _stash_skipped_reasons(state: Any, reasons: dict[str, int]) -> None:
     """Record the planner's per-reason skip breakdown on the run's status.
 
@@ -210,6 +259,13 @@ def _stash_skipped_reasons(state: Any, reasons: dict[str, int]) -> None:
     a fresh run with no skips lands an empty dict, never stale reasons.
     """
     get_status(state).skipped_reasons = dict(reasons)
+
+
+def _stash_left_out(state: Any, *, events_not_read: int, pairs_over_cap: int) -> None:
+    """Record what the plan left out (same contract as :func:`_stash_skipped_reasons`)."""
+    status = get_status(state)
+    status.events_not_read = max(int(events_not_read), 0)
+    status.pairs_over_cap = max(int(pairs_over_cap), 0)
 
 
 def _stash_grid_errors(state: Any, labels: list[str]) -> None:
@@ -352,10 +408,13 @@ async def _read_backlog(
     time_range: str,
     oql: str | None,
     severities: tuple[str, ...],
-) -> tuple[dict[str, list[aq.AlertEvent]], list[str]]:
+) -> tuple[dict[str, list[aq.AlertEvent]], list[str], int]:
     """Read the alert backlog: groups per severity, then events per group.
 
-    Returns ``(rule_name -> events, labels of the queries that failed)``. A
+    Returns ``(rule_name -> events, labels of the queries that failed, the
+    alerts not read)``. The last value is the count of the groups of each
+    rule that was read, less the events read for it: the plan reads the newest
+    :data:`EVENTS_PER_RULE` alerts of a rule (review 3, Q11). A
     partial failure is survivable and returns what WAS readable; a total failure
     raises :class:`_BlindSweep`, because "we read nothing" and "there is nothing"
     are the same empty dict and must not be the same answer.
@@ -392,9 +451,9 @@ async def _read_backlog(
     if severities and severities_read == 0 and last_error is not None:
         raise _BlindSweep(last_error, grid_errors)
     if not all_groups:
-        return {}, grid_errors
+        return {}, grid_errors, 0
 
-    # For each group, fetch up to 20 recent events.
+    # For each group, fetch up to EVENTS_PER_RULE recent events.
     rule_events: dict[str, list[aq.AlertEvent]] = {}
     for group in all_groups:
         try:
@@ -409,7 +468,7 @@ async def _read_backlog(
                 kind=group.kind,
                 time_range=time_range,
                 oql=oql,
-                size=20,
+                size=EVENTS_PER_RULE,
             )
         except Exception as exc:
             if _is_query_class(exc) or _is_rejected_filter(exc, oql):
@@ -423,7 +482,15 @@ async def _read_backlog(
     # it never saw. Same rule as the all-severities case above.
     if not rule_events and last_error is not None:
         raise _BlindSweep(last_error, grid_errors)
-    return rule_events, grid_errors
+    # The alerts of each rule in the band, by the counts of its groups. A rule
+    # can have a group in more than one severity.
+    in_band: dict[str, int] = {}
+    for group in all_groups:
+        in_band[group.rule_name] = in_band.get(group.rule_name, 0) + int(group.count or 0)
+    not_read = sum(
+        max(in_band.get(rule, 0) - len(events), 0) for rule, events in rule_events.items()
+    )
+    return rule_events, grid_errors, not_read
 
 
 async def plan_targets(
@@ -478,7 +545,7 @@ async def plan_targets(
     settings = state.settings
 
     try:
-        rule_events, grid_errors = await _read_backlog(
+        rule_events, grid_errors, not_read = await _read_backlog(
             state, time_range=time_range, oql=oql, severities=severities
         )
     except _BlindSweep as blind:
@@ -487,6 +554,7 @@ async def plan_targets(
         # 4xx (400) — and so the scheduler's own catch lands a degraded status.
         _stash_skipped_reasons(state, {})
         _stash_grid_errors(state, blind.labels)
+        _stash_left_out(state, events_not_read=0, pairs_over_cap=0)
         raise blind.cause from None
 
     # Per-reason tally of ``skipped`` — surfaced on the status so the completion
@@ -499,6 +567,7 @@ async def plan_targets(
     if not clusters:
         _stash_skipped_reasons(state, skipped_reasons)
         _stash_grid_errors(state, grid_errors)
+        _stash_left_out(state, events_not_read=not_read, pairs_over_cap=0)
         return [], 0, []
 
     direct_hits, running_pairs, pair_hits, failed_runs = await _coverage_maps(state, clusters)
@@ -538,6 +607,7 @@ async def plan_targets(
             severity=ev.severity or "",
             host_name=ev.subject_host or "",
             external_names=ev.external_names,
+            event_time=ev.timestamp or None,
         )
         # The retry budget comes after the coverage checks, so a sibling's
         # verdict still covers a failed alert and queues its acks.
@@ -547,7 +617,9 @@ async def plan_targets(
     # Safety cap: bound a single run so one click can't spawn dozens of hunts.
     # Overflow targets have no verdict yet, so the next run picks them up.
     max_targets = getattr(settings, "auto_triage_max_targets", 0)
+    over_cap = 0
     if max_targets and len(targets) > max_targets:
+        over_cap = len(targets) - max_targets
         _LOGGER.info(
             "auto-triage: capping %d planned targets to %d (auto_triage_max_targets)",
             len(targets),
@@ -557,7 +629,26 @@ async def plan_targets(
 
     _stash_skipped_reasons(state, skipped_reasons)
     _stash_grid_errors(state, grid_errors)
+    _stash_left_out(state, events_not_read=not_read, pairs_over_cap=over_cap)
     return targets, sum(skipped_reasons.values()), inherited_acks
+
+
+def _end_idle_write_pause(
+    state: Any, inherited_acks: list[InheritedAck], grid_errors: list[str]
+) -> None:
+    """End an open write pause whose wait is over when the sweep plans no inherited acknowledge.
+
+    The sweep read the grid and planned no inherited acknowledge: the backlog
+    is empty, or auto_ack_fp_enabled is off. No alert waits, so the pause
+    ends. A read that failed for a severity says nothing of its alerts.
+
+    Only the scheduled sweep calls this (:func:`start_config_sweep`), because
+    only its plan sees the whole backlog. POST /auto-triage plans with the
+    filter, the range and the severities of the analyst. Its empty plan says
+    nothing of the alerts that wait (review 2026-12-12).
+    """
+    if not inherited_acks and not grid_errors:
+        get_status(state).write_pause.record_idle()
 
 
 class _RetryBudget:
@@ -681,6 +772,7 @@ def _inherited_ack_candidates(
             rule_name=inherited.rule_name or "",
             inherited_from=inherited.id,
             confidence=inherited.confidence or 0.0,
+            event_time=e.timestamp or None,
         )
         for e in events
         if _event_key(rule_name, e) == key
@@ -758,6 +850,8 @@ async def plan_targets_for_ids(
     # analysts stop reading); a refusal or an unasked question leaves the last
     # run's finding standing, because neither is evidence of health.
     _stash_skipped_reasons(state, skipped_reasons)
+    # A selection reads each alert it names: the plan leaves no alert out.
+    _stash_left_out(state, events_not_read=0, pairs_over_cap=0)
     if grid_answered:
         _stash_grid_errors(state, [])
     return targets, skipped
@@ -777,11 +871,12 @@ async def _resolve_rule_names(state: Any, ids: list[str]) -> tuple[dict[str, str
     """
     if not ids:
         return {}, False
+    # An alert that an earlier run judged has a time in the store, and the
+    # lookup searches a window around it. A new alert has none.
+    times = await inv_svc.lookup_times(getattr(state, "db_sessionmaker", None), ids)
     try:
-        lookup = await state.elastic.search(
-            state.settings.events_index_pattern,
-            {"ids": {"values": ids}},
-            size=len(ids),
+        lookup = await id_lookup.find_ids(
+            state.elastic, state.settings.events_index_pattern, ids, times=times
         )
     except Exception:
         _LOGGER.exception("auto-triage: rule-name resolution lookup failed")
@@ -823,8 +918,8 @@ async def _grounded_inheritance_sources(state: Any, source_ids: list[str]) -> se
             by_source = await inv_svc.retrieval_events_for(db, source_ids)
     except Exception:
         _LOGGER.exception(
-            "auto-triage: could not read the inheritance sources' evidence — refusing %d "
-            "inherited acks this sweep",
+            "auto-triage: soc-ai cannot read the evidence of %d source investigations. "
+            "This sweep makes no inherited acknowledge.",
             len(source_ids),
         )
         return set()
@@ -883,6 +978,314 @@ async def _earlier_true_positive_alerts(
         return None
 
 
+# The ``inherited_refused`` reason of a candidate whose source recorded no
+# indicator enrichment: soc-ai cannot say that no indicator matched.
+IOC_UNREAD = "ioc_unread"
+
+# The ``inherited_refused`` reason of a candidate whose source soc-ai cannot
+# read: the store did not answer, or the source has no row.
+SOURCE_UNREAD = "source_unread"
+
+# The ``inherited_refused`` reason of a Zeek notice whose note is not the note
+# of the alert of its source (sem-hold-5).
+OTHER_NOTICE = "other_notice"
+
+# The hold of a source whose stored Oracle answer is not a false positive and
+# stood. ``oracle_dissent`` names a withheld answer only (review 2026-12-21).
+ORACLE_OTHER_VERDICT = "oracle_other_verdict"
+
+# The verdicts of an alert's own complete investigation that an inherited
+# acknowledge does not close. The group acknowledge of the action card and the
+# rule decision hold the same set (review 2026-12-21, Q4).
+_OWN_HELD_VERDICTS = frozenset({"true_positive", "needs_more_info"})
+# The ``inherited_refused`` reasons of a candidate with a held verdict of its
+# own, and of a candidate whose own verdict the store did not give.
+OWN_VERDICT = "own_verdict"
+OWN_VERDICT_UNREAD = "own_verdict_unread"
+# The ``inherited_refused`` reason of a candidate whose own false positive the
+# direct path held for a guard (review 2026-12-22, AA-2).
+OWN_HOLD = "own_hold"
+# The log sentence of each own hold.
+_OWN_HOLD_WORDS = {
+    OWN_VERDICT: "Its own investigation gave a true positive or needs more info.",
+    OWN_HOLD: "A guard held the acknowledge of its own investigation, so a person decides.",
+    OWN_VERDICT_UNREAD: "soc-ai cannot read the investigations of the alert.",
+}
+
+
+async def _own_held_alerts(state: Any, alert_ids: list[str]) -> dict[str, str] | None:
+    """The alerts of *alert_ids* that their own investigation holds, with the reason.
+
+    An alert of the group can have an investigation of its own. The fan-out
+    lent the source verdict over it, while the group acknowledge and the rule
+    decision both hold such an alert open. Two holds come from the alert's
+    own complete investigations. A later investigation that failed, runs or
+    was cancelled hides neither one:
+
+    * ``own_verdict``: one of them gave a true positive or needs more info.
+    * ``own_hold``: the newest one gave a false positive, and a guard of the
+      direct path held its acknowledge (:func:`inv_svc.held_own_acks`). The
+      card of the alert leaves the acknowledge to a person. The check
+      of the candidate reads the alert document only, so it cannot see a
+      hit in the Zeek records of the flow (review 2026-12-22, AA-2).
+
+    A pipeline fallback is no verdict of its own. It is a failure with a
+    ``complete`` status and a placeholder ``needs_more_info`` that the model
+    never reasoned to (:func:`inv_svc.blocks_rehunt`). The planner lets a
+    sibling verdict cover a failed alert, so a fallback holds nothing here.
+
+    FAILS CLOSED. None means the store did not answer, and the caller refuses
+    every candidate.
+    """
+    if not alert_ids:
+        return {}
+    try:
+        async with state.db_sessionmaker() as db:
+            own = await inv_svc.complete_verdicts_for_alerts(db, alert_ids)
+            acks_held = await inv_svc.held_own_acks(db, [runs[0][0] for runs in own.values()])
+    except Exception:
+        _LOGGER.exception(
+            "auto-triage: could not read the own verdicts. Refusing %d inherited acks",
+            len(alert_ids),
+        )
+        return None
+    held: dict[str, str] = {}
+    for aid, runs in own.items():
+        if any(verdict in _OWN_HELD_VERDICTS for _id, verdict in runs):
+            held[aid] = OWN_VERDICT
+        elif runs[0][0] in acks_held:
+            held[aid] = OWN_HOLD
+    return held
+
+
+def _candidate_ioc_hold(
+    alert: Any,
+    source_enrichments: dict[str, Any],
+    *,
+    blocklist: Any,
+    misp_on: bool,
+) -> tuple[str, list[str]] | None:
+    """The blocklist and MISP hold of one candidate's own indicators, or None.
+
+    A hit or a failed lookup in the source enrichment holds the whole group
+    before this check. Each indicator of the candidate gets the lookup on the
+    blocklist that is loaded now, also an indicator that the source read: a
+    feed can list it after the source investigation, and the source can be 7
+    days old. The lookup is local, so it adds no egress and no grid query.
+    With MISP on, soc-ai cannot say that MISP has no event for an indicator
+    that the source did not read, so the candidate is held as ``ioc_unread``.
+    A lookup that raises holds it the same way.
+
+    The Zeek records of the flow of the candidate are not read here: that is
+    a grid query for each alert.
+
+    Returns (``ioc_hit``, indicators) or (``ioc_unread``, indicators).
+    """
+    from soc_ai.tools.get_alert_context import alert_document_indicators  # noqa: PLC0415
+
+    read = {str(k).lower() for k in source_enrichments}
+    indicators = alert_document_indicators(alert)
+    found = feed_hold.lookup(blocklist, indicators)
+    unread = list(found.failed)
+    if misp_on:
+        unread += [
+            i
+            for i in indicators
+            if i not in found.hits and i not in found.failed and i.lower() not in read
+        ]
+    if found.hits:
+        return "ioc_hit", sorted(found.hits)
+    if unread:
+        return IOC_UNREAD, sorted(unread)
+    return None
+
+
+def _feeds_now(alert: Any, blocklist: Any) -> list[dict[str, Any]]:
+    """The feeds that list each indicator of the alert now, for the record of its hold."""
+    from soc_ai.tools.get_alert_context import alert_document_indicators  # noqa: PLC0415
+
+    return feed_hold.lookup(blocklist, alert_document_indicators(alert)).feeds()
+
+
+def _with_feeds(indicators: list[str], found: list[dict[str, Any]]) -> list[str]:
+    """Each indicator with the feeds that list it, for the log line of a hold."""
+    feeds = {row["indicator"]: ", ".join(row["feeds"]) for row in found}
+    return [f"{i} (feed {feeds[i]})" if i in feeds else i for i in indicators]
+
+
+async def _inheritance_source_facts(
+    state: Any, source_ids: list[str]
+) -> dict[str, inv_svc.AckSourceFacts] | None:
+    """The stored facts of each source verdict, by id (review 2026-12-21, Q4).
+
+    FAILS CLOSED. None means the store did not answer, and the caller refuses
+    every candidate.
+    """
+    if not source_ids:
+        return {}
+    try:
+        async with state.db_sessionmaker() as db:
+            return await inv_svc.ack_source_facts(db, source_ids)
+    except Exception:
+        _LOGGER.exception(
+            "auto-triage: soc-ai cannot read the verdicts of %d source investigations. "
+            "This sweep makes no inherited acknowledge.",
+            len(source_ids),
+        )
+        return None
+
+
+async def _record_inherited_holds(
+    state: Any,
+    held: dict[str, str],
+    facts: dict[str, inv_svc.AckSourceFacts] | None,
+) -> None:
+    """Record each held source as an ``auto_ack_skipped`` event, one time.
+
+    The reason is the reason of the direct path, so the investigation card of
+    the source states why soc-ai does not lend its verdict. A source with an
+    auto-ack record of its own keeps that record. Best-effort: a lost record
+    holds no write back, so it never raises.
+    """
+    from soc_ai.agent.gates import (  # noqa: PLC0415
+        flow_unread,
+        ioc_hit_feeds,
+        ioc_hit_indicators,
+        ioc_unread_indicators,
+    )
+
+    threshold = getattr(state.settings, "auto_ack_fp_threshold", 0.7)
+    todo = {
+        sid: reason
+        for sid, reason in held.items()
+        if (f := (facts or {}).get(sid)) is not None and not f.ack_recorded
+    }
+    if not todo:
+        return
+    try:
+        async with state.db_sessionmaker() as db:
+            for sid, reason in todo.items():
+                f = (facts or {})[sid]
+                payload: dict[str, Any] = {
+                    "es_id": f.alert_es_id,
+                    "reason": reason,
+                    "confidence": f.confidence,
+                    "threshold": threshold,
+                    "inherited": True,
+                }
+                if reason == "uncited":
+                    payload["citations"] = f.citations
+                    payload["coverage_ratio"] = f.coverage
+                if reason == "ioc_hit":
+                    payload["indicators"] = ioc_hit_indicators({"enrichments": f.enrichments})
+                if reason == IOC_UNREAD:
+                    payload["indicators"] = ioc_unread_indicators({"enrichments": f.enrichments})
+                    if flow_unread({"prefetch_gaps": f.prefetch_gaps}):
+                        payload["cause"] = inv_svc.FLOW_UNREAD
+                if reason in ("ioc_hit", IOC_UNREAD) and (
+                    feeds := ioc_hit_feeds({"enrichments": f.enrichments})
+                ):
+                    payload["indicator_feeds"] = feeds
+                await inv_svc.record_inherited_ack_hold(db, sid, payload)
+            await db.commit()
+    except Exception:
+        _LOGGER.exception("auto-triage: could not record the holds of the inherited acknowledges")
+
+
+def _alert_of(hit: dict[str, Any]) -> Any:
+    """The alert of a grid document, or None when soc-ai cannot read it."""
+    from soc_ai.so_client.models import SoAlert  # noqa: PLC0415
+
+    try:
+        return SoAlert.from_es_hit(hit)
+    except Exception:
+        return None
+
+
+def _held_alert(
+    cand: InheritedAck,
+    alert: Any,
+    reason: str,
+    indicators: list[str],
+    *,
+    cause: str | None = None,
+    feeds: list[dict[str, Any]] | None = None,
+) -> inv_svc.HeldInheritedAlert:
+    """One held candidate, as the record on its source investigation names it."""
+    at = getattr(alert, "timestamp", None)
+    return inv_svc.HeldInheritedAlert(
+        alert_es_id=cand.alert_es_id,
+        reason=reason,
+        indicators=tuple(indicators),
+        cause=cause,
+        feeds=tuple(feeds or ()),
+        source_id=cand.inherited_from,
+        event_at=at.astimezone(UTC).replace(tzinfo=None) if at is not None and at.tzinfo else at,
+        src_ip=getattr(alert, "source_ip", None),
+        dest_ip=getattr(alert, "destination_ip", None),
+        host_name=getattr(alert, "host_name", None),
+        severity=str(getattr(alert, "severity_label", None) or "").lower() or None,
+    )
+
+
+def _held_by_source(
+    cand: InheritedAck, alert: Any, reason: str, source: inv_svc.AckSourceFacts
+) -> inv_svc.HeldInheritedAlert:
+    """One candidate that the blocklist or MISP result of its source holds.
+
+    Before, only a fact of the alert itself gave a record. With a hit in the
+    source, the pages stated 1 held alert for a rule with 6 open alerts
+    (verify of 2026-12-22, rv-flows-1).
+    """
+    from soc_ai.agent.gates import (  # noqa: PLC0415
+        flow_unread,
+        ioc_hit_feeds,
+        ioc_hit_indicators,
+        ioc_unread_indicators,
+    )
+
+    dump = {"enrichments": source.enrichments}
+    if reason == "ioc_hit":
+        return _held_alert(cand, alert, reason, ioc_hit_indicators(dump), feeds=ioc_hit_feeds(dump))
+    unread = flow_unread({"prefetch_gaps": source.prefetch_gaps})
+    return _held_alert(
+        cand,
+        alert,
+        reason,
+        ioc_unread_indicators(dump),
+        cause=inv_svc.SOURCE_FLOW_UNREAD if unread else None,
+    )
+
+
+async def _record_held_alerts(state: Any, held: list[inv_svc.HeldInheritedAlert]) -> None:
+    """Record the alerts of the sweep that a blocklist or MISP fact holds, on their sources.
+
+    A counter and a log line named them before, so no page did. One event for
+    one source and one reason (:func:`inv_svc.record_inherited_alert_holds`).
+    Best-effort: a lost record holds no write back, so it never raises.
+    """
+    groups: dict[tuple[str, str], list[inv_svc.HeldInheritedAlert]] = {}
+    for alert in held:
+        groups.setdefault((alert.source_id, alert.reason), []).append(alert)
+    if not groups:
+        return
+    try:
+        async with state.db_sessionmaker() as db:
+            wrote = False
+            for (source_id, reason), alerts in groups.items():
+                wrote |= await inv_svc.record_inherited_alert_holds(db, source_id, reason, alerts)
+            await db.commit()
+        if wrote:
+            rule_decisions.invalidate(state)
+    except Exception:
+        _LOGGER.exception("auto-triage: could not record the alerts that a hold keeps open")
+
+
+# The ``inherited_refused`` reason of a candidate that waits while the write
+# pause is open (autotriage_health.WritePause).
+ACK_PAUSED = "ack_paused"
+
+
 def _earlier_runs_refusal(earlier_tp: dict[str, str] | None, alert_id: str) -> str | None:
     """The refusal reason from the earlier runs of *alert_id*, or None."""
     if earlier_tp is None:
@@ -919,11 +1322,99 @@ def _log_not_acked_once(cand: InheritedAck) -> None:
     )
 
 
-async def _ack_inherited_fps(  # noqa: PLR0915 - one ordered chain of guards for each candidate
+# The holds of the inherited acknowledge that this process logged, as (reason,
+# id). A hold that writes no event on the source still leaves one log line for
+# each source or alert, and not one line on each sweep (review 2026-12-21).
+_HOLD_LOGGED: set[tuple[str, str]] = set()
+
+
+def _log_hold_once(reason: str, key: str, message: str) -> None:
+    """Log one hold of an inherited acknowledge one time for each reason and id."""
+    if (reason, key) in _HOLD_LOGGED:
+        return
+    if len(_HOLD_LOGGED) >= _NOT_ACKED_LOGGED_MAX:
+        # A bound on the memory of a long process run. A hold can log again.
+        _HOLD_LOGGED.clear()
+    _HOLD_LOGGED.add((reason, key))
+    _LOGGER.info(
+        "auto-triage: %s Reason %s. This line prints one time for this hold.", message, reason
+    )
+
+
+async def _inherited_ack_hits(state: Any, acks: list[InheritedAck]) -> dict[str, dict[str, Any]]:
+    """The grid document of each candidate, by id. A grid error propagates.
+
+    The lookup searches a window around the ``@timestamp`` that the planning
+    read gave each candidate (:mod:`soc_ai.so_client.id_lookup`).
+    """
+    lookup = await id_lookup.find_ids(
+        state.elastic,
+        state.settings.events_index_pattern,
+        [a.alert_es_id for a in acks],
+        times={a.alert_es_id: a.event_time for a in acks},
+    )
+    return {str(h.get("_id")): h for h in lookup.hits}
+
+
+def _note_of(hit: dict[str, Any] | None) -> str | None:
+    """The note of a Zeek notice document, or None for each other document."""
+    doc = (hit or {}).get("_source") or {}
+    note = get_dotted(doc, "notice.note")
+    if isinstance(note, list):
+        note = note[0] if note else None
+    return str(note) if note else None
+
+
+async def _source_notes(
+    state: Any,
+    acks: list[InheritedAck],
+    hits_by_id: dict[str, dict[str, Any]],
+    facts: dict[str, inv_svc.AckSourceFacts] | None,
+) -> dict[str, str | None]:
+    """The note of the alert of each source that lends a verdict to a Zeek notice, by source id.
+
+    An alert query that takes Zeek notices puts each note in one group with
+    the name of the dataset. A false positive on an operational notice then
+    closed an ATTACK notice of the same pair (sem-hold-5). A candidate whose
+    rule name is its note needs no read: its group holds that note only. A
+    source that the grid did not give has no entry, and the caller holds its
+    notices.
+    """
+    wanted = {
+        a.inherited_from: facts[a.inherited_from].alert_es_id
+        for a in acks
+        if facts is not None
+        and a.inherited_from in facts
+        and (note := _note_of(hits_by_id.get(a.alert_es_id))) is not None
+        and note != a.rule_name
+    }
+    if not wanted:
+        return {}
+    ids = sorted({i for i in wanted.values() if i})
+    try:
+        times = await inv_svc.lookup_times(state.db_sessionmaker, ids)
+        found = await id_lookup.find_ids(
+            state.elastic, state.settings.events_index_pattern, ids, times=times
+        )
+    except Exception:
+        _LOGGER.warning(
+            "auto-triage: soc-ai cannot read the alerts of %d source investigations. "
+            "This sweep acknowledges no Zeek notice that inherits from them.",
+            len(wanted),
+            exc_info=True,
+        )
+        return {}
+    by_id = {str(h.get("_id")): h for h in found.hits}
+    return {sid: _note_of(by_id[aid]) for sid, aid in wanted.items() if aid in by_id}
+
+
+async def _ack_inherited_fps(  # noqa: PLR0912, PLR0915 - one ordered chain of guards for each candidate
     state: Any,
     ctx: Any,
     acks: list[InheritedAck],
     status: AutoTriageStatus,
+    *,
+    ends_write_pause: bool = False,
 ) -> None:
     """Acknowledge inherited-FP alerts in SO. Best-effort; never raises.
 
@@ -950,18 +1441,96 @@ async def _ack_inherited_fps(  # noqa: PLR0915 - one ordered chain of guards for
     alert and the user, and nothing else). An ``inherited_ack`` event on the
     SOURCE investigation carries the running total, because a counter on the
     sweep's status object dies with the sweep and this fan-out does not.
+
+    A failure that every next write meets too stops the pass: the audit
+    trail refused the intent record (fail-closed), or the grid did not
+    answer. An audit abort stops it at once. A grid failure stops it only
+    when the write of the next candidate fails too, because one alert can
+    answer 502 or time out while the grid answers the others (review
+    2026-12-12). A write that gets an answer makes the earlier grid failure a
+    failure of one alert, and the pass goes on. With no next write, the
+    failure opens no pause, but a failed test write keeps an open pause.
+    The stop opens the write pause (``status.write_pause``), and no
+    provenance record follows an intent record that did not land. The rest of
+    the pass runs the guards with no write, and ``ack_paused`` counts the
+    alerts that pass them. While the pause waits, a pass makes no write and
+    no grid read, and it reports that count. When the wait is over, the first
+    candidate that passes the guards is the test write. A pass of the
+    scheduled sweep (``ends_write_pause``) after the wait that makes no write
+    ends the pause, because no alert waits, and so does a scheduled sweep that
+    plans no candidate (:func:`start_config_sweep`). Only the scheduled sweep
+    sees the whole backlog. A press with a filter sees a part of it, so its
+    pass does not end the pause. A 404 for one alert
+    is a failure of that alert, and the pass goes on. Production, 27 hours to
+    2026-12-12: with no stop, the same alerts were tried about 270 times each,
+    125,843 aborted writes against a grid at its shard limit.
     """
     # Heavy import at call time, mirroring the runner's own orchestrator import.
-    from soc_ai.agent.orchestrator import _is_high_stakes_alert  # noqa: PLC0415
+    from soc_ai.agent.gates import (  # noqa: PLC0415
+        flow_unread,
+        ioc_hit_indicators,
+        ioc_unread_indicators,
+    )
+    from soc_ai.agent.orchestrator import (  # noqa: PLC0415
+        _is_high_stakes_alert,
+        auto_ack_verdict_hold,
+    )
     from soc_ai.so_client.models import SoAlert  # noqa: PLC0415
-    from soc_ai.tools.write_exec import execute_write_tool  # noqa: PLC0415
+    from soc_ai.tools._so_api import alert_time_text  # noqa: PLC0415
+    from soc_ai.tools.write_exec import (  # noqa: PLC0415
+        execute_write_tool,
+        grid_write_record,
+        systemic_failure,
+    )
 
-    if not acks:
+    pause = status.write_pause
+    if not pause.allows():
+        # The pause waits. The pass reads nothing and writes nothing, so it
+        # reports the count of the last pass that tried.
+        if acks and pause.waiting:
+            status.inherited_refused[ACK_PAUSED] = pause.waiting
         return
+    if not acks:
+        # An explicit selection plans no inherited acknowledge, so an empty
+        # list says nothing of the alerts that wait. The scheduled sweep ends
+        # the pause when it plans none (start_config_sweep).
+        return
+    under: dict[int, int] = {}
+    try:
+        hits_by_id = await _inherited_ack_hits(state, acks)
+    except Exception:
+        _LOGGER.exception(
+            "auto-triage: the grid lookup of the inherited acknowledges failed. "
+            "This sweep acknowledges no inherited alert."
+        )
+        return
+    # The planner feed does not hide acknowledged alerts, so a steady sweep
+    # plans mostly alerts that the grid holds as acknowledged. The store reads
+    # below name only the open candidates (review 2026-12-22, AA-4). The loop
+    # skips the other candidates before any guard, so no decision changes.
+    acks = [
+        a
+        for a in acks
+        if (h := hits_by_id.get(a.alert_es_id)) is not None
+        and not get_dotted(h.get("_source", {}), "event.acknowledged")
+    ]
+    # No return on an empty list: the end of the pass still ends an open
+    # pause after its wait, because no alert waits.
     grounded = await _grounded_inheritance_sources(
         state, list(dict.fromkeys(a.inherited_from for a in acks))
     )
+    source_facts = await _inheritance_source_facts(
+        state, list(dict.fromkeys(a.inherited_from for a in acks))
+    )
+    source_notes = await _source_notes(state, acks, hits_by_id, source_facts)
+    # The sources that a verdict hold refuses, with the reason, for the
+    # record on each source after the pass.
+    held_sources: dict[str, str] = {}
+    # The alerts that a blocklist or MISP fact holds: a fact of the alert
+    # itself, or of its source.
+    held_alerts: list[inv_svc.HeldInheritedAlert] = []
     analyst_held = await _analyst_held_alerts(state, [a.alert_es_id for a in acks])
+    own_held = await _own_held_alerts(state, list(dict.fromkeys(a.alert_es_id for a in acks)))
     earlier_tp = await _earlier_true_positive_alerts(
         state,
         list(dict.fromkeys(a.alert_es_id for a in acks)),
@@ -973,19 +1542,17 @@ async def _ack_inherited_fps(  # noqa: PLR0915 - one ordered chain of guards for
     standing = await rule_decisions.standing_for_rules(
         state.db_sessionmaker, {a.rule_name for a in acks}
     )
-    under: dict[int, int] = {}
-    try:
-        lookup = await state.elastic.search(
-            state.settings.events_index_pattern,
-            {"ids": {"values": [a.alert_es_id for a in acks]}},
-            size=len(acks),
-        )
-    except Exception:
-        _LOGGER.exception("auto-triage: inherited-ack lookup failed — skipping inherited acks")
-        return
-    hits_by_id = {h.get("_id"): h for h in lookup.hits}
     written: dict[str, list[str]] = {}
     rule_of: dict[str, str] = {}
+    wrote = False
+    # The cause of a write that every next write meets too. From then on the
+    # pass writes nothing, and each candidate that passes the guards waits.
+    stopped: str | None = None
+    waiting: set[str] = set()
+    # A write that failed with a grid cause, and its error, until the next
+    # write tells one alert from the grid. One alert can answer 502 or time
+    # out while the grid answers the others (review 2026-12-12).
+    suspect: tuple[InheritedAck, str, str] | None = None
     for cand in acks:
         if status.cancelled:
             break
@@ -1006,10 +1573,113 @@ async def _ack_inherited_fps(  # noqa: PLR0915 - one ordered chain of guards for
             _bump(status.inherited_refused, "no_investigation")
             _log_not_acked_once(cand)
             continue
+        source = (source_facts or {}).get(cand.inherited_from)
+        if source is None:
+            # The store did not answer, or the source has no row. soc-ai
+            # cannot say that the verdict passes the bar of the direct path.
+            _bump(status.inherited_refused, SOURCE_UNREAD)
+            _log_hold_once(
+                SOURCE_UNREAD,
+                cand.inherited_from,
+                f"not acking the alerts that inherit from {cand.inherited_from}. "
+                "soc-ai cannot read the verdict of that investigation.",
+            )
+            continue
+        if source.enrichments is None:
+            # The source recorded no indicator enrichment, so soc-ai cannot
+            # say that no indicator of the alert matched a blocklist or MISP.
+            _bump(status.inherited_refused, IOC_UNREAD)
+            _log_hold_once(
+                IOC_UNREAD,
+                cand.inherited_from,
+                f"not acking the alerts that inherit from {cand.inherited_from}. "
+                "That investigation recorded no blocklist and MISP results.",
+            )
+            held_alerts.append(
+                _held_alert(cand, _alert_of(hit), IOC_UNREAD, [], cause=inv_svc.SOURCE_NO_RESULTS)
+            )
+            continue
+        verdict_hold = auto_ack_verdict_hold(
+            confidence=source.confidence,
+            threshold=getattr(ctx.settings, "auto_ack_fp_threshold", 0.7),
+            investigated=cand.inherited_from in grounded,
+            citations=source.citations,
+            coverage=source.coverage,
+            oracle_dissent=source.oracle_dissent,
+            ioc_hit=bool(ioc_hit_indicators({"enrichments": source.enrichments})),
+            # A blocklist or MISP lookup of the source that failed read as no
+            # hit, and the candidate check asks no MISP result for an
+            # indicator that the source read (review 2026-12-22, AA-1). The
+            # same holds for the records of the flow of the source that the
+            # grid did not give.
+            ioc_unread=bool(ioc_unread_indicators({"enrichments": source.enrichments}))
+            or flow_unread({"prefetch_gaps": source.prefetch_gaps}),
+        )
+        if verdict_hold is None and source.oracle_other_verdict:
+            # The Oracle gave another verdict and the gate did not withhold
+            # it. The false positive that the group inherits is the verdict
+            # of a person over the Oracle, so a person decides the write.
+            verdict_hold = ORACLE_OTHER_VERDICT
+        if verdict_hold is not None:
+            # The direct path holds the acknowledge of the source's own alert
+            # for this reason, so the verdict closes no alert of its group.
+            _bump(status.inherited_refused, verdict_hold)
+            held_sources.setdefault(cand.inherited_from, verdict_hold)
+            if verdict_hold in ("ioc_hit", IOC_UNREAD) and cand.alert_es_id != source.alert_es_id:
+                # The own alert of the source has the record of the source.
+                held_alerts.append(_held_by_source(cand, _alert_of(hit), verdict_hold, source))
+            continue
         try:
             alert = SoAlert.from_es_hit(hit)
         except Exception:
-            _LOGGER.warning("auto-triage: unparseable alert %s — not acking", cand.alert_es_id)
+            _LOGGER.warning(
+                "auto-triage: soc-ai cannot read the alert %s. It does not acknowledge the alert.",
+                cand.alert_es_id,
+            )
+            continue
+        own_ioc = _candidate_ioc_hold(
+            alert,
+            {**dict.fromkeys(source.hashes_checked), **source.enrichments},
+            blocklist=getattr(ctx, "blocklist", None),
+            misp_on=getattr(ctx, "misp", None) is not None,
+        )
+        if own_ioc is not None:
+            # An indicator of this alert is on the blocklist that is loaded
+            # now, or the source did not read its MISP result. The pair key
+            # shares the addresses only, so the DNS name, the SNI, the HTTP
+            # host and the file hash of each alert can differ from the source.
+            ioc_reason, indicators = own_ioc
+            own_feeds = _feeds_now(alert, getattr(ctx, "blocklist", None))
+            _bump(status.inherited_refused, ioc_reason)
+            named = _with_feeds(indicators, own_feeds)
+            held_alerts.append(_held_alert(cand, alert, ioc_reason, indicators, feeds=own_feeds))
+            _log_hold_once(
+                ioc_reason,
+                cand.alert_es_id,
+                f"not acking the alert {cand.alert_es_id} of rule {cand.rule_name or 'unknown'}. "
+                + (
+                    "An indicator of the alert is on a blocklist: "
+                    if ioc_reason == "ioc_hit"
+                    else "soc-ai has no blocklist or MISP result for an indicator of the alert: "
+                )
+                + ", ".join(named)
+                + ".",
+            )
+            continue
+        note = _note_of(hit)
+        if (
+            note is not None
+            and note != cand.rule_name
+            and note != source_notes.get(cand.inherited_from)
+        ):
+            # The verdict is on another type of notice of the same pair.
+            _bump(status.inherited_refused, OTHER_NOTICE)
+            _log_hold_once(
+                OTHER_NOTICE,
+                cand.alert_es_id,
+                f"not acking the Zeek notice {cand.alert_es_id} with the note {note}. "
+                "The verdict that it inherits is not on a notice with this note.",
+            )
             continue
         decision: int | None = None
         if _is_high_stakes_alert(alert):
@@ -1023,22 +1693,75 @@ async def _ack_inherited_fps(  # noqa: PLR0915 - one ordered chain of guards for
             # with no person.
             _bump(status.inherited_refused, refused)
             continue
+        if own_held is None or cand.alert_es_id in own_held:
+            # The alert has its own complete true positive or needs more
+            # info, the direct path held the acknowledge of its own false
+            # positive, or the store did not answer. The source verdict does
+            # not close it with no person.
+            own_reason = own_held[cand.alert_es_id] if own_held is not None else OWN_VERDICT_UNREAD
+            _bump(status.inherited_refused, own_reason)
+            _log_hold_once(
+                own_reason,
+                cand.alert_es_id,
+                f"not acking the alert {cand.alert_es_id} of rule {cand.rule_name or 'unknown'}. "
+                + _OWN_HOLD_WORDS[own_reason],
+            )
+            continue
+        if stopped is not None:
+            waiting.add(cand.alert_es_id)
+            continue
+        wrote = True
+        # The time of the alert narrows the search of the write.
+        ack_args: dict[str, Any] = {"alert_id": cand.alert_es_id}
+        alert_time = alert_time_text(alert.timestamp)
+        if alert_time is not None:
+            ack_args["alert_time"] = alert_time
         _result, error = await execute_write_tool(
             "ack_alert",
-            {"alert_id": cand.alert_es_id},
+            ack_args,
             auth=ctx.auth,
             settings=ctx.settings,
             audit=ctx.audit,
             session_id=f"auto-ack-inherited:{cand.alert_es_id}",
             user="auto-ack:inherited",
+            grid_record=grid_write_record(state),
         )
+        cause = systemic_failure(error)
+        if cause == autotriage_health.WRITE_CAUSE_GRID and suspect is None:
+            # The grid failed this write. The next write tells whether the
+            # grid fails each write or only this alert.
+            suspect = (cand, cause, str(error))
+            await _record_inherited_ack_provenance(ctx, cand, ok=False, rule_decision=decision)
+            continue
+        if cause is not None:
+            # Every next candidate meets the same failure: the audit trail
+            # refused the intent record (no request reached Security Onion),
+            # or a second alert confirms the grid cause. Stop the writes,
+            # and let the pause decide when one write tests the path again.
+            # The pause logs the one warning, so no line for each candidate.
+            # The loop goes on through the guards with no write and no grid
+            # read, so the count of waiting alerts leaves out the alerts that
+            # are acknowledged already or that a guard holds back.
+            pause.record_failure(cause)
+            stopped = cause
+            waiting.add(cand.alert_es_id)
+            if suspect is not None:
+                waiting.add(suspect[0].alert_es_id)
+                suspect = None
+            if cause != autotriage_health.WRITE_CAUSE_AUDIT:
+                # The audit trail took the intent record, so it takes the
+                # provenance of the failed acknowledge too. After an audit
+                # abort a second record would fail the same way.
+                await _record_inherited_ack_provenance(ctx, cand, ok=False, rule_decision=decision)
+            continue
+        # The audit trail took the intent record, and the grid answered. So
+        # an earlier grid failure of this pass was a failure of one alert.
+        if suspect is not None:
+            _log_failed_inherited_ack(suspect[0], suspect[2])
+            suspect = None
+        pause.record_answer()
         if error:
-            _LOGGER.warning(
-                "auto-triage: inherited-FP ack failed for %s (verdict from %s): %s",
-                cand.alert_es_id,
-                cand.inherited_from,
-                error,
-            )
+            _log_failed_inherited_ack(cand, error)
         else:
             status.inherited_acked += 1
             if decision is not None:
@@ -1053,8 +1776,44 @@ async def _ack_inherited_fps(  # noqa: PLR0915 - one ordered chain of guards for
                 cand.inherited_from,
             )
         await _record_inherited_ack_provenance(ctx, cand, ok=not error, rule_decision=decision)
+    if suspect is not None:
+        # No later write of the pass told one alert from the grid.
+        failed, cause, text = suspect
+        if pause.pause_since is not None:
+            # The test write of an open pause failed, and no write got an
+            # answer: the pause holds, and its wait doubles.
+            pause.record_failure(cause)
+            stopped = cause
+            waiting.add(failed.alert_es_id)
+        else:
+            # One failure with nothing to confirm it opens no pause. The
+            # next sweep writes this alert again, one time.
+            _log_failed_inherited_ack(failed, text)
+    if stopped is not None:
+        pause.waiting = len(waiting)
+        status.inherited_refused[ACK_PAUSED] = len(waiting)
+    elif ends_write_pause and not wrote and not status.cancelled:
+        # The wait is over, and no candidate of the whole backlog reached a
+        # write: no alert waits.
+        pause.record_idle()
+    await _record_inherited_holds(state, held_sources, source_facts)
+    await _record_held_alerts(state, held_alerts)
+    # An alert that an earlier sweep held and that this sweep acknowledged.
+    await rule_decisions.note_acknowledged(
+        state, [a for ids in written.values() for a in ids], held_only=True
+    )
     await _persist_inherited_acks(state, status, written, rule_of)
     await rule_decisions.count_under(state.db_sessionmaker, under)
+
+
+def _log_failed_inherited_ack(cand: InheritedAck, error: str) -> None:
+    """One warning for an inherited acknowledge that failed for its own alert."""
+    _LOGGER.warning(
+        "auto-triage: inherited-FP ack failed for %s (verdict from %s): %s",
+        cand.alert_es_id,
+        cand.inherited_from,
+        error,
+    )
 
 
 async def _record_inherited_ack_provenance(
@@ -1360,6 +2119,7 @@ async def run_auto_triage(  # noqa: PLR0915 - one linear per-target flow, guards
     requested_class: str | None = None,
     apply_rule_prior: bool = False,
     stop_on_pause: bool = False,
+    ends_write_pause: bool = False,
 ) -> None:
     """Sequential worker: hunt each target, update status, never raise.
 
@@ -1383,6 +2143,10 @@ async def run_auto_triage(  # noqa: PLR0915 - one linear per-target flow, guards
     the model runs as before and the decision lands beside the real verdict.
     In live a covered, unsampled target lands a rule-prior run and no model
     call.
+
+    ``ends_write_pause`` lets the inherited acknowledge pass end the write
+    pause when it makes no write (:func:`_ack_inherited_fps`). Only the
+    scheduler's sweep passes it, because only its plan sees the whole backlog.
     """
     status = get_status(state)
     try:
@@ -1392,7 +2156,9 @@ async def run_auto_triage(  # noqa: PLR0915 - one linear per-target flow, guards
         prior = None if prior_mode == rule_prior.MODE_OFF else _RulePriorSweep(state, prior_mode)
 
         try:
-            await _ack_inherited_fps(state, ctx, inherited_acks or [], status)
+            await _ack_inherited_fps(
+                state, ctx, inherited_acks or [], status, ends_write_pause=ends_write_pause
+            )
         except Exception:
             _LOGGER.exception("auto-triage: inherited-ack pass failed")
 
@@ -1421,6 +2187,7 @@ async def run_auto_triage(  # noqa: PLR0915 - one linear per-target flow, guards
             # the shared app.state clients, so this is cheap.
             ctx = ctx_from_state(state)
             ctx.requested_run_class = requested_class
+            ctx.alert_time_hint = target.event_time
             run = _TargetRun()
             # (phase, type) of this target's failure, for the retry alarm.
             failure: tuple[str, str] | None = None
@@ -1457,9 +2224,10 @@ async def run_auto_triage(  # noqa: PLR0915 - one linear per-target flow, guards
                     status.hunted += 1
             except TimeoutError:
                 _LOGGER.warning(
-                    "auto-triage: target timed out after %ss, alert_id=%s — moving to next target",
-                    per_target_timeout,
+                    "auto-triage: the investigation of the alert %s ran out of time after "
+                    "%s s. The sweep goes on with the next alert.",
                     target.alert_es_id,
+                    per_target_timeout,
                 )
                 status.failed += 1
                 failure = ("per_target_cap", "TimeoutError")
@@ -1766,11 +2534,11 @@ async def _alert_states(state: Any, alert_ids: list[str]) -> dict[str, str] | No
     """
     if not alert_ids:
         return {}
+    # Each alert of the queue has a run, so the store has its event time.
+    times = await inv_svc.lookup_times(getattr(state, "db_sessionmaker", None), alert_ids)
     try:
-        lookup = await state.elastic.search(
-            state.settings.events_index_pattern,
-            {"ids": {"values": alert_ids}},
-            size=len(alert_ids),
+        lookup = await id_lookup.find_ids(
+            state.elastic, state.settings.events_index_pattern, alert_ids, times=times
         )
     except Exception:
         _LOGGER.exception("auto-triage: the alert state of the Oracle retry queue was not read")
@@ -1922,7 +2690,7 @@ async def start_config_sweep(state: Any, *, started_by: str) -> int:
         )
         return 0
     band = config_severity_band(state.settings)
-    status.active = True  # claim the single-flight slot before any await
+    status.claim()  # claim the single-flight slot before any await
     try:
         targets, skipped, inherited_acks = await plan_targets(
             state, time_range=aq.DEFAULT_RANGE, oql=None, severities=band
@@ -1950,6 +2718,9 @@ async def start_config_sweep(state: Any, *, started_by: str) -> int:
         else:
             status.active = False
         return 0
+    # This plan saw the whole backlog. A press plans with a filter, so only
+    # this caller may end the write pause on an empty plan.
+    _end_idle_write_pause(state, inherited_acks, status.grid_errors)
     # The Oracle retry queue: runs whose escalation the Oracle did not answer,
     # now that the route pause is over. An alert joins the targets of this
     # sweep. A finding starts its own run.
@@ -1959,6 +2730,9 @@ async def start_config_sweep(state: Any, *, started_by: str) -> int:
     if not targets and not inherited_acks:
         status.reset(active=False, total=0, skipped=skipped, severities=band)
         status.finished_at = datetime.now(UTC).isoformat()
+        return 0
+    if status.stopped_in_planning(skipped=skipped, severities=band):
+        _LOGGER.info("auto-triage: a stop came during the planning. No investigation starts.")
         return 0
     # An all-inherited sweep (0 targets, N acks) still runs the worker — the
     # ack pass is exactly how a standing FP backlog drains without LLM calls.
@@ -1973,6 +2747,8 @@ async def start_config_sweep(state: Any, *, started_by: str) -> int:
             apply_rule_prior=True,
             # Only the scheduler stops when the pause opens.
             stop_on_pause=True,
+            # Only the scheduler's pass sees the whole backlog.
+            ends_write_pause=True,
         )
     )
     return len(targets)

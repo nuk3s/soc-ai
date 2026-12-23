@@ -14,6 +14,8 @@ stored time is relative to now. The grid is a fake.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import timedelta
@@ -147,21 +149,97 @@ async def test_an_ended_campaign_with_stored_events_reads_no_more(
     assert (row.alerts, row.alerts_behind) == (40, True)
 
 
-async def test_the_refresh_loop_step_reads_nothing_in_the_demo_or_with_no_grid(
+async def test_the_refresh_loop_step_reads_nothing_with_no_grid(
     maker: async_sessionmaker[AsyncSession], settings_kratos: Settings
 ) -> None:
     await _built(maker)
     grid = _Grid(_grid_answer(40))
-    demo = settings_kratos.model_copy(update={"soc_ai_demo": True})
-    for state in (
-        SimpleNamespace(db_sessionmaker=maker, elastic=None, settings=settings_kratos),
-        SimpleNamespace(db_sessionmaker=maker, elastic=grid, settings=demo),
-    ):
-        await refresh._refresh_counts(SimpleNamespace(state=state), service)
+    state = SimpleNamespace(db_sessionmaker=maker, elastic=None, settings=settings_kratos)
+    await refresh._refresh_counts(SimpleNamespace(state=state), service)
     assert grid.calls == 0
     state = SimpleNamespace(db_sessionmaker=maker, elastic=grid, settings=settings_kratos)
     await refresh._refresh_counts(SimpleNamespace(state=state), service)
     assert grid.calls == 1
+
+
+async def test_the_demo_reads_the_counts_once_with_no_reopen_and_no_end_check(
+    maker: async_sessionmaker[AsyncSession],
+    settings_kratos: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each row of the demo said that its alert count is not known until its page opened."""
+
+    async def _never(*_a: object, **_k: object) -> int:
+        raise AssertionError("the demo opens no campaign again and ends none")
+
+    monkeypatch.setattr(service, "reopen_on_activity", _never)
+    monkeypatch.setattr(service, "_ending", _never)
+    grid = _Grid(_grid_answer(40))
+    demo = settings_kratos.model_copy(update={"soc_ai_demo": True})
+    app = SimpleNamespace(state=SimpleNamespace(db_sessionmaker=maker, elastic=grid, settings=demo))
+    # A wake before the first campaign reads nothing, and the next wake still reads.
+    await refresh._refresh_counts(app, service)
+    assert grid.calls == 0
+    campaign_id = await _built(maker)
+    await refresh._refresh_counts(app, service)
+    assert grid.calls == 1
+    assert (await _row(maker, campaign_id)).alerts == 40
+    await _add_investigation(maker)
+    await refresh._refresh_counts(app, service)
+    assert grid.calls == 1
+
+
+async def test_a_failed_read_of_the_demo_does_not_end_its_one_read(
+    maker: async_sessionmaker[AsyncSession], settings_kratos: Settings
+) -> None:
+    """The mock grid can start after the first wake, and a failed read raises nothing."""
+
+    class _LateGrid(_Grid):
+        async def search(self, *args: Any, **kwargs: Any) -> Any:
+            if self.calls == 0:
+                self.calls += 1
+                raise ConnectionError("the mock grid is not up")
+            return await super().search(*args, **kwargs)
+
+    campaign_id = await _built(maker)
+    grid = _LateGrid(_grid_answer(40))
+    demo = settings_kratos.model_copy(update={"soc_ai_demo": True})
+    app = SimpleNamespace(state=SimpleNamespace(db_sessionmaker=maker, elastic=grid, settings=demo))
+    await refresh._refresh_counts(app, service)
+    assert grid.calls == 1
+    assert (await _row(maker, campaign_id)).alerts is None
+    # The next wake reads again, and a good read ends the reads.
+    await refresh._refresh_counts(app, service)
+    assert grid.calls == 2
+    assert (await _row(maker, campaign_id)).alerts == 40
+    await _add_investigation(maker)
+    await refresh._refresh_counts(app, service)
+    assert grid.calls == 2
+
+
+async def test_the_demo_loop_wakes_at_the_start(
+    maker: async_sessionmaker[AsyncSession], settings_kratos: Settings
+) -> None:
+    """No request names the seeded campaigns, and the timer is five minutes."""
+    await _built(maker)
+    read = asyncio.Event()
+
+    class _Told(_Grid):
+        async def search(self, *args: Any, **kwargs: Any) -> Any:
+            read.set()
+            return await super().search(*args, **kwargs)
+
+    grid = _Told(_grid_answer(40))
+    demo = settings_kratos.model_copy(update={"soc_ai_demo": True})
+    app = SimpleNamespace(state=SimpleNamespace(db_sessionmaker=maker, elastic=grid, settings=demo))
+    task = asyncio.create_task(refresh.refresh_loop(app, idle_s=60, join_s=0))
+    try:
+        async with asyncio.timeout(10):
+            await read.wait()
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
 
 async def test_the_needs_you_item_states_the_activity_status_of_the_campaign(

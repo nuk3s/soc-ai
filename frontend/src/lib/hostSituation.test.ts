@@ -51,6 +51,22 @@ describe('a lead of a campaign', () => {
   });
 });
 
+describe('a new lead that waits on auto-hunt', () => {
+  const queued = lead(8, { hunt_queued: true });
+
+  it('states that its hunt starts within a minute on a live deployment', () => {
+    expect(leadLines([queued])[0].text).toBe('Lead 8 is new. soc-ai starts its hunt within a minute.');
+  });
+
+  it('promises no hunt in the demo, in the words of the lead page', () => {
+    expect(leadLines([queued], null, true)[0]).toMatchObject({
+      text: 'Lead 8 waits on auto-hunt. The demo starts no hunt.',
+      to: '/leads/8',
+      tone: 'info',
+    });
+  });
+});
+
 describe('openLeads', () => {
   it('puts a lead whose hunt found a threat first', () => {
     const clean = decided(6, 'clean', 'No threat found');

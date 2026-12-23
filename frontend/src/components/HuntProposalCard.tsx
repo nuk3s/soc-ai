@@ -4,7 +4,9 @@ import { useNavigate } from 'react-router-dom';
 import { AssistantBubble } from './ChatDock';
 import { Spinner } from './States';
 import { MAX_OBJECTIVE_CHARS, startHuntConsole } from '../lib/api';
+import { STARTED_HUNT } from '../lib/demo';
 import type { ChatMessage } from '../lib/types';
+import { PressError } from './PressError';
 
 // ---------------------------------------------------------------------------
 // The "Proposed hunt" card: how a chat surface renders the agent's proposal
@@ -48,7 +50,7 @@ export function useHuntLaunch(): HuntLaunch {
     // The agent's brief can run long; the endpoint rejects an over-long body,
     // and a card that 422s on click is worse than one that was trimmed.
     startHuntConsole(objective.slice(0, MAX_OBJECTIVE_CHARS))
-      .then((r) => navigate(`/hunts/${r.hunt_id}`))
+      .then((r) => navigate(`/hunts/${r.hunt_id}`, STARTED_HUNT))
       .catch((e: unknown) => {
         setStartError((s) => ({
           ...s,
@@ -106,7 +108,7 @@ export function huntProposalRow(m: ChatMessage, i: number, launch: HuntLaunch): 
           {launch.starting === i ? 'Starting' : 'Start this hunt'}
         </button>
         {launch.startError[i] && (
-          <div className="mt-1.5 break-words text-meta text-danger">{launch.startError[i]}</div>
+          <PressError text={launch.startError[i]} className="mt-1.5 break-words text-meta text-danger" />
         )}
       </div>
     </div>

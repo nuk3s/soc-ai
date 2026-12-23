@@ -321,6 +321,12 @@ def _plan(row: Campaign, changes: Sequence[CampaignChange]) -> _Plan | None:
 
 
 async def _changes_of(db: AsyncSession, ids: Sequence[int]) -> dict[int, list[CampaignChange]]:
+    """The changes that this module reads, by campaign, the oldest first.
+
+    An undone pair is left out (:func:`decisions.live_changes`): the close of
+    a bulk press and the reopen of its Undo end no earlier decision, so the
+    reason and the boundary stay as before the press.
+    """
     out: dict[int, list[CampaignChange]] = {}
     for chunk in chunked(sorted(set(ids))):
         rows = await db.scalars(
@@ -330,7 +336,7 @@ async def _changes_of(db: AsyncSession, ids: Sequence[int]) -> dict[int, list[Ca
         )
         for change in rows.all():
             out.setdefault(change.campaign_id, []).append(change)
-    return out
+    return {cid: decisions.live_changes(changes) for cid, changes in out.items()}
 
 
 async def _rows_of[T](db: AsyncSession, model: type[T], column: Any, ids: Sequence[Any]) -> list[T]:

@@ -30,6 +30,7 @@ import {
   reopenCampaign,
 } from '../lib/api';
 import { STAGE_COLOR } from '../lib/campaignViz';
+import { emitChatActionDone } from '../lib/chatActions';
 import {
   ACTOR,
   CAMPAIGN,
@@ -1021,7 +1022,9 @@ describe('CampaignDetail', () => {
     expect(within(waitsRow).queryByTestId('campaign-nothing-waits')).toBeNull();
     fireEvent.click(within(bar).getByRole('button', { name: 'Open again' }));
     fireEvent.click(within(screen.getByTestId('campaign-reopen-confirm')).getByRole('button', { name: 'Open again' }));
-    expect(await screen.findByText('This campaign waits on your decision since 2026-10-24 00:40 UTC.')).toBeInTheDocument();
+    expect((await screen.findByText(/^This campaign waits on your decision since/)).textContent).toBe(
+      'This campaign waits on your decision since 2026-10-24 00:40 UTC.',
+    );
     expect(screen.getByTestId('campaign-decision')).toHaveAttribute('data-state', 'waits');
     // The bar moved to the row of the wait, with the write buttons, and the
     // row of the decision says that none is in force.
@@ -1274,5 +1277,21 @@ describe('the back link of the campaign page (triage-x4)', () => {
     );
     fireEvent.click(await screen.findByTestId('campaign-back'));
     expect(await screen.findByTestId('back-probe')).toHaveTextContent('/campaigns|{"back":true}');
+  });
+});
+
+// F11 (dogfood 2026-12-15): the record page under the chat did not read again
+// after a press or an undo from a card. The lists listened to the event of a
+// card, and the record pages did not, so the page showed the old state until a
+// reload.
+describe('CampaignDetail and a chat card', () => {
+  it('reads the campaign again after a press of a card', async () => {
+    // The event of a card tells Needs you too, and the next waits bar reads it.
+    vi.mocked(getNeedsYouItems).mockReset().mockResolvedValue({ items: [], total: 0 } as never);
+    mount();
+    await screen.findByRole('heading', { name: 'actor-a against web-1' });
+    const before = vi.mocked(getCampaign).mock.calls.length;
+    act(() => emitChatActionDone());
+    await waitFor(() => expect(vi.mocked(getCampaign).mock.calls.length).toBeGreaterThan(before));
   });
 });

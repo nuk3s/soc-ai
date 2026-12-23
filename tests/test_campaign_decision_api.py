@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.test_campaign_facts import RULE, seed_hosts, seed_run
 
-_ACK_PATH = "soc_ai.api.webui.routes_alert_actions.execute_write_tool"
+_ACK_PATH = "soc_ai.tools.write_exec.execute_write_tool"
 
 
 class _Audit:
@@ -586,7 +586,9 @@ def test_the_campaign_states_its_decision_its_wait_and_its_changes(client: TestC
     # An undecided campaign waits since its first event.
     assert before["waitsSince"] == before["firstEvent"]
     assert [c["type"] for c in before["changes"]] == ["formed"]
-    assert set(before["changes"][0]) == {"id", "type", "at", "detail"}
+    # `undone` marks the two changes of the Undo of a bulk Dismiss (round 2, lane 1).
+    assert set(before["changes"][0]) == {"id", "type", "at", "detail", "undone"}
+    assert before["changes"][0]["undone"] is False
 
     closed = _close(client, campaign_id, note="Scheduled scan.").json()
     assert set(closed["decision"]) == {"type", "reason", "note", "by", "at"}

@@ -13,6 +13,13 @@ export function usesMoreLines(el: HTMLElement, max: number): boolean {
   return el.getBoundingClientRect().height > max * lineHeight + 1;
 }
 
+/** True when the content of the bar is wider than the bar. A name that keeps
+ *  one line, such as the short name of a hunt, pushed the bell and Ask soc-ai
+ *  past the right edge at 390 px (final review F5). */
+export function overflowsBar(bar: HTMLElement): boolean {
+  return bar.scrollWidth > bar.clientWidth + 1;
+}
+
 /**
  * Whether the name of the page fits in the top bar on two lines at most.
  *
@@ -21,8 +28,8 @@ export function usesMoreLines(el: HTMLElement, max: number): boolean {
  * at 1100 px with the longest second clock a rule name of 56 characters used
  * three lines, and at 1440 px a name of 92 characters used two. The bar
  * shows the name, measures it before the paint and shows the short form of
- * the page when the name uses a third line. A change of the width of the bar
- * or of the font measures the name again.
+ * the page when the name uses a third line, or when the bar overflows. A
+ * change of the width of the bar or of the font measures the name again.
  *
  * `name` is the name that the page set, or null. `deps` are the other facts
  * that change the room of the name, such as the second clock.
@@ -34,6 +41,49 @@ export function useCrumbNameFits(
   deps: readonly unknown[],
 ): [RefObject<HTMLSpanElement>, boolean] {
   const nameRef = useRef<HTMLSpanElement>(null);
+  const { barWidth, fontsReady } = useBarLayout(barRef);
+  const key = name === null ? null : JSON.stringify([name, barWidth, fontsReady, ...deps]);
+  // The key of the last layout where the name used more lines than it may.
+  const [overflowKey, setOverflowKey] = useState<string | null>(null);
+  const fits = key !== null && overflowKey !== key;
+  useLayoutEffect(() => {
+    if (!fits || key === null) return;
+    const tooTall = nameRef.current !== null && usesMoreLines(nameRef.current, CRUMB_NAME_LINES);
+    const tooWide = barRef.current !== null && overflowsBar(barRef.current);
+    if (tooTall || tooWide) setOverflowKey(key);
+  }, [fits, key, barRef]);
+  return [nameRef, fits];
+}
+
+/**
+ * Whether the bar has room for the second part of the breadcrumb.
+ *
+ * A raw address has no short form, and in a narrow window the short form of a
+ * page can be too wide too. Then the bell was cut, and Help and Ask soc-ai
+ * stood past the right edge on the page of an external address. `text` is the
+ * second part as the bar shows it now, or null for none. When the bar
+ * overflows with it, the bar leaves the part out, and the hover text of the
+ * first part holds it. The h1 of the page names the object.
+ */
+export function useCrumbFits(
+  barRef: RefObject<HTMLElement | null>,
+  text: string | null,
+  deps: readonly unknown[],
+): boolean {
+  const { barWidth, fontsReady } = useBarLayout(barRef);
+  const key = text === null ? null : JSON.stringify([text, barWidth, fontsReady, ...deps]);
+  const [overflowKey, setOverflowKey] = useState<string | null>(null);
+  const fits = key === null || overflowKey !== key;
+  useLayoutEffect(() => {
+    if (key === null || !fits) return;
+    if (barRef.current !== null && overflowsBar(barRef.current)) setOverflowKey(key);
+  }, [fits, key, barRef]);
+  return fits;
+}
+
+/** The width of the bar and whether the fonts are loaded: both change the
+ *  room of the breadcrumb. */
+function useBarLayout(barRef: RefObject<HTMLElement | null>): { barWidth: number; fontsReady: boolean } {
   const [barWidth, setBarWidth] = useState(0);
   const [fontsReady, setFontsReady] = useState(false);
   useEffect(() => {
@@ -52,13 +102,5 @@ export function useCrumbNameFits(
       alive = false;
     };
   }, []);
-  const key = name === null ? null : JSON.stringify([name, barWidth, fontsReady, ...deps]);
-  // The key of the last layout where the name used more lines than it may.
-  const [overflowKey, setOverflowKey] = useState<string | null>(null);
-  const fits = key !== null && overflowKey !== key;
-  useLayoutEffect(() => {
-    if (!fits || key === null || !nameRef.current) return;
-    if (usesMoreLines(nameRef.current, CRUMB_NAME_LINES)) setOverflowKey(key);
-  }, [fits, key]);
-  return [nameRef, fits];
+  return { barWidth, fontsReady };
 }

@@ -50,7 +50,13 @@ esac
   echo "demo-entrypoint: mock ES exited with rc $rc, stopping the app" >&2
   kill 1 2>/dev/null ) &
 
+# --no-proxy-headers, as in the Dockerfile CMD: soc-ai applies its own trust rule
+# (PROXY_TRUSTED_IPS). Without the flag, a FORWARDED_ALLOW_IPS variable in the
+# environment of the host makes uvicorn replace the socket peer with a value from
+# X-Forwarded-For, before the rate limit and the "demo peer check" line read it.
+#
 # exec so uvicorn is PID 1 and receives the platform's SIGTERM directly for a
 # clean shutdown. "$@" is a passthrough for ad-hoc uvicorn flags; it is empty
 # under docker-compose.demo.yml and render.yaml (neither passes extra args).
-exec python -m uvicorn soc_ai.main:app --host 0.0.0.0 --port "${PORT:-8080}" "$@"
+exec python -m uvicorn soc_ai.main:app --host 0.0.0.0 --port "${PORT:-8080}" \
+  --no-proxy-headers "$@"

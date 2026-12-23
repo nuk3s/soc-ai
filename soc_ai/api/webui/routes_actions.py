@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from dataclasses import dataclass
+import secrets
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Literal
 from uuid import uuid4
 from weakref import WeakValueDictionary
@@ -13,9 +18,13 @@ from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from soc_ai.agent.gates import ioc_hit_indicators
+from soc_ai.api.bounds import StoreInt
 from soc_ai.api.deps import get_elastic, get_settings_dep
 from soc_ai.api.security import identify_caller
 from soc_ai.api.webui import _timeline, action_rules
+from soc_ai.api.webui import _verdict_card as verdict_card
+from soc_ai.api.webui._errors import api_error
 from soc_ai.api.webui._shared import (
     _iso_utc,
     router,
@@ -29,18 +38,34 @@ from soc_ai.campaigns import case as campaign_case
 from soc_ai.campaigns import refresh as campaign_refresh
 from soc_ai.campaigns import service as campaign_svc
 from soc_ai.config import Settings
+from soc_ai.demo.guard import DEMO_READ_ONLY_HINT, is_demo
+from soc_ai.so_client import id_lookup
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.store import authorized_activity as authorized_svc
-from soc_ai.store import chat as chat_svc
 from soc_ai.store import escalations as esc_svc
+from soc_ai.store import event_at as event_at_rule
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store.auth import utcnow
-from soc_ai.store.models import Hunt, Investigation, InvestigationEvent
+from soc_ai.store.models import ChatMessage, Hunt, Investigation, InvestigationEvent
+from soc_ai.tools._so_api import alert_time_text
 from soc_ai.tools.escalate_to_case import _EVENT_ID_RE, fit_case_description, fit_case_title
-from soc_ai.tools.write_exec import FINDING_CASE_TOOL, WRITE_TOOLS, execute_write_tool
-from soc_ai.triage_models import drop_case_comments_without_a_case
+from soc_ai.tools.write_exec import (
+    FINDING_CASE_TOOL,
+    GRID_CHECK,
+    NO_SECOND_CASE,
+    SYSTEMIC_AUDIT,
+    WRITE_TOOLS,
+    WriteError,
+    execute_write_tool,
+    grid_write_record,
+    refused_text,
+    systemic_failure,
+)
 from soc_ai.webui import alerts_query as aq
 from soc_ai.webui import anchor_check, case_links
+from soc_ai.webui.chat_actions.propose import audit_record, may_press
+from soc_ai.webui.inproc import caller_of
+from soc_ai.webui.no_answer import held_sentence, note_for_alert, unconfirmed_create_sentence
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,6 +112,45 @@ class ExecuteActionResult(BaseModel):
     # the group scope can fall back to the one alert. The Alerts list hides
     # the whole rule only for "group". None for every other result.
     covered: Literal["group", "alert"] | None = None
+    # The cause of the failed writes of a group ack: "audit" or "grid", as
+    # AckGroupOut.failed_cause states it. The console says it in words. None
+    # for every other result: the error of one write states its own cause.
+    failed_cause: Literal["audit", "grid"] | None = None
+    # True when the write that stopped a group ack got no answer, as
+    # AckGroupOut.failed_no_answer states it. False for every other result.
+    failed_no_answer: bool = False
+    # The count of the failed writes of a group ack. A failure of one alert
+    # names no shared cause, so the console reads this count to keep the rule
+    # on the Alerts list after a press with a failed write. The guard read
+    # failed_cause, and a press of 3 of 5 alerts hid the rule (review
+    # 2026-12-12, round 3). 0 for every other result.
+    failed: int = 0
+    # The cause of a failed write of one alert or one case: "audit" or "grid"
+    # when each next write meets the same failure, else None. A bulk press
+    # stops on it (review of lane C, 2026-12-15: a press of 12
+    # investigations made 12 writes in an outage). The console reads the
+    # sentence of ``error``, which names the cause already, and reads
+    # ``failed_cause`` for a group ack only.
+    write_cause: Literal["audit", "grid"] | None = None
+    # 1 when the write of the one alert got no answer and the read after it
+    # could not settle it: the acknowledge can have taken effect. A bulk
+    # press counts the alert as not confirmed (round 2, lane 2). 0 for every
+    # other result.
+    unconfirmed: int = 0
+    # True when an escalate got no answer from Security Onion for the create or
+    # for the attach: a case can exist, or the alert can be on it. The chat
+    # card then states no failure and no end (audit 2026-12-22, sem-writes-1).
+    case_unconfirmed: bool = False
+
+
+def _write_cause(error: str | None) -> Literal["audit", "grid"] | None:
+    """The cause of a failed write that each next write meets too, else None."""
+    cause = systemic_failure(error)
+    if cause == "audit":
+        return "audit"
+    if cause == "grid":
+        return "grid"
+    return None
 
 
 def _case_id_from_result(result: Any) -> str:
@@ -149,6 +213,22 @@ def _escalate_outcome(result: Any) -> tuple[bool, str]:
         return False, "Security Onion returned no answer to the escalate."
     case_id = _case_id_from_result(result)
     named = f"case {case_id}" if case_id else "the case"
+    if not result.get("alert_linked") and result.get("attach_unknown") and case_id:
+        # The attach raised and can still land, so the case is not known to be
+        # empty (cloud review 3, Q16c). The claim stays in flight, and the
+        # analyst gets no order to close a case that can hold the alert.
+        return False, (
+            f"Security Onion created case {case_id}. The attach of the alert got no answer. "
+            "soc-ai cannot confirm that the alert is on the case. "
+            f"Open case {case_id} in Security Onion to check for the alert."
+        )
+    if result.get("create_unknown"):
+        # Security Onion took the create and named no case. No attach went
+        # out, so the case links never show the case (sem-writes-2).
+        return False, (
+            "Security Onion accepted the case and returned no case id. "
+            f"{unconfirmed_create_sentence(str(result.get('case_title') or ''))}"
+        )
     if not result.get("alert_linked"):
         reason = (
             str(result.get("link_error") or "").strip().rstrip(".")
@@ -202,6 +282,20 @@ class _AckPlan:
     hosts: int
     # Alerts the plan leaves alone because a person has to look at them.
     held: int
+    # The time of each alert of ``ids`` that the read knows: the
+    # ``@timestamp`` of the event, or the event time of the own alert in the
+    # store. The write searches a narrow range around it.
+    times: dict[str, Any] = field(default_factory=dict)
+    # True when the group holds more open alerts than one press takes
+    # (``_ACK_CAP``). ``remaining`` is the count of the alerts after this
+    # press, or None when the count failed (review 3, Q16b).
+    more: bool = False
+    remaining: int | None = None
+    # The alerts of ``ids`` with an indicator on a blocklist or in a MISP
+    # event, and these indicators. The press still writes them: a person
+    # decides, and the scope states the hit first (audit sem-hold-4).
+    listed: int = 0
+    listed_indicators: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -209,12 +303,24 @@ class _GroupAckRead:
     """The group read of an ack: the plan, and whether the grid answered.
 
     plan None: the ack falls back to the one alert. unread True: the grid did
-    not answer the group read. unread False with no plan: the group is empty
-    or the rule has no Suricata name.
+    not answer the group read. verdicts_unread True: the store did not answer
+    the read of the verdicts of the group, so the ack cannot tell which
+    alerts to leave open (review 3, Q16a). Neither, with no plan: the group
+    is empty or the rule has no Suricata name.
     """
 
     plan: _AckPlan | None
     unread: bool = False
+    verdicts_unread: bool = False
+
+    @property
+    def others_note(self) -> str | None:
+        """The sentence of a one-alert ack after a failed read of the group, or None."""
+        if self.unread:
+            return _ACK_OTHERS_UNREAD
+        if self.verdicts_unread:
+            return _ACK_VERDICTS_UNREAD
+        return None
 
 
 # Verdicts a group ack does not close. A true positive needs a case, and a
@@ -244,10 +350,12 @@ async def _held_alert_ids(
     The verdict of an alert is the one the Alerts grid shows on its event row:
     the run of that exact alert, else the run of the same rule and the same
     pair of addresses. A rule-wide standing verdict is not one of these. It is
-    the verdict the ack acts on.
+    the verdict the ack acts on. A later run that failed, runs or was cancelled
+    hides no verdict: the newest complete run of the alert holds it too.
     """
     async with request.app.state.db_sessionmaker() as db:
         direct = await inv_svc.latest_for_alerts(db, [ev.es_id for ev in events])
+        own = await inv_svc.complete_verdicts_for_alerts(db, [ev.es_id for ev in events])
         keys = {
             ev.es_id: inv_svc.pair_key(
                 rule_name,
@@ -267,7 +375,76 @@ async def _held_alert_ids(
             run = pairs.get(keys[ev.es_id])
         if run is not None and (run.verdict or "") in _HELD_VERDICTS:
             held.add(ev.es_id)
+        if ev.es_id in own and own[ev.es_id][0][1] in _HELD_VERDICTS:
+            held.add(ev.es_id)
     return held
+
+
+def _recorded_hits(events: Iterable[Any]) -> tuple[str, ...]:
+    """The indicators with a blocklist or MISP hit that the investigation recorded."""
+    newest: Any = None
+    for e in events:
+        if e.kind == "enriched_alert_context":
+            newest = e.payload
+    return tuple(ioc_hit_indicators(newest))
+
+
+def _listed_indicators(event: Any, blocklist: Any) -> list[str]:
+    """The indicators of one alert that the blocklist that is loaded now holds.
+
+    A lookup that raises gives no hit. The list warns a person before a press
+    and holds no write.
+    """
+    out: list[str] = []
+    for value, kind in getattr(event, "indicators", None) or ():
+        try:
+            if kind == "ip":
+                found = blocklist.lookup_ip(value)
+            elif kind == "domain":
+                found = blocklist.lookup_domain(value)
+            else:
+                found = blocklist.lookup_hash(value)
+        except Exception:
+            _LOGGER.warning("group ack: the blocklist lookup of %r failed", value, exc_info=True)
+            continue
+        if found:
+            out.append(value)
+    return out
+
+
+def _name_key(indicator: str) -> str:
+    """One spelling of an indicator: a name has no case and can end with a dot."""
+    return indicator.lower().rstrip(".")
+
+
+def _hits_of_plan(
+    request: Request,
+    keep: Sequence[Any],
+    ids: Sequence[str],
+    own_alert_id: str | None,
+    own_hits: Sequence[str],
+) -> tuple[int, tuple[str, ...]]:
+    """How many alerts of a plan have a hit, and the indicators of the hits.
+
+    An alert has a hit when the loaded blocklist holds one of its indicators,
+    or when the investigation recorded a blocklist or MISP hit on one of them
+    (``own_hits``). Nothing here asks MISP for the other indicators.
+    """
+    blocklist = getattr(getattr(request.app.state, "enrichment", None), "blocklist", None)
+    recorded = {_name_key(i) for i in own_hits}
+    hits: dict[str, list[str]] = {}
+    for ev in keep:
+        found = _listed_indicators(ev, blocklist) if blocklist is not None else []
+        found += [
+            value
+            for value, _kind in getattr(ev, "indicators", None) or ()
+            if value not in found and _name_key(value) in recorded
+        ]
+        if found:
+            hits[ev.es_id] = found
+    if own_alert_id and own_hits and own_alert_id in ids:
+        hits[own_alert_id] = [*hits.get(own_alert_id, []), *own_hits]
+    return len(hits), tuple(dict.fromkeys(i for found in hits.values() for i in found))
 
 
 async def _group_ack_read(
@@ -277,6 +454,7 @@ async def _group_ack_read(
     settings: Settings,
     elastic: ElasticClient,
     own_alert_id: str | None,
+    own_hits: Sequence[str] = (),
 ) -> _GroupAckRead:
     """Group-scoped ack: the unacked alerts of *rule_name* the ack will write.
 
@@ -303,15 +481,17 @@ async def _group_ack_read(
     from soc_ai.api.webui.routes_alert_actions import _ACK_CAP  # noqa: PLC0415
 
     try:
+        # One more than the cap, so the read sees that more alerts remain.
         events = await aq.fetch_group_events(
             elastic,
             settings,
             rule_name=rule_name,
             kind="suricata",
             time_range=_GROUP_ACK_RANGE,
-            size=_ACK_CAP,
+            size=_ACK_CAP + 1,
             time_zone=settings.so_timezone,
             hide_acked=True,
+            read_indicators=True,
         )
     except Exception:
         _LOGGER.warning(
@@ -326,27 +506,86 @@ async def _group_ack_read(
         # F28). Fall back to the single-alert ack keyed on this investigation's own
         # alert_es_id, which is dataset-agnostic and idempotent.
         return _GroupAckRead(plan=None)
+    more = len(events) > _ACK_CAP
+    events = events[:_ACK_CAP]
+    remaining = await _remaining_after(settings, elastic, rule_name, len(events)) if more else 0
     try:
         held = await _held_alert_ids(request, settings, rule_name, events)
     except Exception:
-        # The store did not answer. Hold nothing back and say nothing about
-        # verdicts: the plan still names the count the analyst confirms.
+        # The store did not answer, so the plan cannot tell an alert with a
+        # true positive of its own from an open one. Fail closed: no group
+        # plan, and the ack falls back to the one alert of this run. Before,
+        # the plan held nothing back and named no hold, so a press closed a
+        # true positive in Security Onion (review 3, Q16a).
         _LOGGER.warning("group ack: verdict lookup failed for rule %r", rule_name, exc_info=True)
-        held = set()
+        return _GroupAckRead(plan=None, verdicts_unread=True)
     keep = [ev for ev in events if ev.es_id not in held]
     ids = [ev.es_id for ev in keep]
-    if (
-        own_alert_id
-        and own_alert_id not in {ev.es_id for ev in events}
-        and not await _timeline._alert_currently_acked(elastic, settings, own_alert_id)
-    ):
-        ids.append(own_alert_id)
+    times: dict[str, Any] = {ev.es_id: getattr(ev, "timestamp", None) for ev in keep}
+    if own_alert_id and own_alert_id not in {ev.es_id for ev in events}:
+        own_at = await inv_svc.lookup_time(request.app.state.db_sessionmaker, own_alert_id)
+        own_state = await _timeline._alert_ack_state(elastic, settings, own_alert_id, at=own_at)
+        # An alert that is acknowledged, or that the grid no longer holds,
+        # takes no write. A write for a gone alert searched 365 days (ACK2-1).
+        if own_state is not True and own_state != _timeline.ALERT_GONE_STATE:
+            ids.append(own_alert_id)
+            if own_at is not None:
+                times[own_alert_id] = own_at
     hosts = {h for h in (_event_host(ev) for ev in keep) if h}
-    return _GroupAckRead(plan=_AckPlan(ids=ids, hosts=len(hosts), held=len(held)))
+    listed, listed_indicators = _hits_of_plan(request, keep, ids, own_alert_id, own_hits)
+    plan = _AckPlan(
+        ids=ids,
+        hosts=len(hosts),
+        held=len(held),
+        times=times,
+        more=more,
+        remaining=remaining,
+        listed=listed,
+        listed_indicators=listed_indicators,
+    )
+    return _GroupAckRead(plan=plan)
+
+
+async def _remaining_after(
+    settings: Settings, elastic: ElasticClient, rule_name: str, taken: int
+) -> int | None:
+    """The open alerts of the group after a press that takes ``taken``, or None.
+
+    The count has the filters of the read. It is a statement only: a failed
+    count gives None, and the press goes on. The read already saw one more
+    alert than the cap, so the answer is at least 1.
+    """
+    try:
+        async with asyncio.timeout(settings.webui_grid_timeout_s):
+            matched = await aq.count_group_events(
+                elastic,
+                settings,
+                rule_name=rule_name,
+                kind="suricata",
+                time_range=_GROUP_ACK_RANGE,
+                time_zone=settings.so_timezone,
+                hide_acked=True,
+            )
+    except Exception:
+        _LOGGER.info("group ack: the count of the group %r failed", rule_name, exc_info=True)
+        return None
+    return max(int(matched) - taken, 1)
 
 
 def _alerts(n: int) -> str:
     return f"{n} alert{'s' if n != 1 else ''}"
+
+
+def _hit_sentence(of: str, indicators: Sequence[str]) -> str:
+    """The hit of the alerts that a press writes, with the indicators, or no words."""
+    if not indicators:
+        return ""
+    from soc_ai.webui.rule_decisions import named_indicators  # noqa: PLC0415 - lazy
+
+    return (
+        f" A blocklist or a MISP event lists an indicator of {of}: "
+        f"{named_indicators(indicators)}. Examine the hit before you acknowledge."
+    )
 
 
 def _ack_scope_sentence(plan: _AckPlan) -> str:
@@ -361,21 +600,52 @@ def _ack_scope_sentence(plan: _AckPlan) -> str:
             f"Acknowledge {_alerts(len(plan.ids))} of this rule from "
             f"{_GROUP_ACK_RANGE_LABEL}{hosts}."
         )
+    head += _hit_sentence(f"{plan.listed} of these alerts", plan.listed_indicators)
     if plan.held:
         head += (
             f" soc-ai leaves {_alerts(plan.held)} with a true positive or needs more "
             "info verdict open."
         )
+    if plan.more:
+        head += f" {_ack_cap_sentence(plan)}"
     return head
 
 
+def _ack_cap_sentence(plan: _AckPlan) -> str:
+    """The alerts of the group that one press does not take (review 3, Q16b)."""
+    from soc_ai.api.webui.routes_alert_actions import _ACK_CAP  # noqa: PLC0415
+
+    rest = (
+        f"{plan.remaining:,} more alerts of this rule remain."
+        if plan.remaining is not None and plan.remaining != 1
+        else "1 more alert of this rule remains."
+        if plan.remaining == 1
+        else "More alerts of this rule remain."
+    )
+    return f"One press acknowledges at most {_ACK_CAP} alerts. {rest}"
+
+
+# The next step for the alerts of a group that one press did not take. The
+# card stays pending, so a second press takes the next alerts.
+_ACK_REST_NEXT = "Press Acknowledge again for the rest."
+
+
 def _ack_done_sentence(plan: _AckPlan, acked: int, failed: int) -> str:
-    """What the group ack did, said after the write."""
+    """What the group ack did, said after the write.
+
+    A press with a failed write states the counts in the words of the Alerts
+    page (frontend/src/lib/groupWriteMessages.ts). The text said "Acknowledged
+    0 of 5 alerts of this rule from the last 7 days. 5 failed.": the done word
+    in an error, and a fragment (review 2026-12-12, round 3).
+    """
     if failed:
-        text = (
-            f"Acknowledged {acked} of {_alerts(acked + failed)} of this rule from "
-            f"{_GROUP_ACK_RANGE_LABEL}. {failed} failed."
+        scope = f"of this rule from {_GROUP_ACK_RANGE_LABEL}"
+        head = (
+            f"soc-ai acknowledged no alert {scope}."
+            if acked == 0
+            else f"soc-ai acknowledged {acked} of {_alerts(acked + failed)} {scope}."
         )
+        text = f"{head} The acknowledge of {_alerts(failed)} failed."
     else:
         text = f"Acknowledged {_alerts(acked)} of this rule from {_GROUP_ACK_RANGE_LABEL}."
     if plan.held:
@@ -383,6 +653,8 @@ def _ack_done_sentence(plan: _AckPlan, acked: int, failed: int) -> str:
             f" soc-ai left {_alerts(plan.held)} with a true positive or needs more "
             "info verdict open."
         )
+    if plan.more:
+        text += f" {_ack_cap_sentence(plan)} {_ACK_REST_NEXT}"
     return text
 
 
@@ -390,9 +662,9 @@ def _ack_done_sentence(plan: _AckPlan, acked: int, failed: int) -> str:
 # the scope states the alerts of the rule with no count. ACK_COUNT_FAILED in
 # frontend/src/components/ActionCard.tsx holds the same words.
 _ACK_GROUP_UNREAD = (
-    "soc-ai could not count the alerts. The ack covers the unacknowledged alerts of this "
-    f"rule from {_GROUP_ACK_RANGE_LABEL}. If the grid does not answer again, the ack "
-    "covers this alert only."
+    "soc-ai could not count the alerts. The acknowledge covers the unacknowledged alerts "
+    f"of this rule from {_GROUP_ACK_RANGE_LABEL}. If the grid does not answer again, the "
+    "acknowledge covers this alert only."
 )
 # The grid did not answer the group read at the press either, and the press
 # wrote the one alert. The result says so.
@@ -402,12 +674,25 @@ _ACK_OTHERS_UNREAD = (
 )
 
 
-def _with_others_unread(detail: str, unread: bool) -> str:
-    """The detail of a one-alert ack, with ``_ACK_OTHERS_UNREAD`` when the
-    press asked for the group and the grid did not answer the group read."""
-    if not unread:
+# The store did not answer the read of the verdicts of the group. The scope
+# states that the acknowledge covers this alert only, and the result states
+# that soc-ai acknowledged no other alert (review 3, Q16a).
+_ACK_VERDICTS_UNREAD_SCOPE = (
+    "soc-ai could not read the verdicts of the other alerts of this rule from the store. "
+    "The acknowledge covers this alert only."
+)
+_ACK_VERDICTS_UNREAD = (
+    "soc-ai could not read the verdicts of the other alerts of this rule from the store. "
+    "soc-ai acknowledged no other alert."
+)
+
+
+def _with_others_unread(detail: str, note: str | None) -> str:
+    """The detail of a one-alert ack, with the sentence ``note`` when the
+    press asked for the group and the read of the group failed."""
+    if not note:
         return detail
-    return " ".join(x for x in (detail, _ACK_OTHERS_UNREAD) if x)
+    return " ".join(x for x in (detail, note) if x)
 
 
 async def _reserve_escalate(
@@ -418,7 +703,7 @@ async def _reserve_escalate(
     *,
     user: str,
     inv_real_id: str,
-    sequence: int,
+    case_title: str,
     receipt: dict[str, Any],
 ) -> ExecuteActionResult | None:
     """Reserve ``alert_id`` in the escalation ledger BEFORE a case is opened.
@@ -443,13 +728,51 @@ async def _reserve_escalate(
     Onion's case links, then a claim somebody else holds), and a stale claim the
     grid can disprove is released and retaken here exactly as it is there. A
     second reservation policy would be a second set of answers.
+
+    ``case_title`` is the title that the create asks for. It goes on the claim
+    here, right before the caller sends the create.
     """
-    from soc_ai.api.webui.routes_alert_actions import _reserve  # noqa: PLC0415 — circular
+    from soc_ai.api.webui.routes_alert_actions import (  # noqa: PLC0415 - circular
+        CREATE_NOT_RECORDED,
+        _reserve,
+        _start_create,
+    )
 
     title = str(receipt.get("title") or "")
     reserved = await _reserve(request, elastic, settings, [alert_id], caller=user)
     if alert_id in reserved.claimed:
-        return None
+        if await _start_create(request, [alert_id], title=case_title):
+            return None
+        return ExecuteActionResult(status="error", title=title, error=CREATE_NOT_RECORDED)
+    if reserved.held:
+        # An earlier escalate got no answer, and its case can exist. The
+        # sentence names the case, or the title to look for (sem-writes-2).
+        return ExecuteActionResult(
+            status="error", title=title, error=held_sentence(reserved.held[0])
+        )
+    if reserved.retry_now:
+        # The press that held the claim freed it or ended with no case id
+        # while this press waited. A new press reads the result of it.
+        return ExecuteActionResult(
+            status="error",
+            title=title,
+            error=(
+                "The other escalate of this alert ended with no case id. "
+                "soc-ai opened no case. Try again now."
+            ),
+        )
+    if reserved.in_flight:
+        # Another press holds a young claim on this alert and its case did not
+        # land while this press waited (cloud review 3, Q6). A second case is
+        # the outcome the ledger exists to stop.
+        return ExecuteActionResult(
+            status="error",
+            title=title,
+            error=(
+                "Another escalate of this alert started first and has no result yet. "
+                "soc-ai opened no case. Try again in a few minutes."
+            ),
+        )
     if reserved.unresolved:
         # An earlier escalate claimed this alert and never came back with a case
         # id, and the grid could not be asked whether one exists. Opening a case
@@ -487,8 +810,8 @@ async def _reserve_escalate(
     if case_id:
         marker["case_id"] = case_id
         named = f"Security Onion case {case_id}"
-    detail = f"This alert is already on {named}. soc-ai opened no second case."
-    await _persist_action_executed(request, inv_real_id, sequence, {**marker, "detail": detail})
+    detail = f"This alert is already on {named}. {NO_SECOND_CASE}"
+    await _persist_action_executed(request, inv_real_id, {**marker, "detail": detail})
     return ExecuteActionResult(status="executed", title=title, detail=detail)
 
 
@@ -498,7 +821,7 @@ async def _record_escalation(
     alert_id: Any,
     case_id: str,
     linked: bool,
-) -> None:
+) -> bool:
     """Resolve this alert's ledger claim with the case that was opened for it.
 
     The claim itself was taken by :func:`_reserve_escalate` before the write, so
@@ -512,21 +835,77 @@ async def _record_escalation(
     the next press of either escalate settles it against the grid.
 
     Best-effort: the case exists either way, and a store failure must not change
-    what the operator is told about the write.
+    what the operator is told about the write. A failed write gets one more
+    try (cloud review 3, Q16c), so a later press finds the case in the ledger.
+    False when both tries failed. The caller then leaves the claim in flight,
+    so no later press takes it over before the settling window ends.
     """
     if not isinstance(alert_id, str) or not alert_id or not linked or not case_id:
+        return True
+    from soc_ai.api.webui.routes_alert_actions import _record_cases  # noqa: PLC0415 - circular
+
+    return not await _record_cases(request, {alert_id: case_id})
+
+
+async def _end_escalate_press(
+    request: Request,
+    tool_name: str,
+    tool_args: dict[str, Any],
+    error: str | None,
+    *,
+    written: bool = True,
+) -> None:
+    """End the claim of the escalate of one alert, after its case id is on the ledger.
+
+    The claim leaves the in-flight state (cloud review 3, Q6). A create that
+    opened nothing frees it, so the next press can try again at once. Any
+    other end marks the press as ended, and the next press compares a claim
+    with no case id with the grid. Each other write has no claim. A case id
+    that the store did not take, or an attach with no answer, keeps the claim
+    in flight for the settling window (``written`` False, cloud review 3, Q16c).
+    A create with no answer holds the claim for the same time, and the claim
+    names the title of the case (audit 2026-12-22, sem-writes-2).
+    """
+    if tool_name != "escalate_to_case" or not written:
         return
-    try:
-        async with request.app.state.db_sessionmaker() as db:
-            await esc_svc.record_case(db, alert_id, case_id)
-    except Exception:
-        _LOGGER.warning("escalation ledger write failed", exc_info=True)
+    from soc_ai.api.webui.routes_alert_actions import (  # noqa: PLC0415 - circular
+        _end_press,
+        _hold_no_answer,
+        _release_refused,
+    )
+
+    alert_id = str(tool_args.get("alert_id") or "")
+    if error is not None and _escalate_opened_nothing(error):
+        await _release_refused(request, [alert_id])
+    elif error is not None:
+        await _hold_no_answer(request, [alert_id], title=_asked_title(tool_args))
+    else:
+        await _end_press(request, [alert_id])
+
+
+def _asked_title(tool_args: dict[str, Any]) -> str:
+    """The title that the create request of an escalate carries."""
+    return fit_case_title(str(tool_args.get("case_title") or ""))
+
+
+def _escalate_error_text(tool_args: dict[str, Any], error: str) -> str:
+    """The sentence of an escalate of one alert that returned an error.
+
+    A create with no proof of a refusal can have opened a case. The card said
+    "did not accept the escalation" for a 504 and offered a new press, and
+    that press opened a second case (audit 2026-12-22, sem-writes-2).
+    """
+    shown = refused_text("escalate_to_case", error)
+    if _escalate_opened_nothing(error):
+        return shown
+    if isinstance(error, WriteError) and error.refused:
+        shown = f"Security Onion did not confirm that it opened the case. {GRID_CHECK}"
+    return f"{shown} {unconfirmed_create_sentence(_asked_title(tool_args))}"
 
 
 async def _persist_action_executed(
     request: Request,
     inv_real_id: str,
-    sequence: int,
     payload: dict[str, Any],
 ) -> None:
     """Durably record an advisory-action execution as an investigation event.
@@ -541,10 +920,8 @@ async def _persist_action_executed(
     stamped = {**payload, "at": payload.get("at") or _now_iso()}
     try:
         async with request.app.state.db_sessionmaker() as db:
-            await inv_svc.append_events(
-                db,
-                inv_real_id,
-                [{"sequence": sequence, "kind": "action_executed", "payload": stamped}],
+            await inv_svc.append_next_events(
+                db, inv_real_id, [{"kind": "action_executed", "payload": stamped}]
             )
     except Exception:
         _LOGGER.warning(
@@ -636,6 +1013,10 @@ class _FindingCase:
     identity: str
     hunt_id: str | None
     ordinal: int | None
+    # The time of the hunt, else the event time of the run. The lookup of the
+    # cited documents searches a window around this time, and then with no
+    # window for a document that the windows miss (soc_ai.so_client.id_lookup).
+    at: datetime | None = None
 
 
 async def _stored_finding(db: Any, inv: Investigation) -> dict[str, Any] | None:
@@ -709,6 +1090,8 @@ async def _finding_case(db: Any, inv: Investigation) -> _FindingCase:
                 f"The list holds {_CASE_DOCUMENTS_MAX} of {len(documents)} cited documents."
             )
     lines.append(f"Source: soc-ai investigation {inv.id} of a hunt finding.")
+    # The session holds the hunt that _stored_finding read, so this is no query.
+    hunt = await db.get(Hunt, inv.hunt_id) if inv.hunt_id else None
     return _FindingCase(
         title=fit_case_title(title or _text(inv.rule_name) or _DEFAULT_FINDING_TITLE),
         description=fit_case_description("\n".join(lines)),
@@ -717,6 +1100,7 @@ async def _finding_case(db: Any, inv: Investigation) -> _FindingCase:
         identity=f"hunt:{inv.hunt_id}:{ordinal}" if ordinal is not None else f"run:{inv.id}",
         hunt_id=inv.hunt_id if ordinal is not None else None,
         ordinal=ordinal,
+        at=hunt.created_at if hunt is not None else event_at_rule.stored_event_time(inv.report),
     )
 
 
@@ -893,10 +1277,19 @@ async def _finding_attach_plan(request: Request, case: _FindingCase) -> _AttachP
         return _AttachPlan(attach=[])
     try:
         async with asyncio.timeout(settings.webui_grid_timeout_s):
-            result = await state.elastic.search(
+            result = await id_lookup.find_ids(
+                state.elastic,
                 settings.events_index_pattern,
-                aq.feed_ids_query(settings, ids),
-                size=len(ids),
+                ids,
+                times=case.at,
+                query=lambda batch: aq.feed_ids_query(settings, batch),
+                # Most cited documents are telemetry: the near window settles
+                # them, so the far window asks only for the rest.
+                settle=True,
+                # The time of the hunt is near the documents and is not their
+                # own time. A lead hunt can cite a document of its lead that
+                # is older than both windows (review 2026-12-12).
+                hint=True,
                 source=_PLAN_FIELDS,
                 # A shard that failed can hold the alert, and its decision.
                 require_complete=True,
@@ -992,9 +1385,7 @@ def _finding_lock(identity: str) -> asyncio.Lock:
     return lock
 
 
-async def _record_intent(
-    request: Request, inv_real_id: str, sequence: int, payload: dict[str, Any]
-) -> bool:
+async def _record_intent(request: Request, inv_real_id: str, payload: dict[str, Any]) -> bool:
     """Record that a press is about to open a case. False when the store refused.
 
     Not best-effort, unlike a receipt: the intent is what stops a second case
@@ -1003,10 +1394,8 @@ async def _record_intent(
     """
     try:
         async with request.app.state.db_sessionmaker() as db:
-            await inv_svc.append_events(
-                db,
-                inv_real_id,
-                [{"sequence": sequence, "kind": "action_executed", "payload": payload}],
+            await inv_svc.append_next_events(
+                db, inv_real_id, [{"kind": "action_executed", "payload": payload}]
             )
     except Exception:
         _LOGGER.warning("finding case: the intent of the press was not stored", exc_info=True)
@@ -1078,10 +1467,14 @@ async def _open_finding_case_locked(
     settings: Settings,
     elastic: ElasticClient,
 ) -> ExecuteActionResult:
-    from soc_ai.api.webui.routes_alert_actions import _reserve  # noqa: PLC0415 - circular
+    from soc_ai.api.webui.routes_alert_actions import (  # noqa: PLC0415 - circular
+        _end_press,
+        _hold_no_answer,
+        _release_refused,
+    )
 
     title = act.title
-    seq = act.next_seq
+    case_title = fit_case_title(case.title)
     user = await identify_caller(request)
     receipt: dict[str, Any] = {
         "index": index,
@@ -1098,7 +1491,6 @@ async def _open_finding_case_locked(
         await _persist_action_executed(
             request,
             act.inv_real_id,
-            act.next_seq,
             {
                 **receipt,
                 "success": True,
@@ -1121,7 +1513,6 @@ async def _open_finding_case_locked(
             case,
             state.open_intent,
             session_id=f"action:{inv_id}",
-            sequence=seq,
             user=user,
             receipt=receipt,
         )
@@ -1131,7 +1522,6 @@ async def _open_finding_case_locked(
                 title=title,
                 error="soc-ai could not record the retry, so it opened no case. Try again.",
             )
-        seq += 1
 
     plan = await _finding_attach_plan(request, case)
     if plan is None:
@@ -1143,12 +1533,8 @@ async def _open_finding_case_locked(
                 "tool": act.tool_name,
             },
         )
-    skipped = plan.skipped
-    claimed: list[str] = []
-    if plan.attach:
-        reserved = await _reserve(request, elastic, settings, plan.attach, caller=user)
-        claimed = [a for a in plan.attach if a in set(reserved.claimed)]
-        skipped += len(plan.attach) - len(claimed)
+    claimed = await _claim_cited(request, elastic, settings, plan.attach, case_title, user=user)
+    skipped = plan.skipped + len(plan.attach) - len(claimed)
 
     intent_id = uuid4().hex
     intent = {
@@ -1160,7 +1546,9 @@ async def _open_finding_case_locked(
         "at": _now_iso(),
         "case_title": case.title,
     }
-    if not await _record_intent(request, act.inv_real_id, seq, intent):
+    if not await _record_intent(request, act.inv_real_id, intent):
+        # No call left, so the claims of this press are freed (cloud review 3, Q6).
+        await _release_refused(request, claimed)
         return ExecuteActionResult(
             status="error",
             title=title,
@@ -1175,29 +1563,42 @@ async def _open_finding_case_locked(
         audit=request.app.state.audit,
         session_id=f"action:{inv_id}",
         user=user,
+        grid_record=grid_write_record(request.app.state),
     )
-    result_seq = seq + 1
     settle = {**receipt, "intent_id": intent_id, "by": user}
     if error is not None:
+        # The analyst reads the words of the console. The stored detail keeps
+        # the raw answer of Security Onion, because the check of a refused
+        # create reads it (review 2026-12-12, round 4).
+        shown = refused_text(FINDING_CASE_TOOL, error)
         if _no_case_was_opened(error):
             # Security Onion refused the create, or the call never left. The
-            # intent is settled as failed, and the next press can run.
-            await _persist_action_executed(
-                request,
-                act.inv_real_id,
-                result_seq,
-                {**settle, "phase": "failed", "success": False, "detail": error},
-            )
-            return ExecuteActionResult(status="error", title=title, error=error)
-        # The call may have reached Security Onion. The intent stays open.
+            # intent is settled as failed, and the next press can run. The
+            # cause "audit" marks a press that the audit trail stopped: the
+            # doctor counts it as the evidence of a failed audit write.
+            failed: dict[str, Any] = {**settle, "phase": "failed", "success": False}
+            failed["detail"] = str(error)
+            cause = systemic_failure(error)
+            if cause is not None:
+                failed["cause"] = cause
+            await _persist_action_executed(request, act.inv_real_id, failed)
+            # No case exists, so the claims are freed for the next press
+            # (cloud review 3, Q6), as the campaign case frees its claims.
+            await _release_refused(request, claimed)
+            return ExecuteActionResult(status="error", title=title, error=shown)
+        # The call may have reached Security Onion. The intent stays open, and
+        # the claims hold their alerts, so an escalate of one of them looks
+        # for this case first (audit 2026-12-22, S-escalate-7).
+        await _hold_no_answer(request, claimed, title=case_title)
         return ExecuteActionResult(
-            status="error", title=title, error=f"{error} {_open_intent_sentence(case)}"
+            status="error", title=title, error=f"{shown} {_open_intent_sentence(case)}"
         )
     body = result if isinstance(result, dict) else {}
     case_id = _case_id_from_result(body)
     if not case_id:
         # Security Onion took the create and named no case. The intent stays
         # open: a case exists, and soc-ai cannot name it.
+        await _hold_no_answer(request, claimed, title=case_title)
         return ExecuteActionResult(
             status="error",
             title=title,
@@ -1207,8 +1608,17 @@ async def _open_finding_case_locked(
             ),
         )
     attached = [a for a in (body.get("alerts_attached") or []) if isinstance(a, str)]
-    for alert_id in attached:
-        await _record_escalation(request, alert_id=alert_id, case_id=case_id, linked=True)
+    unwritten = {
+        alert_id
+        for alert_id in attached
+        if not await _record_escalation(request, alert_id=alert_id, case_id=case_id, linked=True)
+    }
+    # An attach with no answer can still land, so its claim stays in flight
+    # too (cloud review 3, Q16c).
+    unknown = {a for a in (body.get("alerts_attach_unknown") or []) if isinstance(a, str)}
+    # The claim names the case, so a later escalate of the alert names it too.
+    await _hold_no_answer(request, unknown, title=case_title, case_id=case_id)
+    await _end_press(request, [a for a in claimed if a not in unwritten | unknown])
     cited = len(plan.attach) + plan.skipped
     detail = _finding_case_sentence(
         case_id,
@@ -1220,7 +1630,6 @@ async def _open_finding_case_locked(
     await _persist_action_executed(
         request,
         act.inv_real_id,
-        result_seq,
         {
             **settle,
             "phase": "done",
@@ -1236,6 +1645,32 @@ async def _open_finding_case_locked(
     return ExecuteActionResult(status="executed", title=title, detail=detail, count=1)
 
 
+async def _claim_cited(
+    request: Request,
+    elastic: ElasticClient,
+    settings: Settings,
+    attach: list[str],
+    case_title: str,
+    *,
+    user: str,
+) -> list[str]:
+    """Reserve the cited alerts, and return those that the case may attach.
+
+    Each claim names the case before its create leaves, so a later escalate of
+    the alert looks for that case (audit 2026-12-22, S-escalate-3).
+    """
+    from soc_ai.api.webui.routes_alert_actions import (  # noqa: PLC0415 - circular
+        _reserve,
+        _start_create,
+    )
+
+    if not attach:
+        return []
+    reserved = await _reserve(request, elastic, settings, attach, caller=user)
+    ours = [a for a in attach if a in set(reserved.claimed)]
+    return await _start_create(request, ours, title=case_title)
+
+
 async def _clear_open_intent(
     request: Request,
     act: _LoadedAction,
@@ -1243,7 +1678,6 @@ async def _clear_open_intent(
     open_intent: dict[str, Any],
     *,
     session_id: str,
-    sequence: int,
     user: str,
     receipt: dict[str, Any],
 ) -> bool:
@@ -1252,8 +1686,10 @@ async def _clear_open_intent(
     Two records, in this order, and the press goes on only when both are
     written. The audit record says who cleared the intent of which finding,
     so a second case is never anonymous. The store record settles the intent
-    by its id, on whichever run of the finding holds it.
+    by its id, on whichever run of the finding holds it. The alerts that the
+    lost create holds are then free for the new case.
     """
+    from soc_ai.api.webui.routes_alert_actions import _end_hold  # noqa: PLC0415 - circular
     from soc_ai.audit.logger import AuditWriteError  # noqa: PLC0415 - lazy
 
     intent_id = open_intent.get("intent_id")
@@ -1277,10 +1713,9 @@ async def _clear_open_intent(
         except AuditWriteError:
             _LOGGER.warning("finding case: the retry was not audited", exc_info=True)
             return False
-    return await _record_intent(
+    settled = await _record_intent(
         request,
         act.inv_real_id,
-        sequence,
         {
             **receipt,
             "phase": "cleared",
@@ -1290,6 +1725,10 @@ async def _clear_open_intent(
             "at": _now_iso(),
         },
     )
+    if settled:
+        by = str(open_intent.get("by") or "")
+        await _end_hold(request, title=fit_case_title(case.title), actor=by)
+    return settled
 
 
 def _retry_confirm_sentence(case: _FindingCase) -> str:
@@ -1306,11 +1745,24 @@ def _no_case_was_opened(error: str) -> bool:
     True for an audit abort, where the call never left, for an argument the
     tool refused before any request, and for a create that Security Onion
     answered with a 4xx. A 5xx or a transport fault can follow a create that
-    took effect, so those are not known.
+    took effect, so those are not known. The audit abort is read from the
+    cause of the error (:class:`~soc_ai.tools.write_exec.WriteError`), so a
+    change of its text cannot change the answer.
     """
     from soc_ai.tools.escalate_to_case import refused_before_a_case  # noqa: PLC0415 - lazy
 
-    return error.startswith("aborted:") or refused_before_a_case(error)
+    return systemic_failure(error) == SYSTEMIC_AUDIT or refused_before_a_case(error)
+
+
+def _escalate_opened_nothing(error: str) -> bool:
+    """Whether a failed ``escalate_to_case`` is KNOWN to have opened no case.
+
+    :func:`_no_case_was_opened`, and a create that never left soc-ai: the
+    login failed, or no connection opened. The hold of an alert blocks each
+    new case for the settling window, so it needs a request that Security
+    Onion can have received.
+    """
+    return _no_case_was_opened(error) or (isinstance(error, WriteError) and not error.sent)
 
 
 # Per-(inv_id, index) execution locks serialize concurrent execute-action calls
@@ -1382,7 +1834,6 @@ class _LoadedAction:
     # The headline of the run: the one sentence the list row shows.
     headline: str | None
     events: list[Any]
-    next_seq: int
     anchors_a_hunt: bool
     # What the action rule reads about the run (:mod:`action_rules`).
     facts: action_rules.ActionFacts
@@ -1490,7 +1941,6 @@ async def _load_action(request: Request, inv_id: str, index: int) -> _LoadedActi
         rule_name=inv.rule_name,
         headline=inv.rationale,
         events=list(events),
-        next_seq=max((e.sequence for e in events), default=0) + 1,
         anchors_a_hunt=anchors_a_hunt,
         facts=facts,
         finding_case=finding_case,
@@ -1516,6 +1966,20 @@ class ExecuteActionIn(BaseModel):
     # the server binds the case from its own records. A press for another case
     # than the bound one writes nothing. Only a comment reads it.
     caseId: str | None = Field(default=None, max_length=128)
+    # The count of alerts that the rule button stated: "Acknowledge rule · N
+    # alerts". The press plans the group again, and a plan with another count
+    # writes nothing (409 ``ack_count_changed``). Only a group ack reads it.
+    # With no count the press writes the plan it reads, as before (review of
+    # the bar 2026-12-19, finding 3).
+    expected: int | None = Field(default=None, ge=0, le=1_000_000)
+
+
+# The group of a rule changed between the count on the button and the press.
+# The console reads the scope again and states the new count on the button.
+_ACK_COUNT_CHANGED = (
+    "The alerts of this rule changed after soc-ai counted them. "
+    "soc-ai acknowledged no alert. The button now states the new count."
+)
 
 
 @router.post(
@@ -1525,7 +1989,7 @@ class ExecuteActionIn(BaseModel):
 async def execute_action(
     request: Request,
     inv_id: str,
-    index: int,
+    index: StoreInt,
     body: ExecuteActionIn | None = None,
     settings: Settings = Depends(get_settings_dep),
     elastic: ElasticClient = Depends(get_elastic),
@@ -1547,16 +2011,90 @@ async def execute_action(
     # keys on its investigation, by each address of it (`_lock_address`).
     address = await _lock_address(request, inv_id, index)
     async with _action_lock(address, index):
-        return await _execute_action_locked(
+        result = await _execute_action_locked(
             request,
             inv_id=address,
             index=index,
             scope=(body or ExecuteActionIn()).scope,
             retry=(body or ExecuteActionIn()).retry,
             confirmed_case=(body or ExecuteActionIn()).caseId,
+            expected=(body or ExecuteActionIn()).expected,
             settings=settings,
             elastic=elastic,
         )
+    if result.status == "executed":
+        # The rule items of Needs you read a summary that holds for 30
+        # seconds. After an acknowledge of the last open false positive of a
+        # rule, the toast "Next that waits on you" named that rule (dogfood
+        # round 2, R2-RANGE-3). The next read is fresh.
+        from soc_ai.webui import rule_decisions as rd  # noqa: PLC0415 - lazy
+
+        rd.invalidate(request.app.state)
+    return result
+
+
+# The note of an acknowledge whose write got no answer and that a read after
+# it found acknowledged.
+_SETTLED_BY_READ = (
+    "Security Onion did not answer the write. A read after it found the alert acknowledged."
+)
+
+
+@dataclass(frozen=True)
+class _Settled:
+    """A write of one alert after the read that follows a write with no answer."""
+
+    result: Any
+    error: str | None
+    # "grid" when the write got no answer and the read found it landed: the
+    # write counts, and a bulk press still stops on the slow grid.
+    cause: Literal["grid"] | None = None
+    note: str = ""
+    # 1 when the write got no answer and the read did not find it landed.
+    unconfirmed: int = 0
+
+
+async def _settle_no_answer(
+    request: Request, tool_name: str, tool_args: dict[str, Any], result: Any, error: str | None
+) -> _Settled:
+    """Read an alert again after its acknowledge got no answer (round 2, lane 2).
+
+    The range, 2026-12-18: writes that timed out landed in Security Onion, and
+    the press stated none of them. True: the write landed, and the result says
+    so. False or no answer of the read: the write stays unconfirmed, because
+    Security Onion can end the update after the read (round 2 dogfood, safety
+    S4). Every other write and every other error passes unchanged.
+    """
+    if tool_name != "ack_alert" or getattr(error, "answered", True) is not False:
+        return _Settled(result, error)
+    from soc_ai.webui.bulk_writes import reread_acknowledged  # noqa: PLC0415 - lazy
+
+    alert_time = tool_args.get("alert_time")
+    state = await reread_acknowledged(
+        request.app.state,
+        str(tool_args.get("alert_id") or ""),
+        alert_time if isinstance(alert_time, str) else None,
+    )
+    if state is True:
+        landed = {"alert_id": tool_args.get("alert_id"), "acknowledged": True, "rechecked": True}
+        return _Settled(landed, None, "grid", _SETTLED_BY_READ)
+    return _Settled(result, error, unconfirmed=1)
+
+
+async def _with_alert_time(request: Request, tool_name: str, tool_args: dict[str, Any]) -> None:
+    """Put the event time of the alert of an acknowledge in ``tool_args``, when the store knows it.
+
+    The time narrows the search of the write (:mod:`soc_ai.tools.ack_alert`).
+    With no time the write sends the wide range. The bound ``alert_id`` is
+    the alert of the investigation (:func:`_bound_tool_args`).
+    """
+    if tool_name != "ack_alert":
+        return
+    at = alert_time_text(
+        await inv_svc.lookup_time(request.app.state.db_sessionmaker, tool_args.get("alert_id"))
+    )
+    if at is not None:
+        tool_args["alert_time"] = at
 
 
 def _bound_tool_args(act: _LoadedAction, *, confirmed_case: str | None = None) -> dict[str, Any]:
@@ -1586,6 +2124,9 @@ def _bound_tool_args(act: _LoadedAction, *, confirmed_case: str | None = None) -
                 detail={"reason": "missing_alert_id", "tool": tool_name},
             )
         tool_args["alert_id"] = act.alert_es_id
+        # The time of the alert is no argument of the model either: the write
+        # takes it from the store (_with_alert_time), or sends the wide range.
+        tool_args.pop("alert_time", None)
         if tool_name == "escalate_to_case":
             _bind_case_text(
                 tool_args,
@@ -1693,7 +2234,7 @@ def _refuse_a_comment_under_another_lock(act: _LoadedAction, address: str) -> No
         )
 
 
-async def _execute_action_locked(  # noqa: PLR0915 - one linear write path, a short branch per tool
+async def _execute_action_locked(  # noqa: PLR0912, PLR0915 - one linear write path, a short branch per tool
     request: Request,
     *,
     inv_id: str,
@@ -1701,6 +2242,7 @@ async def _execute_action_locked(  # noqa: PLR0915 - one linear write path, a sh
     scope: str = "group",
     retry: bool = False,
     confirmed_case: str | None = None,
+    expected: int | None = None,
     settings: Settings,
     elastic: ElasticClient,
 ) -> ExecuteActionResult:
@@ -1712,7 +2254,7 @@ async def _execute_action_locked(  # noqa: PLR0915 - one linear write path, a sh
     """
     act = await _load_action(request, inv_id, index)
     events, action_key, tool_name, title = act.events, act.action_key, act.tool_name, act.title
-    alert_es_id, inv_real_id, next_seq = act.alert_es_id, act.inv_real_id, act.next_seq
+    alert_es_id, inv_real_id = act.alert_es_id, act.inv_real_id
     if tool_name not in WRITE_TOOLS:
         raise HTTPException(
             status_code=400,
@@ -1776,11 +2318,12 @@ async def _execute_action_locked(  # noqa: PLR0915 - one linear write path, a sh
     # handled", not "ack one event of it" — a single-event ack left the rest of
     # the group in the queue after a successful "Executed ✓". Falls back to the
     # single-alert ack when the run has no rule_name or the group fetch fails.
-    # A failed fetch also sets ``group_unread``: the single-alert result then
-    # says that soc-ai acknowledged no other alert. The writes do not change.
-    group_unread = False
+    # A failed read of the group, from the grid or the store, also sets
+    # ``others_note``: the single-alert result then says that soc-ai
+    # acknowledged no other alert. The writes do not change.
+    others_note: str | None = None
     if tool_name == "ack_alert" and act.rule_name and not only_this_alert:
-        from soc_ai.api.webui.routes_alert_actions import _ack_many  # noqa: PLC0415
+        from soc_ai.api.webui.routes_alert_actions import _ack_tally  # noqa: PLC0415
 
         read = await _group_ack_read(
             request,
@@ -1789,7 +2332,18 @@ async def _execute_action_locked(  # noqa: PLR0915 - one linear write path, a sh
             elastic=elastic,
             own_alert_id=alert_es_id,
         )
-        plan, group_unread = read.plan, read.unread
+        plan, others_note = read.plan, read.others_note
+        # The button stated a count. A plan with another count, or no plan,
+        # writes nothing: the label must state what one press writes.
+        if expected is not None and (plan is None or len(plan.ids) != expected):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "reason": "ack_count_changed",
+                    "hint": _ACK_COUNT_CHANGED,
+                    "count": None if plan is None else len(plan.ids),
+                },
+            )
         if plan is not None:
             if not plan.ids:
                 # Every alert the window holds waits on a person. Nothing was
@@ -1798,19 +2352,33 @@ async def _execute_action_locked(  # noqa: PLR0915 - one linear write path, a sh
                 return ExecuteActionResult(
                     status="executed", title=title, detail=_ack_scope_sentence(plan), count=0
                 )
-            acked, failed = await _ack_many(
+            tally = await _ack_tally(
                 request,
                 plan.ids,
                 session_id=f"action-ack-group:{act.rule_name}",
                 caller=user,
+                times=plan.times,
             )
+            acked, failed = tally.acked, tally.failed
             detail = _ack_done_sentence(plan, acked, failed)
             if acked == 0:
-                return ExecuteActionResult(status="error", title=title, error=detail, count=0)
+                return ExecuteActionResult(
+                    status="error",
+                    title=title,
+                    error=detail,
+                    count=0,
+                    failed_cause=tally.cause,
+                    failed_no_answer=tally.no_answer,
+                    failed=failed,
+                )
+            # A press that left alerts of the rule open, by the cap or by a
+            # failed write, records ``rest``. The card then stays pending, and
+            # a second press takes the next alerts. Before, the card answered
+            # "Already executed" to each later press (review 3, Q16b).
+            rest = plan.more or failed > 0
             await _persist_action_executed(
                 request,
                 inv_real_id,
-                next_seq,
                 {
                     **receipt,
                     "success": True,
@@ -1819,30 +2387,64 @@ async def _execute_action_locked(  # noqa: PLR0915 - one linear write path, a sh
                     "group": True,
                     "acked": acked,
                     "held": plan.held,
+                    **({"rest": True} if rest else {}),
                 },
             )
             return ExecuteActionResult(
-                status="executed", title=title, detail=detail, count=acked, covered="group"
+                status="executed",
+                title=title,
+                detail=detail,
+                count=acked,
+                covered="group",
+                failed_cause=tally.cause,
+                failed_no_answer=tally.no_answer,
+                failed=failed,
             )
 
     # Acking an alert that is ALREADY acked in SO (group-ack, auto-ack of
     # another run, the SO web UI): ok-with-note, and persist the execution so
     # the card reads applied from now on. ES-error fallback inside the helper
     # means a probe failure just runs the (harmless, idempotent) ack as before.
-    if tool_name == "ack_alert" and await _timeline._alert_currently_acked(
-        elastic, settings, tool_args.get("alert_id") or alert_es_id
-    ):
+    acked_id = tool_args.get("alert_id") or alert_es_id
+    ack_state = (
+        await _timeline._alert_ack_state(
+            elastic,
+            settings,
+            acked_id,
+            at=await inv_svc.lookup_time(request.app.state.db_sessionmaker, acked_id),
+        )
+        if tool_name == "ack_alert"
+        else None
+    )
+    if ack_state == _timeline.ALERT_GONE_STATE:
+        # The grid no longer holds the alert. No write: the narrow search
+        # finds nothing, and the fallback searched 365 days (ACK2-1).
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "reason": action_rules.CODE_ALERT_GONE,
+                "hint": action_rules.ALERT_GONE,
+                "tool": tool_name,
+            },
+        )
+    if ack_state is True:
         marker = {**receipt, "success": True, "by": user, "note": "already_acknowledged"}
-        if group_unread:
+        if others_note:
             # The card reads the receipt after a reload. It then states that
             # soc-ai acknowledged no other alert, as the other fallback does.
-            marker["detail"] = _ACK_OTHERS_UNREAD
-        await _persist_action_executed(request, inv_real_id, next_seq, marker)
+            marker["detail"] = others_note
+        # A receipt of this action that is already stored names the person
+        # and the time of the write that acknowledged the alert. A repeat
+        # press by route ("this alert only", or a stale page) made no write
+        # and keeps it. The new receipt replaced it on the card (range,
+        # 2026-12-21, ACK2-4).
+        if action_key not in executed and f"#idx:{index}" not in executed:
+            await _persist_action_executed(request, inv_real_id, marker)
         return ExecuteActionResult(
             status="executed",
             title=title,
             detail=_with_others_unread(
-                "This alert is already acknowledged in Security Onion.", group_unread
+                "This alert is already acknowledged in Security Onion.", others_note
             ),
             count=0,
             covered="alert",
@@ -1859,12 +2461,13 @@ async def _execute_action_locked(  # noqa: PLR0915 - one linear write path, a sh
             str(tool_args["alert_id"]),
             user=user,
             inv_real_id=inv_real_id,
-            sequence=next_seq,
+            case_title=_asked_title(tool_args),
             receipt={**receipt, "note": "already_escalated"},
         )
         if refused is not None:
             return refused
 
+    await _with_alert_time(request, tool_name, tool_args)
     result, error = await execute_write_tool(
         tool_name,
         tool_args,
@@ -1873,14 +2476,38 @@ async def _execute_action_locked(  # noqa: PLR0915 - one linear write path, a sh
         audit=request.app.state.audit,
         session_id=f"action:{inv_id}",
         user=user,
+        grid_record=grid_write_record(request.app.state),
     )
+    settled = await _settle_no_answer(request, tool_name, tool_args, result, error)
+    result, error = settled.result, settled.error
     if error is not None:
-        return ExecuteActionResult(status="error", title=title, error=error)
+        await _end_escalate_press(request, tool_name, tool_args, error)
+        # The analyst reads the words of the console, and the raw answer of
+        # Security Onion stays in the log (review 2026-12-12, round 3).
+        return ExecuteActionResult(
+            status="error",
+            title=title,
+            error=(
+                _escalate_error_text(tool_args, error)
+                if tool_name == "escalate_to_case"
+                else refused_text(tool_name, error)
+            ),
+            write_cause=_write_cause(error),
+            unconfirmed=settled.unconfirmed,
+            case_unconfirmed=(
+                tool_name == "escalate_to_case" and not _escalate_opened_nothing(error)
+            ),
+        )
+    if tool_name == "ack_alert":
+        from soc_ai.webui import rule_decisions as rd  # noqa: PLC0415 - lazy
+
+        await rd.note_acknowledged(request.app.state, [str(tool_args.get("alert_id") or "")])
     # The receipt keeps the same detail, so the card reads it after a reload.
     detail = _with_others_unread(
         _action_detail(tool_name, result, case_id=str(tool_args.get("case_id") or "")),
-        group_unread,
+        others_note,
     )
+    detail = " ".join(part for part in (detail, settled.note) if part)
     # An escalate that put the alert on no case is a failed escalate, whatever
     # Security Onion answered the case create with. It decides the status, the
     # persisted receipt and which ledger row is written.
@@ -1902,26 +2529,51 @@ async def _execute_action_locked(  # noqa: PLR0915 - one linear write path, a sh
         case_id = _case_id_from_result(result)
         if case_id:
             exec_payload["case_id"] = case_id
-        await _record_escalation(
+        written = await _record_escalation(
             request,
             alert_id=tool_args.get("alert_id"),
             case_id=case_id,
             linked=escalated,
+        )
+        # An attach with no answer keeps the claim in flight, as a case id
+        # that the store did not take does (cloud review 3, Q16c).
+        from soc_ai.api.webui.routes_alert_actions import (  # noqa: PLC0415 - circular
+            _hold_no_answer,
+        )
+
+        body = result if isinstance(result, dict) else {}
+        unknown = bool(body.get("attach_unknown") or body.get("create_unknown"))
+        if unknown:
+            await _hold_no_answer(
+                request,
+                [str(tool_args.get("alert_id") or "")],
+                title=_asked_title(tool_args),
+                case_id=case_id or None,
+            )
+        await _end_escalate_press(
+            request, tool_name, tool_args, None, written=written and not unknown
         )
     if tool_name == "add_case_comment":
         # The case that the comment went to, so the card of the done action
         # names and links it. The escalate filter of _observed_case_id keeps
         # this id out of the case binding.
         exec_payload["case_id"] = tool_args["case_id"]
-    await _persist_action_executed(request, inv_real_id, next_seq, exec_payload)
+    await _persist_action_executed(request, inv_real_id, exec_payload)
     if not escalated:
-        return ExecuteActionResult(status="error", title=title, error=detail)
+        body = result if isinstance(result, dict) else {}
+        return ExecuteActionResult(
+            status="error",
+            title=title,
+            error=detail,
+            case_unconfirmed=bool(body.get("attach_unknown") or body.get("create_unknown")),
+        )
     return ExecuteActionResult(
         status="executed",
         title=title,
         detail=detail,
         count=1 if tool_name in ("ack_alert", "escalate_to_case") else None,
         covered="alert" if tool_name == "ack_alert" else None,
+        write_cause=settled.cause,
     )
 
 
@@ -1956,9 +2608,52 @@ class ActionScopeOut(BaseModel):
     # that reads ``retrySentence``.
     retry: bool = False
     retrySentence: str | None = None
+    # An ack only: the grid no longer holds the alert. The card offers no
+    # write, and the press refuses with no write (ACK2-1).
+    alertGone: bool = False
 
 
 _ALERT_ONLY_ACK = "Acknowledge this alert in Security Onion."
+_ALERT_ALREADY_ACKED = "This alert is already acknowledged in Security Onion."
+
+
+async def _alert_only_scope(
+    request: Request, act: _LoadedAction, *, settings: Settings, elastic: ElasticClient
+) -> ActionScopeOut:
+    """The scope of an ack of the one alert of the run, from the state of that alert.
+
+    The route answered count 1 and the alert sentence with no read of the
+    alert. An alert that the grid no longer holds then read as open (range,
+    2026-12-21, ACK2-1). A read that does not answer keeps the alert sentence.
+    """
+    state = await _timeline._alert_ack_state(
+        elastic,
+        settings,
+        act.alert_es_id,
+        at=await inv_svc.lookup_time(request.app.state.db_sessionmaker, act.alert_es_id),
+    )
+    if state == _timeline.ALERT_GONE_STATE:
+        return ActionScopeOut(
+            tool=act.tool_name,
+            scope="alert",
+            count=0,
+            sentence=action_rules.ALERT_GONE,
+            alertGone=True,
+        )
+    if state is True:
+        # The grid holds the alert acknowledged: the press writes nothing.
+        # The route answered count 1 and the sentence of a write (ACK2-5).
+        return ActionScopeOut(
+            tool=act.tool_name, scope="alert", count=0, sentence=_ALERT_ALREADY_ACKED
+        )
+    return ActionScopeOut(
+        tool=act.tool_name,
+        scope="alert",
+        count=1,
+        sentence=_ALERT_ONLY_ACK + _hit_sentence("this alert", _recorded_hits(act.events)),
+    )
+
+
 _ESCALATE_SENTENCE = "Open one Security Onion case for this alert."
 _FINDING_CASE_SENTENCE = "Open one Security Onion case for this finding."
 _COMMENT_SENTENCE = "Add a comment to a Security Onion case."
@@ -2048,7 +2743,7 @@ def cases_sentence(case_ids: list[str], *, complete: bool) -> str:
 async def action_scope(
     request: Request,
     inv_id: str,
-    index: int,
+    index: StoreInt,
     settings: Settings = Depends(get_settings_dep),
     elastic: ElasticClient = Depends(get_elastic),
 ) -> ActionScopeOut:
@@ -2086,8 +2781,17 @@ async def action_scope(
                 ],
                 casesComplete=complete,
             )
+        note, held = await note_for_alert(
+            request.app.state.db_sessionmaker,
+            (act.alert_es_id or "") if act.facts.promoted is None else "",
+        )
         return ActionScopeOut(
-            tool=act.tool_name, scope="alert", count=1, sentence=_ESCALATE_SENTENCE
+            tool=act.tool_name,
+            scope="alert",
+            count=0 if held else 1,
+            sentence=(
+                note if note and held else " ".join(p for p in (note, _ESCALATE_SENTENCE) if p)
+            ),
         )
     if act.tool_name == "add_case_comment":
         bound = action_rules.comment_case(act.facts)
@@ -2114,6 +2818,7 @@ async def action_scope(
             settings=settings,
             elastic=elastic,
             own_alert_id=act.alert_es_id,
+            own_hits=_recorded_hits(act.events),
         )
         if act.rule_name
         else _GroupAckRead(plan=None)
@@ -2126,8 +2831,16 @@ async def action_scope(
             sentence=_ACK_GROUP_UNREAD,
         )
     plan = read.plan
+    if read.verdicts_unread:
+        return ActionScopeOut(
+            tool=act.tool_name,
+            scope="alert",
+            count=1,
+            sentence=_ACK_VERDICTS_UNREAD_SCOPE
+            + _hit_sentence("this alert", _recorded_hits(act.events)),
+        )
     if plan is None:
-        return ActionScopeOut(tool=act.tool_name, scope="alert", count=1, sentence=_ALERT_ONLY_ACK)
+        return await _alert_only_scope(request, act, settings=settings, elastic=elastic)
     return ActionScopeOut(
         tool=act.tool_name,
         scope="group",
@@ -2179,12 +2892,11 @@ async def _record_dismissal(
         user = await identify_caller(request)
         at = _now_iso()
         async with request.app.state.db_sessionmaker() as db:
-            await inv_svc.append_events(
+            await inv_svc.append_next_events(
                 db,
                 act.inv_real_id,
                 [
                     dismissal_event(
-                        sequence=act.next_seq,
                         kind=kind,
                         index=index,
                         action_key=act.action_key,
@@ -2201,7 +2913,6 @@ async def _record_dismissal(
 
 def dismissal_event(
     *,
-    sequence: int,
     kind: str,
     index: int,
     action_key: str,
@@ -2225,14 +2936,14 @@ def dismissal_event(
         "at": at,
     }
     payload.update(extra or {})
-    return {"sequence": sequence, "kind": kind, "payload": payload}
+    return {"kind": kind, "payload": payload}
 
 
 @router.post(
     "/investigations/{inv_id}/actions/{index}/dismiss",
     response_model=ActionDismissOut,
 )
-async def dismiss_action(request: Request, inv_id: str, index: int) -> ActionDismissOut:
+async def dismiss_action(request: Request, inv_id: str, index: StoreInt) -> ActionDismissOut:
     """Dismiss one recommendation. Nothing is written to Security Onion."""
     return await _record_dismissal(request, inv_id, index, kind="action_dismissed")
 
@@ -2241,7 +2952,7 @@ async def dismiss_action(request: Request, inv_id: str, index: int) -> ActionDis
     "/investigations/{inv_id}/actions/{index}/restore",
     response_model=ActionDismissOut,
 )
-async def restore_action(request: Request, inv_id: str, index: int) -> ActionDismissOut:
+async def restore_action(request: Request, inv_id: str, index: StoreInt) -> ActionDismissOut:
     """Undo a dismissal. The recommendation is pending again."""
     return await _record_dismissal(request, inv_id, index, kind="action_restored")
 
@@ -2252,16 +2963,91 @@ async def restore_action(request: Request, inv_id: str, index: int) -> ActionDis
 class ResolveIn(BaseModel):
     message_id: int
     token: str
+    # The key of the card that the operator read (``verdictState``,
+    # soc_ai.api.webui._verdict_card.card_read). The press refuses with 409
+    # ``card_changed`` when the investigation changed after that read, so a
+    # press never skips a warning that the card did not show. An older
+    # console sends none, and the press then works only for a card with no
+    # warning.
+    seen: str | None = Field(default=None, max_length=64)
+
+
+class ResolveUndoIn(BaseModel):
+    message_id: StoreInt
+    token: str = Field(max_length=128)
+
+
+# The attribute of app.state that holds the lock of each proposal message.
+_RESOLVE_LOCKS_ATTR = "_resolve_locks"
+
+
+def _resolve_lock(state: Any, message_id: int) -> asyncio.Lock:
+    """The lock of one proposal message in this process.
+
+    The row lock of :func:`_locked_proposal` serializes two workers on
+    PostgreSQL. SQLite renders no ``FOR UPDATE``, and its store serves one
+    process, so this lock serializes the two calls there. The locks live on
+    the app state: two apps in one test process keep two sets, as two
+    workers do.
+    """
+    locks: WeakValueDictionary[int, asyncio.Lock] | None = getattr(state, _RESOLVE_LOCKS_ATTR, None)
+    if locks is None:
+        locks = WeakValueDictionary()
+        setattr(state, _RESOLVE_LOCKS_ATTR, locks)
+    lock = locks.get(message_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        locks[message_id] = lock
+    return lock
+
+
+async def _locked_proposal(db: Any, message_id: int) -> ChatMessage | None:
+    """The proposal message, read under a row lock until the commit (decision 40).
+
+    Two calls of one proposal read ``applied`` one after the other: the second
+    waits for the commit of the first and then reads ``applied`` true. The
+    read before this lock let two calls on PostgreSQL READ COMMITTED both pass
+    the check and both resolve.
+    """
+    found = await db.execute(
+        select(ChatMessage)
+        .where(ChatMessage.id == message_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    row: ChatMessage | None = found.scalar_one_or_none()
+    return row
 
 
 @router.post("/investigations/{inv_id}/resolve")
 async def resolve_investigation(request: Request, inv_id: str, body: ResolveIn) -> dict[str, Any]:
-    """Apply a validated chat verdict proposal. Token + message gated, idempotent."""
+    """Apply a validated chat verdict proposal. Token + message gated, idempotent.
+
+    Two calls of one proposal give one winner: the message row is read under
+    a row lock (:func:`_locked_proposal`) and a lock of this process
+    (:func:`_resolve_lock`), and the second call answers 409
+    ``already_applied``.
+
+    A newer investigation of the alert that replaced this one answers 409
+    ``superseded`` with its id, as the override route does.
+
+    The press reads the warning of the card again
+    (:func:`_verdict_card.card_read`) and answers 409 ``card_changed`` when
+    the key ``seen`` differs, or when the body holds no key and the card has
+    a warning. A card that proposes the verdict that stands answers 409
+    ``current_verdict``, as the console offers no Apply for it. The apply
+    stores the earlier state and a one-time token
+    in the meta of the message, in the same commit as the verdict, for
+    ``POST /investigations/{id}/resolve/undo``.
+    """
     # Not owner-scoped: any authenticated caller may apply a proposal, consistent
     # with the action-execute route. The actor is recorded for audit.
     resolved_by = await identify_caller(request)
-    async with request.app.state.db_sessionmaker() as db:
-        msg = await chat_svc.get_message(db, body.message_id)
+    async with (
+        _resolve_lock(request.app.state, body.message_id),
+        request.app.state.db_sessionmaker() as db,
+    ):
+        msg = await _locked_proposal(db, body.message_id)
         if msg is None or msg.investigation_id != inv_id:
             raise HTTPException(status_code=404, detail={"reason": "proposal_not_found"})
         meta = msg.meta or {}
@@ -2275,13 +3061,57 @@ async def resolve_investigation(request: Request, inv_id: str, body: ResolveIn) 
         verdict = proposal.get("verdict")
         if not verdict:
             raise HTTPException(status_code=400, detail={"reason": "malformed_proposal"})
+        inv = await db.get(Investigation, inv_id, populate_existing=True)
+        if inv is None:
+            raise HTTPException(status_code=404, detail={"reason": "not_found"})
+        newer = await verdict_card.superseded_by(db, inv)
+        if newer:
+            # The rule of the override route. An apply made an analyst
+            # verdict stand for the alert over the newer investigation, and
+            # blocked its Escalate (review of round 2, finding 2).
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "reason": "superseded",
+                    "invId": newer,
+                    "hint": verdict_card.LINE_SUPERSEDED.format(inv=newer),
+                },
+            )
+        if verdict == inv.verdict:
+            # The console offers no Apply for the verdict that stands. The
+            # press replaced the confidence, the rationale and the resolution
+            # of an analyst with no line in the warning (round 2 dogfood, U-4).
+            raise api_error(409, "current_verdict", _HINT_CURRENT_VERDICT)
+        # The card is read on each press. A press with no key is a console
+        # that showed no warning, so a card with a warning refuses it (round 2
+        # dogfood, safety S3).
+        read = await verdict_card.card_read(db, inv, proposal, state=request.app.state)
+        if (body.seen is None and read.lines) or (
+            body.seen is not None and not secrets.compare_digest(read.key, body.seen)
+        ):
+            raise api_error(409, "card_changed", _HINT_CARD_CHANGED)
         # A proposal is model text too. A comment it recommends needs a case
         # that this investigation opened, like a comment in a report.
-        actions = proposal.get("recommended_actions")
-        if isinstance(actions, list):
-            got = await inv_svc.get_with_events(db, inv_id)
-            opened = _observed_case_id(list(got[1])) if got is not None else None
-            actions, _dropped = drop_case_comments_without_a_case(actions, case_open=bool(opened))
+        actions = await verdict_card.proposal_actions(db, inv_id, proposal)
+        # The undo of this apply: the earlier state, the presser, and the
+        # newest event, so an action executed after the apply blocks the undo.
+        # inv_svc.resolve marks the message applied in the same commit.
+        msg.meta = {
+            **meta,
+            verdict_card.UNDO_KEY: {
+                "token": secrets.token_urlsafe(16),
+                "by": resolved_by,
+                "at": _now_iso(),
+                "before": {
+                    **inv_svc.verdict_snapshot(inv),
+                    "alert": await inv_svc.alert_snapshot(db, inv),
+                },
+                "sequence": await inv_svc.last_event_sequence(db, inv_id),
+                # The clear of Needs you that stood before the apply. A later
+                # clear blocks the undo (_verdict_card.undo_refusal).
+                "cleared": verdict_card.clear_id(inv),
+            },
+        }
         updated = await inv_svc.resolve(
             db,
             inv_id,
@@ -2295,6 +3125,218 @@ async def resolve_investigation(request: Request, inv_id: str, body: ResolveIn) 
         if updated is None:
             raise HTTPException(status_code=404, detail={"reason": "not_found"})
     return {"ok": True, "verdict": verdict}
+
+
+_HINT_CARD_CHANGED = (
+    "The investigation changed after you read this card, so soc-ai changed nothing. "
+    "Read the card again."
+)
+_HINT_CURRENT_VERDICT = "The card proposes the current verdict, so soc-ai changed nothing."
+_HINT_UNDO_DEMO = DEMO_READ_ONLY_HINT
+_HINT_UNDO_SESSION = "An undo needs a session in the console. Log in to the console and press Undo."
+_HINT_UNDO_NOTHING = "This verdict was not applied, so no undo applies."
+_HINT_UNDO_DONE = "This verdict is undone already."
+_HINT_UNDO_NOT_YOURS = (
+    "Another operator applied this verdict. Only that operator or an admin can undo it."
+)
+_HINT_UNDO_TOKEN = "soc-ai does not know this undo. Read the chat again."  # noqa: S105 - a sentence
+_HINT_UNDO_AUDIT = (
+    "The audit trail did not take the intent record, so soc-ai changed nothing. "
+    "Press Undo again when the audit trail answers."
+)
+_HINT_UNDO_FAILED = "The store did not take the undo, so soc-ai changed nothing. Press Undo again."
+
+
+@asynccontextmanager
+async def _action_locks(inv: Investigation) -> AsyncIterator[None]:
+    """Hold the lock of each recommended action of the investigation, by each address.
+
+    The execute route holds the lock of one ``(address, index)`` while it
+    writes and stores its receipt (:func:`execute_action`). With the locks,
+    an execute that started before the undo ends first, and the undo then
+    reads its receipt. An execute after the undo reads the restored list.
+    The locks are taken in one order, so two undos cannot wait on each other.
+    """
+    report = inv.report if isinstance(inv.report, dict) else {}
+    recs = report.get("recommended_actions")
+    count = len(recs) if isinstance(recs, list) else 0
+    addresses = sorted({inv.id, *([inv.alert_es_id] if inv.alert_es_id else [])})
+    async with AsyncExitStack() as stack:
+        for address in addresses:
+            for index in range(count):
+                await stack.enter_async_context(_action_lock(address, index))
+        yield
+
+
+async def _refuse_a_later_decision(
+    request: Request,
+    db: Any,
+    inv: Investigation,
+    meta: Mapping[str, Any],
+    record: dict[str, Any],
+    *,
+    user: str,
+) -> None:
+    """Run :func:`_verdict_card.undo_refusal` again on the row as the store holds it now.
+
+    The row is read under a row lock. PostgreSQL holds the lock until the
+    commit of the restore, so an override that starts after this read waits
+    for the restore and then stands. SQLite renders no ``FOR UPDATE``, and
+    the read there still sees each commit before it. ``populate_existing``
+    puts the values of the store on ``inv``, the object that the restore
+    writes. A refusal comes after the intent record, so the result record
+    states it before the 409.
+    """
+    found = await db.execute(
+        select(Investigation)
+        .where(Investigation.id == inv.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    refusal: tuple[str, str] | None = ("verdict_changed", verdict_card.HINT_CHANGED)
+    if found.scalar_one_or_none() is not None:
+        refusal = await verdict_card.undo_refusal(db, inv, int(record["message_id"]), meta)
+    if refusal is None:
+        return
+    await audit_record(
+        request.app.state,
+        "chat_verdict_undo_result",
+        {**record, "state": "refused", "reason": refusal[0], "undone_by": user},
+        user=user,
+    )
+    raise api_error(409, refusal[0], refusal[1])
+
+
+@router.post("/investigations/{inv_id}/resolve/undo")
+async def undo_resolve(request: Request, inv_id: str, body: ResolveUndoIn) -> dict[str, Any]:
+    """Undo the apply of a chat verdict card. The presser or an admin, one time.
+
+    The earlier state comes back exactly (:func:`inv_svc.restore_verdict`):
+    the verdict, the confidence, the rationale, who set the verdict, the
+    recommended actions, and so the wait in Needs you. The actions that the
+    apply added go.
+
+    Refusals: 403 ``demo_mode``, ``session_required`` (a bearer token),
+    ``not_your_apply`` or ``bad_token``; 404 ``proposal_not_found``; 409
+    ``nothing_to_undo``, ``already_undone``, or a later decision of an
+    operator that stands (:func:`_verdict_card.undo_refusal` names each
+    reason: a later verdict, a later clear from Needs you, an executed
+    action); 503
+    ``audit_stopped``: the intent record ``chat_verdict_undo`` comes before
+    the restore and fails closed. The record ``chat_verdict_undo_result``
+    follows the restore. A restore that the store did not take answers 503
+    ``undo_failed``: the result record then states ``failed`` and the type of
+    the error, and the undo stays open.
+    """
+    settings = request.app.state.settings
+    if is_demo(settings):
+        raise api_error(403, "demo_mode", _HINT_UNDO_DEMO)
+    caller = await caller_of(request)
+    if not may_press(caller, settings):
+        raise api_error(403, "session_required", _HINT_UNDO_SESSION)
+    async with (
+        _resolve_lock(request.app.state, body.message_id),
+        request.app.state.db_sessionmaker() as db,
+    ):
+        msg = await _locked_proposal(db, body.message_id)
+        if msg is None or msg.investigation_id != inv_id:
+            raise HTTPException(status_code=404, detail={"reason": "proposal_not_found"})
+        meta = dict(msg.meta or {})
+        if meta.get("kind") != verdict_card.VERDICT_PROPOSAL:
+            raise HTTPException(status_code=400, detail={"reason": "not_applyable"})
+        undo = meta.get(verdict_card.UNDO_KEY)
+        if not meta.get("applied") or not isinstance(undo, dict):
+            raise api_error(409, "nothing_to_undo", _HINT_UNDO_NOTHING)
+        if undo.get("done"):
+            raise api_error(409, "already_undone", _HINT_UNDO_DONE)
+        if not verdict_card.may_undo(undo, caller, settings):
+            raise api_error(403, "not_your_apply", _HINT_UNDO_NOT_YOURS)
+        if not secrets.compare_digest(str(undo.get("token") or ""), body.token):
+            raise api_error(403, "bad_token", _HINT_UNDO_TOKEN)
+        inv = await db.get(Investigation, inv_id, populate_existing=True)
+        if inv is None:
+            raise HTTPException(status_code=404, detail={"reason": "not_found"})
+        before = undo.get("before")
+        if not isinstance(before, dict):
+            raise api_error(409, "nothing_to_undo", _HINT_UNDO_NOTHING)
+        async with _action_locks(inv):
+            refusal = await verdict_card.undo_refusal(db, inv, int(msg.id), meta)
+            if refusal is not None:
+                raise api_error(409, refusal[0], refusal[1])
+            record = {
+                "investigation_id": inv_id,
+                "message_id": int(msg.id),
+                "applied_by": undo.get("by"),
+                "applied_at": undo.get("at"),
+                "replaces": inv.verdict,
+                "restores": before.get("verdict"),
+            }
+            try:
+                await audit_record(
+                    request.app.state,
+                    "chat_verdict_undo",
+                    {**record, "undone_by": caller.username},
+                    user=caller.username,
+                    mutating=True,
+                )
+            except Exception:  # fail closed: nothing changed, and the undo stays open
+                raise api_error(503, "audit_stopped", _HINT_UNDO_AUDIT) from None
+            # The intent record waits on the audit trail, and an override of
+            # another request can commit in that time. The restore then wrote
+            # the snapshot over it and answered 200 (round 2 dogfood, safety
+            # S2). The row is read again under a row lock, and the checks run
+            # again, so a later decision answers 409.
+            await _refuse_a_later_decision(request, db, inv, meta, record, user=caller.username)
+            done = {"by": caller.username, "at": _now_iso()}
+            kept = {k: v for k, v in undo.items() if k != "token"}
+            try:
+                restored = await inv_svc.restore_verdict(
+                    db,
+                    inv,
+                    before,
+                    message=msg,
+                    meta={**meta, verdict_card.UNDO_KEY: {**kept, "done": done}},
+                )
+            except Exception as exc:
+                # restore_verdict raises only before its commit lands, so the
+                # store holds the apply and the undo stays open. The intent
+                # record stands, and the trail must state the failure
+                # (review of round 2, finding 5). The record fails open.
+                with contextlib.suppress(Exception):
+                    await db.rollback()
+                _LOGGER.warning("verdict undo: the restore failed for %s", inv_id, exc_info=True)
+                await audit_record(
+                    request.app.state,
+                    "chat_verdict_undo_result",
+                    {
+                        **record,
+                        "state": "failed",
+                        "error": type(exc).__name__,
+                        "undone_by": caller.username,
+                    },
+                    user=caller.username,
+                )
+                raise api_error(503, "undo_failed", _HINT_UNDO_FAILED) from None
+    await audit_record(
+        request.app.state,
+        "chat_verdict_undo_result",
+        {
+            **record,
+            "state": "done",
+            # The verdict of the snapshot: the row may not read again after
+            # a failed step past the commit (inv_svc.restore_verdict).
+            "verdict": before.get("verdict"),
+            "leads_reopened": restored.leads_reopened,
+            "undone_by": caller.username,
+        },
+        user=caller.username,
+    )
+    return {
+        "ok": True,
+        "verdict": before.get("verdict"),
+        "undoneBy": done["by"],
+        "undoneAt": done["at"],
+    }
 
 
 # ── Manual verdict override ────────────────────────────────────────────────
@@ -2397,6 +3439,21 @@ async def override_verdict(
                     "reason": "superseded",
                     "invId": newer,
                     "hint": f"Investigation {newer} replaced this one. Override that one.",
+                },
+            )
+        if (
+            inv.verdict == "true_positive"
+            and body.verdict == "false_positive"
+            and not (body.rationale or "").strip()
+        ):
+            # A true positive that turns into a false positive needs a reason
+            # on record. The rationale was optional, and one press closed a
+            # threat with no word of why (review 2 B5).
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "reason": "rationale_required",
+                    "hint": "State why the true positive is a false positive in the rationale.",
                 },
             )
         headline = _override_headline(resolved_by, body.rationale)

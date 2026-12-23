@@ -12,8 +12,8 @@ import { LoadingInline } from './States';
 // GET /api/v1/quality/trend in sentences.
 // ---------------------------------------------------------------------------
 
-function runs(n: number): string {
-  return n === 1 ? '1 run' : `${n} runs`;
+function investigations(n: number): string {
+  return n === 1 ? '1 investigation' : `${n} investigations`;
 }
 
 /** The sentence about the planted true positives of one point, or null. */
@@ -65,8 +65,8 @@ export function lastRunSentences(trend: QualityTrend): string[] {
   }
   const out = [`The last evaluation ran ${ago(p.ts)}.`];
   const total = p.n_ok + p.n_error;
-  let done = `${p.n_ok} of ${runs(total)} completed.`;
-  if ((p.n_unfinished ?? 0) > 0) done += ` ${runs(p.n_unfinished ?? 0)} did not finish.`;
+  let done = `${p.n_ok} of ${investigations(total)} completed.`;
+  if ((p.n_unfinished ?? 0) > 0) done += ` ${investigations(p.n_unfinished ?? 0)} did not finish.`;
   out.push(done);
   const agreement = agreementSentence(p);
   if (agreement) out.push(agreement);

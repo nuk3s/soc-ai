@@ -157,7 +157,8 @@ describe('Change-password modal', () => {
     renderSidebar();
     const menu = await openMenu(user);
     await user.click(within(menu).getByRole('menuitem', { name: /change password/i }));
-    return screen.getByRole('dialog', { name: /change password/i });
+    // The dialog loads on its first open.
+    return screen.findByRole('dialog', { name: /change password/i });
   }
 
   it('rejects a new password below the minimum length, naming the minimum', async () => {

@@ -8,7 +8,7 @@
 // and the record is the Receipt: who, what and when in UTC.
 // T9: a locked card showed the scope line "Open one Security Onion case for
 // this alert." A locked card states its reason and no scope.
-import { render, screen, within } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { RecommendedAction } from '../lib/types';
@@ -67,10 +67,11 @@ describe('the icons of a write', () => {
     expect(card().querySelector('.lucide-triangle')).toBeNull();
   });
 
-  it('NEGATIVE CONTROL: an acknowledge keeps the check mark', () => {
+  it('NEGATIVE CONTROL: an acknowledge keeps the check mark on both buttons', () => {
     mount({ id: 'a1', title: 'Acknowledge alert', tag: 'ack', rationale: 'Benign.' });
-    const button = screen.getByRole('button', { name: /Acknowledge/ });
-    expect(button.querySelector('.lucide-check')).not.toBeNull();
+    const buttons = screen.getAllByRole('button', { name: /Acknowledge/ });
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) expect(button.querySelector('.lucide-check')).not.toBeNull();
     expect(card().querySelector('.lucide-briefcase')).toBeNull();
   });
 });
@@ -93,7 +94,7 @@ describe('the receipt of a done write', () => {
     const record = screen.getByTestId('action-record');
     expect(record).toHaveAttribute('role', 'note');
     expect(record).toHaveTextContent('alice executed this action.');
-    expect(within(record).getByText('2026-11-22 20:50 UTC')).toBeTruthy();
+    expect(record).toHaveTextContent('2026-11-22 20:50 UTC');
     // No green and no bold line.
     expect(record.getAttribute('style')).toBeNull();
     expect(record.innerHTML).not.toMatch(/success|font-semibold|font-bold/);
@@ -123,14 +124,14 @@ describe('the receipt of a done write', () => {
       );
       const record = screen.getByTestId('action-record');
       expect(record).toHaveTextContent('alice executed this action.');
-      expect(within(record).getByText('2026-12-06 10:15 UTC')).toBeTruthy();
+      expect(record).toHaveTextContent('2026-12-06 10:15 UTC');
       vi.setSystemTime(new Date('2026-12-06T11:40:00Z'));
       view.rerender(
         <MemoryRouter>
           <ActionCard {...props} message="read again" />
         </MemoryRouter>,
       );
-      expect(within(screen.getByTestId('action-record')).getByText('2026-12-06 10:15 UTC')).toBeTruthy();
+      expect(screen.getByTestId('action-record')).toHaveTextContent('2026-12-06 10:15 UTC');
       // NEGATIVE CONTROL: the time of the read does not show.
       expect(screen.getByTestId('action-record')).not.toHaveTextContent('11:40');
     } finally {

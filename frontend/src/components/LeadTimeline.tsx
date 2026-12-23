@@ -26,9 +26,12 @@ import {
 import {
   FINDING_VERDICT_REASON,
   HOLD_SENTENCE,
+  UNDONE_MARK,
+  UNDO_REOPEN_SENTENCE,
   actorOf,
   decisionWord,
   decisionsOf,
+  liveDecisions,
   type LeadDecision,
   type LeadDecisionFields,
 } from '../lib/leadDecisions';
@@ -54,6 +57,8 @@ import {
   SIGHTING_HALF_WEIGHT,
   WEIGHT_NOW,
 } from '../lib/tooltips';
+import { TimeText } from './TimeText';
+import { UtcTime } from './UtcTime';
 
 // ---------------------------------------------------------------------------
 // The timeline of one lead: every observation that formed it, every decision
@@ -120,6 +125,8 @@ export function decisionSentence(d: LeadDecision): string {
       return withStop(`Dismissed${by ? ` by ${by}` : ''}: ${reason}${d.note ? `. ${d.note}` : ''}`);
     }
     case 'reopened':
+      // The reopen of an Undo of a bulk press is the one reopen in an undone pair.
+      if (d.undone === true) return UNDO_REOPEN_SENTENCE(by || 'an analyst');
       // C3: the row names the hand and the cause. "Reopened." named neither.
       if (d.reason === 'new_type')
         return `Reopened by ${HUNT_CLOSED_ACTOR}. A new observation arrived, of a type the lead did not hold.`;
@@ -173,7 +180,7 @@ function When({ at, what, note, testId }: { at: string | null; what?: string; no
       testId={testId}
       text={
         <>
-          <span className="text-text-2">{utcStamp(at)}</span> · {age(at)}
+          <span className="text-text-2"><UtcTime iso={at} seconds={false} /></span> · {age(at)}
         </>
       }
     />
@@ -204,9 +211,14 @@ function DecisionRow({ d, goneId = null }: { d: LeadDecision; goneId?: string | 
         <span className={CHIP_CLASS} title={CHIP_DISMISSED_EVENT}>
           {decisionWord(d)}
         </span>
+        {d.undone === true && (
+          <span data-testid="lead-decision-undone" className={CHIP_CLASS}>
+            {UNDONE_MARK}
+          </span>
+        )}
       </div>
       <div className="mt-0.5 max-w-[80ch]">
-        {decisionSentence(d)}
+        <TimeText text={decisionSentence(d)} />
         {(d.action === 'promoted' || d.action === 'kept_open') && d.investigation_id && gone && (
           <>
             {' '}
@@ -433,7 +445,7 @@ function ObservationRow({
           a window or a row with no document time (round 3, H2). */}
       {(eventWindow(o) !== null || !o.observed_at) && (
         <div className="mt-0.5 text-meta text-dim" data-testid={`observation-window-${o.id}`}>
-          {eventWindowText(o)}
+          <TimeText text={eventWindowText(o)} />
         </div>
       )}
       {/* A benign observation counts toward no lead, and its weight reads 0.
@@ -474,7 +486,7 @@ function ObservationRow({
                 the first state here, and a link into the investigations
                 search was the second. */}
             {observationIds(o).map((eid) => (
-              <DocumentChip key={eid} id={eid} />
+              <DocumentChip key={eid} id={eid} at={o.observed_at ?? o.born_at} observationId={o.id} />
             ))}
           </>
         )}
@@ -567,12 +579,19 @@ export function timelineEntries(lead: LeadDetail & LeadDecisionFields): Entry[] 
 /** The count in the header: every kind of row the timeline holds. The header
  *  said "4 observations" over seven rows. */
 function headerCount(lead: LeadDetail & LeadDecisionFields): string {
-  const decisions = decisionsOf(lead)?.length ?? (lead.dismissed_at ? 1 : 0);
+  // The undone pairs of a bulk press are rows of the history, not decisions in
+  // force. Five presses and five Undos read "10 decisions" on a lead that
+  // waited with no decision (dogfood round 2, U-8).
+  const history = decisionsOf(lead);
+  const live = history ? liveDecisions(history).length : null;
+  const decisions = live ?? (lead.dismissed_at ? 1 : 0);
+  const undone = history ? history.length - (live ?? 0) : 0;
   // A finding that shares the investigation of another finding is an
   // investigated finding too. The stepper counts it (R3-D4).
   const findings = (lead.promoted_findings ?? []).reduce((n, p) => n + findingsCovered(p), 0);
   const parts = [plural(lead.observations.length, 'observation')];
   if (decisions > 0) parts.push(plural(decisions, 'decision'));
+  if (undone > 0) parts.push(plural(undone, 'undone entry', 'undone entries'));
   if (findings > 0) parts.push(plural(findings, 'investigated finding'));
   return parts.join(' · ');
 }

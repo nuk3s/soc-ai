@@ -25,6 +25,7 @@ from sqlalchemy import (
     false,
     func,
     inspect,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -67,6 +68,16 @@ NULLABLE_JSON = JSON(none_as_null=True)
 
 class Base(DeclarativeBase):
     """Declarative base for all store tables."""
+
+
+def archived_index(table: str) -> Index:
+    """The partial index of the archived rows of one table (migration 0080).
+
+    It serves the Archived view of a list. The default read
+    ``archived_at IS NULL`` matches almost every row and needs no index.
+    """
+    where = text("archived_at IS NOT NULL")
+    return Index(f"ix_{table}_archived", "archived_at", sqlite_where=where, postgresql_where=where)
 
 
 class User(Base):
@@ -131,6 +142,8 @@ class Investigation(Base):
         # Migration 0072. The list, the confirmed threats and their windows
         # bound and order on the time of the event.
         Index("ix_investigations_event_at", "event_at"),
+        # Migration 0080. The Archived view of the list reads the archived rows.
+        archived_index("investigations"),
     )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)  # ULID
@@ -227,6 +240,16 @@ class Investigation(Base):
     # below fills it, and ``finalize`` settles it with the time of the alert.
     event_at: Mapped[datetime | None] = mapped_column(DateTime(), default=None)
 
+    # The archive state (migration 0080). The archive takes the record out of
+    # Needs you and out of the default lists. It changes no verdict and no
+    # decision. ``archive_press_id`` names the bulk press, so the undo of a
+    # press restores only the records of that press. soc_ai.store.archive
+    # holds the read rules and the writes.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(), default=None)
+    archived_by: Mapped[str | None] = mapped_column(String(64), default=None)
+    archive_reason: Mapped[str | None] = mapped_column(String(255), default=None)
+    archive_press_id: Mapped[int | None] = mapped_column(Integer, default=None)
+
 
 @event.listens_for(Investigation, "before_insert")
 def _stamp_event_at(_mapper: Any, _connection: Any, target: Investigation) -> None:
@@ -280,6 +303,12 @@ def _follow_created_at(_mapper: Any, _connection: Any, target: Investigation) ->
 
 class InvestigationEvent(Base):
     __tablename__ = "investigation_events"
+    # One sequence for one event of an investigation (migration 0078). The
+    # writers take the next sequence through investigations.add_event, which
+    # tries again when this index refuses a sequence that another writer took.
+    __table_args__ = (
+        Index("ux_investigation_events_sequence", "investigation_id", "sequence", unique=True),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     investigation_id: Mapped[str] = mapped_column(ForeignKey("investigations.id"), index=True)
@@ -309,6 +338,8 @@ class Hunt(Base):
     __table_args__ = (
         Index("ix_hunts_status_created", "status", "created_at"),
         Index("ix_hunts_status_finished", "status", "finished_at"),
+        # Migration 0080. The Archived view of the list reads the archived rows.
+        archived_index("hunts"),
     )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)  # ULID
@@ -376,9 +407,23 @@ class Hunt(Base):
         NULLABLE_JSON, default=None
     )
 
+    # The archive state (migration 0080). The archive takes the record out of
+    # Needs you and out of the default lists. It changes no verdict and no
+    # decision. ``archive_press_id`` names the bulk press, so the undo of a
+    # press restores only the records of that press. soc_ai.store.archive
+    # holds the read rules and the writes.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(), default=None)
+    archived_by: Mapped[str | None] = mapped_column(String(64), default=None)
+    archive_reason: Mapped[str | None] = mapped_column(String(255), default=None)
+    archive_press_id: Mapped[int | None] = mapped_column(Integer, default=None)
+
 
 class HuntEvent(Base):
     __tablename__ = "hunt_events"
+    # One sequence for one event of a hunt (migration 0079). The writers of the
+    # chat take the next sequence through hunts.add_event, which tries again
+    # when this index refuses a sequence that another writer took.
+    __table_args__ = (Index("ux_hunt_events_sequence", "hunt_id", "sequence", unique=True),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     hunt_id: Mapped[str] = mapped_column(ForeignKey("hunts.id"), index=True)
@@ -546,6 +591,9 @@ class ChatMessage(Base):
     status: Mapped[str] = mapped_column(String(16), default="done")  # pending|done|error
     meta: Mapped[dict[str, Any] | None] = mapped_column(NULLABLE_JSON, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(), server_default=func.now())
+    # The operator who wrote a user message (migration 0080). NULL on an
+    # assistant message and on a row from before 0080.
+    author: Mapped[str | None] = mapped_column(String(64), default=None)
 
 
 class ChatMemory(Base):
@@ -621,6 +669,18 @@ class AlertEscalation(Base):
     row that stays NULL is an escalate whose outcome is unknown, because the
     request may have opened a case before it failed, so it is reconciled against
     grid's own case links on the next press rather than assumed either way.
+
+    ``press_ended_at`` is set when the press that took the claim ends with no
+    case id (migration 0081, cloud review 3, Q6). A claim with no case id, no
+    end and an age under the settling window belongs to a press that may still
+    be opening its case, so no other press releases it.
+
+    ``no_answer_title`` is the title of the case that a press asked for
+    (migration 0082). The press writes it before the create leaves soc-ai and
+    clears it when the result is known. A claim with a title and an end got no
+    answer, so it holds the alert for the settling window, and the next press
+    tells the analyst which case to look for. ``no_answer_case_id`` is the
+    case when only the attach got no answer.
     """
 
     __tablename__ = "alert_escalations"
@@ -632,6 +692,10 @@ class AlertEscalation(Base):
     # ``identify_caller`` output: a username, ``token:<name>``, or "anonymous".
     escalated_by: Mapped[str] = mapped_column(String(128), default="unknown")
     created_at: Mapped[datetime] = mapped_column(DateTime(), server_default=func.now())
+    press_ended_at: Mapped[datetime | None] = mapped_column(DateTime(), default=None)
+    # A case title holds at most 100 bytes (escalate_to_case.fit_case_title).
+    no_answer_title: Mapped[str | None] = mapped_column(String(128), default=None)
+    no_answer_case_id: Mapped[str | None] = mapped_column(String(128), default=None)
 
 
 class ConfigOverride(Base):
@@ -1329,6 +1393,9 @@ class GeneralChatMessage(Base):
     status: Mapped[str] = mapped_column(String(16), default="done")  # pending|done|error
     meta: Mapped[dict[str, Any] | None] = mapped_column(NULLABLE_JSON, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(), server_default=func.now())
+    # The operator who wrote a user message (migration 0080). NULL on an
+    # assistant message and on a row from before 0080.
+    author: Mapped[str | None] = mapped_column(String(64), default=None)
 
 
 class SavedView(Base):
@@ -1681,6 +1748,8 @@ class Lead(Base):
     __table_args__ = (
         Index("ix_lead_status", "status"),
         Index("ix_lead_formed", "formed_at"),
+        # Migration 0080. The Archived view of the list reads the archived rows.
+        archived_index("leads"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -1730,6 +1799,18 @@ class Lead(Base):
     # 0073). The step after a rebuild sets it and removes it
     # (soc_ai.campaigns.lead_tags). Such a lead waits on the campaign.
     campaign_id: Mapped[int | None] = mapped_column(Integer, default=None, index=True)
+
+    # The archive state (migration 0080). The archive takes the record out of
+    # Needs you and out of the default lists. It changes no verdict and no
+    # decision. ``archive_press_id`` names the bulk press, so the undo of a
+    # press restores only the records of that press. soc_ai.store.archive
+    # holds the read rules and the writes.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(), default=None)
+    archived_by: Mapped[str | None] = mapped_column(String(64), default=None)
+    archive_reason: Mapped[str | None] = mapped_column(String(255), default=None)
+    archive_press_id: Mapped[int | None] = mapped_column(Integer, default=None)
+    # A lead returns from the archive when the store attaches a new
+    # observation (soc_ai.store.leads.clear_archive).
 
 
 class PriorSpecRun(Base):
@@ -1964,7 +2045,11 @@ class Campaign(Base):
     """
 
     __tablename__ = "campaigns"
-    __table_args__ = (Index("ix_campaigns_last_event", "last_event"),)
+    __table_args__ = (
+        Index("ix_campaigns_last_event", "last_event"),
+        # Migration 0080. The Archived view of the list reads the archived rows.
+        archived_index("campaigns"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     status: Mapped[str] = mapped_column(String(16), default="active", server_default="active")
@@ -1993,6 +2078,19 @@ class Campaign(Base):
     case_id: Mapped[str | None] = mapped_column(String(64), default=None)
     last_alert_at: Mapped[datetime | None] = mapped_column(DateTime(), default=None)
     events_to: Mapped[datetime | None] = mapped_column(DateTime(), default=None)
+
+    # The archive state (migration 0080). The archive takes the record out of
+    # Needs you and out of the default lists. It changes no verdict and no
+    # decision. ``archive_press_id`` names the bulk press, so the undo of a
+    # press restores only the records of that press. soc_ai.store.archive
+    # holds the read rules and the writes.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(), default=None)
+    archived_by: Mapped[str | None] = mapped_column(String(64), default=None)
+    archive_reason: Mapped[str | None] = mapped_column(String(255), default=None)
+    archive_press_id: Mapped[int | None] = mapped_column(Integer, default=None)
+    # A campaign returns from the archive on new activity: the read rule is
+    # ``archived_at IS NULL OR last_event > archived_at``. A rebuild with no
+    # new event keeps the archive, and the engine writes no archive column.
 
 
 class CampaignChange(Base):
@@ -2173,7 +2271,8 @@ class RuleDecision(Base):
     ``failed``. ``alerts`` and ``failed`` count the acknowledges of the
     decision, and ``investigations`` the receipts. ``acknowledged`` counts the
     acknowledges under a standing decision after it. ``ended_at`` and
-    ``end_cause`` (``expired``, ``analyst``, ``true_positive``) state the end
+    ``end_cause`` (``expired``, ``analyst``, ``true_positive``,
+    ``undone``) state the end
     of a decision with a term. ``detail`` holds the rest of the result.
     """
 
@@ -2198,3 +2297,96 @@ class RuleDecision(Base):
     end_cause: Mapped[str | None] = mapped_column(String(32), default=None)
     ended_by: Mapped[str | None] = mapped_column(String(64), default=None)
     detail: Mapped[dict[str, Any] | None] = mapped_column(NULLABLE_JSON, default=None)
+
+
+class ActionProposal(Base):
+    """One frozen scope of a bulk press, or one proposal of the chat (migration 0080).
+
+    ``source`` is ``console`` or ``chat``. ``token_hash`` holds the sha256 of a
+    one-time token: the console or the card of the chat holds the token, and
+    the store never holds it. ``state`` is ``open`` until one press claims the
+    row with one compare-and-set UPDATE (soc_ai.store.action_proposals.claim),
+    then ``claimed``, then ``done``, ``partial`` or ``failed``. A row can also
+    end ``expired``, ``superseded`` or ``discarded``. ``targets`` holds the
+    frozen targets, ``target_count`` their count and ``digest`` the sha256 of
+    their sorted keys. ``plans`` holds the plan of each verb. A proposal of the
+    chat names its thread in ``surface`` and ``thread_ref``, and keeps the
+    text of the request in ``request_text``.
+    """
+
+    __tablename__ = "action_proposals"
+    __table_args__ = (
+        Index("ix_action_proposals_thread", "surface", "thread_ref"),
+        Index("ix_action_proposals_owner", "created_by", "state"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    source: Mapped[str] = mapped_column(String(8))
+    created_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime())
+    expires_at: Mapped[datetime] = mapped_column(DateTime())
+    state: Mapped[str] = mapped_column(String(12))
+    action: Mapped[str | None] = mapped_column(String(64), default=None)
+    params: Mapped[Any] = mapped_column(JSON)
+    targets: Mapped[Any] = mapped_column(JSON)
+    target_count: Mapped[int] = mapped_column(Integer)
+    digest: Mapped[str] = mapped_column(String(64))
+    sample: Mapped[Any] = mapped_column(JSON)
+    plans: Mapped[Any] = mapped_column(JSON)
+    surface: Mapped[str | None] = mapped_column(String(16), default=None)
+    thread_ref: Mapped[str | None] = mapped_column(String(64), default=None)
+    message_id: Mapped[int | None] = mapped_column(Integer, default=None)
+    request_text: Mapped[str | None] = mapped_column(Text, default=None)
+    claimed_by: Mapped[str | None] = mapped_column(String(64), default=None)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(), default=None)
+    result: Mapped[dict[str, Any] | None] = mapped_column(NULLABLE_JSON, default=None)
+    press_id: Mapped[int | None] = mapped_column(Integer, default=None)
+
+
+class BulkPress(Base):
+    """One press of a bulk verb (migration 0080).
+
+    ``verb`` is ``acknowledge``, ``dismiss``, ``archive`` or ``restore``.
+    ``state`` is ``running``, then ``done``, ``partial``, ``failed`` or
+    ``stopped``. ``results`` holds the result of each target and the counts.
+    ``undo_of`` names the press that this press reverses, and ``undone_at``
+    and ``undone_by`` state the undo of this press.
+    """
+
+    __tablename__ = "bulk_presses"
+    __table_args__ = (Index("ix_bulk_presses_at", "at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    proposal_id: Mapped[int | None] = mapped_column(Integer, default=None)
+    verb: Mapped[str] = mapped_column(String(16))
+    by: Mapped[str] = mapped_column(String(64))
+    at: Mapped[datetime] = mapped_column(DateTime())
+    reason: Mapped[str] = mapped_column(String(255), default="", server_default="")
+    note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    options: Mapped[Any] = mapped_column(JSON)
+    state: Mapped[str] = mapped_column(String(12))
+    results: Mapped[dict[str, Any] | None] = mapped_column(NULLABLE_JSON, default=None)
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(), default=None)
+    undone_by: Mapped[str | None] = mapped_column(String(64), default=None)
+    undo_of: Mapped[int | None] = mapped_column(Integer, default=None)
+
+
+class NotificationState(Base):
+    """One notification that one operator dismissed (migration 0080).
+
+    The dismissal follows the operator to each browser, and no other operator
+    sees it. ``press_id`` names the bulk press, so its undo restores only the
+    dismissals of that press.
+    """
+
+    __tablename__ = "notification_states"
+    __table_args__ = (
+        UniqueConstraint("username", "notification_id", name="uq_notification_states_user"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    username: Mapped[str] = mapped_column(String(64))
+    notification_id: Mapped[str] = mapped_column(String(128))
+    dismissed_at: Mapped[datetime] = mapped_column(DateTime())
+    press_id: Mapped[int | None] = mapped_column(Integer, default=None)

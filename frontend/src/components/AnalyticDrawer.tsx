@@ -16,6 +16,7 @@ import {
   type HuntCatalog,
   type HuntCatalogSpec,
 } from '../lib/api';
+import { STARTED_HUNT, demoRefusal } from '../lib/demo';
 import {
   BLIND_RUN_TITLE,
   FAILED_TITLE,
@@ -68,6 +69,7 @@ import { Definition } from './Definition';
 import { Drawer } from './Drawer';
 import { GapHoldNote } from './GridGapReview';
 import { LoadingInline } from './States';
+import { PressError } from './PressError';
 
 // ---------------------------------------------------------------------------
 // One analytic, its history and what it earned.
@@ -435,9 +437,9 @@ export function AnalyticActions({
         `Run the analytic ${analytic.id} over the last 30 days with t_run_analytic and ` +
           'investigate every entity it returns.',
       );
-      navigate(`/hunts/${started.hunt_id}`);
-    } catch {
-      setFailed('The hunt did not start. Try again.');
+      navigate(`/hunts/${started.hunt_id}`, STARTED_HUNT);
+    } catch (e) {
+      setFailed(demoRefusal(e) ?? 'The hunt did not start. Try again.');
     } finally {
       setBusy(false);
     }
@@ -620,9 +622,7 @@ export function AnalyticActions({
       {/* A failed write is red, on a line of its own, so the buttons keep
           their place (review 2026-12-06, hunt-x4). */}
       {failed && (
-        <div role="alert" className="basis-full text-meta text-danger">
-          {failed}
-        </div>
+        <PressError alert text={failed} className="basis-full text-meta text-danger" />
       )}
     </div>
   );

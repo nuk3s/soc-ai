@@ -170,12 +170,18 @@ export interface InvestigationFlowOptions {
   /** The line of a mark of "Mark as handled" that holds the investigation
    *  out of Needs you, or null. */
   handled?: string | null;
+  /** The row step of Needs you when the investigation waits there with no
+   *  waiting action and no mark, or null (R2C-02). */
+  waitsStep?: string | null;
 }
 
 /** The control and the words of "Mark as handled" in the strip. */
 export const MARK_HANDLED_CONTROL = 'Mark as handled';
 const MARK_HANDLED_STEP =
   'soc-ai cannot execute an action for this investigation. Mark it as handled after the work by hand.';
+/** The title of the step of a true positive that waits with each write
+ *  blocked: the sentence of Needs you. */
+const WAITS_DECISION_STEP = 'This true positive waits for a decision.';
 /** The label of the action step after a mark: the words of the card. */
 export const WORK_BY_HAND_STEP = 'Work by hand';
 
@@ -337,6 +343,18 @@ export function investigationFlow(
       action.state = 'next';
       action.control = MARK_HANDLED_CONTROL;
       action.title = MARK_HANDLED_STEP;
+    } else if (
+      opts.waitsStep &&
+      !opts.actedHere &&
+      !inv.supersededBy &&
+      pending.some((a) => !!a.blockedReason)
+    ) {
+      // Needs you holds the investigation, and its step is the Dismiss of
+      // each write that a rule blocks. The strip read "none waits" beside
+      // the row of Needs you (R2C-02).
+      action.state = 'next';
+      action.control = opts.waitsStep;
+      action.title = WAITS_DECISION_STEP;
     } else if (!opts.actedHere && !inv.supersededBy && waiting.length > 0) {
       action.state = 'next';
       action.control = controlWords(waiting.map((a) => a.tag));
@@ -631,6 +649,8 @@ export function leadFlow(
       decisions?: readonly { action: string; by?: string | null; reason?: string | null }[];
     },
   hunt: FlowHunt | null,
+  /** The public demo starts no hunt. */
+  demo = false,
 ): FlowStep[] {
   const closedByHunt = lead.status === 'dismissed' && lead.dismissed_reason === 'hunt_clean';
   const dismissed = lead.status === 'dismissed' && !closedByHunt;
@@ -677,7 +697,7 @@ export function leadFlow(
     } else if (lead.hunt_queued) {
       huntStep.state = 'next';
       huntStep.note = 'queued';
-      huntStep.title = "The lead's hunt starts within a minute.";
+      huntStep.title = demo ? 'The demo starts no hunt.' : "The lead's hunt starts within a minute.";
     } else if (!dismissed && !closedByHunt && !promoted) {
       huntStep.state = 'next';
       huntStep.control = 'Hunt this lead';

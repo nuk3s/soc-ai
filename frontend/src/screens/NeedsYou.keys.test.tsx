@@ -31,6 +31,14 @@ import { ShellProvider } from '../shell/ShellContext';
 import { ShortcutSheet } from '../shell/ShortcutSheet';
 import { flushEffects } from '../test/flushEffects';
 
+/** The key d on a true positive row opens the confirm of the Dismiss (review
+ *  2 B5). The test confirms it. */
+async function confirmKeyDismiss() {
+  const confirm = await screen.findByRole('button', { name: 'Confirm dismiss' });
+  await waitFor(() => expect(confirm).toBeEnabled());
+  fireEvent.click(confirm);
+}
+
 /** A "needs more info" verdict that the row can close. */
 const NMI: NeedsYouItem = {
   type: 'investigation',
@@ -122,6 +130,7 @@ describe('the row keys of Needs you', () => {
     expect(rows[0]).toHaveAttribute('data-active', 'true');
     // d presses the Dismiss of the first waiting action of the row.
     press('d');
+    await confirmKeyDismiss();
     await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-tp', 0));
   });
 
@@ -205,6 +214,7 @@ describe('a row key with no step, and the undo key', () => {
     const rows = await screen.findAllByTestId('needs-you-item');
     press('j');
     press('d');
+    await confirmKeyDismiss();
     await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-tp', 0));
     expect(within(rows[0]).getByRole('status')).toHaveTextContent('');
   });
@@ -221,6 +231,7 @@ describe('a row key with no step, and the undo key', () => {
     expect(restoreAction).not.toHaveBeenCalled();
     expect(within(rows[0]).getByRole('status')).toHaveTextContent('This item holds no decision to undo.');
     press('d');
+    await confirmKeyDismiss();
     const receipt = await within(rows[0]).findByTestId('needs-you-item-dismissed');
     expect(within(receipt).getByRole('button', { name: 'Undo the dismissal' })).toHaveAttribute(
       'title',
@@ -257,6 +268,7 @@ describe('the row of a decision key stays clear of the lower edge', () => {
       press('j');
       scroll.mockClear();
       press('d');
+      await confirmKeyDismiss();
       await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-tp', 0));
       await waitFor(() => expect(scroll).toHaveBeenCalledWith({ block: 'nearest' }));
       expect(scroll.mock.contexts[0]).toBe(rows[0]);
@@ -361,6 +373,7 @@ describe('the highlight follows the press and the focus', () => {
     act(() => void fireEvent.pointerDown(rows[0]));
     expect(rows[0]).toHaveAttribute('data-active', 'true');
     press('d');
+    await confirmKeyDismiss();
     await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-tp', 0));
   });
 
@@ -553,5 +566,51 @@ describe('the highlight on Back', () => {
       await Promise.resolve();
     });
     expect(rows[0]).not.toHaveAttribute('data-active');
+  });
+});
+
+// Review 2 B5: the key d dismissed the escalation of a true positive at
+// once, with no confirm. The key now opens the confirm of the investigation
+// page on a true positive row. Each other verdict keeps the one key.
+describe('the key d on a true positive row', () => {
+  it('opens the confirm first, and the confirm dismisses', async () => {
+    mount();
+    const rows = await screen.findAllByTestId('needs-you-item');
+    press('j');
+    expect(rows[0]).toHaveAttribute('data-active', 'true');
+    press('d');
+    const confirm = await within(rows[0]).findByTestId('waiting-action-confirm');
+    expect(confirm).toHaveTextContent('Dismiss this recommended action.');
+    expect(dismissAction).not.toHaveBeenCalled();
+    await confirmKeyDismiss();
+    await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-tp', 0));
+    // The receipt states that the true positive stays and no case opens.
+    const receipt = await within(rows[0]).findByTestId('needs-you-item-dismissed');
+    expect(receipt).toHaveTextContent('The true positive verdict stays, and no case opens.');
+  });
+
+  it('NEGATIVE CONTROL: a press of the Dismiss button writes on one press', async () => {
+    mount();
+    const rows = await screen.findAllByTestId('needs-you-item');
+    fireEvent.click(within(rows[0]).getByRole('button', { name: 'Dismiss' }));
+    await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-tp', 0));
+  });
+
+  it('NEGATIVE CONTROL: the key d on another verdict dismisses at once', async () => {
+    const other: NeedsYouItem = {
+      ...TP,
+      id: 'run-fp',
+      verdict: 'false_positive',
+      href: '/investigation/run-fp',
+      actions: [{ ...TP.actions![0], investigationId: 'run-fp', type: 'ack', label: 'Acknowledge' }],
+    };
+    vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [other], total: 1 });
+    vi.mocked(getDismissScope).mockResolvedValue({ leaves: ['run-fp'] });
+    mount();
+    await screen.findAllByTestId('needs-you-item');
+    press('j');
+    press('d');
+    await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-fp', 0));
+    expect(screen.queryByTestId('waiting-action-confirm')).toBeNull();
   });
 });

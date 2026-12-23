@@ -62,7 +62,7 @@ describe('ActionCard: the rule decision', () => {
     expect(within(line).getByRole('link', { name: /Decide on the rule/ })).toHaveAttribute('href', HREF);
     // The sentence of the hold keeps its words, and the Acknowledge stays.
     expect(screen.getByText('The rule is high stakes. The acknowledge waits for a person.')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Acknowledge$/ })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Acknowledge this alert' })).toBeEnabled());
   });
 
   it('says one open false positive in the singular', async () => {

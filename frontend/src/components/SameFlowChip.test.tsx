@@ -54,7 +54,7 @@ describe('the same-flow chip', () => {
     expect(chip.getAttribute('data-tone')).toBe('warning');
     expect(chip.textContent).toContain('A true positive shares this flow.');
     expect(chip.getAttribute('aria-label')).toBe(
-      'A true positive shares this flow. 1 other detection shares this flow. Show them.',
+      'A true positive shares this flow. 1 other detection shares this flow. Show it.',
     );
   });
 
@@ -145,7 +145,7 @@ describe('the same-flow chip', () => {
   it('NEGATIVE CONTROL: a whole read states the exact count and no partial list', () => {
     const { chip } = renderChip({ verdict: 'untriaged', siblings: [sib({ verdict: 'untriaged' })], count: 1, partial: false });
     expect(chip.textContent).not.toContain('+');
-    expect(chip.getAttribute('aria-label')).toBe('1 other detection shares this flow. Show them.');
+    expect(chip.getAttribute('aria-label')).toBe('1 other detection shares this flow. Show it.');
     fireEvent.click(chip);
     expect(screen.getByTestId('same-flow-popover').textContent).not.toContain('partial');
   });

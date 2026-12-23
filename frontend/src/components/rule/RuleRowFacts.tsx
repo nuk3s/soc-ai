@@ -1,6 +1,8 @@
 import { ListChecks } from 'lucide-react';
 import type { NeedsYouItem } from '../../lib/api';
 import { ruleCountWords, ruleSpanWords } from '../../lib/needsYouItems';
+import { EVIDENCE_GROUPS } from '../../lib/tooltips';
+import { TimeText } from '../TimeText';
 
 /** The icon of a rule item. */
 export const RULE_ICON = ListChecks;
@@ -45,13 +47,18 @@ export function RuleRowFacts({ item }: { item: NeedsYouItem }) {
             )}
           </svg>
         )}
-        <span data-testid="needs-you-rule-count" className="break-words text-body text-text">
+        {/* The hover states what the two groups mean (review F3). */}
+        <span
+          data-testid="needs-you-rule-count"
+          className="break-words text-body text-text"
+          title={count > 0 ? EVIDENCE_GROUPS : undefined}
+        >
           {words}
         </span>
       </span>
       {span && (
         <span data-testid="needs-you-rule-span" className="break-words text-meta text-dim">
-          {span}
+          <TimeText text={span} />
         </span>
       )}
     </span>

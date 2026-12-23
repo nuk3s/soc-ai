@@ -7,11 +7,13 @@ surface and inline documentation of each knob.
 
 from __future__ import annotations
 
+import json
 import logging
 from functools import lru_cache
 from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network, ip_address
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import (
     AliasChoices,
@@ -55,6 +57,20 @@ SO_LOGIN_FLOWS: tuple[str, ...] = ("auto", "browser", "api")
 # uvicorn command (the systemd unit, the container) the bind is a uvicorn
 # argument, the variable is unset, and the app does not claim to know the bind.
 SERVE_BIND_ENV = "SOC_AI_SERVE_BIND"
+
+# Each gateway base whose trailing /v1 Settings dropped, so the warning shows
+# once for each base and not on every construction or assignment.
+_V1_DROP_LOGGED: set[str] = set()
+
+
+def url_without_credentials(url: object) -> str:
+    """The scheme, the host, the port and the path of a URL, for a text that a person reads.
+
+    A base URL can hold a user and a password. A log line and a doctor row get
+    neither. The query and the fragment stay out too, because they can hold a key.
+    """
+    parts = urlsplit(str(url))
+    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}{parts.path}"
 
 
 class Settings(BaseSettings):
@@ -177,6 +193,34 @@ class Settings(BaseSettings):
     # --- LiteLLM gateway -----------------------------------------------
     litellm_base_url: AnyHttpUrl
     litellm_api_key: SecretStr | None = None
+
+    @field_validator("litellm_base_url", mode="after")
+    @classmethod
+    def _drop_trailing_v1(cls, v: AnyHttpUrl) -> AnyHttpUrl:
+        """Drop one trailing ``/v1`` from the gateway base (cloud review 3, I2).
+
+        Every client appends ``/v1`` itself: the model client, the Oracle, the
+        probes, auto-triage and the embeddings. A provider base written with the
+        suffix, such as ``https://openrouter.ai/api/v1``, therefore became
+        ``/api/v1/v1``. The drop here covers the .env value and a console
+        override alike, because ``validate_assignment`` validates a setattr too.
+        A ``/v1`` segment inside the path stays. A base with a query or a
+        fragment stays as written.
+        """
+        if v.query or v.fragment:
+            return v
+        text = str(v).rstrip("/")
+        if not text.endswith("/v1"):
+            return v
+        stripped = text[: -len("/v1")]
+        if text not in _V1_DROP_LOGGED:
+            _V1_DROP_LOGGED.add(text)
+            logging.getLogger(__name__).warning(
+                "LITELLM_BASE_URL ends in /v1. soc-ai adds /v1 to each call, so it uses %s.",
+                url_without_credentials(stripped),
+            )
+        return AnyHttpUrl(stripped)
+
     # Disable for self-signed certs in homelab deployments. Defaults true.
     litellm_verify_ssl: bool = True
     # Per-request HTTP read timeout in seconds. The synthesizer (heavy 120B)
@@ -725,6 +769,12 @@ class Settings(BaseSettings):
     refusal except the two replay triggers. Env-only (``SOC_AI_DEMO``) — never
     added to the config-console whitelist, so it cannot be flipped from the UI."""
 
+    soc_ai_demo_peer_check: bool = True
+    """Log the first 5 different pairs of socket peer and ``X-Forwarded-For`` after
+    each start of the demo. The lines hold visitor addresses, so set false when the
+    check of the proxy ranges is over. Only the demo reads the value. A set
+    ``PROXY_TRUSTED_IPS`` also stops the lines. Env-only."""
+
     # Secure default: require a login/token for the API. The admin console and
     # cross-origin API clients both authenticate; only flip this off for an
     # isolated, trusted-network demo where you understand the exposure.
@@ -1032,6 +1082,15 @@ class Settings(BaseSettings):
     reclaim the capacity without a restart. Editable live in the config console;
     turning it off does not delete stored threads."""
 
+    chat_actions_enabled: bool = True
+    """Kill switch for the chat actions: the proposal cards of the five chats.
+
+    ON by default. With the switch on, a chat turn of an operator with a
+    session can propose a change, and the operator presses the card to make
+    it. The chat itself writes nothing. OFF removes the two proposal tools
+    from every chat turn, and the confirm route of a card answers 409. The
+    read tools of the chat stay. Editable live in the config console."""
+
     backtest_max_sample: int = 50
     """Hard ceiling on how many already-dispositioned alerts a single Backtest
     run will replay through the agent. Each sampled alert is a FULL LLM
@@ -1329,7 +1388,9 @@ class Settings(BaseSettings):
     """Age (minutes) past which a still-``running`` investigation is considered
     stale and marked ``error`` by the periodic reaper. Generous so a legitimately
     in-flight hunt is never killed; on startup ALL ``running`` rows are reaped
-    regardless of age (their background tasks died with the previous process)."""
+    regardless of age (their background tasks died with the previous process).
+    When ``investigation_run_timeout_s`` is longer, the reaper waits for that
+    limit plus 5 minutes (``soc_ai.main.investigation_reap_minutes``)."""
 
     investigation_reaper_interval_minutes: int = 10
     """How often the background reaper sweeps for stale ``running`` rows. Set the
@@ -1358,9 +1419,9 @@ class Settings(BaseSettings):
         "tor",
         "internal_seed",
     ]
-    """Which BlocklistDB sources to load at startup. Spamhaus DROP/EDROP is
-    OFF by default — it requires a commercial license for paid deployments
-    and the operator must explicitly opt in via this list AND set
+    """Which BlocklistDB sources to load at startup and at each reload.
+    Spamhaus DROP/EDROP is OFF by default — it requires a commercial license for paid
+    deployments and the operator must explicitly opt in via this list AND set
     `spamhaus_license_acknowledged=True`."""
 
     spamhaus_license_acknowledged: bool = False
@@ -1598,7 +1659,9 @@ class Settings(BaseSettings):
     whose content no longer matches its own hash. This is the only alarm here
     that can mean someone edited the record of a decision, so it is sent at
     critical severity. Inert unless ``notify_enabled`` is on; the bell in the
-    app carries it either way."""
+    app carries it either way. The same toggle covers a sustained series of
+    failed audit writes (see ``soc_ai.main._watch_audit_writes``): a trail
+    that takes no record fails as surely as a trail that does not verify."""
     notify_on_tls_expiry: bool = True
     """Notify when the certificate soc-ai serves with enters the 30, 14 or 7 day
     band before expiry, or expires. Inert unless ``notify_enabled`` is on. The
@@ -2108,7 +2171,14 @@ class Settings(BaseSettings):
             if not v:
                 return []
             if v.startswith("["):
-                return v  # let pydantic parse as JSON
+                # NoDecode turns off the JSON step of pydantic-settings, so the
+                # list is read here. The text itself is no list for pydantic.
+                try:
+                    return json.loads(v)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        "A value that starts with '[' must be a JSON list of quoted strings"
+                    ) from exc
             return [item.strip() for item in v.split(",") if item.strip()]
         return v
 

@@ -96,8 +96,8 @@ export function alertsWindowParams(range: string, custom: CustomRange | null, hi
 
 /** The Alerts list that a verdict count opens: the same verdict, the same
  *  window, acknowledged groups shown. */
-export function verdictDestination(v: Verdict, range: string, custom: CustomRange | null): string {
-  const p = alertsWindowParams(range, custom);
+export function verdictDestination(v: Verdict, range: string, custom: CustomRange | null, hideAcked = false): string {
+  const p = alertsWindowParams(range, custom, hideAcked);
   p.set('verdict', v);
   return `/alerts?${p}`;
 }
@@ -108,7 +108,8 @@ export function severityDestination(sev: string, range: string, custom: CustomRa
   return `/alerts?${p}`;
 }
 
-/** The Alerts list of a window, acknowledged groups shown. */
-export function alertEventsDestination(range: string, custom: CustomRange | null): string {
-  return `/alerts?${alertsWindowParams(range, custom)}`;
+/** The Alerts list of a window, acknowledged groups shown unless
+ *  `hideAcked` is true. */
+export function alertEventsDestination(range: string, custom: CustomRange | null, hideAcked = false): string {
+  return `/alerts?${alertsWindowParams(range, custom, hideAcked)}`;
 }

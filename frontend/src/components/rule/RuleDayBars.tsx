@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { RuleDecisionDay } from '../../lib/api';
 import { TRUE_POSITIVE_DAY_WORDS, dayWords, fillDays } from '../../lib/ruleDecision';
+import { EVIDENCE_CHECKED, EVIDENCE_WEAK } from '../../lib/tooltips';
 import { useElementWidth } from '../../lib/useElementWidth';
 import { HoverTip } from '../campaign/HoverTip';
 import { Panel, PanelHeader } from '../Panel';
@@ -204,11 +205,12 @@ export function RuleDayBars({
           </HoverTip>
         )}
         <div data-testid="rule-day-legend" className="mt-1.5 flex flex-wrap gap-4 font-mono text-micro text-dim">
-          <span className="flex items-center gap-1.5">
+          {/* Each group states its meaning on a hover (review F3). */}
+          <span data-testid="rule-day-legend-confident" className="flex items-center gap-1.5" title={EVIDENCE_CHECKED}>
             <span className="h-[9px] w-[9px] rounded-none" style={{ background: CONFIDENT_COLOR, opacity: 0.8 }} />
             Checked evidence {confident.toLocaleString()}
           </span>
-          <span className="flex items-center gap-1.5">
+          <span data-testid="rule-day-legend-weak" className="flex items-center gap-1.5" title={EVIDENCE_WEAK}>
             <span className="h-[9px] w-[9px] rounded-none" style={{ background: WEAK_COLOR }} />
             Weak evidence {weak.toLocaleString()}
           </span>

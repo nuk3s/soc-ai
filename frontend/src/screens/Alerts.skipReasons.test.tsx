@@ -39,7 +39,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 }));
 
 import { type AutoTriageStatus, startAutoTriage } from '../lib/api';
-import { Alerts } from './Alerts';
+import { Alerts, bulkInvestigateSummary } from './Alerts';
 
 /** A batch that has already wrapped up, so the click resolves straight to the
  *  completion toast without needing the 2 s status poll. */
@@ -83,7 +83,7 @@ describe('auto-triage skip-reason labels', () => {
     vi.mocked(startAutoTriage).mockResolvedValue(finished({ already_triaged: 2, no_ip: 1 }));
     await sweep();
 
-    await screen.findByText('Last 24 hours: 2 investigated · 3 skipped (2 already triaged, 1 no ip)');
+    await screen.findByText('The sweep of the last 24 hours investigated 2 alerts and skipped 3. 2 are already triaged. 1 has the reason "no ip".');
     expect(screen.queryByText(/no source\/dest IP/)).toBeNull();
   });
 
@@ -91,7 +91,7 @@ describe('auto-triage skip-reason labels', () => {
     vi.mocked(startAutoTriage).mockResolvedValue(finished({ some_new_reason: 3 }));
     await sweep();
 
-    await screen.findByText('Last 24 hours: 2 investigated · 3 skipped (3 some new reason)');
+    await screen.findByText('The sweep of the last 24 hours investigated 2 alerts and skipped 3. 3 have the reason "some new reason".');
   });
 
   // "not_found" carried a hand-written label whose text the humanizing fallback
@@ -101,14 +101,14 @@ describe('auto-triage skip-reason labels', () => {
     vi.mocked(startAutoTriage).mockResolvedValue(finished({ not_found: 3 }));
     await sweep();
 
-    await screen.findByText('Last 24 hours: 2 investigated · 3 skipped (3 not found)');
+    await screen.findByText('The sweep of the last 24 hours investigated 2 alerts and skipped 3. 3 have the reason "not found".');
   });
 
   it('names the retry reasons in the Bulk Investigate summary', async () => {
     vi.mocked(startAutoTriage).mockResolvedValue(finished({ retry_wait: 1 }));
     await sweep();
 
-    await screen.findByText('Last 24 hours: 2 investigated · 1 skipped (1 waiting to retry)');
+    await screen.findByText('The sweep of the last 24 hours investigated 2 alerts and skipped 1. 1 waits to retry.');
     expect(screen.queryByText(/retry wait/)).toBeNull();
   });
 
@@ -116,8 +116,23 @@ describe('auto-triage skip-reason labels', () => {
     vi.mocked(startAutoTriage).mockResolvedValue(finished({ retry_limit: 2 }));
     await sweep();
 
-    await screen.findByText('Last 24 hours: 2 investigated · 2 skipped (2 at the retry limit)');
+    await screen.findByText('The sweep of the last 24 hours investigated 2 alerts and skipped 2. 2 are at the retry limit.');
     expect(screen.queryByText(/retry limit reached/)).toBeNull();
+  });
+
+  // Walk 2026-12-12, state D: the toast said "2 covered by a prior verdict"
+  // and nothing of the 10 alerts that waited for automatic acknowledge.
+  it('names the alerts that wait for automatic acknowledge', async () => {
+    vi.mocked(startAutoTriage).mockResolvedValue({
+      ...finished({ inherited: 2 }),
+      inherited_refused: { ack_paused: 10 },
+      ack_paused_since: new Date(Date.now() - 600_000).toISOString(),
+    });
+    await sweep();
+
+    await screen.findByText(
+      'The sweep of the last 24 hours investigated 2 alerts and skipped 2. A prior verdict covers 2. 10 alerts wait for automatic acknowledge.',
+    );
   });
 
   it('still spells out the reasons the planner does emit', async () => {
@@ -127,7 +142,75 @@ describe('auto-triage skip-reason labels', () => {
     await sweep();
 
     await screen.findByText(
-      'Last 24 hours: 2 investigated · 4 skipped (2 already triaged, 1 in progress, 1 covered by a prior verdict)',
+      'The sweep of the last 24 hours investigated 2 alerts and skipped 4. 2 are already triaged. 1 is in progress. A prior verdict covers 1.',
+    );
+  });
+});
+
+// Review 2026-12-12, round 3: the toast read "Last 24 hours: 0 investigated ·
+// 6 skipped (3 already triaged, 2 covered by a prior verdict, 1 waiting to
+// retry) · 10 alerts wait for automatic acknowledge", with a parenthetical
+// aside and no full stop. It now states each fact as a sentence.
+describe('the summary of a Bulk Investigate batch', () => {
+  const status = (o: Partial<AutoTriageStatus>): AutoTriageStatus => ({
+    ...finished({}),
+    hunted: 0,
+    skipped: 0,
+    ...o,
+  });
+
+  it('states the counts, the skip reasons and the waiting alerts as sentences', () => {
+    expect(
+      bulkInvestigateSummary(
+        status({
+          skipped: 6,
+          skipped_reasons: { already_triaged: 3, inherited: 2, retry_wait: 1 },
+          inherited_refused: { ack_paused: 10 },
+          ack_paused_since: new Date(Date.now() - 600_000).toISOString(),
+        }),
+        true,
+      ),
+    ).toBe(
+      'The sweep of the last 24 hours investigated 0 alerts and skipped 6. 3 are already triaged. ' +
+        'A prior verdict covers 2. 1 waits to retry. 10 alerts wait for automatic acknowledge.',
+    );
+  });
+
+  it('states what the plan of the sweep left out (review 3, Q11)', () => {
+    expect(
+      bulkInvestigateSummary(status({ hunted: 20, events_not_read: 40, pairs_over_cap: 5 }), true),
+    ).toBe(
+      'The sweep of the last 24 hours investigated 20 alerts. ' +
+        'The plan did not read 40 alerts of these rules. It reads the newest 20 alerts of each rule. ' +
+        'The cap of one sweep left out 5 alert pairs. The next sweep can take them.',
+    );
+  });
+
+  it('names soc-ai as the subject of a selection, and states a failure', () => {
+    expect(
+      bulkInvestigateSummary(
+        status({ hunted: 1, skipped: 1, failed: 2, skipped_reasons: { already_triaged: 1, retry_limit: 0 } }),
+        false,
+      ),
+    ).toBe('soc-ai investigated 1 alert and skipped 1. 1 is already triaged. The investigation of 2 alerts failed.');
+  });
+
+  it('holds no aside, no middle dot and ends with a full stop', () => {
+    const text = bulkInvestigateSummary(
+      status({ hunted: 3, skipped: 4, skipped_reasons: { running: 2, retry_limit: 1, not_found: 1 } }),
+      true,
+    );
+    expect(text).not.toMatch(/[()·]/);
+    expect(text.endsWith('.')).toBe(true);
+    expect(text).toBe(
+      'The sweep of the last 24 hours investigated 3 alerts and skipped 4. 2 are in progress. ' +
+        '1 is at the retry limit. 1 has the reason "not found".',
+    );
+  });
+
+  it('NEGATIVE CONTROL: a batch with no skip states only what it investigated', () => {
+    expect(bulkInvestigateSummary(status({ hunted: 5 }), true)).toBe(
+      'The sweep of the last 24 hours investigated 5 alerts.',
     );
   });
 });
