@@ -1,17 +1,14 @@
 name: demo deploy
 
-# Deploys the hosted read-only demo defined in render.yaml (Render free web
+# Deploys the hosted public demo defined in render.yaml (Render free web
 # service; see render.yaml for why not Fly — Fly.io no longer has a free tier
 # for new organizations, and Render is the spec's named fallback).
 #
-# OWNER-TRIGGERED ONLY (workflow_dispatch): the Render service does not exist
-# yet, so a tag-coupled trigger would fail red on every release. Once the
-# Blueprint is created and the RENDER_DEPLOY_HOOK_URL secret is set, flip the
-# trigger to
-#   on:
-#     push:
-#       tags: ["v*"]
-# if release-coupled demo refreshes are wanted.
+# OWNER-TRIGGERED ONLY (workflow_dispatch). No push and no tag starts this
+# workflow. Render can also sync a changed render.yaml: see the header of that
+# file. SOC_AI_DEMO_COPIES in
+# render.yaml selects the replay demo (0) or the demo in which each visitor has a
+# private copy. No copy survives a restart, and a deploy is a restart.
 #
 # Gate: the demo fixture leak tests run before any deploy — a committed
 # soc_ai/demo/fixtures.json carrying a lab identifier fails the run; an

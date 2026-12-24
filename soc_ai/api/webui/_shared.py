@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from soc_ai.api.security import require_api_auth, require_csrf_safe
-from soc_ai.demo.guard import is_demo
+from soc_ai.demo.guard import DEMO_ADMIN_OFF_HINT, interactive, is_demo
 from soc_ai.webui import alerts_query as aq
 from soc_ai.webui.deps import current_user
 
@@ -140,7 +140,11 @@ async def require_admin_api(request: Request) -> None:
             status_code=403,
             detail={
                 "reason": "demo_mode",
-                "hint": "The demo is read-only. The admin config is off.",
+                "hint": (
+                    DEMO_ADMIN_OFF_HINT
+                    if interactive(settings)
+                    else "The demo is read-only. The admin config is off."
+                ),
             },
         )
     if not settings.api_auth_required:

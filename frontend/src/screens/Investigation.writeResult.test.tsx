@@ -40,6 +40,8 @@ vi.mock('../components/ActionCard', async (importOriginal) => {
   };
 });
 
+import { NO_COPY, setDemoCopy } from '../lib/demoCopy';
+import { DEMO_CASE_NOTE } from '../lib/demoWords';
 import { ACTION_READ_MS, Investigation } from './Investigation';
 
 const CASE = { id: 'AbCdEfGhIjKlMnOpQrSt', url: 'https://so.example.test/#/case/AbCdEfGhIjKlMnOpQrSt' };
@@ -108,6 +110,7 @@ beforeEach(() => {
   vi.useFakeTimers();
 });
 afterEach(() => {
+  setDemoCopy(NO_COPY);
   vi.useRealTimers();
 });
 
@@ -209,5 +212,32 @@ describe('the result of a case write on the open page', () => {
     await tick(ACTION_READ_MS * 4);
     expect(server.reads).toBe(0);
     expect(executeAction).not.toHaveBeenCalled();
+  });
+});
+
+describe('the sample case of the demo with private copies', () => {
+  const escalate = async (record: RecommendedAction) => {
+    executeAction.mockImplementation(async () => {
+      server.actions = [record];
+      return { status: 'executed', title: open.title, detail: DETAIL };
+    });
+    render(<Page />);
+    press();
+    await tick(1);
+  };
+
+  it.each([
+    ['the answer of the press', open],
+    ['the stored record', stored],
+  ])('has its note after an Escalate, beside %s', async (_name, record) => {
+    setDemoCopy({ mode: 'open', copy: 'active', endsAt: null });
+    await escalate(record);
+    expect(card()).toHaveTextContent(DEMO_CASE_NOTE);
+  });
+
+  it('NEGATIVE CONTROL: a real deployment has no such note', async () => {
+    await escalate(open);
+    expect(card()).toHaveTextContent('soc-ai created case');
+    expect(card()).not.toHaveTextContent('sample case');
   });
 });

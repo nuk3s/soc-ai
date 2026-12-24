@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { markHandled, undoHandled, type HandledResult } from '../lib/api';
-import { demoBlocked, useDemo } from '../lib/demo';
+import { actionsClosed, useDemo } from '../lib/demo';
 import type { RecommendedAction } from '../lib/types';
 import { PUT_BACK_ACTION, PUT_BACK_FAILED, PUT_BACK_TITLE } from './CloseNoVerdict';
 import { Button } from './ui/Button';
@@ -88,7 +88,7 @@ export function MarkHandled({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const press = () => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setError(blocked);
       return;
@@ -137,7 +137,7 @@ export function UndoHandled({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const press = () => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setError(blocked);
       return;
@@ -188,7 +188,7 @@ export function HandledReceipt({
 }) {
   const demo = useDemo();
   const putBack = () => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) return Promise.reject(new Error(blocked));
     const shown = guard();
     return undoHandled(invId).then(

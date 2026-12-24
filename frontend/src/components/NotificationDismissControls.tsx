@@ -14,7 +14,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { ApiError, emitNeedsYouChanged, markAllShadowHitsRead } from '../lib/api';
-import { DEMO_ACTION_NOTE, DemoRefusal, demoRefusal } from '../lib/demo';
+import { DemoRefusal, actionsClosed, demoRefusal } from '../lib/demo';
 import { reviewCount, type NeedsYouState } from '../lib/needsYou';
 import {
   dismissAllInWindow,
@@ -87,7 +87,7 @@ export function NotificationDismissControls({
       return;
     }
     setPreviewState('loading');
-    previewWindowDismiss(win)
+    previewWindowDismiss(win, true)
       .then((answer) => {
         if (n !== asked.current) return;
         setFrozen(answer);
@@ -143,8 +143,9 @@ export function NotificationDismissControls({
     } catch (e) {
       // A token that ended or a count that changed: read the window again.
       if (e instanceof ApiError && [409, 410].includes(e.status)) setAgain((k) => k + 1);
-      // The demo role sends no preview, so this refusal has no hint of the API.
-      if (demoRefusal(e)) setDemoNote(DEMO_ACTION_NOTE);
+      // The read-only demo sends no preview, so its refusal has no hint of the API.
+      const refused = demoRefusal(e);
+      if (refused) setDemoNote(actionsClosed(true) ?? refused);
       else setError(errorText(e));
     } finally {
       setBusy(null);

@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../lib/api';
 import type { BulkPlan, BulkPress, BulkPreview } from '../lib/bulkApi';
 import { ToastProvider } from '../lib/toast';
-import { BulkBar } from './BulkBar';
+import { NO_COPY, setDemoCopy } from '../lib/demoCopy';
+import { BulkBar, PREVIEW_DEBOUNCE_MS } from './BulkBar';
 
 const api = vi.hoisted(() => ({
   previewBulk: vi.fn(),
@@ -320,5 +321,34 @@ describe('BulkBar', () => {
       await vi.advanceTimersByTimeAsync(300);
     });
     expect(api.previewBulk).toHaveBeenCalledTimes(1);
+  });
+});
+
+// The demo with private copies: a preview makes the copy of a visitor, so a bar
+// that is on the page at its load asks after a press only.
+describe('the bar of a page load in the demo with private copies', () => {
+  beforeEach(() => api.previewBulk.mockResolvedValue(preview([plan('acknowledge', 1)])));
+  afterEach(() => setDemoCopy(NO_COPY));
+  const banner = () =>
+    render(
+      <ToastProvider>
+        <BulkBar scope="needs_you" targets={[]} allMatching={{ types: ['rule'] }} matchingTotal={1} verbs={['acknowledge']} />
+      </ToastProvider>,
+    );
+
+  it('sends no preview before the press on Count the alerts', async () => {
+    setDemoCopy({ mode: 'open', copy: 'none', endsAt: null });
+    banner();
+    await new Promise((done) => setTimeout(done, PREVIEW_DEBOUNCE_MS + 100));
+    expect(api.previewBulk).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('bulk-count'));
+    await waitFor(() => expect(api.previewBulk).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('bulk-count')).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: sends it at once in a real deployment', async () => {
+    banner();
+    await waitFor(() => expect(api.previewBulk).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('bulk-count')).toBeNull();
   });
 });

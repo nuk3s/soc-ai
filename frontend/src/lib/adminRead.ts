@@ -1,4 +1,6 @@
 import { ApiError, getMe } from './api';
+import { DEMO_CLOSED_NOTE } from './demo';
+import { demoCopy } from './demoCopy';
 import type { Me } from './types';
 
 /** The role of the visitor of the public demo. The demo /me reports it. */
@@ -27,24 +29,36 @@ export async function adminRead<T>(read: () => Promise<T>): Promise<T> {
   const me = await knownMe();
   if (me && me.role !== 'admin') {
     throw me.role === DEMO_ROLE
-      ? new ApiError('The demo is read-only. The admin config is off.', 403, 'demo_mode')
+      ? new ApiError(
+          demoCopy().mode === 'closed'
+            ? 'The demo is read-only. The admin config is off.'
+            : 'The demo does not show the admin settings.',
+          403,
+          'demo_mode',
+        )
       : new ApiError('Only an admin can read this.', 403, 'admin_required');
   }
   return read();
 }
 
 /**
- * A POST that the demo refuses, sent only for a role other than `demo`.
+ * A bulk preview, sent only where the demo takes it.
  *
  * A bulk preview is a POST, and the demo refuses each POST outside its allow
  * list with 403 `demo_mode`. Needs you and the bell sent one on each load
  * (cloud review 1, D2). For the demo role this rejects with the same error,
  * and it sends no request.
+ *
+ * The demo with private copies takes a preview, and a preview makes a copy. So
+ * it takes the preview of a press or a selection, and not the one of a page
+ * load (`onLoad`): a visitor who only reads gets no copy.
  */
-export async function sendUnlessDemo<T>(send: () => Promise<T>): Promise<T> {
+export async function sendUnlessDemo<T>(send: () => Promise<T>, onLoad = false): Promise<T> {
   const me = await knownMe();
-  if (me?.role === DEMO_ROLE) {
-    throw new ApiError('The demo is read-only.', 403, 'demo_mode');
+  if (me?.role === DEMO_ROLE && (onLoad || demoCopy().mode === 'closed')) {
+    throw demoCopy().mode === 'closed'
+      ? new ApiError('The demo is read-only.', 403, 'demo_mode')
+      : new ApiError(DEMO_CLOSED_NOTE, 403, 'demo_mode');
   }
   return send();
 }

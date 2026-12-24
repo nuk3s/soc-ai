@@ -91,9 +91,11 @@ export const WELCOME_TOUR: Tour = {
 // IntroCard.tsx shows it on the first visit, in place of the automatic tours
 // (review 2, finding 6, G1). The welcome tour names the controls. The card states what
 // soc-ai does and what the model may do. Four sentences at most: the three
-// below, and the demo sentence in the demo only. The demo blocks each write,
-// so the demo sentence says that the actions are off. The card has one button:
-// `example` in the demo, `close` outside it.
+// below, and the demo sentence in the demo only. The demo that blocks each
+// write says that the actions are off (`demo`). The demo that gives each
+// visitor a private copy says so (`demoCopies`). A page that does not know the
+// form of the demo yet states the data only (`demoSample`). The card has one
+// button: `example` in the demo, `close` outside it.
 
 export const INTRO_CARD_TEXT = {
   title: 'About soc-ai',
@@ -103,6 +105,8 @@ export const INTRO_CARD_TEXT = {
     'You approve its actions, except for a few automatic writes.',
   ],
   demo: 'This is sample data, and actions are off.',
+  demoSample: 'This is sample data.',
+  demoCopies: 'This is sample data, and your actions change only your own copy.',
   example: 'See an example attack',
   close: 'Close',
 } as const;

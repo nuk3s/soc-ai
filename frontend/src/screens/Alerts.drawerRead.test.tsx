@@ -221,3 +221,42 @@ describe('the drawer after Next', () => {
     expect(within(drawer()).queryByText(/Could not load/)).toBeNull();
   });
 });
+
+describe('the drawer of an investigation in progress', () => {
+  it('sends the next read 2.5 s after the last answer, also with a slow server', async () => {
+    const running = report('inv-1', { status: 'investigating' });
+    const land: Array<(v: Inv) => void> = [];
+    const read = vi.mocked(getInvestigation);
+    read.mockImplementation(() => new Promise<Inv>((resolve) => { land.push(resolve); }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mount();
+    await waitFor(() => expect(land).toHaveLength(1));
+    await act(async () => land[0](running));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_600); });
+    expect(land).toHaveLength(2);
+    // The second answer takes 10 s. No other read starts, and the answer counts.
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(land).toHaveLength(2);
+    await act(async () => land[1](A));
+    await waitFor(() => expect(within(drawer()).getByText(A.rationale)).toBeInTheDocument());
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(land).toHaveLength(2);
+  });
+
+  it('goes on after a read that failed', async () => {
+    const running = report('inv-1', { status: 'investigating' });
+    let reads = 0;
+    vi.mocked(getInvestigation).mockImplementation(() =>
+      ++reads === 2 ? Promise.reject(new ApiError('Busy.', 429)) : Promise.resolve(reads === 1 ? running : A),
+    );
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mount();
+    await waitFor(() => expect(reads).toBe(1));
+    // The clock also moves on its own here, so a slow machine can be ahead.
+    for (let step = 0; step < 20 && reads < 3; step += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    }
+    expect(reads).toBe(3);
+    await waitFor(() => expect(within(drawer()).getByText(A.rationale)).toBeInTheDocument());
+  });
+});

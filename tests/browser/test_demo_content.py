@@ -361,8 +361,8 @@ def test_host_page_agrees_with_its_entity_page(page: Page, demo_mode_stack: dict
 
 def test_entity_pages_for_an_address_and_a_user(page: Page, demo_mode_stack: dict) -> None:
     base = demo_mode_stack["base_url"]
-    _open(page, base, "/entity/162.243.103.246")
-    _see(page, "162.243.103.246")
+    _open(page, base, "/entity/203.0.113.246")
+    _see(page, "203.0.113.246")
     _in_dom(page, re.compile(r"[1-9] investigations?"))
     _open(page, base, "/entity/it-admin-07")
     _see(page, "it-admin-07 is a user account.")
@@ -847,11 +847,11 @@ def test_state_hunt_lines_on_a_campaign(page: Page, demo_mode_stack: dict) -> No
     assert "--danger" not in (fp_mark.get_attribute("style") or "")
 
 
-def test_a_hunt_page_names_a_recorded_hunt(page: Page, demo_mode_stack: dict) -> None:
+def test_a_hunt_page_names_a_sample_hunt(page: Page, demo_mode_stack: dict) -> None:
     from scripts.demo import story_states as ss
 
     _open(page, demo_mode_stack["base_url"], f"/hunts/{ss.H_CAMPAIGN_TP}")
-    expect(page.get_by_text("recorded hunt", exact=True).first).to_be_visible(timeout=_WAIT_MS)
+    expect(page.get_by_text("sample hunt", exact=True).first).to_be_visible(timeout=_WAIT_MS)
     expect(page.get_by_text("recorded investigation", exact=True)).to_have_count(0)
 
 

@@ -35,7 +35,7 @@ from soc_ai.agent.context import InvestigationContext
 from soc_ai.agent.orchestrator import dossier_hosts_for_alert
 from soc_ai.agent.proposal_validation import Proposal, validate_proposal
 from soc_ai.api.deps import ctx_from_state
-from soc_ai.demo.chat import canned_reply
+from soc_ai.demo.chat import page_reply
 from soc_ai.demo.guard import is_demo
 from soc_ai.dossier.prompt import host_dossier_prompt_block
 from soc_ai.so_client.models import SoAlert
@@ -103,7 +103,14 @@ def get_manager(state: Any) -> ChatManager:
     return getattr(state, _STATE_ATTR)  # type: ignore[no-any-return]
 
 
-def demo_reply(state: Any, inv_id: str, question: str = "") -> str:
+def demo_reply(
+    state: Any,
+    inv_id: str,
+    question: str = "",
+    *,
+    verdict: str | None = None,
+    report: dict[str, Any] | None = None,
+) -> str:
     """The demo's scripted answer for this investigation's chat.
 
     Public because the ROUTE serves it: on the public demo
@@ -117,8 +124,11 @@ def demo_reply(state: Any, inv_id: str, question: str = "") -> str:
     what the investigation chat says, so there is ONE answer per surface instead
     of two that can drift. The import runs route → manager; the reverse would be
     a cycle.
+
+    The interactive demo has no recording for a new investigation of a visitor. It
+    answers the suggested questions from *verdict* and *report*, the stored ones.
     """
-    return canned_reply(getattr(state, "demo_fixtures", None), "investigation", inv_id, question)
+    return page_reply(state, "investigation", inv_id, question, verdict=verdict, report=report)
 
 
 async def _run_turn(

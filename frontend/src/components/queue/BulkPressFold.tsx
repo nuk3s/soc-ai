@@ -12,7 +12,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ApiError, emitNeedsYouChanged, onNeedsYouChanged } from '../../lib/api';
 import { getBulkPress, listBulkPresses, undoBulkPress, type BulkPress } from '../../lib/bulkApi';
 import { bulkResultLine, bulkTone } from '../../lib/bulkWords';
-import { demoBlocked, useDemo } from '../../lib/demo';
+import { actionsClosed, useDemo } from '../../lib/demo';
 import { utcStamp } from '../../lib/timeRange';
 import { useToast } from '../../lib/toast';
 import { useAsync } from '../../lib/useAsync';
@@ -68,7 +68,7 @@ export function BulkPressFold({ onDone }: { onDone?: (press: BulkPress) => void 
   if (rows.length === 0) return null;
 
   async function undo(press: BulkPress) {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setError({ id: press.press_id, text: blocked });
       return;

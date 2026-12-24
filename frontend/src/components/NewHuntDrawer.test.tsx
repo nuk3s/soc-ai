@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
+  getHunts: vi.fn(() => Promise.resolve([])),
   getHuntTemplates: vi.fn(),
   getHuntComposer: vi.fn(),
   startHuntConsole: vi.fn(),
@@ -19,6 +20,8 @@ import {
   startHuntConsole,
   type HuntTemplate,
 } from '../lib/api';
+import { DemoProvider } from '../lib/demo';
+import { NO_COPY, setDemoCopy } from '../lib/demoCopy';
 import { ShellProvider } from '../shell/ShellContext';
 import { NewHuntDrawer, notApplicableReason, runTimeLine } from './NewHuntDrawer';
 
@@ -39,15 +42,17 @@ const TEMPLATE: HuntTemplate = {
 
 const onClose = vi.fn();
 
-const mount = () =>
+const mount = (demo = false) =>
   render(
     <MemoryRouter initialEntries={['/hunts']}>
-      <ShellProvider>
-        <Routes>
-          <Route path="/hunts" element={<NewHuntDrawer onClose={onClose} />} />
-          <Route path="/hunts/:id" element={<div>HUNT DETAIL</div>} />
-        </Routes>
-      </ShellProvider>
+      <DemoProvider demo={demo}>
+        <ShellProvider>
+          <Routes>
+            <Route path="/hunts" element={<NewHuntDrawer onClose={onClose} />} />
+            <Route path="/hunts/:id" element={<div>HUNT DETAIL</div>} />
+          </Routes>
+        </ShellProvider>
+      </DemoProvider>
     </MemoryRouter>,
   );
 
@@ -158,6 +163,26 @@ describe('NewHuntDrawer', () => {
     expect(
       screen.getByText('The hunt starts at once. It appears in the hunt list as Running.'),
     ).toBeTruthy();
+  });
+
+  // The button opens a sample hunt in the replay demo, and no hunt starts.
+  it('states what the button does in the replay demo', async () => {
+    mount(true);
+    expect(await screen.findByRole('button', { name: 'Start hunt' })).toBeTruthy();
+    expect(screen.getByText('The demo starts no new hunt. This button opens a sample hunt.')).toBeTruthy();
+    expect(screen.queryByText(/The hunt starts at once/)).toBeNull();
+  });
+
+  it('has no start button and no words about a start in the demo with private copies', async () => {
+    setDemoCopy({ ...NO_COPY, mode: 'open' });
+    try {
+      mount(true);
+      expect(await screen.findByText(/The demo has a sample hunt for each question below\./)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Start hunt' })).toBeNull();
+      expect(screen.queryByText(/The hunt starts at once|This button opens/)).toBeNull();
+    } finally {
+      setDemoCopy(NO_COPY);
+    }
   });
 
   it('will not start a hunt with an empty objective', async () => {

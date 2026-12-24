@@ -36,6 +36,8 @@ import {
 import { useChatReadiness } from '../lib/chatReadiness';
 import { type ChatActionRef, actionRefs, emitChatActionDone } from '../lib/chatActions';
 import type { ChatMessage, Investigation } from '../lib/types';
+import { demoRefusal, useDemo } from '../lib/demo';
+import { useDemoCopy } from '../lib/demoCopy';
 import { useChatThread } from '../lib/useChatThread';
 import { useToast } from '../lib/toast';
 import { useOptionalShell } from '../shell/ShellContext';
@@ -68,6 +70,18 @@ import { PressError } from './PressError';
 // the Alerts drawer opens it from its own header, because the drawer covers
 // the top bar.
 // ---------------------------------------------------------------------------
+
+/** How a recorded answer of the demo starts (scripts/demo/demo_answers.py). */
+const RECORDED_ANSWER = 'Recorded sample answer.';
+
+/** Under a recorded answer, in the demo with private copies, once the visitor
+ *  has a copy. The answer cannot know what the visitor changed. */
+export const DEMO_ANSWER_OLDER = 'This answer describes the sample data before your change.';
+
+/** The questions and answers of this page visit, by scope. The server of the demo
+ *  stores no thread and answers with the last exchange only. A test empties it,
+ *  because all tests of a file share one page visit. */
+export const demoThreads = new Map<string, ChatMessage[]>();
 
 /** The width of the panel on every page. */
 export const ASK_PANEL_WIDTH = 'w-[440px]';
@@ -351,12 +365,15 @@ function ScopedChat({
   const verdict = reg?.verdict;
   const adapter = adapterFor(scope, verdict);
   const key = scopeKey(scope);
+  const { mode, copy } = useDemoCopy();
+  const demo = useDemo();
   const chat = useChatThread({
     subject: key,
     // The scope's id rides in the adapter. The key is the hook's identity.
     fetchThread: () => adapter.fetch(),
     sendMessage: (_subject, text) => adapter.send(text),
     seed: reg?.hooks.current?.seed,
+    keep: demo ? demoThreads : undefined,
   });
   const launch = useHuntLaunch();
   const [clearError, setClearError] = useState<string | null>(null);
@@ -387,7 +404,7 @@ function ScopedChat({
       // The DELETE returns the emptied thread, but the hook owns the thread
       // state and exposes only a re-read.
       .then(() => chat.refresh())
-      .catch(() => setClearError('Could not clear the conversation. Try again.'));
+      .catch((e: unknown) => setClearError(demoRefusal(e) ?? 'Could not clear the conversation. Try again.'));
   };
 
   const count = chat.messages.length;
@@ -525,6 +542,15 @@ function ScopedChat({
         stateNote={chat.notice ?? readiness.note}
         renderSpecial={renderSpecial}
       />
+      {(demo || mode === 'open') && count > 0 && !chat.pending && (
+        <div data-testid="demo-chat-foot" className="flex flex-none flex-col gap-2 px-4 pb-3 text-meta text-dim">
+          {copy === 'active' && chat.messages[count - 1].text?.startsWith(RECORDED_ANSWER) && (
+            <p data-testid="demo-chat-older">{DEMO_ANSWER_OLDER}</p>
+          )}
+          {/* Only these questions have an answer in the demo. */}
+          <StarterChips questions={adapter.starters} onAsk={ask} disabledReason={blocked} />
+        </div>
+      )}
       {clearError && (
         <PressError text={clearError} className="flex-none px-4 pb-2 text-right text-micro text-danger" />
       )}

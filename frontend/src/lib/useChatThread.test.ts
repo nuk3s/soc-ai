@@ -343,3 +343,47 @@ describe('a send that the server refuses (dogfood 2026-12-15)', () => {
     expect(result.current.notice).toBeNull();
   });
 });
+
+// A demo_overload is a 503, and the panel said that the server did not answer
+// (final check of the demo, m1).
+describe('a refusal of the demo', () => {
+  const HINT = 'The demo has too many requests now. Try again in one minute.';
+  const refuse = async (reason: string | undefined, status = 503) => {
+    const { ApiError } = await import('./api');
+    return new ApiError(HINT, status, reason);
+  };
+
+  it.each([
+    ['demo_overload', 503],
+    ['demo_overload', 408],
+    ['demo_rate', 429],
+    ['demo_busy', 429],
+  ])('%s with status %i shows its hint and gives the question back', async (reason, status) => {
+    const { result } = mount();
+    await flush();
+    sendMessage.mockRejectedValueOnce(await refuse(reason, status));
+    act(() => result.current.send('What is my noisiest rule?'));
+    await flush();
+    expect(result.current.notice).toBe(HINT);
+    expect(result.current.draft).toBe('What is my noisiest rule?');
+    expect(texts(result.current)).toEqual([]);
+  });
+
+  it('NEGATIVE CONTROL: another 503 keeps the network text', async () => {
+    const { result } = mount();
+    await flush();
+    sendMessage.mockRejectedValueOnce(await refuse(undefined));
+    act(() => result.current.send('q'));
+    await flush();
+    expect(result.current.notice).toBeNull();
+    expect(texts(result.current)).toEqual(['q', NET_ERR]);
+  });
+
+  it('of the poll shows its hint after the last try', async () => {
+    fetchThread.mockResolvedValueOnce(busy()).mockRejectedValue(await refuse('demo_overload'));
+    const { result } = mount();
+    await flush();
+    await tick(POLL_MS * 3);
+    expect(texts(result.current)).toEqual([HINT]);
+  });
+});

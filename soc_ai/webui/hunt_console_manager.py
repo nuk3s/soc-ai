@@ -25,7 +25,7 @@ from soc_ai.agent.egress_guard import report_host_identifiers
 from soc_ai.api.deps import ctx_from_state
 from soc_ai.api.hunt_runner import hunt_recorded_run
 from soc_ai.api.runner import CancelToken
-from soc_ai.demo.chat import canned_reply
+from soc_ai.demo.chat import page_reply
 from soc_ai.demo.guard import is_demo
 from soc_ai.dossier.prompt import host_dossier_prompt_block, internal_ips_in_text
 from soc_ai.store import hunts as hunt_svc
@@ -442,7 +442,7 @@ def demo_chat_reply(state: Any, hunt_id: str, question: str = "") -> str:
     hunt chat says, so there is ONE answer per surface instead of two that can
     drift. The import runs route → manager; the reverse would be a cycle.
     """
-    return canned_reply(getattr(state, "demo_fixtures", None), "hunt", hunt_id, question)
+    return page_reply(state, "hunt", hunt_id, question)
 
 
 async def _run_turn(

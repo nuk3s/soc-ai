@@ -8,6 +8,9 @@ from the ``alerts[]`` section of a packaged soc_ai/demo/fixtures.json.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -1054,6 +1057,27 @@ def test_conn_pass_scales_with_the_window_and_the_pattern():
         assert hourly[2] > hourly[12]  # the night peak
 
 
+def test_conn_pass_follows_the_measured_hours_of_the_host():
+    """A weekday and a day of the weekend each have their own hours."""
+    traffic = _traffic("office")
+    host = traffic["hosts"][_HOST]
+    office = [float(9 <= hour < 17) for hour in range(24)]
+    host["hours"] = {"weekday": office, "weekend": [0.0] * 24}
+    since = _hour_floor(datetime.now(UTC)) - timedelta(hours=5)
+    event = {"ip": "203.0.113.9", "direction": "out", "port": 443, "per_day": 240}
+    week = mock_es.search_docs(_conn_body(time_range="7d"), [], traffic=traffic)
+    assert _conn_total_agrees(week) == pytest.approx(5 * 288, abs=290)
+    for bucket in week["aggregations"]["volume"]["buckets"][1:-1]:
+        day = datetime.fromtimestamp(bucket["key"] / 1000, UTC)
+        assert bucket["doc_count"] == (288 if day.weekday() < 5 else 0)
+    # An event of the story keeps its rate in each hour of the day.
+    host["peers"] = [{**event, "since": _iso_at(since)}]
+    found = mock_es.search_docs(_conn_body(), [], traffic=traffic)
+    assert 50 <= _conn_total_agrees(found) <= 60
+    peer = mock_es.search_docs(_conn_body("203.0.113.9"), [], traffic=traffic)
+    assert _conn_total_agrees(peer) == _conn_total_agrees(found)
+
+
 def test_conn_pass_peer_since_and_until_bound_the_peer():
     """A peer counts only inside its own since/until span."""
     top = _hour_floor(datetime.now(UTC))
@@ -1249,3 +1273,42 @@ def test_count_endpoint_answers_with_the_same_matcher(monkeypatch, tmp_path: Pat
             answer = json.loads(resp.read())
     assert answer["count"] == 5
     assert answer["_shards"]["failed"] == 0
+
+
+# ---------------------------------------------------------------------------
+# The demo grid (demo_grid.py) builds on this file. A start of this file keeps
+# its answers, and its test flags refuse the public demo.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("flag", ["--testbed", "--degraded-control"])
+@pytest.mark.parametrize("word", ["1", "true", "Yes", "on"])
+def test_the_test_flags_refuse_the_public_demo(flag, word):
+    done = subprocess.run(
+        [sys.executable, mock_es.__file__, "--port", "0", flag],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={**os.environ, "SOC_AI_DEMO": word},
+        check=False,
+    )
+    assert done.returncode == 2
+    assert f"{flag} is refused, because SOC_AI_DEMO is on." in done.stderr
+
+
+def test_a_plain_start_remembers_no_write_and_keeps_its_answers():
+    """The demo with SOC_AI_DEMO_COPIES=0 starts this file with no flag."""
+    assert mock_es.REMEMBERS is False
+    assert mock_es.MEMORY is None
+    by_id = mock_es.search_docs({"query": {"term": {"_id": "b1"}}}, GRID)
+    assert by_id["hits"]["total"]["value"] == 0
+    composite = {"composite": {"sources": [{"k": {"terms": {"field": "rule.name"}}}]}}
+    answer = mock_es.search_docs({"size": 0, "aggs": {"p": composite}}, GRID)
+    assert answer["aggregations"] == {"p": {}}
+
+
+def test_the_shared_base_classes_have_no_test_control():
+    assert not hasattr(mock_es.GridMemory, "writes")
+    assert not hasattr(mock_es.GridMemory, "reset")
+    assert "_route" not in vars(mock_es.MemoryHandler)
+    assert issubclass(mock_es.TestbedHandler, mock_es.MemoryHandler)

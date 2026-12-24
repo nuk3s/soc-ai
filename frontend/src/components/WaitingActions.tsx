@@ -10,7 +10,8 @@ import {
   type ActionScope,
   type ExecuteActionResult,
 } from '../lib/api';
-import { DEMO_ACTION_NOTE, DEMO_DISMISS_NOTE, DEMO_ESCALATE_RESULT, demoBlocked, useDemo } from '../lib/demo';
+import { DEMO_ACTION_NOTE, DEMO_DISMISS_NOTE, DEMO_ESCALATE_RESULT, actionsClosed, useDemo } from '../lib/demo';
+import { withCaseNote } from '../lib/demoWords';
 import { dismissScopeNote, useDismissScope } from '../lib/dismissScope';
 import { plainHeadline } from '../lib/headline';
 import { plural } from '../lib/plural';
@@ -545,7 +546,7 @@ export function WaitingActionLine({
       setDemoResult(DEMO_ESCALATE_RESULT);
       return;
     }
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setError(blocked);
       return;
@@ -577,10 +578,13 @@ export function WaitingActionLine({
         // analyst closes it, and it opens the investigation with the case
         // link. A case id is something to copy.
         const onCase = a.type === 'escalate' || a.type === 'comment';
-        onExecuted?.(res);
+        onExecuted?.({ ...res, detail: withCaseNote(res.detail, a.type === 'escalate') });
         if (toastOnExecute) toast({
           tone: why ? 'danger' : wroteNothing ? 'info' : 'success',
-          message: [res.detail || `soc-ai executed ${noun}.`, why].filter(Boolean).join(' '),
+          message: withCaseNote(
+            [res.detail || `soc-ai executed ${noun}.`, why].filter(Boolean).join(' '),
+            a.type === 'escalate',
+          ),
           ...(onCase
             ? {
                 action: {
@@ -606,7 +610,7 @@ export function WaitingActionLine({
   };
 
   const restore = () => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       toast({ tone: 'info', message: blocked });
       return;
@@ -623,7 +627,7 @@ export function WaitingActionLine({
 
   const dismiss = () => {
     setConfirm(null);
-    if (demo) {
+    if (actionsClosed(demo)) {
       setError(null);
       setDemoResult(DEMO_DISMISS_NOTE);
       return;

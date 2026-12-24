@@ -1,85 +1,173 @@
-// lazyWithReload guards deploy resilience: a stale open tab that lazy-imports
-// a replaced (content-hashed) chunk must heal itself with EXACTLY one reload,
-// and a genuinely-broken server must reach the error boundary instead of
-// reload-looping. These tests pin the one-shot flag protocol.
+// lazyWithReload repairs an open tab after a deploy with ONE reload, and never
+// reloads a page again and again. The earlier rule cleared its mark with each
+// chunk that loaded, so one refused chunk beside a loaded one reloaded the page
+// of the busy demo without end (17 reloads in 20 s).
 //
 // window.location.reload is spy-able here because the vitest environment is
-// happy-dom (jsdom's Location is WHATWG-unforgeable — see vite.config.ts).
-import { render, screen, waitFor } from '@testing-library/react';
-import { Component, Suspense } from 'react';
-import type { ReactNode } from 'react';
+// happy-dom (jsdom's Location is WHATWG-unforgeable, see vite.config.ts).
+import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { Suspense } from 'react';
+import type { ComponentType } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { lazyWithReload } from './lazyWithReload';
+import { PART_LOAD, PART_SENTENCE } from '../components/ErrorBoundary';
 
-const FLAG = 'socai-chunk-reload';
-
-// Minimal local boundary — this suite pins that the error RETHROWS; what the
-// real card looks like is ErrorBoundary.test.tsx's job.
-class Catcher extends Component<{ children: ReactNode }, { message: string | null }> {
-  state = { message: null };
-  static getDerivedStateFromError(error: Error) {
-    return { message: error.message };
-  }
-  render() {
-    return this.state.message ? <div>caught: {this.state.message}</div> : this.props.children;
-  }
-}
+const MARK = 'socai-chunk-reload';
+const WAIT = 300_000;
 
 let reload: ReturnType<typeof vi.fn>;
+let now: number;
 
 beforeEach(() => {
   sessionStorage.clear();
+  now = 1_900_000_000_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
   reload = vi.fn();
   vi.spyOn(window.location, 'reload').mockImplementation(reload);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
-describe('lazyWithReload', () => {
-  it('first import failure sets the one-shot flag and reloads, holding the Suspense fallback', async () => {
-    const Lazy = lazyWithReload(() => Promise.reject(new Error('404 stale chunk')));
-    render(
-      <Suspense fallback={<div>loading</div>}>
-        <Lazy />
-      </Suspense>,
-    );
-    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
-    expect(sessionStorage.getItem(FLAG)).toBe('1');
-    // The importer never resolves after triggering the reload, so nothing
-    // stale (or error-shaped) flashes while the reload is in flight.
-    expect(screen.getByText('loading')).toBeInTheDocument();
-  });
+const gone = () => Promise.reject(new TypeError('Failed to fetch dynamically imported module'));
+const good = () => Promise.resolve({ default: () => <div>screen loaded</div> });
 
-  it('second failure (flag already set) rethrows to the error boundary — no reload loop', async () => {
-    sessionStorage.setItem(FLAG, '1');
-    // React logs boundary-caught errors; keep the test output clean.
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const Lazy = lazyWithReload(() => Promise.reject(new Error('server really down')));
-    render(
-      <Catcher>
-        <Suspense fallback={<div>loading</div>}>
-          <Lazy />
+/** A new page of the same tab: the module starts again and the storage stays. */
+async function openPage(...importers: (() => Promise<{ default: ComponentType }>)[]) {
+  vi.resetModules();
+  const { lazyWithReload } = await import('./lazyWithReload');
+  const parts = importers.map((i) => lazyWithReload(i));
+  return render(
+    <div>
+      <p>the rest of the console</p>
+      {parts.map((Part, i) => (
+        <Suspense key={i} fallback={<div>loading</div>}>
+          <Part />
         </Suspense>
-      </Catcher>,
-    );
-    expect(await screen.findByText('caught: server really down')).toBeInTheDocument();
+      ))}
+    </div>,
+  );
+}
+
+function refusedWith(status: number, name = '/app/assets/Alerts-x.js') {
+  vi.spyOn(performance, 'getEntriesByType').mockReturnValue([
+    { name: `http://127.0.0.1${name}`, responseStatus: status } as unknown as PerformanceEntry,
+  ]);
+}
+
+describe('lazyWithReload', () => {
+  it('reloads once at the first failure, and keeps the fallback until the page goes', async () => {
+    await openPage(gone, gone);
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    expect(sessionStorage.getItem(MARK)).toBe(String(now));
+    await act(async () => {});
+    // The second refused part of the page starts no reload and shows no state.
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByText('loading')).toHaveLength(2);
+    expect(screen.queryByTestId('part-not-loaded')).toBeNull();
+  });
+
+  it('shows the state in the place of the part when the new page fails too', async () => {
+    const first = await openPage(gone);
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    first.unmount();
+    now += WAIT - 1;
+    await openPage(gone);
+    expect(await screen.findByTestId('part-not-loaded')).toHaveTextContent(PART_SENTENCE);
+    expect(screen.getByText('the rest of the console')).toBeInTheDocument();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reload without end when one chunk loads and another is refused', async () => {
+    for (let page = 0; page < 5; page += 1) {
+      const view = await openPage(good, gone);
+      await screen.findByText('screen loaded');
+      await act(async () => {});
+      view.unmount();
+      now += 1_000;
+    }
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the mark when a chunk loads', async () => {
+    sessionStorage.setItem(MARK, String(now));
+    await openPage(good);
+    expect(await screen.findByText('screen loaded')).toBeInTheDocument();
+    expect(sessionStorage.getItem(MARK)).toBe(String(now));
+  });
+
+  it('reloads once again after the time, for the next deploy', async () => {
+    sessionStorage.setItem(MARK, String(now));
+    now += WAIT;
+    await openPage(gone);
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    expect(sessionStorage.getItem(MARK)).toBe(String(now));
+  });
+
+  it('reads the mark of the earlier console as expired', async () => {
+    sessionStorage.setItem(MARK, '1');
+    await openPage(gone);
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  });
+
+  it.each([503, 429])('does not reload at all when the server refused a file with %i', async (status) => {
+    refusedWith(status);
+    await openPage(gone);
+    expect(await screen.findByTestId('part-not-loaded')).toBeInTheDocument();
     expect(reload).not.toHaveBeenCalled();
   });
 
-  it('a successful import clears the flag (re-arms auto-heal for the next deploy)', async () => {
-    sessionStorage.setItem(FLAG, '1');
-    const Lazy = lazyWithReload(() =>
-      Promise.resolve({ default: () => <div>screen loaded</div> }),
-    );
+  it.each([
+    [404, '/app/assets/Alerts-x.js'],
+    [200, '/app/assets/Alerts-x.js'], // the page of the console in place of a file that is gone
+    [503, '/api/v1/needs-you'], // a busy call is not a refused file
+  ])('reloads once after a %i of %s', async (status, name) => {
+    refusedWith(status, name);
+    await openPage(gone);
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  });
+
+  it('loads the page at a press, and the new page starts no reload of its own', async () => {
+    refusedWith(503);
+    const view = await openPage(gone);
+    await userEvent.click(await screen.findByRole('button', { name: PART_LOAD }));
+    expect(reload).toHaveBeenCalledTimes(1);
+    view.unmount();
+    refusedWith(200);
+    await openPage(gone);
+    expect(await screen.findByTestId('part-not-loaded')).toBeInTheDocument();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['getItem', 'setItem'] as const)('does not reload when %s of the storage throws, and the button works', async (call) => {
+    vi.stubGlobal('sessionStorage', {
+      getItem: () => null,
+      setItem: () => {},
+      [call]: () => {
+        throw new Error('storage off');
+      },
+    });
+    await openPage(gone);
+    const button = await screen.findByRole('button', { name: PART_LOAD });
+    expect(reload).not.toHaveBeenCalled();
+    await userEvent.click(button);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the text of a text part readable', async () => {
+    sessionStorage.setItem(MARK, String(now));
+    vi.resetModules();
+    const { lazyWithReload } = await import('./lazyWithReload');
+    const Text = lazyWithReload<ComponentType<{ children: string }>>(gone);
     render(
-      <Suspense fallback={<div>loading</div>}>
-        <Lazy />
+      <Suspense fallback="loading">
+        <Text>The answer of the model.</Text>
       </Suspense>,
     );
-    expect(await screen.findByText('screen loaded')).toBeInTheDocument();
-    expect(sessionStorage.getItem(FLAG)).toBeNull();
-    expect(reload).not.toHaveBeenCalled();
+    expect(await screen.findByText('The answer of the model.')).toBeInTheDocument();
+    expect(screen.getByTestId('part-not-loaded')).toBeInTheDocument();
   });
 });

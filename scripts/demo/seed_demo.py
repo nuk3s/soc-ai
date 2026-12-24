@@ -32,7 +32,7 @@ What it seeds
       timeline events; one carries a chat thread dual-written into the
       chat_memory projection).
     - false_positive 0.88  authorized-scanner Nmap hits, auto-acknowledged.
-    - needs_more_info 0.55 suspicious .top DNS with open questions.
+    - needs_more_info 0.55 suspicious DNS lookup with open questions.
     - inconclusive   0.52  Zeek ATTACK::Discovery notice (split vote).
     - false_positive 0.83  curl policy noise (older run → inherited badge)
       + a NEWER errored re-run of the same rule (E2.1 failed-retry hint).
@@ -620,7 +620,7 @@ def build_dnstop(inv_id: str) -> tuple[Investigation, list, list]:
     rule, src, dst, host = g["rule"], g["src"], g["dst"], g["host"]
     created = _mins_ago(72)
     summary = (
-        f"{host} resolved update-cdn-sync[.]top four times in 30 minutes. The domain "
+        f"{host} resolved update-cdn-sync[.]example four times in 30 minutes. The domain "
         "is 11 days old and absent from local blocklists; no follow-on connection to "
         "the resolved address was observed in Zeek conn within the window. Not enough "
         "evidence to commit either way — needs proxy-log corroboration."
@@ -632,8 +632,8 @@ def build_dnstop(inv_id: str) -> tuple[Investigation, list, list]:
         verdict="needs_more_info",
         confidence=0.55,
         rationale=(
-            "Newly-registered .top domain resolved but never contacted — suspicious "
-            "age and TLD, yet no observed payload traffic to judge."
+            "Newly-registered domain resolved but never contacted — suspicious "
+            "age, yet no observed payload traffic to judge."
         ),
         summary=summary,
         report={
@@ -643,7 +643,7 @@ def build_dnstop(inv_id: str) -> tuple[Investigation, list, list]:
             "recommended_actions": [],
             "open_questions": [
                 "Does any proxy or TLS log show an actual connection to "
-                "update-cdn-sync[.]top or its resolved IP?",
+                "update-cdn-sync[.]example or its resolved IP?",
                 f"Did {src} resolve other newly-registered domains in the same window?",
             ],
         },
@@ -690,9 +690,9 @@ def build_dnstop(inv_id: str) -> tuple[Investigation, list, list]:
         4,
         "c1",
         "t_enrich_domain",
-        {"domain": "update-cdn-sync.top"},
+        {"domain": "update-cdn-sync.example"},
         {
-            "indicator": "update-cdn-sync.top",
+            "indicator": "update-cdn-sync.example",
             "blocklist_hits": [],
             "misp_hits": [],
             "internal": False,
@@ -717,7 +717,7 @@ def build_dnstop(inv_id: str) -> tuple[Investigation, list, list]:
             "model_response",
             {
                 "reasoning_trace": (
-                    "A young .top domain is a weak signal on its own. With zero observed "
+                    "A young domain is a weak signal on its own. With zero observed "
                     "follow-on traffic I cannot distinguish sandboxed prefetch/typo from staged "
                     "C2. The honest verdict is needs_more_info with targeted questions."
                 )

@@ -1166,3 +1166,82 @@ describe('the answer of an Undo of a Dismiss after the drawer moved', () => {
     expect(undo()).toBeEnabled();
   });
 });
+
+// The id of an action is its position. The dismissal of the old "a0" stood on
+// the "a0" of the new verdict, with an undo that the server did not have (final
+// check of the demo, M2).
+describe('the state of a card after an override replaced the actions', () => {
+  const ack = { id: 'a0', title: 'Acknowledge alert', tag: 'ack', rationale: 'alice set the verdict.', waits: true };
+  const DISMISSED = { dismissed: true, by: 'alice', at: '2026-12-24T03:00:00Z' };
+  const dismissCard = async () => {
+    fireEvent.click(within(card()).getByRole('button', { name: /^Dismiss$/ }));
+    await scopeRead();
+    fireEvent.click(within(card()).getByRole('button', { name: /Confirm dismiss/ }));
+  };
+  /** Store an override whose record holds these actions. */
+  const override = async (action: unknown) => {
+    fireEvent.click(screen.getByRole('button', { name: /Override verdict/ }));
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'false_positive' } });
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'A test of the red team.' } });
+    page.action = action as typeof page.action;
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm override' }));
+    // The button reads "Applying" from the press on, so its name goes away before
+    // the page read the record. The dialog closes after that read.
+    await waitFor(() => expect(screen.queryByTestId('override-dialog')).toBeNull());
+  };
+  beforeEach(() => {
+    overrideVerdict.mockResolvedValue({ ok: true, verdict: 'false_positive', confidence: 1, resolvedBy: 'alice' });
+  });
+
+  it('shows the new action with its buttons and no dismissal', async () => {
+    dismissAction.mockResolvedValue(DISMISSED);
+    render(<Toasted />);
+    await dismissCard();
+    expect(await within(card()).findByTestId('action-dismissed')).toBeInTheDocument();
+    await override(ack);
+    expect(within(card()).queryByTestId('action-dismissed')).toBeNull();
+    expect(card()).toHaveTextContent('Acknowledge alert');
+    expect(within(card()).getByRole('button', { name: /^Dismiss$/ })).toBeEnabled();
+  });
+
+  it('drops the message of a dismissal that failed on the old action', async () => {
+    dismissAction.mockRejectedValue(new Error('soc-ai did not store the dismissal.'));
+    render(<Toasted />);
+    await dismissCard();
+    expect(await screen.findByText('soc-ai did not store the dismissal.')).toBeInTheDocument();
+    await override(ack);
+    expect(screen.queryByText('soc-ai did not store the dismissal.')).toBeNull();
+  });
+
+  it('keeps an answer that arrives late off the new action', async () => {
+    const dismissals = waiting(dismissAction);
+    render(<Toasted />);
+    await dismissCard();
+    await override(ack);
+    await settle(() => dismissals[0].resolve(DISMISSED));
+    expect(within(card()).queryByTestId('action-dismissed')).toBeNull();
+  });
+
+  it('shows no write of the old action as done on the new one', async () => {
+    executeAction.mockResolvedValue({ status: 'executed', title: 'Escalate to case', detail: DETAIL_A });
+    render(<Toasted />);
+    pressEscalate();
+    await waitFor(() => expect(card()).toHaveTextContent('executed this action'));
+    await override(ack);
+    expect(card()).not.toHaveTextContent('executed this action');
+  });
+
+  // The server keeps a dismissal by the whole content of the action. The case
+  // text is a part of it that the page does not get.
+  it.each([
+    ['the server keeps', true],
+    ['the server does not keep', false],
+  ])('reads the record for the same action again: a dismissal that %s', async (_case, kept) => {
+    dismissAction.mockResolvedValue(DISMISSED);
+    render(<Toasted />);
+    await dismissCard();
+    await within(card()).findByTestId('action-dismissed');
+    await override({ ...page.action!, ...(kept ? { dismissed: true, dismissedBy: 'alice', dismissedAt: DISMISSED.at } : {}) });
+    expect(within(card()).queryAllByTestId('action-dismissed')).toHaveLength(kept ? 1 : 0);
+  });
+});

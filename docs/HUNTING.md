@@ -110,6 +110,9 @@ of these dimensions:
 The build reads up to 30 days of history for each dimension. The baseline stops 24 hours before
 the present, where the recent window of the sweep starts.
 
+The baselines of the public demo come from generated history. soc-ai computed them when the demo was
+built.
+
 ### Set dimensions
 
 Seven dimensions are sets of members: ports, addresses, names and accounts. A member counts as
@@ -1417,7 +1420,8 @@ states that the verdict differs.
 **The decision.** The analyst decides once on a campaign. A campaign has no decision, the
 decision `closed`, the decision `authorized` or the decision `case`. "Close with a reason" closes the campaign. The reasons are "Handled outside
 soc-ai", "Accepted risk", "Test that is over" and "False positive". A note is optional. Any signed-in analyst can
-close a campaign and open the campaign again. The read-only demo refuses both.
+close a campaign and open the campaign again. In the demo with private copies, both change only the
+copy of the visitor. The replay demo refuses both.
 
 - A close writes the audit record `campaign_closed` first. When soc-ai cannot write the record,
   the close changes nothing and the console states the failure.
@@ -1439,8 +1443,9 @@ close a campaign and open the campaign again. The read-only demo refuses both.
   campaign then shows the button "Acknowledge the remaining alerts" with the count of the close
   scope. The button shows when the close asked for the acknowledgement and none followed, when
   some alerts failed, or when the close scope still counts alerts. The route is
-  `POST /api/v1/campaigns/{id}/acknowledge`. The route records one change `acknowledged`. The
-  read-only demo refuses the request.
+  `POST /api/v1/campaigns/{id}/acknowledge`. The route records one change `acknowledged`. In the
+  demo with private copies, the request changes only the copy of the visitor. The replay demo refuses
+  the request.
 - A close covers only the past. soc-ai stores the last event, the stage and the machines that the
   close covered. A rebuild opens the campaign again when the campaign has a later event, a higher
   stage or a new machine. A Re-run of an old investigation with the same event time does not.
@@ -1533,7 +1538,8 @@ investigation with the reason. Each such investigation is one change `beyond` of
   label and the expiry of the record as the defaults.
 
 **The case.** "Open one case" opens one Security Onion case for the campaign. Any signed-in
-analyst can open the case. The read-only demo refuses the request. The dialog reads
+analyst can open the case. In the demo with private copies, the request changes only the copy of the
+visitor. The replay demo refuses the request. The dialog reads
 `GET /api/v1/campaigns/{id}/case-scope` and states what the press writes before the press. The
 press is `POST /api/v1/campaigns/{id}/case`.
 

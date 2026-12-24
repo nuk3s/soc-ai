@@ -1046,9 +1046,10 @@ export function caseRetryConfirm(title: string): string {
 export function caseOpenSentence(
   c: { openedAt?: string | null; by?: string | null } | null | undefined,
   decision?: Pick<CampaignDecision, 'by' | 'at'> | null,
+  what = 'A case is open in Security Onion',
 ): string {
   const who = c?.by?.trim() || decision?.by?.trim() || 'an analyst';
-  return `A case is open in Security Onion since ${utcStamp(c?.openedAt || decision?.at || null)}, opened by ${who}.`;
+  return `${what} since ${utcStamp(c?.openedAt || decision?.at || null)}, opened by ${who}.`;
 }
 
 /** The line of a request whose answer soc-ai could not read: when, and who asked. */

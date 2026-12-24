@@ -878,6 +878,9 @@ async def test_eval_loop_skips_when_disabled_or_early_or_already_ran(
     await _run_eval_iterations(monkeypatch, app, _eval_settings(enabled=False, hour=0))
     # hour not reached (25 can never be reached)
     await _run_eval_iterations(monkeypatch, app, _eval_settings(enabled=True, hour=24))
+    # the public demo, which has no model
+    demo = SimpleNamespace(**vars(_eval_settings(enabled=True, hour=0)), soc_ai_demo=True)
+    await _run_eval_iterations(monkeypatch, app, demo)
     # already attempted today
     status.last_scheduled_date = datetime.now(UTC).date().isoformat()
     await _run_eval_iterations(monkeypatch, app, _eval_settings(enabled=True, hour=0))

@@ -23,32 +23,37 @@ running on the same box. Override with ``SMOKE_ES_PORT`` / ``SMOKE_APP_PORT``.
 from __future__ import annotations
 
 import json
-import os
-import signal
+import re
 import subprocess
-import sys
-import time
-import urllib.error
-import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
 
-REPO = Path(__file__).resolve().parents[2]
-# The repo's own interpreter (uv-managed venv). Fall back to the runner's python
-# (uv sets sys.executable to the project venv under ``uv run``).
-_VENV_PY = REPO / ".venv" / "bin" / "python"
-PY = str(_VENV_PY) if _VENV_PY.exists() else sys.executable
+from tests.browser.stack_servers import (
+    PY,
+    REPO,
+    hold_ports,
+    running,
+    stack_port,
+    start,
+    start_app,
+    start_grid,
+    wait_until_ready,
+)
 
-ES_PORT = int(os.environ.get("SMOKE_ES_PORT", "19402"))
-APP_PORT = int(os.environ.get("SMOKE_APP_PORT", "8913"))
+ES_PORT = stack_port("SMOKE_ES_PORT", 19402)
+APP_PORT = stack_port("SMOKE_APP_PORT", 8913)
 
 # Distinct ports for the read-only demo-mode stack (test_demo_walkthrough), so a
 # demo walkthrough and the capture smoke never collide when run in one session.
-DEMO_ES_PORT = int(os.environ.get("SMOKE_DEMO_ES_PORT", "19404"))
-DEMO_APP_PORT = int(os.environ.get("SMOKE_DEMO_APP_PORT", "8915"))
+DEMO_ES_PORT = stack_port("SMOKE_DEMO_ES_PORT", 19404)
+DEMO_APP_PORT = stack_port("SMOKE_DEMO_APP_PORT", 8915)
+
+# The demo with a private copy for each visitor (test_demo_first_visit).
+COPIES_GRID_PORT = stack_port("SMOKE_COPIES_GRID_PORT", 19418)
+COPIES_APP_PORT = stack_port("SMOKE_COPIES_APP_PORT", 8929)
 
 # The committed, owner-reviewed demo fixture set — the same file the app seeds at
 # startup (soc_ai/main.py demo hook) and the mock ES serves alerts[] from.
@@ -57,36 +62,17 @@ DEMO_FIXTURES = REPO / "soc_ai" / "demo" / "fixtures.json"
 _HEALTH_TIMEOUT_S = 45.0  # bounded startup wait (seed migrations + uvicorn boot)
 
 
-def _healthy(url: str) -> bool:
-    try:
-        with urllib.request.urlopen(url, timeout=2) as resp:
-            return resp.status == 200
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
-        return False
-
-
-def _terminate(proc: subprocess.Popen[bytes] | None) -> None:
-    """Best-effort clean shutdown: SIGTERM the whole process group, then wait."""
-    if proc is None or proc.poll() is not None:
-        return
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        proc.terminate()
-    try:
-        proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            proc.kill()
-        proc.wait(timeout=5)
-
-
 # The writable stack of the bulk bar and of the two Acknowledge buttons
 # (bulk-chat round 2, lane 4): test_selection_bar and test_ack_buttons.
-BAR_ES_PORT = int(os.environ.get("SMOKE_BAR_ES_PORT", "19416"))
-BAR_APP_PORT = int(os.environ.get("SMOKE_BAR_APP_PORT", "8927"))
+BAR_ES_PORT = stack_port("SMOKE_BAR_ES_PORT", 19416)
+BAR_APP_PORT = stack_port("SMOKE_BAR_APP_PORT", 8927)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _held_ports() -> Iterator[None]:
+    """No connection of this machine gets the port of a stack that starts later."""
+    with hold_ports():
+        yield
 
 
 @pytest.fixture(scope="session")
@@ -123,18 +109,10 @@ def demo_stack() -> Iterator[dict]:
         manifest_path = data.parent / "manifest.json"  # seed writes <data>/../manifest.json
         manifest = json.loads(manifest_path.read_text())
 
-        mock_proc: subprocess.Popen[bytes] | None = None
-        app_proc: subprocess.Popen[bytes] | None = None
         app_log = work / "app.log"
-        try:
+        with app_log.open("wb") as log, running(app_log) as servers:
             # --- 2. mock ES + LLM gateway on one port (background) --------------
-            mock_proc = subprocess.Popen(
-                [PY, str(REPO / "scripts" / "demo" / "mock_es.py"), str(ES_PORT)],
-                cwd=str(REPO),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,  # own process group for clean teardown
-            )
+            servers.append(start_grid(ES_PORT, log))
 
             # --- 3. the real app, env-isolated (mirrors run_demo_capture.sh) ---
             # A scrubbed environment: only the demo settings + a minimal PATH so
@@ -154,45 +132,11 @@ def demo_stack() -> Iterator[dict]:
                 "ES_HOSTS": mock_base,
                 "LITELLM_BASE_URL": mock_base,
             }
-            with app_log.open("wb") as logf:
-                app_proc = subprocess.Popen(
-                    [
-                        PY,
-                        "-m",
-                        "uvicorn",
-                        "soc_ai.main:app",
-                        "--host",
-                        "127.0.0.1",
-                        "--port",
-                        str(APP_PORT),
-                    ],
-                    cwd=str(work),  # OUTSIDE the repo — no .env reachable
-                    env=env,
-                    stdout=logf,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                )
-
-            # --- poll /healthz until 200 (bounded) -----------------------------
+            # cwd OUTSIDE the repo: no .env is reachable.
+            servers.append(start_app(APP_PORT, log, cwd=work, env=env))
             base_url = f"http://127.0.0.1:{APP_PORT}"
-            deadline = time.monotonic() + _HEALTH_TIMEOUT_S
-            while time.monotonic() < deadline:
-                if _healthy(f"{base_url}/healthz"):
-                    break
-                if app_proc.poll() is not None:
-                    log = app_log.read_text(errors="replace") if app_log.exists() else ""
-                    raise RuntimeError(
-                        f"app exited during startup (rc={app_proc.returncode}).\n{log}"
-                    )
-                time.sleep(0.5)
-            else:
-                log = app_log.read_text(errors="replace") if app_log.exists() else ""
-                raise RuntimeError(f"app did not become healthy in {_HEALTH_TIMEOUT_S}s.\n{log}")
-
+            wait_until_ready(f"{base_url}/healthz", servers, log=app_log, seconds=_HEALTH_TIMEOUT_S)
             yield {"base_url": base_url, "manifest": manifest}
-        finally:
-            _terminate(app_proc)
-            _terminate(mock_proc)
 
 
 @pytest.fixture(scope="session")
@@ -222,25 +166,10 @@ def demo_mode_stack() -> Iterator[dict]:
         work = Path(workdir)
         data = work / "data"
 
-        mock_proc: subprocess.Popen[bytes] | None = None
-        app_proc: subprocess.Popen[bytes] | None = None
         app_log = work / "app.log"
-        try:
+        with app_log.open("wb") as log, running(app_log) as servers:
             # --- bundled mock ES + LLM gateway, serving the demo fixtures ------
-            mock_proc = subprocess.Popen(
-                [
-                    PY,
-                    str(REPO / "scripts" / "demo" / "mock_es.py"),
-                    "--port",
-                    str(DEMO_ES_PORT),
-                    "--fixtures",
-                    str(DEMO_FIXTURES),
-                ],
-                cwd=str(REPO),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
+            servers.append(start_grid(DEMO_ES_PORT, log, "--fixtures", str(DEMO_FIXTURES)))
 
             # --- the real app in read-only demo mode (docker-compose.demo.yml) -
             # Scrubbed env cwd'd OUTSIDE the repo so no developer .env leaks in;
@@ -260,43 +189,72 @@ def demo_mode_stack() -> Iterator[dict]:
                 "SO_PASSWORD": "demo-placeholder-unused",
                 "LITELLM_BASE_URL": mock_base,
             }
-            with app_log.open("wb") as logf:
-                app_proc = subprocess.Popen(
-                    [
-                        PY,
-                        "-m",
-                        "uvicorn",
-                        "soc_ai.main:app",
-                        "--host",
-                        "127.0.0.1",
-                        "--port",
-                        str(DEMO_APP_PORT),
-                    ],
-                    cwd=str(work),  # OUTSIDE the repo — no .env reachable
-                    env=env,
-                    stdout=logf,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                )
-
+            servers.append(start_app(DEMO_APP_PORT, log, cwd=work, env=env))
             base_url = f"http://127.0.0.1:{DEMO_APP_PORT}"
-            deadline = time.monotonic() + _HEALTH_TIMEOUT_S
-            while time.monotonic() < deadline:
-                if _healthy(f"{base_url}/healthz"):
-                    break
-                if app_proc.poll() is not None:
-                    log = app_log.read_text(errors="replace") if app_log.exists() else ""
-                    raise RuntimeError(
-                        f"demo app exited during startup (rc={app_proc.returncode}).\n{log}"
-                    )
-                time.sleep(0.5)
-            else:
-                log = app_log.read_text(errors="replace") if app_log.exists() else ""
-                raise RuntimeError(
-                    f"demo app did not become healthy in {_HEALTH_TIMEOUT_S}s.\n{log}"
-                )
-
+            wait_until_ready(f"{base_url}/healthz", servers, log=app_log, seconds=_HEALTH_TIMEOUT_S)
             yield {"base_url": base_url, "fixtures": fixtures}
-        finally:
-            _terminate(app_proc)
-            _terminate(mock_proc)
+
+
+def _copies_options() -> list[str]:
+    """The server options that docker/demo-entrypoint.sh sets for the demo with copies.
+
+    They select the connection class of the demo, so the browser loads the console through
+    it. The script is the only place of the options.
+    """
+    script = (REPO / "docker" / "demo-entrypoint.sh").read_text(encoding="utf-8")
+    [options] = re.findall(r'^ +set -- (--(?:.|\\\n)*?) "\$@"$', script, re.MULTILINE)
+    flags = options.replace("\\\n", " ").split()
+    assert flags[flags.index("--http") + 1] == "soc_ai.demo.edge:DemoProtocol"
+    return flags
+
+
+@pytest.fixture(scope="session")
+def demo_copies_stack() -> Iterator[str]:
+    """The demo with a private copy for each visitor, as docker/demo-entrypoint.sh starts it.
+
+    The grid is ``demo_grid.py`` with a new history file. Yields the address of the app.
+    """
+    scripts = REPO / "scripts" / "demo"
+    with TemporaryDirectory(prefix="soc-ai-copies-") as workdir:
+        work = Path(workdir)
+        history = work / "history.db"
+        for step in (
+            ["build_history.py", "--out", str(history)],
+            ["demo_grid.py", "--index-history", str(history)],
+        ):
+            command = [PY, str(scripts / step[0]), *step[1:]]
+            subprocess.run(command, check=True, cwd=str(REPO), capture_output=True)
+        grid = f"http://127.0.0.1:{COPIES_GRID_PORT}"
+        env = {
+            "PATH": "/usr/bin:/bin",
+            "PYTHONPATH": str(REPO),
+            "HOME": str(work),
+            "MALLOC_ARENA_MAX": "2",
+            "SOC_AI_DATA_DIR": str(work / "data"),
+            "SOC_AI_DEMO": "true",
+            "SOC_AI_DEMO_COPIES": "5",
+            "SO_TIMEZONE": "UTC",
+            "API_AUTH_REQUIRED": "false",
+            "ES_HOSTS": grid,
+            "SO_HOST": grid,
+            "SO_USERNAME": "demo",
+            "SO_PASSWORD": "changeme",
+            "LITELLM_BASE_URL": grid,
+        }
+        app_log = work / "app.log"
+        with app_log.open("wb") as log, running(app_log) as servers:
+            grid_command = [
+                *(PY, str(scripts / "demo_grid.py"), "--port", str(COPIES_GRID_PORT)),
+                *("--fixtures", str(DEMO_FIXTURES), "--history", str(history)),
+            ]
+            servers.append(start(grid_command, port=COPIES_GRID_PORT, log=log, cwd=work, env=env))
+            flags = ("--no-proxy-headers", *_copies_options(), "--no-access-log")
+            servers.append(start_app(COPIES_APP_PORT, log, *flags, cwd=work, env=env))
+            base_url = f"http://127.0.0.1:{COPIES_APP_PORT}"
+            wait_until_ready(
+                f"{base_url}/api/v1/demo-status",
+                servers,
+                log=app_log,
+                seconds=2 * _HEALTH_TIMEOUT_S,
+            )
+            yield base_url

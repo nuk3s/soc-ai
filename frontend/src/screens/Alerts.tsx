@@ -55,7 +55,9 @@ import {
   startHunt,
   stopAutoTriage,
 } from '../lib/api';
-import { DEMO_ACTION_NOTE, DemoRefusal, DemoWindowNote, demoBlocked, demoRefusal, pageIsDemo, useDemo } from '../lib/demo';
+import { DemoRefusal, DemoWindowNote, actionsClosed, demoRefusal, isDemoSentence, pageIsDemo, useActionsClosed, useDemo } from '../lib/demo';
+import { useDemoCopy } from '../lib/demoCopy';
+import { withCaseNote } from '../lib/demoWords';
 import { RULE_LINK_TP_TITLE, mutedHiddenWords, ruleLinkLabel, tuneRule } from '../lib/ruleDecision';
 import { NO_UNDO, STATUS_HREF, firstCause, type WriteCause } from '../lib/writeWords';
 import {
@@ -1484,6 +1486,7 @@ export function Alerts() {
   // screen sends no read of 24 hours first (outside review 2, A5). An explicit
   // ?range= stays the choice of the operator.
   const demo = useDemo();
+  const copies = useDemoCopy().mode !== 'closed';
   const [filterTime, setFilterTime] = useState(seed.range ?? (pageIsDemo() ? '30d' : DEFAULT_RANGE));
   // Frozen at mount: an explicit ?range= IS an operator choice (made on the
   // Dashboard). The demo window note leaves such a window alone.
@@ -1720,7 +1723,7 @@ export function Alerts() {
   const showAckMsg = (m: string, tone: ToastTone = 'success', cause: WriteCause | null = null) =>
     toast({
       message: m,
-      tone: m === DEMO_ACTION_NOTE ? 'info' : tone,
+      tone: isDemoSentence(m) ? 'info' : tone,
       // A write that the audit trail or Security Onion stopped names Status
       // as its next step, and the toast opens it (walk 2026-12-12).
       ...(cause ? { action: { label: 'Open Status', onClick: () => navigate(STATUS_HREF) } } : {}),
@@ -2200,7 +2203,7 @@ export function Alerts() {
    *  with failures said nothing (R2-D7). The server takes at most ACK_CAP ids,
    *  so a larger selection goes in more than one press. */
   const ackSomeEvents = async (ids: string[]): Promise<void> => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) { showAckMsg(blocked); return; } // demo: no doomed write
     const batch = ids.slice(0, ACK_CAP);
     // The time of each event as its row holds it. The server then asks
@@ -2302,7 +2305,7 @@ export function Alerts() {
   // Acknowledge a single group (keyboard `a`) — reuses the same ackGroup write
   // path + ack strip as the bulk bar, scoped to one detection.
   const ackOneGroup = (g: AlertGroup) => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) { showAckMsg(blocked); return; } // demo: no doomed write
     setAckingCount(1);
     setAckingAlertTotal(pressPlan([g], [g], ACK_CAP)?.press ?? g.count ?? 0);
@@ -2320,7 +2323,7 @@ export function Alerts() {
         if (isRequestTimeout(err)) noteTimedOut(g, 'ack', err);
         else {
           markAck([[g, null]]);
-          showAckMsg(`Could not acknowledge ${g.name}`, 'danger');
+          showAckMsg(demoRefusal(err) ?? `Could not acknowledge ${g.name}`, 'danger');
         }
       })
       .finally(() => setAcking(false));
@@ -2330,7 +2333,7 @@ export function Alerts() {
   // the drawer. The toast names each case and links it when the server can
   // build the console URL.
   const escalateGroups = (targets: GroupRef[], query: AlertQuery = alertQuery) => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) { showAckMsg(blocked); return; } // demo: no doomed write
     const fresh = targets.filter((g) => !escalating[groupKey(g)]);
     if (!fresh.length) return;
@@ -2380,7 +2383,7 @@ export function Alerts() {
       escalateGroup(g, query)
         .then((r) => {
           toast({
-            message: escalateMessage(r, g.name),
+            message: withCaseNote(escalateMessage(r, g.name), r.failed === 0 && !escalateWroteNothing(r)),
             // A press that opened no case wears no success check (R2-D15).
             tone: r.failed > 0 ? 'danger' : escalateWroteNothing(r) ? 'info' : 'success',
             links: escalateLinks(r),
@@ -2394,7 +2397,7 @@ export function Alerts() {
           if (isRequestTimeout(err)) noteTimedOut(g, 'escalate', err);
           else
             showAckMsg(
-              `Could not escalate ${g.name}. ${err instanceof Error ? err.message : ''}`.trim(),
+              demoRefusal(err) ?? `Could not escalate ${g.name}. ${err instanceof Error ? err.message : ''}`.trim(),
               'danger',
             );
         })
@@ -2552,7 +2555,7 @@ export function Alerts() {
   // outcome in a toast and holds the avatar until the write answers, so a
   // slow grid does not read as a click that did nothing (RL9).
   const changeOwner = (g: AlertGroup, kind: 'assign' | 'release') => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) { showAckMsg(blocked); return; }
     const gk = groupKey(g);
     if (ownerPending[gk]) return;
@@ -2564,7 +2567,7 @@ export function Alerts() {
       })
       .catch((err: unknown) => {
         if (isRequestTimeout(err)) noteTimedOut(g, kind, err);
-        else showAckMsg(`Could not ${kind} ${g.name}`, 'danger');
+        else showAckMsg(demoRefusal(err) ?? `Could not ${kind} ${g.name}`, 'danger');
       })
       .finally(() =>
         setOwnerPending((m) => {
@@ -2577,11 +2580,11 @@ export function Alerts() {
   const assignToMe = (g: AlertGroup) => changeOwner(g, 'assign');
   const release = (g: AlertGroup) => changeOwner(g, 'release');
   const setTriage = (g: AlertGroup, state: TriageState) => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) { showAckMsg(blocked); return; }
     assignAlert(g.name, false, state)
       .then(() => setReloadKey((k) => k + 1))
-      .catch(() => showAckMsg(`Could not update ${g.name}`, 'danger'));
+      .catch((err: unknown) => showAckMsg(demoRefusal(err) ?? `Could not update ${g.name}`, 'danger'));
   };
 
   // The Verdict filter carries a synthetic 'pipeline_error' value (E1.2): a
@@ -3693,7 +3696,7 @@ export function Alerts() {
             <Button
                 onClick={() => {
                 if (!selectedGroups.length) return;
-                const blocked = demoBlocked(demo);
+                const blocked = actionsClosed(demo);
                 if (blocked) { showAckMsg(blocked); return; } // demo: no doomed write
                 const targets = selectedGroups;
                 const n = targets.length;
@@ -3882,7 +3885,7 @@ export function Alerts() {
             role="status"
             className="mx-3 mt-2 flex items-center gap-2 px-1 py-1.5 text-meta text-text-2"
           >
-            Showing the last good read from <TimeText text={readTime(lastUpdated)} />. The grid did not answer.
+            Showing the last good read from <TimeText text={readTime(lastUpdated)} />. {copies ? 'The demo did not answer the last read.' : 'The grid did not answer.'}
           </div>
         )}
         {widenedFrom && groups && groups.length > 0 && (
@@ -5536,7 +5539,7 @@ function AlertDrawer({
   // Cancel of B read "Cancelling" and took no press until the cancel of A
   // answered (review of the design refresh, X5).
   const [cancellingOn, setCancellingOn] = useState<Record<string, true>>({});
-  const demo = useDemo(); // demo: cancel is demo-blocked — don't offer it
+  const noCancel = useActionsClosed();
   // Each read carries its address, as the investigation page does. useAsync
   // keeps the last data through the read of a new address and through its
   // failure, so after Next the drawer showed A on its way to B, with the
@@ -5567,8 +5570,13 @@ function AlertDrawer({
   // list once it completes so the verdict badge updates without a manual reload.
   const wasRunning = useRef(false);
   useEffect(() => {
+    // The wait starts after the answer of the last read. A tick with no answer
+    // yet sent one more read each 2.5 s and dropped the answer of the read
+    // before it, so a slow server got a pile of reads, and the drawer never
+    // showed the verdict.
     if (inv?.status === 'investigating') {
       wasRunning.current = true;
+      if (loading) return;
       const t = setTimeout(() => setTick((x) => x + 1), 2500);
       return () => clearTimeout(t);
     }
@@ -5582,7 +5590,7 @@ function AlertDrawer({
       wasRunning.current = false;
       onComplete();
     }
-  }, [inv, tick, onComplete]);
+  }, [inv, loading, error, onComplete]);
 
   const isStarting = !!starting && !drawerId;
   const isPeek = !!peek && !drawerId && !isStarting;
@@ -5684,7 +5692,7 @@ function AlertDrawer({
           onAcked={onAcked}
           onShowSibling={onShowSibling}
           onCancelRun={
-            inv.status === 'investigating' && !demo
+            inv.status === 'investigating' && !noCancel
               ? () => {
                   const id = inv.id;
                   setCancellingOn((m) => ({ ...m, [id]: true }));

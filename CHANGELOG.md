@@ -10,6 +10,242 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-24
+
+### Upgrade
+
+- **Migrations.** The release has no migration. The store stays at migration 0082. An update from
+  1.6.1 or earlier also needs the steps of the section "Upgrade" of 1.6.2.
+- **Data directory of a manual Docker install.** Before the update, run
+  `docker exec soc-ai printenv SOC_AI_DATA_DIR`. If the command prints a value other than
+  `/var/lib/soc-ai/data`, do the steps of the section "Data directory" in `docs/DOCKER.md` first.
+- **Backup of the store.** Run `soc-ai backup` before the update.
+- **Prebuilt image.** Run `git pull`. Set the new release in the line `SOC_AI_IMAGE_TAG` of `.env`. Run
+  `docker compose pull soc-ai`, then `docker compose up -d`. Check that `/healthz` reports the new
+  release.
+- **Docker image from source.** Run `git pull && docker compose up -d --build`.
+- **Systemd install.** Copy the new tree to the host, run `uv sync`, build the console, and restart
+  the `soc-ai` unit.
+- **Local demo.** `docker-compose.demo.yml` now starts the demo with 5 private copies. Set
+  `SOC_AI_DEMO_COPIES=0` to keep the replay demo.
+
+### Added
+
+- **Public demo with private copies.** A visitor of the demo can act on the sample data. The first
+  action makes a private copy, and each later action changes only that copy. The visitor can
+  acknowledge, escalate, dismiss, change a verdict, decide on a rule, a lead, or a campaign, and
+  press a bulk action. An action that the product refuses makes no copy. A scripted model takes the
+  place of the model in a new investigation. The code is off by default. With `SOC_AI_DEMO` off,
+  soc-ai makes no copy.
+- **`SOC_AI_DEMO_COPIES`.** The number of private copies of the demo, from 0 to 100. The default is
+  0, which keeps the replay demo. `docker-compose.demo.yml` sets 5, and `render.yaml` sets 0. Only
+  an environment variable sets it.
+- **`SOC_AI_DEMO_PUBLIC_ORIGIN`.** The address of the demo in the browser. The demo with private
+  copies accepts an action from this address only. The default is empty, which permits a loopback
+  address only. Only an environment variable sets it.
+- **Check of the demo settings at the start.** soc-ai checks `SOC_AI_DEMO_COPIES` and
+  `SOC_AI_DEMO_PUBLIC_ORIGIN` at each start, also with `SOC_AI_DEMO` off. A value that is not valid
+  stops the start. `SOC_AI_DEMO_COPIES` accepts a whole number from 0 to 100, and an empty value
+  means 0. `SOC_AI_DEMO_PUBLIC_ORIGIN` accepts an empty value, or one http or https origin with no
+  path.
+- **History file in the image.** The image holds the generated history of the demo, which adds about
+  49 MB, or 10 MB compressed. A build stage writes the file. Only the demo with private copies reads
+  it.
+- **Scripted model of the public demo.** With `SOC_AI_DEMO_COPIES` above 0, a visitor can
+  investigate each alert of the demo. A script takes the place of the model. The searches, the
+  citations, and the evidence gates run on the sample data. "Investigate again" on a backtest replay
+  starts an investigation of an alert that the sample data holds.
+- **Hunt questions of the public demo.** With `SOC_AI_DEMO_COPIES` above 0, a listed question opens
+  the sample hunt of that question. The demo refuses each other question. "Hunt with this" states
+  that the demo has no sample hunt for the analytic. "Hunt this entity" leaves a hit unread, because
+  no new hunt starts.
+- **Chat of the public demo.** With `SOC_AI_DEMO_COPIES` above 0, the suggested questions of a new
+  investigation get an answer from its report. "Resolve in chat" on a new investigation has an
+  answer too. When the demo refuses a question, the chat shows the reason and keeps the question in
+  the box.
+- **Case page of the public demo.** With `SOC_AI_DEMO_COPIES` above 0, the link of a case opens a
+  page of the demo. The page shows the case, its alerts, and its comments. Only the visitor who
+  opened the case can read it. The page of a case of the sample data is open to each visitor. The
+  dialog "Open one case" of a campaign and the line of its decision name the sample case.
+- **Copy and origin in the console of the public demo.** With `SOC_AI_DEMO_COPIES` above 0, the
+  banner states what an action changes, and it holds "About this demo" and "Reset my copy". A chip
+  names each investigation and each hunt as recorded, sample, or scripted. A page that the demo
+  refuses shows the reason. A reset does not start the counts of writes, investigations, and cases
+  again.
+- **End of a private copy.** A copy ends after 30 minutes with no action, after 2 hours, or when the
+  demo restarts or sleeps. A full demo can end a copy after 5 minutes with no action. The idle time
+  counts from the last action of the visitor. The reads that an open page repeats do not set it back.
+  A page that a visitor leaves open thus holds no place in a full demo.
+- **End of a copy in the banner.** The banner of the public demo shows the end of a private copy on
+  an open page. The visitor does not have to open another page. A visible page reads the state of
+  the copy one time in each minute. It also reads the state when the window gets the focus and when
+  the network comes back. A press after the end of a copy gets the message that the copy ended, also
+  when the request waited in the queue. The page then sends no action on a record until the
+  visitor loads it again.
+- **Address limits of the public demo.** In the demo with private copies, the limits of one address use
+  the /56 prefix of an IPv6 address. A provider gives a home a network of this size or smaller, so
+  one home has one share. Behind a proxy, these limits need `PROXY_TRUSTED_IPS`. One address then
+  holds at most 3 copies and a part of the request queue. It holds 1 of the 3 investigation places
+  while visitors of other addresses use the demo.
+- **Shared address in the public demo.** All visitors can have one address when no setting names the
+  proxy. The limits on new cookies and on requests with no cookie then do not hold for that address.
+  A new visitor can thus still open the demo. One client with many cookies can then use all copies.
+- **Files of the console in the public demo.** In the demo with private copies, the files of the
+  console have 72 places of their own. One address can use 24 of them. A file above that number waits
+  for 30 seconds at most. A flood of other requests does not take these places.
+- **Limits of a connection in the public demo.** In the demo with private copies, each wait of a
+  connection has a time limit. The demo holds at most 700 open connections. At this limit, a
+  connection in its first 2 seconds does not end first, unless most connections have no request.
+  A client that is gone loses its places in a few seconds. These limits need Linux and
+  `docker/demo-entrypoint.sh`. When the demo with private copies starts without them, the app writes
+  one warning at its first request.
+- **Waiting connections in the public demo.** In the demo with private copies, the system holds at most
+  128 connections that wait before the app accepts them. A connection above that number tries again
+  after 1 second. The limit is the option `--backlog 128` in `docker/demo-entrypoint.sh`.
+- **Body of a write in the public demo.** In the demo with private copies, the app reads the whole body of
+  a write before its other layers work. A client that sends a body slowly thus uses less CPU.
+- **Time limit of an investigation in the public demo.** In the demo with private copies, an
+  investigation can take 180 seconds. A longer one ends with an error.
+- **Slow downloads in the public demo.** In the demo with private copies, a slow download can end while
+  another file waits for a place. The rule starts when a file waits for more than 1 second. Each
+  download then has 3 seconds with no demand, or 1 second when more than 72 files wait. After that
+  time, it needs a mean speed of 16 KB in one second. The slowest download ends first. When more than
+  72 files wait, each download below this speed can end.
+- **Refusals of the public demo at the connection.** The demo with private copies refuses a request
+  that has both a Content-Length header and a Transfer-Encoding header. A busy demo gives a browser
+  that loads a page a short page with the time to wait. A malformed request leaves one line in the
+  log.
+- **Reader of the sample data.** In the demo with private copies, a visitor with no copy reads the
+  sample data from a read-only file. A connection holds no copy of the data in memory.
+- **Proxy variables of the host.** The demo with private copies ignores the proxy variables of the
+  host for its grid client.
+- **Free memory of the public demo.** The demo with private copies gives free memory back to the
+  system after a load and after the end of a copy. New copies can then start again. The memory check
+  for a new copy does not count the pages of files.
+
+### Changed
+
+- **Stop of the local demo.** The quickstart gives the commands that stop and remove the local demo. It
+  also names the address to open and the setting for another port.
+- **Start of the demo container.** `docker/demo-entrypoint.sh` starts `scripts/demo/demo_grid.py` as
+  the fake grid when `SOC_AI_DEMO_COPIES` is above 0. With 0, it starts `scripts/demo/mock_es.py` as
+  before.
+- **Bytecode in the image.** The image holds the bytecode of Python, which adds about 95 MB. Before, each
+  start compiled the source files again. With 0.1 CPU, the demo with 10 copies gave its first answer
+  after 93 to 158 seconds in 12 starts on a test machine, with a median of 97 seconds. Before, a
+  start took 136 seconds. The bytecode serves a real deployment too.
+- **Health check of the image.** The health check of the `Dockerfile` also asks the port of the demo when
+  `SOC_AI_DEMO` is on. The check of a real deployment asks the same addresses as before.
+- **Time zone of the demo.** The start files of the demo set `SO_TIMEZONE` to UTC, because the
+  baselines of the sample data use UTC hours.
+- **Baselines of the public demo.** The baselines come from 28 days of generated history. soc-ai
+  computed them when the demo was built. The volume of the host page follows the measured hours of
+  that history.
+- **Addresses of the public demo.** The public addresses in the sample data are documentation
+  addresses. They belong to no other party.
+- **Community ids of the sample data.** Each community id of the demo data is calculated from the
+  addresses, the ports, and the protocol of its record. The data gate refuses an id that no flow of
+  the same file explains.
+- **Departures of the public demo.** Each departure with more activity than its baseline names
+  records that a search finds. The sample data also holds the DNS record of each alert that shows
+  its question.
+- **Names in the public demo.** The host names in the sample data are reserved names or well-known
+  services. The cloud provider in the sample data is invented.
+- **Gate of the demo data.** The gate also checks host names, IPv6 addresses, and the values inside
+  base64 and hex text. It finds a public IPv6 address after a field name and a real domain in the form
+  of a field or a mail address. It also reads the demo programs.
+- **Proxy settings of the demo container.** `docker-compose.demo.yml` passes `PROXY_TRUSTED_IPS` and
+  `SOC_AI_DEMO_PEER_CHECK` to the demo. An operator with a proxy sets them with no edit of the file.
+- **Gate of the public tree.** The leak gate finds a given name of a person in each letter case.
+- **Nightly quality check in the demo.** The schedule of the nightly quality check starts no check
+  when `SOC_AI_DEMO` is on. This includes the replay demo, where `SOC_AI_DEMO_COPIES` is 0. The demo
+  has no model, so a check there measures nothing.
+
+### Fixed
+
+- **Fresh sample data at each start of the demo.** A start of the same container kept the store of the
+  last start. The sample hunt in progress then showed "Hunt failed", and the times of the alerts did
+  not agree with the times of their investigations. The demo now deletes its store at each start and
+  makes a new one. It deletes only a store that it made itself. It keeps a store that holds an
+  investigation, a hunt, a user, a token, a setting, a saved view, or a chat message of another use. It
+  does not check other records, such as a runbook. It keeps each store that it did not make and logs
+  one line. This change applies to both forms of the demo. With `SOC_AI_DEMO` off, soc-ai deletes no
+  store.
+- **Origin and event time of a new investigation in the demo.** In the demo with private copies, a new
+  investigation showed "recorded investigation" and the time of its start as the event time until its
+  verdict. It now shows the scripted model from its start, and it shows the event time when the
+  investigation ends.
+- **Certificate error at the start of the local demo.** Each start of the demo logged an error about a
+  certificate file that the container does not have. `docker-compose.demo.yml` now leaves
+  `SOC_AI_TLS_CERT` and `SOC_AI_TLS_KEY` empty, because the demo serves plain HTTP. The hosted demo
+  still logs the line.
+- **Campaigns after a verdict that changes during a rebuild.** A rebuild read the investigations
+  before its record of the state. A verdict that changed between the two reads was missing from the
+  campaigns until the next change or the next start of the app. The rebuild now reads the record of
+  the state first.
+- **Action state after an override.** After Dismiss and Override verdict on one page, the new action
+  showed the dismissal of the old action and hid its buttons until a reload. The new action now
+  shows its own state.
+- **Reload of the console after a refused part.** When the server refused one part of the console, the
+  page could load again without end. The console now loads the page again at most one time in
+  5 minutes. It does not load the page again when the server answers with status 429 or 503. The
+  place of the part then states that the part did not load, and it has a button that loads the page
+  again. This change applies to a real deployment too.
+- **Verdict in the Alerts drawer on a slow server.** The drawer of an investigation in progress sent a
+  new read each 2.5 seconds, also when the last read had no answer. It then dropped the older answer.
+  When each answer took more than 2.5 seconds, the drawer never showed the verdict. The drawer now
+  waits for the answer, and sends the next read 2.5 seconds later. This change applies to a real
+  deployment too.
+- **Entity graph of the public demo.** The graph marks a documentation address as external when
+  enrichment does not describe it. The sample data gives these addresses to external hosts. The
+  graph of a deployment with `SOC_AI_DEMO` off does not change.
+- **Raw messages of the public demo.** The raw message of each sample alert names the source address
+  and the source port of that alert.
+- **Beacons in the public demo.** The sample data holds each connection of the two beacons that the
+  investigations and the hunt describe.
+- **Chat answers of the public demo.** The recorded answers of the chat state only what the sample
+  data proves. The answer about the peers of a host gives no daily rate, and it names each port of a
+  peer that it lists. The answer about the scope of a hunt names the datasets and the host filters of
+  its searches. The answer about an investigation with no verdict says that it has none.
+- **Texts of the investigations and the hunts in the public demo.** The texts state only what a sample
+  record shows. The counts, the periods, and the times agree with the sample data. The demo corrects
+  the summary and the report of a recording where the sample data contradicts them. The model notes of
+  a recording are unchanged. The reports no longer call a host or a rule new when the sample data holds
+  earlier records.
+- **Standing decision in the public demo.** The standing decision on the IP lookup rule counts the
+  alerts that the sample data holds. Each alert that the decision covers is acknowledged.
+- **Runbooks of the public demo.** The scan schedule, the backup schedule, and the count of the
+  verdicts in the sample runbooks agree with the sample data.
+- **Order of the records in the public demo.** The logon on the backup server comes before its
+  upload, and the alert comes after the upload ends. The certutil download comes after the start of
+  the program.
+- **Origin chips of the public demo.** The chip names a record that a person or a script wrote as a
+  sample. Before, each investigation and each hunt had the name "recorded". The banner of the
+  replay demo states the same origin, and that the recordings hold corrections. The text of the chip on
+  a recorded investigation states that the demo replaced its names and corrected its summary and its
+  report. It also states that the model notes are unchanged. The page of a written investigation names
+  no model. Before, the replay demo named the configured model there.
+- **"Resolve in chat" in the public demo.** Each sample page that shows the button has a recorded
+  answer.
+- **Chat of the replay demo.** The chat keeps each question and each answer until the page loads
+  again, and the suggested questions stay under the answers. Before, each question removed the one
+  before it.
+- **Open questions of a settled verdict.** The investigation page shows "Investigate again with these
+  questions" only when the verdict is Needs more info or Inconclusive. The server refused the press
+  for each other verdict. This change applies to a real deployment too.
+- **New hunt and "Hunt with this" in the replay demo.** The New hunt drawer and the confirm of "Hunt
+  with this" state that the demo starts no new hunt. They also state that the button opens a sample
+  hunt. Before, they stated that the hunt starts at once. The note on that page calls the hunt a sample hunt.
+- **Title of an investigation that does not load.** The title row wraps on a narrow screen. Before,
+  the title showed one letter on each line at a width of 390 pixels.
+- **Refusal of new questions.** The server refuses new questions on an investigation with another
+  verdict. The refusal now names the verdict in plain words and tells the analyst to load the page
+  again. Before, it showed internal code words. This change applies to a real deployment too.
+- **Sign-in page and host page of the demo.** The sign-in page states that the demo has no accounts
+  and opens the console. The host page no longer tells a visitor of the demo to sign in.
+- **Lock of the replay demo.** The lock reads the raw path of a request. A path with an encoded
+  question mark no longer passes the lock.
+
 ## [1.6.2] - 2026-12-23
 
 ### Upgrade
@@ -5447,241 +5683,12 @@ Do the one entry that agrees with the install.
   virtualenv 21.14.12. Both are tools of the development setup.
 - GitHub Actions: `astral-sh/setup-uv` 10.4.0.
 
-## [1.6.0] - 2026-10-21
-
-### Dependencies
-
-- `aiohttp` 3.14.5 and `certifi` 2026.10.19. pip-audit found four CVEs in aiohttp 3.14.3 and
-  one advisory in certifi 2026.4.22.
-- `virtualenv` 21.14.12, `packaging` 26.3 and `distlib` 0.4.4. pip-audit found five CVEs in
-  virtualenv 21.14.1. The newer virtualenv needs packaging 26.
-- GitHub Actions: `docker/build-push-action` 7.4.0, `docker/login-action` 4.6.0,
-  `docker/setup-qemu-action` 4.4.0, `docker/metadata-action` 6.2.0,
-  `docker/setup-buildx-action` 4.4.1 and `astral-sh/setup-uv` 10.3.0. The docker actions move
-  to the Node 24 runtime. The workflows use no input that these versions removed.
-
-### Operator workflow (2026-10-20)
-
-- **Act on a waiting action from the list.** The Investigations list of runs with a waiting
-  action shows each action on its row, with the write named on its button and Dismiss. Both use
-  the routes of the action card. A write on a run that a newer run replaced answers 409. Select
-  rows and press Dismiss actions to dismiss their waiting actions with one confirm. The result
-  line names each row and offers Undo for the press.
-- **One action rule.** The action card, the list row, the needs-you count and the execute route
-  read one rule. A write is off on a replay and on a superseded run. A write is off on a
-  promoted finding or lead, and on a document that a promotion uses as its anchor when the
-  document is not a Security Onion alert. A write is off on a run with no alert, on a comment
-  with no case, and in the demo. A write is also off when it disagrees with the analyst verdict
-  on the alert. Each case states its own reason. The execute route refuses a write against the
-  analyst verdict with 409 `analyst_verdict`. New fields on `GET /api/v1/investigations/{id}`:
-  `blockedReason` on each action, `writeBlockedReason`, `alertCases` and `alertCasesComplete`.
-- **The anchor of a real alert.** The anchor rule refused every Security Onion write on a
-  document that a promotion uses as its anchor. On the range, lead 17 cites a real Suricata
-  alert, and the execute route refused "Escalate to case" on the investigation of that alert.
-  soc-ai now asks the grid whether the alert feed holds the anchor document, with the alert
-  filter of the Alerts page and no time window. A real alert takes the write, the ack and a new
-  run with writes on. Telemetry keeps the refusal, and its reason now reads "A promoted lead
-  uses this document as its anchor. The document is not a Security Onion alert." One search
-  answers a page of rows, and the answers stay in memory for 6 hours. When the grid does not
-  answer, the write is off with the new code `anchor_unread`. The execute route,
-  `POST /api/v1/alerts/ack-events`, `POST /api/v1/hunt` and request-more-info then answer 503.
-  Bulk re-hunt skips the run with the same reason. `POST /api/v1/hunt` over a telemetry anchor
-  of a lead now runs with Security Onion writes off, like `POST /investigate`.
-- **The needs-you count holds actions that can run.** The count, the badges, the bell and the
-  pending filter leave out an action that no person can execute. The run page keeps it with its
-  reason. On the range, 8 of the 9 counted actions were on promoted findings.
-- **The cases of an escalate.** The escalate card and the row confirm name and link each case
-  that the alert is already on. A press then opens no second case and records the action as
-  done. The scope of an escalate adds `cases` and `casesComplete`.
-- **Same flow.** An Alerts group names the other groups on its network flow: an alert of each
-  group with the same community id within 1 hour of the other, or an alert of each group between
-  the same two hosts within 5 minutes of the other. A community id repeats across days for
-  fixed-port traffic such as NTP, so the community id link has a time bound too. The chip warns
-  when the verdicts are opposite. A report shows the same block, and Show in Alerts opens the
-  row of each sibling. The Alerts screen asks for it with
-  `GET /api/v1/alerts?links=true`. The read costs at most two searches and stays one minute for
-  each window. When a size limit cuts the read, the count reads "at least" and the list says
-  that it can be partial. New fields: `siblingsPartial` on each row, and `partial`,
-  `windowFrom` and `windowTo` on the new route `GET /api/v1/alerts/siblings`.
-- **The case of an escalated alert.** The escalate confirm and the escalated marker on a row
-  link the Security Onion case that the alert is on.
-- **Bulk decisions on leads.** The Hunts page selects leads. One press dismisses, reopens or
-  hunts the selection. The confirm states the count and the skips. A bulk hunt starts at most 3
-  hunts. Undo stays for 2 minutes. New routes: `POST /api/v1/hunts/leads/bulk-dismiss`,
-  `bulk-reopen`, `bulk-dismiss-again` and `bulk-hunt`, and `GET /api/v1/leads/bulk-hunt-plan`.
-- **Cancel a backtest.** `POST /api/v1/backtest/{id}/cancel` stops the run after the alert in
-  flight. The run keeps the results it finished and reads "Cancelled after N of M alerts."
-- **Check one stranded escalation.** "Check Security Onion now" on the Status page re-reads one
-  escalation claim and settles it when Security Onion confirms the case. It writes nothing to
-  Security Onion. The result links the case it found. New route:
-  `POST /api/v1/escalations/check`, with the field `case_url`.
-- **Generated password banner.** Every page shows a banner while the account still uses the
-  generated password. The banner opens Change password.
-
-### Dogfood fixes (2026-10-19)
-
-A dogfood on the attack range and on a fresh install with authentication on found 141
-defects. The range sensor was down from 2026-10-15 to 2026-10-19, and many defects came from
-that real outage. Migration 0064 adds the `grid_gaps` table.
-
-**Grid gaps**
-
-- soc-ai records a grid gap when the grid stays unreadable for 3 minutes. It closes the gap
-  when the grid answers again. The ledger survives a restart.
-- The sweep also records a gap when most hosts of a plane go dark in the same hours. One quiet
-  host among busy hosts still gets its departure.
-- The sweep does not score the hours of a gap or the settle margin after it. The new setting
-  `grid_gap_settle_minutes` sets the margin. The default is 60.
-- A profile stores a gap hour as missing. The baseline no longer learns the outage as zero.
-- A hit inside a gap does not count toward the daily hit limit of its analytic.
-- A closed gap stays in the bell for 24 hours. The Dashboard, Alerts, Hunts and the host page
-  show a strip for each gap in the window. The Alerts empty state no longer says "The grid is
-  quiet" over a gap.
-- The general chat and a hunt get one fact line for each gap in their window.
-- New route: `GET /api/v1/grid/gaps`.
-- An operator can record a gap that soc-ai did not see: `soc-ai grid-gaps add --start --end`,
-  or `POST /api/v1/grid/gaps` as an admin. `soc-ai grid-gaps list` prints the ledger.
-- "Review N hits in this gap" lists the hits that a gap wrote. soc-ai selects a hit when its
-  event window lies inside the gap and it is not a spike. The drawer states the reason under each
-  hit it does not select. The operator can change each selection. One confirm marks the selected
-  hits benign with the reason `grid_gap`. The marks have no undo.
-- `POST /api/v1/grid/gaps/{id}/hits/benign` requires `ids`. A body without `ids` answers 422.
-  A selected id that left the gap list answers 409.
-- The hold card of an analytic says how many of the hits that broke its limit fall inside a
-  gap. It offers **Return to live** when the gap hits alone broke the limit. A spike inside a
-  gap does not count toward the offer. The card still
-  finds the hold after the next sweep marks those hits shadow.
-- The lead page leaves benign observations out of its weight.
-
-**Verdicts and writes to Security Onion**
-
-- Auto-acknowledge never acts on an alert that carries an analyst verdict other than false
-  positive. The guard covers a re-run and the cluster fan-out.
-- A re-run reads the analyst verdict. Re-run, Deep re-run and Request more info ask first when
-  an analyst verdict stands on any run of the alert. The confirm names that verdict.
-- The investigation page and the Alerts row name an analyst verdict that stands on another run.
-- A new run from a backtest replay asks first. The confirm says that the new run becomes the
-  live verdict of the alert.
-- Bulk Re-investigate skips an alert that carries an analyst verdict.
-- An override on a superseded run gets 409. The console turns off Re-run and Override on a
-  locked record and says why.
-- An Alerts row opens the newest complete run of its alert.
-- The Acknowledge button and the escalate confirm state what one press writes, with the caps. A
-  second press names what is already done.
-- The rule prevalence window ends at the alert time.
-
-**Hunts, leads and analytics**
-
-- The Analytics tab and the Status page show a failed or blind sweep. They no longer show a
-  green "live" over failed runs.
-- An observation finding is no longer an investigation subject. The outcome counts threat
-  findings over all findings. A card names an investigation that it shares.
-- A lead that soc-ai closed on the verdicts of its hunt says so.
-- Every unread shadow hit counts and lists on every surface.
-
-**Hosts and entities**
-
-- The entity page reads every key of a machine. An address and a name of one machine show the
-  same counts.
-- The host page lists the investigations of the machine. `GET /investigations` takes `entity`.
-- The Users card reads Windows logons.
-- The Connections rate divides by the window hours that hold records. It counts the part of
-  each edge bucket inside the window, and it leaves out the hours of a grid gap. The 7d rate
-  divided by 192 hours on a 168-hour window. `GET /dossiers/{ip}/activity` adds `window_end`.
-- Every relative age reads one rule. The host header, the facts and the entity page read
-  "30h ago" where the lists read "1d ago". An age from 60 days reads in months.
-- The host header reads "last grid event". The entity page reads "last soc-ai record".
-- A stale traffic pattern shows its stored sentence. It read "a traffic pattern".
-- The Role filter says that a guessed role also counts in "weak guess" or "old guess".
-- The bulk note and its Undo show the role label. They showed the role identifier.
-
-**Sign-in, Settings and Status**
-
-- An admin cannot reset their own password in Settings. The new command
-  `soc-ai users reset-password <name>` recovers a locked-out admin. `soc-ai users list` prints
-  the accounts.
-- The sign-in page states the real transport. With authentication off, it says so.
-- Number fields no longer clip their values. A field now has room for its spinner.
-- Data sources shows the grid in its first row, with the state of the health probe and the
-  event index pattern. The blocklist row names the feeds that the config loads.
-- The Notification webhook section links to Settings > Notifications. It said "above".
-- API keys turns off Set and states the reason when CONFIG_SECRET_KEY is not set.
-  `GET /config/api-keys` adds `can_store` and `store_hint` to each row.
-- The blocklist remedy in Diagnostics names the feeds and shows its command as code.
-- Each setting shows DEFAULT, ENV or DB. "Use the default" removes a database override.
-- A model check that meets only transport errors reads "could not measure" and raises no alarm.
-- The Status page shows the dependencies and each scheduled job.
-- "Danger Zone" is now "Connections". It shows the current values and tests an edited value.
-- An API token has a name. Revoke asks first.
-- New doctor rows: `admin password` and `backups`. An empty alerts feed is WARN.
-
-**Dashboard, shell and chat**
-
-- The needs-you count leaves out actions on backtest replays.
-- The Dashboard, Hunts, Investigations and host page keep their window and filters in the URL.
-- A custom window means the same hours on every page.
-- A chat turn that times out after its tools returned writes a partial answer.
-- Chat answers link addresses, leads and investigations.
-- Dialogs stay centred and fit the screen.
-- `/` opens the Dashboard. An unknown page address opens the console not-found page.
-
-**Text**
-
-- The console, the backend operator strings, the docs and the in-app guide follow ASD-STE100.
-- The timeline no longer shows prompt text or internal labels. It names the trigger of a
-  deeper investigation. Stored text that the timeline cannot read stays as it is.
-- Toasts show at the bottom centre of every page.
-
-### Swarm triage experiment (2026-10-08)
-
-The experiment tests whether a team of agents triages an alert better than the one
-investigator, at a cost the owner accepts. The design record is
-`docs/dev/specs/2026-10-08-swarm-triage-experiment-design.md`. Production keeps the default.
-
-- **One setting selects the investigator strategy.** `investigator_strategy` takes `single`,
-  `spend`, `ensemble`, `advocates` or `planes`. The default is `single`, and the loop runs as
-  before. The environment variable is `INVESTIGATOR_STRATEGY`. The override store accepts the
-  setting live. The Settings page does not show it, because it is an experiment setting.
-- **The loop fills one result object.** The investigation loop hands the pipeline one
-  `LoopResult`. Each strategy fills the same object. The steps before and after the loop do not
-  change, and the gates do not change.
-- **Two advocates and a judge.** The `advocates` strategy runs a threat advocate and a benign
-  advocate in parallel. Each advocate is the investigator of the loop, with a mandate and its own
-  limits. Each advocate writes a brief: a claim, the records that support it, the strongest
-  counterpoint, a confidence word and the gaps. A judge with no tools writes the report from the
-  alert context and the two briefs.
-- **One worker for each plane.** The `planes` strategy runs one worker for each evidence plane of
-  the alert. A worker can use the tools of its plane only. A lead with no tools writes the report
-  from the briefs.
-- **The judge cites only the briefs.** The pipeline removes from the report each document id that
-  no brief carries. The report counts the removed ids. The gates then check each citation that
-  is left.
-- **Hard budgets.** Each agent has its own limits. The agents of one strategy share
-  `agent_tool_calls_limit`. An agent that reaches its limit writes its brief from the evidence it
-  has. An agent that fails returns an empty brief with the error, and the judge reads it.
-- **Every agent is counted.** Each agent emits the tool, model and usage events of the loop. Two
-  new events, `swarm_agent_started` and `swarm_agent_finished`, record the role, the calls and the
-  tokens of each agent. The audit trail accepts them, and the timeline gives them a title. The
-  report names the strategy when it is not `single`.
-- **The vote counts each sample.** The self-consistency vote emitted no usage event for its extra
-  samples, so a run with three samples read at the cost of one. Each sample now emits a usage
-  event.
-- **A run cut at the budget votes.** When the vote re-runs the loop, a run that reaches its tool
-  budget votes with the partial verdict that one more call with no tools writes. The first run
-  votes the same way. Only a run that raises or ends with no verdict is dropped. Before, the vote
-  dropped each run cut at the budget, so an ensemble at 8 tool calls often ran as a single run.
-  The `self_consistency_vote` event states `requested`, `voted`, `partial` and `dropped`.
-- **A backtest replays a fixed list.** `POST /api/v1/backtest` takes `alert_ids`, a list of 1 to
-  200 alert ids. The run replays those alerts in that order and reads the analyst label of each
-  from the grid. Each backtest status lists the ids it replays, so the next strategy can replay
-  the same alerts.
-
 ## Older releases
 
-The sections of 1.5.3 and of each earlier release are in
+The sections of 1.6.0 and of each earlier release are in
 [docs/project/changelog-archive.md](docs/project/changelog-archive.md).
 
-[Unreleased]: https://github.com/nuk3s/soc-ai/compare/v1.6.2...HEAD
+[Unreleased]: https://github.com/nuk3s/soc-ai/compare/v1.6.3...HEAD
+[1.6.3]: https://github.com/nuk3s/soc-ai/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/nuk3s/soc-ai/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/nuk3s/soc-ai/compare/v1.6.0...v1.6.1
-[1.6.0]: https://github.com/nuk3s/soc-ai/compare/v1.5.3...v1.6.0

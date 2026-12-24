@@ -713,8 +713,17 @@ def test_no_demo_start_line_passes_the_flag():
     assert "demo-entrypoint.sh" in texts["docker-compose.demo.yml"]
     assert "demo-entrypoint.sh" in texts["render.yaml"]
     assert re.search(r"mock_es\.py --port 9200", texts["docker/demo-entrypoint.sh"])
+    assert all("--testbed" not in text for text in texts.values())
+    # The history stage of the Dockerfile takes the generator of the harness, and the
+    # image gets its output only. tests/test_image_layout.py holds that list of files.
+    head, found, runtime = texts["Dockerfile"].partition(" AS runtime\n")
+    assert found and " AS runtime" not in runtime
+    assert re.findall(r"scripts/testbed\S*", head) == [
+        "scripts/testbed/seed_history.py",
+        "scripts/testbed/",
+    ]
+    texts["Dockerfile"] = runtime
     for name, text in texts.items():
-        assert "--testbed" not in text, f"{name} passes --testbed"
         assert "scripts/testbed" not in text, f"{name} ships a testbed tool"
         for tool in ("mock_llm", "local_app", "--degraded-control", "--no-offline"):
             assert tool not in text, f"{name} names {tool}"

@@ -18,7 +18,7 @@ from soc_ai.api.webui._timeline import _build_timeline
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "soc_ai" / "demo" / "fixtures.json"
 _WEB_SHELL = "01DEMOD76ECJH7M1PRCCFE1TEM"
-_OTHER_ATTACK = "ws-ops-01 sent a SQL injection string to the login form of app01"
+_OTHER_ATTACK = "ws-ops-01 sent a SQL injection string to app01"
 
 
 def _investigation(match: str) -> dict[str, Any]:

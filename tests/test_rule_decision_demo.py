@@ -40,4 +40,4 @@ async def test_the_demo_seeds_two_rules_and_a_standing_decision(settings_kratos:
     assert {r.reason for r in dropbox} == {"high_stakes", "auto_ack_off", "below_threshold"}
     assert len(rules[BEACON]) == 1
     assert beacon_tps, "the beacon rule holds a true positive"
-    assert standing is not None and standing.acknowledged == 4
+    assert standing is not None and standing.acknowledged == 2

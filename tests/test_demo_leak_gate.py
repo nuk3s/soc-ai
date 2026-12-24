@@ -12,6 +12,9 @@ from __future__ import annotations
 import base64
 import json
 import re
+import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +30,7 @@ pytestmark = pytest.mark.skipif(
     reason="mirror build script not in this tree (public clone) — no leak-pattern source",
 )
 
+from scripts.demo import data_gate  # noqa: E402
 from scripts.demo.build_fixtures import (  # noqa: E402
     build,
     leak_patterns,
@@ -54,6 +58,253 @@ def test_scan_catches_lab_identifier():
 
 def test_scan_passes_clean_payload():
     assert not scan_for_leaks(json.dumps({"ip": "SRC_IP_01", "host": "HOST_02"}))
+
+
+def test_the_gate_finds_the_demo_data_files_by_a_rule(tmp_path: Path):
+    """A new data file is in the gate on the day it lands. A program is not data."""
+    found = {str(p.relative_to(REPO)) for p in data_gate.data_files()}
+    assert {"soc_ai/demo/fixtures.json", "scripts/demo/recorded_runs.json"} <= found
+    assert not [name for name in found if name.endswith((".py", ".mjs", ".sh"))]
+
+    folder = tmp_path / "soc_ai/demo/later"
+    folder.mkdir(parents=True)
+    (folder / "model_script.json").write_text("{}")
+    (folder / "history.db").write_bytes(b"")
+    (folder / "model.py").write_text("")
+    names = [p.name for p in data_gate.data_files(tmp_path)]
+    assert names == ["history.db", "model_script.json"]
+
+
+@pytest.mark.parametrize(
+    "path", data_gate.data_files(), ids=lambda p: str(p.relative_to(REPO)).replace("/", ".")
+)
+def test_each_demo_data_file_passes_the_leak_gate(path: Path):
+    assert data_gate.problems(path) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "why"),
+    [
+        # Assembled from fragments, so this file holds no public address itself.
+        (".".join(["8", "8", "4", "4"]), "public address"),
+        (".".join(["10", "20", "99", "7"]), "address of no machine of the story"),
+        ("".join(["daed", "elus"]), "mirror pattern"),
+        (":".join(["2600", "1700", "abcd", "", "1"]), "public address"),
+        (".".join(["update-cdn", "click"]), "name of another party"),
+        ('{"capture_file":"/data/1"}', "capture file of a sensor"),
+        ("/data/" + ".".join(["so-pcap", "1700000000"]), "capture file of a sensor"),
+        (b64(".".join(["10", "20", "99", "7"]).encode()), "encoded value: address of no machine"),
+        (b64(b"see " + b".".join([b"tracker", b"io"]) + b" now"), "encoded value: name of another"),
+        (b64(udp_frame(src=".".join(["10", "20", "99", "7"]))), "encoded value: address of no"),
+        (b64(udp_frame(name=".".join(["update-cdn", "click"]))), "encoded value: name of another"),
+    ],
+)
+def test_the_gate_refuses_a_planted_value_in_each_form_of_file(
+    tmp_path: Path, value: str, why: str
+):
+    """The control of the gate: a text file and a SQLite file with one bad value."""
+    text = tmp_path / "chat.json"
+    text.write_text(json.dumps({"answer": f"The host talked to {value}."}))
+    assert [p for p in data_gate.problems(text) if p.startswith(why)]
+
+    store = tmp_path / "history.db"
+    db = sqlite3.connect(store)
+    db.execute("CREATE TABLE doc (body TEXT)")
+    db.execute("INSERT INTO doc VALUES (?)", (json.dumps({"ip": value}),))
+    db.commit()
+    db.close()
+    assert [p for p in data_gate.problems(store) if p.startswith(why)]
+
+    unreadable = tmp_path / "history.bin"
+    unreadable.write_bytes(b"\xff\xfe\x00\x81")
+    assert data_gate.problems(unreadable)
+
+
+def test_a_documentation_address_and_a_machine_of_the_story_pass():
+    assert data_gate.text_problems("10.20.10.24 made a flow to 203.0.113.246:443, rev 1.2.3") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2001:db8::5 fe80::1%eth0 fd00::1/64 [::1]:9200 ff02::fb ::",
+        "at 12:30:45 the MAC 00:00:5e:00:53:01 raised ATTACK::Execution and SMB::FILE_WRITE",
+        "cdn.example.net, a.b.example, api64.ipify.org and ctldl.windowsupdate.com",
+        r"Read \nzeek.dns.query of logs-zeek.dns-default, PSEXESVC.exe, j.chen, 10.0.0.x, e.g. it",
+        "The grid holds {flows.total:connection|connections} to {files.zeek.files.filename}.",
+    ],
+)
+def test_the_gate_passes_local_addresses_and_words_that_are_no_host(text: str):
+    assert data_gate.text_problems(text) == []
+
+
+@pytest.mark.parametrize(
+    "form",
+    # The owner name in the middle keeps this file free of a name of another party.
+    [
+        "host.com",
+        "zeek.io",
+        "network.{}.tv",
+        "rule.{}.tv",
+        "http.{}.me",
+        "source.{}.shop",
+        "user@{}.tv",
+        "x@{}.com",
+        "logs-{}.tv-default",
+        "{{{}.tv}}",
+        "{{flows.{}.tv}}",
+        "mail.example.com.{}.top",
+        "*.{}.tv",
+        "_{}.tv",
+        "{}.xn--p1ai",
+        "{}[.]top",
+        r"Read \n{}.tv",
+    ],
+)
+def test_a_name_in_the_form_of_a_field_does_not_pass(form: str):
+    assert data_gate.name_problems(form.format("ac" + "me"))
+
+
+_PAIRS = ("a4", "b1", "c2", "d3", "e4", "f5")
+
+
+@pytest.mark.parametrize("form", ["{}", "host.mac:{}", '"mac": "{}"', r"Read \n{}", "({})"])
+@pytest.mark.parametrize("mark", [":", "-"])
+def test_a_plain_mac_address_outside_the_documentation_range_fails(form: str, mark: str):
+    text = form.format(mark.join(_PAIRS))
+    assert data_gate.text_problems(text) == [f"MAC address {':'.join(_PAIRS)}"]
+    assert data_gate.text_problems(text.upper().replace("\\N", "\\n"))
+    # The controls: the documentation range, a time, and the fingerprint of a certificate.
+    own = mark.join(["00", "00", "5e", "00", "53", "07"])
+    assert data_gate.text_problems(form.format(own)) == []
+    assert data_gate.mac_problems("12:30:45 " + ":".join([*_PAIRS] * 3)) == []
+    # The sample data holds addresses that the rule reads.
+    planted = "Read 00:00:5e:00:54:07"
+    assert data_gate.mac_problems(planted) == ["MAC address 00:00:5e:00:54:07"]
+
+
+@pytest.mark.parametrize("form", ["{}.{}.4.x", "{}.{}.x.x", "from {}.{}.4.X, twice"])
+def test_a_public_range_with_a_letter_fails(form: str):
+    assert data_gate.text_problems(form.format(8, 8))[0].startswith("public range 8.8.")
+    # The controls: an internal range and the version of a release.
+    assert data_gate.address_problems(form.format(10, 20)) == []
+    assert data_gate.address_problems("203.0.113.x 1.2.x") == []
+
+
+@pytest.mark.parametrize("dot", [r"\u002e", r"\u002E", r"\\u002e", "%2e", "%2E"])
+def test_a_name_with_an_escaped_dot_fails(dot: str):
+    name = f"{'ac' + 'me'}{dot}top"
+    assert data_gate.text_problems(name) == [f"name of another party {'ac' + 'me'}.top"]
+    assert data_gate.text_problems(dot.join(["8", "8", "4", "4"]))
+    # The control: a reserved name and an internal machine in the same form.
+    assert data_gate.text_problems(dot.join(["www", "example", "com"])) == []
+    assert data_gate.text_problems(dot.join(["10", "20", "0", "10"])) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "network.protocol, rule.name and http.host",
+        "user@mail.example.com",
+        "logs-zeek.smb_mapping-default",
+        "{flows.zeek.conn.duration:second|seconds}",
+        "update-cdn[.]example",
+    ],
+)
+def test_a_field_an_index_and_a_reserved_name_pass(text: str):
+    """The control of the test above."""
+    assert data_gate.name_problems(text) == []
+
+
+@pytest.mark.parametrize(
+    "path", data_gate.program_files(), ids=lambda p: str(p.relative_to(REPO)).replace("/", ".")
+)
+def test_each_demo_program_passes_the_leak_gate(path: Path):
+    assert data_gate.program_problems(path) == []
+
+
+def test_the_gate_reads_the_sample_values_of_a_program(tmp_path: Path):
+    folder = tmp_path / "scripts/demo"
+    folder.mkdir(parents=True)
+    name, address = ".".join(["update-cdn", "click"]), ".".join(["8", "8", "4", "4"])
+    seed = folder / "seed.py"
+    seed.write_text(
+        f'"""The docstring names main.py."""\nHOST = f"{{x}}.{name}"\nIP = b"{address}"\n'
+        'HERE = "http://127.0.0.1:9200"\nFROM = "soc_ai.demo.model"\nx = HERE.lower()\n'
+    )
+    assert data_gate.program_files(tmp_path) == [seed]
+    assert data_gate.program_problems(seed, tmp_path) == [
+        f"public address {address}",
+        f"name of another party {name}",
+    ]
+    # The other rules read a program that the name rule does not read.
+    grid = folder / "mock_es.py"
+    grid.write_text(seed.read_text())
+    assert data_gate.program_problems(grid, tmp_path) == [f"public address {address}"]
+
+
+def test_each_program_with_no_name_rule_is_there_and_has_a_reason():
+    programs = {str(path.relative_to(REPO)) for path in data_gate.program_files()}
+    assert set(data_gate.NO_NAME_RULE) <= programs
+    assert all(data_gate.NO_NAME_RULE.values())
+
+
+# Assembled from fragments, so this file holds no public address itself.
+_PUBLIC_V6 = ":".join(["2600", "1700", "abcd", "", "1"])
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "source.ip:{}",
+        "source:{}",
+        "peer:{}",
+        "src_{}",
+        "v{}",
+        "a{}",
+        "{}:",
+        "{}:443",
+        "[{}]:443",
+        "{}/64",
+        r"Read \n{}",
+    ],
+)
+def test_a_public_ipv6_address_fails_after_each_character(form: str):
+    """A search writes a field and a colon directly before an address."""
+    for address in (_PUBLIC_V6, _PUBLIC_V6.upper()):
+        assert data_gate.ipv6_problems(form.format(address)), form
+    assert data_gate.ipv6_problems(form.format("2001:db8:2600::1")) == [], form
+
+
+@pytest.mark.parametrize("form", ["source.ip:{}", "source:{}", "src_{}", "[{}]:443", "{}/64"])
+def test_a_local_ipv6_address_passes_after_a_field(form: str):
+    for local in ("fd00:2600:1700::1", "fe80::1", "ff02::fb", "::1"):
+        assert data_gate.ipv6_problems(form.format(local)) == [], form
+
+
+@pytest.mark.parametrize("address", ["fec0::1", "ff05::2", "2001:db7::1"])
+def test_another_ipv6_address_fails_as_a_word_and_after_a_field(address: str):
+    for form in ("peer {} ends", "ip:{}", "source:{}"):
+        assert data_gate.ipv6_problems(form.format(address)), form
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ATTACK::Execution SMB::FILE_WRITE KRB::AB::FACE",
+        ":".join(["2f"] * 20),
+        ":".join(["ab"] * 32),
+        "2026-10-22T12:30:45Z 00:00:5e:00:53:01",
+    ],
+)
+def test_a_word_a_hash_and_a_time_are_no_ipv6_address(text: str):
+    assert data_gate.ipv6_problems(text) == []
+
+
+def test_each_reviewed_name_has_a_reason_and_a_use():
+    held = "".join(path.read_text(encoding="utf-8") for path in data_gate.data_files()).lower()
+    for name, reason in data_gate.SERVICE_NAMES.items():
+        assert reason and name in held, name
 
 
 @pytest.mark.parametrize(
@@ -373,3 +624,38 @@ def test_malformed_bundle_failure_names_the_bundle(tmp_path: Path):
     with pytest.raises(SystemExit, match=r"bad-bundle.*JSONDecodeError"):
         build([good, bad], None, tmp_path / "out.json")
     assert not (tmp_path / "out.json").exists()
+
+
+def _gate(*args: str) -> subprocess.CompletedProcess[str]:
+    command = [sys.executable, "scripts/demo/data_gate.py", *args]
+    return subprocess.run(command, cwd=REPO, capture_output=True, text=True, check=False)
+
+
+def test_the_command_of_the_gate_reads_each_file_and_finds_no_problem():
+    """A direct call of the gate read no file and gave exit 0."""
+    done = _gate()
+    data, programs = len(data_gate.data_files()), len(data_gate.program_files())
+    assert data > 4 and programs > 20
+    assert done.stdout == f"{data} data files, {programs} programs, 0 problems\n", done.stderr
+    assert done.returncode == 0
+
+
+@pytest.mark.parametrize("name", ["planted.json", "planted.py"])
+def test_the_command_of_the_gate_gives_exit_1_for_a_planted_value(tmp_path: Path, name: str):
+    folder = tmp_path / "soc_ai/demo"
+    folder.mkdir(parents=True)
+    (folder / "clean.json").write_text('{"ip": "203.0.113.7"}')
+    (folder / "clean.py").write_text('IP = "203.0.113.7"\n')
+    clean = _gate("--root", str(tmp_path))
+    assert (clean.returncode, clean.stdout) == (0, "1 data files, 1 programs, 0 problems\n")
+
+    # Assembled from fragments, so this file holds no public address itself.
+    (folder / name).write_text(f'IP = "{".".join(["8", "8", "4", "4"])}"\n')
+    planted = _gate("--root", str(tmp_path))
+    assert planted.returncode == 1
+    assert "1 problems" in planted.stdout
+    assert f"soc_ai/demo/{name}: public address" in planted.stderr
+
+
+def test_the_command_of_the_gate_gives_exit_1_for_a_tree_with_no_file(tmp_path: Path):
+    assert _gate("--root", str(tmp_path)).returncode == 1

@@ -27,6 +27,7 @@ vi.mock('../lib/api', async (importOriginal) => {
 });
 
 import { ApiError, getAlerts, getAutoTriageStatus, getMe, listSavedViews } from '../lib/api';
+import { NO_COPY, setDemoCopy } from '../lib/demoCopy';
 import { queueOf } from '../test/alertQueue';
 import { Alerts } from './Alerts';
 import { ShellProvider } from '../shell/ShellContext';
@@ -71,6 +72,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setDemoCopy(NO_COPY);
   intervalSpy.mockRestore();
 });
 
@@ -171,6 +173,16 @@ describe('a failing poll names the age of the rows (RL12)', () => {
       /^Showing the last good read from \d{4}-\d{2}-\d{2} \d\d:\d\d UTC\. The grid did not answer\.$/,
     );
     expect(screen.getByText('ET SCAN Test Detection')).toBeTruthy();
+  });
+
+  it('names the demo with copies, which has no grid', async () => {
+    setDemoCopy({ ...NO_COPY, mode: 'open' });
+    mount();
+    await screen.findByText('ET SCAN Test Detection');
+    vi.mocked(getAlerts).mockRejectedValue(new ApiError('The demo gets too many requests from you.', 429, 'demo_rate'));
+    await poll();
+    const line = await screen.findByText(/^Showing the last good read from/);
+    expect(line).toHaveTextContent(/UTC\. The demo did not answer the last read\.$/);
   });
 
   it('NEGATIVE CONTROL: a good poll shows no stale line', async () => {

@@ -43,9 +43,15 @@ from soc_ai.api.webui.kind_labels import kind_label
 from soc_ai.api.webui.routes_alerts import _es_api_error_http, _grid_unavailable
 from soc_ai.campaigns import service as campaign_svc
 from soc_ai.config import Settings
-from soc_ai.demo.guard import DEMO_NO_RECORDING_HINT, is_demo
-from soc_ai.demo.hunt_replay import pick_canned_hunt
-from soc_ai.demo.replay import find_replay, start_background_replay
+from soc_ai.demo.guard import (
+    DEMO_NO_ALERT_HINT,
+    DEMO_NO_RECORDING_HINT,
+    actions_closed,
+    interactive,
+    is_demo,
+)
+from soc_ai.demo.hunt_replay import DEMO_NO_HUNT_HINT, pick_canned_hunt, recorded_hunt_for
+from soc_ai.demo.replay import find_replay, sample_alert, start_background_replay
 from soc_ai.hunting import campaign_block, finding_match
 from soc_ai.secret_scrub import scrub_secrets
 from soc_ai.so_client import id_lookup
@@ -1911,6 +1917,15 @@ async def start_hunt_chat(
     # (and the replay-task set) without bound. Finding:
     # demo-readonly-contract-violated-by-hunt-start. With no reportful canned hunt
     # seeded (not the shipped demo shape) fall through to the live path unchanged.
+    if interactive(settings):
+        # The interactive demo opens the recorded hunt of the same question, and only
+        # that one. This route stores nothing there, so it never starts a hunt.
+        asked = recorded_hunt_for(getattr(request.app.state, "demo_fixtures", None), body.objective)
+        if asked is None:
+            raise HTTPException(
+                status_code=503, detail={"reason": "demo_mode", "hint": DEMO_NO_HUNT_HINT}
+            )
+        return {"hunt_id": asked}
     if settings.soc_ai_demo:
         hunt = pick_canned_hunt(getattr(request.app.state, "demo_fixtures", None))
         hid = hunt.get("id") if hunt else None
@@ -2502,8 +2517,18 @@ async def start_hunt(
     # ``demo_mode`` of each other refused action: the Alerts page lists the alert,
     # so the 404 below ("not on the grid") would be false. The 409 duplicate-guard
     # / 503 / response contract are shared unchanged.
+    #
+    # The interactive demo takes the live path below. Its hunt manager replays a
+    # recording or runs the scripted model (soc_ai/demo/model.py).
     demo_replay = None
-    if settings.soc_ai_demo:
+    if interactive(settings) and (
+        sample_alert(getattr(request.app.state, "demo_fixtures", None), body.alert_id) is None
+    ):
+        # The grid of the demo also holds events that are no alerts.
+        raise HTTPException(
+            status_code=404, detail={"reason": "alert_not_found", "hint": DEMO_NO_ALERT_HINT}
+        )
+    if actions_closed(settings):
         demo_replay = find_replay(getattr(request.app.state, "demo_fixtures", None), body.alert_id)
         if demo_replay is None:
             raise HTTPException(

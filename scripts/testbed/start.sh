@@ -67,7 +67,7 @@ Options of start:
   --no-history       Do not load the three weeks of history.
   --no-blind         Do not load the blind scenarios.
   --no-recorded      Do not load the alerts of the public demo. The model replays a
-                     recorded investigation for 27 of them. The public demo shows
+                     recorded investigation for 34 of them. The public demo shows
                      their verdicts, so leave them out of a blind test.
   --reuse            Start again on a data folder of an earlier start. The store,
                      the accounts and the alerts stay. The fake grid forgets its writes.

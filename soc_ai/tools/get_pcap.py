@@ -44,6 +44,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from soc_ai.demo.guard import DemoEgressBlocked, assert_egress_allowed
 from soc_ai.tools.pcap_decode import PcapFacts, decode_pcap
 
 if TYPE_CHECKING:
@@ -64,6 +65,9 @@ MAX_WINDOW_MINUTES = 60
 # rather than silently truncated (a truncated sweep would read as "no
 # packets" for the part it skipped).
 _MAX_PCAP_FILES = 100
+
+# What the demo guard refuses (soc_ai/demo/guard.py).
+_DEMO_EGRESS = "packet capture over ssh"
 
 # libpcap global header is exactly 24 bytes.
 _PCAP_HEADER_LEN = 24
@@ -353,6 +357,8 @@ def fetch_pcap_bytes(
 
     Raises
     ------
+    DemoEgressBlocked
+        The demo flag is on. No process starts.
     PermissionError
         SSH authentication failure.
     RuntimeError
@@ -361,6 +367,7 @@ def fetch_pcap_bytes(
         some files is logged and skipped as long as at least one file was
         read.
     """
+    assert_egress_allowed(settings, _DEMO_EGRESS)
     bpf = _build_bpf(src_ip, dst_ip, src_port, dst_port)
     files = _list_remote_files(settings, start_ts, end_ts)
     if not files:
@@ -456,6 +463,12 @@ async def get_pcap_facts(
                 "the sensor SSH key via SO_SSH_KEY)"
             ),
         }
+
+    # The demo starts no ssh process, also with the sensor settings filled in.
+    try:
+        assert_egress_allowed(settings, _DEMO_EGRESS)
+    except DemoEgressBlocked as exc:
+        return {"ok": False, "error": str(exc)}
 
     # ------------------------------------------------------------------
     # Injection-safety: validate IPs, coerce ports

@@ -1,7 +1,9 @@
-import { AlertTriangle, ArrowLeft, RotateCw, SearchX } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Info, RotateCw, SearchX } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useInRouterContext, useLocation } from 'react-router-dom';
 import { cn } from '../lib/cn';
+import { demoRefusal } from '../lib/demo';
+import { useDemoCopy } from '../lib/demoCopy';
 import { ago, timeTitle, utcStamp } from '../lib/timeRange';
 import { useHoldCrumb, useOptionalShell } from '../shell/ShellContext';
 import { Brief, BriefSection } from './ui/Brief';
@@ -317,20 +319,26 @@ export function ErrorState({
   onRetry?: () => void;
   label?: string;
   /** One sentence that states the likely cause and the way out, when the
-   *  caller knows it. The raw error stays behind Details. */
+   *  caller knows it. The raw error stays behind Details. A refusal of the
+   *  demo states its own cause, and wins: the read never went to the grid. */
   reason?: string | null;
 }) {
+  // The demo with no copies keeps the card of before.
+  const closed = useDemoCopy().mode === 'closed';
+  const refused = closed ? null : demoRefusal(error);
+  const cause = refused ?? reason;
+  const Icon = refused ? Info : AlertTriangle;
   return (
     // A failed read is no threat, so the frame is neutral. Red is for a
     // threat and a failed write (design system, 2026-12-05, system-8).
     <div className="flex flex-col items-center gap-2 rounded-panel border border-border-2 bg-surface-1 px-4 py-8 text-center">
       <span className="text-dim">
-        <AlertTriangle size={20} aria-hidden />
+        <Icon size={20} aria-hidden />
       </span>
       <div className="text-body font-semibold text-text">Could not load {label}</div>
-      {reason && (
+      {cause && (
         <div data-testid="error-reason" className="max-w-[80ch] text-body text-text-2">
-          {reason}
+          {cause}
         </div>
       )}
       {onRetry && (
@@ -339,35 +347,14 @@ export function ErrorState({
         </Button>
       )}
       {/* Raw exception behind a disclosure — available, not shouted, per the
-          design's failed-load spec. */}
-      <details className="mt-1 max-w-[520px] text-left">
-        <summary className="cursor-pointer text-micro text-faint">Details</summary>
-        <div className="mt-1 break-words font-mono text-micro text-faint">{error.message}</div>
-      </details>
-    </div>
-  );
-}
-
-/**
- * A surface the read-only demo deliberately refuses — policy, not an incident.
- *
- * Same reasoning as NotFoundState below: the demo's admin-read lock (403
- * `demo_mode`, a security fix — the public demo used to answer the full user
- * table and which secrets are set) rendered as the alarm-red "Could not load
- * this view" card, so a visitor's first look at Config read as breakage. No
- * Retry: retrying a policy answers the same policy.
- */
-export function DemoDisabledState({ what }: { what: string }) {
-  return (
-    <div className="flex flex-col items-center gap-2 rounded-panel border border-border bg-surface-1 px-4 py-8 text-center">
-      <span className="text-faint">
-        <SearchX size={20} />
-      </span>
-      <div className="text-body font-semibold text-text-2">Read-only demo</div>
-      <div className="max-w-[460px] text-body leading-[1.6] text-faint">
-        {what} is off here. This hosted demo replays recorded investigations. It does not show or
-        change its settings, users and secrets. Run your own soc-ai to see this screen live.
-      </div>
+          design's failed-load spec. The sentence of the demo is the whole
+          error, so it has no disclosure. */}
+      {!refused && (
+        <details className="mt-1 max-w-[520px] text-left">
+          <summary className="cursor-pointer text-micro text-faint">Details</summary>
+          <div className="mt-1 break-words font-mono text-micro text-faint">{error.message}</div>
+        </details>
+      )}
     </div>
   );
 }

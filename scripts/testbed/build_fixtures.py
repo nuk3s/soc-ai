@@ -43,6 +43,7 @@ DEMO_ONLY = {
     "quality_snapshots",
     "replays",
     "tables",
+    "weekly_profiles",
 }
 
 

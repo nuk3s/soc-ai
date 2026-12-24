@@ -12,7 +12,7 @@ import { useOptionalShell } from '../shell/ShellContext';
 import { pageFrame } from '../components/ui/PageFrame';
 import { backLabel } from '../lib/campaignWords';
 import { ARCHIVED_EFFECT, RESTORE_LABEL, archiveStateOf, archivedSentence, restoreRecord } from '../lib/archiveViews';
-import { demoBlocked, useDemo } from '../lib/demo';
+import { actionsClosed, useDemo } from '../lib/demo';
 import { Button } from '../components/ui/Button';
 import { PressError } from '../components/PressError';
 
@@ -110,7 +110,7 @@ export function CampaignDetail() {
   const builtAt = Date.parse(d.builtAt);
   const archived = archiveStateOf(d);
   const restore = () => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setRestoreError(blocked);
       return;

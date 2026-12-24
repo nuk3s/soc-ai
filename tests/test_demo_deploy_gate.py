@@ -14,10 +14,12 @@ on ``PATH``. No network, no GitHub runner.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -74,6 +76,39 @@ def test_a_tree_with_no_pattern_source_fails_and_runs_no_test(tmp_path: Path) ->
     assert "skipped" not in summary.lower()
     # No pytest: a green list of skipped tests read as a check.
     assert called == ""
+
+
+def _triggers(text: str) -> set[str]:
+    """The events that start a workflow. YAML 1.1 reads the key ``on`` as ``True``."""
+    on = yaml.safe_load(text)[True]
+    return {on} if isinstance(on, str) else set(on)
+
+
+def test_only_a_person_starts_the_deploy() -> None:
+    assert _triggers(WORKFLOW.read_text(encoding="utf-8")) == {"workflow_dispatch"}
+
+
+@pytest.mark.parametrize(
+    "extra", ['push:\n    tags: ["v*"]', "schedule:\n    - cron: '0 6 * * 1'", "workflow_call:"]
+)
+def test_another_trigger_of_the_deploy_is_found(extra: str) -> None:
+    """Negative control: the same file with one more trigger."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    changed = text.replace("\n  workflow_dispatch:\n", f"\n  workflow_dispatch:\n  {extra}\n")
+    assert changed != text
+    assert _triggers(changed) != {"workflow_dispatch"}
+
+
+def test_no_other_workflow_can_start_the_deploy() -> None:
+    """The secret of the deploy hook and the name of the workflow are in one file only."""
+    files = sorted(WORKFLOW.parent.glob("*.y*ml"))
+    assert len(files) > 1
+    holders = [
+        path.name
+        for path in files
+        if re.search(r"RENDER_DEPLOY_HOOK_URL|demo-deploy", path.read_text(encoding="utf-8"))
+    ]
+    assert holders == [WORKFLOW.name]
 
 
 def test_the_deploy_job_needs_the_gate_job() -> None:

@@ -65,7 +65,7 @@ def _pages(base: str) -> dict[str, str]:
     return {
         "host-24h": f"/hosts/{quote(jump['key'], safe='')}",
         "host-7d": f"/hosts/{quote(jump['key'], safe='')}?range=7d",
-        "entity": "/entity/162.243.103.246",
+        "entity": "/entity/203.0.113.246",
         "hunt": f"/hunts/{done['hunt_id']}",
         "lead": f"/leads/{lead['id']}",
         "investigations": "/investigations",

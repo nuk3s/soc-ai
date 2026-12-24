@@ -474,9 +474,11 @@ def test_a_grid_without_the_joined_alerts_fails_the_start(tree: Path, base: int)
 
     result = _run(tree, "start", "--port-base", str(base), "--data-dir", str(data), *BARE)
 
-    assert joined.exists()
+    grid_file = json.loads(joined.read_text())
+    count = len(grid_file["alerts"]) + len(grid_file["documents"])
+    assert count > 100
     assert result.returncode == 1
-    assert "the grid holds 0 of 177 documents" in result.stderr
+    assert f"the grid holds 0 of {count} documents" in result.stderr
     assert "is up" not in result.stdout
     assert not (data / "testbed.pids").exists()
 

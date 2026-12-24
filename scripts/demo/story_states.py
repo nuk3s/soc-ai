@@ -52,10 +52,11 @@ from typing import Any
 
 from scripts.demo import build_story as bs
 from scripts.demo import story as st
+from scripts.demo.frames import flow_id, transport_of
 from soc_ai.agent.context import HuntSubject, _id_shaped, _subject_findings
 
 ago, iso, at_iso = st.ago, st.iso, bs.at_iso
-demo_id, es_id, community_id = bs.demo_id, bs.es_id, bs.community_id
+demo_id, es_id = bs.demo_id, bs.es_id
 
 
 @dataclass
@@ -89,7 +90,7 @@ def _doc(
     port: int,
     zeek: dict[str, Any],
     *,
-    flow: str | None = None,
+    sport: int = 49731,
 ) -> dict[str, Any]:
     """One telemetry document of the mock grid. A hunt finding cites it."""
     return {
@@ -98,9 +99,9 @@ def _doc(
         "_source": {
             "@timestamp": st.es_time(at),
             "event": {"dataset": dataset, "module": "zeek", "category": "network"},
-            "source": {"ip": src, "port": 49731},
+            "source": {"ip": src, "port": sport},
             "destination": {"ip": dst, "port": port},
-            "network": {"community_id": flow or community_id(doc_id)},
+            "network": {"community_id": flow_id(src, sport, dst, port, transport_of(sport, port))},
             "host": {"name": st.SENSOR},
             "zeek": zeek,
         },
@@ -108,7 +109,15 @@ def _doc(
 
 
 def _anchor(
-    doc_id: str, at: datetime, title: str, src: str, dst: str, port: int, dataset: str
+    doc_id: str,
+    at: datetime,
+    title: str,
+    src: str,
+    dst: str,
+    port: int,
+    dataset: str,
+    *,
+    sport: int = 49731,
 ) -> dict[str, Any]:
     """The flat record of the document that a finding investigation anchors on."""
     return bs._flat_alert(
@@ -118,8 +127,7 @@ def _anchor(
         src,
         dst,
         port,
-        sport=49731,
-        flow=community_id(doc_id),
+        sport=sport,
         dataset=dataset,
     )
 
@@ -243,9 +251,23 @@ def _fp_run(
     confidence: float,
     summary: str,
     why: str,
+    seen: int | None = None,
     classtype: str | None = None,
 ) -> dict[str, Any]:
-    """One alert investigation with a false positive verdict and an open acknowledge."""
+    """One alert investigation with a false positive verdict and an open acknowledge.
+
+    ``seen`` is the number of records of the pair before the investigation. None means a
+    pair of the ordinary traffic.
+    """
+    search = {"query": f"source.ip:{src} AND destination.ip:{dst}", "time_range_minutes": 10080}
+    step, cited = (
+        ("t_prevalence", {"ip": src, "peer_ip": dst}, bs.COMMON_PAIR),
+        "tool t_prevalence:rarity=common",
+    )
+    if seen is not None:
+        summary_of_step = f"{seen} records of this pair"
+        step = ("t_query_events_oql", search, {"total": seen, "summary": summary_of_step})
+        cited = f"tool t_query_events_oql returned {seen} hits"
     alert_id = es_id(seed)
     alert = bs._flat_alert(
         alert_id,
@@ -255,7 +277,6 @@ def _fp_run(
         dst,
         port,
         sport=50100 + sum(seed.encode()) % 800,
-        flow=community_id(seed),
         severity=2,
         classtype=classtype,
     )
@@ -268,20 +289,14 @@ def _fp_run(
         confidence=confidence,
         summary=summary,
         opening="I check whether the flow matches a known task.",
-        steps=[
-            (
-                "t_query_events_oql",
-                {"query": f"source.ip:{src} AND destination.ip:{dst}", "time_range_minutes": 10080},
-                {"total": 7, "summary": "the same flow on each day of the week"},
-            )
-        ],
-        evidence=[f"{why} (tool t_query_events_oql)"],
-        citations=["tool t_query_events_oql returned 7 hits"],
+        steps=[step],
+        evidence=[f"{why} (tool {step[0]})"],
+        citations=[cited],
         actions=[
             {
                 "tool_name": "ack_alert",
                 "tool_args": {"alert_id": alert_id},
-                "rationale": why,
+                "rationale": f"{why}.",
             }
         ],
     )
@@ -315,9 +330,6 @@ def activity(out: States, by_id: dict[str, dict[str, Any]]) -> None:
         st.DROPPER_HOST,
         80,
         sport=50877,
-        flow=community_id("activity-urlhaus-favicon"),
-        zeek_http_uri="/favicon.ico",
-        zeek_http_status_code=404,
     )
     out.investigations.append(
         bs.authored_run(
@@ -328,27 +340,27 @@ def activity(out: States, by_id: dict[str, dict[str, Any]]) -> None:
             verdict="false_positive",
             confidence=0.64,
             summary=(
-                f"ws-sales-02 ({sales02}) asked {st.DROPPER_HOST} for /favicon.ico when the "
-                "browser tab reloaded. The server answered 404 with 162 bytes. No file "
-                "reached the host. The rule fires on the address alone."
+                f"ws-sales-02 ({sales02}) opened one more connection to {st.DROPPER_HOST}. The "
+                "grid holds no HTTP record and no file record of it, so this connection shows "
+                "no download. The rule fires on the address alone."
             ),
-            opening="The request names an icon. I check what the server sent back.",
+            opening="I check whether this connection brought a file.",
             steps=[
                 (
                     "t_query_zeek_logs",
-                    {"src_ip": sales02, "log_types": ["http", "files"]},
-                    {"total": 1, "summary": "GET /favicon.ico, status 404, 162 bytes, no file"},
+                    {"src_ip": sales02, "src_port": 50877, "log_types": ["http", "files"]},
+                    {"total": 0, "summary": "no HTTP record and no file record"},
                 )
             ],
             evidence=[
-                "The server answered 404 and sent no file (tool t_query_zeek_logs:status_code=404)"
+                "No HTTP record and no file record names the connection (tool t_query_zeek_logs)"
             ],
-            citations=["tool t_query_zeek_logs:status_code=404"],
+            citations=["tool t_query_zeek_logs returned 0 hits"],
             actions=[
                 {
                     "tool_name": "ack_alert",
                     "tool_args": {"alert_id": ACT_FP_ALERT},
-                    "rationale": "The request fetched no file.",
+                    "rationale": "No record shows a file of this connection.",
                 }
             ],
         )
@@ -391,7 +403,7 @@ def activity(out: States, by_id: dict[str, dict[str, Any]]) -> None:
                 ),
                 bs._finding(
                     "No other host fetched an executable under an image name",
-                    "The other workstations downloaded image files only.",
+                    "Each file record of an executable names ws-sales-02.",
                     category="observation",
                     severity="info",
                     hosts=[],
@@ -415,9 +427,10 @@ def activity(out: States, by_id: dict[str, dict[str, Any]]) -> None:
             "zeek.files",
             st.DROPPER_HOST,
             sales02,
-            80,
+            int(tp_alert["source_port"]),
             {"files": {"mime_type": "application/x-dosexec", "filename": "preview.png"}},
-            flow=str(tp_alert["network_community_id"]),
+            # The server sends the file, so the record has the ends of the request reversed.
+            sport=80,
         )
     )
     out.investigations.append(
@@ -431,24 +444,21 @@ def activity(out: States, by_id: dict[str, dict[str, Any]]) -> None:
                 "ws-sales-02 downloaded an executable named preview.png",
                 st.DROPPER_HOST,
                 sales02,
-                80,
+                int(tp_alert["source_port"]),
                 "zeek.files",
+                sport=80,
             ),
             started=created + timedelta(minutes=7),
             verdict="needs_more_info",
             confidence=0.5,
             summary=(
                 "The file reached ws-sales-02. The grid holds no endpoint record of a start of "
-                "the file, and the host sends no process events. soc-ai cannot tell whether "
-                "the download ran."
+                "the file. soc-ai cannot tell whether the download ran."
             ),
             opening="I look for a start of preview.png on ws-sales-02.",
             citations=[ACT_FILE_DOC],
             evidence=["The file is a Windows executable (path alert.event_dataset)"],
-            questions=[
-                "Did preview.png start on ws-sales-02?",
-                "Does the endpoint agent of ws-sales-02 send process events?",
-            ],
+            questions=["Did preview.png start on ws-sales-02?"],
         )
     )
 
@@ -483,7 +493,6 @@ def queue(out: States) -> None:
         dc01,
         53,
         sport=53122,
-        flow=community_id("queue-old-nmi-ws-hr-01"),
         severity=2,
         dataset="suricata.alert",
     )
@@ -496,10 +505,10 @@ def queue(out: States) -> None:
         confidence=0.5,
         summary=(
             f"ws-hr-01 ({hr01}) resolved a name of a dynamic DNS service through dc01. The "
-            "name points to a home broadband address. The grid holds no later connection "
-            "from ws-hr-01 to that address. The lookup alone does not show who asked for it."
+            "grid holds no other record of ws-hr-01 for that day. The lookup alone does not "
+            "show who asked for the name."
         ),
-        opening="I check whether ws-hr-01 connected to the address after the lookup.",
+        opening="I look for connections of ws-hr-01 on the day of the lookup.",
         steps=[
             (
                 "t_query_events_oql",
@@ -507,10 +516,12 @@ def queue(out: States) -> None:
                     "query": f"source.ip:{hr01} AND event.dataset:zeek.conn",
                     "time_range_minutes": 1440,
                 },
-                {"total": 0, "summary": "no connection to the resolved address"},
+                {"total": 0, "summary": "no connection of ws-hr-01"},
             )
         ],
-        evidence=["No connection followed the lookup (tool t_query_events_oql)"],
+        evidence=[
+            "The grid holds no other record of ws-hr-01 for that day (tool t_query_events_oql)"
+        ],
         citations=["tool t_query_events_oql returned 0 hits"],
         actions=[],
     )
@@ -533,10 +544,10 @@ def queue(out: States) -> None:
             started=ago(days=OLD_RULE_DAYS),
             confidence=0.9,
             summary=(
-                "The nightly backup script of bkp01 reads the status page of the backup "
-                "provider with curl. The request runs at 02:00 each night."
+                "The backup server bkp01 read a page of its backup provider with curl. The "
+                "nightly backup of bkp01 goes to the same address."
             ),
-            why="The backup script of bkp01 reads the status page of the provider",
+            why="The backup server reads a page of its provider",
         )
     )
     out.investigations.append(
@@ -548,11 +559,10 @@ def queue(out: States) -> None:
             port=80,
             started=ago(hours=20),
             confidence=0.8,
-            summary=(
-                "build01 downloads packed release tools from the package mirror for the "
-                "nightly build. The files match the hashes of the build manifest."
-            ),
+            summary="build01 downloads packed release tools from its package mirror.",
             why="The build server downloads its release tools",
+            # The connections of the spike, the first one of the pair, and the alert.
+            seen=bs.SPIKES[10].count + 2,
         )
     )
     out.investigations.append(
@@ -565,10 +575,10 @@ def queue(out: States) -> None:
             started=ago(hours=4),
             confidence=0.93,
             summary=(
-                "scan01 is the vulnerability scanner of the IT team. Its weekly scan of web01 "
-                "sends the Nmap user agent."
+                "scan01 is the vulnerability scanner of the IT team. Its scan of web01 sends "
+                "the Nmap user agent."
             ),
-            why="The weekly scan of the IT team",
+            why="The alert comes from a scan of the IT team",
             classtype="Attempted Information Leak",
         )
     )
@@ -792,7 +802,7 @@ def leads(out: States, observations: list[dict[str, Any]]) -> None:
             spec="prior-workstation-to-network-device-novel-port",
             source="profile",
             born=ago(hours=6, minutes=40),
-            summary="ws-mkt-01 reached prn-02 on tcp/9100 outside office hours.",
+            summary="ws-mkt-01 reached prn-02 on tcp/515, a port prn-02 has never served.",
             weight=0.5,
             lead=L_ALL_FP,
         ),
@@ -831,16 +841,16 @@ def leads(out: States, observations: list[dict[str, Any]]) -> None:
             (
                 "t_query_events_oql",
                 {"oql": f"source.ip:{ip(fin)} AND event.dataset:zeek.http"},
-                {"total": 2, "summary": f"certutil fetched a file from {st.REMOTE_TOOL_HOST}"},
+                {"total": 1, "summary": f"certutil fetched a file from {st.DOWNLOAD_HOST}"},
             )
         ],
         report=bs._report(
-            f"certutil on ws-fin-02 downloaded a file of 410 KB from {st.REMOTE_TOOL_HOST}. "
+            f"certutil on ws-fin-02 downloaded a file of 410 KB from {st.DOWNLOAD_HOST}. "
             "The grid holds no record of what ran after the download.",
             [
                 bs._finding(
                     "certutil on ws-fin-02 downloaded a file from an outside address",
-                    f"ws-fin-02 ran certutil.exe -urlcache against {st.REMOTE_TOOL_HOST} and "
+                    f"ws-fin-02 ran certutil.exe -urlcache against {st.DOWNLOAD_HOST} and "
                     "saved a file of 410 KB.",
                     category="threat",
                     severity="medium",
@@ -864,14 +874,15 @@ def leads(out: States, observations: list[dict[str, Any]]) -> None:
         findings_investigated=1,
         finding_investigations=_plan((0, NC_INV)),
     )
-    doc_at = ago(hours=9, minutes=45)
+    # One minute after the start of certutil (build_story.departure_documents).
+    doc_at = ago(hours=9, minutes=41)
     out.documents.append(
         _doc(
             NC_DOC,
             doc_at,
             "zeek.http",
             ip(fin),
-            st.REMOTE_TOOL_HOST,
+            st.DOWNLOAD_HOST,
             80,
             {"http": {"uri": "/u/tool.bin", "user_agent": "CertUtil URL Agent"}},
         )
@@ -885,7 +896,7 @@ def leads(out: States, observations: list[dict[str, Any]]) -> None:
             doc_at,
             h7["report"]["findings"][0]["title"],
             ip(fin),
-            st.REMOTE_TOOL_HOST,
+            st.DOWNLOAD_HOST,
             80,
             "zeek.http",
         ),
@@ -893,9 +904,9 @@ def leads(out: States, observations: list[dict[str, Any]]) -> None:
         verdict="needs_more_info",
         confidence=0.45,
         summary=(
-            "certutil fetched a file of 410 KB to ws-fin-02. The address hosts no known "
-            "tool, and the grid holds no process record after the download. soc-ai cannot "
-            "tell whether the file ran."
+            "certutil fetched a file of 410 KB to ws-fin-02. No other host has "
+            "traffic to the address. The grid holds no process record of the file, so soc-ai "
+            "cannot tell whether the file ran."
         ),
         opening="I look for a process start after the download.",
         citations=[NC_DOC],
@@ -932,16 +943,17 @@ def leads(out: States, observations: list[dict[str, Any]]) -> None:
             (
                 "t_query_events_oql",
                 {"oql": f"source.ip:{ip(mac)} AND event.dataset:zeek.conn"},
-                {"total": 48, "summary": "rclone copies design files to fs01 each hour"},
+                {"summary": "mac-design-01 uses the file shares of fs01 on many days"},
             )
         ],
         report=bs._report(
-            "rclone on mac-design-01 copies the design files to fs01 each hour. The new port "
-            "on prn-02 is the scan service of the new printer. No threat found.",
+            "rclone on mac-design-01 copies the design files to fs01. The Mac uses the file "
+            "shares of fs01 on many days. The new port on prn-02 is the scan service of the new printer. No threat found.",
             [
                 bs._finding(
                     "rclone copies design files to fs01",
-                    "The copies run each hour to the share of the design team.",
+                    "The copies go to the share of the design team. The Mac connected to fs01 on "
+                    "many days before rclone started.",
                     category="observation",
                     severity="info",
                     hosts=[mac],
@@ -991,12 +1003,12 @@ def leads(out: States, observations: list[dict[str, Any]]) -> None:
             (
                 "t_query_events_oql",
                 {"oql": f"source.ip:{ip(mkt)} AND destination.port:5938"},
-                {"total": 3, "summary": f"three sessions to {st.REMOTE_TOOL_HOST}:5938"},
+                {"total": 1, "summary": f"one session to {st.REMOTE_TOOL_HOST}:5938"},
             )
         ],
         report=bs._report(
             "ws-mkt-01 ran a TeamViewer session to an outside address and sent print jobs "
-            "to prn-02 at night. Each finding has a false positive verdict.",
+            "to prn-02 on a new port. Each finding has a false positive verdict.",
             [
                 bs._finding(
                     "TeamViewer session from ws-mkt-01 to an outside address",
@@ -1008,8 +1020,8 @@ def leads(out: States, observations: list[dict[str, Any]]) -> None:
                     mitre=["T1219"],
                 ),
                 bs._finding(
-                    "Print jobs from ws-mkt-01 to prn-02 at night",
-                    "ws-mkt-01 sent 4 print jobs of 30 MB each to prn-02 on tcp/9100 at 23:10.",
+                    "Print jobs from ws-mkt-01 to prn-02 on a new port",
+                    "ws-mkt-01 made 2 connections to prn-02 on tcp/515, and none before.",
                     category="threat",
                     severity="low",
                     hosts=[mkt, "prn-02"],
@@ -1034,11 +1046,11 @@ def leads(out: States, observations: list[dict[str, Any]]) -> None:
         ),
         (
             st.ip_of("prn-02"),
-            9100,
+            515,
             "zeek.conn",
             0.85,
-            "The print jobs are the poster files of the marketing team. A user queued them "
-            "before leaving, and prn-02 printed them at night.",
+            "The print jobs are the poster files of the marketing team. The new print "
+            "program of the team sends its jobs to tcp/515.",
         ),
     )
     fp_runs = []
@@ -1114,7 +1126,7 @@ def _attack_run(
     """A true positive between two machines of the Hosts data: the engine reads it as an attack.
 
     ``rows`` are the Zeek rows of the step. The open step of the page shows them
-    (wave 2b detail lane, F1). A run with no rows shows the summary alone. The
+    (wave 2b detail lane, F1). A run with no rows found no HTTP record. The
     report cites each row by its id: the impact gate of a live deployment keeps
     ``succeeded`` on such a citation alone. ``extra_step`` is a second read, and
     the report cites its rows too.
@@ -1127,12 +1139,12 @@ def _attack_run(
         dst,
         port,
         sport=51000 + sum(seed.encode()) % 900,
-        flow=community_id(seed),
         classtype="Web Application Attack",
     )
-    result: dict[str, Any] = {"total": 3, "summary": "the requests of the alert and their answers"}
+    result: dict[str, Any] = {"total": 0, "summary": "no HTTP record of the request"}
     if rows:
-        result["hits"] = rows
+        summary_of_rows = "the requests of the alert and their answers"
+        result = {"total": len(rows), "summary": summary_of_rows, "hits": rows}
     steps = [("t_query_zeek_logs", {"src_ip": src, "log_types": ["http"]}, result)]
     if extra_step:
         steps.append(extra_step)
@@ -1147,8 +1159,12 @@ def _attack_run(
         summary=summary,
         opening=opening,
         steps=steps,
-        evidence=["The request and the answer of the server (tool t_query_zeek_logs)"],
-        citations=[*(ids or ["tool t_query_zeek_logs returned 3 hits"]), "path alert.rule_name"],
+        evidence=[
+            "The request and the answer of the server (tool t_query_zeek_logs)"
+            if rows
+            else "No HTTP record shows the request or an answer (tool t_query_zeek_logs)"
+        ],
+        citations=[*(ids or ["tool t_query_zeek_logs returned 0 hits"]), "path alert.rule_name"],
         actions=actions or [],
         report_extra={"impact": impact},
     )
@@ -1254,6 +1270,7 @@ def _row_documents(run: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         for row in event["payload"]["result"].get("hits") or []:
             source = {k: v for k, v in row.items() if k not in ("_id", "_index", "@timestamp")}
+            ends = (*row["source"].values(), *row["destination"].values())
             docs.append(
                 {
                     "_index": row["_index"],
@@ -1261,7 +1278,7 @@ def _row_documents(run: dict[str, Any]) -> list[dict[str, Any]]:
                     "_source": {
                         "@timestamp": st.es_time(bs._parse(row["@timestamp"])),
                         **source,
-                        "network": {"community_id": community_id(row["_id"])},
+                        "network": {"community_id": flow_id(*ends, "tcp")},
                         "host": {"name": st.SENSOR},
                     },
                 }
@@ -1328,8 +1345,8 @@ def campaigns(out: States, tables: dict[str, list[dict[str, Any]]]) -> None:
         rule="ET WEB_SERVER SQL Injection Attempt",
         impact="attempted",
         confidence=0.84,
-        summary="ws-ops-01 sent a SQL injection string to the login form of app01. The form refused it.",
-        opening="I check whether the form accepted the string.",
+        summary="ws-ops-01 sent a SQL injection string to app01. No HTTP record shows an answer.",
+        opening="I check whether app01 answered the request.",
     )
     b2 = _attack_run(
         "campaign-app01-war-upload",
@@ -1358,7 +1375,7 @@ def campaigns(out: States, tables: dict[str, list[dict[str, Any]]]) -> None:
         confidence=0.91,
         summary=(
             "ws-ops-01 ran commands through a JSP web shell on app01. One command asked dc02 "
-            "for the members of the Domain Admins group."
+            "for the members of a group of the domain."
         ),
         opening="The request runs a command. I read what the command did.",
         rows=_http_rows(
@@ -1414,7 +1431,10 @@ def campaigns(out: States, tables: dict[str, list[dict[str, Any]]]) -> None:
         rule="ET EXPLOIT Apache Struts OGNL Injection Attempt",
         impact="attempted",
         confidence=0.8,
-        summary=f"vpn01 ({vpn}) sent an OGNL expression to web01 ({web}) on port 8080.",
+        summary=(
+            f"vpn01 ({vpn}) sent an OGNL expression to web01 ({web}) on port 8080. No HTTP "
+            "record shows an answer."
+        ),
         opening="The request holds an OGNL expression. I check the answer of web01.",
     )
     out.investigations += [b1, b1b, b2, b3, c1]
@@ -1591,7 +1611,7 @@ def campaign_hunts(out: States, by_id: dict[str, dict[str, Any]]) -> None:
             (
                 "t_query_events_oql",
                 {"oql": f"source.ip:{fs} AND destination.port:445"},
-                {"total": 12, "summary": "one large transfer to bkp01"},
+                {"total": 1, "summary": "one large transfer to bkp01"},
             )
         ],
         report=bs._report(
@@ -1599,7 +1619,7 @@ def campaign_hunts(out: States, by_id: dict[str, dict[str, Any]]) -> None:
             [
                 bs._finding(
                     "fs01 sent 3.1 GB over SMB to bkp01",
-                    "fs01 wrote 3.1 GB to a share of bkp01 between 01:00 and 01:40.",
+                    "fs01 wrote 3.1 GB to a share of bkp01 in one transfer.",
                     category="threat",
                     severity="medium",
                     hosts=["fs01", "bkp01"],
@@ -1627,17 +1647,17 @@ def campaign_hunts(out: States, by_id: dict[str, dict[str, Any]]) -> None:
             (
                 "t_query_zeek_logs",
                 {"src_ip": jump, "log_types": ["dce_rpc"]},
-                {"total": 2, "summary": "a WMI process create on fs01 before the PsExec service"},
+                {"total": 3, "summary": "a WMI method call on fs01, then the PsExec service"},
             )
         ],
         report=bs._report(
             "jump01 ran a remote command on fs01 through WMI six minutes before the PsExec "
-            "service. The command started a process on fs01.",
+            "service. Both go from jump01 to fs01.",
             [
                 bs._finding(
                     "jump01 ran a remote command on fs01",
-                    "jump01 called Win32_Process.Create on fs01 over DCOM. The call returned "
-                    "a process id.",
+                    "jump01 called ExecMethod of IWbemServices on fs01. This WMI call runs a "
+                    "method on another machine.",
                     category="threat",
                     severity="high",
                     hosts=["jump01", "fs01"],
@@ -1696,12 +1716,12 @@ def campaign_hunts(out: States, by_id: dict[str, dict[str, Any]]) -> None:
             verdict="false_positive",
             confidence=0.62,
             summary=(
-                "The transfer is the nightly copy of the file shares of fs01 to bkp01. The "
-                "backup job writes the same share each night at 01:00."
+                "The transfer is a copy of the file shares of fs01 to bkp01. The backup job of "
+                "bkp01 reads the same shares each night."
             ),
             opening="I compare the transfer with the backup schedule.",
             citations=[X_FP_DOC],
-            evidence=["The copy matches the nightly backup (path alert.event_dataset)"],
+            evidence=["The copy goes to the backup server (path alert.event_dataset)"],
             report_extra={"ends": {"source": fs, "target": bkp}},
         )
     )
@@ -1722,12 +1742,12 @@ def campaign_hunts(out: States, by_id: dict[str, dict[str, Any]]) -> None:
         verdict="true_positive",
         confidence=0.88,
         summary=(
-            "jump01 started a process on fs01 through WMI six minutes before the PsExec "
-            "service. The same account ran both. The command worked on fs01."
+            "jump01 ran a remote command on fs01 through WMI six minutes before the PsExec "
+            "service. The PsExec service then started on the same machine."
         ),
-        opening="I read the WMI call and the account that made it.",
+        opening="I read the WMI call and the calls after it.",
         citations=[X_TP_DOC],
-        evidence=["The WMI call returned a process id (path alert.event_dataset)"],
+        evidence=["The WMI record holds the call ExecMethod to fs01 (path alert.event_dataset)"],
         report_extra={
             "impact": "succeeded",
             "stage": "action",
@@ -1757,17 +1777,17 @@ def campaign_hunts(out: States, by_id: dict[str, dict[str, Any]]) -> None:
 # DM1.7: an approval that soc-ai undid, with the count above the daily limit
 # ---------------------------------------------------------------------------
 
-LIMIT_ANALYTIC = "profile-activity-outside-measured-hours"
+LIMIT_ANALYTIC = bs.SPIKE_ANALYTIC
 ANALYST_LIMIT = 4
 BLIND_ANALYTIC = "decoy-opencanary-interaction"
 
 
-def daily_limit(out: States) -> None:
+def daily_limit(out: States, facts: dict[str, Any]) -> None:
     from soc_ai.hunting.spec import CATALOG_DIR
 
     spec_text = (CATALOG_DIR / f"{LIMIT_ANALYTIC}.yaml").read_text()
     approver = st.ANALYSTS[1]
-    held_at = ago(hours=2)
+    held_at = ago(minutes=30)
     why = f"The analytic wrote 5 hits in 24 hours. Its daily hit limit is {ANALYST_LIMIT}."
     out.add(
         "analytic_state",
@@ -1794,7 +1814,7 @@ def daily_limit(out: States) -> None:
                 "to_status": "retired",
                 "who": approver,
                 "at": iso(ago(days=10)),
-                "why": "The analytic fires on each night shift of the operations team.",
+                "why": "The analytic fires on each patch day of the operations team.",
                 "spec_before": spec_text,
                 "spec_after": spec_text,
                 "receipts_json": None,
@@ -1806,7 +1826,7 @@ def daily_limit(out: States) -> None:
                 "to_status": "shadow",
                 "who": approver,
                 "at": iso(ago(days=9)),
-                "why": "Measure the analytic in shadow after the change of the shift plan.",
+                "why": "Measure the analytic in shadow after the change of the patch plan.",
                 "spec_before": None,
                 "spec_after": None,
                 "receipts_json": None,
@@ -1855,31 +1875,18 @@ def daily_limit(out: States) -> None:
             },
         ],
     )
-    # The hits of the analytic. With observations 12 and 15 of the story, five
-    # live hits fall in the 24 hours before the hold. The two after the hold
-    # are shadow hits.
-    hits = (
-        (27, "ws-ops-01", ago(hours=10), False),
-        (28, "scan01", ago(hours=6), False),
-        (29, "ws-hr-01", ago(hours=2, minutes=10), False),
-        (30, "ws-mkt-01", ago(hours=1, minutes=15), True),
-        (31, "ws-eng-05", ago(minutes=25), True),
-    )
+    # The hits of the analytic. With observations 6, 12, 15, and 21 of the story, five live
+    # hits fall in the 24 hours before the hold. The two after the hold are shadow hits, and
+    # so are the two of the shadow week, which an analyst read before the approval.
+    read = ago(hours=43)
     out.add(
         "entity_observations",
         [
-            bs._obs(
-                oid,
-                entity=("host", st.ip_of(host)),
-                kind="off_hours",
-                spec=LIMIT_ANALYTIC,
-                source="profile",
-                born=born,
-                summary=f"{host} was active in an hour it has not used in 30 days.",
-                weight=0.3,
-                shadow=shadow,
-            )
-            for oid, host, born, shadow in hits
+            bs._spike(27, facts),
+            bs._spike(28, facts, shadow=True),
+            bs._spike(29, facts, shadow=True),
+            bs._spike(30, facts, shadow=True, read_at=read),
+            bs._spike(31, facts, shadow=True, read_at=read),
         ],
     )
 
@@ -1895,7 +1902,8 @@ NO_VERDICT_RULE = "ET INFO Observed DNS Query to .cloud TLD"
 
 
 def failed(out: States) -> None:
-    eng05, team = st.ip_of("ws-eng-05"), "193.29.13.44"
+    eng05, team = st.ip_of("ws-eng-05"), st.TEAM_SERVER
+    beacon = bs.BEACONS["cobalt"]
     started = ago(hours=1)
     alert_id = es_id("failed-later-verdict-ws-eng-05")
     alert = bs._flat_alert(
@@ -1906,7 +1914,6 @@ def failed(out: States) -> None:
         team,
         80,
         sport=50991,
-        flow=community_id("failed-later-verdict-ws-eng-05"),
     )
     later = bs.authored_run(
         inv_id=LATER_INV,
@@ -1916,19 +1923,26 @@ def failed(out: States) -> None:
         verdict="true_positive",
         confidence=0.9,
         summary=(
-            f"ws-eng-05 ({eng05}) sends GET requests to {team} every 60 seconds with the URI "
-            "and the headers of a Cobalt Strike profile. The address answers each one."
+            f"ws-eng-05 ({eng05}) sends GET requests to {team} every {beacon.period_s} seconds "
+            "with the URI and the headers of a Cobalt Strike profile. The address answers each one."
         ),
         opening="The pattern matches a Cobalt Strike profile. I check the cadence.",
         steps=[
             (
                 "t_beacon_profile",
                 {"src_ip": eng05, "dst_ip": team},
-                {"connections": 52, "median_interval_s": 60, "jitter_ratio": 0.1},
+                {
+                    "connections": beacon.count,
+                    "median_interval_s": beacon.period_s,
+                    "jitter_ratio": 0.0,
+                },
             )
         ],
-        evidence=["52 requests at a 60 s interval (tool t_beacon_profile:median_interval_s=60)"],
-        citations=["tool t_beacon_profile:median_interval_s=60"],
+        evidence=[
+            f"{beacon.count} requests at a {beacon.period_s} s interval "
+            f"(tool t_beacon_profile:median_interval_s={beacon.period_s})"
+        ],
+        citations=[f"tool t_beacon_profile:median_interval_s={beacon.period_s}"],
         actions=[
             {
                 "tool_name": "escalate_to_case",
@@ -1976,7 +1990,6 @@ def failed(out: States) -> None:
         dc02,
         53,
         sport=55210,
-        flow=community_id("failed-no-verdict-ws-mkt-01"),
         severity=1,
     )
     run = bs.authored_run(
@@ -2045,19 +2058,22 @@ def suspicious(out: States) -> None:
                     "t_query_events_oql",
                     {"oql": f"user.name:{st.BACKUP_ACCOUNT} AND event.code:4624"},
                     {
-                        "total": 1,
-                        "summary": f"one logon of {st.BACKUP_ACCOUNT} on fs01 at 01:40 UTC",
+                        "summary": f"the nightly logons of {st.BACKUP_ACCOUNT} on fs01, and one "
+                        "more",
                     },
                 )
             ],
             report=bs._report(
-                f"Suspicious. {st.BACKUP_ACCOUNT} logged on to fs01 at 01:40 UTC, two hours "
-                "before its backup window. No record names the process that used the logon.",
+                f"Suspicious. {st.BACKUP_ACCOUNT} logged on to fs01 one time more than its "
+                "nightly backup needs. No record names the process that used the logon.",
                 [
                     bs._finding(
-                        f"{st.BACKUP_ACCOUNT} logged on to fs01 outside its backup window",
-                        "The logon came from bkp01 at 01:40 UTC. The backup window starts at "
-                        "03:30 UTC. The account read no file after the logon.",
+                        # True at each start hour. The extra logon can fall into the backup
+                        # hour, so no text states a time of day.
+                        f"{st.BACKUP_ACCOUNT} logged on to fs01 one time more than its backup "
+                        "needs",
+                        "The nightly backup makes one logon on fs01 each night. The grid holds "
+                        "one more, from bkp01. The account read no file after that logon.",
                         category="observation",
                         severity="low",
                         hosts=["fs01", "bkp01"],
@@ -2078,12 +2094,16 @@ def build_states(
     by_id: dict[str, dict[str, Any]],
     tables: dict[str, list[dict[str, Any]]],
     observations: list[dict[str, Any]],
+    facts: dict[str, Any],
 ) -> States:
-    """Every state of DM1. ``by_id`` holds the placed recorded runs."""
+    """Every state of DM1. ``by_id`` holds the placed recorded runs.
+
+    ``facts`` holds the baselines of the history (build_history.py).
+    """
     out = States()
     activity(out, by_id)
     queue(out)
-    daily_limit(out)
+    daily_limit(out, facts)
     leads(out, observations + out.tables.get("entity_observations", []))
     campaigns(out, tables)
     campaign_hunts(out, by_id)

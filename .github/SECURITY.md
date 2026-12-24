@@ -110,3 +110,13 @@ See `docs/DEPLOYMENT.md` and `docs/SAFETY_MODEL.md`. Keep
 Security Onion host. To allow other origins, set it to the origins that need the
 API. Terminate TLS, or put soc-ai behind a trusted reverse proxy. Bind to
 loopback or to the trusted LAN. Do not bind to a public interface.
+
+## Public demo
+
+The public demo runs with `SOC_AI_DEMO` on and holds sample data only. With
+`SOC_AI_DEMO_COPIES` above 0, the public demo gives each visitor a private copy of the
+sample data. With 0, it has no copies. It then replays recorded investigations, opens a
+sample hunt, and gives recorded chat answers. It refuses each other action.
+
+The demo is no security boundary for real data. Do not connect the demo to a real grid.
+The [safety model](../docs/SAFETY_MODEL.md#public-demo) gives the detail.

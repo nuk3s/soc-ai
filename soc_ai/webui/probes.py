@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from soc_ai.demo.guard import assert_egress_allowed, is_demo
+from soc_ai.demo.guard import assert_egress_allowed, interactive, is_demo
 from soc_ai.errors import SoAuthError
 
 # Default timeout (seconds) for every outbound probe. Kept short so the admin
@@ -322,6 +322,16 @@ def transport_why(exc: BaseException) -> str:
 _transport_why = transport_why
 
 
+def _demo_gateway_words(settings: Any) -> str:
+    """What stands in for the model gateway in the demo. A copy has a scripted model."""
+    stand_in = (
+        "A script answers in place of a model."
+        if interactive(settings)
+        else "soc-ai replays the responses."
+    )
+    return f"This is the demo. {stand_in} There is no live gateway."
+
+
 async def probe_llm(settings: Any) -> dict[str, Any]:
     """Probe the LiteLLM gateway by listing models.
 
@@ -336,7 +346,7 @@ async def probe_llm(settings: Any) -> dict[str, Any]:
     if is_demo(settings):
         return {
             "ok": True,
-            "detail": "This is the demo. soc-ai replays the responses. There is no live gateway.",
+            "detail": _demo_gateway_words(settings),
         }
     ids, err = await list_gateway_models(settings)
     if err is not None:
@@ -515,7 +525,11 @@ async def probe_so_api(auth: Any, settings: Any) -> dict[str, Any]:
         return {
             "ok": True,
             "detail": (
-                "This is the demo. soc-ai replays the responses. There is no live Security Onion."
+                "This is the demo. Sample data stands in for the grid. "
+                "There is no live Security Onion."
+                if interactive(settings)
+                else "This is the demo. soc-ai replays the responses. "
+                "There is no live Security Onion."
             ),
         }
     if auth is None:
@@ -1168,7 +1182,7 @@ async def probe_model_fitness(settings: Any) -> dict[str, Any]:
             "grade": "pass",
             "model": model_id,
             "legs": [],
-            "detail": "This is the demo. soc-ai replays the responses. There is no live gateway.",
+            "detail": _demo_gateway_words(settings),
             "served_backend": None,
         }
 

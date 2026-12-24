@@ -286,7 +286,86 @@ def test_hunt_again_on_the_sample_hunt_gives_the_button_back(
     again = desk.get_by_role("button", name="Hunt again", exact=True)
     again.click()
     expect(
-        desk.get_by_text("The demo starts no hunt. This page shows a recorded hunt as a sample.")
+        desk.get_by_text("The demo starts no hunt. This page shows a sample hunt.")
     ).to_be_visible()
     expect(again).to_be_enabled()
     expect(desk.get_by_role("button", name="Starting")).to_have_count(0)
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+@pytest.mark.parametrize("form", ["demo_copies_stack", "demo_mode_stack"])
+def test_no_page_of_the_demo_offers_what_the_demo_cannot_do(
+    page: Page, request: pytest.FixtureRequest, form: str, width: int
+) -> None:
+    """The sign-in page, a host page, and a settled verdict with open questions."""
+    stack = request.getfixturevalue(form)
+    base_url = stack if isinstance(stack, str) else stack["base_url"]
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{base_url}/app/login")
+    expect(page.get_by_role("heading", name="The demo has no accounts")).to_be_visible()
+    expect(page.locator("body")).not_to_contain_text(re.compile("admin access|Sign in"))
+    page.get_by_role("button", name="Open the console").click()
+    expect(page).to_have_url(re.compile("/app/needs-you"))
+
+    page.goto(f"{base_url}/app/hosts/10.20.0.20")
+    line = "The demo does not show the controls that declare values and resolve disagreements."
+    expect(page.get_by_text(line)).to_be_visible()
+    expect(page.locator("body")).not_to_contain_text("Sign in")
+
+    page.goto(f"{base_url}/app/investigation/01DEMOPGZVMA2X3SZFE25S10GS")
+    questions = page.get_by_test_id("open-questions")
+    expect(questions).to_contain_text("Residual open questions")
+    expect(questions.get_by_role("button", name="Resolve in chat")).to_be_visible()
+    expect(questions.get_by_role("button", name=re.compile("Investigate again"))).to_have_count(0)
+
+
+def test_a_document_that_the_demo_refuses_to_read(desk: Page, demo_copies_stack: str) -> None:
+    """The demo gives its own reason, and Retry reads the document."""
+    hint = "The demo has too many requests now. Try again in one minute."
+    body = {"detail": {"reason": "demo_overload", "hint": hint}}
+    desk.route("**/api/v1/events/**", lambda r: r.fulfill(status=503, json=body))
+    desk.goto(f"{demo_copies_stack}/app/hunts/{THREAT_HUNT}")
+    desk.get_by_title(re.compile("document id. Open it")).first.click()
+    drawer = desk.get_by_role("dialog", name="Document")
+    expect(drawer.get_by_test_id("demo-refusal")).to_have_text(hint)
+    expect(drawer).not_to_contain_text("The grid did not answer")
+    desk.unroute("**/api/v1/events/**")
+    drawer.get_by_role("button", name="Retry").click()
+    expect(drawer.get_by_test_id("demo-refusal")).to_have_count(0)
+    expect(drawer).to_contain_text("event.dataset")
+
+
+def test_the_replay_demo_sends_no_write_before_the_status_answers(
+    desk: Page, demo_mode_stack: dict
+) -> None:
+    """The mark in the page names the form, so a held status read opens no action."""
+    writes: list[str] = []
+    desk.on("request", lambda r: writes.append(r.url) if r.method != "GET" else None)
+    desk.route("**/api/v1/demo-status", lambda route: None)
+    desk.goto(f"{demo_mode_stack['base_url']}/app/alerts")
+    expect(desk.get_by_test_id("demo-banner")).to_contain_text("Nothing here is live.")
+    expect(desk.get_by_text("Volume and outcomes")).to_be_visible()
+    expect(desk.get_by_role("button", name=re.compile("^Open investigation")).first).to_be_visible()
+    desk.keyboard.press("j")
+    desk.keyboard.press("a")
+    expect(desk.get_by_text(BLOCKED).first).to_be_visible()
+    assert writes == []
+
+
+def test_a_refused_read_of_an_investigation_keeps_its_title_in_words(
+    page: Page, demo_mode_stack: dict
+) -> None:
+    """On a phone the title had one letter on each line, beside the long id."""
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.route(
+        f"**/api/v1/investigations/{WEB_SHELL}*",
+        lambda route: route.fulfill(
+            status=503, json={"detail": {"reason": "demo_overload", "hint": "The demo is busy."}}
+        ),
+    )
+    page.goto(f"{demo_mode_stack['base_url']}/app/investigation/{WEB_SHELL}")
+    title = page.get_by_test_id("investigation-page-title")
+    expect(title).to_have_text("Investigation")
+    lines = title.evaluate("e => e.offsetHeight / parseFloat(getComputedStyle(e).lineHeight)")
+    assert lines < 1.5
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390

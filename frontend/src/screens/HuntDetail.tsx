@@ -17,7 +17,8 @@ import {
 } from 'lucide-react';
 import { type ReactNode, Suspense, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { RecordedRunChip, SyntheticEvalBadge } from '../components/Badges';
+import { SyntheticEvalBadge } from '../components/Badges';
+import { DemoOriginChip } from '../components/DemoOriginChip';
 import { CampaignChip } from '../components/campaign/CampaignChip';
 import { Definition } from '../components/Definition';
 import { DocumentChip } from '../components/DocumentDrawer';
@@ -64,6 +65,8 @@ import { useTabTitle } from '../lib/useTabTitle';
 import { useOptionalShell } from '../shell/ShellContext';
 import { type FlowFinding, type FlowHunt, findingInvestigation, huntFlow } from '../lib/flowSteps';
 import { DEMO_SAMPLE_HUNT_NOTE, DemoRefusal, STARTED_HUNT, isStartedHunt, useDemo } from '../lib/demo';
+import { useDemoCopy } from '../lib/demoCopy';
+import { DEMO_QUESTION_HUNT_NOTE } from '../lib/demoWords';
 import { entityPath } from '../lib/entityPath';
 import { huntHosts } from '../lib/huntGraph';
 import { HUNT_STATUS } from '../lib/statusMeta';
@@ -1653,7 +1656,8 @@ function CollapsibleSection({
 export function HuntDetail() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
-  const demo = useDemo(); // demo deployment → recorded-run label, no cancel
+  const demo = useDemo(); // the demo cancels no hunt
+  const { mode: demoMode } = useDemoCopy();
   const [reloadKey, setReloadKey] = useState(0);
   const [cancelling, setCancelling] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -2095,7 +2099,7 @@ export function HuntDetail() {
         </div>
       </div>
 
-      {demo && isStartedHunt(location.state) && <DemoRefusal text={DEMO_SAMPLE_HUNT_NOTE} className="mb-3" />}
+      {demo && demoMode !== 'unknown' && isStartedHunt(location.state) && <DemoRefusal text={demoMode === 'open' ? DEMO_QUESTION_HUNT_NOTE : DEMO_SAMPLE_HUNT_NOTE} className="mb-3" />}
 
       {loading && !data ? (
         <ObjectSkeleton label="Loading hunt" back={false} />
@@ -2150,7 +2154,7 @@ export function HuntDetail() {
                     2026-11-03 returned no reasoning trace and wrote three
                     false threat findings under a plain "Complete". */}
                 {data.degraded && <HuntDegradedChip note={data.degradedNote} />}
-                {demo && <RecordedRunChip type="hunt" />}
+                <DemoOriginChip type="hunt" id={data.id} />
                 {/* The page polls a live hunt, and the mark says when it read it last. */}
                 {(running || data.status === 'investigating') && <Freshness at={lastUpdated} />}
               </>

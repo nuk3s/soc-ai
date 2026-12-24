@@ -50,8 +50,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, delete, func, not_, or_, select
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
+from sqlalchemy import URL, and_, delete, func, not_, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.campaigns import authorization, decisions, facts, lead_tags, since_decision, words
 from soc_ai.campaigns import case as campaign_case
@@ -81,9 +81,11 @@ from soc_ai.campaigns.types import (
 )
 from soc_ai.hunting.weight import decay_horizon_hours
 from soc_ai.store import authorized_activity as authorized_svc
+from soc_ai.store import host_dossier
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store.archive import ArchivedMode, archived_cond, not_archived
 from soc_ai.store.auth import utcnow
+from soc_ai.store.identity import store_key
 from soc_ai.store.models import (
     Campaign,
     CampaignChange,
@@ -910,9 +912,12 @@ async def rebuild(
     if also_excluded and not dry_run:
         raise ValueError("also_excluded is for a dry run only")
     at = _naive_now(now)
+    # Each part of the basis comes before the rows that it stands for, see _basis.
+    attack_basis = await _attack_basis(db)
     runs = await _standing_true_positives(db, at)
     attack_facts, attack_fresh = await facts.read(db, runs, refresh=refresh_facts)
     session_ids = frozenset(cid for f in attack_facts.values() for cid, _at in f.sessions)
+    basis = _joined(attack_basis, await _sessions_basis(db, session_ids))
     others = await _session_runs(db, session_ids, exclude={inv.id for inv in runs})
     excluded, included = await overrides(db)
     excluded |= also_excluded
@@ -921,7 +926,6 @@ async def rebuild(
     held = {inv.id for inv in runs} | {inv.id for inv in others}
     others.extend(await _included_runs(db, [r for r in included if r not in held]))
     other_facts, other_fresh = await facts.read(db, others, refresh=refresh_facts)
-    basis = await _basis(db, session_ids)
     groups = {inv.id: key for inv in (*runs, *others) if (key := _group_key(inv)) is not None}
     scanned = {inv.id for inv in runs} | {inv.id for inv in others}
     # The later alerts of the investigations of each active campaign (E3).
@@ -1079,6 +1083,25 @@ def reset_fresh_cache() -> None:
     _NO_END_PAIRS.clear()
 
 
+def forget_store(url: str | URL) -> None:
+    """Drop what the process holds about one store, for a store that is gone.
+
+    ``url`` is the URL of the engine of the store. The call drops the campaign
+    entries of this module and the environment profiles
+    (:mod:`soc_ai.store.host_dossier`). Each other store keeps its entries.
+    End the tasks of the store before the call: a task that still works adds
+    its entry again. The register of the chat cards needs no call, because each
+    press removes its own entry at its end.
+    """
+    key = str(url)
+    _LAST.pop(key, None)
+    held: tuple[dict[tuple[str, int], Any], ...] = (_READ_FAILED, _NO_END_PAIRS, _ACTIVITY_CHECKED)
+    for entries in held:
+        for entry in [e for e in entries if e[0] == key]:
+            del entries[entry]
+    host_dossier.forget_store(key)
+
+
 def _lock() -> asyncio.Lock:
     loop = asyncio.get_running_loop()
     lock = _LOCKS.get(loop)
@@ -1087,22 +1110,29 @@ def _lock() -> asyncio.Lock:
     return lock
 
 
-def _store_key(db: AsyncSession) -> str:
-    """The URL of the store that the session reads."""
-    bind: Any = db.bind
-    if isinstance(bind, AsyncConnection):
-        bind = bind.engine
-    return str(getattr(bind, "url", ""))
-
-
 async def _basis(db: AsyncSession, session_ids: Iterable[str]) -> str:
     """A SHA-1 over what can change a campaign. Two parts.
 
+    A rebuild reads each part before the rows that the part stands for. A read
+    phase is no snapshot: the SQLite driver sends no BEGIN before a SELECT,
+    and PostgreSQL gives each statement its own. A change that commits between
+    two reads must give a basis that is too old, because the next
+    :func:`ensure_fresh` then rebuilds. A basis that is too new would keep the
+    old campaigns until the next change.
+    """
+    return _joined(await _attack_basis(db), await _sessions_basis(db, session_ids))
+
+
+def _joined(attack: str, sessions: str) -> str:
+    return hashlib.sha1(f"{attack}{sessions}".encode(), usedforsecurity=False).hexdigest()
+
+
+async def _attack_basis(db: AsyncSession) -> str:
+    """The first part of :func:`_basis`: the true positive runs and the overrides.
+
     The id, the verdict, the finish time and the resolution time of each
-    standing true positive run. And the count and the newest finish time of
-    the complete runs with another verdict on one of the sessions. A run on
-    no session of a campaign changes no campaign, so it causes no rebuild.
-    Each override of an analyst counts too (``campaign_run_overrides``).
+    standing true positive run. Each override of an analyst counts too
+    (``campaign_run_overrides``).
     """
     rows = await db.execute(
         select(
@@ -1117,6 +1147,25 @@ async def _basis(db: AsyncSession, session_ids: Iterable[str]) -> str:
     digest = hashlib.sha1(usedforsecurity=False)
     for run_id, verdict, finished, resolved in rows.all():
         digest.update(f"{run_id}|{verdict}|{finished}|{resolved}\n".encode())
+    # An exclusion, an inclusion and an undo change a campaign.
+    held = await db.execute(
+        select(
+            CampaignRunOverride.run_id,
+            CampaignRunOverride.type,
+            CampaignRunOverride.anchor_run_id,
+        ).order_by(CampaignRunOverride.run_id)
+    )
+    for run_id, type_, anchor in held.all():
+        digest.update(f"override|{run_id}|{type_}|{anchor}\n".encode())
+    return digest.hexdigest()
+
+
+async def _sessions_basis(db: AsyncSession, session_ids: Iterable[str]) -> str:
+    """The second part of :func:`_basis`: the runs with another verdict on the sessions.
+
+    Their count and their newest finish time. A run on no session of a campaign
+    changes no campaign, so it causes no rebuild.
+    """
     count = 0
     newest: datetime | None = None
     for ids in chunked(sorted(set(session_ids))):
@@ -1133,18 +1182,7 @@ async def _basis(db: AsyncSession, session_ids: Iterable[str]) -> str:
         count += int(n or 0)
         if last is not None and (newest is None or last > newest):
             newest = last
-    digest.update(f"sessions|{count}|{newest}".encode())
-    # An exclusion, an inclusion and an undo change a campaign.
-    held = await db.execute(
-        select(
-            CampaignRunOverride.run_id,
-            CampaignRunOverride.type,
-            CampaignRunOverride.anchor_run_id,
-        ).order_by(CampaignRunOverride.run_id)
-    )
-    for run_id, type_, anchor in held.all():
-        digest.update(f"override|{run_id}|{type_}|{anchor}\n".encode())
-    return digest.hexdigest()
+    return f"sessions|{count}|{newest}"
 
 
 async def ensure_fresh(db: AsyncSession, *, audit: Any = None) -> bool:
@@ -1154,7 +1192,7 @@ async def ensure_fresh(db: AsyncSession, *, audit: Any = None) -> bool:
     and gives False. The caller then serves the stored rows. ``audit`` takes
     the audit records of the marks that a rebuild sets.
     """
-    key = _store_key(db)
+    key = store_key(db)
     try:
         held = _LAST.get(key)
         if held is not None and await _basis(db, held.session_ids) == held.basis:
@@ -2866,7 +2904,7 @@ async def refresh_events(
     events as they are. The call never raises.
     """
     at = _naive_now(now)
-    key = (_store_key(db), campaign_id)
+    key = (store_key(db), campaign_id)
     try:
         if await _due(db, campaign_id, at) is None:
             return
@@ -3110,7 +3148,7 @@ async def _end_due(db: AsyncSession, campaign_id: int, now: datetime) -> _EndChe
     )
     if window is None:
         return None
-    key = (_store_key(db), campaign_id)
+    key = (store_key(db), campaign_id)
     if _NO_END_PAIRS.get(key) == row.built_at:
         return None
     pairs = tuple(
@@ -3303,7 +3341,7 @@ async def reopen_on_activity(
             .order_by(Campaign.events_at.desc(), Campaign.id)
         )
     ).all()
-    store = _store_key(db)
+    store = store_key(db)
     checks: list[_Check] = []
     for row in rows:
         if row.events_at is None or _ACTIVITY_CHECKED.get((store, row.id)) == row.events_at:
@@ -3383,7 +3421,7 @@ async def close_basis(
     at = _naive_now(now)
     basis = await decisions.basis_for(db, row)
     plan = _plan_of(row, await _held(db, row.id), at)
-    until = _page_read_to(row, plan, (_store_key(db), row.id), at)
+    until = _page_read_to(row, plan, (store_key(db), row.id), at)
     if until is not None:
         basis["last_event"] = until.isoformat()
     return basis
@@ -3419,7 +3457,7 @@ async def close_scope(
     if row.decision == decisions.DECISION_CLOSED:
         until = _covered_to(row)
     else:
-        until = _page_read_to(row, plan, (_store_key(db), row.id), at)
+        until = _page_read_to(row, plan, (store_key(db), row.id), at)
     await db.rollback()
     return await campaign_events.read_close_scope(
         elastic, settings, pairs=plan.pairs, start=plan.start, end=plan.end, until=until
@@ -3518,7 +3556,7 @@ async def _view_events(
     db: AsyncSession, row: Campaign, held: _Held, status: str, now: datetime
 ) -> CampaignEvents:
     plan = _plan_of(row, held, now)
-    current = _current_events(row, plan, (_store_key(db), row.id), status)
+    current = _current_events(row, plan, (store_key(db), row.id), status)
     return await _judge(db, current, plan.addresses)
 
 
@@ -3553,6 +3591,7 @@ __all__ = [
     "ends_at",
     "ensure_fresh",
     "excluded_runs",
+    "forget_store",
     "get_campaign",
     "held",
     "held_sql",

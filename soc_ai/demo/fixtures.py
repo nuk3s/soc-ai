@@ -20,6 +20,13 @@ Schema (version 2), built by ``scripts/demo/build_story.py``:
   primary key, so a restart skips the rows it already holds.
 * ``autotriage``: the last Auto-Investigate batch, set on ``app.state`` at
   startup (the panel reads process memory, not the store).
+* ``weekly_profiles[]``: the ids of the ``entity_profiles`` rows that soc-ai computed
+  from the generated history (``scripts/demo/build_history.py``). They move by whole
+  weeks (:func:`_move_baselines`), because the history of the grid does.
+* ``origin`` on a row of ``investigations``, ``hunts``, ``backtests``,
+  ``hunt_schedules``, ``quality_snapshots`` and ``replays``: "recorded" for a recording
+  of soc-ai on a test grid, "sample" for a record that a script or a person wrote
+  (:func:`record_origin`). It is no store column, so the seeder leaves it out.
 * ``alerts[]``, ``documents[]``, ``traffic``: the mock grid's documents and
   host traffic. The seeder ignores them.
 * ``replays[]`` and ``chats[]``: request-time content for
@@ -38,12 +45,13 @@ import json
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import DateTime, Table, insert, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.types import TypeDecorator
 
+from soc_ai.demo.catalog_trail import CATALOG_HUNT_ID
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store.models import (
     Backtest,
@@ -212,7 +220,110 @@ def rebase_document(data: dict[str, Any], now: datetime | None = None) -> dict[s
         current = current.astimezone(UTC).replace(tzinfo=None)
     rebased: dict[str, Any] = shift_tree(data, current - anchor)
     rebased["anchor"] = current.isoformat() + "+00:00"
+    _move_baselines(data, rebased, anchor, current)
     return rebased
+
+
+# The clock of the generated history. scripts/demo/history_file.py holds the same rule
+# for the fake grid, which runs without this package. tests/test_demo_history.py holds
+# the two together.
+_WEEK = timedelta(days=7)
+_RUNWAY = timedelta(days=2)
+# A profile stops this long before its build, so it holds nothing newer.
+_PROFILE_LAG = timedelta(hours=24)
+
+
+def week_shift(anchor: datetime, now: datetime) -> timedelta:
+    """The move of the generated history for a demo that starts at ``now``.
+
+    Whole weeks only: a move by "now minus anchor" puts the office at work at night.
+    The history then ends 2 to 9 days after now, and the grid hides what is after now.
+    """
+    return -((anchor - now - _RUNWAY) // _WEEK) * _WEEK
+
+
+def _move_baselines(
+    data: dict[str, Any], rebased: dict[str, Any], anchor: datetime, now: datetime
+) -> None:
+    """Move the baselines of the history by whole weeks, as the records behind them.
+
+    A baseline states nothing that is newer than its window: a time after the window
+    becomes the end of the window, and the hourly series stops there. The hours in which
+    the sensor was down hold null, as the profile build writes them.
+    """
+    weekly = set(data.get("weekly_profiles") or [])
+    moved = (rebased.get("tables") or {}).get("entity_profiles") or []
+    written = (data.get("tables") or {}).get("entity_profiles") or []
+    shift, end = week_shift(anchor, now), now - _PROFILE_LAG
+    silent = [
+        (_parse_naive_utc(span["start"]), _parse_naive_utc(span["end"]))
+        for span in (rebased.get("traffic") or {}).get("silent") or []
+    ]
+    for row, raw in zip(moved, written, strict=True):
+        if raw.get("id") not in weekly:
+            continue
+        vector = _not_after(shift_tree(raw["vector_json"], shift), end)
+        hourly = vector.get("hourly") if isinstance(vector, dict) else None
+        if isinstance(hourly, dict):
+            start = _parse_naive_utc(shift_iso(raw["vector_json"]["hourly"]["start"], shift))
+            hours = max(0, int((end - start) / timedelta(hours=1)))
+            hourly["counts"] = [
+                None if _is_silent(start + timedelta(hours=n), silent) else count
+                for n, count in enumerate(hourly["counts"][:hours])
+            ]
+        row["vector_json"] = vector
+
+
+def _is_silent(hour: datetime, silent: list[tuple[datetime, datetime]]) -> bool:
+    return any(low < hour + timedelta(hours=1) and hour < high for low, high in silent)
+
+
+def _not_after(node: Any, end: datetime) -> Any:
+    """A copy of ``node`` in which each time after ``end`` is ``end``."""
+    if isinstance(node, str):
+        if _ISO_DATETIME.match(node) is None or _parse_naive_utc(node) <= end:
+            return node
+        return shift_iso(node, end - _parse_naive_utc(node))
+    if isinstance(node, dict):
+        return {key: _not_after(value, end) for key, value in node.items()}
+    return node
+
+
+Origin = Literal["recorded", "sample"]
+
+# Each section with a mark on its rows, and the field that names a row.
+_MARKED_SECTIONS: dict[str, str] = {
+    "investigations": "id",
+    "hunts": "id",
+    "backtests": "id",
+    "hunt_schedules": "id",
+    "quality_snapshots": "id",
+    "replays": "alert_es_id",
+}
+
+
+def record_origin(data: dict[str, Any] | None, section: str, record_id: Any) -> Origin | None:
+    """Where a seeded record comes from, or None for a record that the demo did not seed.
+
+    ``section`` is a named section of the file or a table of ``tables``. A replay is named
+    by its alert id. A script wrote each row of ``tables``, so such a row is a sample.
+    """
+    if not data:
+        return None
+    if section == "hunts" and record_id == CATALOG_HUNT_ID:
+        return "sample"
+    if section in _MARKED_SECTIONS:
+        key = _MARKED_SECTIONS[section]
+        rows = (row for row in data.get(section) or [] if row.get(key) == record_id)
+        found = next(rows, None)
+        return None if found is None else _origin_of(found)
+    rows = (row for row in (data.get("tables") or {}).get(section) or [])
+    return "sample" if any(row.get("id") == record_id for row in rows) else None
+
+
+def _origin_of(row: dict[str, Any]) -> Origin:
+    """The mark of a row. A row with no mark is a sample: a recording must say that it is one."""
+    return "recorded" if row.get("origin") == "recorded" else "sample"
 
 
 def _table(name: str) -> Table:
@@ -229,6 +340,7 @@ def _store_row(table: Table, raw: dict[str, Any]) -> dict[str, Any]:
     a builder mistake must not seed a row with a silently missing value.
     """
     columns = table.columns
+    raw = {name: value for name, value in raw.items() if name != "origin"}
     unknown = sorted(set(raw) - set(columns.keys()))
     if unknown:
         raise ValueError(f"{table.name}: unknown column(s) {unknown}")

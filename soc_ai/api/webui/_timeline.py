@@ -25,6 +25,7 @@ from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.so_client.fields import get_dotted, names_the_shipper
 from soc_ai.store.investigations import FLOW_UNREAD
 from soc_ai.store.models import Investigation
+from soc_ai.store.relay import is_documentation
 from soc_ai.webui import (
     timeline_labels,
 )
@@ -374,12 +375,17 @@ def _flag_sources(enr: dict[str, Any]) -> list[str]:
     return srcs[:3]
 
 
-def _endpoint_internal(ip: Any, enrichments: dict[str, Any]) -> bool | None:
-    """Whether an endpoint is inside the estate. None when nothing says.
+def _endpoint_internal(
+    ip: Any, enrichments: dict[str, Any], *, sample_data: bool = False
+) -> bool | None:
+    """Whether an endpoint is internal. None when nothing says.
 
     Enrichment's ``internal`` flag answers first: it knows the configured
     internal ranges. An address enrichment did not describe falls back to
     "not globally routable", which is internal on every network.
+
+    ``sample_data`` is on in the demo only. Its sample data gives a documentation
+    address to each external host, so the fallback reads these as external.
     """
     if not ip:
         return None
@@ -387,13 +393,20 @@ def _endpoint_internal(ip: Any, enrichments: dict[str, Any]) -> bool | None:
     if isinstance(enr, dict) and isinstance(enr.get("internal"), bool):
         return bool(enr["internal"])
     try:
-        return not ipaddress.ip_address(str(ip).strip()).is_global
+        address = ipaddress.ip_address(str(ip).strip())
     except ValueError:
         return None
+    if sample_data and is_documentation(address):
+        return False
+    return not address.is_global
 
 
 def _graph_scope(
-    alert: dict[str, Any], enrichments: dict[str, Any], inv: Investigation
+    alert: dict[str, Any],
+    enrichments: dict[str, Any],
+    inv: Investigation,
+    *,
+    sample_data: bool = False,
 ) -> str | None:
     """The direction of the alert's flow: lateral, inbound, outbound or external.
 
@@ -404,8 +417,8 @@ def _graph_scope(
     """
     src = alert.get("source_ip") or inv.src_ip
     dst = alert.get("destination_ip") or inv.dest_ip
-    src_in = _endpoint_internal(src, enrichments)
-    dst_in = _endpoint_internal(dst, enrichments)
+    src_in = _endpoint_internal(src, enrichments, sample_data=sample_data)
+    dst_in = _endpoint_internal(dst, enrichments, sample_data=sample_data)
     if src_in is None or dst_in is None or not dst or str(dst) == str(src):
         return None
     if src_in and dst_in:
@@ -448,7 +461,11 @@ def _source_label(alert: dict[str, Any], src: str, inv: Investigation) -> str:
 
 
 def _entity_graph(
-    alert: dict[str, Any], enrichments: dict[str, Any], inv: Investigation
+    alert: dict[str, Any],
+    enrichments: dict[str, Any],
+    inv: Investigation,
+    *,
+    sample_data: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
     """A real (if small) blast-radius graph: the host, the peers it contacted,
     and which of those enrichment flagged as malicious. Nodes carry the facts
@@ -461,7 +478,7 @@ def _entity_graph(
         return [], [], None
     label = _source_label(alert, str(src), inv)
     src_enr = enrichments.get(str(src)) or {}
-    src_internal = _endpoint_internal(src, enrichments)
+    src_internal = _endpoint_internal(src, enrichments, sample_data=sample_data)
     # A true positive marks an INTERNAL source compromised. An external source
     # is the far end of an attack, and nothing here shows it was compromised.
     src_node: dict[str, Any] = {

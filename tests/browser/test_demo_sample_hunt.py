@@ -1,4 +1,4 @@
-"""Start hunt in the demo says that the page is a recorded sample.
+"""Start hunt in the demo says that the page is a sample.
 
 The demo opens a stored hunt on another subject. The objective "Find new
 services on servers" opened a hunt for SSH lateral movement, and no text of the
@@ -16,7 +16,7 @@ from playwright.sync_api import Page, expect
 
 pytestmark = pytest.mark.browser
 
-NOTE = "The demo starts no hunt. This page shows a recorded hunt as a sample."
+NOTE = "The demo starts no hunt. This page shows a sample hunt."
 
 
 def test_start_hunt_opens_a_page_that_names_its_sample(page: Page, demo_mode_stack: dict) -> None:

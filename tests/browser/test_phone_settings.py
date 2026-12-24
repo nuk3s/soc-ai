@@ -21,12 +21,13 @@ from typing import Any
 import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
+from tests.browser.stack_servers import stack_port
 from tests.browser.test_bulk_needs_you import _login, seeded_stack
 
 pytestmark = pytest.mark.browser
 
-ES_PORT = int(os.environ.get("SMOKE_SETTINGS_ES_PORT", "19426"))
-APP_PORT = int(os.environ.get("SMOKE_SETTINGS_APP_PORT", "8935"))
+ES_PORT = stack_port("SMOKE_SETTINGS_ES_PORT", 19426)
+APP_PORT = stack_port("SMOKE_SETTINGS_APP_PORT", 8935)
 
 _WAIT_MS = 20000
 _WIDTHS = (360, 390, 640, 1024, 1440)

@@ -128,5 +128,5 @@ def test_the_demo_lists_its_standing_decision(demo_mode_stack: dict) -> None:
     base = demo_mode_stack["base_url"]
     listing = _get(base, "/api/v1/rule-decisions")
     (entry,) = listing["standing"]
-    assert entry["decision"] == "standing" and entry["acknowledged"] == 4
+    assert entry["decision"] == "standing" and entry["acknowledged"] == 2
     assert entry["endsAt"] and entry["endedAt"] is None

@@ -1,0 +1,42 @@
+{
+ "about": "Each alert whose stored investigation and new investigation in the interactive demo have different verdicts. The replays are the ones of the replay demo. tests/test_demo_verdict_list.py computes the rows. The list for the owner takes them from here.",
+ "investigations": [
+  {
+   "investigation": "01DEMO8GD7CWRX6QSRMFWGQX8S",
+   "alert": "O9oxTp8BwxVkvmc71EWd",
+   "stored": "needs_more_info 0.55",
+   "new": "true_positive 0.81"
+  },
+  {
+   "investigation": "01DEMODSC002931CYDZFNHTV9P",
+   "alert": "w0oTctcrIBm23fI4XEli",
+   "stored": "no verdict",
+   "new": "false_positive 0.7"
+  },
+  {
+   "investigation": "01DEMOFA11BACKSYNTHERR0000",
+   "alert": "9F4kTp8BwxVkvmc70zZ9",
+   "stored": "needs_more_info 0.3",
+   "new": "true_positive 0.9"
+  },
+  {
+   "investigation": "01DEMOSBZH61MSV6HB09DN93SB",
+   "alert": "3N6cTp8BwxVkvmc70vqd",
+   "stored": "needs_more_info 0.5",
+   "new": "true_positive 0.8"
+  },
+  {
+   "investigation": "01DEMOZVBKM5Q5NJRFVZAXTMKC",
+   "alert": "GhvZ9SLmlg8eboJf5JiD",
+   "stored": "false_positive 0.62",
+   "new": "needs_more_info 0.5"
+  }
+ ],
+ "replays": [
+  {
+   "alert": "8N6cTp8BwxVkvmc70vrZ",
+   "stored": "false_positive 0.95",
+   "new": "needs_more_info 0.55"
+  }
+ ]
+}

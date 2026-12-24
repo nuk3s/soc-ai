@@ -19,7 +19,7 @@ import {
   type AnalyticHits as AnalyticHitsPage,
   type HuntCatalog,
 } from '../lib/api';
-import { STARTED_HUNT, demoRefusal } from '../lib/demo';
+import { STARTED_HUNT, demoRefusal, useDemo } from '../lib/demo';
 import { evaluations, loopRuns, runsInProfileSweep } from '../lib/analyticRuns';
 import { entityPath as pathOfEntity } from '../lib/entityPath';
 import { plural } from '../lib/plural';
@@ -554,6 +554,7 @@ function HitCard({
   onChange: () => void;
 }) {
   const navigate = useNavigate();
+  const demo = useDemo();
   const [open, setOpen] = useState(false);
   const [markingBenign, setMarkingBenign] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -607,7 +608,8 @@ function HitCard({
     setBusy(true);
     setFailed(null);
     try {
-      await markRead();
+      // The demo starts no hunt, so the hit stays unread there.
+      if (!demo) await markRead();
       const started = await startHuntConsole(huntObjective(hit));
       navigate(`/hunts/${started.hunt_id}`, STARTED_HUNT);
     } catch (e) {

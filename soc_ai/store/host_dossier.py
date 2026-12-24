@@ -66,6 +66,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from soc_ai.dossier import policy
 from soc_ai.dossier.types import DOSSIER_FIELDS, Fact
 from soc_ai.store.auth import utcnow
+from soc_ai.store.identity import store_key
 from soc_ai.store.models import HostDossier, HostDossierField
 
 if TYPE_CHECKING:
@@ -1908,18 +1909,24 @@ class EnvironmentProfile:
 # and the hunt reopens WITHOUT waiting out a clock — the property
 # `test_environment_fit_one_qualifying_host_reopens_the_hunts` pins.
 #
-# The signature also gives per-DB isolation for free (two databases have
-# different counts / stamps), so the module-level cache cannot bleed one
-# request's profile into another's. A short TTL rides alongside as the backstop
+# The key starts with the URL of the store. The signature alone does not tell two
+# stores apart: a copy of a store file has the same counts and stamps, and an
+# operator override in the copy moves neither. A short TTL rides alongside as the backstop
 # for the one change the header signature cannot see — an operator override on a
 # field, which touches no host row — so that too is picked up within one poll.
 # `_monotonic` is aliased so a test can advance the clock; the cache dict can be
 # cleared directly.
 _ENV_PROFILE_TTL_S = 45.0
 _ENV_PROFILE_CACHE_MAX = 32
-# key: (min_confidence, staleness_hours, total_hosts, built_hosts, newest_build)
-_EnvProfileKey = tuple[float, int, int, int, str | None]
+# key: (store URL, min_confidence, staleness_hours, total_hosts, built_hosts, newest_build)
+_EnvProfileKey = tuple[str, float, int, int, int, str | None]
 _env_profile_cache: dict[_EnvProfileKey, tuple[float, EnvironmentProfile]] = {}
+
+
+def forget_store(key: str) -> None:
+    """Drop the environment profiles of one store (:func:`store_key`)."""
+    for entry in [k for k in _env_profile_cache if k[0] == key]:
+        del _env_profile_cache[entry]
 
 
 async def _profile_signature(db: AsyncSession) -> tuple[int, int, str | None]:
@@ -1981,6 +1988,7 @@ async def environment_profile(
         )
     total_hosts, built_hosts, newest_build = await _profile_signature(db)
     key: _EnvProfileKey = (
+        store_key(db),
         float(min_confidence),
         int(staleness_hours),
         total_hosts,

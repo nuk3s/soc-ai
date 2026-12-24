@@ -11,13 +11,16 @@ import asyncio
 import http.client
 import itertools
 import json
+import re
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, get_args
@@ -44,6 +47,8 @@ from soc_ai.webui.probes import probe_model_fitness
 
 REPO = Path(__file__).resolve().parents[1]
 CASE_SCRIPT = REPO / "scripts" / "testbed" / "fixtures" / "case_script.json"
+GUIDE = REPO / "scripts" / "testbed" / "README.md"
+START = REPO / "scripts" / "testbed" / "start.sh"
 # Three alerts of the public demo that have no recording with a report.
 ALERT = "w0oTctcrIBm23fI4XEli"
 CASE_ALERT = "jMV2fgOfBH7AIbzBXvRD"
@@ -57,8 +62,11 @@ RECORDED = ("8N6cTp8BwxVkvmc70vrZ", "giGnNJ8BHgFdQVgfxbFA", "5yePpRXR01bekZLrFVt
 NEVER_OFFERED = {"t_beacon_profile", "t_get_playbooks"}
 # The prompt of these two alerts holds the text of the rule, so soc-ai drops the tool.
 RULE_IN_PROMPT = {"giGnNJ8BHgFdQVgfxbFA", "2CZJNZ8BHgFdQVgfPqK2"}
-# An evidence gate of soc-ai lowers these three recorded verdicts.
-LOWERED = {"5yePpRXR01bekZLrFVtN", "BrFAqUE5xphNCjf3as4J", "KP8NUInJQOwf0XzOJxHY"}
+# An evidence gate of soc-ai lowers these two recorded verdicts.
+LOWERED = {"BrFAqUE5xphNCjf3as4J", "KP8NUInJQOwf0XzOJxHY"}
+# A true positive, and a false positive on the same network session. After the first
+# one, soc-ai lowers the verdict of the second one.
+SAME_SESSION = ("4N6cTp8BwxVkvmc70vqu", "GhvZ9SLmlg8eboJf5JiD")
 
 
 @contextmanager
@@ -709,8 +717,6 @@ def test_a_recording_replays_its_calls_and_its_report(
 def test_each_recording_gives_a_report_that_soc_ai_accepts(
     recordings: dict[str, mock_llm.Recording],
 ) -> None:
-    alerts = {doc["_id"] for doc in json.loads(mock_llm.RECORDINGS.read_text())["alerts"]}
-    assert len(alerts & recordings.keys()) == 27  # start.sh and README.md state it
     for alert_id in recordings:
         for schema, form in ((TriageReport, "verdict"), (InvestigationTranscript, "evidence")):
             messages = [{"role": "user", "content": f"Triage alert {alert_id}.\n"}]
@@ -720,6 +726,101 @@ def test_each_recording_gives_a_report_that_soc_ai_accepts(
             args = json.loads(call["function"]["arguments"])
             assert form in args
             schema.model_validate(args)
+
+
+def _stays_out(alert_id: str) -> set[str]:
+    """The tools that soc-ai does not offer. The replay test of the real app proves them."""
+    return NEVER_OFFERED | ({"t_get_rule_content"} if alert_id in RULE_IN_PROMPT else set())
+
+
+def _states(path: Path, *sentences: str) -> None:
+    """The text holds each sentence. A failure names the file to correct."""
+    text = " ".join(path.read_text(encoding="utf-8").split())
+    missing = [sentence for sentence in sentences if sentence not in text]
+    assert not missing, (
+        f"The sample data changed. Correct {path.relative_to(REPO)}. It must state: {missing}"
+    )
+
+
+def test_the_texts_state_the_numbers_of_the_sample_data() -> None:
+    """The data gives each number, so a change of the data names the file to correct."""
+    data = json.loads(mock_llm.RECORDINGS.read_text())
+    recorded = _recorded_alerts()
+    count = len(recorded)
+    _states(START, f"recorded investigation for {count} of them")
+    alerts, others = len(data["alerts"]), len(data["documents"])
+    _states(
+        GUIDE,
+        f"loads the {alerts:,} alerts and the {others:,} other records",
+        f"Of these alerts, {count} have a recording.",
+    )
+
+    anchor = datetime.fromisoformat(data["anchor"])
+    source = {doc["_id"]: doc["_source"] for doc in data["alerts"]}
+    ages = [(anchor - datetime.fromisoformat(source[i]["@timestamp"])).days for i in recorded]
+    [old] = [age for age in ages if age >= 30]
+    _states(GUIDE, f"One of them is {old} days old")
+
+    out = Counter[str]()
+    losers = 0
+    for alert_id in recorded:
+        calls = _recorded_calls(_demo_events(alert_id))
+        lost = [name for name, _ in calls if name in _stays_out(alert_id)]
+        out.update(lost)
+        losers += bool(lost)
+    _states(
+        GUIDE,
+        f"These {out.total()} calls of {losers} recordings stay out",
+        *(f"| `{name}` | {calls} |" for name, calls in out.items()),
+    )
+
+
+def test_the_guide_states_the_verdicts_that_a_gate_lowers(
+    recordings: dict[str, mock_llm.Recording],
+) -> None:
+    """The two tests of the real app prove LOWERED and SAME_SESSION."""
+    alerts = json.loads(mock_llm.RECORDINGS.read_text())["alerts"]
+    session = {doc["_id"]: doc["_source"].get("network", {}).get("community_id") for doc in alerts}
+    recorded = _recorded_alerts()
+    count = len(recorded)
+    verdict = {alert_id: recordings[alert_id].report["verdict"] for alert_id in recorded}
+    pairs = [
+        (first, second)
+        for first in recorded
+        for second in recorded
+        if (verdict[first], verdict[second]) == ("true_positive", "false_positive")
+        and first not in LOWERED
+        and session[first] is not None
+        and session[first] == session[second]
+    ]
+    assert pairs == [SAME_SESSION], "Correct SAME_SESSION and scripts/testbed/README.md."
+    alone = count - len(LOWERED)
+    words = {alert_id: verdict[alert_id].replace("_", " ") for alert_id in recorded}
+    _states(
+        GUIDE,
+        f"Then {alone - len(pairs)} of the {count} alerts kept the recorded verdict.",
+        f"From the oldest alert to the newest, {alone} of the {count} alerts kept",
+        *(f"| `{alert_id}` | {words[alert_id]} | Each time." for alert_id in sorted(LOWERED)),
+        *(f"| `{b}` | {words[b]} | After the investigation of `{a}`" for a, b in pairs),
+    )
+
+
+def test_the_examples_of_the_guide_match_their_recordings(
+    recordings: dict[str, mock_llm.Recording],
+) -> None:
+    alerts = json.loads(mock_llm.RECORDINGS.read_text())["alerts"]
+    rules = {doc["_id"]: doc["_source"].get("rule", {}).get("name") for doc in alerts}
+    rows = re.findall(
+        r"^\| (.+) \| `(\w{20})` \| (\d+) \| (.+) \|$", GUIDE.read_text(encoding="utf-8"), re.M
+    )
+    assert rows
+    for rule, alert_id, calls, verdict in rows:
+        want = (
+            rules[alert_id],
+            len(_recorded_calls(_demo_events(alert_id))),
+            recordings[alert_id].report["verdict"].replace("_", " "),
+        )
+        assert (rule, int(calls), verdict) == want, f"Correct {GUIDE.relative_to(REPO)}."
 
 
 def test_a_replay_leaves_out_a_tool_that_the_request_does_not_offer(
@@ -1020,15 +1121,30 @@ def test_a_real_investigation_replays_its_recording(
     inv, events = _investigate(*app_client, alert_id)
     assert inv.status == "complete"
     assert "error" not in [e.kind for e in events]
-    stays_out = NEVER_OFFERED | ({"t_get_rule_content"} if alert_id in RULE_IN_PROMPT else set())
+    stays_out = _stays_out(alert_id)
     want = [step for step in _recorded_calls(_demo_events(alert_id)) if step[0] not in stays_out]
     made = _recorded_calls([{"kind": e.kind, "payload": e.payload} for e in events])
     assert [step for step in made if step[0] != "search_tools"] == want
     assert len(made) <= len(want) + 1  # one search loads each deferred tool
     assert model.stats()["refused"] == {}
+    if app_client[1].investigator_emits_report:
+        span = re.search(r"A recording makes (\d+) to (\d+) calls", GUIDE.read_text("utf-8"))
+        assert span, GUIDE
+        assert int(span[1]) <= model.stats()["answered"] <= int(span[2]), f"Correct {GUIDE}."
     report = recordings[alert_id].report
     assert inv.verdict == ("needs_more_info" if alert_id in LOWERED else report["verdict"])
     assert inv.summary == report["summary"]
+
+
+@pytest.mark.parametrize("app_client", [True], indirect=True)
+def test_a_true_positive_lowers_a_later_false_positive_on_its_session(
+    app_client: tuple[TestClient, Settings],
+    model: mock_llm.ScriptedModel,
+    recordings: dict[str, mock_llm.Recording],
+) -> None:
+    model.recordings = recordings
+    verdicts = [_investigate(*app_client, alert_id)[0].verdict for alert_id in SAME_SESSION]
+    assert verdicts == ["true_positive", "needs_more_info"]
 
 
 def test_a_supplied_call_of_a_write_tool_writes_nothing(

@@ -47,7 +47,9 @@ import {
   knownCase,
   waitsSentence,
 } from '../../lib/campaignWords';
-import { demoBlocked, useDemo } from '../../lib/demo';
+import { actionsClosed, useDemo } from '../../lib/demo';
+import { useDemoCopy } from '../../lib/demoCopy';
+import { DEMO_CASE_LIVE, DEMO_CASE_OPEN, DEMO_CASE_REOPEN_CONFIRM, DEMO_KNOWN_CASE_LEAD } from '../../lib/demoWords';
 import { Button } from '../ui/Button';
 import { DataToken } from '../ui/Chip';
 import { SinceDecisionLines } from './SinceDecision';
@@ -129,6 +131,7 @@ export function DecisionBar({
   since?: boolean;
 }) {
   const demo = useDemo();
+  const copies = useDemoCopy().mode === 'open';
   const [confirming, setConfirming] = useState(false);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -164,7 +167,7 @@ export function DecisionBar({
             if the case was recorded (walk 3, objects-x6). */}
         {held && (
           <p data-testid="campaign-known-case" className={`mt-1.5 break-words text-body text-text-2 ${INDENT}`}>
-            {`${KNOWN_CASE_LEAD} `}
+            {`${copies ? DEMO_KNOWN_CASE_LEAD : KNOWN_CASE_LEAD} `}
             {held.url ? (
               <a href={held.url} target="_blank" rel="noopener noreferrer" title={CASE_LINK} className="max-w-full">
                 <DataToken icon={<ExternalLink size={11} />} className="hover:text-text hover:underline">
@@ -232,7 +235,7 @@ export function DecisionBar({
   const soCase = onCase ? c.case : null;
 
   const reopen = () => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setError(blocked);
       return;
@@ -255,7 +258,9 @@ export function DecisionBar({
         <div className="flex min-w-0 flex-[1_1_20rem] items-start gap-3">
           <Icon size={15} aria-hidden className="mt-0.5 flex-none text-dim" />
           <span data-testid="campaign-decision-state" className="min-w-0 flex-1 break-words text-body text-text-2">
-            <TimeText text={onCase ? caseOpenSentence(soCase, decision) : decisionSentence(decision)} />
+            <TimeText text={onCase ? caseOpenSentence(soCase, decision, copies ? DEMO_CASE_OPEN : undefined) : decisionSentence(decision)} />
+            {/* The sample data has no campaign with a case, so the visitor opened it. */}
+            {onCase && copies && ` ${DEMO_CASE_LIVE}`}
           </span>
         </div>
         {soCase?.url && (
@@ -309,7 +314,7 @@ export function DecisionBar({
       {confirming && (
         <div data-testid="campaign-reopen-confirm" className={`mt-2 border-t border-border-2 ${INDENT} pt-2`}>
           <p className="break-words text-body leading-snug text-text-2">
-            {onCase ? CASE_REOPEN_CONFIRM : REOPEN_CONFIRM}
+            {!onCase ? REOPEN_CONFIRM : copies ? DEMO_CASE_REOPEN_CONFIRM : CASE_REOPEN_CONFIRM}
           </p>
           <label htmlFor={`reopen-note-${c.id}`} className="mt-2 block text-meta font-semibold text-dim">
             Note
@@ -423,7 +428,7 @@ export function AcknowledgeRest({
     ) : null;
   }
   const acknowledgeRest = () => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setError(blocked);
       return;
@@ -480,7 +485,7 @@ function AuthorizedBar({
       setError(REASON_REQUIRED);
       return;
     }
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setError(blocked);
       return;
@@ -595,7 +600,7 @@ function PendingCaseBar({
   const since = c.case ? casePendingSince(c.case) : '';
 
   const retry = () => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setError(blocked);
       return;

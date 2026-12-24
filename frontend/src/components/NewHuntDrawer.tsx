@@ -11,9 +11,11 @@ import {
   startHuntConsole,
   type HuntTemplate,
 } from '../lib/api';
-import { STARTED_HUNT } from '../lib/demo';
+import { STARTED_HUNT, useDemo } from '../lib/demo';
+import { useDemoCopy } from '../lib/demoCopy';
 import { chipNotApplicable } from '../lib/tooltips';
 import { useAsync } from '../lib/useAsync';
+import { DemoHuntQuestions } from './DemoHuntQuestions';
 import { Drawer } from './Drawer';
 import { Button } from './ui/Button';
 import { PressError } from './PressError';
@@ -478,15 +480,20 @@ function TemplatePicker({
   );
 }
 
-export function NewHuntDrawer({
-  onClose,
-  initialObjective = '',
-}: {
+interface NewHuntProps {
   onClose: () => void;
   /** The objective the drawer opens with. The "Hunt with this query" link of an
    *  observation fills it with the query, and the analyst starts the hunt. */
   initialObjective?: string;
-}) {
+}
+
+/** The composer. The demo with private copies lists its questions in its place. */
+export function NewHuntDrawer(props: NewHuntProps) {
+  const { mode } = useDemoCopy();
+  return mode === 'open' ? <DemoHuntQuestions onClose={props.onClose} /> : <HuntComposer {...props} />;
+}
+
+function HuntComposer({ onClose, initialObjective = '' }: NewHuntProps) {
   const navigate = useNavigate();
   const [objective, setObjective] = useState(initialObjective.slice(0, MAX_OBJECTIVE_CHARS));
   // The starter a chip picked, if any. Sent as `startHuntConsole`'s third
@@ -517,6 +524,8 @@ export function NewHuntDrawer({
     composer.data?.run_minutes_low ?? null,
     composer.data?.run_minutes_high ?? null,
   );
+
+  const demo = useDemo();
 
   const launch = () => {
     const obj = objective.trim();
@@ -646,7 +655,9 @@ export function NewHuntDrawer({
             {starting ? 'Starting' : 'Start hunt'}
           </Button>
           <span className="text-meta text-faint">
-            The hunt starts at once. It appears in the hunt list as Running.
+            {demo
+              ? 'The demo starts no new hunt. This button opens a sample hunt.'
+              : 'The hunt starts at once. It appears in the hunt list as Running.'}
           </span>
         </div>
       </div>

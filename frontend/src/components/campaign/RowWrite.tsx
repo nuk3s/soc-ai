@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { type CampaignDetail } from '../../lib/api';
 import { OVERRIDE_FAILED, REASON_REQUIRED } from '../../lib/campaignWords';
-import { demoBlocked, useDemo } from '../../lib/demo';
+import { actionsClosed, useDemo } from '../../lib/demo';
 import { Button, buttonClasses } from '../ui/Button';
 import { PressError } from '../PressError';
 
@@ -47,7 +47,7 @@ export function RowConfirm({
       setError(REASON_REQUIRED);
       return;
     }
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setError(blocked);
       return;

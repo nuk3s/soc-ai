@@ -67,7 +67,7 @@ only exists when the flag is passed. With the flag absent, ``/__degrade`` is not
 special-cased at all: it falls through to the same catch-all
 ``{"acknowledged": true}`` every other unknown path already gets, so this file's
 behaviour is byte-for-byte what it was before the flag existed. The demo
-entrypoint never passes it.
+entrypoint never passes it, and the process refuses it when ``SOC_AI_DEMO`` is on.
 
 The states model how a real Elasticsearch presents each failure, because the
 app's guards key off the transport/HTTP shape, not off a message:
@@ -180,7 +180,7 @@ import threading
 import urllib.parse
 import zlib
 import zoneinfo
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -518,6 +518,9 @@ class FixtureGrid:
 
 
 FIXTURE: FixtureGrid | None = None  # set by main() when --fixtures is given
+# A grid that remembers writes also answers a ``term`` on ``_id`` and a
+# ``composite``. The testbed and scripts/demo/demo_grid.py turn this on.
+REMEMBERS = False
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _HOUR_MS = 3_600_000
@@ -670,7 +673,31 @@ def _ms_text(ms: float) -> str:
     return _ms_dt(whole).strftime("%Y-%m-%dT%H:%M:%S") + f".{whole % 1000:03d}Z"
 
 
-@functools.lru_cache(maxsize=16384)
+_KEPT_TEXT = 128
+
+
+def _kept(size: int) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Keep the last ``size`` answers of a function.
+
+    A request can hold a text of many KB, and the number of the answers alone is then no
+    bound on the memory. The answer to a long text is not kept.
+    """
+
+    def keep(function: Callable[..., Any]) -> Callable[..., Any]:
+        kept = functools.lru_cache(maxsize=size)(function)
+
+        @functools.wraps(function)
+        def call(first: Any, *rest: Any) -> Any:
+            if isinstance(first, str) and len(first) > _KEPT_TEXT:
+                return function(first, *rest)
+            return kept(first, *rest)
+
+        return call
+
+    return keep
+
+
+@_kept(16384)
 def _text_ms(text: str) -> int | None:
     """Epoch milliseconds of an ISO-8601 string, or of a string of digits.
 
@@ -806,7 +833,7 @@ def _date_ms(
     return float(_dt_ms(when))
 
 
-@functools.lru_cache(maxsize=1024)
+@_kept(1024)
 def _bound_ms(value: str | float, now_ms: int, round_up: bool, zone: tzinfo | None) -> float | None:
     # One request resolves the same bound once for every document.
     return _date_ms(value, _ms_dt(now_ms), round_up=round_up, zone=zone)
@@ -881,7 +908,7 @@ def _number(value: Any) -> float | None:
     return None
 
 
-@functools.lru_cache(maxsize=256)
+@_kept(256)
 def _network(text: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
     try:
         return ipaddress.ip_network(text, strict=False)
@@ -1146,7 +1173,7 @@ def _matches(clause: Any, doc: dict, now: datetime) -> bool:
     if not isinstance(clause, dict) or not clause:
         return True
     for kind, spec in clause.items():
-        if MEMORY is not None and kind in ("term", "terms"):
+        if (REMEMBERS or MEMORY is not None) and kind in ("term", "terms"):
             field, wanted = _field_spec(spec)
             if field == "_id":  # no field of the source, so the handler finds nothing
                 return doc.get("_id") in (wanted if isinstance(wanted, list) else [wanted])
@@ -1262,12 +1289,16 @@ def _filter_source(
 
 
 def _hit(doc: dict, source: tuple[list[str], list[str]] | None) -> dict:
-    """One search hit. The ``_source`` is the stored dict itself unless filtered."""
+    """One search hit. The ``_source`` is the stored dict itself unless filtered.
+
+    A document of the history file of the demo grid holds only the fields that the
+    search needs. Its ``_read`` gives the whole source.
+    """
     hit: dict = {"_index": doc.get("_index", "logs-demo"), "_id": doc.get("_id"), "_score": None}
     if source is None:
         return hit
     includes, excludes = source
-    stored = _doc_source(doc)
+    stored = doc["_read"](doc["_row"]) if "_read" in doc else _doc_source(doc)
     hit["_source"] = _filter_source(stored, includes, excludes) if source != ([], []) else stored
     return hit
 
@@ -1296,7 +1327,7 @@ def _one_agg(body: Any, docs: list[dict], now: datetime) -> dict:
     sub = _sub_aggs(body)
     if isinstance(body.get("terms"), dict):
         return _terms_agg(body["terms"], sub, docs, now)
-    if MEMORY is not None and isinstance(body.get("composite"), dict):
+    if (REMEMBERS or MEMORY is not None) and isinstance(body.get("composite"), dict):
         return _composite_agg(body["composite"], sub, docs, now)
     if "filter" in body:
         kept = [doc for doc in docs if _matches(body["filter"], doc, now)]
@@ -1345,7 +1376,7 @@ def _term_rule(rule: Any) -> Callable[[str], bool] | None:
     return None
 
 
-@functools.lru_cache(maxsize=256)
+@_kept(256)
 def _regex(pattern: str) -> re.Pattern[str] | None:
     # Include and exclude patterns come from the app's own code, not a visitor.
     try:
@@ -1439,13 +1470,48 @@ def _terms_agg(spec: dict, sub: dict, docs: list[dict], now: datetime) -> dict:
     }
 
 
+def _endpoint_of(clause: Any) -> str | None:
+    """The address of a clause "the source or the destination is this address", or None."""
+    try:
+        address = clause["bool"]["should"][0]["term"]["source.ip"]
+    except (KeyError, IndexError, TypeError):
+        return None
+    if not isinstance(address, str) or "/" in address:  # a network
+        return None
+    ends = [{"term": {"source.ip": address}}, {"term": {"destination.ip": address}}]
+    form = {"bool": {"should": ends, "minimum_should_match": 1}}
+    return address if clause == form else None
+
+
+def _by_endpoint(docs: list[dict], wanted: set[str]) -> dict[str, list[dict]]:
+    """The documents of each address, from one pass over them.
+
+    The Hosts page asks for the newest record of each address. One pass for each of
+    200 addresses held the grid for a second.
+    """
+    found: dict[str, list[dict]] = {}
+    for doc in docs:
+        source = _doc_source(doc)
+        ends = [*_values(source, "source.ip"), *_values(source, "destination.ip")]
+        for address in wanted.intersection(map(_norm, ends)):
+            found.setdefault(address, []).append(doc)
+    return found
+
+
 def _filters_agg(spec: dict, sub: dict, docs: list[dict], now: datetime) -> dict:
     """A ``filters`` agg: the keyed form gives a dict of buckets, the list form a list."""
     named = spec.get("filters")
     clauses = list(named.values()) if isinstance(named, dict) else _listed(named)
+    addresses = [_endpoint_of(clause) for clause in clauses]
+    known = {address for address in addresses if address is not None}
+    by_address = _by_endpoint(docs, known) if known else {}
 
     def bucket(clause: Any) -> dict:
-        kept = [doc for doc in docs if _matches(clause, doc, now)]
+        address = _endpoint_of(clause)
+        if address is None:
+            kept = [doc for doc in docs if _matches(clause, doc, now)]
+        else:
+            kept = by_address.get(address, [])
         return {"doc_count": len(kept), **_run_aggs(sub, kept, now)}
 
     other_key = spec.get("other_bucket_key")
@@ -1709,6 +1775,7 @@ def search_docs(
     *,
     traffic: dict[str, Any] | None = None,
     now: datetime | None = None,
+    more: Iterable[dict] = (),
 ) -> dict:
     """Answer one ``_search`` body from ``docs``, with no copy of the docs.
 
@@ -1723,6 +1790,9 @@ def search_docs(
 
     ``traffic`` is the traffic model of a version 2 file. It answers the host
     page connection pass and users pass for the hosts it lists.
+
+    ``more`` gives further documents that match the query already. The search
+    reads it only when it needs the documents.
     """
     now = now or datetime.now(UTC)
     body = body if isinstance(body, dict) else {}
@@ -1738,6 +1808,7 @@ def search_docs(
         matched: list[dict] = []
     else:
         matched = [doc for doc in docs if _matches(query, doc, now)]
+        matched.extend(more)
     hits: list[dict] = []
     if size > 0 and matched:
         ordered = _sorted_docs(matched, body.get("sort") or [{"@timestamp": "desc"}])
@@ -1764,12 +1835,13 @@ def search_docs(
 # ---------------------------------------------------------------------------
 # The host page from the traffic model of a version 2 file.
 #
-# traffic.hosts[ip] holds a pattern, the peers with a daily rate and the
-# accounts with a weekly logon count. traffic.silent holds the spans in which
-# the sensor recorded nothing. The connection pass counts by the hour: each
-# hour of the window gets the pattern weight times its live share, and a peer
-# counts only inside its own since/until span. Every total agrees with the
-# others: the volume buckets, the dataset bucket, the two sides and hits.total.
+# traffic.hosts[ip] holds the measured hours of the host, a pattern for a host
+# with no measured hours, the peers with a daily rate, and the accounts with a
+# weekly logon count. traffic.silent holds the spans in which the sensor
+# recorded nothing. The connection pass counts by the hour: each hour of the
+# window gets its weight times its live share, and a peer counts only inside
+# its own since/until span. Every total agrees with the others: the volume
+# buckets, the dataset bucket, the two sides and hits.total.
 # ---------------------------------------------------------------------------
 
 _MONDAY = datetime(2024, 1, 1, tzinfo=UTC)  # a busy weekday, the rate reference
@@ -1784,6 +1856,34 @@ def _pattern_weight(pattern: str, slot: datetime) -> int:
     if pattern == "server":
         return 12 if slot.hour in _SERVER_PEAK else 4
     return 4
+
+
+def _hour_weights(owner: dict, slots: list[datetime]) -> list[float]:
+    """The share of an ordinary weekday that falls into each hour of ``slots``.
+
+    ``hours`` holds the measured connections of each hour of the day, for a weekday and
+    for a day of the weekend. With no ``hours``, the pattern gives the weights.
+    """
+    hours = owner.get("hours")
+    if isinstance(hours, dict):
+        day = sum(hours["weekday"]) or 1.0
+        parts = ("weekday" if slot.weekday() < 5 else "weekend" for slot in slots)
+        return [hours[part][slot.hour] / day for part, slot in zip(parts, slots, strict=True)]
+    pattern = str(owner.get("pattern") or "always")
+    whole = sum(_pattern_weight(pattern, _MONDAY + timedelta(hours=h)) for h in range(24))
+    return [_pattern_weight(pattern, slot) / whole for slot in slots]
+
+
+def _peer_weights(host: dict, peer: dict, slots: list[datetime]) -> list[float]:
+    """The hours of one peer: its own, else the ones of the host.
+
+    A peer with a start is an event of the story. It keeps no office hours, so its rate
+    holds in each hour. A host with no measured hours keeps the older rule.
+    """
+    owner = peer if peer.get("hours") else host
+    if peer.get("since") is not None and owner.get("hours"):
+        return [1 / 24] * len(slots)
+    return _hour_weights(owner, slots)
 
 
 def _spans(raw: Any) -> list[tuple[int, int]]:
@@ -1917,7 +2017,12 @@ def _talkers_of(hosts: dict, address: str) -> dict | None:
                 continue
             pattern = pattern or str(host.get("pattern") or "always")
             peers.append(
-                {**raw, "ip": ip, "direction": "out" if raw.get("direction") == "in" else "in"}
+                {
+                    **raw,
+                    "ip": ip,
+                    "direction": "out" if raw.get("direction") == "in" else "in",
+                    "hours": host.get("hours"),
+                }
             )
     if not peers:
         return None
@@ -1983,10 +2088,8 @@ def _conn_answer(
         return None
     low, high = _window(query, now)
     silent = _spans(silent_raw)
-    pattern = str(host.get("pattern") or "always")
-    day = sum(_pattern_weight(pattern, _MONDAY + timedelta(hours=h)) for h in range(24))
     slots = list(range(low - low % _HOUR_MS, high, _HOUR_MS)) or [low - low % _HOUR_MS]
-    weights = [_pattern_weight(pattern, _ms_dt(slot)) for slot in slots]
+    moments = [_ms_dt(slot) for slot in slots]
 
     peers: list[dict] = []
     for raw in host.get("peers") or []:
@@ -1996,11 +2099,12 @@ def _conn_answer(
         since, until = _value_ms(raw.get("since")), _value_ms(raw.get("until"))
         start = max(low, since) if since is not None else low
         end = min(high, until) if until is not None else high
+        weights = _peer_weights(host, raw, moments)
         share = [
             weight * _live_ms(max(slot, start), min(slot + _HOUR_MS, end), silent) / _HOUR_MS
             for slot, weight in zip(slots, weights, strict=True)
         ]
-        share = [rate * s / day for s in share]
+        share = [rate * s for s in share]
         peers.append(
             {
                 "side": "in" if raw.get("direction") == "in" else "out",
@@ -2592,8 +2696,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 # ---------------------------------------------------------------------------
-# Testbed mode (see the module docstring). Only ``--testbed`` serves this
-# handler, so without the flag no line below runs.
+# The memory of writes. GridMemory and MemoryHandler have no control route, and
+# the demo grid (demo_grid.py) builds on them. WriteMemory and TestbedHandler add
+# the test controls (see the module docstring). This file serves them only with
+# ``--testbed``, so without the flag no line below runs.
 # ---------------------------------------------------------------------------
 
 LOOPBACK = "127.0.0.1"
@@ -2651,8 +2757,8 @@ def _index_hit(expression: str, name: str) -> bool:
 def _composite_agg(spec: dict, sub: dict, docs: list[dict], now: datetime) -> dict:
     """One page of a ``composite`` with one ``terms`` source, keys upward.
 
-    The profile sweep reads the network in such pages. The public demo still gets
-    the empty answer of an unknown aggregation, because its screens do not need it.
+    The profile sweep reads the network in such pages. A start with no memory of
+    writes still gives the empty answer of an unknown aggregation.
     """
     ((name, source),) = spec["sources"][0].items()
     groups: dict[Any, list[dict]] = {}
@@ -2741,6 +2847,8 @@ class TermIndex:
     decides on each one that stays.
     """
 
+    MOST_FIELDS = 64
+
     def __init__(self, docs: list[dict]) -> None:
         self._docs = docs
         self._lock = threading.Lock()
@@ -2753,6 +2861,9 @@ class TermIndex:
     def _by_value(self, field: str) -> dict[str, set[int]]:
         with self._lock:
             if field not in self._fields:
+                # A typed search can name any field. The queries of soc-ai use fewer.
+                while len(self._fields) >= self.MOST_FIELDS:
+                    del self._fields[next(iter(self._fields))]
                 found: dict[str, set[int]] = {}
                 for n, doc in enumerate(self._docs):
                     source = _doc_source(doc)
@@ -2791,69 +2902,65 @@ class TermIndex:
         return None if any(p is None for p in parts) else set().union(*(p for p in parts if p))
 
 
-class WriteMemory:
-    """The writes of soc-ai, and the documents as they are after the writes."""
+def _doc_key(doc: dict) -> tuple[str, str]:
+    return str(doc.get("_index", "logs-demo")), str(doc.get("_id"))
 
-    def __init__(self, grid: FixtureGrid) -> None:
+
+class GridMemory:
+    """A grid that remembers the writes of soc-ai and shows them in the later reads.
+
+    The documents of ``grid`` never change. A write that changes one of them puts a
+    changed copy in this memory, so several memories can share one grid and one
+    :class:`TermIndex`. The class has no list of the writes and no reset. Those are
+    test controls, and :class:`WriteMemory` adds them for the testbed.
+    """
+
+    def __init__(self, grid: FixtureGrid, terms: TermIndex | None = None) -> None:
         self.grid = grid
-        self._terms = TermIndex(grid.docs)
+        self._terms = terms or TermIndex(grid.docs)
         self._lock = threading.RLock()
-        # The source of each changed alert before its first write, for reset().
-        self._before: list[tuple[dict, dict]] = []
+        # A changed document of the grid, by its index and its id.
+        self._changed: dict[tuple[str, str], dict] = {}
         self._docs: dict[tuple[str, str], dict] = {}
         self._indices: dict[str, None] = {}
-        self._writes: list[dict] = []
 
-    # -- the list of the writes ------------------------------------------------
+    # -- what a subclass adds --------------------------------------------------
 
     def _note(self, route: str, kind: str, ids: dict[str, Any], body: dict) -> None:
-        self._writes.append(
-            {
-                "n": len(self._writes) + 1,
-                "time": _now_text(),
-                "route": route,
-                "type": kind,
-                "ids": ids,
-                "body": body,
-                "answer": "lost"
-                if degrade_state() == "write-lost" and "/api/" in route
-                else "sent",
-            }
-        )
+        """A write landed."""
 
-    def writes(self) -> dict:
-        with self._lock:
-            return {"count": len(self._writes), "writes": list(self._writes)}
+    def _seen(self, docs: list[dict]) -> list[dict]:
+        """The part of the documents of the grid that a read reaches."""
+        return docs
 
-    def reset(self) -> None:
-        with self._lock:
-            for doc, source in self._before:
-                doc["_source"] = source
-            self._before.clear()
-            self._docs.clear()
-            self._indices.clear()
-            self._writes.clear()
+    @contextlib.contextmanager
+    def _more(self, expression: str, body: dict) -> Iterator[Iterable[dict]]:
+        """The documents outside ``grid`` that match the query of a search."""
+        yield ()
 
     # -- reads -----------------------------------------------------------------
 
-    def _events(self) -> list[dict]:
-        """The documents that are no case document and no audit record."""
+    def _current(self, docs: list[dict]) -> list[dict]:
+        """The documents of the grid as they are after the writes."""
+        with self._lock:
+            changed = dict(self._changed)
+        return [changed.get(_doc_key(doc), doc) for doc in docs] if changed else docs
+
+    def _events(self, window: tuple[int, int], fields: dict[str, Any]) -> Iterable[dict]:
+        """The documents that are no case document and no audit record.
+
+        The caller still tests each one. ``window`` and ``fields`` let a subclass
+        leave out documents that cannot match.
+        """
         stored = [doc for (name, _), doc in self._docs.items() if not _is_memory_only(name)]
-        return [*self.grid.docs, *stored]
+        return [*self._current(self.grid.docs), *stored]
 
     def docs_of(self, expression: str, query: Any = None) -> list[dict]:
         with self._lock:
             stored = [doc for (name, _), doc in self._docs.items() if _index_hit(expression, name)]
         if _is_memory_only(expression):
             return stored
-        docs = [*self._terms.candidates(query), *stored]
-        if degrade_state() == "remote-skipped":
-            docs = [
-                doc
-                for doc in docs
-                if _is_memory_only(str(doc.get("_index"))) or not _on_skipped_cluster(doc)
-            ]
-        return docs
+        return self._seen([*self._current(self._terms.candidates(query)), *stored])
 
     def search(self, expression: str, body: dict) -> dict:
         memory_only = _is_memory_only(expression)
@@ -2864,31 +2971,44 @@ class WriteMemory:
             # alerts. This read has no alerts in it.
             body["query"] = {"bool": {"filter": [{"match_all": {}}]}}
         sort = body.get("sort")
-        if sort and isinstance(body.get("search_after"), list):
-            docs = [doc for doc in docs if _is_after(doc, sort, body["search_after"])]
-        answer = search_docs(body, docs, traffic=None if memory_only else self.grid.traffic)
+        cursor = body.get("search_after") if sort else None
+        cursor = cursor if isinstance(cursor, list) else None
+        if cursor is not None:
+            docs = [doc for doc in docs if _is_after(doc, sort, cursor)]
+        read: list[dict] = []
+
+        def further(more: Iterable[dict]) -> Iterator[dict]:
+            for doc in more:
+                if cursor is None or _is_after(doc, sort, cursor):
+                    read.append(doc)
+                    yield doc
+
+        traffic = None if memory_only else self.grid.traffic
+        with self._more(expression, body) as more:
+            answer = search_docs(body, docs, traffic=traffic, more=further(more))
         hits = answer["hits"]["hits"]
         if sort and hits:
             wanted = {(hit["_index"], hit["_id"]) for hit in hits}
             found = {
                 key: doc
-                for doc in docs
+                for doc in [*docs, *read]
                 if (key := (doc.get("_index", "logs-demo"), doc.get("_id"))) in wanted
             }
             for hit in hits:
                 hit["sort"] = _sort_values(found[(hit["_index"], hit["_id"])], sort)
-        if degrade_state() == "remote-skipped" and (not memory_only or ":" in expression):
-            answer.update(skipped_remote_part(expression))
         return answer
 
     def get(self, index: str, doc_id: str) -> dict | None:
         with self._lock:
             stored = self._docs.get((index, doc_id))
         if stored is None and not _is_memory_only(index):
-            for doc in self.docs_of(index):
+            for doc in self._by_id(index, doc_id):
                 if doc.get("_id") == doc_id and _index_hit(index, str(doc.get("_index"))):
                     return doc
         return stored
+
+    def _by_id(self, index: str, doc_id: str) -> list[dict]:
+        return self.docs_of(index)
 
     def indices(self, expression: str) -> list[str]:
         with self._lock:
@@ -2909,18 +3029,17 @@ class WriteMemory:
     # -- writes to the Security Onion API --------------------------------------
 
     def _soc_matches(self, body: dict, fields: Any) -> list[dict]:
+        return list(self._matching(body, fields))
+
+    def _matching(self, body: dict, fields: Any) -> Iterator[dict]:
         """The events that a SOC query names: its fields inside its date range."""
         if not isinstance(fields, dict) or not fields:
             raise Refused(400, _SOC_REFUSED)
         low, high = _soc_window(body)
-        skipped = degrade_state() == "remote-skipped"
-        found = []
-        for doc in self._events():
+        for doc in self._events((low, high), fields):
             source = _doc_source(doc)
             moment = _value_ms(source.get("@timestamp"))
             if moment is None or not low <= moment <= high:
-                continue
-            if skipped and _on_skipped_cluster(doc):
                 continue
             if all(
                 doc.get("_id") == value
@@ -2928,8 +3047,7 @@ class WriteMemory:
                 else any(_equals(v, value) for v in _values(source, name))
                 for name, value in fields.items()
             ):
-                found.append(doc)
-        return found
+                yield doc
 
     def acknowledge(self, route: str, body: dict) -> dict:
         with self._lock:
@@ -2940,40 +3058,45 @@ class WriteMemory:
             value = bool(body.get("acknowledge"))
             escalate = bool(body.get("escalate"))
             flags = {"acknowledged": value, **({"escalated": value} if escalate else {})}
-            known = {id(doc) for doc, _ in self._before}
-            changed = 0
-            for doc in found:
-                before = _doc_source(doc)
-                if all(_get_field(before, f"event.{k}") == v for k, v in flags.items()):
-                    continue
-                if id(doc) not in known:
-                    self._before.append((doc, before))
-                doc["_source"] = _set_event_flags(before, flags)
-                changed += 1
+            changes = [
+                {**doc, "_source": _set_event_flags(_doc_source(doc), flags)}
+                for doc in found
+                if any(_get_field(_doc_source(doc), f"event.{k}") != v for k, v in flags.items())
+            ]
+            self._change(changes)
             kind = "escalate" if escalate else "acknowledge" if value else "unacknowledge"
             self._note(route, kind, {"alert_ids": [doc["_id"] for doc in found]}, body)
         return {
             "criteria": {},
             "elapsedMs": 1,
-            "updatedCount": changed,
-            "unchangedCount": len(found) - changed,
+            "updatedCount": len(changes),
+            "unchangedCount": len(found) - len(changes),
             "errors": [],
         }
 
-    def _store(self, index: str, doc_id: str, source: dict) -> None:
-        self._indices.setdefault(index)
-        self._docs[(index, doc_id)] = {"_index": index, "_id": doc_id, "_source": source}
+    def _change(self, docs: list[dict]) -> None:
+        for doc in docs:
+            key = _doc_key(doc)
+            (self._docs if key in self._docs else self._changed)[key] = doc
 
-    def _store_case_part(self, kind: str, part: dict) -> str:
-        doc_id = _new_id()
-        source = {
-            "@timestamp": part["createTime"],
-            "so_kind": kind,
-            "so_operation": "create",
-            f"so_{kind}": part,
+    def _store(self, index: str, sources: dict[str, dict]) -> None:
+        """Store the documents of one write by their id. A subclass can refuse them all."""
+        self._indices.setdefault(index)
+        for doc_id, source in sources.items():
+            self._docs[(index, doc_id)] = {"_index": index, "_id": doc_id, "_source": source}
+
+    def _store_case_parts(self, kind: str, parts: list[dict]) -> list[str]:
+        sources = {
+            _new_id(): {
+                "@timestamp": part["createTime"],
+                "so_kind": kind,
+                "so_operation": "create",
+                f"so_{kind}": part,
+            }
+            for part in parts
         }
-        self._store(CASE_INDEX, doc_id, source)
-        return doc_id
+        self._store(CASE_INDEX, sources)
+        return list(sources)
 
     def _need_case(self, body: dict) -> str:
         case_id = str(body.get("caseId") or "")
@@ -3000,7 +3123,7 @@ class WriteMemory:
             "updateTime": now,
         }
         with self._lock:
-            case_id = self._store_case_part("case", case)
+            (case_id,) = self._store_case_parts("case", [case])
             self._note(route, "case", {"case_id": case_id}, body)
         return {"id": case_id, "kind": "case", "operation": "create", **case}
 
@@ -3008,15 +3131,20 @@ class WriteMemory:
         with self._lock:
             case_id = self._need_case(body)
             found = self._soc_matches(body, body.get("fields"))
-            for doc in found:
-                source = _doc_source(doc)
-                fields = {
-                    "soc_id": doc["_id"],
-                    "soc_source": doc.get("_index"),
-                    "soc_timestamp": source.get("@timestamp"),
+            links = [
+                {
+                    "caseId": case_id,
+                    "createTime": _now_text(),
+                    "fields": {
+                        "soc_id": doc["_id"],
+                        "soc_source": doc.get("_index"),
+                        "soc_timestamp": _doc_source(doc).get("@timestamp"),
+                    },
                 }
-                link = {"caseId": case_id, "createTime": _now_text(), "fields": fields}
-                link_id = self._store_case_part("related", link)
+                for doc in found
+            ]
+            link_ids = self._store_case_parts("related", links)
+            for doc, link_id in zip(found, link_ids, strict=True):
                 ids = {"case_id": case_id, "alert_id": doc["_id"], "event_id": link_id}
                 self._note(route, "case_event", ids, body)
         return {"count": len(found)}
@@ -3029,7 +3157,7 @@ class WriteMemory:
             case_id = self._need_case(body)
             now = _now_text()
             part = {"caseId": case_id, "description": text, "createTime": now, "updateTime": now}
-            comment_id = self._store_case_part("comment", part)
+            (comment_id,) = self._store_case_parts("comment", [part])
             ids = {"case_id": case_id, "comment_id": comment_id}
             self._note(route, "comment", ids, body)
         return {"id": comment_id, "kind": "comment", "operation": "create", **part}
@@ -3063,7 +3191,7 @@ class WriteMemory:
                     "version_conflict_engine_exception",
                     f"[{doc_id}]: version conflict, document already exists (current version [1])",
                 )
-            self._store(index, doc_id, source)
+            self._store(index, {doc_id: source})
             ids: dict[str, Any] = {"index": index, "id": doc_id}
             if _is_audit(index):
                 ids["kind"] = source.get("kind")
@@ -3091,6 +3219,63 @@ class WriteMemory:
                 ids = {"index": expression, "doc_ids": [doc_id for _, doc_id in gone]}
                 self._note(route, "delete", ids, body)
         return {"took": 1, "timed_out": False, "deleted": len(gone), "failures": []}
+
+
+class WriteMemory(GridMemory):
+    """The memory of the testbed: the list of the writes, the reset and the faults."""
+
+    def __init__(self, grid: FixtureGrid) -> None:
+        super().__init__(grid)
+        self._writes: list[dict] = []
+
+    def _note(self, route: str, kind: str, ids: dict[str, Any], body: dict) -> None:
+        self._writes.append(
+            {
+                "n": len(self._writes) + 1,
+                "time": _now_text(),
+                "route": route,
+                "type": kind,
+                "ids": ids,
+                "body": body,
+                "answer": "lost"
+                if degrade_state() == "write-lost" and "/api/" in route
+                else "sent",
+            }
+        )
+
+    def writes(self) -> dict:
+        with self._lock:
+            return {"count": len(self._writes), "writes": list(self._writes)}
+
+    def reset(self) -> None:
+        with self._lock:
+            self._changed.clear()
+            self._docs.clear()
+            self._indices.clear()
+            self._writes.clear()
+
+    def _seen(self, docs: list[dict]) -> list[dict]:
+        if degrade_state() != "remote-skipped":
+            return docs
+        return [
+            doc
+            for doc in docs
+            if _is_memory_only(str(doc.get("_index"))) or not _on_skipped_cluster(doc)
+        ]
+
+    def _events(self, window: tuple[int, int], fields: dict[str, Any]) -> Iterable[dict]:
+        docs = super()._events(window, fields)
+        if degrade_state() != "remote-skipped":
+            return docs
+        return [doc for doc in docs if not _on_skipped_cluster(doc)]
+
+    def search(self, expression: str, body: dict) -> dict:
+        answer = super().search(expression, body)
+        if degrade_state() == "remote-skipped" and (
+            not _is_memory_only(expression) or ":" in expression
+        ):
+            answer.update(skipped_remote_part(expression))
+        return answer
 
 
 def _doc_answer(index: str, doc_id: str, result: str) -> dict:
@@ -3222,11 +3407,14 @@ SRV_TOKEN = "testbed-srv-token"
 MEMORY: WriteMemory | None = None  # set by main() when --testbed is given
 
 
-class TestbedHandler(Handler):
-    """The handler of ``--testbed``: the memory of writes and the SOC API."""
+class MemoryHandler(Handler):
+    """The Elasticsearch and the Security Onion API of a grid that remembers writes.
 
-    __test__ = False  # the name starts with "Test", and pytest must not collect it
-    degrade_states = TESTBED_STATES
+    It has no control route. ``TestbedHandler`` adds the test controls, and
+    ``scripts/demo/demo_grid.py`` builds the grid of the public demo on this class.
+    """
+
+    no_route = "The grid does not have this route."
 
     def _send_raw(self, payload: bytes, kind: str, status: int, cookie: str | None = None) -> None:
         self.send_response(status)
@@ -3237,26 +3425,18 @@ class TestbedHandler(Handler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def _route(self) -> None:
-        memory = MEMORY
-        assert memory is not None
-        raw, _, query = self.path.partition("?")
-        path = urllib.parse.unquote(raw)
-        if path in ("/__writes", "/__writes/reset"):
-            self._body()
-            if path == "/__writes" and self.command == "GET":
-                self._send(memory.writes())
-            elif path == "/__writes/reset" and self.command == "POST":
-                memory.reset()
-                self._send(memory.writes())
-            else:
-                self._send({"error": "use GET /__writes or POST /__writes/reset"}, status=405)
-            return
-        if path == "/__degrade" or path.startswith(("/__degrade/", "/v1/")):
-            super()._route()
-            return
-        if self._degrade(path):
-            return
+    def _send_refused(self, refused: Refused) -> None:
+        if isinstance(refused.body, dict):
+            self._send(refused.body, status=refused.status)
+        else:
+            self._send_raw(refused.body.encode(), "text/plain", refused.status)
+
+    def _send_written(self, answer: dict, status: int) -> None:
+        """The answer of a write to the Security Onion API that landed."""
+        self._send(answer, status=status)
+
+    def _answer(self, memory: GridMemory, path: str, query: str) -> None:
+        """Answer one request from the memory. ``path`` is decoded."""
         params = dict(urllib.parse.parse_qsl(query))
         body = self._body()
         body = body if isinstance(body, dict) else {}
@@ -3267,15 +3447,10 @@ class TestbedHandler(Handler):
                 self._login(path)
             elif path == "/api/info":
                 self._send({"version": "3.0.0", "srvToken": SRV_TOKEN})
-            elif path == "/" and "text/html" in (self.headers.get("Accept") or ""):
-                self._send_raw(CASE_PAGE.encode(), "text/html; charset=utf-8", 200)
             else:
                 self._elastic(memory, path, params, body)
         except Refused as refused:
-            if isinstance(refused.body, dict):
-                self._send(refused.body, status=refused.status)
-            else:
-                self._send_raw(refused.body.encode(), "text/plain", refused.status)
+            self._send_refused(refused)
 
     def _login(self, path: str) -> None:
         """A Kratos login that takes each password. The body is read and dropped."""
@@ -3300,7 +3475,7 @@ class TestbedHandler(Handler):
         if self.headers.get("X-Srv-Token") != SRV_TOKEN:
             raise Refused(400, _SOC_REFUSED)
 
-    def _soc_api(self, memory: WriteMemory, path: str, params: dict, body: dict) -> None:
+    def _soc_api(self, memory: GridMemory, path: str, params: dict, body: dict) -> None:
         if self.command == "GET":
             parts = path.split("/")[3:]
             kind = {"comments": "comment", "events": "related"}.get(parts[0] if parts else "")
@@ -3321,16 +3496,12 @@ class TestbedHandler(Handler):
             "/api/case/comments": (memory.comment, 200),
         }
         if self.command != "POST" or path not in writers:
-            raise Refused(405, "The testbed does not have this route.")
+            raise Refused(405, self.no_route)
         self._check_sign_in()
         write, status = writers[path]
-        answer = write(f"POST {path}", body)
-        if degrade_state() == "write-lost":
-            self._stall()
-            return
-        self._send(answer, status=status)
+        self._send_written(write(f"POST {path}", body), status)
 
-    def _elastic(self, memory: WriteMemory, path: str, params: dict, body: dict) -> None:
+    def _elastic(self, memory: GridMemory, path: str, params: dict, body: dict) -> None:
         route = f"{self.command} {path}"
         index, _, action = path.strip("/").partition("/")
         writes = self.command in ("PUT", "POST")
@@ -3385,20 +3556,69 @@ class TestbedHandler(Handler):
     def do_DELETE(self) -> None:
         self._route()
 
-    def do_HEAD(self) -> None:
+    def _has_index(self, memory: GridMemory, path: str) -> bool:
         """An audit index exists after its create. Each other index exists."""
-        path = urllib.parse.unquote(self.path.split("?")[0])
         name = path.strip("/")
-        assert MEMORY is not None
-        if _is_audit(name) and "*" not in name and not MEMORY.indices(name):
-            if self._degrade(path):
-                return
-            self.send_response(404)
-            self.send_header("X-Elastic-Product", "Elasticsearch")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+        return not _is_audit(name) or "*" in name or bool(memory.indices(name))
+
+    def _send_head(self, status: int) -> None:
+        self.send_response(status)
+        self.send_header("X-Elastic-Product", "Elasticsearch")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+class TestbedHandler(MemoryHandler):
+    """The handler of ``--testbed``: the memory of writes with the test controls."""
+
+    __test__ = False  # the name starts with "Test", and pytest must not collect it
+    degrade_states = TESTBED_STATES
+    no_route = "The testbed does not have this route."
+
+    def _route(self) -> None:
+        memory = MEMORY
+        assert memory is not None
+        raw, _, query = self.path.partition("?")
+        path = urllib.parse.unquote(raw)
+        if path in ("/__writes", "/__writes/reset"):
+            self._body()
+            if path == "/__writes" and self.command == "GET":
+                self._send(memory.writes())
+            elif path == "/__writes/reset" and self.command == "POST":
+                memory.reset()
+                self._send(memory.writes())
+            else:
+                self._send({"error": "use GET /__writes or POST /__writes/reset"}, status=405)
             return
-        super().do_HEAD()
+        if path == "/__degrade" or path.startswith(("/__degrade/", "/v1/")):
+            super()._route()
+            return
+        if self._degrade(path):
+            return
+        if path == "/" and "text/html" in (self.headers.get("Accept") or ""):
+            self._body()
+            self._send_raw(CASE_PAGE.encode(), "text/html; charset=utf-8", 200)
+            return
+        self._answer(memory, path, query)
+
+    def _send_written(self, answer: dict, status: int) -> None:
+        if degrade_state() == "write-lost":
+            self._stall()
+            return
+        super()._send_written(answer, status)
+
+    def do_HEAD(self) -> None:
+        path = urllib.parse.unquote(self.path.split("?")[0])
+        assert MEMORY is not None
+        if self._has_index(MEMORY, path):
+            super().do_HEAD()
+        elif not self._degrade(path):
+            self._send_head(404)
+
+
+def demo_flag_on() -> bool:
+    """Whether this process belongs to the public demo."""
+    return os.environ.get("SOC_AI_DEMO", "").strip().lower() in _TRUE_WORDS
 
 
 def main() -> None:
@@ -3452,8 +3672,13 @@ def main() -> None:
     args = parser.parse_args()
     if args.bind != LOOPBACK:
         parser.error(f"--bind {args.bind} is refused. This process binds to {LOOPBACK} only.")
-    if args.testbed and os.environ.get("SOC_AI_DEMO", "").strip().lower() in _TRUE_WORDS:
-        parser.error("--testbed is refused, because SOC_AI_DEMO is on.")
+    if demo_flag_on():
+        for flag, given in (
+            ("--testbed", args.testbed),
+            ("--degraded-control", args.degraded_control),
+        ):
+            if given:
+                parser.error(f"{flag} is refused, because SOC_AI_DEMO is on.")
     port = 19200
     if args.port_pos is not None:
         port = args.port_pos

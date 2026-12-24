@@ -15,10 +15,8 @@ header states ``matching`` of ``GET /needs-you/items``). Runs only under
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -28,13 +26,21 @@ from typing import Any
 import pytest
 from playwright.sync_api import Page, expect
 
-from tests.browser.conftest import PY, REPO, _healthy, _terminate
+from tests.browser.stack_servers import (
+    PY,
+    REPO,
+    running,
+    stack_port,
+    start_app,
+    start_grid,
+    wait_until_ready,
+)
 
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 20000
-ES_PORT = int(os.environ.get("SMOKE_BULK_ES_PORT", "19412"))
-APP_PORT = int(os.environ.get("SMOKE_BULK_APP_PORT", "8923"))
+ES_PORT = stack_port("SMOKE_BULK_ES_PORT", 19412)
+APP_PORT = stack_port("SMOKE_BULK_APP_PORT", 8923)
 OLD_RULE = "ET BULKTEST old rule"
 
 # The records of this test, written into the seeded store before the app starts.
@@ -107,57 +113,26 @@ def seeded_stack(seeds: list[str], *, es_port: int, app_port: int) -> Iterator[d
                 capture_output=True,
                 env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(REPO), "HOME": str(work)},
             )
-        mock_proc = app_proc = None
-        app_log = work / "app.log"
-        try:
-            mock_proc = subprocess.Popen(
-                [PY, str(REPO / "scripts" / "demo" / "mock_es.py"), str(es_port)],
-                cwd=str(REPO),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            mock_base = f"http://127.0.0.1:{es_port}"
-            env = {
-                "PATH": "/usr/bin:/bin",
-                "PYTHONPATH": str(REPO),
-                "HOME": str(work),
-                "SOC_AI_DATA_DIR": str(data),
-                "SO_HOST": "https://securityonion.demo.example.com",
-                "SO_USERNAME": "soc-ai@demo.example.com",
-                "SO_PASSWORD": "demo-password-unused",
-                "ES_HOSTS": mock_base,
-                "LITELLM_BASE_URL": mock_base,
-            }
-            with app_log.open("wb") as logf:
-                app_proc = subprocess.Popen(
-                    [
-                        PY,
-                        "-m",
-                        "uvicorn",
-                        "soc_ai.main:app",
-                        "--host",
-                        "127.0.0.1",
-                        "--port",
-                        str(app_port),
-                    ],
-                    cwd=str(work),
-                    env=env,
-                    stdout=logf,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                )
+        mock_base = f"http://127.0.0.1:{es_port}"
+        env = {
+            "PATH": "/usr/bin:/bin",
+            "PYTHONPATH": str(REPO),
+            "HOME": str(work),
+            "SOC_AI_DATA_DIR": str(data),
+            "SO_HOST": "https://securityonion.demo.example.com",
+            "SO_USERNAME": "soc-ai@demo.example.com",
+            "SO_PASSWORD": "demo-password-unused",
+            "ES_HOSTS": mock_base,
+            "LITELLM_BASE_URL": mock_base,
+        }
+        log = work / "app.log"
+        with log.open("wb") as out, running(log) as servers:
+            servers.append(start_grid(es_port, out))
+            servers.append(start_app(app_port, out, cwd=work, env=env))
             base_url = f"http://127.0.0.1:{app_port}"
             # The startup runs the migrations. A loaded machine took 150 s.
-            deadline = time.monotonic() + 240.0
-            while not _healthy(f"{base_url}/healthz"):
-                if app_proc.poll() is not None or time.monotonic() > deadline:
-                    raise RuntimeError(app_log.read_text(errors="replace"))
-                time.sleep(0.5)
+            wait_until_ready(f"{base_url}/healthz", servers, log=log, seconds=240)
             yield {"base_url": base_url, "manifest": manifest}
-        finally:
-            _terminate(app_proc)
-            _terminate(mock_proc)
 
 
 def _login(page: Page, base: str, manifest: dict[str, Any]) -> None:

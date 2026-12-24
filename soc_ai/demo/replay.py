@@ -31,9 +31,12 @@ import asyncio
 import logging
 import uuid
 from collections.abc import AsyncGenerator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from soc_ai.api.recorder import InvestigationRecorder
+
+if TYPE_CHECKING:
+    from soc_ai.api.runner import CancelToken
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -53,6 +56,15 @@ def find_replay(data: dict[str, Any] | None, alert_es_id: str) -> dict[str, Any]
         (r for r in data.get("replays") or [] if r.get("alert_es_id") == alert_es_id),
         None,
     )
+
+
+def sample_alert(fixtures: dict[str, Any] | None, alert_id: str) -> dict[str, Any] | None:
+    """The document of a sample alert, or None for an id that is no sample alert."""
+    for alert in (fixtures or {}).get("alerts") or []:
+        if alert.get("_id") == alert_id:
+            source: dict[str, Any] = alert.get("_source") or {}
+            return source
+    return None
 
 
 def step_delay(n_events: int) -> float:
@@ -122,6 +134,7 @@ async def replay_recorded_run(
     started_by: str,
     replay: dict[str, Any] | None,
     reuse_inv_id: str | None = None,
+    cancel_token: CancelToken | None = None,
 ) -> AsyncGenerator[tuple[str, dict[str, Any]], None]:
     """Feed a recorded event stream through a live :class:`InvestigationRecorder`.
 
@@ -145,6 +158,9 @@ async def replay_recorded_run(
     write on a public demo — starting a row per bogus alert_id would let a
     visitor flood the DB just by looping garbage ids (F37). The unknown-alert
     error stream is emitted directly, with no leading ``investigation_created``.
+
+    *cancel_token* tells the Cancel of a visitor from a stream that broke. The row then
+    ends as ``cancelled``, as an investigation of the product does.
     """
     if replay is None:
         session_id = uuid.uuid4().hex[:12]
@@ -194,7 +210,8 @@ async def replay_recorded_run(
         # ("no active connection") and the row is orphaned in 'running' until the
         # 30-min reaper. asyncio.shield runs the finalize in a task the cancellation
         # can't reach, so the terminal write commits before the unwind completes.
-        await asyncio.shield(recorder.finish("error"))
+        asked = cancel_token is not None and cancel_token.requested
+        await asyncio.shield(recorder.finish("cancelled" if asked else "error"))
         raise
     except Exception as exc:
         _LOGGER.exception("demo replay stream crashed")

@@ -27,7 +27,7 @@ from typing import Any, Protocol, runtime_checkable
 import httpx
 
 from soc_ai.config import Settings
-from soc_ai.demo.guard import assert_loopback_only
+from soc_ai.demo.guard import assert_loopback_only, interactive
 from soc_ai.errors import SoAuthError, SoWriteRefusedError
 
 _LOGGER = logging.getLogger(__name__)
@@ -138,6 +138,9 @@ def _make_async_client(settings: Settings) -> httpx.AsyncClient:
         verify=verify,
         timeout=httpx.Timeout(30.0, connect=10.0),
         follow_redirects=True,
+        # The fake grid of the demo is on loopback. A proxy variable of the host
+        # must not send its requests to another address.
+        trust_env=not interactive(settings),
     )
 
 

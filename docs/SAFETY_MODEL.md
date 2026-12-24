@@ -962,6 +962,38 @@ reverses an earlier press.
 The Undo puts back the store. An acknowledge that a rule decision wrote to
 Security Onion after the apply stays in Security Onion.
 
+## Public demo
+
+The public demo runs with `SOC_AI_DEMO` on and holds sample data only. With
+`SOC_AI_DEMO_COPIES` above 0, the public demo gives each visitor a private copy of the
+sample data. With 0, it has no copies. It then replays recorded investigations, opens a
+sample hunt, and gives recorded chat answers. It refuses each other action.
+
+The demo is no security boundary for real data. Do not connect the demo to a real grid.
+
+- The copies belong to one process and use one store directory. A copy ends after 30 minutes
+  with no action, after 2 hours, or when the demo restarts or sleeps. A full demo can end a
+  copy after 5 minutes with no action. A click, a key, a scroll, and a move of the pointer are
+  actions. The reads that an open page repeats are no actions. No copy survives a restart. A
+  hosting service can stop a demo that gets no requests. The demo then sleeps, and the next
+  request starts it again.
+- Each start of the demo deletes the store of its last start and makes a new one. The demo
+  deletes only a store that it made itself. It keeps a store that holds an investigation, a hunt,
+  a user, a token, a setting, a saved view, or a chat message of another use. It does not check
+  other records, such as a runbook or a hunt schedule. Do not use a store of the demo for a real
+  deployment. The demo keeps each store that it did not make and logs one line.
+- A cookie selects the copy. The demo with private copies accepts an action from its own
+  page only. `SOC_AI_DEMO_PUBLIC_ORIGIN` names the address of that page. Empty permits a
+  loopback address only.
+- The demo refuses each outbound request to an address that is not loopback. With private copies, a
+  second check also refuses each other connection, each name lookup and each new process.
+- The demo has no accounts. It does not show the settings, the users, and the secrets.
+
+With `SOC_AI_DEMO` off, `SOC_AI_DEMO_COPIES` and `SOC_AI_DEMO_PUBLIC_ORIGIN` have no
+effect. A value that is not valid still stops the start of the app. An empty
+`SOC_AI_DEMO_COPIES` is valid, and the app reads it as 0. `docker-compose.demo.yml`
+reads an empty value as 5.
+
 ## Out of scope
 
 - Detection mutation tools. The agent can *suggest* rule tuning, and the analyst

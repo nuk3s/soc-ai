@@ -25,6 +25,9 @@ import {
   type CampaignCaseScope,
 } from '../../lib/api';
 import { DEMO_ACTION_NOTE, DemoProvider } from '../../lib/demo';
+import { CASE_HELD_HEADING, CASE_INTRO } from '../../lib/campaignWords';
+import { NO_COPY, setDemoCopy } from '../../lib/demoCopy';
+import { DEMO_CASE_HEADING, DEMO_CASE_INTRO, DEMO_CASE_INTRO_EXISTING, demoCaseExisting } from '../../lib/demoWords';
 import { forbiddenWords } from '../../test/analystWords';
 import {
   BEYOND_KEY,
@@ -263,5 +266,37 @@ describe('OpenCaseDialog', () => {
     fireEvent.click(submit());
     expect(screen.getByTestId('demo-refusal')).toHaveTextContent(DEMO_ACTION_NOTE);
     expect(openCampaignCase).not.toHaveBeenCalled();
+  });
+
+  // The dialog said that the press writes to Security Onion, and the case of the
+  // demo is a sample (final check of the demo, m7).
+  it.each([
+    ['the demo with copies', true, true],
+    ['the demo with no copies', true, false],
+    ['a real deployment', false, false],
+  ])('names the sample case before the press in %s: %s and %s', async (_name, demo, copies) => {
+    if (copies) setDemoCopy({ mode: 'open', copy: 'active', endsAt: null });
+    const { dialog } = mount({ demo });
+    await screen.findByTestId('case-alerts');
+    expect(dialog.textContent!.includes(DEMO_CASE_INTRO)).toBe(copies);
+    expect(dialog.textContent!.includes(CASE_INTRO)).toBe(!copies);
+    const box = screen.getByTestId('case-preview');
+    const heading = copies ? DEMO_CASE_HEADING : CASE_HELD_HEADING;
+    expect(box.getAttribute('aria-label')).toBe(heading);
+    expect(box.textContent!.startsWith(heading)).toBe(true);
+    expect(dialog.textContent!.includes('The press writes to Security Onion.')).toBe(!copies);
+    setDemoCopy(NO_COPY);
+  });
+
+  // A visitor who opens the decision again can open the dialog a second time.
+  it('names the sample case that the visitor opened before', async () => {
+    setDemoCopy({ mode: 'open', copy: 'active', endsAt: null });
+    vi.mocked(getCampaignCaseScope).mockResolvedValue({ ...SCOPE, existing: { id: CASE_ID, url: CASE_URL } });
+    const { dialog } = mount({ demo: true });
+    expect(await screen.findByTestId('case-existing')).toHaveTextContent(demoCaseExisting(CASE_ID));
+    expect(dialog).toHaveTextContent(DEMO_CASE_INTRO_EXISTING);
+    expect(dialog).not.toHaveTextContent('Security Onion');
+    expect(banned(dialog)).toEqual([]);
+    setDemoCopy(NO_COPY);
   });
 });

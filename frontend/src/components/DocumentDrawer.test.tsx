@@ -202,6 +202,21 @@ describe('DocumentDrawer', () => {
     expect(getEvent).toHaveBeenCalledTimes(2);
   });
 
+  // The demo limits the requests of one visitor. The drawer blamed the grid for
+  // the 503 and gave no reason for the 429.
+  it.each([
+    [503, 'demo_overload', 'The demo has too many requests now. Try again in one minute.'],
+    [429, 'demo_busy', 'The demo still works on your other requests. Try again in a few seconds.'],
+  ])('states the refusal %i %s of the demo, and reads again on Retry', async (status, reason, hint) => {
+    vi.mocked(getEvent).mockRejectedValueOnce(new ApiError(hint, status, reason)).mockResolvedValueOnce(DOC);
+    mount();
+    expect(await screen.findByTestId('demo-refusal')).toHaveTextContent(hint);
+    expect(screen.queryByTestId('document-grid-slow')).toBeNull();
+    expect(screen.queryByText('Could not read the document.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('svc_sql')).toBeTruthy();
+  });
+
   // Review 2026-12-13: a read with no known time waited 12 s on the range and
   // then said "The grid did not answer in time." for a recent document and
   // for a missing one. The server now names the search that did not finish.

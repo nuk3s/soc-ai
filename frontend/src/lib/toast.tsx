@@ -2,6 +2,8 @@ import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { isDemoSentence } from './demo';
+import { demoCopy } from './demoCopy';
 
 export type ToastTone = 'success' | 'warn' | 'danger' | 'info';
 
@@ -114,9 +116,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   }, [shownId, dismiss]);
 
   const toast = useCallback((opts: ToastOptions) => {
-    const tone = opts.tone ?? 'info';
+    // A refusal of the demo is no fault of the visitor. It stays until it closes,
+    // as each other refusal does.
+    const refused = opts.tone === 'danger' && demoCopy().mode !== 'closed' && isDemoSentence(opts.message);
+    const tone = refused ? 'info' : (opts.tone ?? 'info');
     const id = (idRef.current += 1);
-    durations.current.set(id, opts.duration ?? (tone === 'danger' ? 0 : 6000));
+    durations.current.set(id, opts.duration ?? (tone === 'danger' || refused ? 0 : 6000));
     const duration = durations.current.get(id) ?? 0;
     const next: Toast = {
       id,

@@ -43,7 +43,7 @@ from soc_ai.api.webui._timeline import (
     _chat_msg_out,
 )
 from soc_ai.api.webui.routes_dossier import _require_ip
-from soc_ai.demo.chat import canned_reply
+from soc_ai.demo.chat import page_reply
 from soc_ai.demo.guard import is_demo
 from soc_ai.store import chat as chat_svc
 from soc_ai.store import general_chat as gc_svc
@@ -158,7 +158,12 @@ async def post_chat(request: Request, inv_id: str, body: ChatIn) -> ChatThreadOu
             # requests a real deployment does — it answers differently, it does
             # not validate differently. Before the busy check and the writes,
             # which are the two that cross demo visitors.
-            return _demo_thread(text, chat_manager.demo_reply(request.app.state, inv_id, text))
+            return _demo_thread(
+                text,
+                chat_manager.demo_reply(
+                    request.app.state, inv_id, text, verdict=inv.verdict, report=inv.report
+                ),
+            )
         existing = await chat_svc.list_messages(db, inv_id)
         if any(m.status == "pending" for m in existing):
             # A prior turn's assistant is still working — one in-flight turn at a
@@ -243,8 +248,7 @@ def _demo_answer(request: Request, target: str, target_id: str, text: str, fallb
     Each suggested question of a page has a recorded answer in the fixture set
     (cloud review 1, D3). Any other question gets the fallback of the surface.
     """
-    fixtures = getattr(request.app.state, "demo_fixtures", None)
-    return canned_reply(fixtures, target, target_id, text, fallback)
+    return page_reply(request.app.state, target, target_id, text, fallback=fallback)
 
 
 def _demo_thread(text: str, reply: str) -> ChatThreadOut:

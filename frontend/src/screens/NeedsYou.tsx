@@ -66,7 +66,7 @@ import {
 } from '../lib/api';
 import { fieldChipTitle, fieldWords } from '../lib/citations';
 import { confidenceText } from '../lib/labels';
-import { DEMO_ACTION_NOTE, DemoListNote, demoBlocked, useDemo } from '../lib/demo';
+import { DEMO_ACTION_NOTE, DemoListNote, actionsClosed, useDemo } from '../lib/demo';
 import { plainHeadline, plainText, splitHeadline } from '../lib/headline';
 import { toolLabel } from '../lib/toolLabels';
 import { citedEventIds } from '../lib/eventIds';
@@ -2115,7 +2115,7 @@ function DecidedFold({
   if (rows.length === 0) return null;
   const decided = rows.filter((g) => !back.has(g.row)).length;
   const undoOf = (r: StoredReceipt, undo: StoredUndo) => () => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) return Promise.reject(new Error(blocked));
     const write: Promise<unknown> =
       undo.kind === 'restore'
@@ -2213,7 +2213,7 @@ function DismissedReceipt({
   const who = useSession().me?.username;
   const { action } = line;
   const undo = () => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) return Promise.reject(new Error(blocked));
     return restoreAction(action.investigationId, action.index)
       .then(() => onRestored(waitingKey(action.investigationId, action.index)))
@@ -2392,7 +2392,7 @@ function ClosedReceipt({
 }) {
   const demo = useDemo();
   const putBack = () => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) return Promise.reject(new Error(blocked));
     const write: Promise<unknown> =
       closed.undo === 'handled'

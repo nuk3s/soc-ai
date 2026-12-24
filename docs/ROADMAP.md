@@ -272,6 +272,10 @@ once, and a chat can propose a change as a card. The operator makes the change
 with one press. A threat feed hit now holds the automatic acknowledge, and two
 Escalate presses on one alert open one case.
 
+**Release 1.6.3 gives the public demo private copies.** A visitor of the demo can
+investigate an alert and act on it. The actions change only the copy of that
+visitor. A script takes the place of the model. The copies are off by default.
+
 ## Options that ship off
 
 Many parts of soc-ai ship off. Each part is built and tested, and each part is
@@ -330,5 +334,6 @@ paths. The [1.5.3 release notes](releases/1.5.3.md) describe the detection ladde
 [1.6.0 release notes](releases/1.6.0.md) describe the grid gaps and the operator workflow. The
 [1.6.1 release notes](releases/1.6.1.md) describe the console design system and the fixes. The
 [1.6.2 release notes](releases/1.6.2.md) describe the bulk actions and the chat actions. The
+[1.6.3 release notes](releases/1.6.3.md) describe the demo with private copies. The
 [hunting guide](HUNTING.md) covers the pipeline. The
 [changelog](project/changelog.md) holds the full version-by-version record.

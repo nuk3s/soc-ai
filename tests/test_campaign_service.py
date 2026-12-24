@@ -389,6 +389,38 @@ async def test_ensure_fresh_gives_false_and_raises_nothing_when_the_rebuild_fail
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize("read", ["_standing_true_positives", "_session_runs"])
+async def test_a_verdict_that_changes_during_a_rebuild_gets_the_next_rebuild(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """The basis of a rebuild is never newer than the runs that the rebuild read."""
+    async with maker() as db:
+        runs = await _three_runs(db)
+    real = getattr(service, read)
+    calls: list[int] = []
+
+    async def then_a_change(*args: Any, **kwargs: Any) -> Any:
+        rows = await real(*args, **kwargs)
+        calls.append(1)
+        if len(calls) == 1:
+            async with maker() as other:
+                for run_id in runs:
+                    inv = await other.get(Investigation, run_id)
+                    assert inv is not None
+                    inv.verdict = "false_positive"
+                await other.commit()
+        return rows
+
+    monkeypatch.setattr(service, read, then_a_change)
+    async with maker() as db:
+        assert await service.ensure_fresh(db) is True
+        assert [row.status for row in await _campaigns(db)] == ["active"]
+    async with maker() as db:
+        assert await service.ensure_fresh(db) is True
+        assert [row.status for row in await _campaigns(db)] == ["withdrawn"]
+    assert len(calls) == 2
+
+
 # ── Read ───────────────────────────────────────────────────────────────────
 
 

@@ -193,6 +193,7 @@ from soc_ai.agent.triage import (
 )
 from soc_ai.campaigns.types import CLASS_FINDING
 from soc_ai.config import Settings
+from soc_ai.demo.guard import interactive
 from soc_ai.dossier.prompt import MAX_PROMPT_HOSTS, host_dossier_prompt_block
 from soc_ai.errors import OqlValidationError, SoApiError
 from soc_ai.event_time import context_documents
@@ -4420,6 +4421,7 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
                 synthesis_confidence_floor=ctx.settings.synthesis_confidence_floor,
                 blocklist=ctx.blocklist,
                 internal_cidrs=classification_cidrs,
+                sample_data=interactive(ctx.settings),
             )
             gate_escalation = gated_round1.verdict != triage_round1.verdict
         except Exception:
@@ -5721,6 +5723,7 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
         synthesis_confidence_floor=ctx.settings.synthesis_confidence_floor,
         blocklist=ctx.blocklist,
         internal_cidrs=classification_cidrs,
+        sample_data=interactive(ctx.settings),
     )
 
     # Emit validator events in order.

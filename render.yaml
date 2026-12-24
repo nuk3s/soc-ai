@@ -1,4 +1,9 @@
-# Render Blueprint for the hosted public demo (read-only replay).
+# Render Blueprint for the hosted public demo.
+#
+# SOC_AI_DEMO_COPIES below selects the demo. With 0, the demo has no copies.
+# It replays recorded investigations, opens a sample hunt, and gives recorded chat
+# answers. It refuses each other action. Above 0, the demo keeps the changes of each
+# visitor in a private copy. No copy survives a restart.
 #
 # WHY RENDER, NOT FLY: the demo-site spec targets a free hosting tier, with
 # Render named as the fallback. Fly.io discontinued its free allowances for
@@ -6,23 +11,24 @@
 # pay-as-you-go — so there is no Fly free tier to target. Render's free web
 # service tier still exists (2026): 512 MB, 750 instance-hours/month, spins
 # down after 15 min idle (~1 min cold start on the next visit), ephemeral
-# filesystem. All acceptable for this demo: it is stateless by design and
-# re-seeds the packaged fixtures on every boot.
+# filesystem. All acceptable for this demo: it seeds the packaged fixtures again
+# on every boot, and a private copy ends with the process.
 #
 # TLS: Render's edge terminates TLS and forwards plain HTTP to $PORT (Render
 # sets it; 10000 by default), so docker/demo-entrypoint.sh starts uvicorn
 # WITHOUT the --ssl-* flags the image's default CMD uses.
 #
-# autoDeploy is OFF: deploys go through .github/workflows/demo-deploy.yml
-# (fixture leak gate first, then the Render deploy hook) — never straight
-# from a push.
+# autoDeploy is OFF, so a push of code starts no deploy. The Blueprint has its own
+# setting for a sync. With the automatic sync on, a push that changes this file can
+# change the environment and deploy the service. Read that setting in the Render
+# dashboard before each publish of a changed render.yaml.
 #
 # Setup already done (owner): the Blueprint from this file is live as
 # soc-ai-demo on Render, with its deploy-hook URL in the GitHub repo secret
-# RENDER_DEPLOY_HOOK_URL. autoDeploy stays off by design — refreshes are
-# triggered manually, either via .github/workflows/demo-deploy.yml
-# (workflow_dispatch → the deploy hook) or the Render dashboard's Manual
-# Deploy button.
+# RENDER_DEPLOY_HOOK_URL. The owner deploys with the button Manual Deploy in the
+# Render dashboard. The workflow .github/workflows/demo-deploy.yml always fails in
+# the public GitHub tree. Its leak gate needs scripts/build-public-mirror.sh, and
+# that tree does not hold the file.
 
 services:
   - type: web
@@ -39,24 +45,53 @@ services:
       # placeholders only; nothing sensitive exists in the demo environment.
       - key: SOC_AI_DEMO
         value: "true"
+      # THE SWITCH OF THE OWNER. This file keeps 0, the replay demo. To give each
+      # visitor a private copy:
+      #   1. Make sure that SOC_AI_DEMO_PUBLIC_ORIGIN below is the address in the
+      #      browser. With another value, the demo refuses each action.
+      #   2. Open the page Environment of the service in the Render dashboard. Set
+      #      SOC_AI_DEMO_COPIES to 10 there. The number is a choice of the owner. Start
+      #      with 10 on the free plan, which gives a small share of one CPU. The limits
+      #      of soc_ai/demo/limits.py fit 30 copies in 512 MB. The load check measured
+      #      30 copies on 1 CPU.
+      #   3. Save the value and deploy. If no deploy started, press Manual Deploy in
+      #      the Render dashboard. The demo-deploy workflow fails in the public tree.
+      # A sync of the Blueprint writes the 0 of this file back. Do steps 2 and 3
+      # again after each sync. GET /api/v1/demo-status then holds
+      # "interactive": true. To go back, set 0 in the dashboard and deploy.
+      # The free plan stops a service with no traffic after 15 minutes. The next
+      # request starts it again. Each stop ends all private copies.
+      - key: SOC_AI_DEMO_COPIES
+        value: "0"
+      # The demo with copies accepts an action from this origin only. The app
+      # ignores the value while SOC_AI_DEMO_COPIES is 0. Use https and no path.
+      - key: SOC_AI_DEMO_PUBLIC_ORIGIN
+        value: "https://soc-ai-demo.onrender.com"
+      # The office of the sample data works in UTC, and so do its baselines.
+      - key: SO_TIMEZONE
+        value: "UTC"
+      # The demo with copies does not start with the value "true".
       - key: API_AUTH_REQUIRED
         value: "false"
       # The SPA fires ~10-15 API calls per page view, so 30/min throttled a real
       # visitor to ~2 navigations before 429s. 120 clears normal browsing while
-      # still bounding scrapers (production default is 1200).
+      # still bounding scrapers (production default is 1200). The demo with copies
+      # does not read this value. It has its own limits (soc_ai/demo/limits.py).
       - key: API_RATE_LIMIT_PER_MIN
         value: "120"
       # No PROXY_TRUSTED_IPS yet, on purpose. The limiter keys on the socket
       # peer, which is the Render edge, so visitors can share one bucket. The
       # Render docs name neither the source range of the edge nor the place of
       # the client in X-Forwarded-For, and a guessed range lets a visitor forge
-      # its key. The demo logs "demo peer check N of 5: peer=<address> x-forwarded-for=<header>"
+      # its key. The limits of the demo with copies for one visitor address need
+      # PROXY_TRUSTED_IPS too. Without it, all visitors behind the edge can share
+      # those limits. The demo logs "demo peer check N of 5: peer=<address> x-forwarded-for=<header>"
       # for the first 5 different pairs of peer and header after each start. One
       # page load can use all 5 lines. So close each open page of the demo and
       # send one request to /api/v1/about from each of two networks. Read those
       # lines in the Render log, then delete the logged addresses. The full
-      # procedure is in docs/dev/superpowers/specs/2026-07-12-demo-site-design.md,
-      # section "Rate limit behind the proxies of the host". A CDN
+      # procedure is in docs/dev/superpowers/specs/2026-07-12-demo-site-design.md
+      # in the lab repository, section "Rate limit behind the proxies of the host". A CDN
       # can be in front of the edge. Then set PROXY_TRUSTED_IPS to the confirmed
       # range of each proxy in the chain. With only the nearest proxy in the list,
       # visitors still share the address of the CDN. The lines stop when

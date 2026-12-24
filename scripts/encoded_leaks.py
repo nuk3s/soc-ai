@@ -321,6 +321,15 @@ def encoded_runs(text: str) -> Iterator[tuple[int, int, str, str]]:
             yield start, end, "hex", value
 
 
+def decoded_values(text: str) -> Iterator[bytes]:
+    """Each value that an encoded run of *text* can hold, for the other rules of a gate."""
+    seen = set()
+    for *_, encoding, raw in encoded_runs(text.replace("\\/", "/")):
+        if (encoding, raw) not in seen:
+            seen.add((encoding, raw))
+            yield from _hex_bytes(raw) if encoding == "hex" else _base64_bytes(raw)
+
+
 def _check_run(
     encoding: str, raw: str, patterns: Iterable[re.Pattern[str]], nesting: int = 0
 ) -> list[str]:

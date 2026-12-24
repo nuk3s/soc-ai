@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { closeWithNoVerdict, putBackInNeedsYou } from '../lib/api';
-import { demoBlocked, useDemo } from '../lib/demo';
+import { actionsClosed, useDemo } from '../lib/demo';
 import { Button } from './ui/Button';
 import { PressError } from './PressError';
 
@@ -53,7 +53,7 @@ export function CloseNoVerdict({
       setError(CLOSE_NO_VERDICT_REASON_REQUIRED);
       return;
     }
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setError(blocked);
       return;
@@ -127,7 +127,7 @@ export function PutBackInNeedsYou({ invId, onDone }: { invId: string; onDone: ()
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const press = () => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setError(blocked);
       return;

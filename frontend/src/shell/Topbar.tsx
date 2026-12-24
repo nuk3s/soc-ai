@@ -35,7 +35,7 @@ import {
   visibleNotifications,
 } from '../lib/notifications';
 import { pageWindow } from '../lib/timeRange';
-import { demoBlocked, useDemo } from '../lib/demo';
+import { actionsClosed, useDemo } from '../lib/demo';
 import { useToast } from '../lib/toast';
 import type { Notification, Workspace } from '../lib/types';
 import {
@@ -318,7 +318,7 @@ export function Topbar() {
   const { toast } = useToast();
   const handleDismiss = (id: string) => {
     // The demo records no dismissal, so the row stays and no request goes.
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       toast({ message: blocked, tone: 'info' });
       return;

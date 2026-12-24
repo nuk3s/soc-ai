@@ -6,10 +6,19 @@
 // means "not a demo" — no banner, no console noise. Raw fetch rather than
 // lib/api's request() on purpose: request() redirects to the login page on a
 // 401, and this probe must never navigate.
-import { createContext, useContext, useEffect, useState } from 'react';
+//
+// The demo has two forms. With no private copies it refuses each action, and
+// the words here say so. With copies (lib/demoCopy.ts) an action is open when
+// the server opens it: `actionsClosed` guards such an action, and
+// `demoBlocked` guards an action that both forms refuse.
+import { Suspense, createContext, useContext, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Info, X } from 'lucide-react';
 import { Button } from '../components/ui/Button';
+import { demoCopy, demoMark, markedCopy, readDemoStatus, setDemoCopy, useDemoCopy } from './demoCopy';
+import { lazyWithReload } from './lazyWithReload';
+
+const DemoCopyBar = lazyWithReload(() => import('../components/DemoCopyBar').then((m) => ({ default: m.DemoCopyBar })));
 
 /** true: the demo. false: no demo. null: the backend did not answer yet. */
 export type DemoStatus = boolean | null;
@@ -21,32 +30,35 @@ const DemoCtx = createContext<DemoStatus>(false);
  *  to 30 days a moment later (outside review 2, A5). The mark is known at the
  *  first render. */
 export function pageIsDemo(): boolean {
-  return typeof document !== 'undefined' && document.querySelector('meta[name="soc-ai-demo"]') !== null;
+  return demoMark() !== null;
 }
 
-/** Fetch the backend's demo flag once (fail-soft to false). It is true at the
+/** How long the console waits before it asks a demo that did not answer again. */
+const STATUS_RETRY_MS = 10_000;
+
+/** Fetch the backend's demo flag (fail-soft to false). It is true at the
  *  first render on a page that the server marked, else null until the answer or
- *  the failure. The two route roots — AppShell and Login — each own a call;
- *  AppShell shares its result with descendants via DemoProvider. */
+ *  the failure. A marked page stays the demo after a failure, and asks again:
+ *  a busy demo refuses the read, and the page must keep its banner. The two
+ *  route roots, AppShell and Login, each own a call; AppShell shares its result
+ *  with descendants via DemoProvider. */
 export function useDemoStatus(): DemoStatus {
   const [demo, setDemo] = useState<DemoStatus>(() => (pageIsDemo() ? true : null));
   useEffect(() => {
     let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const marked = pageIsDemo();
+    if (marked && demoCopy().mode === 'closed') setDemoCopy(markedCopy());
     const probe = async () => {
-      let answer = false;
-      try {
-        const res = await fetch('/api/v1/demo-status', {
-          headers: { Accept: 'application/json' },
-        });
-        if (res.ok) answer = ((await res.json()) as { demo?: boolean }).demo === true;
-      } catch {
-        // fail-soft: unreachable backend / missing endpoint → not a demo
-      }
-      if (alive) setDemo(answer);
+      const answer = await readDemoStatus();
+      if (!alive) return;
+      if (answer === null && marked) timer = setTimeout(() => void probe(), STATUS_RETRY_MS);
+      else setDemo(answer === true);
     };
     void probe();
     return () => {
       alive = false;
+      clearTimeout(timer);
     };
   }, []);
   return demo;
@@ -73,11 +85,28 @@ export function useDemoKnown(): boolean {
 export const DEMO_ACTION_NOTE =
   'The read-only demo blocks this action. A live deployment runs it.';
 
-/** The single demo-guard decision, shared so a handler can't drift: returns the
- *  note to show (and the caller must return WITHOUT its network write) when this
- *  is the read-only demo, else null (live path proceeds unchanged). */
+/** The same note in the demo with private copies. The hint of the server
+ *  states it too (soc_ai/demo/guard.py DEMO_CLOSED_ACTION_HINT). */
+export const DEMO_CLOSED_NOTE = 'The demo does not support this action. A live deployment runs it.';
+
+/** The guard of an action that each form of the demo refuses: the note to show
+ *  (and the caller must return WITHOUT its network write), else null (live path
+ *  proceeds unchanged). */
 export function demoBlocked(demo: boolean): string | null {
-  return demo ? DEMO_ACTION_NOTE : null;
+  if (!demo) return null;
+  return demoCopy().mode === 'closed' ? DEMO_ACTION_NOTE : DEMO_CLOSED_NOTE;
+}
+
+/** The guard of an action that the demo with private copies runs: the note in
+ *  the demo that refuses each action, else null. */
+export function actionsClosed(demo: boolean): string | null {
+  return demo && demoCopy().mode === 'closed' ? DEMO_ACTION_NOTE : null;
+}
+
+/** True in the demo that refuses each action, for a control that hides there. */
+export function useActionsClosed(): boolean {
+  const { mode } = useDemoCopy();
+  return useDemo() && mode === 'closed';
 }
 
 /** The sentence of a refusal that the demo sent, or null for any other error.
@@ -85,7 +114,7 @@ export function demoBlocked(demo: boolean): string | null {
  *  a visitor did wrong, and "The API refused" and "failed" read as a fault. */
 export function demoRefusal(err: unknown): string | null {
   const e = err as { reason?: unknown; message?: unknown } | null | undefined;
-  if (e?.reason !== 'demo_mode') return null;
+  if (typeof e?.reason !== 'string' || !e.reason.startsWith('demo_')) return null;
   const hint = typeof e.message === 'string' ? e.message.trim() : '';
   return hint || DEMO_ACTION_NOTE;
 }
@@ -125,8 +154,8 @@ export const DEMO_LIST_NOTE = 'The demo records no write. Escalate shows a recor
  *  passes the padding of the panel: the note sat on the left border of
  *  Needs you and Investigations (final review F16). */
 export function DemoListNote({ show, className = 'mb-2' }: { show: boolean; className?: string }) {
-  const demo = useDemo();
-  if (!demo || !show) return null;
+  const closed = useActionsClosed();
+  if (!closed || !show) return null;
   return (
     <p data-testid="demo-list-note" role="note" className={`${className} text-meta text-dim`}>
       {DEMO_LIST_NOTE}
@@ -163,12 +192,12 @@ export function DemoWindowNote({ show, className = 'mb-2' }: { show: boolean; cl
 }
 
 /** The navigation state of a page that a start of a hunt opens. In the demo the
- *  page is a recorded hunt on another subject, so it shows the note below. A
+ *  page is a sample hunt on another subject, so it shows the note below. A
  *  live deployment ignores the mark. */
 export const STARTED_HUNT = { state: { startedHunt: true } } as const;
 
 /** The note above the hunt that Start hunt opens in the demo. */
-export const DEMO_SAMPLE_HUNT_NOTE = 'The demo starts no hunt. This page shows a recorded hunt as a sample.';
+export const DEMO_SAMPLE_HUNT_NOTE = 'The demo starts no hunt. This page shows a sample hunt.';
 
 /** True when a start of a hunt opened this page. */
 export function isStartedHunt(state: unknown): boolean {
@@ -184,6 +213,7 @@ export const DEMO_BANNER_H = 36;
 /** The pinned, non-dismissible honesty banner. One definition so the copy
  *  can't drift between the shell and the login screen (the two route roots). */
 export function DemoBanner() {
+  const { mode } = useDemoCopy();
   return (
     <div
       role="status"
@@ -191,8 +221,14 @@ export function DemoBanner() {
       className="flex flex-none items-center justify-center border-b px-4 py-1.5 text-center text-body font-medium text-text-2"
       style={{ minHeight: DEMO_BANNER_H, borderColor: 'rgba(75,139,245,.4)', background: 'rgb(var(--surface-card))' }}
     >
-      Demo. Some investigations are recordings from a test grid. A script generated the rest. Nothing
-      here is live.
+      {mode === 'open' ? (
+        <Suspense fallback="Demo with sample data.">
+          <DemoCopyBar />
+        </Suspense>
+      ) : (
+        // The last sentence is for the demo that refuses each action.
+        `Demo. Some investigations are recordings from a test grid, with corrections. A person or a script wrote the rest.${mode === 'closed' ? ' Nothing here is live.' : ''}`
+      )}
     </div>
   );
 }

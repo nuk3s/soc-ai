@@ -7,6 +7,7 @@
 // asynchronously (loading / empty / error states) and never import ./mock.
 // ---------------------------------------------------------------------------
 
+import { DEMO_ENDED, afterDemoRefusal, copyGone, demoWrote, noAction } from './demoCopy';
 import { noteFailedCall } from './lastError';
 import { hadSession, markSignedOut } from './loginReason';
 import { wireBound } from './timeRange';
@@ -364,6 +365,8 @@ interface RequestOpts {
   /** False for a read that the help menu makes for itself. Its failure must not
    *  replace the last error that "Copy test report" states (lib/lastError.ts). */
   noteFailure?: boolean;
+  /** True for the one repeat of a request that the demo refused for its cookie. */
+  repeated?: boolean;
 }
 
 /** One call below /api/v1 that request() does not make. It notes a failure for
@@ -382,10 +385,15 @@ async function directFetch(path: string, init: RequestInit): Promise<Response> {
 }
 
 async function request<T>(path: string, init?: RequestInit & RequestOpts): Promise<T> {
+  // The status read of the banner used up the one refusal of the server, so this
+  // refusal takes its place. The chat and the reset need no copy.
+  if (init?.method && copyGone() && !/\/(chat|reset)$/.test(path)) throw new ApiError(DEMO_ENDED, 409, 'demo_ended');
   const token = import.meta.env.VITE_API_TOKEN as string | undefined;
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (init?.headers) Object.assign(headers, init.headers as Record<string, string>);
   if (token) headers.Authorization = `Bearer ${token}`;
+  // Only in the demo with private copies, and never on a write.
+  if (!init?.method && noAction()) headers['X-Demo-No-Action'] = '1';
 
   const timeoutMs = init?.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const note = (status: number | null, code?: string) => {
@@ -444,12 +452,17 @@ async function request<T>(path: string, init?: RequestInit & RequestOpts): Promi
     } catch {
       /* non-JSON error body — keep the status line */
     }
+    const next = init?.repeated ? null : await afterDemoRefusal(reason);
+    if (next === 'again') return request<T>(path, { ...init, repeated: true });
+    // A question about a record of the ended copy: the server has no such record.
+    if (next === 'ended' || (res.status === 404 && init?.method && copyGone())) throw new ApiError(DEMO_ENDED, 409, 'demo_ended');
     // A caller that opts out of the login page takes a 401 as an answer and
     // shows no error (saved views with sign-in off), so the 401 is no error.
     if (res.status !== 401) note(res.status, reason);
     throw new ApiError(detail, res.status, reason);
   }
   init?.onHeaders?.(res.headers);
+  if (init?.method && init.method !== 'GET') demoWrote();
   return (await res.json()) as T;
 }
 
@@ -3692,6 +3705,9 @@ export function overrideVerdict(
     return answer;
   });
 }
+
+/** End the private copy of this visitor of the demo. */
+export const resetDemoCopy = (): Promise<unknown> => post('/demo/reset');
 
 export interface ExecuteActionResult {
   status: 'executed' | 'error';

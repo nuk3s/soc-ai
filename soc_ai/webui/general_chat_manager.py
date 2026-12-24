@@ -39,6 +39,7 @@ from soc_ai.agent.chat_agent import (
 )
 from soc_ai.agent.context import InvestigationContext
 from soc_ai.api.deps import ctx_from_state
+from soc_ai.demo.chat import fallback_reply
 from soc_ai.dossier.prompt import host_dossier_prompt_block, internal_ips_in_text
 from soc_ai.oracle.identifiers import EffectiveIdentifiers, effective_internal_identifiers
 from soc_ai.so_client.inventory import inventory_prompt_block
@@ -254,7 +255,9 @@ def _general_spec(
         # spawning a turn — see DEMO_REPLY); kept as the backstop for any caller
         # that does spawn one, since a turn that reached the gateway would raise.
         if getattr(settings, "soc_ai_demo", False) is True:
-            await _finish(content=DEMO_REPLY, status="done", meta={"demo": True})
+            await _finish(
+                content=fallback_reply(state, DEMO_REPLY), status="done", meta={"demo": True}
+            )
             return None
         ctx = ctx_from_state(state)
         async with state.db_sessionmaker() as db:

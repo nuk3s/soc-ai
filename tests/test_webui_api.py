@@ -6251,7 +6251,17 @@ def test_request_more_info_launches_focused_reinvestigation(client: TestClient) 
     assert "Is the C2 reachable?" in captured["focus_hint"]
 
 
-def test_request_more_info_rejects_non_needs_more_info(client: TestClient) -> None:
+@pytest.mark.parametrize(
+    ("verdict", "held"),
+    [
+        ("true_positive", "the verdict true positive"),
+        ("false_positive", "the verdict false positive"),
+        (None, "no verdict"),
+    ],
+)
+def test_request_more_info_rejects_non_needs_more_info(
+    client: TestClient, verdict: str | None, held: str
+) -> None:
     """A source verdict that isn't needs_more_info is a 409 and starts no hunt."""
     import asyncio
 
@@ -6263,9 +6273,7 @@ def test_request_more_info_rejects_non_needs_more_info(client: TestClient) -> No
             inv = await inv_svc.create(
                 db, alert_es_id="ev-rmi-tp", started_by="tester", rule_name="ET TP"
             )
-            await inv_svc.finalize(
-                db, inv.id, status="complete", verdict="true_positive", confidence=0.9
-            )
+            await inv_svc.finalize(db, inv.id, status="complete", verdict=verdict, confidence=0.9)
             return inv.id
 
     inv_id = asyncio.run(_seed())
@@ -6277,7 +6285,14 @@ def test_request_more_info_rejects_non_needs_more_info(client: TestClient) -> No
         resp = client.post(f"/api/v1/investigations/{inv_id}/request-more-info")
 
     assert resp.status_code == 409
-    assert resp.json()["detail"]["reason"] == "not_needs_more_info"
+    assert resp.json()["detail"] == {
+        "reason": "not_needs_more_info",
+        # The words of the console, and no code word of the store.
+        "hint": (
+            f"This investigation has {held}. Only an investigation with the verdict needs "
+            "more info or inconclusive takes new questions. Load the page again."
+        ),
+    }
     fake_mgr.start.assert_not_called()
 
 

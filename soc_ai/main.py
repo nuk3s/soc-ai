@@ -15,7 +15,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -103,7 +103,7 @@ class SpaStaticFiles(StaticFiles):
         if Path(full_path).name == "index.html":
             if self.demo and response.status_code == 200:
                 response = Response(
-                    _demo_index(Path(full_path).read_bytes()),
+                    _demo_index(Path(full_path).read_bytes(), self.demo_mark),
                     status_code=status_code,
                     media_type="text/html",
                 )
@@ -115,14 +115,15 @@ class SpaStaticFiles(StaticFiles):
     # opened at 24 hours and moved to 30 days a moment after (outside review
     # 2, A5). Set by ``create_app``.
     demo: bool = False
+    # "copies" for the demo with private copies, and "true" for the replay demo. The
+    # first render then has the words and the open actions of the right form.
+    demo_mark: str = "true"
 
 
-_DEMO_META = b'<meta name="soc-ai-demo" content="true" />'
-
-
-def _demo_index(page: bytes) -> bytes:
+def _demo_index(page: bytes, mark: str) -> bytes:
     """The page of the console with the mark of the public demo in its head."""
-    return page.replace(b"<head>", b"<head>\n    " + _DEMO_META, 1)
+    meta = f'<meta name="soc-ai-demo" content="{mark}" />'.encode()
+    return page.replace(b"<head>", b"<head>\n    " + meta, 1)
 
 
 def _console_not_found(request: Request, status_code: int) -> bool:
@@ -844,12 +845,14 @@ async def _eval_nightly_loop(app: FastAPI, settings: Any) -> None:
         _get_quality_eval_status,
         _quality_eval_worker,
     )
+    from soc_ai.demo.guard import is_demo  # noqa: PLC0415 - lazy
 
     wake_seconds = 300
     while True:
         await asyncio.sleep(wake_seconds)
         try:
-            if not settings.eval_nightly_enabled:
+            # The demo has no model and no Oracle, so a check there measures nothing.
+            if is_demo(settings) or not settings.eval_nightly_enabled:
                 continue
             status = _get_quality_eval_status(app.state)
             if status.running:
@@ -2303,6 +2306,22 @@ async def _build_demo_campaigns(db_sessionmaker: Any) -> None:
         )
 
 
+def _fresh_demo_store(settings: Any) -> Callable[[], None]:
+    """Give the demo fresh sample data, before the engine opens the store.
+
+    Returns what the shutdown calls to give the data directory back. With
+    ``SOC_AI_DEMO`` off this does nothing. A store that the demo did not make
+    stays as it is (see :mod:`soc_ai.demo.own_store`).
+    """
+    if settings.soc_ai_demo:
+        from soc_ai.demo.own_store import open_fresh_store  # noqa: PLC0415 - lazy
+
+        lock = open_fresh_store(settings)
+        if lock is not None:
+            return lambda: os.close(lock)
+    return lambda: None
+
+
 async def _init_store(db_engine: Any, settings: Any, secret_box: Any = None) -> Any:
     """Migrate the store, bootstrap the admin, apply config overrides, reap orphans.
 
@@ -2365,8 +2384,9 @@ async def _init_store(db_engine: Any, settings: Any, secret_box: Any = None) -> 
     # Demo mode: seed the fixture set so every console page has content. The
     # seed runs AFTER the reaper on purpose: the demo shows a hunt in flight
     # and a lead that waits on it, and the reaper would end both. Idempotent
-    # per row (restart-safe) and fail-soft: a missing or invalid fixtures.json
-    # must never block serving; the demo starts with whatever the store holds.
+    # per row, for a store that _fresh_demo_store kept, and fail-soft: a missing
+    # or invalid fixtures.json must never block serving; the demo starts with
+    # whatever the store holds.
     if settings.soc_ai_demo:
         try:
             from soc_ai.demo.fixtures import (  # noqa: PLC0415
@@ -2397,6 +2417,25 @@ async def _init_store(db_engine: Any, settings: Any, secret_box: Any = None) -> 
 
 
 @asynccontextmanager
+async def _demo_copies(app: FastAPI) -> AsyncIterator[None]:
+    """The private copies of the interactive demo, from the first visitor to the last.
+
+    :func:`create_app` sets the registry only when the demo is on and permits
+    copies. With no registry this does nothing.
+    """
+    registry = getattr(app.state, "demo_registry", None)
+    if registry is None:
+        yield
+        return
+    batch = (app.state.demo_fixtures or {}).get("autotriage")
+    try:
+        await registry.open(prepare=lambda state: _apply_demo_autotriage(state, batch))
+        yield
+    finally:
+        await registry.close()
+
+
+@asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: PLR0915 — linear app setup
     """Wire up app-scoped clients, tear them down on shutdown."""
     settings = get_settings()
@@ -2413,6 +2452,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: PLR0915 — li
     # box decrypts at-rest secret overrides (None when CONFIG_SECRET_KEY is unset
     # → secret overrides are skipped, env values stand).
     secret_box = make_secret_box(settings)
+    release_demo_store = _fresh_demo_store(settings)
     db_engine = make_engine(settings)
     # The values before any console override. GET /config names them as the
     # .env or default origin of a setting, and "Use the default" restores them
@@ -2551,7 +2591,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: PLR0915 — li
     case_comments.bind_state(None if settings.soc_ai_demo else app.state)
 
     try:
-        yield
+        async with _demo_copies(app):
+            yield
     finally:
         _LOGGER.info("soc-ai shutting down; releasing clients")
         case_comments.release_state(app.state)
@@ -2698,6 +2739,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: PLR0915 — li
         if misp is not None:
             await misp.aclose()
         await db_engine.dispose()
+        release_demo_store()
 
 
 def _resolve_cors_origins(cors_setting: str, so_host: str) -> list[str]:
@@ -3224,7 +3266,23 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - app factory wires many middlewar
         _demo = get_settings().soc_ai_demo
     except Exception:
         _demo = False
+    _interactive = False
     if _demo:
+        from soc_ai.demo.guard import interactive  # noqa: PLC0415 - lazy
+
+        _interactive = interactive(get_settings())
+    if _interactive:
+        from soc_ai.demo.edge import DemoDoor, DemoEdge  # noqa: PLC0415 - lazy
+        from soc_ai.demo.sandbox import DemoRegistry  # noqa: PLC0415 - lazy
+
+        # The demo with private copies (SOC_AI_DEMO_COPIES above 0). The edge
+        # takes the place of the read-only lock below: it refuses each write
+        # that is on no open route, and it gives each request the store and the
+        # state of its visitor. Registered first, so it is the innermost layer,
+        # as the lock is, and its answers get the security headers.
+        app.state.demo_registry = DemoRegistry(app, get_settings())
+        app.add_middleware(DemoEdge, registry=app.state.demo_registry)
+    elif _demo:
         from soc_ai.demo.guard import DEMO_READ_ONLY_HINT  # noqa: PLC0415 - lazy
 
         # Demo read-only lock: refuse every mutating request with the structured
@@ -3241,7 +3299,9 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - app factory wires many middlewar
         # and therefore wrap outside it.
         @app.middleware("http")
         async def _demo_readonly(request: Any, call_next: Any) -> Response:
-            _path = request.url.path
+            # The path that the router reads. request.url.path ends at a "?" that
+            # the client sent as %3F, so a closed route could look like an open one.
+            _path = request.scope["path"]
             _allowed = (request.method, _path) in _DEMO_WRITE_ALLOW or any(
                 request.method == m and p.match(_path) for m, p in _DEMO_WRITE_ALLOW_PATTERNS
             )
@@ -3266,8 +3326,12 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - app factory wires many middlewar
         _so_host = str(_settings.so_host).rstrip("/") if _settings.so_host else ""
     except Exception:
         _cors, _so_host = "", ""
-    cors_origins = _resolve_cors_origins(_cors, _so_host)
-    if cors_origins == ["*"]:
+    # The interactive demo permits no other origin. SO_HOST is the fake grid
+    # there, an address of the computer of the visitor.
+    cors_origins = [] if _interactive else _resolve_cors_origins(_cors, _so_host)
+    if _interactive:
+        pass
+    elif cors_origins == ["*"]:
         _LOGGER.warning("CORS allow_origins='*' — set CORS_ALLOW_ORIGINS (or SO_HOST) to scope it")
     elif not cors_origins:
         _LOGGER.warning(
@@ -3287,6 +3351,8 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - app factory wires many middlewar
         _csp = get_settings().content_security_policy.strip()
     except Exception:
         _csp = ""
+    if _interactive and _csp and "form-action" not in _csp:
+        _csp = f"{_csp.rstrip(';')}; form-action 'self'"
 
     from soc_ai.api.webui_api import _request_is_https  # noqa: PLC0415
 
@@ -3372,7 +3438,7 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - app factory wires many middlewar
         _rl_limit = get_settings().api_rate_limit_per_min
     except Exception:
         _rl_limit = 0
-    if _rl_limit > 0:
+    if _rl_limit > 0 and not _interactive:  # the edge of the demo counts by visitor
         # ip -> [window (monotonic minute), count]. Per-app-instance, bounded.
         app.state.rate_buckets = {}
 
@@ -3461,12 +3527,21 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - app factory wires many middlewar
             return response
 
     # Added last, so it is the outermost layer and runs before any other
-    # middleware reads the body.
-    app.add_middleware(_BodySizeCap)
+    # middleware reads the body. The edge of the interactive demo has a lower cap
+    # and a time limit, and this layer would hold the parts of a body before it.
+    if _interactive:
+        app.add_middleware(DemoDoor)
+    else:
+        app.add_middleware(_BodySizeCap)
 
     app.include_router(router)
     # Open (pre-auth) endpoints first so FastAPI resolves /api/v1/login before
     # the auth-gated router's blanket dependency can reject the request.
+    if _interactive:
+        from soc_ai.api.webui.routes_demo import router as demo_router  # noqa: PLC0415 - lazy
+
+        # First of all, so its /demo-status answers in place of the one of routes_meta.
+        app.include_router(demo_router, prefix="/api/v1")
     app.include_router(api_v1_open_router, prefix="/api/v1")
     app.include_router(api_v1_router, prefix="/api/v1")
     # The React SPA at /app. Only mounted when a build is present so source-only
@@ -3475,6 +3550,8 @@ def create_app() -> FastAPI:  # noqa: PLR0915 - app factory wires many middlewar
     if app.state.spa_mounted:
         spa = SpaStaticFiles(directory=FRONTEND_DIST, html=True)
         spa.demo = bool(_demo)
+        if _interactive:
+            spa.demo_mark = "copies"
         app.mount("/app", spa, name="app")
     else:
         _LOGGER.info("frontend build not found at %s — /app not served", FRONTEND_DIST)

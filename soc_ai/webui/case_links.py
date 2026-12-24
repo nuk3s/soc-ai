@@ -25,9 +25,13 @@ from typing import Any
 from urllib.parse import quote
 
 from soc_ai.config import Settings
+from soc_ai.demo.guard import interactive
 from soc_ai.so_client.elastic import ElasticClient
 
 _LOGGER = logging.getLogger(__name__)
+
+# The case page of the interactive demo (soc_ai/api/webui/routes_demo.py).
+DEMO_CASE_PATH = "/api/v1/demo/cases/"
 
 # Security Onion's case index holds several document shapes under ``so_kind``;
 # ``related`` is the alert-to-case link. ``artifact`` and ``comment`` live
@@ -200,7 +204,13 @@ def case_url(settings: Settings, case_id: str) -> str | None:
 
     ``None`` when the settings name no host to build it from. The same form
     the escalate answer carries.
+
+    The interactive demo has no Security Onion, and ``so_host`` is its fake grid
+    on a loopback address. The link then opens the case page of the demo
+    (:func:`soc_ai.api.webui.routes_demo.demo_case`).
     """
+    if interactive(settings):
+        return f"{DEMO_CASE_PATH}{quote(case_id, safe='')}" if case_id else None
     host = str(settings.so_host or "").rstrip("/")
     if not host or not case_id:
         return None

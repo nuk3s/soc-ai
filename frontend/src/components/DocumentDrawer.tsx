@@ -8,6 +8,7 @@ import {
   type EventDocument,
   type EventScope,
 } from '../lib/api';
+import { DemoRefusal, demoRefusal } from '../lib/demo';
 import { citationWords } from '../lib/toolLabels';
 import { useAsync } from '../lib/useAsync';
 import { Drawer } from './Drawer';
@@ -338,6 +339,8 @@ export function DocumentDrawer({
     (doc.error.reason === 'event_not_found' || doc.error.status === 404);
   const notNear = doc.error instanceof ApiError && doc.error.reason === NOT_NEAR_REASON;
   const unfinished = doc.error instanceof ApiError && doc.error.reason === SEARCH_UNFINISHED_REASON;
+  // A limit of the demo is no slow grid: the demo states its own reason.
+  const refused = demoRefusal(doc.error);
   const slow = !gone && !unfinished && gridWasSlow(doc.error);
   return (
     <Drawer
@@ -372,6 +375,11 @@ export function DocumentDrawer({
         <div className="p-4 text-body text-dim">
           {blank ? (
             NO_ID
+          ) : refused ? (
+            <span className="flex flex-col items-start gap-2">
+              <DemoRefusal text={refused} />
+              <Button onClick={doc.refetch}>Retry</Button>
+            </span>
           ) : notNear ? (
             <span data-testid="document-not-near">{doc.error?.message || NOT_NEAR}</span>
           ) : unfinished ? (

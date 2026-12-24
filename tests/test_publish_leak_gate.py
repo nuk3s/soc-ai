@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -111,6 +112,32 @@ def test_the_scan_actually_catches_a_planted_identifier():
         "the lab-subnet pattern no longer matches a lab address — the gate is dead"
     )
     assert any(re.search(p, "x" + ".".join(["home", "lan"])) for p in leak_patterns())
+
+
+@pytest.mark.parametrize("form", [str.lower, str.capitalize, str.upper, str.swapcase])
+def test_the_given_name_is_caught_in_each_letter_case(tmp_path: Path, form: Callable[[str], str]):
+    """A comment and a test value held the name with a capital, and the pattern was lower case.
+
+    The mirror script and the publish script read the list with ``grep``. The tests, the
+    builders of the demo and the encoded gate read it with ``re``.
+    """
+    name = form("cR" + "aIg")
+    page = tmp_path / "page.md"
+    page.write_text(f"{name} dismissed the action.\n")
+    args = [part for pattern in leak_patterns() for part in ("-e", pattern)]
+    found = subprocess.run(
+        ["grep", "-rIl", *args, str(tmp_path)], capture_output=True, text=True, check=False
+    )
+    assert found.stdout.splitlines() == [str(page)]
+    assert any(re.search(p, page.read_text()) for p in leak_patterns())
+    for value in (b64(name.encode()), name.encode().hex()):
+        assert any("decoded text matches" in f for f in scan_text(value, leak_patterns()))
+
+
+@pytest.mark.parametrize("parts", [("Git", "Lab"), ("HAR", "BOR"), ("Mer", "idian")])
+def test_the_other_patterns_keep_their_letter_case(parts: tuple[str, ...]):
+    """The product name of a code hosting service and a public top-level domain are no leak."""
+    assert not any(re.search(p, "".join(parts)) for p in leak_patterns())
 
 
 def test_a_host_of_the_second_lab_domain_is_caught(tmp_path: Path):

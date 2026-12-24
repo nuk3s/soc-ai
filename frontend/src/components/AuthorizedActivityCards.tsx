@@ -23,7 +23,7 @@ import {
   scopeTitle,
   scopeWords,
 } from '../lib/authorizedActivity';
-import { demoBlocked, useDemo } from '../lib/demo';
+import { actionsClosed, useDemo } from '../lib/demo';
 import { plural } from '../lib/plural';
 import { useToast } from '../lib/toast';
 import { agoWords, withLocalTime } from '../lib/timeRange';
@@ -111,7 +111,7 @@ function Card({
   const [showRules, setShowRules] = useState(false);
 
   const revoke = () => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setError(blocked);
       return;

@@ -5,7 +5,7 @@
 // the post, never after it.
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
@@ -22,9 +22,20 @@ import {
   startHuntConsole,
   type AnalyticDetail,
 } from '../lib/api';
+import { DemoProvider } from '../lib/demo';
+import { NO_COPY, setDemoCopy } from '../lib/demoCopy';
 import { CHIP_LIVE, DEFINE_ANALYTIC } from '../lib/tooltips';
 import { ShellProvider } from '../shell/ShellContext';
-import { AnalyticDrawer, StatusDot, UNSEEN_RING, breachLine } from './AnalyticDrawer';
+import {
+  AnalyticDrawer,
+  DEMO_HUNT_WITH_THIS_NONE,
+  DEMO_HUNT_WITH_THIS_SAMPLE,
+  HUNT_WITH_THIS_CONFIRM,
+  HUNT_WITH_THIS_EFFECT,
+  StatusDot,
+  UNSEEN_RING,
+  breachLine,
+} from './AnalyticDrawer';
 
 const HOUR = 3_600_000;
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
@@ -837,5 +848,54 @@ describe('StatusDot: the ring of a run that saw nothing', () => {
   it('NEGATIVE CONTROL: a live analytic whose run saw data keeps its filled green dot', () => {
     expect(ring(true)).toMatch(/background/);
     expect(ring(true)).not.toContain(UNSEEN_RING);
+  });
+});
+
+// The confirm said "The hunt starts at once" in both forms of the demo, and the
+// demo starts no hunt (final check of the demo, m2).
+describe('Hunt with this in the demo', () => {
+  const show = (demo: boolean, copies: boolean) => {
+    setDemoCopy(copies ? { mode: 'open', copy: 'none', endsAt: null } : NO_COPY);
+    render(
+      <MemoryRouter>
+        <DemoProvider demo={demo}>
+          <ShellProvider>
+            <AnalyticDrawer analyticId={DETAIL.id} onClose={() => {}} />
+          </ShellProvider>
+        </DemoProvider>
+      </MemoryRouter>,
+    );
+  };
+  afterEach(() => setDemoCopy(NO_COPY));
+
+  it('opens a sample hunt in the demo with no copies, and says so first', async () => {
+    show(true, false);
+    const button = await screen.findByRole('button', { name: 'Hunt with this' });
+    expect(button).toHaveAttribute('title', DEMO_HUNT_WITH_THIS_SAMPLE);
+    fireEvent.click(button);
+    const confirm = await screen.findByTestId('analytic-hunt-confirm');
+    expect(confirm).toHaveTextContent('The demo starts no new hunt. This button opens a sample hunt.');
+    expect(confirm).not.toHaveTextContent('at once');
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Open a sample' }));
+    await waitFor(() => expect(startHuntConsole).toHaveBeenCalledTimes(1));
+  });
+
+  it('says that there is no sample hunt in the demo with copies, and sends nothing', async () => {
+    show(true, true);
+    const button = await screen.findByRole('button', { name: 'Hunt with this' });
+    expect(button).toHaveAttribute('title', DEMO_HUNT_WITH_THIS_NONE);
+    fireEvent.click(button);
+    expect(await screen.findByTestId('demo-refusal')).toHaveTextContent(DEMO_HUNT_WITH_THIS_NONE);
+    expect(screen.queryByTestId('analytic-hunt-confirm')).toBeNull();
+    expect(startHuntConsole).not.toHaveBeenCalled();
+  });
+
+  it('NEGATIVE CONTROL: a real deployment keeps its words', async () => {
+    show(false, false);
+    const button = await screen.findByRole('button', { name: 'Hunt with this' });
+    expect(button).toHaveAttribute('title', HUNT_WITH_THIS_EFFECT);
+    fireEvent.click(button);
+    expect(await screen.findByTestId('analytic-hunt-confirm')).toHaveTextContent(HUNT_WITH_THIS_CONFIRM);
+    expect(screen.getByRole('button', { name: 'Start the hunt' })).toBeEnabled();
   });
 });

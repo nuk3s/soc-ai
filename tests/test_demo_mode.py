@@ -925,6 +925,22 @@ def test_demo_investigation_chat_is_private_to_each_visitor(monkeypatch, tmp_pat
         assert detail.json()["seedChat"] == []
 
 
+def test_the_demo_page_reads_a_documentation_address_as_external(monkeypatch, tmp_path):
+    """The page sets the rule of the sample data from the demo flag.
+
+    tests/test_finding_pair.py holds the page of a deployment, which keeps "lateral".
+    """
+    fixture = json.loads(json.dumps(CHAT_FIXTURE))
+    fixture["investigations"][0]["src_ip"] = "10.20.10.24"
+    path = tmp_path / "fixtures.json"
+    path.write_text(json.dumps(fixture))
+    monkeypatch.setattr("soc_ai.demo.fixtures.DEFAULT_FIXTURES", path)
+    with _app_client(_demo_app_settings()) as client:
+        body = client.get(f"/api/v1/investigations/{_CHAT_INV_ID}").json()
+    assert body["graphScope"] == "outbound"
+    assert body["nodes"][0]["sub"] == "source · internal"
+
+
 # The hunt-about chat path is STRUCTURALLY DIFFERENT from the investigation one:
 # its turn is stored on a HuntEvent.payload dict (finish_chat_assistant mutates
 # the payload) rather than a ChatMessage row, so the short-circuit's persistence
@@ -1266,8 +1282,8 @@ def test_no_demo_investigation_shows_an_unknown_severity_while_its_alert_holds_o
                 wrong[record["id"]] = (shown, label)
     assert wrong == {}
     assert checked >= 20
-    # The one recorded failure: its record holds no alert context at all.
-    assert no_context == ["01DEMOFA11BACKSYNTHERR0000"]
+    # Each record holds the context of its alert, the one that failed in the synthesizer too.
+    assert no_context == []
 
 
 def _alert_context(record: dict[str, Any]) -> dict[str, Any] | None:
@@ -1298,8 +1314,8 @@ def test_each_demo_alert_context_holds_a_severity_label():
         elif alert["severity_label"] not in named:
             unnamed[key] = alert["severity_label"]
     assert unnamed == {}
-    # The one recorded failure: its record holds no alert context at all.
-    assert no_context == ["01DEMOFA11BACKSYNTHERR0000"]
+    # Each record holds the context of its alert, the one that failed in the synthesizer too.
+    assert no_context == []
 
     documents = {a["_id"]: a["_source"]["event"]["severity_label"] for a in doc["alerts"]}
     assert len(doc["replays"]) == 3

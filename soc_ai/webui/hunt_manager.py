@@ -18,6 +18,8 @@ from soc_ai.agent.context import HuntSubject, InvestigationContext
 from soc_ai.agent.prompts import FocusOrigin
 from soc_ai.api.deps import ctx_from_state
 from soc_ai.api.runner import CancelToken, run_recorded
+from soc_ai.demo.guard import interactive
+from soc_ai.demo.replay import replay_recorded_run
 from soc_ai.store import investigations as inv_svc
 
 _LOGGER = logging.getLogger(__name__)
@@ -113,22 +115,40 @@ class HuntManager:
         # (soc_ai.agent.budget).
         ctx.requested_run_class = "deep" if deep else "standard"
         token = CancelToken()
-        gen = run_recorded(
-            state,
-            ctx=ctx,
-            alert_id=alert_id,
-            started_by=started_by,
-            cancel_token=token,
-            rule_name=rule_name,
-            focus_hint=focus_hint,
-            deep=deep,
-            kind=kind,
-            hunt_id=hunt_id,
-            finding_ordinal=finding_ordinal,
-            allow_so_writes=allow_so_writes,
-            focus_origin=focus_origin,
-            is_synth_eval=is_synth_eval,
-            subject=subject,
+        # The interactive demo names the alert to its scripted model here, because each
+        # start of an investigation comes through this method. An alert with a recording
+        # replays it.
+        recording: dict[str, Any] | None = None
+        if interactive(getattr(state, "settings", None)):
+            from soc_ai.demo import model as demo_model  # noqa: PLC0415 - the demo only
+
+            recording = demo_model.begin(state, alert_id)
+        gen = (
+            replay_recorded_run(
+                state,
+                alert_id=alert_id,
+                started_by=started_by,
+                replay=recording,
+                cancel_token=token,
+            )
+            if recording is not None
+            else run_recorded(
+                state,
+                ctx=ctx,
+                alert_id=alert_id,
+                started_by=started_by,
+                cancel_token=token,
+                rule_name=rule_name,
+                focus_hint=focus_hint,
+                deep=deep,
+                kind=kind,
+                hunt_id=hunt_id,
+                finding_ordinal=finding_ordinal,
+                allow_so_writes=allow_so_writes,
+                focus_origin=focus_origin,
+                is_synth_eval=is_synth_eval,
+                subject=subject,
+            )
         )
 
         # Consume until the first event — must be "investigation_created".

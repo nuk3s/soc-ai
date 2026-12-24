@@ -65,12 +65,23 @@ ROADMAP.md
 TODO.md
 
 # ── Scripts not needed inside the image ───────────────────────────────────────
-# Exception: the demo container's bundled mock ES (started by
+# Exception 1: the fake grids of the demo container (started by
 # docker/demo-entrypoint.sh). NOTHING else from scripts/ may ship —
 # scripts/build-public-mirror.sh in particular must never leave the dev tree.
 scripts/
 !scripts/demo/mock_es.py
 !scripts/demo/demo_dataset.py
+!scripts/demo/demo_grid.py
+# Exception 2: the files that write the history file of the demo. Only the
+# history stage of the Dockerfile copies them, and none of them ships.
+# tests/test_image_layout.py holds both lists.
+!scripts/demo/build_history.py
+!scripts/demo/history_file.py
+!scripts/demo/story.py
+!scripts/demo/frames.py
+!scripts/encoded_leaks.py
+!scripts/testbed/seed_history.py
+!scripts/scale/estate.py
 
 # ── Test suite ────────────────────────────────────────────────────────────────
 tests/

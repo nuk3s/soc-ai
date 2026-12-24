@@ -8,7 +8,7 @@ that's exactly what blinded a hunt to ``zeek.ssh``. A terms aggregation over
 here too, with ZERO code changes. ``event.category`` is rolled up alongside so the
 agent can see network-vs-host-vs-process-vs-authentication data at a glance.
 
-Cheap (one ``size=0`` metadata query), TTL-cached per index pattern, and rendered
+Cheap (one ``size=0`` metadata query), TTL-cached per client and index pattern, and rendered
 into an ambient prompt block so every OQL-running agent starts knowing the terrain.
 
 **Live telemetry and imports are counted apart.** A grid holds what its sensors
@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import time
+import weakref
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -39,8 +40,8 @@ from soc_ai.tools._synth_scope import synth_scope_must_not
 
 _LOGGER = logging.getLogger(__name__)
 
-# Datasets/fields don't change minute-to-minute; cache the inventory per index
-# pattern so we don't re-aggregate on every hunt/investigation/chat turn.
+# Datasets/fields don't change minute-to-minute; cache the inventory per client
+# and index pattern so we don't re-aggregate on every hunt/investigation/chat turn.
 _TTL_SECONDS = 300.0
 _MAX_DATASETS = 120  # generous cap — a busy grid has dozens of datasets, not hundreds
 
@@ -119,8 +120,12 @@ class GridInventory:
         return tuple(d.dataset for d in self.datasets if d.live_count)
 
 
-# (index, window) -> (monotonic_deadline, inventory)
-_CACHE: dict[tuple[str, int], tuple[float, GridInventory]] = {}
+# client -> (index, window) -> (monotonic_deadline, inventory). Two clients can
+# read two grids under one index pattern, so each client has its own entries.
+# They go away with their client.
+_CACHE: weakref.WeakKeyDictionary[Any, dict[tuple[str, int], tuple[float, GridInventory]]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def _clear_cache() -> None:
@@ -153,7 +158,12 @@ async def discover_datasets(
     index = settings.events_index_pattern
     key = (index, window_minutes)
     now = time.monotonic()
-    cached = _CACHE.get(key)
+    try:
+        held = _CACHE.setdefault(elastic, {})
+    except TypeError:
+        # A client that takes no weak reference. The read then keeps nothing.
+        held = {}
+    cached = held.get(key)
     if cached is not None and now < cached[0]:
         return cached[1]
 
@@ -299,7 +309,7 @@ async def discover_datasets(
         live_events=live_events,
         imported_events=max(0, result.total - live_events),
     )
-    _CACHE[key] = (now + ttl_seconds, inv)
+    held[key] = (now + ttl_seconds, inv)
     return inv
 
 

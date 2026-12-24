@@ -2,9 +2,13 @@ import { ExternalLink } from 'lucide-react';
 import { useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from '../components/ui/Button';
+import { useDemoCopy } from '../lib/demoCopy';
 import { useModalSurface } from '../lib/useModalSurface';
 import { MAIN_CONTENT_ID } from '../shell/AppShell';
 import { INTRO_CARD_LINK, INTRO_CARD_TEXT } from './content';
+
+/** The page can show the card before it knows which demo this is. */
+const DEMO_SENTENCE = { closed: 'demo', open: 'demoCopies', unknown: 'demoSample' } as const;
 
 interface Props {
   /** The demo adds one sentence, and its button opens the example attack. */
@@ -39,6 +43,7 @@ interface Props {
  *   chunk (src/lib/entryBudget.ts).
  */
 export function IntroCard({ demo, onExample, onClose, returnFocus = null }: Props) {
+  const { mode } = useDemoCopy();
   const cardRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef<HTMLElement | null>(returnFocus ?? document.getElementById(MAIN_CONTENT_ID));
   const pressedDim = useRef(false);
@@ -99,7 +104,7 @@ export function IntroCard({ demo, onExample, onClose, returnFocus = null }: Prop
             </a>
             {after}
           </p>
-          {demo && <p data-testid="intro-card-demo">{INTRO_CARD_TEXT.demo}</p>}
+          {demo && <p data-testid="intro-card-demo">{INTRO_CARD_TEXT[DEMO_SENTENCE[mode]]}</p>}
         </div>
         <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
           <Button size="md" variant="primary" onClick={demo ? onExample : onClose}>

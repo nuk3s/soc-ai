@@ -62,7 +62,7 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:  # allow ``python scripts/demo/build_fixtures.py``
     sys.path.insert(0, str(REPO))
 
-from scripts.demo.frames import placeholder_frames  # noqa: E402
+from scripts.demo.frames import flow_problems, placeholder_frames  # noqa: E402
 from scripts.encoded_leaks import parse_patterns, scan_text  # noqa: E402
 
 _MIRROR = REPO / "scripts" / "build-public-mirror.sh"
@@ -130,14 +130,14 @@ def locate_pattern_hits(fixtures: dict[str, Any]) -> list[str]:
 
 
 def _gate_or_exit(fixtures: dict[str, Any], blob: str, known_values: tuple[str, ...]) -> None:
-    """Run both leak arms; exit non-zero (naming the offending record) on any hit.
+    """Run both leak arms and the community id rule; exit non-zero on any hit.
 
     The residue arm scans the RAW string values (``residue_scan`` — JSON escaping
     is an artifact, not content); the mirror-pattern arm scans the serialized
     ``blob``, exactly what CI greps. Covers every fixtures section (investigations,
     hunts, backtests, alerts, replays, chats)."""
     residue = residue_scan(fixtures, known_values=known_values)
-    hits = scan_for_leaks(blob)
+    hits = scan_for_leaks(blob) + flow_problems(fixtures)
     if residue or hits:
         where = locate_pattern_hits(fixtures) if hits else []
         detail = f" — pattern hits in: {'; '.join(where)}" if where else ""
@@ -559,7 +559,8 @@ def build(
 
     # sanitize() reads text, so the captured frame of an alert still holds the
     # real addresses in base64. A frame that cannot be rewritten is removed.
-    # The same call replaces the VLAN numbers of the frames and of the fields.
+    # The same call replaces the VLAN numbers of the frames and of the fields, and it
+    # calculates each community id again from the replaced addresses.
     fixtures = json.loads(
         placeholder_frames(
             json.dumps(fixtures, ensure_ascii=False),

@@ -21,11 +21,9 @@ Runs only under ``-m browser``.
 from __future__ import annotations
 
 import json
-import os
 import re
 import sqlite3
 import subprocess
-import time
 from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -34,14 +32,23 @@ from typing import Any
 import pytest
 from playwright.sync_api import Page, expect
 
-from tests.browser.conftest import PY, REPO, _healthy, _terminate
+from tests.browser.stack_servers import (
+    PY,
+    REPO,
+    running,
+    stack_port,
+    start,
+    start_app,
+    start_grid,
+    wait_until_ready,
+)
 
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 30000
-ES_PORT = int(os.environ.get("SMOKE_CARD_ES_PORT", "19422"))
-STUB_PORT = int(os.environ.get("SMOKE_CARD_STUB_PORT", "19424"))
-APP_PORT = int(os.environ.get("SMOKE_CARD_APP_PORT", "8933"))
+ES_PORT = stack_port("SMOKE_CARD_ES_PORT", 19422)
+STUB_PORT = stack_port("SMOKE_CARD_STUB_PORT", 19424)
+APP_PORT = stack_port("SMOKE_CARD_APP_PORT", 8933)
 STUB = Path(__file__).resolve().parent / "stub_gateway.py"
 ANSWER = "The card is in the chat. Press the card to make the change."
 # The answer under a card keeps the first sentence of the stub. The second
@@ -116,59 +123,26 @@ def card_stack() -> Iterator[dict[str, Any]]:
             env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(REPO), "HOME": str(work)},
         )
         hostile_id = seeded.stdout.strip().splitlines()[-1]
-        mock_proc = stub_proc = app_proc = None
+        env = {
+            "PATH": "/usr/bin:/bin",
+            "PYTHONPATH": str(REPO),
+            "HOME": str(work),
+            "SOC_AI_DATA_DIR": str(data),
+            "SO_HOST": "https://securityonion.demo.example.com",
+            "SO_USERNAME": "soc-ai@demo.example.com",
+            "SO_PASSWORD": "demo-password-unused",
+            "ES_HOSTS": f"http://127.0.0.1:{ES_PORT}",
+            "LITELLM_BASE_URL": f"http://127.0.0.1:{STUB_PORT}",
+        }
+        stub_env = {"PATH": "/usr/bin:/bin", "STUB_GATEWAY_LOG": str(stub_log)}
         app_log = work / "app.log"
-        try:
-            mock_proc = subprocess.Popen(
-                [PY, str(REPO / "scripts" / "demo" / "mock_es.py"), str(ES_PORT)],
-                cwd=str(REPO),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            stub_proc = subprocess.Popen(
-                [PY, str(STUB), str(STUB_PORT)],
-                cwd=str(work),
-                env={"PATH": "/usr/bin:/bin", "STUB_GATEWAY_LOG": str(stub_log)},
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            env = {
-                "PATH": "/usr/bin:/bin",
-                "PYTHONPATH": str(REPO),
-                "HOME": str(work),
-                "SOC_AI_DATA_DIR": str(data),
-                "SO_HOST": "https://securityonion.demo.example.com",
-                "SO_USERNAME": "soc-ai@demo.example.com",
-                "SO_PASSWORD": "demo-password-unused",
-                "ES_HOSTS": f"http://127.0.0.1:{ES_PORT}",
-                "LITELLM_BASE_URL": f"http://127.0.0.1:{STUB_PORT}",
-            }
-            with app_log.open("wb") as logf:
-                app_proc = subprocess.Popen(
-                    [
-                        PY,
-                        "-m",
-                        "uvicorn",
-                        "soc_ai.main:app",
-                        "--host",
-                        "127.0.0.1",
-                        "--port",
-                        str(APP_PORT),
-                    ],
-                    cwd=str(work),
-                    env=env,
-                    stdout=logf,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                )
+        with app_log.open("wb") as out, running(app_log) as servers:
+            servers.append(start_grid(ES_PORT, out))
+            stub = [PY, str(STUB), str(STUB_PORT)]
+            servers.append(start(stub, port=STUB_PORT, log=out, cwd=work, env=stub_env))
+            servers.append(start_app(APP_PORT, out, cwd=work, env=env))
             base_url = f"http://127.0.0.1:{APP_PORT}"
-            deadline = time.monotonic() + 45.0
-            while not _healthy(f"{base_url}/healthz"):
-                if app_proc.poll() is not None or time.monotonic() > deadline:
-                    raise RuntimeError(app_log.read_text(errors="replace"))
-                time.sleep(0.5)
+            wait_until_ready(f"{base_url}/healthz", servers, log=app_log, seconds=45)
             yield {
                 "base_url": base_url,
                 "manifest": manifest,
@@ -177,10 +151,6 @@ def card_stack() -> Iterator[dict[str, Any]]:
                 "stub_log": stub_log,
                 "app_log": app_log,
             }
-        finally:
-            _terminate(app_proc)
-            _terminate(stub_proc)
-            _terminate(mock_proc)
 
 
 def _login(page: Page, base: str, manifest: dict[str, Any]) -> None:

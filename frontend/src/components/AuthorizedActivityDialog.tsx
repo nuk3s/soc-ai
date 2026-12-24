@@ -19,7 +19,7 @@ import {
   targetWords,
 } from '../lib/authorizedActivity';
 import { seesAdminControls } from '../lib/adminRead';
-import { DEMO_ACTION_NOTE, DemoRefusal, demoBlocked, demoRefusal, useDemo } from '../lib/demo';
+import { DemoRefusal, demoBlocked, demoRefusal, isDemoSentence, useDemo } from '../lib/demo';
 import { plural } from '../lib/plural';
 import { DEFINE_AUTHORIZED_ACTIVITY } from '../lib/tooltips';
 import { useSession } from '../shell/Session';
@@ -190,7 +190,7 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
         if (!shown()) return;
         setSaveError(
           demoRefusal(err)
-            ? DEMO_ACTION_NOTE
+            ? demoBlocked(true)
             : err instanceof ApiError && err.reason === 'admin_required'
               ? 'Only an admin can record authorized activity.'
               : errorText(err, 'soc-ai could not save the record. Try again.'),
@@ -428,8 +428,8 @@ export function AuthorizedActivityDialog({ invId, open, onClose, onSaved, campai
                 Only an admin can record authorized activity.
               </div>
             )}
-            {saveError === DEMO_ACTION_NOTE && <DemoRefusal text={saveError} className="mb-3" />}
-            {saveError && saveError !== DEMO_ACTION_NOTE && (
+            {saveError && isDemoSentence(saveError) && <DemoRefusal text={saveError} className="mb-3" />}
+            {saveError && !isDemoSentence(saveError) && (
               <div
                 role="alert"
                 className="mb-3 rounded-control border px-3 py-2 text-meta text-danger"

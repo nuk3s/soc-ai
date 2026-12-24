@@ -13,6 +13,10 @@ Inputs:
   investigations soc-ai ran on a test grid, sanitized at capture, plus the
   replays, the two recorded hunts, the backtest and the canned chats.
 * ``scripts/demo/story.py``: the estate, the label map and the timeline.
+* ``scripts/demo/history_facts.json``: the baselines that soc-ai computed from the
+  history (``build_history.py --facts``), and the counts of the host page.
+
+* ``scripts/demo/corrections.py``: the recorded sentences that the sample data contradicts.
 
 The build gives every sanitized label a machine of the estate, in the text and
 in the captured frames (``scripts/demo/frames.py``). It places each
@@ -25,24 +29,28 @@ grid, and the host traffic the host page draws.
 Every timestamp is written against ``story.ANCHOR``. The app and the mock
 move the anchor to the seed instant at startup (``soc_ai/demo/fixtures.py``).
 
-The output passes two leak gates before it is written: the mirror patterns of
+The output passes three gates before it is written: the mirror patterns of
 ``scripts/build-public-mirror.sh``, on the text and on each decoded base64 or hex
 value (``scripts/encoded_leaks.py``), and the residue sweep of
 ``soc_ai.oracle.sanitize.unsafe_residue``, with the story's own synthetic
-addresses and names allowed. A hit writes nothing and exits non-zero.
+addresses and names allowed. The third one is the rule that each community id is the id
+of a flow of the data (``frames.flow_problems``). A hit writes nothing and exits non-zero.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import copy
 import hashlib
 import json
+import random
 import re
 import sys
 import tempfile
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -51,14 +59,24 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from scripts.demo import build_history as hist  # noqa: E402
+from scripts.demo import corrections  # noqa: E402
 from scripts.demo import story as st  # noqa: E402
 from scripts.demo.build_fixtures import (  # noqa: E402
     _raw_strings,
     leak_patterns,
     scan_for_leaks,
 )
-from scripts.demo.frames import story_frames  # noqa: E402
+from scripts.demo.frames import (  # noqa: E402
+    alert_frame,
+    flow_id,
+    flow_problems,
+    story_frames,
+    transport_of,
+)
+from scripts.encoded_leaks import parse_frame, question_name  # noqa: E402
 from soc_ai.demo.fixtures import FIXTURES_VERSION, SEEDED_TABLES, shift_tree  # noqa: E402
+from soc_ai.hunting.leads import MAX_DOCUMENT_IDS  # noqa: E402
 from soc_ai.so_client.fields import detection_kind_of_alert_payload  # noqa: E402
 
 RECORDED = REPO / "scripts" / "demo" / "recorded_runs.json"
@@ -79,14 +97,6 @@ def es_id(seed: str) -> str:
     digest = hashlib.sha256(f"demo-doc:{seed}".encode()).digest()
     alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
     return "".join(alphabet[b % 62] for b in digest[:20])
-
-
-def community_id(seed: str) -> str:
-    """A stable community id in the ``1:<base64>`` form Zeek and Suricata write."""
-    import base64
-
-    digest = hashlib.sha1(f"demo-flow:{seed}".encode()).digest()
-    return "1:" + base64.b64encode(digest).decode()
 
 
 def _parse(value: str) -> datetime:
@@ -198,7 +208,7 @@ INVESTIGATION_AGO: dict[str, float] = {
     "01DEMOP3XD42HDDHRAK52AD0PH": 29.0,  # ws-sales-02 downloads an executable
     "01DEMOPGZVMA2X3SZFE25S10GS": 19.0,  # ws-sales-04 Emotet check-in
     "01DEMOMN84EQQ566EMY50AFMFS": 13.5,  # jump01 PsExec to fs01
-    "01DEMO8GD7CWRX6QSRMFWGQX8S": 11.5,  # bkp01 upload to cloud storage
+    "01DEMO8GD7CWRX6QSRMFWGQX8S": 10.5,  # bkp01 upload to cloud storage
     "01DEMOJPTBNRKE8YPZR83GJQ1R": 7.5,  # ws-fin-02 certificate list download
     "01DEMOW495Q7GD3D8WTEJ934AY": 5.5,  # ws-mkt-01 IP lookup
     "01DEMOQ4AEYPXS2WFB1DGEAD7G": 4.5,  # scan01 probes web01
@@ -206,10 +216,12 @@ INVESTIGATION_AGO: dict[str, float] = {
     "01DEMOFA11BACKSYNTHERR0000": 1.75,  # ws-eng-05 Cobalt Strike, pipeline error
 }
 
+LONG_LABEL_ALERT = "8N6cTp8BwxVkvmc70vrZ"
+
 # Hours before the anchor of the alert behind each recorded replay.
 REPLAY_ALERT_AGO: dict[str, float] = {
     "9N6cTp8BwxVkvmc70vrs": 0.9,  # Quasar RAT on ws-eng-03
-    "8N6cTp8BwxVkvmc70vrZ": 0.6,  # .click lookup from ws-hr-01
+    LONG_LABEL_ALERT: 0.6,  # TXT lookup of a long random label from ws-hr-01
     "9F4kTp8BwxVkvmc70zZ9": 2.0,  # Cobalt Strike beacon from ws-eng-05
 }
 
@@ -233,12 +245,33 @@ def _alert_of(record: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+# The upload of bkp01, in its order: the logon, the start, the end after 9 hours, the alert,
+# and a second logon. The sensor is back at the start, and the alert comes after the end.
+UPLOAD_S = 9 * 3600
+UPLOAD_AT = ago(hours=21, minutes=40)
+UPLOAD_LOGONS = (UPLOAD_AT - timedelta(minutes=10), ago(hours=12))
+
+
+def _date_upload(run: dict[str, Any]) -> None:
+    """Give the session records in the context of the alert the start of the upload.
+
+    Zeek dates a connection by its start. The test grid gave each record the minute before
+    the alert, and a session of 9 hours cannot start there.
+    """
+    for event in run["events"]:
+        if event["kind"] == "enriched_alert_context":
+            for record in event["payload"]["community_id_events"]:
+                record["timestamp"] = st.es_time(UPLOAD_AT)
+
+
 def place_investigation(inv: dict[str, Any]) -> dict[str, Any]:
     target = ago(hours=INVESTIGATION_AGO[inv["id"]])
     delta = target - _parse(inv["created_at"])
     out: dict[str, Any] = shift_tree(inv, delta)
     out["created_at"] = iso(target)
     out["finished_at"] = iso(_parse(inv["finished_at"]) + delta)
+    if inv["id"] == NMI_INV:
+        _date_upload(out)
     alert = _alert_of(out)
     out["community_id"] = (alert or {}).get("network_community_id")
     out["started_by"] = _AUTO
@@ -277,7 +310,6 @@ def _flat_alert(
     dport: int,
     *,
     sport: int,
-    flow: str,
     severity: int = 3,
     dataset: str = "suricata.alert",
     **extra: Any,
@@ -290,7 +322,7 @@ def _flat_alert(
         "rule_uuid": None,
         "severity_label": {1: "low", 2: "medium", 3: "high"}.get(severity, "high"),
         "severity_score": severity,
-        "network_community_id": flow,
+        "network_community_id": flow_id(src, sport, dst, dport, transport_of(sport, dport)),
         "source_ip": src,
         "source_port": sport,
         "destination_ip": dst,
@@ -309,6 +341,59 @@ def _flat_alert(
     }
     base.update(extra)
     return base
+
+
+def _alert_context(
+    alert: dict[str, Any], community_events: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """The payload of the event that the prefetch writes, with no lookup result."""
+    return {
+        "alert": alert,
+        "community_id_events": community_events or [],
+        "host_events": [],
+        "user_events": [],
+        "process_events": [],
+        "file_events": [],
+        "pivot_summary": None,
+        "host_alert_profile": None,
+        "prefetch_gaps": [],
+        "typed_zeek": None,
+        "enrichments": {},
+    }
+
+
+def _flat_of(doc: dict[str, Any]) -> dict[str, Any]:
+    """The flat alert record of an alert document of the grid."""
+    source = doc["_source"]
+    return _flat_alert(
+        doc["_id"],
+        _parse(source["@timestamp"]),
+        source["rule"]["name"],
+        source["source"]["ip"],
+        source["destination"]["ip"],
+        source["destination"]["port"],
+        sport=source["source"]["port"],
+        severity=source["event"]["severity"],
+        dataset=source["event"]["dataset"],
+        network_community_id=source["network"]["community_id"],
+        rule_uuid=source["rule"].get("uuid"),
+        classtype=source["rule"].get("category"),
+    )
+
+
+def give_fallback_context(run: dict[str, Any], alerts: list[dict[str, Any]]) -> None:
+    """Give the investigation that failed in the synthesizer the context of its alert.
+
+    The prefetch runs before the synthesizer, so a real investigation holds this event.
+    Without it, the page asks whether an address is public. A documentation address is
+    not, and the outbound flow of this alert then read "lateral". The alert document
+    comes from a replay, so this step runs after ``alert_documents``.
+    """
+    alert = _flat_of(next(d for d in alerts if d["_id"] == run["alert_es_id"]))
+    run["events"].insert(1, {"kind": "enriched_alert_context", "payload": _alert_context(alert)})
+    for number, event in enumerate(run["events"], 1):
+        event["sequence"] = number
+    _flag_ends([run])
 
 
 def authored_run(
@@ -337,22 +422,7 @@ def authored_run(
         events.append({"kind": kind, "sequence": len(events) + 1, "payload": payload})
 
     add("session_start", {"alert_id": alert["id"], "pipeline": "synth_first"})
-    add(
-        "enriched_alert_context",
-        {
-            "alert": alert,
-            "community_id_events": community_events or [],
-            "host_events": [],
-            "user_events": [],
-            "process_events": [],
-            "file_events": [],
-            "pivot_summary": None,
-            "host_alert_profile": None,
-            "prefetch_gaps": [],
-            "typed_zeek": None,
-            "enrichments": {},
-        },
-    )
+    add("enriched_alert_context", _alert_context(alert, community_events))
     add("decision_template_match", {"matched": False, "template_id": None, "verdict": None})
     add("synth_round1_skipped", {"reason": "definitely_investigate"})
     add(
@@ -462,7 +532,6 @@ def authored_run(
 BEACON_INV = demo_id("beacon-ws-sales-04")
 BEACON_ALERT = es_id("beacon-ws-sales-04")
 BEACON_RULE = "ET HUNTING Periodic Outbound HTTPS Connection Possible Beacon"
-BEACON_FLOW = community_id("beacon-ws-sales-04")
 
 # The SMB transfer on the PsExec flow: soc-ai reads it as an admin push. The
 # PsExec alert on the same flow is a true positive.
@@ -477,6 +546,7 @@ FOLLOWUP_INV = demo_id("followup-bkp01")
 def authored_investigations(recorded: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     sales04, c2 = st.ip_of("ws-sales-04"), st.EMOTET_C2
+    beacon = BEACONS["emotet"]
     started = ago(hours=18, minutes=10)
     alert = _flat_alert(
         BEACON_ALERT,
@@ -486,7 +556,6 @@ def authored_investigations(recorded: dict[str, dict[str, Any]]) -> list[dict[st
         c2,
         443,
         sport=50644,
-        flow=BEACON_FLOW,
         severity=2,
         zeek_ssl_server_name="cdn-fronted-host.example.com",
         zeek_conn_duration=0.6,
@@ -500,10 +569,10 @@ def authored_investigations(recorded: dict[str, dict[str, Any]]) -> list[dict[st
             verdict="true_positive",
             confidence=0.86,
             summary=(
-                f"ws-sales-04 ({sales04}) connects to {c2}:443 every 300 seconds. The same "
-                "address is the Emotet command server of the alert one hour earlier on this "
-                "host. The cadence holds for 61 connections, each under 2 KB. This is the "
-                "Emotet beacon."
+                f"ws-sales-04 ({sales04}) connects to {c2}:443 every {beacon.period_s} "
+                "seconds. The same address is the Emotet command server of the alert two "
+                f"hours earlier on this host. The cadence holds for {beacon.count} "
+                "connections, each under 2 KB. This is the Emotet beacon."
             ),
             opening="The destination is the Emotet server of the earlier alert. I check the cadence.",
             steps=[
@@ -512,20 +581,21 @@ def authored_investigations(recorded: dict[str, dict[str, Any]]) -> list[dict[st
                     {"ip": sales04, "peer_ip": c2},
                     {
                         "observed": True,
-                        "total_events": 61,
+                        "total_events": beacon.count,
                         "distinct_days": 1,
                         "rarity": "first-seen",
-                        "summary": f"{sales04} and {c2}: 61 connections, first seen today.",
+                        "summary": f"{sales04} and {c2}: {beacon.count} connections, "
+                        "first seen today.",
                     },
                 ),
                 (
                     "t_beacon_profile",
                     {"src_ip": sales04, "dst_ip": c2},
                     {
-                        "connections": 61,
-                        "median_interval_s": 300,
-                        "jitter_ratio": 0.04,
-                        "median_bytes_out": 1480,
+                        "connections": beacon.count,
+                        "median_interval_s": beacon.period_s,
+                        "jitter_ratio": 0.0,
+                        "median_bytes_out": beacon.sent,
                         "verdict_hint": "periodic",
                     },
                 ),
@@ -543,12 +613,12 @@ def authored_investigations(recorded: dict[str, dict[str, Any]]) -> list[dict[st
                 ),
             ],
             evidence=[
-                f"61 connections from {sales04} to {c2} at a 300 s interval "
-                "(tool t_beacon_profile:median_interval_s=300)",
+                f"{beacon.count} connections from {sales04} to {c2} at a {beacon.period_s} s "
+                f"interval (tool t_beacon_profile:median_interval_s={beacon.period_s})",
                 f"{c2} is on the Feodo list as an Emotet C2 (tool t_enrich_ip:blocklist_hits)",
             ],
             citations=[
-                "tool t_beacon_profile:median_interval_s=300",
+                f"tool t_beacon_profile:median_interval_s={beacon.period_s}",
                 "tool t_enrich_ip:result.blocklist_hits=[feodo]",
                 "tool t_prevalence:rarity=first-seen",
             ],
@@ -559,7 +629,8 @@ def authored_investigations(recorded: dict[str, dict[str, Any]]) -> list[dict[st
                         "alert_id": BEACON_ALERT,
                         "case_title": "Emotet beacon from ws-sales-04",
                         "case_description": (
-                            f"ws-sales-04 beacons to the Emotet C2 {c2} every 300 seconds. "
+                            f"ws-sales-04 beacons to the Emotet C2 {c2} every "
+                            f"{beacon.period_s} seconds. "
                             "Isolate the host and reset the credentials of its user."
                         ),
                     },
@@ -569,7 +640,7 @@ def authored_investigations(recorded: dict[str, dict[str, Any]]) -> list[dict[st
         )
     )
 
-    # The SMB transfer. Same community id as the PsExec alert, minutes apart.
+    # The SMB transfer. It has the flow of the PsExec alert, minutes apart.
     bzar = recorded[BZAR_INV]
     bzar_alert = _alert_of(bzar) or {}
     jump, fs = st.ip_of("jump01"), st.ip_of("fs01")
@@ -583,7 +654,6 @@ def authored_investigations(recorded: dict[str, dict[str, Any]]) -> list[dict[st
         fs,
         445,
         sport=int(bzar_alert.get("source_port") or 50321),
-        flow=str(bzar_alert["network_community_id"]),
         severity=1,
         zeek_smb_name="PSEXESVC.exe",
         zeek_smb_action="SMB::FILE_WRITE",
@@ -653,11 +723,11 @@ def authored_investigations(recorded: dict[str, dict[str, Any]]) -> list[dict[st
         summary=(
             f"bkp01 ({bkp}) uploaded 4.2 GB to {st.R2_STORAGE} over 9 hours. The backup job "
             "of bkp01 writes to a different provider on a nightly schedule, and this upload "
-            f"ran outside it. {st.ADMIN_ACCOUNT} logged on to bkp01 over SSH 20 minutes before the "
-            "upload, and that account runs no backup job. Data left the network. Treat it as "
-            "exfiltration."
+            f"ran outside it. {st.ADMIN_ACCOUNT} logged on to bkp01 over SSH 10 minutes before "
+            "the upload started, and that account runs no backup job. Data left the network. "
+            "Treat it as exfiltration."
         ),
-        opening="The first run left two questions open. I read the backup job and the logons.",
+        opening="The first investigation left two questions open. I read the backup job and the logons.",
         steps=[
             (
                 "t_query_events_oql",
@@ -670,23 +740,25 @@ def authored_investigations(recorded: dict[str, dict[str, Any]]) -> list[dict[st
             (
                 "t_query_events_oql",
                 {
-                    "query": f"host.ip:{bkp} AND event.dataset:system.auth",
+                    "query": f"host.ip:{bkp} AND event.dataset:system.auth AND "
+                    f"user.name:{st.ADMIN_ACCOUNT}",
                     "time_range_minutes": 1440,
                 },
                 {
-                    "total": 3,
-                    "summary": f"{st.ADMIN_ACCOUNT} logged on to bkp01 over SSH 20 minutes "
-                    "before the upload",
+                    "total": 2,
+                    "summary": f"{st.ADMIN_ACCOUNT} logged on to bkp01 over SSH before the "
+                    "upload started, and again after it ended",
                 },
             ),
         ],
         evidence=[
             "The backup job of bkp01 writes to another provider at night (tool t_query_events_oql)",
-            f"{st.ADMIN_ACCOUNT} logged on to bkp01 before the upload (tool t_query_events_oql)",
+            f"{st.ADMIN_ACCOUNT} logged on to bkp01 10 minutes before the upload started "
+            "(tool t_query_events_oql)",
         ],
         citations=[
             "tool t_query_events_oql returned 1 hits",
-            "tool t_query_events_oql returned 3 hits",
+            f"tool t_query_events_oql:user.name={st.ADMIN_ACCOUNT}",
         ],
         actions=[
             {
@@ -695,8 +767,9 @@ def authored_investigations(recorded: dict[str, dict[str, Any]]) -> list[dict[st
                     "alert_id": nmi_alert.get("id"),
                     "case_title": "Upload of 4.2 GB from bkp01 to unknown cloud storage",
                     "case_description": (
-                        "bkp01 uploaded 4.2 GB to a bucket nobody owns, after a logon by "
-                        f"{st.ADMIN_ACCOUNT}. Join this case to the PsExec case."
+                        "bkp01 uploaded 4.2 GB to a bucket nobody owns. "
+                        f"{st.ADMIN_ACCOUNT} logged on 10 minutes before the upload started. "
+                        "Join this case to the PsExec case."
                     ),
                 },
                 "rationale": "Data left the network through an account the attacker holds.",
@@ -732,6 +805,16 @@ _DROPBOX_RUNS: tuple[tuple[str, float, str | None, float], ...] = (
 IPIFY_RULE = "ET INFO External IP Lookup Domain (ipify .org) in DNS Lookup"
 
 
+# What t_prevalence says of a pair of the ordinary traffic. It names no count, because the
+# history moves by whole weeks.
+COMMON_PAIR = {
+    "observed": True,
+    "is_novel": False,
+    "rarity": "common",
+    "summary": "The grid holds traffic of this pair on many days.",
+}
+
+
 def rule_decision_runs() -> list[dict[str, Any]]:
     """The three false positives of :data:`DROPBOX_RULE`, each with its hold."""
     out: list[dict[str, Any]] = []
@@ -747,7 +830,6 @@ def rule_decision_runs() -> list[dict[str, Any]]:
             st.CLOUD_SYNC,
             443,
             sport=51000 + n,
-            flow=community_id(f"dropbox-{name}"),
             severity=3,
             classtype="Potential Corporate Privacy Violation",
         )
@@ -777,28 +859,25 @@ def rule_decision_runs() -> list[dict[str, Any]]:
                 summary=(
                     f"{name} ({src}) synced files to the backup service at {st.CLOUD_SYNC}. "
                     "The client of the service runs on the workstations of the team, and the "
-                    "flow matches its normal schedule."
+                    "grid holds traffic of this pair on many days."
                 ),
-                opening=f"I check whether {name} syncs to this service every day.",
+                opening=f"I check whether {name} syncs to this service on other days.",
                 steps=[
                     (
-                        "t_query_events_oql",
-                        {
-                            "query": f"source.ip:{src} AND destination.ip:{st.CLOUD_SYNC}",
-                            "time_range_minutes": 10080,
-                        },
-                        {"total": 7, "summary": "one sync session each day of the week"},
+                        "t_prevalence",
+                        {"ip": src, "peer_ip": st.CLOUD_SYNC},
+                        COMMON_PAIR,
                     )
                 ],
                 evidence=[
-                    f"{name} syncs to {st.CLOUD_SYNC} each day (tool t_query_events_oql)",
+                    f"{name} syncs to {st.CLOUD_SYNC} on many days (tool t_prevalence)",
                 ],
-                citations=["tool t_query_events_oql returned 7 hits"],
+                citations=["tool t_prevalence:rarity=common"],
                 actions=[
                     {
                         "tool_name": "ack_alert",
                         "tool_args": {"alert_id": alert_id},
-                        "rationale": "A known backup client on its normal schedule.",
+                        "rationale": "A known backup client of the workstations.",
                     }
                 ],
                 extra_events=held,
@@ -807,9 +886,24 @@ def rule_decision_runs() -> list[dict[str, Any]]:
     return out
 
 
-def rule_decision_rows() -> list[dict[str, Any]]:
-    """One standing decision in force: the fold "Standing rule decisions" shows it."""
-    decided = ago(days=6)
+# The analyst decided on the IP lookup rule at this time.
+IPIFY_DECIDED = ago(days=6)
+
+
+def rule_decision_rows(alerts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One standing decision in force: the fold "Standing rule decisions" shows it.
+
+    The decision acknowledged each alert of the rule that was there, and soc-ai acknowledged
+    each later one under it. ``alert_documents`` sets the state on the same alerts.
+    """
+    decided = IPIFY_DECIDED
+    times = [
+        _parse(a["_source"]["@timestamp"])
+        for a in alerts
+        if a["_source"].get("rule", {}).get("name") == IPIFY_RULE
+        and a["_source"]["event"]["acknowledged"]
+    ]
+    before = sum(at < decided for at in times)
     return [
         {
             "id": 1,
@@ -820,13 +914,13 @@ def rule_decision_rows() -> list[dict[str, Any]]:
             "decided_by": st.ANALYSTS[0],
             "decided_at": iso(decided),
             "state": "done",
-            "alerts": 17,
+            "alerts": before,
             "failed": 0,
             "investigations": 1,
-            "acknowledged": 4,
+            "acknowledged": len(times) - before,
             "finished_at": iso(decided + timedelta(minutes=1)),
             "ends_at": iso(decided + timedelta(days=30)),
-            "detail": {"selected": 1, "held": 0, "cluster": 16, "already": 0},
+            "detail": {"selected": 1, "held": 0, "cluster": before - 1, "already": 0},
         }
     ]
 
@@ -835,8 +929,7 @@ def rule_decision_rows() -> list[dict[str, Any]]:
 # The mock grid: alert documents
 # ---------------------------------------------------------------------------
 
-# Severity label per rule, where the recorded alert carried none. The backtest
-# investigations read it too, because no alert document exists for them.
+# Severity label per rule, where the recorded alert carried none.
 _SEVERITY: dict[str, str] = {
     "ETPRO TROJAN Win32/Emotet CnC Activity (POST)": "high",
     "ET DROP urlhaus.abuse.ch malware distribution URL": "high",
@@ -888,6 +981,27 @@ def _name_signature_severity(node: Any) -> Any:
     return node
 
 
+def _flag_ends(records: list[dict[str, Any]]) -> None:
+    """State for each end of an authored alert whether it is internal.
+
+    The page reads that flag from the enrichment. With no flag it asks whether the address
+    is public, and a documentation address is not. An outbound flow of the story then read
+    "lateral". The entry holds no lookup result, because no lookup stands behind it.
+    """
+    for record in records:
+        for event in record.get("events") or []:
+            payload = event.get("payload") or {}
+            if event.get("kind") != "enriched_alert_context" or payload.get("enrichments"):
+                continue
+            alert = payload.get("alert") or {}
+            ends = [alert.get("source_ip"), alert.get("destination_ip")]
+            payload["enrichments"] = {
+                ip: {"indicator": ip, "indicator_type": "ip", "internal": ip in st.BY_IP}
+                for ip in ends
+                if ip
+            }
+
+
 def _as_grid_alert(source: dict[str, Any]) -> dict[str, Any]:
     """Return the document as the grid holds an alert of its dataset.
 
@@ -904,6 +1018,39 @@ def _as_grid_alert(source: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+# The times of the test grid inside a raw message. The demo moves ``@timestamp`` at its
+# start, and it cannot move a time inside a text. The record holds the time once.
+_MESSAGE_TIMES = ("timestamp", "ts", "capture_file")
+
+
+def _raw_message(text: str, **ends: Any) -> str:
+    """The raw message of a record, with the values of *ends* and with no time of its own."""
+    try:
+        raw = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(raw, dict):
+        return text
+    kept = {key: value for key, value in raw.items() if key not in _MESSAGE_TIMES}
+    return json.dumps({**kept, **ends}, separators=(",", ":"), ensure_ascii=False)
+
+
+def _repeat_message(text: str, src: str, sport: int, flow: str) -> str:
+    """The raw message of a repeat of an alert. *flow* is the community id of the repeat.
+
+    Each repeat took the message of the alert that soc-ai investigated, with the source
+    address, the source port and the captured frame of that alert.
+    """
+    raw = json.loads(text)
+    ends: dict[str, Any] = {"src_ip": src, "src_port": sport}
+    if packet := raw.get("packet"):
+        macs = {m.ip: mac for m in st.MACHINES if (mac := st.mac_of(m))}
+        frame = alert_frame(packet, src, sport, macs)
+        ends["packet"] = base64.b64encode(frame).decode()
+    number = int.from_bytes(hashlib.sha256(flow.encode()).digest()[:6], "big")
+    return _raw_message(text, **ends, community_id=flow, flow_id=number)
+
+
 def alert_doc(
     flat: dict[str, Any],
     *,
@@ -911,7 +1058,6 @@ def alert_doc(
     doc_id: str | None = None,
     src: str | None = None,
     sport: int | None = None,
-    flow: str | None = None,
     acked: bool = False,
     escalated: bool = False,
 ) -> dict[str, Any]:
@@ -920,6 +1066,15 @@ def alert_doc(
     dataset = str(flat.get("event_dataset") or "suricata.alert")
     when = at or _parse(str(flat["timestamp"]))
     label = flat.get("severity_label") or _SEVERITY.get(rule, "low")
+    source_ip, source_port = src or flat["source_ip"], sport or flat["source_port"]
+    dest_ip, dest_port = flat["destination_ip"], flat["destination_port"]
+    transport = transport_of(source_port, dest_port)
+    # The recorded alert of the investigation that failed holds no id.
+    known = flat.get("network_community_id") is not None
+    flow = flow_id(source_ip, source_port, dest_ip, dest_port, transport) if known else None
+    message = flat.get("message")
+    if message and flow and (src or sport):
+        message = _repeat_message(message, source_ip, source_port, flow)
     source: dict[str, Any] = {
         "@timestamp": st.es_time(when),
         "event": {
@@ -934,17 +1089,14 @@ def alert_doc(
         },
         "tags": ["alert"],
         "rule": {"name": rule, "uuid": flat.get("rule_uuid"), "category": flat.get("classtype")},
-        "source": {"ip": src or flat.get("source_ip"), "port": sport or flat.get("source_port")},
-        "destination": {"ip": flat.get("destination_ip"), "port": flat.get("destination_port")},
-        "network": {
-            "community_id": flow or flat.get("network_community_id"),
-            "transport": "udp" if flat.get("destination_port") in (53, 123) else "tcp",
-        },
+        "source": {"ip": source_ip, "port": source_port},
+        "destination": {"ip": dest_ip, "port": dest_port},
+        "network": {"community_id": flow, "transport": transport},
         "host": {"name": st.SENSOR},
         "observer": {"name": st.SENSOR},
     }
-    if flat.get("message"):
-        source["message"] = flat["message"]
+    if message:
+        source["message"] = _raw_message(message)
     return {
         "_index": f"logs-{dataset}-default",
         "_id": doc_id or str(flat["id"]),
@@ -985,7 +1137,13 @@ def alert_documents(
             continue
         if any(d["_id"] == flat["id"] for d in docs):
             continue  # the follow-up run shares its alert with the first run
-        docs.append(alert_doc(flat, escalated=str(flat["id"]) in escalated_alerts))
+        docs.append(
+            alert_doc(
+                flat,
+                acked=flat["rule_name"] == IPIFY_RULE,  # The standing decision covers it.
+                escalated=str(flat["id"]) in escalated_alerts,
+            )
+        )
     for replay in replays:
         flat = _alert_of(replay)
         if flat is not None:
@@ -1008,7 +1166,7 @@ def alert_documents(
                     doc_id=es_id(f"{inv_id}:{n}"),
                     src=st.ip_of(host),
                     sport=40000 + n * 37,
-                    flow=community_id(f"{inv_id}:{n}"),
+                    acked=flat["rule_name"] == IPIFY_RULE,
                 )
             )
     # The Quasar check-in repeats while it waits for a verdict.
@@ -1022,7 +1180,6 @@ def alert_documents(
                 at=_parse(str(flat["timestamp"])) - timedelta(minutes=12 * n),
                 doc_id=es_id(f"quasar:{n}"),
                 sport=51000 + n,
-                flow=community_id(f"quasar:{n}"),
             )
         )
     # Alerts the story names that no run investigated.
@@ -1037,7 +1194,6 @@ def alert_documents(
         dc01,
         88,
         sport=50290,
-        flow=community_id("kerberoast"),
         dataset="sigma.alert",
     )
     docs.append(alert_doc(kerberoast, acked=True, escalated=True))
@@ -1052,7 +1208,6 @@ def alert_documents(
         st.ip_of("app01"),
         445,
         sport=49882,
-        flow=community_id("bzar-ws-it-02"),
         dataset=NOTICE_DATASET,
     )
     docs.append(alert_doc(older))
@@ -1061,11 +1216,10 @@ def alert_documents(
         "2d6cTp8BwxVkvmc70vqR",
         ago(hours=16),
         "ET TOR Known Tor Exit Node Traffic group 1",
-        "185.220.101.182",
+        st.TOR_EXIT,
         st.ip_of("vpn01"),
         22,
         sport=41022,
-        flow=community_id("tor"),
         severity=1,
     )
     for n in range(4):
@@ -1081,11 +1235,10 @@ def alert_documents(
         "7N6cTp8BwxVkvmc70vrO",
         ago(hours=40),
         "ET HUNTING Possible Cobalt Strike Extra Whitespace HTTP Response",
-        "104.18.42.69",
+        st.WEB_FRONT,
         st.ip_of("ws-ops-01"),
         51200,
         sport=443,
-        flow=community_id("whitespace"),
         severity=1,
     )
     docs.append(alert_doc(whitespace, acked=True))
@@ -1101,6 +1254,87 @@ def smb_alert_document(smb_run: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # The mock grid: telemetry documents
 # ---------------------------------------------------------------------------
+
+
+def _lookup_fields(
+    name: str, qtype: str, rcode: str, *, addresses: tuple[str, ...] = (), answer: str = ""
+) -> dict[str, Any]:
+    """The fields of a DNS question and its answer, as Security Onion names them."""
+    dns: dict[str, Any] = {
+        "query": {"name": name, "type_name": qtype},
+        "response": {"code_name": rcode},
+    }
+    if addresses:
+        dns["resolved_ip"] = list(addresses)
+    if answer:
+        dns["answers"] = {"name": [answer]}
+    return {"dns": dns}
+
+
+# What the DNS server said to the question of an alert, by the type of the question. The
+# recorded investigations of the two rules show both answers.
+_ANSWER_OF = {1: ("A", "NOERROR", st.IP_ECHO), 16: ("TXT", "NXDOMAIN", ())}
+
+
+def lookup_documents(
+    alerts: list[dict[str, Any]], replays: list[dict[str, Any]], known: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The Zeek record of the DNS question behind each alert that shows the question.
+
+    The captured frame of an alert names the question. The replay of the lookup with the
+    long label names its question in the context. The other alerts of a DNS rule name
+    none, so the grid holds no record of them.
+    """
+    flows = {
+        d["_source"]["network"]["community_id"]
+        for d in known
+        if d["_source"]["event"]["dataset"] == "zeek.dns"
+    }
+
+    def record(alert: dict[str, Any], doc_id: str, fields: dict[str, Any]) -> dict[str, Any]:
+        source = alert["_source"]
+        return {
+            "_index": "logs-zeek.dns-default",
+            "_id": doc_id,
+            "_source": {
+                "@timestamp": source["@timestamp"],
+                "event": {"dataset": "zeek.dns", "module": "zeek", "category": "network"},
+                "source": source["source"],
+                "destination": source["destination"],
+                "network": {**source["network"], "protocol": "dns"},
+                "host": {"name": st.SENSOR},
+                "observer": {"name": st.SENSOR},
+                **fields,
+            },
+        }
+
+    out = []
+    for alert in alerts:
+        packet = json.loads(alert["_source"].get("message") or "{}").get("packet")
+        if not packet or alert["_source"]["network"]["community_id"] in flows:
+            continue
+        data = base64.b64decode(packet)
+        frame = parse_frame(data)
+        name = question_name(data, frame) if frame else None
+        assert name is not None
+        qtype, rcode, addresses = _ANSWER_OF[int.from_bytes(data[-4:-2], "big")]
+        fields = _lookup_fields(name, qtype, rcode, addresses=addresses)
+        out.append(record(alert, es_id(f"lookup:{alert['_id']}"), fields))
+    [replay] = [r for r in replays if r["alert_es_id"] == LONG_LABEL_ALERT]
+    [context] = [e["payload"] for e in replay["events"] if e["kind"] == "enriched_alert_context"]
+    [flat] = context["community_id_events"]
+    [answer] = [
+        found[0]
+        for e in replay["events"]
+        if e["kind"] == "tool_result"
+        and isinstance(result := e["payload"].get("result"), dict)
+        and (found := result.get("zeek.dns.answers"))
+    ]
+    [alert] = [a for a in alerts if a["_id"] == LONG_LABEL_ALERT]
+    fields = _lookup_fields(
+        flat["zeek_dns_query"], flat["zeek_dns_qtype"], flat["zeek_dns_rcode_name"], answer=answer
+    )
+    return [*out, record(alert, flat["id"], fields)]
 
 
 def _flat_to_doc(flat: dict[str, Any]) -> dict[str, Any]:
@@ -1129,12 +1363,19 @@ def _flat_to_doc(flat: dict[str, Any]) -> dict[str, Any]:
         source["user"] = {"name": flat["user_name"]}
     zeek: dict[str, Any] = {}
     for key, value in flat.items():
+        # A lookup takes the fields that a grid gives it (_lookup_fields).
+        if key.startswith("zeek_dns_") and dataset == "zeek.dns":
+            continue
         if key.startswith("zeek_") and value not in (None, [], ""):
             zeek[key[len("zeek_") :]] = value
     if zeek:
         source["zeek"] = zeek
+    if dataset == "zeek.dns":
+        source |= _lookup_fields(
+            flat["zeek_dns_query"], flat["zeek_dns_qtype"], flat["zeek_dns_rcode_name"]
+        )
     if flat.get("message"):
-        source["message"] = flat["message"]
+        source["message"] = _raw_message(flat["message"])
     return {"_index": f"logs-{dataset}-default", "_id": str(flat["id"]), "_source": source}
 
 
@@ -1207,13 +1448,21 @@ def windows_documents() -> list[dict[str, Any]]:
         )
     # Logons the host pages and the hunts name.
     logons = (
-        (st.ip_of("bkp01"), "bkp01", st.ADMIN_ACCOUNT, ago(hours=12, minutes=50), "system.auth"),
+        (
+            st.ip_of("bkp01"),
+            "bkp01",
+            st.ADMIN_ACCOUNT,
+            UPLOAD_LOGONS[0],
+            "system.auth",
+            "ws-it-02",
+        ),
         (
             st.ip_of("jump01"),
             "jump01",
             st.KERBEROAST_ACCOUNT,
             ago(hours=14, minutes=45),
             "windows.security",
+            "ws-it-02",
         ),
         (
             st.ip_of("fs01"),
@@ -1221,9 +1470,27 @@ def windows_documents() -> list[dict[str, Any]]:
             st.KERBEROAST_ACCOUNT,
             ago(hours=14, minutes=31),
             "windows.security",
+            "ws-it-02",
+        ),
+        # The logon that the hunt for svc-backup finds. The nightly backup makes the others.
+        (
+            st.ip_of("fs01"),
+            "fs01",
+            st.BACKUP_ACCOUNT,
+            ago(hours=5),
+            "windows.security",
+            "bkp01",
+        ),
+        (
+            st.ip_of("bkp01"),
+            "bkp01",
+            st.ADMIN_ACCOUNT,
+            UPLOAD_LOGONS[1],
+            "system.auth",
+            "ws-it-02",
         ),
     )
-    for n, (ip, host, user, when, dataset) in enumerate(logons):
+    for n, (ip, host, user, when, dataset, src) in enumerate(logons):
         out.append(
             {
                 "_index": f"logs-{dataset}-default",
@@ -1238,11 +1505,34 @@ def windows_documents() -> list[dict[str, Any]]:
                     },
                     "host": {"name": host, "ip": [ip]},
                     "user": {"name": user},
-                    "source": {"ip": st.ip_of("ws-it-02")},
+                    "source": {"ip": st.ip_of(src)},
                 },
             }
         )
     return out
+
+
+# The upload of bkp01, with the numbers that its recorded investigation states.
+_UPLOAD = {
+    "state": "SF",
+    "duration": float(UPLOAD_S),
+    "orig_bytes": 4_200_000_000,
+    "resp_bytes": 4_100_000,
+}
+
+
+# The rounds of a row of the slice, when a report states how often it occurred.
+_ROUNDS: dict[tuple[str, str], tuple[int, ...]] = {
+    # One session of 9 hours carried the upload.
+    ("zeek.conn", "bkp01"): (2,),
+    # story_documents writes these two.
+    ("zeek.dns", "prn-02"): (),
+    ("zeek.kerberos", "jump01"): (),
+    # No sign of PsExec and no SSH session of ws-it-02 on bkp01 comes before the first one.
+    ("zeek.smb_mapping", "jump01"): (0, 1),
+    ("zeek.dce_rpc", "jump01"): (0,),
+    ("zeek.ssh", "ws-it-02"): (0,),
+}
 
 
 def network_documents() -> list[dict[str, Any]]:
@@ -1255,13 +1545,13 @@ def network_documents() -> list[dict[str, Any]]:
     samples = (
         ("zeek.conn", "ws-mkt-01", "dc01", 53, {"conn": {"state": "SF", "duration": 0.01}}),
         ("zeek.conn", "ws-sales-04", st.EMOTET_C2, 443, {"conn": {"state": "SF", "duration": 0.6}}),
-        ("zeek.conn", "bkp01", st.R2_STORAGE, 443, {"conn": {"state": "SF", "duration": 32411.0}}),
+        ("zeek.conn", "bkp01", st.R2_STORAGE, 443, {"conn": _UPLOAD}),
         ("zeek.dns", "ws-hr-01", "dc02", 53, {"dns": {"query": f"intranet.{st.ORG_DOMAIN}"}}),
         ("zeek.dns", "prn-02", "dc01", 53, {"dns": {"query": "updates.example.com"}}),
         (
             "zeek.ssl",
             "ws-fin-02",
-            "151.101.65.67",
+            st.UPDATE_CDN,
             443,
             {"ssl": {"server_name": "ctldl.windowsupdate.com"}},
         ),
@@ -1281,17 +1571,23 @@ def network_documents() -> list[dict[str, Any]]:
     for n, (dataset, src, dst, port, zeek) in enumerate(samples):
         src_ip = st.ip_of(src) if src in st.BY_NAME else src
         dst_ip = st.ip_of(dst) if dst in st.BY_NAME else dst
-        for k in range(3):
+        for k in _ROUNDS.get((dataset, src), (0, 1, 2)):
+            when = UPLOAD_AT if zeek == {"conn": _UPLOAD} else ago(hours=1 + 7 * k + n)
+            if st.GAP_START <= when < st.GAP_END:
+                continue  # the sensor was down
+            # No port of a recorded alert: the same ends and ports are the same flow.
+            sport = 49200 + n * 11 + k
+            flow = flow_id(src_ip, sport, dst_ip, port, transport_of(sport, port))
             out.append(
                 {
                     "_index": f"logs-{dataset}-default",
                     "_id": es_id(f"net:{n}:{k}"),
                     "_source": {
-                        "@timestamp": st.es_time(ago(hours=1 + 7 * k + n)),
+                        "@timestamp": st.es_time(when),
                         "event": {"dataset": dataset, "module": "zeek", "category": "network"},
-                        "source": {"ip": src_ip, "port": 49152 + n * 11 + k},
+                        "source": {"ip": src_ip, "port": sport},
                         "destination": {"ip": dst_ip, "port": port},
-                        "network": {"community_id": community_id(f"net:{n}:{k}")},
+                        "network": {"community_id": flow},
                         "host": {"name": st.SENSOR},
                         "zeek": zeek,
                     },
@@ -1300,125 +1596,141 @@ def network_documents() -> list[dict[str, Any]]:
     return out
 
 
+# The update poll of the printer that the DNS hunt describes. It starts when the sensor is
+# back, so the hunt sees the hours after the gap.
+POLL_NAME, POLL_PERIOD_S = "updates.example.com", 300
+
+
+def story_documents() -> list[dict[str, Any]]:
+    """The records that a hunt or an observation of the story states."""
+    writer = hist.Writer(hist.START, hist.END, random.Random("story"))
+    prn, dc01 = st.ip_of("prn-02"), st.ip_of("dc01")
+    at = st.GAP_END.replace(tzinfo=UTC)
+    while at < hist.END:
+        writer.dns(at, prn, dc01, POLL_NAME, st.FIRMWARE_CDN)
+        at += timedelta(seconds=POLL_PERIOD_S)
+
+    def kerberos(when: datetime, src: str, user: str, service: str, **fields: Any) -> None:
+        writer.add(
+            when.replace(tzinfo=UTC),
+            "zeek.kerberos",
+            {
+                "source.ip": st.ip_of(src),
+                "destination.ip": dc01,
+                "destination.port": 88,
+                "zeek.kerberos.client": f"{user}/{hist.REALM}",
+                "zeek.kerberos.service": service,
+                **fields,
+            },
+        )
+
+    # The one ticket that the Sigma alert reports.
+    kerberos(
+        ago(hours=15, minutes=41, seconds=3),
+        "jump01",
+        st.KERBEROAST_ACCOUNT,
+        "MSSQLSvc/app01",
+        **{"zeek.kerberos.cipher": "rc4-hmac", "user.name": st.KERBEROAST_ACCOUNT},
+    )
+    # One wrong password of each of four people on the VPN.
+    for hours, name in (
+        (11.5, "ws-mkt-01"),
+        (10, "ws-hr-01"),
+        (8.5, "ws-eng-05"),
+        (6.5, "ws-fin-02"),
+    ):
+        kerberos(
+            ago(hours=hours),
+            "vpn01",
+            str(st.BY_NAME[name].owner),
+            f"krbtgt/{hist.REALM}",
+            **{"zeek.kerberos.error_msg": "KDC_ERR_PREAUTH_FAILED"},
+        )
+    # The session on ws-it-02 before its first logon to bkp01.
+    writer.flow(
+        (UPLOAD_LOGONS[0] - timedelta(minutes=6)).replace(tzinfo=UTC),
+        st.ip_of("vpn01"),
+        st.ip_of("ws-it-02"),
+        3389,
+        service="rdp",
+    )
+    return hist.finish(writer, "story")
+
+
 # ---------------------------------------------------------------------------
 # The mock grid: host traffic for the host page
 # ---------------------------------------------------------------------------
 
 
-def _peer(
-    ip: str, direction: str, port: int, per_day: int, *, since: datetime | None = None
-) -> dict[str, Any]:
-    out: dict[str, Any] = {"ip": ip, "direction": direction, "port": port, "per_day": per_day}
-    if since is not None:
-        out["since"] = st.es_time(since)
+def _peer(ip: str, direction: str, port: int, per_day: float) -> dict[str, Any]:
+    return {"ip": ip, "direction": direction, "port": port, "per_day": per_day}
+
+
+# The logons that the story adds, by host: (account, logons of the week).
+_STORY_USERS: dict[str, tuple[tuple[str, int], ...]] = {
+    "dc01": ((st.KERBEROAST_ACCOUNT, 2),),
+    "fs01": ((st.KERBEROAST_ACCOUNT, 1),),
+    "jump01": ((st.KERBEROAST_ACCOUNT, 1),),
+    "bkp01": ((st.ADMIN_ACCOUNT, len(UPLOAD_LOGONS)),),
+}
+
+
+def _story_peers(
+    documents: list[dict[str, Any]], ordinary: dict[str, set[tuple[str, str, int]]]
+) -> dict[str, list[dict[str, Any]]]:
+    """The connections of the story as peers of their two ends, counted from the records.
+
+    A peer has the times of its first and its last record, and the rate that gives the count of
+    the records in that span. So the host page and a search of the grid state one number. The
+    ordinary traffic keeps its own rate, so a pair that it holds gets no second peer. The
+    sensor gap splits a peer, because the page counts nothing inside the gap.
+    """
+    times: dict[tuple[str, str, int, bool], list[datetime]] = {}
+    for doc in documents:
+        source = doc["_source"]
+        if source["event"]["dataset"] == "zeek.conn":
+            at = _parse(source["@timestamp"])
+            src, dst, port = (
+                source["source"]["ip"],
+                source["destination"]["ip"],
+                source["destination"]["port"],
+            )
+            times.setdefault((src, dst, port, at < st.GAP_END), []).append(at)
+    out: dict[str, list[dict[str, Any]]] = {}
+    for (src, dst, port, _before), found in times.items():
+        first, until = min(found), max(found) + timedelta(seconds=1)
+        per_day = len(found) * timedelta(days=1) / (until - first)
+        for host, peer, way in ((src, dst, "out"), (dst, src, "in")):
+            if (peer, way, port) not in ordinary.get(host, set()):
+                span = {"since": st.es_time(first), "until": st.es_time(until)}
+                out.setdefault(host, []).append(_peer(peer, way, port, per_day) | span)
     return out
 
 
-def traffic() -> dict[str, Any]:
-    dc01, dc02, fs01, app01, web01 = (
-        st.ip_of(n) for n in ("dc01", "dc02", "fs01", "app01", "web01")
-    )
+def traffic(facts: dict[str, Any], documents: list[dict[str, Any]]) -> dict[str, Any]:
+    """The traffic model of the host page: the counts of the history, plus the story.
+
+    ``hours`` gives the connections of each hour of the day, for a weekday and for a day of
+    the weekend. ``pattern`` is the rough shape for a grid that does not read ``hours``. A
+    peer with ``since`` belongs to the story, so its rate holds in each hour of the day.
+    """
+    ordinary = {
+        ip: {(p["ip"], p["direction"], p["port"]) for p in found["peers"]}
+        for ip, found in facts["hosts"].items()
+    }
+    of_story = _story_peers(documents, ordinary)
     hosts: dict[str, Any] = {}
-    office_out = [
-        _peer(dc01, "out", 53, 820),
-        _peer(dc01, "out", 88, 140),
-        _peer(fs01, "out", 445, 310),
-        _peer(web01, "out", 443, 220),
-        _peer(app01, "out", 443, 90),
-        _peer("151.101.65.67", "out", 443, 380),
-        _peer(st.CLOUD_SYNC, "out", 443, 260),
-    ]
     for m in st.MACHINES:
-        if m.kind != "workstation":
+        found = facts["hosts"].get(m.ip)
+        if found is None:  # the new address: its records are in the documents
             continue
-        peers = [dict(p) for p in office_out]
-        if m.name == "ws-sales-04":
-            peers.append(_peer(st.EMOTET_C2, "out", 443, 288, since=ago(hours=20, minutes=10)))
-        if m.name == "ws-sales-02":
-            peers.append(_peer(st.DROPPER_HOST, "out", 80, 4, since=ago(hours=29, minutes=55)))
-        if m.name == "ws-eng-03":
-            peers.append(_peer(st.QUASAR_C2, "out", 4782, 96, since=ago(hours=1, minutes=10)))
-        if m.name == "ws-it-02":
-            peers.append(_peer(st.ip_of("jump01"), "out", 3389, 30))
-        hosts[m.ip] = {
-            "pattern": "office",
-            "peers": peers,
-            "agent": m.name,
-            "users": [[m.owner, 46]] if m.owner else [],
-        }
-    hosts[dc01] = {
-        "pattern": "server",
-        "peers": [
-            _peer(st.ip_of("ws-mkt-01"), "in", 53, 820),
-            _peer(st.ip_of("ws-sales-04"), "in", 53, 790),
-            _peer(st.ip_of("ws-fin-02"), "in", 53, 760),
-            _peer(st.ip_of("jump01"), "in", 88, 120),
-            _peer(st.ip_of("ws-it-02"), "in", 389, 210),
-            _peer(dc02, "out", 389, 400),
-        ],
-        "agent": "dc01",
-        "users": [[st.ADMIN_ACCOUNT, 31], [st.KERBEROAST_ACCOUNT, 12], [st.BACKUP_ACCOUNT, 7]],
-    }
-    hosts[fs01] = {
-        "pattern": "office",
-        "peers": [
-            _peer(st.ip_of("ws-fin-02"), "in", 445, 310),
-            _peer(st.ip_of("ws-sales-04"), "in", 445, 290),
-            _peer(st.ip_of("ws-mkt-01"), "in", 445, 270),
-            _peer(st.ip_of("jump01"), "in", 445, 40, since=ago(hours=14, minutes=40)),
-            _peer(st.ip_of("bkp01"), "in", 873, 24),
-            _peer(dc01, "out", 88, 160),
-        ],
-        "agent": "fs01",
-        "users": [[st.BACKUP_ACCOUNT, 28], [st.KERBEROAST_ACCOUNT, 3]],
-    }
-    hosts[st.ip_of("jump01")] = {
-        "pattern": "office",
-        "peers": [
-            _peer(st.ip_of("ws-it-02"), "in", 3389, 30),
-            _peer(dc01, "out", 88, 120),
-            _peer(fs01, "out", 445, 40, since=ago(hours=14, minutes=40)),
-            _peer(app01, "out", 3389, 6),
-        ],
-        "agent": "jump01",
-        "users": [[st.ADMIN_ACCOUNT, 19], [st.KERBEROAST_ACCOUNT, 4], ["l.nguyen", 6]],
-    }
-    hosts[st.ip_of("bkp01")] = {
-        "pattern": "server",
-        "peers": [
-            _peer(fs01, "out", 873, 24),
-            _peer(st.BACKUP_PROVIDER, "out", 443, 18),
-            _peer(
-                st.R2_STORAGE,
-                "out",
-                443,
-                3,
-                since=ago(hours=12, minutes=45),
-            ),
-            _peer(st.ip_of("ws-it-02"), "in", 22, 8),
-        ],
-        "agent": "bkp01",
-        "users": [[st.BACKUP_ACCOUNT, 42], [st.ADMIN_ACCOUNT, 2]],
-    }
-    hosts[web01] = {
-        "pattern": "office",
-        "peers": [
-            _peer(st.ip_of("ws-mkt-01"), "in", 443, 220),
-            _peer(st.ip_of("ws-sales-04"), "in", 443, 210),
-            _peer(st.ip_of("scan01"), "in", 443, 30),
-            _peer(dc01, "out", 53, 300),
-        ],
-        "agent": "web01",
-        "users": [["deploy", 9]],
-    }
-    hosts[st.ip_of("prn-02")] = {
-        "pattern": "office",
-        "peers": [
-            _peer(dc01, "out", 53, 288),
-            _peer(st.FIRMWARE_CDN, "out", 443, 2, since=ago(hours=31)),
-            _peer(st.ip_of("ws-fin-02"), "in", 9100, 22),
-        ],
-    }
+        name = m.name or ""
+        peers = [_peer(p["ip"], p["direction"], p["port"], p["per_day"]) for p in found["peers"]]
+        peers += of_story.get(m.ip, [])
+        hosts[m.ip] = {"pattern": m.pattern, "hours": found["hours"], "peers": peers}
+        if m.agent:
+            users = [*found["users"], *(list(row) for row in _STORY_USERS.get(name, ()))]
+            hosts[m.ip] |= {"agent": m.name, "users": users}
     return {
         "silent": [{"start": st.es_time(st.GAP_START), "end": st.es_time(st.GAP_END)}],
         "hosts": hosts,
@@ -1435,12 +1747,10 @@ def _mac(m: st.Machine) -> str | None:
 
 
 def _agent_id(m: st.Machine) -> str | None:
-    if not m.agent or m.name is None:
-        return None
-    return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{m.name}.{st.ORG_DOMAIN}"))
+    return st.agent_id_of(m)
 
 
-def _facts(m: st.Machine, observed: datetime) -> list[Any]:
+def _facts(m: st.Machine, observed: datetime, counts: dict[str, Any]) -> list[Any]:
     from soc_ai.dossier.types import STRENGTH_CONFIDENCE, Fact
 
     def fact(name: str, value: str, source: str, evidence: str, strength: str = "strong") -> Fact:
@@ -1479,13 +1789,19 @@ def _facts(m: st.Machine, observed: datetime) -> list[Any]:
         label = "hostlog" if m.agent else "dhcp"
         out.append(fact("mac", mac, source, f"{mac} (from {label})"))
     if m.services:
+        answered = {(proto, port): n for proto, port, n in counts.get("services", ())}
         out.append(
             Fact(
                 field="services_offered",
-                value=", ".join(f"{proto}/{port}" for proto, port, _ in m.services),
+                value=", ".join(f"{proto}/{port}" for proto, port in m.services),
                 value_json=[
-                    {"port": port, "proto": proto, "count": count, "service": None}
-                    for proto, port, count in m.services
+                    {
+                        "port": port,
+                        "proto": proto,
+                        "count": answered.get((proto, port), 0),
+                        "service": None,
+                    }
+                    for proto, port in m.services
                 ],
                 confidence=STRENGTH_CONFIDENCE["strong"],
                 strength="strong",
@@ -1510,7 +1826,8 @@ def _facts(m: st.Machine, observed: datetime) -> list[Any]:
 _ESTATE_TABLES = ("host_machine", "host_dossier", "host_dossier_field", "dossier_run")
 
 
-async def _build_estate(data_dir: Path) -> dict[str, list[dict[str, Any]]]:
+async def _build_estate(data_dir: Path, counts: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """The host tables, from the store. ``counts`` holds the ``hosts`` of the facts."""
     from soc_ai.config import Settings
     from soc_ai.dossier.types import DhcpLease
     from soc_ai.store import host_dossier as dossier_store
@@ -1539,6 +1856,7 @@ async def _build_estate(data_dir: Path) -> dict[str, list[dict[str, Any]]]:
     written = 0
     async with sm() as db:
         for m in st.MACHINES:
+            found = counts.get(m.ip) or {}
             last = now - timedelta(minutes=m.last_minutes)
             host = await dossier_store.upsert_host(
                 db,
@@ -1546,14 +1864,14 @@ async def _build_estate(data_dir: Path) -> dict[str, list[dict[str, Any]]]:
                 first_seen=now - timedelta(days=m.first_days),
                 last_seen=last,
                 last_observed_at=last,
-                event_count=m.events_per_day * 7,
+                event_count=found.get("events") or len(hist.newcomer_documents()),
                 last_built_at=built,
                 build_error=None,
                 now=built,
             )
             if m.dns_only:
                 dns_names[m.ip] = f"hv01.{st.ORG_DOMAIN}"
-            for fact in _facts(m, last):
+            for fact in _facts(m, last, found):
                 await dossier_store.upsert_inferred(db, host, fact, now=built)
                 written += 1
             agent_id, mac = _agent_id(m), _mac(m)
@@ -1566,7 +1884,7 @@ async def _build_estate(data_dir: Path) -> dict[str, list[dict[str, Any]]]:
                         macs=(mac,) if mac else (),
                         addresses=(m.ip,),
                         last_report=last,
-                        docs=m.events_per_day * 2,
+                        docs=found.get("agent_events", 0),
                     )
                 )
             if m.dhcp and mac:
@@ -1645,9 +1963,9 @@ def _clamp(value: Any) -> Any:
     return value
 
 
-def estate_tables() -> dict[str, list[dict[str, Any]]]:
+def estate_tables(facts: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     with tempfile.TemporaryDirectory(prefix="soc-ai-story-") as tmp:
-        raw = asyncio.run(_build_estate(Path(tmp)))
+        raw = asyncio.run(_build_estate(Path(tmp), facts["hosts"]))
     tables = {name: [_clamp(row) for row in rows] for name, rows in raw.items()}
     _shape_estate(tables)
     return tables
@@ -1691,176 +2009,36 @@ def _shape_estate(tables: dict[str, list[dict[str, Any]]]) -> None:
 # Profiles: what is normal for each host
 # ---------------------------------------------------------------------------
 
-_HOUR_SHAPE = {
-    "office": [1, 0, 0, 0, 0, 1, 3, 7, 11, 12, 12, 11, 9, 11, 12, 12, 11, 9, 5, 3, 2, 2, 1, 1],
-    "server": [9, 14, 14, 9, 5, 5, 6, 7, 8, 9, 9, 9, 9, 9, 9, 9, 9, 8, 8, 7, 7, 6, 6, 6],
-    "always": [6] * 24,
-}
-
-
-def _hourly_series(m: st.Machine, traffic_hosts: dict[str, Any]) -> dict[str, Any]:
-    """Seven days of connections per hour, ending at the anchor. The gap hours hold null."""
-    per_day = sum(int(p["per_day"]) for p in traffic_hosts.get(m.ip, {}).get("peers", [])) or max(
-        40, m.events_per_day // 20
-    )
-    shape = _HOUR_SHAPE[m.pattern]
-    total = sum(shape)
-    start = (st.ANCHOR - timedelta(days=7)).replace(minute=0, second=0, microsecond=0)
-    counts: list[int | None] = []
-    for n in range(7 * 24):
-        at = start + timedelta(hours=n)
-        if st.GAP_START <= at < st.GAP_END:
-            counts.append(None)
-            continue
-        scale = 0.25 if (m.pattern == "office" and at.weekday() >= 5) else 1.0
-        counts.append(round(per_day * shape[at.hour] / total * scale))
-    return {"start": at_iso(start), "counts": counts}
-
 
 def at_iso(dt: datetime) -> str:
     return dt.replace(microsecond=0).isoformat() + "+00:00"
 
 
-def _cells(series: list[int | None], pattern: str) -> dict[str, Any]:
-    vals = [v for v in series if v is not None]
-    base = sorted(vals)[len(vals) // 2] if vals else 0
-    work = max(base, 1)
-    off = max(round(work * (0.15 if pattern == "office" else 0.8)), 0)
-    weekend = max(round(work * (0.2 if pattern == "office" else 0.9)), 0)
-    return {
-        "work": {
-            "median": float(work),
-            "dispersion": round(work * 0.22, 2),
-            "support_days": 30,
-            "samples": 470,
-        },
-        "off": {
-            "median": float(off),
-            "dispersion": round(max(off, 1) * 0.4, 2),
-            "support_days": 30,
-            "samples": 190,
-        },
-        "weekend": {
-            "median": float(weekend),
-            "dispersion": round(max(weekend, 1) * 0.3, 2),
-            "support_days": 8,
-            "samples": 192,
-        },
-    }
-
-
-def profile_rows(
-    estate: dict[str, list[dict[str, Any]]], traffic_hosts: dict[str, Any]
-) -> list[dict[str, Any]]:
-    fingerprints = {row["ip"]: row.get("identity_fingerprint") for row in estate["host_dossier"]}
+def profile_rows(facts: dict[str, Any]) -> list[dict[str, Any]]:
+    """The baselines that soc-ai computed from the history, as store rows."""
     built = iso(ago(minutes=50))
-    rows: list[dict[str, Any]] = []
-    next_id = 1
+    return [{"id": n, **row, "built_at": built} for n, row in enumerate(facts["profiles"], 1)]
 
-    def add(m: st.Machine, dimension: str, shape: str, vector: Any, **kw: Any) -> None:
-        nonlocal next_id
-        new = m.first_days < 7
-        row = {
-            "id": next_id,
-            "entity_kind": "host",
-            "entity_key": m.ip,
-            "dimension": dimension,
-            "shape": shape,
-            "vector_json": vector,
-            "coverage": "learning" if new else "measured",
-            "coverage_reason": None,
-            "support_days": int(min(m.first_days, 30)),
-            "role": m.declared.get("role") or m.role,
-            "role_confidence": 0.9 if (m.role and m.role_strength == "strong") else 0.5,
-            "identity_fingerprint": fingerprints.get(m.ip),
-            "window_days": 30,
-            "first_seen": iso(ago(days=min(m.first_days, 30))),
-            "last_seen": iso(ago(minutes=m.last_minutes)),
-            "built_at": built,
-            "shape_version": 2,
-        }
-        row.update(kw)
-        rows.append(row)
-        next_id += 1
 
-    for m in st.MACHINES:
-        peers = traffic_hosts.get(m.ip, {}).get("peers", [])
-        seen = iso(ago(days=min(m.first_days, 30)))
-        recent = iso(ago(minutes=m.last_minutes))
+def weekly_profile_ids(rows: list[dict[str, Any]]) -> list[int]:
+    """The rows that move with the history, by whole weeks (soc_ai/demo/fixtures.py).
 
-        def member(
-            count: int, since: str | None = None, seen: str = seen, recent: str = recent
-        ) -> dict[str, Any]:
-            return {"count": count, "first_seen": since or seen, "last_seen": recent}
+    The new address is not in the history. Its records and its rows move by the exact
+    time of the start.
+    """
+    new = {m.ip for m in st.MACHINES if m.first_days < hist.DAYS}
+    return [row["id"] for row in rows if row["entity_key"] not in new]
 
-        # The story's new destinations are not in the baseline: the profile
-        # holds what was normal before them.
-        old_peers = [p for p in peers if "since" not in p]
-        add(
-            m,
-            "peers_out",
-            "categorical",
-            {p["ip"]: member(int(p["per_day"]) * 30) for p in old_peers if p["direction"] == "out"},
-        )
-        consumed: dict[str, Any] = {}
-        for p in old_peers:
-            if p["direction"] != "out":
-                continue
-            key = str(p["port"])
-            consumed.setdefault(key, {**member(0), "peers": 0, "days": 30, "transport": "tcp"})
-            consumed[key]["count"] += int(p["per_day"]) * 30
-            consumed[key]["peers"] += 1
-        add(m, "consumed_ports", "categorical", consumed)
-        served = {
-            str(port): {**member(count * 30), "peers": 6, "days": 30, "transport": proto}
-            for proto, port, count in m.services
-        }
-        add(m, "served_ports", "categorical", served)
-        dns = {f"intranet.{st.ORG_DOMAIN}": member(900), "ctldl.windowsupdate.com": member(60)}
-        if m.kind == "iot":
-            dns = {"updates.example.com": member(8_640)}
-        add(m, "dns_names", "categorical", dns)
-        series = _hourly_series(m, traffic_hosts)
-        hours = {
-            str(h): {"count": int(c * 30)} for h, c in enumerate(_HOUR_SHAPE[m.pattern]) if c > 0
-        }
-        add(m, "active_hours", "active_hours", hours)
-        add(
-            m,
-            "connection_rate",
-            "numeric",
-            {**_cells(series["counts"], m.pattern), "hourly": series},
-        )
-        if m.agent and m.os_family == "windows":
-            procs = {
-                "explorer.exe": member(900),
-                "msedge.exe": member(2_400),
-                "svchost.exe": member(30_000),
-            }
-            if m.kind == "server":
-                procs = {"svchost.exe": member(40_000), "wmiprvse.exe": member(1_200)}
-            add(m, "process_names", "categorical", procs)
-            users = [m.owner] if m.owner else [st.ADMIN_ACCOUNT, st.BACKUP_ACCOUNT]
-            add(m, "logon_users", "categorical", {u: member(140) for u in users if u})
-        elif m.agent:
-            add(m, "process_names", "categorical", {"sshd": member(600), "cron": member(720)})
-            add(
-                m,
-                "logon_users",
-                "categorical",
-                {"deploy": member(40), st.BACKUP_ACCOUNT: member(60)},
-            )
-        else:
-            for dim in ("process_names", "logon_users"):
-                add(
-                    m,
-                    dim,
-                    "categorical",
-                    None,
-                    coverage="blind",
-                    coverage_reason="No agent ships endpoint or logon records from this host.",
-                )
-    return rows
+
+def work_rate(facts: dict[str, Any], name: str) -> float:
+    """The connections of an ordinary working hour of a host, from its baseline."""
+    ip = st.ip_of(name)
+    (row,) = (
+        r
+        for r in facts["profiles"]
+        if r["entity_key"] == ip and r["dimension"] == "connection_rate"
+    )
+    return float(row["vector_json"]["work"]["median"])
 
 
 # ---------------------------------------------------------------------------
@@ -1949,9 +2127,237 @@ def _receipts(ids: list[str], fields: list[str], fires: int, entities: list[str]
     }
 
 
-def observation_rows(alert_ids: dict[str, str]) -> list[dict[str, Any]]:
+@dataclass(frozen=True)
+class Beacon:
+    """The connections of a host that calls one server at a fixed period.
+
+    The grid holds each connection (:func:`beacon_documents`). The investigation, the hunt
+    and the lead take their numbers from here, so all of them state what the grid holds.
+    """
+
+    host: str
+    peer: str
+    port: int
+    count: int
+    period_s: int
+    last: datetime
+    # The bytes of each connection, out and in.
+    sent: int
+    received: int
+    service: str
+    # The request of each connection, for a beacon over HTTP.
+    http: dict[str, Any] | None = None
+
+    def at(self, n: int) -> datetime:
+        """The time of connection ``n``. The first one is 0."""
+        return self.last - timedelta(seconds=self.period_s * (self.count - 1 - n))
+
+
+BEACONS: dict[str, Beacon] = {
+    # The sensor was down until 22 h before the anchor, and the lead counts 30 connections
+    # in one hour. So the period is two minutes.
+    "emotet": Beacon(
+        "ws-sales-04",
+        st.EMOTET_C2,
+        443,
+        count=61,
+        period_s=120,
+        last=ago(hours=18, minutes=41),
+        sent=1480,
+        received=390,
+        service="ssl",
+    ),
+    # The last request comes at the time of the second alert of the rule.
+    "cobalt": Beacon(
+        "ws-eng-05",
+        st.TEAM_SERVER,
+        80,
+        count=52,
+        period_s=60,
+        last=ago(hours=1, minutes=8),
+        sent=412,
+        received=236,
+        service="http",
+        http={
+            "http": {"method": "GET", "uri": "/submit.php?id=1289471632", "status_code": 200},
+            "user_agent": {"original": "Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 6.1)"},
+        },
+    ),
+}
+
+
+def beacon_documents() -> dict[str, list[dict[str, Any]]]:
+    """The connection records of each beacon in time order, and its HTTP records."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for name, beacon in BEACONS.items():
+        writer = hist.Writer(hist.START, hist.END, random.Random(f"beacon:{name}"))
+        for n in range(beacon.count):
+            at = beacon.at(n).replace(tzinfo=UTC)
+            flow = writer.flow(
+                at,
+                st.ip_of(beacon.host),
+                beacon.peer,
+                beacon.port,
+                service=beacon.service,
+                sent=beacon.sent,
+            )
+            for record in flow:
+                record.fields |= {
+                    "network.bytes": beacon.sent + beacon.received,
+                    "server.bytes": beacon.received,
+                    "server.packets": 4,
+                    "event.duration": 0.6,
+                }
+                if beacon.http:
+                    ends = {
+                        key: value
+                        for key, value in record.fields.items()
+                        if key.startswith(("source.", "destination.", "network.community_id"))
+                    }
+                    writer.add(at, "zeek.http", {**ends, **beacon.http})
+        out[name] = hist.finish(writer, f"beacon:{name}")
+    return out
+
+
+def _spike_records(records: list[dict[str, Any]]) -> list[str]:
+    """The ids of the connections in the hour of the spike."""
+    hour = st.es_time(SPIKES[BEACON_SPIKE].born - timedelta(hours=1))
+    return [doc["_id"] for doc in records if doc["_source"]["@timestamp"] >= hour]
+
+
+@dataclass(frozen=True)
+class Spike:
+    """One hour in which a host made many connections to one peer.
+
+    The story writes each connection (departure_documents), and the ordinary traffic of
+    the host goes on beside them. So the peer and the port are a pair that the history
+    does not hold, and the summary names both. A search for the pair then gives the count
+    at each start time of the demo. A departure from the active hours of a host has no such
+    form: the story moves by the exact time of the start, and the baseline by whole weeks.
+    """
+
+    host: str
+    peer: str
+    port: int
+    count: int
+    born: datetime
+    # Minutes before the observation, for the first and the last connection.
+    first: float = 24.0
+    last: float = 1.0
+    # The connections of this hour that a recorded investigation already brings.
+    recorded: int = 0
+
+    @property
+    def peer_ip(self) -> str:
+        return st.ip_of(self.peer) if self.peer in st.BY_NAME else self.peer
+
+    def summary(self, baseline: float) -> str:
+        return (
+            f"{self.host} made {self.count} connections to {self.peer} on tcp/{self.port} "
+            f"in an hour. Its baseline is {baseline:g}."
+        )
+
+
+@dataclass(frozen=True)
+class Silence:
+    """Some hours in which an agent sent no self-log, while the sensor saw its machine.
+
+    The history holds no self-log, so the ordinary records of a working hour cannot fill
+    the silence. The story writes the self-logs of the two machines on each side of it.
+    """
+
+    host: str
+    end: datetime
+    hours: int
+    words: str
+
+    @property
+    def start(self) -> datetime:
+        return self.end - timedelta(hours=self.hours)
+
+    @property
+    def summary(self) -> str:
+        return (
+            f"The agent self-logs of {self.host} fell to 0 documents in {self.hours} hours. "
+            f"{self.words}"
+        )
+
+
+# The SSH connections of ws-it-02 to bkp01 in the silent hours of its agent. The history
+# holds none.
+IT_TO_BKP = 9
+# The silences of the story, by observation id.
+SILENCES: dict[int, Silence] = {
+    18: Silence(
+        "ws-it-02",
+        ago(hours=2, minutes=40),
+        3,
+        f"The sensor saw {IT_TO_BKP} connections from ws-it-02 to bkp01 on tcp/22 in the "
+        "same hours.",
+    ),
+    19: Silence(
+        "bkp01",
+        ago(hours=13),
+        2,
+        "bkp01 sent the upload in the same hours, and the sensor kept seeing its traffic.",
+    ),
+}
+# An agent writes one self-log in each span of this length.
+SELF_LOG_STEP = timedelta(minutes=12)
+
+
+# The spikes of the story, by observation id.
+# The hour of the Emotet beacon in which it is a spike too. The beacon writes its records.
+BEACON_SPIKE = 12
+SPIKES: dict[int, Spike] = {
+    6: Spike("dc01", "dc02", 88, 84, st.GAP_END + timedelta(minutes=25)),
+    8: Spike("prn-02", st.FIRMWARE_CDN, 443, 28, ago(hours=31)),
+    10: Spike("build01", st.PYPI_MIRROR, 3141, 36, ago(hours=40)),
+    BEACON_SPIKE: Spike("ws-sales-04", st.EMOTET_C2, 443, 30, ago(hours=18, minutes=40)),
+    15: Spike("jump01", "fs01", 445, 33, ago(hours=14, minutes=25), recorded=1),
+    21: Spike("ws-eng-03", st.QUASAR_C2, 4782, 96, ago(minutes=38), first=31.0),
+    # The hits that bring the analytic above its daily limit (story_states.daily_limit).
+    27: Spike("ws-ops-01", "scan01", 8834, 32, ago(hours=6, minutes=30)),
+    28: Spike("scan01", "10.20.0.5", 902, 36, ago(minutes=20)),
+    29: Spike("ws-hr-01", "prn-02", 9100, 28, ago(minutes=8)),
+    30: Spike("ws-mkt-01", "app01", 1433, 30, ago(hours=50)),
+    31: Spike("ws-eng-05", "build01", 8080, 34, ago(hours=45)),
+}
+
+
+# The spikes whose records the departures write.
+_OWN_SPIKES = {oid: spike for oid, spike in SPIKES.items() if oid != BEACON_SPIKE}
+
+
+def _spike(oid: int, facts: dict[str, Any], **kw: Any) -> dict[str, Any]:
+    """The observation of one spike, with the baseline of its host."""
+    spike = SPIKES[oid]
+    baseline = work_rate(facts, spike.host)
+    return _obs(
+        oid,
+        entity=("host", st.ip_of(spike.host)),
+        kind="above_baseline",
+        spec=SPIKE_ANALYTIC,
+        source="profile",
+        born=spike.born,
+        summary=spike.summary(baseline),
+        weight=0.35,
+        statistic=("connections_per_hour", float(spike.count), baseline),
+        evidence={
+            "window": {"start": at_iso(spike.born - timedelta(hours=1)), "end": at_iso(spike.born)},
+            "baseline": {"median": baseline, "cell": "work"},
+        },
+        **kw,
+    )
+
+
+def observation_rows(alert_ids: dict[str, str], facts: dict[str, Any]) -> list[dict[str, Any]]:
     """Every observation of the story. ``alert_ids`` maps a run id to its alert id."""
     ip = st.ip_of
+
+    def rate(name: str) -> float:
+        return work_rate(facts, name)
+
     rows: list[dict[str, Any]] = []
     # The grid gap: the profile analytic reads a quiet sensor as quiet hosts.
     gap_hosts = ("fs01", "web01", "app01", "dc02", "jump01")
@@ -1961,7 +2367,7 @@ def observation_rows(alert_ids: dict[str, str]) -> list[dict[str, Any]]:
             "start": at_iso(st.GAP_START + timedelta(minutes=10 * n)),
             "end": at_iso(born),
         }
-        baseline = {"fs01": 310, "web01": 220, "app01": 90, "dc02": 400, "jump01": 40}[name]
+        baseline = rate(name)
         dismissed = None
         lead = None
         if name == "jump01":
@@ -1981,36 +2387,16 @@ def observation_rows(alert_ids: dict[str, str]) -> list[dict[str, Any]]:
                 source="profile",
                 born=born,
                 observed=born,
-                summary=f"{name} made 0 connections in an hour. Its baseline is {baseline}.",
+                summary=f"{name} made 0 connections in an hour. Its baseline is {baseline:g}.",
                 weight=0.35,
                 lead=lead,
-                statistic=("connections_per_hour", 0.0, float(baseline)),
+                statistic=("connections_per_hour", 0.0, baseline),
                 evidence={"window": window, "baseline": {"median": baseline, "cell": "work"}},
                 dismissed=dismissed,
             )
         )
     # The sensor's backlog after the restart reads as a spike on dc01.
-    spike_at = st.GAP_END + timedelta(minutes=25)
-    rows.append(
-        _obs(
-            6,
-            entity=("host", ip("dc01")),
-            kind="above_baseline",
-            spec=SPIKE_ANALYTIC,
-            source="profile",
-            born=spike_at,
-            summary="dc01 made 5,820 connections in an hour. Its baseline is 2,150.",
-            weight=0.35,
-            statistic=("connections_per_hour", 5820.0, 2150.0),
-            evidence={
-                "window": {
-                    "start": at_iso(st.GAP_END - timedelta(minutes=30)),
-                    "end": at_iso(spike_at),
-                },
-                "baseline": {"median": 2150, "cell": "work"},
-            },
-        )
-    )
+    rows.append(_spike(6, facts))
     # Lead: the printer's firmware update. An analyst closed it.
     rows += [
         _obs(
@@ -2024,17 +2410,7 @@ def observation_rows(alert_ids: dict[str, str]) -> list[dict[str, Any]]:
             weight=0.5,
             lead=L_PRINTER,
         ),
-        _obs(
-            8,
-            entity=("host", ip("prn-02")),
-            kind="off_hours",
-            spec="profile-activity-outside-measured-hours",
-            source="profile",
-            born=ago(hours=31),
-            summary="prn-02 was active in an hour it has not used in 30 days.",
-            weight=0.3,
-            lead=L_PRINTER,
-        ),
+        _spike(8, facts, lead=L_PRINTER),
     ]
     # Lead: the build server. Its hunt found nothing, and soc-ai closed it.
     rows += [
@@ -2044,22 +2420,12 @@ def observation_rows(alert_ids: dict[str, str]) -> list[dict[str, Any]]:
             kind="novel_consumed_port",
             spec="prior-server-internet-nonweb-novel-port",
             source="profile",
-            born=ago(hours=40, minutes=30),
+            born=ago(hours=41, minutes=15),
             summary=f"build01 connected to {st.PYPI_MIRROR} on tcp/3141, a port it has never used.",
             weight=0.5,
             lead=L_BUILD,
         ),
-        _obs(
-            10,
-            entity=("host", ip("build01")),
-            kind="off_hours",
-            spec="profile-activity-outside-measured-hours",
-            source="profile",
-            born=ago(hours=40),
-            summary="build01 was active in an hour it has not used in 30 days.",
-            weight=0.3,
-            lead=L_BUILD,
-        ),
+        _spike(10, facts, lead=L_BUILD),
     ]
     # Lead: ws-sales-04 and the Emotet beacon. Its hunt confirmed it, and
     # soc-ai closed it on the verdicts.
@@ -2082,17 +2448,7 @@ def observation_rows(alert_ids: dict[str, str]) -> list[dict[str, Any]]:
             },
             document_ids=[alert_ids[EMOTET_INV]],
         ),
-        _obs(
-            12,
-            entity=("host", ip("ws-sales-04")),
-            kind="off_hours",
-            spec="profile-activity-outside-measured-hours",
-            source="profile",
-            born=ago(hours=18, minutes=40),
-            summary="ws-sales-04 was active in an hour it has not used in 30 days.",
-            weight=0.3,
-            lead=L_BEACON,
-        ),
+        _spike(12, facts, lead=L_BEACON),
         _obs(
             13,
             entity=("host", ip("ws-sales-04")),
@@ -2130,17 +2486,7 @@ def observation_rows(alert_ids: dict[str, str]) -> list[dict[str, Any]]:
             evidence={"sample_ids": ["3N6cTp8BwxVkvmc70vqd"]},
             document_ids=["3N6cTp8BwxVkvmc70vqd"],
         ),
-        _obs(
-            15,
-            entity=("host", ip("jump01")),
-            kind="off_hours",
-            spec="profile-activity-outside-measured-hours",
-            source="profile",
-            born=ago(hours=14, minutes=25),
-            summary="jump01 was active in an hour it has not used in 30 days.",
-            weight=0.3,
-            lead=L_JUMP,
-        ),
+        _spike(15, facts, lead=L_JUMP),
         _obs(
             16,
             entity=("host", ip("jump01")),
@@ -2182,11 +2528,8 @@ def observation_rows(alert_ids: dict[str, str]) -> list[dict[str, Any]]:
             kind="telemetry_silence",
             spec="model-cross-plane-silence",
             source="model",
-            born=ago(hours=2, minutes=40),
-            summary=(
-                "ws-it-02 sent no endpoint records for 3 hours. The sensor saw 412 "
-                "connections from it in the same hours."
-            ),
+            born=SILENCES[18].end,
+            summary=SILENCES[18].summary,
             weight=0.45,
             shadow=True,
             lead=L_IT,
@@ -2199,11 +2542,8 @@ def observation_rows(alert_ids: dict[str, str]) -> list[dict[str, Any]]:
             kind="telemetry_silence",
             spec="model-cross-plane-silence",
             source="model",
-            born=ago(hours=11, minutes=50),
-            summary=(
-                "bkp01 sent no endpoint records for 40 minutes during the upload. "
-                "The sensor kept seeing its traffic."
-            ),
+            born=SILENCES[19].end,
+            summary=SILENCES[19].summary,
             weight=0.45,
             shadow=True,
             read_at=ago(hours=9, minutes=30),
@@ -2223,18 +2563,7 @@ def observation_rows(alert_ids: dict[str, str]) -> list[dict[str, Any]]:
             weight=0.5,
             lead=L_ENG,
         ),
-        _obs(
-            21,
-            entity=("host", ip("ws-eng-03")),
-            kind="above_baseline",
-            spec=SPIKE_ANALYTIC,
-            source="profile",
-            born=ago(minutes=38),
-            summary=f"ws-eng-03 made 96 connections in an hour to {st.QUASAR_C2}. Its baseline is 14.",
-            weight=0.35,
-            lead=L_ENG,
-            statistic=("connections_per_hour", 96.0, 14.0),
-        ),
+        _spike(21, facts, lead=L_ENG),
     ]
     # The DCSync analytic on the admin account, two days back.
     rows.append(
@@ -2299,6 +2628,84 @@ def observation_rows(alert_ids: dict[str, str]) -> list[dict[str, Any]]:
     return rows
 
 
+def departure_documents(
+    observations: list[dict[str, Any]], beacons: dict[str, list[dict[str, Any]]]
+) -> list[dict[str, Any]]:
+    """The records behind each departure, so that a reader can open what it states.
+
+    The history holds the ordinary days only. An observation that names no document gets
+    the ids of the records that this function writes for it. The five gap observations stay
+    with no document: they state that no record exists. The silence of an agent names the
+    newest record before it.
+    """
+    writer = hist.Writer(hist.START, hist.END, random.Random("departures"))
+    by_ip = {h.ip: h for h in hist.hosts()}
+    rows = {row["id"]: row for row in observations}
+    written: dict[int, list[Any]] = {}
+
+    def flow(oid: int, dst: str, port: int, *, minutes: float = 2.0, **kw: Any) -> None:
+        row = rows[oid]
+        src = kw.pop("src", row["entity_key"])
+        at = _parse(row["born_at"]).replace(tzinfo=UTC) - timedelta(minutes=minutes)
+        written.setdefault(oid, []).extend(writer.flow(at, src, dst, port, **kw))
+
+    def process(oid: int, name: str, parent: str) -> None:
+        row = rows[oid]
+        host = by_ip[row["entity_key"]]
+        at = _parse(row["born_at"]).replace(tzinfo=UTC) - timedelta(minutes=2)
+        written.setdefault(oid, []).extend(writer.process(at, host, name, parent, host.user))
+
+    for oid, silence in SILENCES.items():
+        host = by_ip[st.ip_of(silence.host)]
+        at = st.GAP_END + SELF_LOG_STEP / 2
+        before: list[Any] = []
+        while at < st.ANCHOR:
+            if not silence.start <= at < silence.end:
+                logs = writer.host_record(
+                    at.replace(tzinfo=UTC),
+                    host,
+                    "elastic_agent",
+                    {"log.level": "info", "message": "The agent is healthy."},
+                )
+                before = logs if at < silence.start else before
+            at += SELF_LOG_STEP
+        # The detector cites the newest document of the silent plane.
+        written[oid] = before
+    bkp01, hours = st.ip_of("bkp01"), SILENCES[18].hours
+    for n in range(IT_TO_BKP):
+        flow(18, bkp01, 22, minutes=(n + 0.5) * hours * 60 / IT_TO_BKP, service="ssh")
+
+    fin02, printer = st.ip_of("ws-fin-02"), st.ip_of("prn-02")
+    for oid, spike in _OWN_SPIKES.items():
+        count = spike.count - spike.recorded
+        step = (spike.first - spike.last) / count
+        for n in range(count):
+            flow(oid, spike.peer_ip, spike.port, minutes=spike.first - n * step)
+    flow(7, printer, 8443, src=fin02)
+    flow(9, st.PYPI_MIRROR, 3141)
+    process(20, "Client.exe", "explorer.exe")
+    process(32, "certutil.exe", "cmd.exe")
+    flow(33, st.ip_of("cam-lobby"), 8000)
+    process(34, "rclone", "zsh")
+    flow(35, printer, 8611)
+    flow(36, st.CLOUD_SYNC, 2022)
+    process(37, "TeamViewer.exe", "explorer.exe")
+    flow(38, printer, 515)
+
+    documents = hist.finish(writer, "departures")
+    found = {oid: [record.id for record in records] for oid, records in written.items()} | {
+        BEACON_SPIKE: _spike_records(beacons["emotet"])
+    }
+    for oid, every in found.items():
+        assert rows[oid]["document_ids"] is None, oid
+        ids = every[:MAX_DOCUMENT_IDS]
+        rows[oid]["document_ids"] = ids
+        evidence = rows[oid]["evidence_json"] or {}
+        if evidence.get("receipts", {}).get("matched_ids") == []:
+            evidence["receipts"]["matched_ids"] = evidence["sample_ids"] = ids
+    return documents
+
+
 def lead_rows(emotet_alert: str) -> list[dict[str, Any]]:
     ip = st.ip_of
 
@@ -2338,13 +2745,11 @@ def lead_rows(emotet_alert: str) -> list[dict[str, Any]]:
             status="dismissed",
             formed=ago(hours=31),
             entities=[["host", ip("prn-02")]],
-            kinds=["novel_served_port", "off_hours"],
-            weight=0.8,
+            kinds=["novel_served_port", "above_baseline"],
+            weight=0.85,
             updated=ago(hours=29, minutes=10),
             dismissed_reason="known_change",
-            dismissed_note=(
-                "The vendor pushed a firmware update. Facilities scheduled it outside office hours."
-            ),
+            dismissed_note=("The vendor pushed a firmware update. Facilities scheduled it."),
             dismissed_by=st.ANALYSTS[1],
             dismissed_at=iso(ago(hours=29, minutes=10)),
             decisions=[
@@ -2353,7 +2758,7 @@ def lead_rows(emotet_alert: str) -> list[dict[str, Any]]:
                     "at": at_iso(ago(hours=29, minutes=10)),
                     "by": st.ANALYSTS[1],
                     "reason": "known_change",
-                    "note": "The vendor pushed a firmware update. Facilities scheduled it outside office hours.",
+                    "note": "The vendor pushed a firmware update. Facilities scheduled it.",
                 }
             ],
         ),
@@ -2362,8 +2767,8 @@ def lead_rows(emotet_alert: str) -> list[dict[str, Any]]:
             status="dismissed",
             formed=ago(hours=40),
             entities=[["host", ip("build01")]],
-            kinds=["novel_consumed_port", "off_hours"],
-            weight=0.8,
+            kinds=["novel_consumed_port", "above_baseline"],
+            weight=0.85,
             hunt=H_BUILD,
             updated=ago(hours=39, minutes=30),
             dismissed_reason="hunt_clean",
@@ -2384,8 +2789,8 @@ def lead_rows(emotet_alert: str) -> list[dict[str, Any]]:
             status="promoted",
             formed=ago(hours=18, minutes=40),
             entities=[["host", ip("ws-sales-04")]],
-            kinds=["alert", "off_hours"],
-            weight=1.3,
+            kinds=["alert", "above_baseline"],
+            weight=1.35,
             hunt=H_BEACON,
             updated=ago(hours=17, minutes=50),
             investigation_id=EMOTET_INV,
@@ -2405,8 +2810,8 @@ def lead_rows(emotet_alert: str) -> list[dict[str, Any]]:
             status="hunting",
             formed=ago(hours=14, minutes=15),
             entities=[["host", ip("jump01")], ["user", st.KERBEROAST_ACCOUNT]],
-            kinds=["catalog_match", "off_hours", "alert"],
-            weight=2.0,
+            kinds=["catalog_match", "above_baseline", "alert"],
+            weight=2.05,
             hunt=H_JUMP,
             updated=ago(hours=13, minutes=20),
         ),
@@ -2686,7 +3091,11 @@ def hunt_rows(
                 (
                     "t_query_events_oql",
                     {"oql": f"source.ip:{st.ip_of('build01')} AND destination.port:3141"},
-                    {"total": 214, "summary": "build01 pulls Python packages from the new mirror"},
+                    {
+                        # The connections of the spike, and the first one of the pair.
+                        "total": SPIKES[10].count + 1,
+                        "summary": "build01 connects to the new mirror",
+                    },
                 ),
                 (
                     "t_lookup_runbook",
@@ -2695,18 +3104,17 @@ def hunt_rows(
                 ),
             ],
             report=_report(
-                f"build01 started to pull Python packages from {st.PYPI_MIRROR} on tcp/3141. "
-                "The requests name package files only, at the times of the nightly build. "
-                "No threat found.",
+                f"build01 made its first connections to {st.PYPI_MIRROR} on tcp/3141, the usual "
+                "port of a mirror for Python packages. No other host talks to it. No threat found.",
                 [
                     _finding(
                         "build01 uses a new package mirror",
-                        f"build01 downloads package files from {st.PYPI_MIRROR}:3141 during "
-                        "the nightly build. The mirror answers with package files only.",
+                        f"build01 made {SPIKES[10].count + 1} connections to "
+                        f"{st.PYPI_MIRROR}:3141 within two hours, and none before.",
                         category="observation",
                         severity="info",
                         hosts=["build01"],
-                        citations=["zeek.conn", "zeek.http"],
+                        citations=["zeek.conn"],
                     )
                 ],
                 confidence=0.82,
@@ -2716,6 +3124,7 @@ def hunt_rows(
         )
     )
     emotet_alert = alert_ids[EMOTET_INV]
+    beacon = BEACONS["emotet"]
     out.append(
         _hunt(
             H_BEACON,
@@ -2730,22 +3139,31 @@ def hunt_rows(
                 (
                     "t_beacon_profile",
                     {"src_ip": st.ip_of("ws-sales-04"), "dst_ip": st.EMOTET_C2},
-                    {"connections": 61, "median_interval_s": 300, "jitter_ratio": 0.04},
+                    {
+                        "connections": beacon.count,
+                        "median_interval_s": beacon.period_s,
+                        "jitter_ratio": 0.0,
+                    },
                 ),
                 (
                     "t_query_events_oql",
                     {"oql": f"destination.ip:{st.EMOTET_C2}"},
-                    {"total": 64, "summary": "only ws-sales-04 talks to the address"},
+                    {
+                        # The connections, and the four Emotet alerts.
+                        "total": beacon.count + 4,
+                        "summary": "only ws-sales-04 talks to the address",
+                    },
                 ),
             ],
             report=_report(
-                f"ws-sales-04 beacons to {st.EMOTET_C2} every 300 seconds and sends Emotet "
-                "check-ins to the same address. No other internal host talks to it.",
+                f"ws-sales-04 beacons to {st.EMOTET_C2} every {beacon.period_s} seconds and "
+                "sends Emotet check-ins to the same address. No other internal host talks to it.",
                 [
                     _finding(
-                        "Beacon to the Emotet server every 300 s",
-                        f"ws-sales-04 opens a TLS session to {st.EMOTET_C2}:443 every 300 "
-                        "seconds, 61 times in a row, each under 2 KB.",
+                        f"Beacon to the Emotet server every {beacon.period_s} s",
+                        f"ws-sales-04 opens a TLS session to {st.EMOTET_C2}:443 every "
+                        f"{beacon.period_s} seconds, {beacon.count} times in a row, each under "
+                        "2 KB.",
                         category="threat",
                         severity="high",
                         hosts=["ws-sales-04"],
@@ -2809,19 +3227,18 @@ def hunt_rows(
                 (
                     "t_query_events_oql",
                     {"oql": f"user.name:{st.KERBEROAST_ACCOUNT} AND event.dataset:zeek.kerberos"},
-                    {"total": 3, "summary": "RC4 service tickets for MSSQLSvc/app01"},
+                    {"total": 1, "summary": "one RC4 service ticket for MSSQLSvc/app01"},
                 ),
             ],
             report=_report(
-                f"jump01 ran PsExec against fs01 as {st.KERBEROAST_ACCOUNT} in an hour it does "
-                "not use, after "
+                f"jump01 ran PsExec against fs01 as {st.KERBEROAST_ACCOUNT} after "
                 "an RC4 service ticket request for the same account. jump01 has not run "
                 "PsExec in 30 days. No other host received the service.",
                 [
                     _finding(
                         "PsExec service on fs01 from jump01",
                         "jump01 mapped ADMIN$ on fs01, wrote PSEXESVC.exe and started it as a "
-                        "service, outside the hours jump01 uses.",
+                        "service.",
                         category="threat",
                         severity="high",
                         hosts=[jump, fs],
@@ -2831,7 +3248,7 @@ def hunt_rows(
                     _finding(
                         f"RC4 ticket request for {st.KERBEROAST_ACCOUNT}",
                         f"{st.KERBEROAST_ACCOUNT} asked dc01 for an RC4 service ticket from "
-                        "jump01 35 minutes before the PsExec run.",
+                        "jump01 35 minutes before the PsExec service started.",
                         category="threat",
                         severity="high",
                         hosts=[jump],
@@ -2899,21 +3316,21 @@ def hunt_rows(
                 (
                     "t_query_events_oql",
                     {"oql": "event.dataset:zeek.conn AND network.direction:outbound"},
-                    {"total": 41_220, "summary": "no regular cadence to a rare external address"},
+                    {"summary": "two bursts to new external addresses, and no regular cadence"},
                 )
             ],
             report=_report(
                 "No internal host beacons to a rare external address in the last 24 hours. "
-                "Two update services poll at a fixed cadence, and both are on the network "
-                "baseline.",
+                "Two hosts made one burst each to a new address, and neither burst came back.",
                 [
                     _finding(
-                        "Two known update pollers",
-                        "prn-02 and the Windows hosts poll their update services at a fixed "
-                        "cadence. Both destinations are on the baseline of 30 days.",
+                        "Two bursts to new addresses",
+                        f"build01 made {SPIKES[10].count} connections to {st.PYPI_MIRROR} in one "
+                        f"hour. prn-02 made {SPIKES[8].count} connections to {st.FIRMWARE_CDN} in "
+                        "one hour. Neither host connected to its address again.",
                         category="observation",
                         severity="info",
-                        hosts=["prn-02"],
+                        hosts=["build01", "prn-02"],
                         citations=["zeek.conn"],
                     )
                 ],
@@ -2941,11 +3358,11 @@ def hunt_rows(
             ],
             report=_report(
                 "The VPN pool shows 4 Kerberos pre-authentication failures in 6 hours, one per "
-                "user. No address repeats them. No threat found.",
+                "user. No user repeats one. No threat found.",
                 [
                     _finding(
                         "Four single failures",
-                        "Four users mistyped a password once each. No source repeats a failure.",
+                        "Four users mistyped a password once each. No user repeats a failure.",
                         category="observation",
                         severity="info",
                         hosts=["vpn01"],
@@ -2963,7 +3380,8 @@ def hunt_rows(
 
 # Recorded chat hunts: who asked, and when.
 RECORDED_HUNTS: dict[str, tuple[float, str]] = {
-    "01DEMOHUNT000000000000SSH1": (7.0, st.ANALYSTS[0]),
+    # Before the first SSH logon of ws-it-02 to bkp01, so no pair of its window is new.
+    "01DEMOHUNT000000000000SSH1": (29.0, st.ANALYSTS[0]),
     "01DEMOHUNT000000000000DNS2": (4.0, st.ANALYSTS[1]),
 }
 
@@ -3030,14 +3448,17 @@ def schedule_rows() -> list[dict[str, Any]]:
 # Backtests
 # ---------------------------------------------------------------------------
 
+# One alert of each rule, as the sampler of the product takes them. Each row replays the
+# oldest alert of its rule on the grid, so the page of a replay can start a new
+# investigation of it. The first three rows are older than the cancelled backtest.
 _BACKTEST_ROWS: tuple[tuple[str, str, str, float, str], ...] = (
     # rule, analyst disposition, soc-ai verdict, confidence, the summary of the replay
     (
-        "ET INFO External IP Lookup Domain (ipify .org) in DNS Lookup",
+        IPIFY_RULE,
         "false_positive",
         "false_positive",
         0.9,
-        "A workstation asked for its public address. The lookup service is legitimate.",
+        "ws-hr-01 asked for its public address. The lookup service is legitimate.",
     ),
     (
         "ET MALWARE Potential DNS Command and Control via TXT queries",
@@ -3047,69 +3468,76 @@ _BACKTEST_ROWS: tuple[tuple[str, str, str, float, str], ...] = (
         "A Mac sent a Bonjour discovery query. The TXT record is a local service lookup.",
     ),
     (
+        BEACON_RULE,
+        "false_positive",
+        "false_positive",
+        0.91,
+        "ws-it-02 downloaded the certificate trust list of Windows. This is a normal update.",
+    ),
+    (
+        DROPBOX_RULE,
+        "false_positive",
+        "false_positive",
+        0.85,
+        "ws-eng-03 synced files to a cloud storage service. The rule reports no attack.",
+    ),
+    (
         "ET WEB_SPECIFIC_APPS Possible SQL Injection UNION SELECT",
         "false_positive",
         "false_positive",
         0.88,
-        "scan01 probed web01 during the weekly scan. The server answered 404.",
+        "scan01 is the vulnerability scanner of the IT team. It sent a test string to web01.",
     ),
     (
-        "ET HUNTING Periodic Outbound HTTPS Connection Possible Beacon",
-        "false_positive",
-        "false_positive",
-        0.91,
-        "A Windows host downloaded the certificate trust list. One short session.",
-    ),
-    (
-        "ET INFO Observed Let's Encrypt Certificate from Active Intermediate, E1",
-        "false_positive",
-        "false_positive",
-        0.95,
-        "A browser received a Let's Encrypt certificate. The certificate is valid.",
-    ),
-    (
-        "GPL ICMP Fragment Reassembly Time Exceeded",
+        "ET INFO Packed Executable Download",
         "false_positive",
         "false_positive",
         0.84,
-        "A router returned an ICMP time-exceeded message. No payload followed.",
+        "The build server build01 downloaded a packed tool from its package mirror.",
     ),
     (
         "ET TOR Known Tor Exit Node Traffic group 1",
         "false_positive",
         "false_positive",
         0.8,
-        "A Tor exit node knocked on the VPN SSH port. The login failed.",
+        "A Tor exit node sent traffic to port 22 of vpn01. The grid holds no logon from it.",
     ),
     (
         "ETPRO TROJAN Win32/Emotet CnC Activity (POST)",
         "true_positive",
         "true_positive",
         0.83,
-        "A workstation posted encrypted check-ins to a listed Emotet server.",
+        f"ws-sales-04 sent Emotet check-ins to {st.EMOTET_C2}.",
     ),
     (
         "ET DROP urlhaus.abuse.ch malware distribution URL",
         "true_positive",
         "true_positive",
         0.86,
-        "A workstation downloaded an executable dressed as an image from a listed host.",
+        "ws-sales-02 downloaded an executable with the name of an image from a listed host.",
     ),
     (
-        "ET MALWARE Possible Cobalt Strike Beacon (GET)",
+        "SIGMA Kerberos Network Traffic RC4 Ticket Encryption",
         "true_positive",
         "needs_more_info",
         0.5,
-        "A GET to a rare address matched a beacon profile. The payload was not readable.",
+        "jump01 asked for one service ticket with a weak cipher. One request does not show an "
+        "attack.",
     ),
 )
 
+# Why a replay asks for a case, by its verdict.
+_REPLAY_ESCALATE = {
+    "true_positive": "The replay found the threat again.",
+    "needs_more_info": "The replay did not settle the verdict. An analyst found a threat in this alert before.",
+}
 BACKTEST_NEW = demo_id("backtest-newest")
 BACKTEST_CANCELLED = demo_id("backtest-cancelled")
+_CANCELLED_AFTER = 3
 
 
 def backtest_rows(
-    recorded: list[dict[str, Any]],
+    recorded: list[dict[str, Any]], alerts: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The newest run with its replays, a cancelled run, and the recorded run a week back."""
     import soc_ai.api.webui  # noqa: F401 - the backtest module needs the API package first
@@ -3119,21 +3547,16 @@ def backtest_rows(
     rows: list[dict[str, Any]] = []
     replays: list[dict[str, Any]] = []
     for n, (rule, human, verdict, conf, summary) in enumerate(_BACKTEST_ROWS):
-        alert_id = es_id(f"backtest:{n}")
         inv_id = demo_id(f"backtest-replay-{n}")
         at = started + timedelta(minutes=2 * n)
-        flat = _flat_alert(
-            alert_id,
-            at - timedelta(days=3 + n),
-            rule,
-            st.ip_of("ws-mkt-01"),
-            st.BACKTEST_PEER,
-            443,
-            sport=52000 + n,
-            flow=community_id(f"backtest:{n}"),
-            # The level that the Alerts rows of the same rule hold.
-            severity=_SEVERITY_SCORE[_SEVERITY.get(rule, "low")],
-        )
+        fired = [
+            alert
+            for alert in sorted(alerts, key=lambda a: str(a["_source"]["@timestamp"]))
+            if alert["_source"].get("rule", {}).get("name") == rule
+            and at - timedelta(days=30) <= _parse(alert["_source"]["@timestamp"]) <= at
+        ]
+        flat = _flat_of(fired[0])
+        alert_id = flat["id"]
         action = (
             {
                 "tool_name": "ack_alert",
@@ -3144,7 +3567,7 @@ def backtest_rows(
             else {
                 "tool_name": "escalate_to_case",
                 "tool_args": {"alert_id": alert_id, "case_title": rule},
-                "rationale": "The replay found the threat again.",
+                "rationale": _REPLAY_ESCALATE[verdict],
             }
         )
         run = authored_run(
@@ -3160,7 +3583,7 @@ def backtest_rows(
                 (
                     "t_rule_prevalence",
                     {"rule_name": rule},
-                    {"rule_name": rule, "lookback_days": 30, "total_fires": 6 + 3 * n},
+                    {"rule_name": rule, "lookback_days": 30, "total_fires": len(fired)},
                 )
             ],
             evidence=[summary],
@@ -3219,19 +3642,19 @@ def backtest_rows(
         "created_at": iso(started),
         "finished_at": iso(started + timedelta(minutes=22)),
     }
-    cancelled_rows = [dict(r, investigation_id=None) for r in rows[:6]]
+    cancelled_rows = [dict(r, investigation_id=None) for r in rows[:_CANCELLED_AFTER]]
     cancelled_results = results(cancelled_rows)
-    cancelled_results["cancel"] = {"after": 6, "of": 20, "by": st.ANALYSTS[0]}
+    cancelled_results["cancel"] = {"after": _CANCELLED_AFTER, "of": 20, "by": st.ANALYSTS[0]}
     cancelled = {
         "id": BACKTEST_CANCELLED,
         "params": {
             "window_days": 30,
             "sample_size": 20,
             "requested_sample_size": 20,
-            "min_severity": "high",
+            "min_severity": None,
         },
         "status": "cancelled",
-        "sampled": 6,
+        "sampled": _CANCELLED_AFTER,
         "results": cancelled_results,
         "started_by": st.ANALYSTS[0],
         "created_at": iso(ago(days=4, hours=2)),
@@ -3332,9 +3755,9 @@ def runbook_rows() -> list[dict[str, Any]]:
             ["scanner", "false-positive"],
             ["ET WEB_SPECIFIC_APPS Possible SQL Injection UNION SELECT"],
             False,
-            "## Scope\n\nscan01 (10.20.0.40) runs the authorized weekly scan on Wednesday from "
-            "10:00 UTC.\n\n## Steps\n\n1. Confirm the source is scan01.\n2. Confirm the time "
-            "falls in the scan window.\n3. Acknowledge the alert as a false positive. Any other "
+            "## Scope\n\nscan01 (10.20.0.40) runs the authorized scan of the servers each day."
+            "\n\n## Steps\n\n1. Confirm the source is scan01.\n2. Confirm the target is an "
+            "internal machine.\n3. Acknowledge the alert as a false positive. Any other "
             "source is a real probe: investigate it.",
         ),
         (
@@ -3351,8 +3774,8 @@ def runbook_rows() -> list[dict[str, Any]]:
             ["exfiltration", "cloud"],
             ["SOC-AI ANALYTIC Long Connection Asymmetric Bytes First-Seen FQDN"],
             False,
-            "## What is normal here\n\nbkp01 sends the nightly backup at 01:00 UTC to the "
-            "contracted provider only.\n\n## Steps\n\n1. Compare the destination with the "
+            "## What is normal here\n\nbkp01 starts the nightly backup at 01:00 UTC. It sends "
+            "the backup to the contracted provider only.\n\n## Steps\n\n1. Compare the destination with the "
             "contracted provider.\n2. Compare the start time with the backup schedule.\n3. Find "
             "the account that logged on before the upload.",
         ),
@@ -3371,7 +3794,8 @@ def runbook_rows() -> list[dict[str, Any]]:
             ["dns", "draft"],
             ["ET INFO External IP Lookup Domain (ipify .org) in DNS Lookup"],
             True,
-            "Draft from history. Eleven verdicts on this rule were false positives. "
+            "Draft from history. The 2 investigations of this rule have the verdict false "
+            "positive. "
             "Applications ask an IP lookup service for the public address of the office. "
             "Approve this draft before the model cites it.",
         ),
@@ -3438,7 +3862,7 @@ def chat_entries(recorded_chats: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "role": "assistant",
                     "content": (
                         f"Recorded demo answer. {st.ADMIN_ACCOUNT} logged on to bkp01 over SSH "
-                        "20 minutes before the upload started. The same account ran DCSync "
+                        "around the time of the upload. The same account ran DCSync "
                         "two days ago."
                     ),
                 },
@@ -3580,11 +4004,49 @@ def _state_impacts(by_id: dict[str, dict[str, Any]]) -> None:
         inv["report"] = {**inv["report"], "impact": impact}
 
 
-def build(recorded_path: Path = RECORDED) -> dict[str, Any]:
+# The rows of recorded_runs.json that a person wrote. enrich_demo_fixtures.py added the
+# failed investigation, and its replay followed on 2026-07-30. demo_hunts.json holds the
+# two hunts. No investigation of soc-ai stands behind any of them.
+_AUTHORED_IN_RECORDED = frozenset(
+    {
+        FALLBACK_INV,
+        "9F4kTp8BwxVkvmc70zZ9",
+        "01DEMOHUNT000000000000SSH1",
+        "01DEMOHUNT000000000000DNS2",
+    }
+)
+
+
+def mark_origins(fixtures: dict[str, Any], recorded: dict[str, Any]) -> None:
+    """State on each record of the named sections where it comes from.
+
+    "recorded" is a recording of soc-ai on a test grid. Its addresses and its host names
+    are replaced, and its times move. A sentence of its summary or its report that the
+    sample data contradicts is corrected (``corrections.py``). Its steps stay. "sample" is
+    a record that a script or a person wrote. The rows of ``tables`` carry no mark: each one is a sample
+    (``soc_ai.demo.fixtures.record_origin``).
+    """
+    for section, key in (
+        ("investigations", "id"),
+        ("hunts", "id"),
+        ("backtests", "id"),
+        ("replays", "alert_es_id"),
+    ):
+        real = {row[key] for row in recorded.get(section) or []} - _AUTHORED_IN_RECORDED
+        for row in fixtures[section]:
+            row["origin"] = "recorded" if row[key] in real else "sample"
+    for row in fixtures["quality_snapshots"] + fixtures["hunt_schedules"]:
+        row["origin"] = "sample"
+
+
+def build(recorded_path: Path = RECORDED) -> dict[str, Any]:  # noqa: PLR0915 - one list of steps
     raw = json.loads(recorded_path.read_text())
     if raw.get("version") != 1:
         sys.exit(f"{recorded_path}: expected the version 1 recorded set")
     rec = type_recorded_alerts(relabel(raw))
+    corrections.correct(rec["investigations"], rec["chats"])
+    corrections.correct_replays(rec["replays"])
+    corrections.correct_hunts(rec["hunts"], rec["chats"])
 
     investigations = [place_investigation(inv) for inv in rec["investigations"]]
     by_id = {inv["id"]: inv for inv in investigations}
@@ -3605,27 +4067,33 @@ def build(recorded_path: Path = RECORDED) -> dict[str, Any]:
     all_runs = investigations + authored
     alert_ids = {inv["id"]: str(inv["alert_es_id"]) for inv in all_runs if inv.get("alert_es_id")}
 
-    tables: dict[str, list[dict[str, Any]]] = estate_tables()
-    observations = observation_rows(alert_ids)
+    facts = hist.load_facts()
+    tables: dict[str, list[dict[str, Any]]] = estate_tables(facts)
+    observations = observation_rows(alert_ids, facts)
     # The states of the usability study of 2026-11-22 (story_states.py).
     from scripts.demo import story_states
 
-    states = story_states.build_states(by_id=by_id, tables=tables, observations=observations)
+    states = story_states.build_states(
+        by_id=by_id, tables=tables, observations=observations, facts=facts
+    )
     all_runs += states.investigations
 
-    backtests, bt_replays = backtest_rows(rec.get("backtests") or [])
-    _fill_severity(all_runs + bt_replays + replays)
+    _fill_severity(all_runs + replays)
     all_runs = _name_signature_severity(all_runs)
-    bt_replays = _name_signature_severity(bt_replays)
     replays = _name_signature_severity(replays)
-    _state_kinds(all_runs + bt_replays)
     alerts = alert_documents(all_runs, replays)
+    # A replay reads an alert of the grid, so it needs the alert documents.
+    backtests, bt_replays = backtest_rows(rec.get("backtests") or [], alerts)
+    _state_kinds(all_runs + bt_replays)
+    _flag_ends(all_runs + bt_replays)
+    give_fallback_context(next(r for r in all_runs if r["id"] == FALLBACK_INV), alerts)
     known = {d["_id"] for d in alerts}
     documents = cited_documents(all_runs, known) + windows_documents() + network_documents()
-    documents += states.documents
-    flows = traffic()
+    documents += story_documents()
+    documents += lookup_documents(alerts, replays, documents)
+    documents += [*states.documents, *hist.newcomer_documents()]
 
-    tables["entity_profiles"] = profile_rows(tables, flows["hosts"])
+    tables["entity_profiles"] = profile_rows(facts)
     leads = lead_rows(alert_ids[EMOTET_INV])
     tables["leads"] = leads
     tables["entity_observations"] = observations
@@ -3635,9 +4103,13 @@ def build(recorded_path: Path = RECORDED) -> dict[str, Any]:
     tables["alert_escalations"] = escalation_rows(alert_ids)
     tables["alert_assignments"] = assignment_rows()
     tables["runbook"] = runbook_rows()
-    tables["rule_decisions"] = rule_decision_rows()
+    tables["rule_decisions"] = rule_decision_rows(alerts)
     for name, rows in states.tables.items():
         tables[name] = tables.get(name, []) + rows
+    beacons = beacon_documents()
+    documents += departure_documents(tables["entity_observations"], beacons)
+    documents += [doc for docs in beacons.values() for doc in docs]
+    flows = traffic(facts, documents)
 
     schedules = schedule_rows()
     hunts = [place_hunt(h) for h in rec.get("hunts") or []]
@@ -3653,6 +4125,7 @@ def build(recorded_path: Path = RECORDED) -> dict[str, Any]:
         "hunt_schedules": schedules,
         "quality_snapshots": quality_rows(rec.get("quality_snapshots") or []),
         "tables": {name: tables[name] for name in SEEDED_TABLES if name in tables},
+        "weekly_profiles": weekly_profile_ids(tables["entity_profiles"]),
         "autotriage": autotriage_batch(),
         "alerts": alerts,
         "documents": documents,
@@ -3665,6 +4138,7 @@ def build(recorded_path: Path = RECORDED) -> dict[str, Any]:
     from scripts.demo.demo_answers import starter_chats
 
     fixtures["chats"] += starter_chats(fixtures, st.ANCHOR)
+    mark_origins(fixtures, rec)
     return fixtures
 
 
@@ -3677,6 +4151,7 @@ def gate(fixtures: dict[str, Any], blob: str) -> list[str]:
     problems = [f"mirror pattern {p!r}" for p in scan_for_leaks(blob)]
     parts: list[str] = []
     _raw_strings(fixtures, parts)
+    problems += flow_problems(fixtures)
     allow = st.story_addresses() | st.story_names()
     problems += [f"residue: {r}" for r in unsafe_residue("\n".join(parts), allowlist=allow)]
     return problems

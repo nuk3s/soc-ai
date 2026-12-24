@@ -9,7 +9,8 @@
 // background shows its progress and Stop.
 //
 // A demo answers 403 on the preview. The bar then shows its buttons disabled
-// with the line "The demo changes no record."
+// with the line "The demo changes no record." The demo with private copies
+// answers the preview.
 //
 // An undo of more than 500 records answers 202 with a running press too. The
 // bar reads it to its end like a press, so keep the bar mounted when the
@@ -49,12 +50,20 @@ import {
   type BulkTarget,
   type Verb,
 } from '../lib/bulkApi';
+import { useDemoCopy } from '../lib/demoCopy';
 import { bulkEffectLine, bulkLabel, bulkResultLine, bulkTone } from '../lib/bulkWords';
 import { useToast, type ToastTone } from '../lib/toast';
 import { SelectionSummary, type ListToolbarSelection } from './ListToolbar';
 import { SelectionBarFrame, focusPageFromBar } from './SelectionBar';
 import { Button } from './ui/Button';
 import { PressError } from './PressError';
+
+/** The hover of the count, in the demo with private copies, and on a page that
+ *  does not know the form of the demo yet. */
+const COUNT_HINT = {
+  open: 'This press counts the alerts in your own copy. It acknowledges no alert.',
+  unknown: 'This press counts the alerts. It acknowledges no alert.',
+} as const;
 
 /** How long the bar waits after a change of the selection before it asks. */
 export const PREVIEW_DEBOUNCE_MS = 250;
@@ -280,8 +289,14 @@ export function BulkBar({
     onPreviewRef.current?.(preview);
   }, [preview]);
 
+  // A bar with no `selection` is on the page at its load, and a preview makes
+  // the private copy of the demo. So the bar asks there after a press only.
+  const [countAsked, setCountAsked] = useState(false);
+  const { mode } = useDemoCopy();
+  const countHint = mode === 'closed' ? null : COUNT_HINT[mode];
+  const waitsForPress = countHint !== null && !selection && !countAsked && !empty;
   useEffect(() => {
-    if (empty) {
+    if (empty || waitsForPress) {
       setPlanned(null);
       setError(null);
       setLoading(false);
@@ -319,7 +334,7 @@ export function BulkBar({
     return () => clearTimeout(timer);
     // The key holds the selection and the filter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectionKey, again]);
+  }, [selectionKey, again, waitsForPress]);
 
   // Poll a press that works in the background until it ends. A failed read
   // counts, and the count starts the next timer.
@@ -594,7 +609,12 @@ export function BulkBar({
 
   const verbControls = (
     <>
-      {!empty && buttons.map(({ verb, plan, label, off, hint }) => (
+      {waitsForPress && (
+        <Button data-testid="bulk-count" title={countHint ?? undefined} onClick={() => setCountAsked(true)}>
+          Count the alerts
+        </Button>
+      )}
+      {!empty && !waitsForPress && buttons.map(({ verb, plan, label, off, hint }) => (
         // A verb and its reason wrap as one unit. As two items of the row the
         // Dismiss reason stood beside Archive at 900 px, and the Archive
         // reason stood alone on a line at 1280 px (recheck of round 2,
@@ -687,7 +707,9 @@ export function BulkBar({
             </span>
           )}
         </>
-      : pressError || error
+      : waitsForPress
+        ? countHint
+        : pressError || error
         ? <PressError as="span" text={pressError ?? error} className="text-danger" />
         : shownLine;
   // The line keeps the height of its longest sentence. A hover on a verb

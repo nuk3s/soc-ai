@@ -13,6 +13,7 @@ import { Info, Network, Pencil } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { cn } from '../lib/cn';
+import { useDemo } from '../lib/demo';
 import { plural } from '../lib/plural';
 import {
   fieldLabel,
@@ -366,6 +367,14 @@ function HeroStamp({ iso }: { iso: string | null | undefined }) {
 
 const READ_ONLY = 'This page is read-only. Sign in as an admin to declare values or resolve disagreements.';
 
+/** The same line in the demo, which has no accounts. */
+const DEMO_READ_ONLY = 'The demo does not show the controls that declare values and resolve disagreements.';
+
+/** Why the page has no control that declares a value. */
+function ReadOnlyLine() {
+  return <p className="mt-1 text-meta text-faint">{useDemo() ? DEMO_READ_ONLY : READ_ONLY}</p>;
+}
+
 /** The most departures that the header lists. The block of the observations
  *  holds each one. */
 const MAX_DEPARTURES = 3;
@@ -533,7 +542,7 @@ function MachineHero({
             lastSeen={lastSeen}
             neverTitle="No completed sweep has written the primary address yet"
           />
-          {adminBlocked && <p className="mt-1 text-meta text-faint">{READ_ONLY}</p>}
+          {adminBlocked && <ReadOnlyLine />}
         </>
       }
       toolbar={toolbar}
@@ -776,7 +785,7 @@ function AddressHero({
             lastSeen={lastSeen}
             neverTitle="No completed sweep has written this host yet"
           />
-          {adminBlocked && <p className="mt-1 text-meta text-faint">{READ_ONLY}</p>}
+          {adminBlocked && <ReadOnlyLine />}
         </>
       }
       toolbar={toolbar}

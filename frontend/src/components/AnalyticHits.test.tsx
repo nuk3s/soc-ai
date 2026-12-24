@@ -43,6 +43,7 @@ import {
   CHIP_SHIPPED,
   UNREAD_DOT,
 } from '../lib/tooltips';
+import { DemoProvider } from '../lib/demo';
 import { ShellProvider } from '../shell/ShellContext';
 import { AnalyticHits } from './AnalyticHits';
 
@@ -539,6 +540,28 @@ describe('the card', () => {
     fireEvent.click(within(shadow).getByRole('button', { name: 'Hunt this entity' }));
     await waitFor(() => expect(startHuntConsole).toHaveBeenCalledTimes(1));
     expect(vi.mocked(startHuntConsole).mock.calls[0][0]).toContain('10.1.99.5');
+  });
+
+  // The demo answered that it has no sample hunt, and the unread count went
+  // from 5 to 4 (final check of the demo, m6).
+  it.each([
+    [true, 0],
+    [false, 1],
+  ])('marks the hit read for a hunt, with the demo %s: %i time(s)', async (demo, times) => {
+    if (demo) vi.mocked(startHuntConsole).mockRejectedValue(new Error('The demo has no sample hunt for this.'));
+    render(
+      <MemoryRouter initialEntries={['/hunts']}>
+        <DemoProvider demo={demo}>
+          <ShellProvider>
+            <AnalyticHits />
+          </ShellProvider>
+        </DemoProvider>
+      </MemoryRouter>,
+    );
+    fireEvent.click(within(await card(42)).getByRole('button', { name: 'Hunt this entity' }));
+    await waitFor(() => expect(startHuntConsole).toHaveBeenCalledTimes(1));
+    expect(markShadowHitRead).toHaveBeenCalledTimes(times);
+    if (demo) expect(await card(42)).toHaveAttribute('data-read', 'false');
   });
 
   it('states a summary that adds a fact', async () => {

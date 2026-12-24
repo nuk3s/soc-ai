@@ -4,7 +4,8 @@
 #
 # Stage 1 (builder):  installs uv, creates a venv, and syncs production deps.
 # Stage 2 (frontend): builds the React SPA bundle (frontend/dist).
-# Stage 3 (runtime):  copies the venv + source + SPA into a slim Python 3.12
+# Stage 3 (history):  writes the history file of the public demo from its seed.
+# Stage 4 (runtime):  copies the venv + source + SPA into a slim Python 3.12
 #                     image and runs as a non-root user.
 #
 # Nothing secret (no .env, no certs, no data) is baked into the image.
@@ -65,7 +66,32 @@ COPY frontend/ ./
 RUN npm run build
 
 
-# ── Stage 3: runtime ─────────────────────────────────────────────────────────
+# ── Stage 3: history of the public demo (→ /demo/history.db) ──────────────────
+# 28 days of generated records for the fake grid of the interactive demo
+# (SOC_AI_DEMO_COPIES above 0). The seed is fixed, so the same source gives the
+# same records, and the repository holds no 49 MB file. Both commands need the
+# standard library only. The generator uses one file of the test harness,
+# seed_history.py. The generator refuses a community id that no flow explains:
+# frames.py holds that check, and it imports encoded_leaks.py. Each file has its
+# name here, and none of these generator files goes further than this stage.
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS history
+# ^ digest-pinned (see the builder stage's FROM comment above); tag: 3.12-slim.
+
+WORKDIR /demo
+COPY scripts/demo/build_history.py scripts/demo/history_file.py scripts/demo/story.py \
+     scripts/demo/demo_grid.py scripts/demo/mock_es.py scripts/demo/demo_dataset.py \
+     scripts/demo/frames.py scripts/demo/
+COPY scripts/encoded_leaks.py scripts/
+COPY scripts/testbed/seed_history.py scripts/testbed/
+COPY scripts/scale/estate.py scripts/scale/
+COPY soc_ai/__init__.py soc_ai/
+COPY soc_ai/demo/__init__.py soc_ai/demo/limits.py soc_ai/demo/
+RUN python scripts/demo/build_history.py --out history.db \
+    && python scripts/demo/demo_grid.py --index-history history.db \
+    && chmod 0444 history.db
+
+
+# ── Stage 4: runtime ─────────────────────────────────────────────────────────
 FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS runtime
 # ^ digest-pinned (see the builder stage's FROM comment above); tag: 3.12-slim.
 
@@ -133,11 +159,13 @@ COPY --chown=soc-ai:soc-ai docs/         /opt/soc-ai/docs/
 # Demo packaging (inert in normal deployments — the default CMD below never
 # touches it). mock_es.py + its demo_dataset import are the bundled loopback
 # Elasticsearch/LLM stand-in that docker/demo-entrypoint.sh starts on
-# 127.0.0.1:9200; ONLY these two files are un-ignored in .dockerignore — the
-# rest of scripts/ never ships in the image. The entrypoint itself is selected
-# explicitly by docker-compose.demo.yml / render.yaml.
+# 127.0.0.1:9200. demo_grid.py takes its place when SOC_AI_DEMO_COPIES is above
+# 0, and it alone reads history.db. ONLY these four files of scripts/ ship in the
+# image. The entrypoint itself is selected explicitly by
+# docker-compose.demo.yml / render.yaml.
 COPY --chown=soc-ai:soc-ai scripts/demo/mock_es.py scripts/demo/demo_dataset.py \
-     /opt/soc-ai/scripts/demo/
+     scripts/demo/demo_grid.py /opt/soc-ai/scripts/demo/
+COPY --from=history /demo/history.db /opt/soc-ai/scripts/demo/history.db
 COPY --chmod=0755 --chown=soc-ai:soc-ai docker/demo-entrypoint.sh \
      /opt/soc-ai/docker/demo-entrypoint.sh
 
@@ -189,7 +217,20 @@ RUN printf '#!/opt/soc-ai/.venv/bin/python\nimport sys\nfrom soc_ai.cli import m
       > /usr/local/bin/soc-ai \
     && chmod 0755 /usr/local/bin/soc-ai
 
+# ── Bytecode ──────────────────────────────────────────────────────────────────
+# PYTHONDONTWRITEBYTECODE above keeps each start from a write of the bytecode, and
+# neither the base image nor `uv sync` brings any. Without these two steps, each start
+# compiles about 2,800 files again. At 10 percent of one CPU that took 50 of 150 s.
+# Python compares the time of each source file, so a changed file still counts.
+# The files of the app belong to its user, so that user writes their bytecode. A file
+# that does not compile stops nothing: a start compiles it, as before. The libraries of
+# the tier 3 model and all test files stay out, because a start loads none of them.
+RUN python -m compileall -q -j 0 /usr/local/lib/python3.12 || true
+
 USER soc-ai
+
+RUN python -m compileall -q -j 0 -x '/(tests?|testing|sklearn|scipy|numpy)/' \
+        /opt/soc-ai/.venv/lib /opt/soc-ai/soc_ai /opt/soc-ai/scripts || true
 
 EXPOSE 8443
 
@@ -210,12 +251,19 @@ EXPOSE 8443
 # received" each 30 s. The other scheme stays as the second try.
 # Interval is generous (30s) so a slow cold-start (DB migration + bootstrap)
 # doesn't flip the container unhealthy before the server is ready.
+#
+# docker/demo-entrypoint.sh listens on ${PORT:-8080} with plain HTTP. Only a container
+# with SOC_AI_DEMO on asks there, after the two tries on 8443. So the check of a real
+# deployment does not change.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
     CMD if [ -n "${SOC_AI_TLS_CERT}" ]; then \
-          curl -fsk https://127.0.0.1:8443/healthz || curl -fs http://127.0.0.1:8443/healthz || exit 1; \
+          curl -fsk https://127.0.0.1:8443/healthz || curl -fs http://127.0.0.1:8443/healthz; \
         else \
-          curl -fs http://127.0.0.1:8443/healthz || curl -fsk https://127.0.0.1:8443/healthz || exit 1; \
-        fi
+          curl -fs http://127.0.0.1:8443/healthz || curl -fsk https://127.0.0.1:8443/healthz; \
+        fi || case "${SOC_AI_DEMO}" in \
+          1|true|TRUE|True|yes|on) curl -fs "http://127.0.0.1:${PORT:-8080}/healthz" ;; \
+          *) false ;; \
+        esac || exit 1
 
 # ── Default command ───────────────────────────────────────────────────────────
 # Invoked as `python -m uvicorn`, NOT the `uvicorn` console script: the venv is

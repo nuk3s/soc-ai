@@ -8,7 +8,7 @@ import {
   type RuleDecisionDetail,
   type RuleDecisionRecord,
 } from '../../lib/api';
-import { demoBlocked, useDemo } from '../../lib/demo';
+import { actionsClosed, useDemo } from '../../lib/demo';
 import {
   END_LEAVE_OPEN_LABEL,
   END_LEAVE_OPEN_WRITES,
@@ -163,7 +163,7 @@ export function RuleDecisionBar({
   const offerStanding = d.canStanding && !d.standing;
 
   const decide = (decision: RuleDecisionChoice) => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setError(blocked);
       return;
@@ -192,7 +192,7 @@ export function RuleDecisionBar({
   };
 
   const end = (which: 'standing' | 'leave_open' = 'standing') => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setError(blocked);
       return;

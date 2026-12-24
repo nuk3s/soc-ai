@@ -27,7 +27,7 @@ import {
   scopeGapSentence,
   scopeOutsideSentence,
 } from '../../lib/campaignWords';
-import { demoBlocked, useDemo } from '../../lib/demo';
+import { actionsClosed, useDemo } from '../../lib/demo';
 import { Spinner } from '../States';
 import { Button } from '../ui/Button';
 import { useModalSurface } from '../../lib/useModalSurface';
@@ -135,7 +135,7 @@ export function CloseCampaignDialog({
 
   const save = () => {
     if (!reason || !scope) return;
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setError(blocked);
       return;

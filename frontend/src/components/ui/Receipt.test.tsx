@@ -52,8 +52,8 @@ describe('Receipt', () => {
   });
 
   it('names who decided when the line does not', () => {
-    render(<Receipt who="Craig">dismissed the action.</Receipt>);
-    expect(screen.getByRole('note').textContent).toBe('Craig dismissed the action.');
+    render(<Receipt who="j.chen">dismissed the action.</Receipt>);
+    expect(screen.getByRole('note').textContent).toBe('j.chen dismissed the action.');
   });
 
   it('shows the spinner while the undo writes, and the message of a failed undo in red', async () => {

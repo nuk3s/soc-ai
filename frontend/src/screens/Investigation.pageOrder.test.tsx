@@ -205,9 +205,10 @@ describe('the order of the investigation page', () => {
     expect(questions).toHaveAttribute('data-secondary', 'true');
     expect(questions).toHaveTextContent('Residual open questions');
     expect(questions).toHaveTextContent('Which account ran the upload?');
-    // The control that starts a new investigation is no primary here.
-    const again = within(questions).getByRole('button', { name: /Investigate again/ });
-    expect(again).toHaveAttribute('data-variant', 'secondary');
+    // The server refuses a new investigation of these questions on a settled
+    // verdict, so the block has no such control. The chat stays, as no primary.
+    expect(within(questions).queryByRole('button', { name: /Investigate again/ })).toBeNull();
+    expect(within(questions).getByRole('button', { name: 'Resolve in chat' })).toHaveAttribute('data-variant', 'quiet');
     // The block is in the decision part, under the action card.
     expect(screen.getByTestId('investigation-decision').contains(questions)).toBe(true);
   });

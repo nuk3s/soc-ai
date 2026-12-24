@@ -82,6 +82,18 @@ export function Login() {
     }
   };
 
+  const openConsole = (
+    <Button
+      variant="primary"
+      size="md"
+      type="button"
+      onClick={() => navigate(takePostLoginRedirect() ?? '/needs-you', { replace: true })}
+      className="w-full"
+    >
+      Open the console
+    </Button>
+  );
+
   return (
     // One column of the height of the window: the demo banner grows with
     // its text, and the page takes the rest (review G3).
@@ -115,22 +127,23 @@ export function Login() {
             noValidate
             className="rounded-panel border border-border-2 bg-surface-card p-7 shadow-login-card"
           >
-            {!showForm ? (
+            {demo ? (
+              // The demo refuses each sign-in, and no visitor is an admin.
+              <>
+                <h1 className="text-title font-semibold">The demo has no accounts</h1>
+                <p className="mb-6 mt-1 text-body text-dim">
+                  Each page of the demo opens with no sign-in.
+                </p>
+                {openConsole}
+              </>
+            ) : !showForm ? (
               <>
                 <h1 className="text-title font-semibold">Sign-in is off</h1>
                 <p className="mb-6 mt-1 text-body text-dim">
                   This server runs with authentication off. Every visitor has admin access. Sign in
                   with an account to create an API token or to manage users.
                 </p>
-                <Button
-                  variant="primary"
-                  size="md"
-                  type="button"
-                  onClick={() => navigate(takePostLoginRedirect() ?? '/needs-you', { replace: true })}
-                  className="w-full"
-                >
-                  Open the console
-                </Button>
+                {openConsole}
                 <Button size="md" onClick={() => setFormOpen(true)} className="mt-2.5 w-full">
                   Sign in with an account
                 </Button>

@@ -32,7 +32,7 @@ import {
   partyName,
   unlistedSentence,
 } from '../../lib/campaignWords';
-import { DEMO_ACTION_NOTE, demoBlocked, demoRefusal, useDemo } from '../../lib/demo';
+import { demoBlocked, demoRefusal, useDemo } from '../../lib/demo';
 import { Spinner } from '../States';
 import { MachinesPicture } from './MachinesPicture';
 import { Button } from '../ui/Button';
@@ -69,7 +69,7 @@ export function expiryFor(day: string, draft: Pick<CampaignAuthorizeDraft, 'expi
 }
 
 function errorText(err: unknown): string {
-  if (demoRefusal(err)) return DEMO_ACTION_NOTE;
+  if (demoRefusal(err)) return demoBlocked(true) ?? '';
   if (err instanceof ApiError && (err.reason === 'admin_required' || err.status === 403)) return AUTHORIZE_ADMIN_ONLY;
   return err instanceof Error && err.message ? err.message : AUTHORIZE_FAILED;
 }
@@ -139,7 +139,7 @@ export function AuthorizeCampaignDialog({
       })
       .catch((err: unknown) => {
         if (!alive) return;
-        if (demoRefusal(err)) setLoadError(DEMO_ACTION_NOTE);
+        if (demoRefusal(err)) setLoadError(demoBlocked(true));
         else setLoadError(err instanceof ApiError && err.status === 403 ? AUTHORIZE_ADMIN_ONLY : AUTHORIZE_DRAFT_FAILED);
       });
     return () => {

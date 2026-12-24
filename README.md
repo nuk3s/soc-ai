@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://soc-ai-demo.onrender.com/"><img src="https://img.shields.io/badge/live%20demo-open-4b8bf5?style=flat-square&labelColor=0e1117" alt="Live demo"></a>
-  <a href="docs/releases/1.6.2.md"><img src="https://img.shields.io/badge/status-1.6.2-3fb950?style=flat-square&labelColor=0e1117" alt="Current release 1.6.2"></a>
+  <a href="docs/releases/1.6.3.md"><img src="https://img.shields.io/badge/status-1.6.3-3fb950?style=flat-square&labelColor=0e1117" alt="Current release 1.6.3"></a>
   <a href="docs/SECURITY-ONION-SETUP.md"><img src="https://img.shields.io/badge/Security%20Onion-3-3fb950?style=flat-square&labelColor=0e1117" alt="Works with Security Onion 3"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-8792a3?style=flat-square&labelColor=0e1117" alt="License: Apache 2.0"></a>
 </p>
@@ -71,7 +71,7 @@ Plain code checks each true positive and false positive verdict. A verdict with 
 
 **Look first.** The [live demo](https://soc-ai-demo.onrender.com/) needs no install and no login. It sleeps when nobody uses it, so the first page can take a minute.
 
-**Run the demo on your own machine.** It needs no grid and no model.
+**Run the demo on your own machine.** It needs no grid and no model. This command starts it with private copies: you can investigate an alert and act on it, and your changes stay in your own copy.
 
 ```bash
 git clone https://github.com/nuk3s/soc-ai.git && cd soc-ai

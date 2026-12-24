@@ -32,7 +32,9 @@ import {
   stageMeterWords,
 } from '../../lib/campaignWords';
 import { stageColor } from '../../lib/campaignViz';
-import { demoBlocked, useDemo } from '../../lib/demo';
+import { actionsClosed, useDemo } from '../../lib/demo';
+import { useDemoCopy } from '../../lib/demoCopy';
+import { DEMO_CASE_HEADING, DEMO_CASE_INTRO, DEMO_CASE_INTRO_EXISTING, demoCaseExisting } from '../../lib/demoWords';
 
 import { Spinner } from '../States';
 import { MachinesPicture } from './MachinesPicture';
@@ -117,6 +119,11 @@ export function OpenCaseDialog({
   const dialogRef = useRef<HTMLDivElement>(null);
   useModalSurface({ open, onClose, containerRef: dialogRef });
 
+  const copies = useDemoCopy().mode === 'open';
+  const heading = copies ? DEMO_CASE_HEADING : CASE_HELD_HEADING;
+  const intro = copies ? DEMO_CASE_INTRO : CASE_INTRO;
+  const introExisting = copies ? DEMO_CASE_INTRO_EXISTING : CASE_INTRO_EXISTING;
+
   if (!open) return null;
 
   const existing = scope?.existing ?? null;
@@ -129,7 +136,7 @@ export function OpenCaseDialog({
 
   const save = () => {
     if (!scope) return;
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setError(blocked);
       return;
@@ -197,17 +204,17 @@ export function OpenCaseDialog({
           {existing ? CASE_SUBMIT_EXISTING : CASE_TITLE}
         </div>
         <p className="mb-4 break-words pr-6 text-body leading-[1.5] text-dim">
-          {existing ? CASE_INTRO_EXISTING : CASE_INTRO}
+          {existing ? introExisting : intro}
         </p>
 
         <section
           data-testid="case-preview"
-          aria-label={CASE_HELD_HEADING}
+          aria-label={heading}
           className="mb-4 rounded-control border border-border-strong bg-surface-2 px-4 py-3.5"
         >
           <div className="mb-2.5 flex items-center gap-1.5 text-meta text-dim">
             <Briefcase size={12} aria-hidden className="flex-none" />
-            {CASE_HELD_HEADING}
+            {heading}
           </div>
           <div data-testid="case-title" className="break-words text-body font-semibold leading-snug text-text">
             {scope?.title || caseTitleWords(campaign.title)}
@@ -246,7 +253,7 @@ export function OpenCaseDialog({
             </div>
           ) : existing ? (
             <div data-testid="case-existing" className={`mb-3 border-border-strong bg-surface-3 ${BOX}`}>
-              <span className="break-words font-semibold text-text">{caseExistingSentence(existing.id)}</span>
+              <span className="break-words font-semibold text-text">{(copies ? demoCaseExisting : caseExistingSentence)(existing.id)}</span>
               {existing.url && (
                 <a
                   href={existing.url}
@@ -316,7 +323,10 @@ export function OpenCaseDialog({
         {/* The consequence of the press, in plain dim text above the
             buttons, with no amber box (review 2026-12-06, objects-f6). */}
         <div data-testid="case-writes" className="mb-4 min-w-0 break-words text-meta text-dim">
-          {caseWritesLines(scope?.alerts ?? null, !!existing).map((line, i) => (
+          {/* The first line names Security Onion. The intro of the demo names the sample case. */}
+          {caseWritesLines(scope?.alerts ?? null, !!existing)
+            .slice(copies ? 1 : 0)
+            .map((line, i) => (
             <div key={line} className={i === 0 ? 'font-medium text-text-2' : undefined}>
               {line}
             </div>

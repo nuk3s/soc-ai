@@ -100,7 +100,8 @@ NO_CAMPAIGN_CASE = "The campaign of this investigation has no Security Onion cas
 # Where the case of a comment comes from (:func:`comment_case_source`).
 CASE_FROM_ESCALATE = "escalate"
 CASE_FROM_CAMPAIGN = "campaign"
-# The words of the console's own demo note (frontend/src/lib/demo.tsx).
+# The words of the console's own demo note (frontend/src/lib/demo.tsx). They show only in
+# the demo that refuses each action (soc_ai.demo.guard.actions_closed).
 DEMO_NOTE = "The read-only demo blocks this action. A live deployment runs it."
 
 # The kinds of anchor :func:`soc_ai.store.investigations.hunt_anchor_kinds`
@@ -362,8 +363,8 @@ def action_block(facts: ActionFacts, tool_name: str | None) -> ActionBlock | Non
     no case. The Escalate of a run that a campaign holds is blocked: the
     campaign opens the one case. A write needs an alert, may not act against
     an analyst verdict, and a comment needs the case this run opened or the
-    case of the campaign that holds the run (:func:`comment_case`). The demo
-    blocks the rest.
+    case of the campaign that holds the run (:func:`comment_case`). The
+    read-only demo blocks the rest.
     """
     if facts.replay:
         return ActionBlock(CODE_REPLAY, REPLAY_ACTION_NOTE)

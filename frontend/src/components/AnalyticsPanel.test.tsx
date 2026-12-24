@@ -5,7 +5,7 @@
 // rejected.
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
@@ -24,6 +24,8 @@ import {
   type AnalyticDetail,
   type AnalyticRow,
 } from '../lib/api';
+import { DemoProvider } from '../lib/demo';
+import { NO_COPY, setDemoCopy } from '../lib/demoCopy';
 import { ShellProvider } from '../shell/ShellContext';
 import { AnalyticsPanel } from './AnalyticsPanel';
 
@@ -949,5 +951,30 @@ describe('AnalyticsPanel first screen', () => {
     expect(row.compareDocumentPosition(legend) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(row.compareDocumentPosition(screen.getByTestId('define-analytic')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect((legend.closest('details') as HTMLDetailsElement).open).toBe(false);
+  });
+});
+
+// At 390 px the refusal stood in the Actions column, about 2 words on each line
+// (final check of the demo, m3).
+describe('a refusal of the demo in the table', () => {
+  afterEach(() => setDemoCopy(NO_COPY));
+  it('stands in a row of its own over the whole table', async () => {
+    setDemoCopy({ mode: 'open', copy: 'none', endsAt: null });
+    render(
+      <MemoryRouter initialEntries={['/hunts?tab=analytics']}>
+        <DemoProvider demo>
+          <ShellProvider>
+            <AnalyticsPanel />
+          </ShellProvider>
+        </DemoProvider>
+      </MemoryRouter>,
+    );
+    const row = await screen.findByTestId(`analytic-${SHIPPED_LIVE.id}`);
+    fireEvent.click(within(row).getByRole('button', { name: 'Hunt with this' }));
+    const refusal = await screen.findByTestId('demo-refusal');
+    expect(row).not.toContainElement(refusal);
+    expect(row.nextElementSibling).toContainElement(refusal);
+    const columns = (row as HTMLTableRowElement).cells.length;
+    expect(refusal.closest('td')).toHaveAttribute('colspan', String(columns));
   });
 });

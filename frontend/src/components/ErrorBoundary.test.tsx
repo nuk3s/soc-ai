@@ -5,7 +5,15 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CRASH_HOME_LINK, CRASH_NEXT, CRASH_SENTENCE, ErrorBoundary } from './ErrorBoundary';
+import {
+  CRASH_HOME_LINK,
+  CRASH_NEXT,
+  CRASH_SENTENCE,
+  ErrorBoundary,
+  PART_LOAD,
+  PART_SENTENCE,
+  PartNotLoaded,
+} from './ErrorBoundary';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -68,5 +76,15 @@ describe('ErrorBoundary', () => {
     const outside = card.cloneNode(true) as HTMLElement;
     outside.querySelector('details')?.remove();
     expect(outside.textContent).not.toContain('Cannot read properties');
+  });
+});
+
+describe('PartNotLoaded', () => {
+  it('states the failure and calls onLoad at a press', async () => {
+    const onLoad = vi.fn();
+    render(<PartNotLoaded onLoad={onLoad} />);
+    expect(screen.getByRole('alert')).toHaveTextContent(PART_SENTENCE);
+    await userEvent.click(screen.getByRole('button', { name: PART_LOAD }));
+    expect(onLoad).toHaveBeenCalledTimes(1);
   });
 });

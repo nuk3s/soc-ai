@@ -20,11 +20,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from scripts.demo import build_story
+from scripts.demo import build_story, data_gate, demo_answers
 from scripts.demo import story as st
 from scripts.demo import story_states as ss
 from scripts.demo.frames import community_id
 from scripts.encoded_leaks import DEMO_VLANS, parse_frame
+from soc_ai.demo.chat import _recorded
 from soc_ai.demo.fixtures import DEFAULT_FIXTURES, load_fixtures, rebase_document
 
 from tests.frame_builder import sum16
@@ -158,6 +159,43 @@ def test_each_frame_agrees_with_the_readable_fields_of_its_alert(source: str, co
         assert sum16(header) == 0xFFFF
         pseudo = header[12:20] + struct.pack("!HH", 17, len(datagram))
         assert sum16(pseudo + datagram) == 0xFFFF
+
+
+def test_each_raw_message_agrees_with_its_alert(committed: str) -> None:
+    """Each repeat of an alert kept the raw message of the first one: 12 named another host."""
+    alerts = [a["_source"] for a in json.loads(committed)["alerts"]]
+    raw = [(a, json.loads(a["message"])) for a in alerts if "message" in a]
+    assert len(raw) == 40
+    for alert, message in raw:
+        assert (message["src_ip"], message["src_port"]) == tuple(alert["source"].values())
+        assert (message["dest_ip"], message["dest_port"]) == tuple(alert["destination"].values())
+        assert message["community_id"] == alert["network"]["community_id"]
+        assert message["alert"]["signature"] == alert["rule"]["name"]
+        # The start of the demo cannot move a time inside a text.
+        assert not {"timestamp", "ts", "capture_file"} & set(message)
+    flows = [m["flow_id"] for _, m in raw]
+    assert len(set(flows)) == len(flows)
+
+
+def test_the_grid_holds_the_question_of_each_alert_that_shows_one(committed: str) -> None:
+    doc = json.loads(committed)
+    asked = {
+        d["_source"]["network"]["community_id"]: d["_source"]
+        for d in doc["documents"]
+        if "query" in d["_source"].get("dns", {})
+    }
+    shown = 0
+    for alert in doc["alerts"]:
+        source = alert["_source"]
+        if "message" not in source and alert["_id"] != build_story.LONG_LABEL_ALERT:
+            continue
+        shown += 1
+        record = asked[source["network"]["community_id"]]
+        assert record["source"] == source["source"]
+        if "message" in source:
+            text = json.loads(source["message"])["payload_printable"]
+            assert record["dns"]["query"]["name"] in text
+    assert shown == 41
 
 
 def _vlan_values(node: Any) -> list[Any]:
@@ -631,30 +669,8 @@ def test_each_seeded_investigation_has_a_short_headline() -> None:
             assert not re.search(r"\d+\.\d+\.\d+\.\d+|\w\.\w+_", first), inv["id"]
 
 
-# Public services that a demo story needs by name: the IP lookup that the rule
-# matches, the Windows trust list, the blocklists, the cloud storage of the
-# exfiltration, the sync service, the
-# MITRE pages and the DGA domain of the replayed synthetic alert.
-_PUBLIC_SERVICES = (
-    "ipify.org",
-    "windowsupdate.com",
-    "abuse.ch",
-    "emergingthreats.net",
-    "cloudflarestorage.com",
-    "dropbox.com",
-    "mitre.org",
-    "update-cdn.click",
-)
-_RESERVED = ("example.com", "example.net", "example.org", ".example", ".test", ".invalid")
-_DNS_NAME = re.compile(
-    r"\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
-    r"(?:com|net|org|io|gov|edu|ch|click|arpa|co|uk|de|ru|cn|info|biz|xyz|top|dev|app|me|us|tv)\b",
-    re.IGNORECASE,
-)
-
-
 def _within(name: str, suffix: str) -> bool:
-    return name == suffix.lstrip(".") or name.endswith(suffix if suffix[0] == "." else f".{suffix}")
+    return name == suffix or name.endswith(f".{suffix}")
 
 
 def test_each_dns_name_of_the_fixtures_is_invented_or_a_public_service() -> None:
@@ -662,12 +678,10 @@ def test_each_dns_name_of_the_fixtures_is_invented_or_a_public_service() -> None
 
     Review 3, T2: together, the names described the devices of a household. The
     seed now holds invented names under reserved domains. Any other name must
-    be a public service that a story needs.
+    be a public service that a story needs (``data_gate.SERVICE_NAMES``).
     """
-    text = DEFAULT_FIXTURES.read_text() + build_story.RECORDED.read_text()
-    names = {m.group(0).lower() for m in _DNS_NAME.finditer(text)}
-    stray = sorted(n for n in names if not any(_within(n, s) for s in _RESERVED + _PUBLIC_SERVICES))
-    assert stray == []
+    for path in (DEFAULT_FIXTURES, build_story.RECORDED):
+        assert data_gate.name_problems(path.read_text()) == []
     run = {i["id"]: i for i in load_fixtures()["investigations"]}["01DEMOW495Q7GD3D8WTEJ934AY"]
     lists = [
         result["top_dns"]
@@ -677,7 +691,8 @@ def test_each_dns_name_of_the_fixtures_is_invented_or_a_public_service() -> None
     ]
     assert lists
     for row in lists[0]:
-        assert any(_within(row["value"].lower(), s) for s in _RESERVED), row["value"]
+        name = row["value"].lower()
+        assert any(_within(name, s) for s in data_gate.RESERVED_NAMES), name
 
 
 def _ts_strings(source: str, name: str) -> list[str]:
@@ -822,3 +837,27 @@ def test_the_demo_text_holds_no_foreign_token_and_no_question_on_the_reserved_do
     assert shown
     for line in shown:
         assert not re.search(r"anonymi|sanitized placeholder|sanitized/", line), line
+
+
+def test_resolve_in_chat_has_an_answer_on_each_page_that_shows_it(doc: dict[str, Any]) -> None:
+    """The button asks its question at once, so a page with no answer is a dead end."""
+    page = (REPO / "frontend/src/screens/Investigation.tsx").read_text(encoding="utf-8")
+    [question] = re.findall(r"RESOLVE_PROMPT = '([^']+)'", page)
+    assert question == demo_answers.RESOLVE_QUESTION
+    # The rule of the console that shows the button.
+    assert "!isFallback &&" in page and "(recordedQuestions || unsettledVerdict) ? (" in page
+    words = {"true_positive": "true positive", "false_positive": "false positive"}
+    shown = [i for i in doc["investigations"] if demo_answers.shows_resolve_in_chat(i)]
+    assert {i["id"] for i in shown} == set(demo_answers.RESOLVE_ANSWERS)
+    assert len(shown) == 12
+    for inv in shown:
+        answer = _recorded(doc, "investigation", inv["id"], question)
+        assert answer is not None, inv["id"]
+        verdict = words.get(inv["verdict"], "needs more info")
+        assert f" The verdict is {verdict}" in answer, inv["id"]
+        assert re.search("confirm|settle", answer), inv["id"]
+        assert re.search("speak against|false positive", answer), inv["id"]
+        for sentence in re.split(r"(?<=[.])\s+", answer):
+            assert len(sentence.split()) <= 25, sentence
+    others = [i for i in doc["investigations"] if i not in shown]
+    assert not [i["id"] for i in others if _recorded(doc, "investigation", i["id"], question)]

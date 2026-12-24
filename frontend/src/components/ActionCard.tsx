@@ -10,7 +10,8 @@ import type { ActionTag, CaseLink, RecommendedAction } from '../lib/types';
 import type { InvestigationRuleDecision } from '../lib/api';
 import { DECIDE_ON_RULE, OPEN_RULE_DECISION, ruleOpenWords, ruleReceiptWords } from '../lib/ruleDecision';
 import { NO_UNDO } from '../lib/writeWords';
-import { DEMO_ACTION_NOTE, DEMO_DISMISS_NOTE, DEMO_ESCALATE_RESULT, useDemo } from '../lib/demo';
+import { DEMO_ACTION_NOTE, DEMO_DISMISS_NOTE, DEMO_ESCALATE_RESULT, actionsClosed, useDemo } from '../lib/demo';
+import { withCaseNote } from '../lib/demoWords';
 import { RULE_ICON } from './rule/RuleRowFacts';
 import { Button } from './ui/Button';
 import { Receipt } from './ui/Receipt';
@@ -963,7 +964,7 @@ export function ActionCard({
                   onClick={() => {
                     setConfirm(null);
                     // The demo sends no write and says so in the neutral tone.
-                    if (demo) setDemoResult(DEMO_DISMISS_NOTE);
+                    if (actionsClosed(demo)) setDemoResult(DEMO_DISMISS_NOTE);
                     else onDismiss();
                   }}
                   disabled={dismissScope.state === 'reading'}
@@ -1082,7 +1083,9 @@ export function ActionCard({
               message of this tab still shows. */}
           {(message || (applied && action.appliedDetail && !action.ruleDecisionReceipt)) && (
             <div data-testid="action-result" className="mt-1 text-meta leading-[1.5] text-dim">
-              <CaseText text={message || action.appliedDetail || ''} c={action.case} />
+              {/* The page reads the stored record after each Escalate, so the
+                  record has the note of the demo too. */}
+              <CaseText text={message || withCaseNote(action.appliedDetail || '', action.tag === 'escalate')} c={action.case} />
             </div>
           )}
         </div>

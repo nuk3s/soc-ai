@@ -36,7 +36,7 @@ _WAIT_MS = 15000
 _FROM = "2026-11-01T00:00"
 _TO = "2026-11-08T12:00"
 # The address that the demo fixtures hold and that no machine holds.
-_ENTITY = "162.243.103.246"
+_ENTITY = "203.0.113.246"
 
 
 def _get(base: str, path: str) -> Any:

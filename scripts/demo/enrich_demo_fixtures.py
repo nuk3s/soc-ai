@@ -228,29 +228,21 @@ QUALITY_SNAPSHOTS: list[dict[str, Any]] = [
 # ``error_dismissed_at`` (absent → the KPI counts it). Timestamps sit INSIDE the
 # existing investigations' span (all 2026-07-11) so section-rebasing keeps this
 # row recent WITHOUT dragging its siblings out of the default time window.
+_NO_REPORT = (
+    "The model gave no valid report, so soc-ai set no verdict. Investigate the alert again."
+)
 PIPELINE_FALLBACK_INVESTIGATION: dict[str, Any] = {
     "id": "01DEMOFA11BACKSYNTHERR0000",
     "alert_es_id": "9F4kTp8BwxVkvmc70zZ9",
     "rule_name": "ET MALWARE Possible Cobalt Strike Beacon (GET)",
     "verdict": "needs_more_info",
     "confidence": 0.3,
-    "rationale": (
-        "The triage pipeline hit a synthesizer error and recorded why instead of "
-        "guessing; re-run to get a full verdict."
-    ),
-    "summary": (
-        "The triage pipeline hit a synthesizer error and recorded why instead of "
-        "guessing; re-run to get a full verdict."
-    ),
+    "rationale": _NO_REPORT,
+    "summary": _NO_REPORT,
     "report": {
         "verdict": "needs_more_info",
         "confidence": 0.3,
-        "summary": (
-            "Synth-first pipeline fallback: the synthesizer raised "
-            "UnexpectedModelBehavior after retries. The alert is recorded as "
-            "needs_more_info pending an investigator-path re-run — no verdict was "
-            "guessed."
-        ),
+        "summary": _NO_REPORT,
         "citations": [],
         "recommended_actions": [],
         "field_reconciliation": None,
@@ -261,10 +253,7 @@ PIPELINE_FALLBACK_INVESTIGATION: dict[str, Any] = {
             "provenance": "pipeline_fallback",
             "phase": "synthesizer",
             "error_type": "UnexpectedModelBehavior",
-            "hint": (
-                "The model returned malformed structured output after retries; "
-                "re-run the investigation."
-            ),
+            "hint": _NO_REPORT,
         },
     },
     "src_ip": "IP_41",
@@ -285,10 +274,7 @@ PIPELINE_FALLBACK_INVESTIGATION: dict[str, Any] = {
             "payload": {
                 "phase": "synthesizer",
                 "error_type": "UnexpectedModelBehavior",
-                "detail": (
-                    "The model returned malformed structured output after retries; "
-                    "recorded as a pipeline fallback."
-                ),
+                "detail": "The model gave no valid report after the retries.",
             },
         },
     ],

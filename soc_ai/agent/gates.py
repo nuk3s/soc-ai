@@ -29,6 +29,7 @@ from soc_ai.agent.evidence import (
 from soc_ai.agent.narrative_grounding import _IPV4 as _ASSERTED_IPV4_RE
 from soc_ai.enrichment.blocklists import BlocklistDB
 from soc_ai.event_time import context_documents
+from soc_ai.store.relay import is_documentation
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -621,6 +622,7 @@ def _synth_first_post_validate(
     synthesis_confidence_floor: float = 0.6,
     blocklist: BlocklistDB | None = None,
     internal_cidrs: Sequence[Any] | None = None,
+    sample_data: bool = False,
 ) -> tuple[Any, dict[str, Any]]:
     """Apply citation + floor validators to a synth-first TriageReport.
 
@@ -880,6 +882,7 @@ def _synth_first_post_validate(
         audit,
         targeted_messages=targeted_messages,
         targeted_tool_results=targeted_tool_results,
+        sample_data=sample_data,
     )
 
     # ----- Hard evidence gate (zero-tool-verdict defense) -----
@@ -2554,7 +2557,7 @@ def _retrieved_decisive_beacon_profile(
 _ASSERTED_HASH_RE = re.compile(r"\b(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{40}|[0-9a-fA-F]{32})\b")
 
 
-def _asserted_decisive_values(report: Any) -> frozenset[str]:
+def _asserted_decisive_values(report: Any, *, sample_data: bool = False) -> frozenset[str]:
     """The concrete indicator VALUES a verdict asserts (lowercased).
 
     Scans the report's summary + citations — the assertion surface — for the
@@ -2574,6 +2577,9 @@ def _asserted_decisive_values(report: Any) -> frozenset[str]:
     citation shape — so those assertions stay out of this gate's reach (an
     honest, documented limit rather than a false-fire surface).
 
+    ``sample_data`` is on in the interactive demo only. Its sample data gives a
+    documentation address to each external host, so the gate reads these too.
+
     An empty return is the gate's SILENCE condition: no decisive value
     asserted → the gate has nothing to say.
     """
@@ -2586,7 +2592,8 @@ def _asserted_decisive_values(report: Any) -> frozenset[str]:
             addr = ip_address(m.group(0))
         except ValueError:  # pragma: no cover — the regex validates octets
             continue
-        if addr.is_global and not addr.is_multicast:
+        named = addr.is_global or (sample_data and is_documentation(addr))
+        if named and not addr.is_multicast:
             values.add(m.group(0).lower())
     for m in _ASSERTED_HASH_RE.finditer(text):
         values.add(m.group(0).lower())
@@ -2683,6 +2690,7 @@ def _enforce_decisive_value_support(
     *,
     targeted_messages: list[Any] | None,
     targeted_tool_results: Sequence[Any] | None,
+    sample_data: bool = False,
 ) -> Any:
     """A true_positive's asserted decisive value must appear in RETRIEVED evidence.
 
@@ -2711,7 +2719,7 @@ def _enforce_decisive_value_support(
     """
     if report.verdict != "true_positive":
         return report
-    asserted = _asserted_decisive_values(report)
+    asserted = _asserted_decisive_values(report, sample_data=sample_data)
     if not asserted:
         return report  # silence condition: nothing decisive asserted
     bundle_text = _bundle_dump_text(enriched_ctx)

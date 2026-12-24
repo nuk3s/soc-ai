@@ -30,7 +30,7 @@ import {
   type LeadQuery,
   type LeadStatusFilter,
 } from '../lib/api';
-import { DemoRefusal, demoBlocked, demoRefusal, useDemo } from '../lib/demo';
+import { DemoRefusal, actionsClosed, demoBlocked, demoRefusal, useDemo } from '../lib/demo';
 import { huntOutcome, outcomeLabel } from '../lib/labels';
 import { formedFromBacktest, holdSentence } from '../lib/leadDecisions';
 import {
@@ -2293,7 +2293,7 @@ export function LeadsStrip({
 
   const runPress = async (reason?: string, note?: string) => {
     if (!confirm) return;
-    const blocked = demoBlocked(demo);
+    const blocked = confirm.action === 'hunt' ? demoBlocked(demo) : actionsClosed(demo);
     if (blocked) {
       setBulk({ sent: 0, error: blocked });
       closeConfirm();
@@ -2331,7 +2331,7 @@ export function LeadsStrip({
     const entry = bulk;
     const undo = entry?.undo;
     if (!entry?.result || !undo) return;
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setBulk({ ...entry, error: blocked });
       return;

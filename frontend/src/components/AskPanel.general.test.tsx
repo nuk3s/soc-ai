@@ -10,9 +10,9 @@
 // the answer lands in the panel, on the page the analyst is on, a long turn
 // shows what the agent is doing (a bare typing indicator reads as "hung",
 // dogfood 2026-08-06), and the proposed hunt never starts itself.
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatThread } from '../lib/api';
 
 vi.mock('../lib/api', async (importOriginal) => ({
@@ -23,8 +23,11 @@ vi.mock('../lib/api', async (importOriginal) => ({
   startHuntConsole: vi.fn(),
 }));
 
-import { clearGeneralChat, getGeneralChat, postGeneralChat, startHuntConsole } from '../lib/api';
+import { ApiError, clearGeneralChat, getGeneralChat, postGeneralChat, startHuntConsole } from '../lib/api';
+import { DemoProvider } from '../lib/demo';
+import { NO_COPY, setDemoCopy, type DemoCopy } from '../lib/demoCopy';
 import { WithChat } from '../test/chatHarness';
+import { DEMO_ANSWER_OLDER, demoThreads } from './AskPanel';
 
 type Msg = ChatThread['messages'][number];
 
@@ -210,5 +213,114 @@ describe('the general scope: starter chips', () => {
     fireEvent.click(screen.getByRole('button', { name: 'What datasets do I have?' }));
 
     await waitFor(() => expect(postGeneralChat).toHaveBeenCalledWith('What datasets do I have?'));
+  });
+});
+
+// A recorded answer of the demo cannot know what the visitor changed.
+describe('the note under a recorded answer of the demo', () => {
+  const RECORDED = 'Recorded sample answer. The demo asks no model. Three rules are noisy.';
+  afterEach(() => setDemoCopy(NO_COPY));
+  const show = async (copy: DemoCopy['copy'], text: string) => {
+    setDemoCopy({ mode: 'open', copy, endsAt: null });
+    vi.mocked(getGeneralChat).mockResolvedValue(thread([{ role: 'user', text: 'noisiest rule?' }, said(text)]));
+    mount();
+    await screen.findByText(text);
+    await screen.findByTestId('demo-chat-foot');
+  };
+
+  it('says that the answer is older than the change of the visitor', async () => {
+    await show('active', RECORDED);
+    expect(screen.getByTestId('demo-chat-older')).toHaveTextContent(DEMO_ANSWER_OLDER);
+  });
+
+  it.each([
+    ['before the first action', 'none', RECORDED],
+    ['under another answer', 'active', 'The demo has no recorded answer to this question.'],
+  ] as const)('NEGATIVE CONTROL: does not show %s', async (_name, copy, text) => {
+    await show(copy, text);
+    expect(screen.queryByTestId('demo-chat-older')).toBeNull();
+  });
+});
+
+// The server of the demo stores no thread: the read is empty, and each answer
+// holds the last exchange only (final check of the demo, m4 and m5).
+describe('the thread of the demo', () => {
+  const page = (demo: boolean) =>
+    render(
+      <MemoryRouter initialEntries={['/dashboard']}>
+        <DemoProvider demo={demo}>
+          <WithChat>
+            <Here />
+          </WithChat>
+        </DemoProvider>
+      </MemoryRouter>,
+    );
+  const open = () => fireEvent.click(screen.getByRole('button', { name: 'Ask soc-ai' }));
+  const exchange = async (question: string, answer: string) => {
+    vi.mocked(postGeneralChat).mockResolvedValueOnce(thread([{ role: 'user', text: question }, said(answer)]));
+    ask(question);
+    await screen.findByText(answer);
+  };
+  // One test is one page visit. A test that failed before its Clear left its
+  // answers to the next tests, and they failed too.
+  beforeEach(() => demoThreads.clear());
+  afterEach(() => setDemoCopy(NO_COPY));
+
+  it.each([
+    ['with no copies', NO_COPY],
+    ['with copies', { mode: 'open', copy: 'none', endsAt: null } as DemoCopy],
+  ])('keeps the earlier answers and the suggested questions %s', async (_name, state) => {
+    setDemoCopy(state);
+    page(true);
+    open();
+    await exchange('First question', 'First answer.');
+    // The questions stay under the answer, and one of them can be pressed.
+    expect(screen.getByRole('button', { name: 'What datasets do I have?' })).toBeEnabled();
+    await exchange('Second question', 'Second answer.');
+    const all = ['First question', 'First answer.', 'Second question', 'Second answer.'];
+    const showsAll = () => {
+      for (const text of all) expect(screen.getAllByText(text)).toHaveLength(1);
+    };
+    showsAll();
+    expect(screen.getByTestId('ask-message-count')).toHaveTextContent('4 messages');
+    // The panel closes and opens on the same page visit.
+    fireEvent.click(screen.getByRole('button', { name: 'Close Ask soc-ai' }));
+    vi.mocked(getGeneralChat).mockClear();
+    open();
+    // The answers show at once, and the empty read of the server leaves them.
+    // Each check reads the page again: a render can replace the paragraph of an
+    // answer, so a node from an earlier wait can be out of the page.
+    showsAll();
+    expect(getGeneralChat).toHaveBeenCalledTimes(1);
+    await act(async () => {});
+    showsAll();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear conversation' }));
+    await waitFor(() => expect(screen.queryByText('First answer.')).toBeNull());
+    // A cleared answer does not come back with the next one.
+    await exchange('Third question', 'Third answer.');
+    expect(screen.queryByText('Second answer.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear conversation' }));
+    await waitFor(() => expect(screen.queryByText('Third answer.')).toBeNull());
+  });
+
+  it('keeps the earlier answers after a refused question', async () => {
+    page(true);
+    open();
+    await exchange('First question', 'First answer.');
+    vi.mocked(postGeneralChat).mockRejectedValueOnce(new ApiError('The demo stops here.', 429, 'demo_rate'));
+    ask('Second question');
+    expect(await screen.findByText('The demo stops here.')).toBeInTheDocument();
+    await exchange('Third question', 'Third answer.');
+    expect(screen.getByText('First answer.')).toBeInTheDocument();
+    expect(screen.queryByText('Second question')).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: a real deployment shows the thread of the server, and no questions under it', async () => {
+    page(false);
+    open();
+    await exchange('First question', 'First answer.');
+    expect(screen.queryByTestId('demo-chat-foot')).toBeNull();
+    await exchange('Second question', 'Second answer.');
+    expect(screen.queryByText('First answer.')).toBeNull();
   });
 });

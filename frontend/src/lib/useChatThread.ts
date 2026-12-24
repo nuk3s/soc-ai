@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { clearChatDraft, loadChatDraft, saveChatDraft } from './chatDraft';
 import { ApiError, type ChatThread } from './api';
+import { demoRefusal } from './demo';
 import type { ChatMessage } from './types';
 
 // Every chat scope (investigation, host, lead, hunt and the general thread)
@@ -50,6 +51,12 @@ export interface UseChatThreadOptions {
    * until the mount fetch has something better; a screen without one omits it.
    */
   seed?: ChatMessage[];
+  /**
+   * For a server that stores no thread and answers each question with that one
+   * exchange (the demo). The hook then keeps the messages of each subject here,
+   * so an earlier answer stays until the page loads again.
+   */
+  keep?: Map<string, ChatMessage[]>;
 }
 
 export interface ChatThreadState {
@@ -96,8 +103,11 @@ export function useChatThread({
   fetchThread,
   sendMessage,
   seed = NO_MESSAGES,
+  keep,
 }: UseChatThreadOptions): ChatThreadState {
-  const [messages, setMessages] = useState<ChatMessage[]>(seed);
+  const [messages, setMessages] = useState<ChatMessage[]>(() => keep?.get(subject) ?? seed);
+  // The messages before the last question, for a server that does not send them.
+  const earlier = useRef<ChatMessage[]>(NO_MESSAGES);
   const [pending, setPending] = useState(false);
   const [progressTools, setProgressTools] = useState<string[]>([]);
   const [synced, setSynced] = useState(false);
@@ -158,7 +168,8 @@ export function useChatThread({
   // across investigations) — never on a re-render of the same conversation.
   useEffect(() => {
     currentSubjectRef.current = subject;
-    setMessages(seed);
+    setMessages(keep?.get(subject) ?? seed);
+    earlier.current = NO_MESSAGES;
     setPending(false);
     setSynced(false);
     setNotice(null);
@@ -228,7 +239,10 @@ export function useChatThread({
     // would clobber that conversation — drop it.
     if (!aliveRef.current) return; // unmounted mid-flight — don't re-arm the poll
     if (currentSubjectRef.current !== subject) return;
-    setMessages(thread.messages.filter((m) => m.text || m.role === 'user'));
+    const sent = thread.messages.filter((m) => m.text || m.role === 'user');
+    const all = keep ? [...earlier.current, ...sent] : sent;
+    keep?.set(subject, all);
+    setMessages(all);
     setPending(thread.pending);
     // Live tool progress for the in-flight turn — the poll already carries it,
     // so a long turn reads as work-in-progress instead of a hung typing
@@ -245,7 +259,7 @@ export function useChatThread({
   // bubble and no further polling.
   const armPoll = () => {
     pollTimer.current = setTimeout(() => {
-      fetchRef.current(subject).then(applyThread).catch(() => {
+      fetchRef.current(subject).then(applyThread).catch((e: unknown) => {
         if (!aliveRef.current || currentSubjectRef.current !== subject) return;
         pollFailures.current += 1;
         if (pollFailures.current < POLL_MAX_FAILURES) {
@@ -253,12 +267,14 @@ export function useChatThread({
           return;
         }
         setPending(false);
+        // The demo names its own cause, such as too many requests.
+        const text = demoRefusal(e) ?? NET_ERR_TEXT;
         // Only push the error message if the last message isn't already it
         // (repeated poll failures must not stack duplicate error bubbles).
         setMessages((c) => {
           const last = c[c.length - 1];
-          if (last?.role === 'assistant' && last.text === NET_ERR_TEXT) return c;
-          return [...c, { role: 'assistant', text: NET_ERR_TEXT }];
+          if (last?.role === 'assistant' && last.text === text) return c;
+          return [...c, { role: 'assistant', text }];
         });
       });
     }, POLL_MS);
@@ -272,6 +288,7 @@ export function useChatThread({
     // turn per thread and would 409 the second.
     if (!t || pending) return;
     setNotice(null);
+    earlier.current = messages;
     setMessages((c) => [...c, { role: 'user', text: t }]);
     setDraft('');
     clearChatDraft(subject); // sent — drop the persisted draft
@@ -279,11 +296,12 @@ export function useChatThread({
     sendRef.current(subject, t).then(applyThread).catch((e: unknown) => {
       if (currentSubjectRef.current !== subject) return; // screen moved on — don't clobber the new thread
       setPending(false);
-      if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+      if (e instanceof ApiError && ((e.status >= 400 && e.status < 500) || demoRefusal(e))) {
         // The server answered and stored nothing: the question goes back in
         // the box, and the hint of the server stands above it. A 409
         // chat_busy read "Could not reach the server" and showed the
-        // question as sent (dogfood 2026-12-15).
+        // question as sent (dogfood 2026-12-15). A refusal of the demo can be
+        // a 503, and the server stored nothing for it either.
         setMessages((c) => {
           const at = c.length - 1;
           return at >= 0 && c[at].role === 'user' && c[at].text === t ? c.slice(0, at) : c;
@@ -301,7 +319,12 @@ export function useChatThread({
     });
   };
 
-  const refresh = () => fetchRef.current(subject).then(applyThread);
+  // The server is right about a thread that the analyst cleared.
+  const refresh = () =>
+    fetchRef.current(subject).then((thread) => {
+      earlier.current = NO_MESSAGES;
+      applyThread(thread);
+    });
 
   return { messages, pending, progressTools, synced, draft, setDraft, send, refresh, notice };
 }

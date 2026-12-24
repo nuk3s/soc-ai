@@ -22,7 +22,7 @@ export interface ReceiptProps {
   /** The line of the decision, such as "You marked this investigation as
    *  handled." The line of the server wins when it sends one. */
   children: ReactNode;
-  /** Who decided, when the line does not name it: "Craig". */
+  /** Who decided, when the line does not name it: "j.chen". */
   who?: ReactNode;
   /** The time of the decision, an ISO string. It shows in UTC. */
   at?: string | null;

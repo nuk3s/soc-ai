@@ -216,11 +216,12 @@ def test_control_a_card_that_works_in_this_process_reads_claimed(client: TestCli
             return await action_proposals.claim(db, ref["id"], ref["token"], by="admin")
 
     assert run(client, claim) == "ok"
-    routes_mod._hold(ref["id"])
+    key = (str(client.app.state.db_engine.url), ref["id"])  # type: ignore[attr-defined]
+    routes_mod._hold(key)
     try:
         assert _view(client, ref)["state"] == "claimed"
     finally:
-        routes_mod._release(ref["id"])
+        routes_mod._release(key)
 
 
 # ── the undo press of a bulk card ─────────────────────────────────────────────

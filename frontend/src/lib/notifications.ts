@@ -178,15 +178,16 @@ export function windowDismissCount(frozen: WindowDismissPreview | null): number 
  * The control of "Dismiss all N in this window" reads N from this preview,
  * and the press takes its token. The label then states the count of the
  * press: the rows of the window that the list did not load count, and the
- * rows that the operator dismissed before do not.
+ * rows that the operator dismissed before do not. `onLoad` is true for a
+ * preview that no press asked for: the demo sends none.
  */
-export async function previewWindowDismiss(win: PageWindow): Promise<WindowDismissPreview> {
+export async function previewWindowDismiss(win: PageWindow, onLoad = false): Promise<WindowDismissPreview> {
   const at = Date.now();
   const bounds = win.bounds();
   const until = bounds.until ?? null;
   const filter: BulkFilter = { types: ['notification'], since: bounds.since, until };
   // The demo refuses the POST. The demo role sends none (cloud review 1, D2).
-  const preview = await sendUnlessDemo(() => previewBulk({ scope: 'notifications', filter }));
+  const preview = await sendUnlessDemo(() => previewBulk({ scope: 'notifications', filter }), onLoad);
   return { preview, since: bounds.since, until, at };
 }
 

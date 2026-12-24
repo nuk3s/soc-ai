@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from functools import lru_cache
 from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network, ip_address
 from pathlib import Path
@@ -26,6 +27,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from soc_ai.demo.limits import MAX_COPIES
 from soc_ai.dossier.policy import (
     DEFAULT_CONFLICT_MIN_OBSERVATIONS,
     DEFAULT_CONFLICT_PROMPT_INTERVAL_HOURS,
@@ -763,11 +765,58 @@ class Settings(BaseSettings):
     SQLite ignores the value. Env-only."""
 
     soc_ai_demo: bool = False
-    """Read-only public demo mode. Seeds the sanitized fixture set at startup,
-    refuses all outbound network clients (Elasticsearch restricted to loopback,
-    for the bundled mock), and turns every mutating endpoint into a structured
-    refusal except the two replay triggers. Env-only (``SOC_AI_DEMO``) — never
+    """Public demo mode. Seeds the sample data, permits loopback clients only, and
+    refuses each write that is not on the list of the demo. Env-only (``SOC_AI_DEMO``) — never
     added to the config-console whitelist, so it cannot be flipped from the UI."""
+
+    soc_ai_demo_copies: int = Field(default=0, ge=0, le=MAX_COPIES)
+    """The number of private copies of the demo. Each visitor who acts gets one.
+    0 or an empty value keeps the replay demo with no copies. The app ignores the value when
+    ``SOC_AI_DEMO`` is off, but a value that is not valid still stops the start.
+    Read it through ``soc_ai.demo.guard.demo_copies``. Env-only."""
+
+    @field_validator("soc_ai_demo_copies", mode="before")
+    @classmethod
+    def _empty_demo_copies(cls, value: object) -> object:
+        """Read an empty value as 0, as docker/demo-entrypoint.sh does."""
+        return 0 if isinstance(value, str) and not value.strip() else value
+
+    soc_ai_demo_public_origin: str = ""
+    """The address of the demo in the browser, for example
+    ``https://demo.example.com``. The demo with copies accepts an action from this
+    origin only. Empty permits loopback names only. The app ignores the value when
+    ``SOC_AI_DEMO`` is off or ``SOC_AI_DEMO_COPIES`` is 0, but a value that is not
+    valid still stops the start. Env-only."""
+
+    @field_validator("soc_ai_demo_public_origin")
+    @classmethod
+    def _check_demo_public_origin(cls, value: str) -> str:
+        """Hold the form in which a browser sends ``Origin``."""
+        text = value.strip()
+        if not text:
+            return ""
+        refusal = (
+            "SOC_AI_DEMO_PUBLIC_ORIGIN must be one http or https origin with no path, "
+            "for example https://demo.example.com."
+        )
+        try:
+            parts = urlsplit(text)
+            host, port = parts.hostname, parts.port
+        except ValueError:
+            raise ValueError(refusal) from None
+        if (
+            parts.scheme not in {"http", "https"}
+            or not host
+            or not re.fullmatch(r"[a-z0-9.:-]+", host)
+            or "@" in parts.netloc
+            or parts.path not in {"", "/"}
+            or "?" in text
+            or "#" in text
+        ):
+            raise ValueError(refusal)
+        name = f"[{host}]" if ":" in host else host
+        default_port = {"http": 80, "https": 443}[parts.scheme]
+        return f"{parts.scheme}://{name}" + (f":{port}" if port not in {None, default_port} else "")
 
     soc_ai_demo_peer_check: bool = True
     """Log the first 5 different pairs of socket peer and ``X-Forwarded-For`` after

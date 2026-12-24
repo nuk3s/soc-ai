@@ -276,4 +276,5 @@ def test_the_render_yaml_comment_agrees_with_the_full_procedure() -> None:
     assert "Open the demo from two networks" not in text
     assert "close each open page of the demo and send one request to /api/v1/about" in text
     assert "then delete the logged addresses" in text
-    assert "docs/dev/superpowers/specs/2026-07-12-demo-site-design.md" in text
+    assert "docs/dev/superpowers/specs/2026-07-12-demo-site-design.md in the lab repository" in text
+    assert "limits of the demo with copies for one visitor address need PROXY_TRUSTED_IPS" in text

@@ -72,7 +72,7 @@ import { countWaitingInWindow } from "../lib/investigationCounts";
 import { useSession } from "../shell/Session";
 import { partPhrases, partTone } from "../lib/truePositiveParts";
 import { CHIP_RUN_CLASS } from "../lib/tooltips";
-import { DEMO_ACTION_NOTE, DemoListNote, DemoWindowNote, demoBlocked, pageIsDemo, useDemo } from "../lib/demo";
+import { DEMO_ACTION_NOTE, DemoListNote, DemoWindowNote, actionsClosed, demoBlocked, demoRefusal, pageIsDemo, useDemo } from "../lib/demo";
 import { useAsync } from "../lib/useAsync";
 import { useListSelection } from "../lib/useListSelection";
 import { AUTH_OFF, useSavedViews } from "../lib/useSavedViews";
@@ -1788,7 +1788,7 @@ export function Investigations() {
   const handleRehunt = async () => {
     const ids = sel.ids;
     if (!ids.length) return;
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setRehuntMsg(blocked);
       return;
@@ -1805,7 +1805,8 @@ export function Investigations() {
       refetch();
     } catch (err) {
       setRehuntMsg(
-        `Re-investigate failed: ${err instanceof Error ? err.message : String(err)}`,
+        demoRefusal(err) ??
+          `Re-investigate failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     } finally {
       setRehunting(false);

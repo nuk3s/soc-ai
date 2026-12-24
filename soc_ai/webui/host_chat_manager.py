@@ -46,6 +46,7 @@ from soc_ai.agent.chat_agent import (
 )
 from soc_ai.agent.context import InvestigationContext
 from soc_ai.api.deps import ctx_from_state
+from soc_ai.demo.chat import fallback_reply
 from soc_ai.dossier.prompt import host_dossier_prompt_block
 from soc_ai.store import general_chat as gc_svc
 from soc_ai.webui.chat_turn import (
@@ -184,7 +185,9 @@ def _host_spec(
         # DEMO_REPLY above); a spawned turn must still never build a model.
         # `is True` (not truthy) so a MagicMock settings double can't trip it.
         if getattr(settings, "soc_ai_demo", False) is True:
-            await _finish(content=DEMO_REPLY, status="done", meta={"demo": True})
+            await _finish(
+                content=fallback_reply(state, DEMO_REPLY), status="done", meta={"demo": True}
+            )
             return None
         ctx = ctx_from_state(state)
         async with state.db_sessionmaker() as db:

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AcknowledgeRest, DecisionBar } from './DecisionBar';
@@ -24,6 +24,8 @@ import {
   type CampaignDetail,
 } from '../../lib/api';
 import { DEMO_ACTION_NOTE, DemoProvider } from '../../lib/demo';
+import { NO_COPY, setDemoCopy } from '../../lib/demoCopy';
+import { DEMO_CASE_LIVE, DEMO_CASE_OPEN, DEMO_CASE_REOPEN_CONFIRM, DEMO_KNOWN_CASE_LEAD } from '../../lib/demoWords';
 import { forbiddenWords } from '../../test/analystWords';
 import { utcStamp } from '../../lib/timeRange';
 import {
@@ -466,6 +468,28 @@ describe('The case of a campaign', () => {
     // "Open again" beside "Open the case" read as "open the case again" (walk 2026-11-22, w14).
     expect(within(bar).getAllByRole('button').map((b) => b.textContent)).toEqual(['Reopen the decision']);
     expect(banned(bar)).toEqual([]);
+  });
+
+  it.each([true, false])('says that the case of the demo is a sample, with copies %s', (copies) => {
+    if (copies) setDemoCopy({ mode: 'open', copy: 'active', endsAt: null });
+    mount(CAMPAIGN_CASE, { demo: copies });
+    const state = screen.getByTestId('campaign-decision-state').textContent ?? '';
+    expect(state.startsWith(`${copies ? DEMO_CASE_OPEN : 'A case is open in Security Onion'} since `)).toBe(true);
+    expect(state.endsWith(copies ? `opened by analyst-2. ${DEMO_CASE_LIVE}` : 'opened by analyst-2.')).toBe(true);
+    expect(state.includes('sample case')).toBe(copies);
+    setDemoCopy(NO_COPY);
+  });
+
+  it('names the sample case of the copy at a reopen and after it', () => {
+    setDemoCopy({ mode: 'open', copy: 'active', endsAt: null });
+    mount(CAMPAIGN_CASE, { demo: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Reopen the decision' }));
+    expect(screen.getByTestId('campaign-reopen-confirm')).toHaveTextContent(DEMO_CASE_REOPEN_CONFIRM);
+    cleanup();
+    mount({ ...CAMPAIGN_CASE_READY, changes: CASE_CHANGES }, { demo: true });
+    expect(screen.getByTestId('campaign-known-case')).toHaveTextContent(`${DEMO_KNOWN_CASE_LEAD} ${CASE_ID}.`);
+    expect(banned(screen.getByTestId('campaign-decision'))).toEqual([]);
+    setDemoCopy(NO_COPY);
   });
 
   it('states a case with no address as text and one alert in the singular', () => {

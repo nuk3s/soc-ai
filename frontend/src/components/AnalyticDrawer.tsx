@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { Button } from './ui/Button';
 import { firstSentence } from '../lib/text';
 import { Link, useNavigate } from 'react-router-dom';
@@ -16,7 +16,8 @@ import {
   type HuntCatalog,
   type HuntCatalogSpec,
 } from '../lib/api';
-import { STARTED_HUNT, demoRefusal } from '../lib/demo';
+import { STARTED_HUNT, demoRefusal, isDemoSentence, useDemo } from '../lib/demo';
+import { useDemoCopy } from '../lib/demoCopy';
 import {
   BLIND_RUN_TITLE,
   FAILED_TITLE,
@@ -365,20 +366,36 @@ export const HUNT_WITH_THIS_EFFECT =
 /** The confirm, short, because it opens in the narrow Actions column. */
 export const HUNT_WITH_THIS_CONFIRM = 'The hunt starts at once. It reads the last 30 days.';
 
+/** The demo starts no hunt with an analytic. The demo with no copies opens a
+ *  sample hunt on another subject, and the other one has none to open. */
+export const DEMO_HUNT_WITH_THIS_SAMPLE = 'The demo starts no new hunt. This button opens a sample hunt.';
+export const DEMO_HUNT_WITH_THIS_NONE =
+  'The demo has no sample hunt for this analytic. Open the Hunts page and press New hunt to see the questions that have a sample hunt.';
+
 export function AnalyticActions({
   analytic,
   onChanged,
   compact,
+  onRefused,
 }: {
   analytic: AnalyticRow;
   onChanged?: () => void;
   compact?: boolean;
+  /** Takes the sentence of a demo refusal, or null. The row of a table shows
+   *  it over its whole width, because the Actions column is narrow. */
+  onRefused?: (text: string | null) => void;
 }) {
+  const demo = useDemo();
+  const { mode } = useDemoCopy();
+  const noHunt = demo && mode === 'open';
+  const effect = !demo ? HUNT_WITH_THIS_EFFECT : noHunt ? DEMO_HUNT_WITH_THIS_NONE : DEMO_HUNT_WITH_THIS_SAMPLE;
   const navigate = useNavigate();
   const [asking, setAsking] = useState<string | null>(null);
   const [why, setWhy] = useState('');
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  const refused = onRefused && failed && isDemoSentence(failed) ? failed : null;
+  useEffect(() => onRefused?.(refused), [onRefused, refused]);
   // Hunt with this asks first and states what the press starts, as Hunt again
   // does on a lead. The press started a hunt of 3 to 10 minutes at the first
   // click (review 2026-12-06, hunt-x4).
@@ -500,9 +517,12 @@ export function AnalyticActions({
                 onClick={() => {
                   setFailed(null);
                   setAsking(null);
-                  setConfirmHunt(true);
+                  // Nothing starts and nothing opens there, so there is
+                  // nothing to confirm.
+                  if (noHunt) setFailed(DEMO_HUNT_WITH_THIS_NONE);
+                  else setConfirmHunt(true);
                 }}
-                title={HUNT_WITH_THIS_EFFECT}
+                title={effect}
               >
                 Hunt with this
               </Button>
@@ -543,8 +563,8 @@ export function AnalyticActions({
             setConfirmHunt(false);
           }}
         >
-          <span className="max-w-[80ch] text-meta text-dim" title={HUNT_WITH_THIS_EFFECT}>
-            {HUNT_WITH_THIS_CONFIRM}
+          <span className="max-w-[80ch] text-meta text-dim" title={effect}>
+            {demo ? DEMO_HUNT_WITH_THIS_SAMPLE : HUNT_WITH_THIS_CONFIRM}
           </span>
           <span className="flex flex-wrap items-center gap-2">
             <Button
@@ -556,7 +576,7 @@ export function AnalyticActions({
                 void hunt();
               }}
             >
-              Start the hunt
+              {demo ? 'Open a sample' : 'Start the hunt'}
             </Button>
             {/* The keyboard lands on Cancel, so Enter starts nothing. */}
             <Button variant="quiet" size="sm" autoFocus onClick={() => setConfirmHunt(false)}>
@@ -621,7 +641,7 @@ export function AnalyticActions({
       )}
       {/* A failed write is red, on a line of its own, so the buttons keep
           their place (review 2026-12-06, hunt-x4). */}
-      {failed && (
+      {failed && !refused && (
         <PressError alert text={failed} className="basis-full text-meta text-danger" />
       )}
     </div>

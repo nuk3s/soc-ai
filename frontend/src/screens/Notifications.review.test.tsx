@@ -2,12 +2,16 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const { ROWS } = vi.hoisted(() => ({
+  ROWS: [
+    { id: 'inv:1', tone: 'accent' as const, title: 'Investigation A running', href: '/investigation/1', when: '2m' },
+    { id: 'inv:2', tone: 'warn' as const, title: 'Investigation B needs info', href: '/investigation/2', when: '5m' },
+  ],
+}));
+
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
-  getNotifications: vi.fn().mockResolvedValue([
-    { id: 'inv:1', tone: 'accent', title: 'Investigation A running', href: '/investigation/1', when: '2m' },
-    { id: 'inv:2', tone: 'warn', title: 'Investigation B needs info', href: '/investigation/2', when: '5m' },
-  ]),
+  getNotifications: vi.fn().mockResolvedValue(ROWS),
   // Nothing waits on the analyst, so Dismiss all has only the two events.
   getNeedsYouCount: vi.fn().mockResolvedValue({
     leads_needing_decision: 0,
@@ -30,7 +34,7 @@ vi.mock('../lib/bulkApi', async (importOriginal) => ({
   executeBulk: vi.fn(),
 }));
 
-import { markAllShadowHitsRead } from '../lib/api';
+import { getNotifications, markAllShadowHitsRead } from '../lib/api';
 import { executeBulk, previewBulk } from '../lib/bulkApi';
 import { resetNotificationSession } from '../lib/notifications';
 import { Notifications } from './Notifications';
@@ -106,14 +110,28 @@ describe('Notifications: Dismiss all in this window', () => {
     renderNotifications();
     await screen.findByText('Investigation A running');
     expect(screen.queryByText('Investigation B needs info')).toBeTruthy();
-    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss all 2 in this window' }));
+    const dismissAll = await screen.findByRole('button', { name: 'Dismiss all 2 in this window' });
+    // The press hides the rows and then reads the list again. The empty state
+    // can show for one render before that read starts, and "Loading" then takes
+    // its place until the answer. The test holds the answer, so the empty state
+    // that it reads below is the last one. The server still sends both rows.
+    let answer!: () => void;
+    vi.mocked(getNotifications).mockImplementationOnce(
+      () => new Promise((resolve) => (answer = () => resolve(ROWS))),
+    );
+    fireEvent.click(dismissAll);
     expect(screen.queryByRole('group', { name: 'Confirm dismiss all' })).toBeNull();
     await waitFor(() => {
       expect(screen.queryByText('Investigation A running')).toBeNull();
       expect(screen.queryByText('Investigation B needs info')).toBeNull();
     });
-    expect(await screen.findByTestId('notifications-empty-read')).toHaveTextContent(/^Read at .* UTC\.$/);
-    expect(screen.getByTestId('notifications-empty-read').querySelector('time')?.title).toMatch(/^Local time: \d{4}-/);
+    await screen.findByText('Loading');
+    answer();
+    const empty = await screen.findByTestId('notifications-empty-read');
+    expect(empty).toHaveTextContent(/^Read at .* UTC\.$/);
+    expect(empty.querySelector('time')?.title).toMatch(/^Local time: \d{4}-/);
+    expect(screen.queryByText('Investigation A running')).toBeNull();
+    expect(screen.queryByText('Investigation B needs info')).toBeNull();
     // No shadow hit was unread, so the server was not asked to read any.
     expect(markAllShadowHitsRead).not.toHaveBeenCalled();
     // With nothing left to dismiss, the press goes.

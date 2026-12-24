@@ -32,7 +32,7 @@ import {
   sweepsNotice,
   windowWords,
 } from '../lib/analyticRuns';
-import { useDemo } from '../lib/demo';
+import { DemoRefusal, useDemo } from '../lib/demo';
 import { plural } from '../lib/plural';
 import { ago, type PageWindow } from '../lib/timeRange';
 import { CHIP_HELD_BY_SYSTEM } from '../lib/tooltips';
@@ -415,7 +415,9 @@ function Row({
   onOpen: () => void;
   onChanged: () => void;
 }) {
+  const [refused, setRefused] = useState<string | null>(null);
   return (
+    <>
     <tr data-testid={`analytic-${analytic.id}`} className="border-t border-border align-top">
       <td className="px-4 py-2.5">
         {/* The title is the row headline, in the text color as on the
@@ -542,10 +544,20 @@ function Row({
             every row, with or without Hunt with this (review 2026-12-05,
             hunt-f15). */}
         <div className="flex justify-end">
-          <AnalyticActions analytic={analytic} onChanged={onChanged} />
+          <AnalyticActions analytic={analytic} onChanged={onChanged} onRefused={setRefused} />
         </div>
       </td>
     </tr>
+    {/* The table scrolls sideways in a narrow window. The sentence stays in
+        view and takes the width of the window, not of the Actions column. */}
+    {refused && (
+      <tr>
+        <td colSpan={6} className="px-4 pb-2.5">
+          <DemoRefusal text={refused} className="sticky left-4 w-fit max-w-[min(80ch,calc(100vw-80px))]" />
+        </td>
+      </tr>
+    )}
+    </>
   );
 }
 

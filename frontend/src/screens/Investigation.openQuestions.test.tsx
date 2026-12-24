@@ -145,4 +145,18 @@ describe('a note under an open question', () => {
     mount(inv({ openQuestions: ['Was the ticket RC4?'] }));
     expect(screen.queryByTestId('open-question-note')).toBeNull();
   });
+
+  // The server refuses the press for each settled verdict (409
+  // not_needs_more_info), so the page offers it for the other verdicts only.
+  it.each([
+    ['true_positive', 0],
+    ['false_positive', 0],
+    ['needs_more_info', 1],
+    ['inconclusive', 1],
+  ] as const)('for %s shows the questions and %i control that investigates again', (verdict, controls) => {
+    mount(inv({ verdict, openQuestions: ['Was the ticket RC4?'] }));
+    expect(screen.getByText('Was the ticket RC4?')).toBeInTheDocument();
+    expect(screen.queryAllByRole('button', { name: 'Investigate again with these questions' })).toHaveLength(controls);
+    expect(screen.getByRole('button', { name: 'Resolve in chat' })).toBeInTheDocument();
+  });
 });

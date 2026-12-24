@@ -50,6 +50,7 @@ import {
   getThreats,
   resolveMachine,
 } from '../lib/api';
+import { DemoProvider } from '../lib/demo';
 import { rememberListUrl } from '../lib/hostsList';
 import { ShellProvider, useShell } from '../shell/ShellContext';
 import { HostDetail } from './HostDetail';
@@ -321,6 +322,33 @@ describe('HostDetail: an address or a name resolves to the machine', () => {
     await screen.findByTestId('host-addresses');
     expect(resolveMachine).not.toHaveBeenCalled();
     expect(getMachine).toHaveBeenCalledWith('agent:ea2d');
+  });
+});
+
+describe('HostDetail: the line of a reader with no admin role', () => {
+  const page = (demo: boolean) =>
+    render(
+      <MemoryRouter initialEntries={['/hosts/agent%3Aea2d']}>
+        <DemoProvider demo={demo}>
+          <Routes>
+            <Route path="/hosts/:key" element={<HostDetail />} />
+          </Routes>
+        </DemoProvider>
+      </MemoryRouter>,
+    );
+
+  it('names no sign-in in the demo, which has no accounts', async () => {
+    vi.mocked(getMe).mockResolvedValue({ username: 'anonymous', role: 'demo', status: '' });
+    page(true);
+    expect(
+      await screen.findByText('The demo does not show the controls that declare values and resolve disagreements.'),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/Sign in/);
+  });
+
+  it('NEGATIVE CONTROL: names the sign-in for an analyst of a real deployment', async () => {
+    page(false);
+    expect(await screen.findByText(/Sign in as an admin to declare values/)).toBeInTheDocument();
   });
 });
 

@@ -28,9 +28,13 @@ the point, because deleting the COPY line is what has to fail.
 from __future__ import annotations
 
 import json
+import re
+import shlex
 import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
@@ -88,9 +92,9 @@ def _dockerfile_lines() -> list[str]:
     return joined
 
 
-def _runtime_copy_directives() -> list[tuple[list[str], str]]:
-    """``(sources, destination)`` for every COPY the RUNTIME stage takes from
-    the build context.
+def _copy_directives(wanted: str = "runtime") -> list[tuple[list[str], str]]:
+    """``(sources, destination)`` for every COPY that the *wanted* stage, the
+    runtime stage unless a test names another one, takes from the build context.
 
     Scoped to the ``runtime`` stage because the earlier stages copy into their
     own throwaway workdirs (``COPY pyproject.toml uv.lock ./``) and none of
@@ -106,7 +110,7 @@ def _runtime_copy_directives() -> list[tuple[list[str], str]]:
             tokens = line.split()
             stage = tokens[-1] if len(tokens) >= 4 and tokens[-2].upper() == "AS" else ""
             continue
-        if stage != "runtime" or not line.startswith("COPY "):
+        if stage != wanted or not line.startswith("COPY "):
             continue
         tokens = line.split()[1:]
         if any(token.startswith("--from=") for token in tokens):
@@ -159,7 +163,7 @@ def _replay_image_layout(root: Path, *, skip_sources: tuple[str, ...] = ()) -> l
     excludes = _dockerignore_excludes()
     ignore = _ignore_factory(excludes)
     skipped: list[str] = []
-    for sources, destination in _runtime_copy_directives():
+    for sources, destination in _copy_directives():
         assert destination.startswith(IMAGE_APP_DIR), (
             f"COPY destination {destination!r} is outside {IMAGE_APP_DIR}; the replay "
             "only models the application directory, so update this test."
@@ -251,11 +255,107 @@ def test_the_image_holds_no_file_of_the_testbed(replayed_layout: Path) -> None:
         path.relative_to(replayed_layout) for path in (replayed_layout / "scripts").rglob("*.*")
     }
 
-    assert shipped == {Path("scripts/demo/mock_es.py"), Path("scripts/demo/demo_dataset.py")}
-    # Docker leaves the folder out of the build context, so no COPY can name it.
+    assert shipped == {
+        Path("scripts/demo/mock_es.py"),
+        Path("scripts/demo/demo_dataset.py"),
+        Path("scripts/demo/demo_grid.py"),
+    }
+    # The one file that the runtime stage takes from the history stage is data.
+    from_history = [line for line in _dockerfile_lines() if "--from=history" in line]
+    assert from_history == [
+        "COPY --from=history /demo/history.db /opt/soc-ai/scripts/demo/history.db"
+    ]
+
+
+def _permitted_scripts() -> set[str]:
+    """The files of scripts/ that .dockerignore puts back into the build context."""
     lines = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
     assert "scripts/" in lines
-    assert not [line for line in lines if line.startswith("!") and "testbed" in line]
+    return {line[1:] for line in lines if line.startswith("!")}
+
+
+def test_the_build_context_holds_the_scripts_of_the_demo_and_no_other() -> None:
+    """This list keeps the test harness and the publish tools out of each stage. The
+    history stage copies each other file of the context by its name."""
+    shipped = {
+        source
+        for sources, _ in _copy_directives()
+        for source in sources
+        if source.startswith("scripts")
+    }
+    assert shipped == {
+        "scripts/demo/mock_es.py",
+        "scripts/demo/demo_dataset.py",
+        "scripts/demo/demo_grid.py",
+    }
+    assert _permitted_scripts() - shipped == {
+        "scripts/demo/build_history.py",
+        "scripts/demo/frames.py",  # the check of the community ids
+        "scripts/demo/history_file.py",
+        "scripts/demo/story.py",
+        "scripts/encoded_leaks.py",  # the frame reader that frames.py imports
+        "scripts/scale/estate.py",
+        "scripts/testbed/seed_history.py",  # the one file of the harness: a generator
+    }
+    named = {name for sources, _ in _copy_directives("history") for name in sources}
+    assert {name for name in named if name.startswith("scripts")} == _permitted_scripts()
+
+
+def test_the_history_stage_writes_a_file_that_the_grid_of_the_image_serves(
+    replayed_layout: Path, tmp_path: Path
+) -> None:
+    """The commands of the stage, on the files of the stage, with no installed package.
+
+    The grid then starts from the layout of the image with the arguments of
+    docker/demo-entrypoint.sh, except the port. A file that a COPY forgets fails here."""
+    stage = tmp_path / "demo"
+    for sources, destination in _copy_directives("history"):
+        for source in sources:
+            assert destination.endswith("/"), destination
+            target = stage / destination / Path(source).name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / source, target)
+    index = next(i for i, line in enumerate(_dockerfile_lines()) if line.endswith(" AS history"))
+    command = next(line for line in _dockerfile_lines()[index:] if line.startswith("RUN "))
+    env = {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "HOME": str(tmp_path)}
+    python = f"{shlex.quote(sys.executable)} -S "  # -S hides the packages of the checkout
+    subprocess.run(
+        ["sh", "-ec", command.removeprefix("RUN ").replace("python ", python)],
+        cwd=stage,
+        env=env,
+        check=True,
+        timeout=300,
+    )
+    history = stage / "history.db"
+    assert history.stat().st_mode & 0o777 == 0o444
+
+    entrypoint = (REPO_ROOT / "docker" / "demo-entrypoint.sh").read_text(encoding="utf-8")
+    assert f"--history {IMAGE_APP_DIR}/scripts/demo/history.db" in entrypoint
+    grid = subprocess.Popen(
+        [
+            *(sys.executable, "-S", str(replayed_layout / "scripts/demo/demo_grid.py")),
+            *("--port", "0", "--history", str(history)),
+            *("--fixtures", str(replayed_layout / "soc_ai/demo/fixtures.json")),
+        ],
+        cwd=tmp_path,
+        env={**env, "PYTHONPATH": str(replayed_layout), "SOC_AI_DEMO": "true"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        assert grid.stdout is not None
+        first = grid.stdout.readline()
+        found = re.search(r"(\d+) record\(s\) of the history file, on (http://127\S+)", first)
+        assert found is not None, first
+        assert int(found[1]) > 50_000
+        with urllib.request.urlopen(f"{found[2]}/", timeout=10) as answer:
+            assert answer.status == 200
+        with pytest.raises(urllib.error.HTTPError, match="404"):
+            urllib.request.urlopen(f"{found[2]}/__writes", timeout=10)
+    finally:
+        grid.kill()
+        grid.wait(timeout=10)
 
 
 def test_prompt_assets_live_under_a_copied_directory(replayed_layout: Path) -> None:

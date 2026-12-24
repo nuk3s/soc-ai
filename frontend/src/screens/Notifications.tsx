@@ -45,7 +45,7 @@ import {
   TONE_INFORMATIONAL,
   TONE_URGENT,
 } from '../lib/tooltips';
-import { demoBlocked, useDemo } from '../lib/demo';
+import { actionsClosed, useDemo } from '../lib/demo';
 import { useToast } from '../lib/toast';
 import type { Notification } from '../lib/types';
 import { useAsync } from '../lib/useAsync';
@@ -244,7 +244,7 @@ export function Notifications() {
   const { toast } = useToast();
   const dismiss = (id: string) => {
     // The demo records no dismissal, so the row stays and no request goes.
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       toast({ message: blocked, tone: 'info' });
       return;

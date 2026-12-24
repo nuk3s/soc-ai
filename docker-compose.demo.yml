@@ -1,12 +1,15 @@
-# soc-ai PUBLIC DEMO stack — one container, read-only replay. NOT for real use.
+# soc-ai PUBLIC DEMO stack — one container, sample data. NOT for real use.
 #
 # This is the local twin of the hosted demo (see render.yaml): the same image
 # as docker-compose.yml, but started through docker/demo-entrypoint.sh, which
-# runs the bundled mock Elasticsearch/LLM endpoint on 127.0.0.1:9200 (inside
-# the container, never published) and then the app with SOC_AI_DEMO=true.
-# The app seeds the sanitized soc_ai/demo/fixtures.json at startup (fail-soft:
-# absent fixtures boot an empty demo), blocks every mutating request except
-# the two replay triggers, and refuses all non-loopback egress.
+# runs the fake grid on 127.0.0.1:9200 (inside the container, never published)
+# and then the app with SOC_AI_DEMO=true. The app seeds the sanitized
+# soc_ai/demo/fixtures.json at startup and refuses all non-loopback egress.
+#
+# The demo keeps the changes of each visitor in a private copy. No copy survives
+# a restart. This file permits 5 copies. SOC_AI_DEMO_COPIES=0 gives the replay
+# demo, which has no copies. It replays recorded investigations, opens a sample
+# hunt, and gives recorded chat answers. It refuses each other action.
 #
 # TLS: NONE in this container, deliberately. The hosted demo sits behind the
 # platform edge (which terminates TLS and forwards plain HTTP), so the demo
@@ -17,6 +20,9 @@
 # Usage:
 #   docker compose -f docker-compose.demo.yml up --build
 #   → http://127.0.0.1:8080/app/
+#   Ctrl+C stops the demo. Each start has fresh sample data, also in the same container.
+#   docker compose -f docker-compose.demo.yml down
+#   → removes the container. With --rmi all, it also removes the image.
 #
 # NO .env, NO secrets: every value below is a loopback URL or an inert
 # placeholder that the Settings schema requires to boot. Nothing sensitive
@@ -37,6 +43,8 @@ services:
     # Loopback publish by default — API_AUTH_REQUIRED=false makes this stack
     # unauthenticated, so never bind it wider on a box you share. The hosted
     # demo gets its public exposure through the platform edge, not this port.
+    # With a wider bind, set SOC_AI_DEMO_PUBLIC_ORIGIN too: without it, the demo
+    # accepts an action from a loopback address only.
     ports:
       - "${SOC_AI_DEMO_BIND:-127.0.0.1}:${SOC_AI_DEMO_PORT:-8080}:8080"
 
@@ -45,11 +53,34 @@ services:
       # Master switch — env-only by design (soc_ai/config.py), so it can never
       # be flipped from the UI.
       SOC_AI_DEMO: "true"
-      # CARRIED DECISION: the demo read-only middleware blocks POST /login,
-      # and SOC_AI_DEMO does NOT force auth off — pin it off here so visitors
-      # land straight in the (read-only) UI instead of an unusable login form.
+      # The number of private copies. Each visitor who acts gets one. 0 gives the
+      # replay demo.
+      SOC_AI_DEMO_COPIES: "${SOC_AI_DEMO_COPIES:-5}"
+      # The address of the demo in the browser, for example
+      # http://192.0.2.10:8080. Empty permits loopback names only.
+      SOC_AI_DEMO_PUBLIC_ORIGIN: "${SOC_AI_DEMO_PUBLIC_ORIGIN:-}"
+      # The addresses or the ranges of the proxies in front of the demo, with commas
+      # between them. With a proxy and no value, all visitors share the limits for
+      # one address. Never trust 0.0.0.0/0.
+      PROXY_TRUSTED_IPS: "${PROXY_TRUSTED_IPS:-}"
+      # The app logs the first 5 pairs of peer and X-Forwarded-For while
+      # PROXY_TRUSTED_IPS is empty. The lines hold visitor addresses. Set false to
+      # stop them.
+      SOC_AI_DEMO_PEER_CHECK: "${SOC_AI_DEMO_PEER_CHECK:-true}"
+      # The office of the sample data works in UTC, and so do its baselines.
+      SO_TIMEZONE: "UTC"
+      # CARRIED DECISION: the demo refuses POST /login, and SOC_AI_DEMO does NOT
+      # force auth off — pin it off here so visitors land straight in the UI
+      # instead of an unusable login form. The demo with copies does not start
+      # with the value true.
       API_AUTH_REQUIRED: "false"
-      # Public-facing flood backpressure (default is 1200 for real deploys).
+      # The demo serves plain HTTP. The image names a certificate file that this
+      # container does not have, and each start then logged an error.
+      SOC_AI_TLS_CERT: ""
+      SOC_AI_TLS_KEY: ""
+      # Public-facing flood backpressure (default is 1200 for real deploys). The
+      # demo with copies does not read it. It has its own limits for each visitor
+      # (soc_ai/demo/limits.py).
       # The SPA fires ~10-15 API calls per page view, so this must clear a real
       # visitor's navigation while still catching bots/scrapers — 30 throttled a
       # human to ~2 clicks/min (dogfood finding). Override for trusted/local use:
@@ -66,24 +97,30 @@ services:
 
     # Plain-HTTP healthcheck — overrides the image's HTTPS one, which matches
     # the production CMD (TLS on 8443), not the demo entrypoint (HTTP on 8080).
-    # Two-target: probe the bundled mock ES (:9200) as well as the app, because
-    # /healthz is pure app liveness and would stay green with a dead mock behind
-    # it (empty grids). The entrypoint also process-supervises the mock; this
-    # additionally catches an alive-but-wedged mock.
+    # Two-target: probe the fake grid (:9200) as well as the app, because
+    # /healthz is pure app liveness and would stay green with a dead grid behind
+    # it (empty grids). The entrypoint also process-supervises the grid; this
+    # additionally catches an alive-but-wedged grid.
     healthcheck:
       test:
         - CMD-SHELL
         - "curl -fs http://127.0.0.1:9200/ && curl -fs http://127.0.0.1:8080/healthz"
       interval: 30s
       timeout: 10s
-      start_period: 60s
+      # A small CPU share makes the start slow. The first good answer of a container on a
+      # test machine came after 136 s with 0.1 CPU, 49 s with 0.25 CPU, and 11 s with
+      # 1 CPU. With 60 s here, the container with 0.1 CPU was unhealthy at 126 s, before
+      # its first answer. A good check ends this period at once.
+      start_period: 300s
       retries: 3
 
     restart: unless-stopped
 
-    # No volumes: the demo is stateless on purpose. The SQLite store lives in
-    # the container filesystem and is re-seeded from the packaged fixtures on
-    # every fresh container — exactly like the hosted free tier (ephemeral FS).
+    # No volumes, on purpose. The SQLite store and the private copies live in the
+    # container filesystem. Each start deletes both and seeds a new store from the
+    # packaged fixtures, also when the same container starts again. So the store
+    # agrees with the fake grid, which moves its times to each start. The demo
+    # deletes only a store that it made itself (soc_ai/demo/own_store.py).
 
     logging:
       driver: json-file

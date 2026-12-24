@@ -30,7 +30,7 @@ const RECEIPT: StoredReceipt = {
 
 // Pinned literally (not imported) so a copy edit can't silently self-approve.
 const BANNER_COPY =
-  'Demo. Some investigations are recordings from a test grid. A script generated the rest. Nothing here is live.';
+  'Demo. Some investigations are recordings from a test grid, with corrections. A person or a script wrote the rest. Nothing here is live.';
 
 let fetchMock: ReturnType<typeof vi.fn>;
 
@@ -71,8 +71,25 @@ describe('Login demo banner', () => {
     renderLogin();
     const banner = await screen.findByRole('status');
     expect(banner).toHaveTextContent(BANNER_COPY);
-    // The login form still renders beneath it.
-    expect(screen.getByText('Sign in to the console')).toBeInTheDocument();
+  });
+
+  // The demo refuses each sign-in, with authentication on or off, and no
+  // visitor has the role of an admin.
+  it.each([true, false])('offers the console and no sign-in in the demo, auth_required %s', async (auth_required) => {
+    fetchMock.mockImplementation((input: RequestInfo | URL) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve(String(input).endsWith('/demo-status') ? { demo: true } : { auth_required }),
+      } as Response),
+    );
+    renderLogin();
+    expect(await screen.findByRole('heading', { name: 'The demo has no accounts' })).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/admin|authentication|Sign in/);
+    expect(screen.queryByLabelText('Username')).toBeNull();
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Open the console' }));
+    expect(navigateMock).toHaveBeenCalledWith('/needs-you', { replace: true });
   });
 
   it('renders no banner on a real (non-demo) deployment', async () => {
@@ -82,6 +99,7 @@ describe('Login demo banner', () => {
       expect(fetchMock).toHaveBeenCalledWith('/api/v1/demo-status', expect.anything()),
     );
     expect(screen.queryByText(BANNER_COPY)).toBeNull();
+    expect(screen.getByText('Sign in to the console')).toBeInTheDocument();
   });
 });
 

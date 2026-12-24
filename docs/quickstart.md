@@ -16,13 +16,66 @@ docker compose -f docker-compose.demo.yml up --build
 # → http://127.0.0.1:8080/app/
 ```
 
+The terminal shows the address `0.0.0.0:8080`, which is the address inside the container. Open
+`http://127.0.0.1:8080/app/` in the browser. If another program uses port 8080, set another port:
+
+```bash
+SOC_AI_DEMO_PORT=8090 docker compose -f docker-compose.demo.yml up --build
+# → http://127.0.0.1:8090/app/
+```
+
+To stop the demo, press Ctrl+C in the terminal. Then remove the container:
+
+```bash
+docker compose -f docker-compose.demo.yml down
+```
+
+`docker compose -f docker-compose.demo.yml down --rmi all` also removes the image of the
+demo. Each start of the demo has fresh sample data, also after Ctrl+C or a restart of the
+computer. The demo keeps no change of an earlier start.
+
 The demo holds one story on a small network of 24 machines. Some investigations
-are recordings of soc-ai on a test grid. A script generated the hosts, the leads,
-the analytics and the rest. Every page of the console shows data. The demo
+are recordings of soc-ai on a test grid, with corrections that make them agree
+with the sample data. A person or a script wrote the hosts, the leads, the analytics
+and the rest. Every page of the console shows data, except Settings. The demo
 runs the same console that later connects to the grid. No data leaves the
 host. The hosted copy is
 [the live demo](https://soc-ai-demo.onrender.com/). The live demo needs no install
 and no login.
+
+The compose file starts the demo with private copies. The setting
+`SOC_AI_DEMO_COPIES` selects what a visitor can do:
+
+- **Above 0, the demo with private copies.** Your first action makes a private copy
+  of the sample data. Your actions change only your own copy. A new investigation
+  uses a scripted model. The searches and the evidence checks run on the sample
+  data. The copy ends after 30 minutes with no action, after 2 hours, or when the
+  demo restarts or sleeps. A full demo can end a copy after 5 minutes with no action.
+  A page that stays open does not keep the copy.
+  A hosting service can stop a demo that gets no requests. The demo then sleeps.
+  "Reset my copy" ends it at once.
+- **With 0, the replay demo.** The demo replays recorded investigations, opens a
+  sample hunt, and gives recorded chat answers. It refuses each other action.
+
+Neither form starts a new hunt. In the demo with private copies, "New hunt" lists
+questions, and each question opens its sample hunt. In the replay demo, "Start hunt"
+opens a sample hunt.
+
+`GET /api/v1/demo-status` holds `"interactive": true` in a demo with private copies.
+The demo does not show the quality or the speed of a real model in either form. Do not
+type private data into the demo.
+
+| Variable | Default of the compose file | Meaning |
+|---|---|---|
+| `SOC_AI_DEMO_COPIES` | 5 | The number of visitors who can hold a private copy at one time, from 0 to 100. The app itself defaults to 0. |
+| `SOC_AI_DEMO_PUBLIC_ORIGIN` | empty | The address of the demo in the browser, for example `http://192.0.2.10:8080`. The demo with private copies accepts an action from this address only. Empty permits a loopback address only. |
+| `SOC_AI_DEMO_BIND` | `127.0.0.1` | The address on which Docker publishes the demo. The demo has no login. With another value, set `SOC_AI_DEMO_PUBLIC_ORIGIN` too. |
+| `SOC_AI_DEMO_PORT` | 8080 | The port on which Docker publishes the demo. |
+| `PROXY_TRUSTED_IPS` | empty | The addresses or the ranges of the reverse proxies in front of the demo, with commas between them. With a proxy and no value, all visitors share the limits for one address. |
+
+With `SOC_AI_DEMO` off, the first two variables have no effect. A value that is not
+valid still stops the start of the app. The
+[safety model](SAFETY_MODEL.md#public-demo) states the limits of the demo.
 
 ## 1. Requirements
 

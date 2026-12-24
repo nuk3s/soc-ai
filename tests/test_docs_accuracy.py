@@ -1030,6 +1030,7 @@ _PULL_ONLY_TAG = re.compile(
     "rel",
     [
         "docker-compose.yml",
+        "docs/releases/1.6.3.md",
         "docs/releases/1.6.2.md",
         "docs/releases/1.6.1.md",
         "docs/releases/1.6.0.md",
@@ -1045,7 +1046,7 @@ def test_no_update_step_scopes_the_image_tag_to_the_pull_alone(rel: str) -> None
     assert not _PULL_ONLY_TAG.search(text)
 
 
-@pytest.mark.parametrize("release", ["1.6.2", "1.6.1", "1.6.0", "1.5.3", "1.5.2"])
+@pytest.mark.parametrize("release", ["1.6.3", "1.6.2", "1.6.1", "1.6.0", "1.5.3", "1.5.2"])
 def test_a_release_page_checks_the_data_directory_before_the_update(release: str) -> None:
     """R22 of the final review: ``.env.example`` of these releases held
     ``SOC_AI_DATA_DIR=data``, and the recreate of the update deletes such a store.
@@ -1498,3 +1499,134 @@ def test_the_testbed_guide_states_the_time_of_the_header_status() -> None:
     assert found
     longest = int(found.group(1)) // 1000 + int(_HEALTH_PROBE_TTL_S)
     assert f"after at most about {longest} seconds" in _testbed_fault_row("remote-skipped")
+
+
+# ---------------------------------------------------------------------------
+# The times of the public demo == soc_ai/demo/limits.py
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("page", ["quickstart.md", "SAFETY_MODEL.md"])
+def test_the_docs_state_each_end_of_a_demo_copy(page: str) -> None:
+    from soc_ai.demo import limits
+
+    text = " ".join((REPO_ROOT / "docs" / page).read_text(encoding="utf-8").split())
+    assert (
+        f"copy ends after {limits.COPY_IDLE_SECONDS // 60} minutes with no action, "
+        f"after {limits.COPY_LIFE_SECONDS // 3600} hours, or when the demo restarts or sleeps. "
+        f"A full demo can end a copy after {limits.COPY_EVICT_IDLE_SECONDS // 60} minutes "
+        "with no action."
+    ) in text
+
+
+_LOAD_PAGE = REPO_ROOT / "docs" / "dev" / "demo-load.md"
+_needs_the_load_page = pytest.mark.skipif(
+    not _LOAD_PAGE.exists(), reason="docs/dev is not part of the public tree"
+)
+
+
+@_needs_the_load_page
+def test_the_load_page_states_each_limit_of_a_demo_client() -> None:
+    from soc_ai.demo import limits
+
+    page = _LOAD_PAGE.read_text(encoding="utf-8")
+    none = "no limit of its own"
+    in_gate = limits.REQUESTS_AT_WORK + limits.REQUESTS_WAITING
+    rows: dict[str, tuple[object, object, object]] = {
+        "New copies in one minute": (
+            limits.NEW_COPIES_PER_MINUTE_PER_COOKIE,
+            limits.NEW_COPIES_PER_MINUTE_PER_ADDRESS,
+            limits.NEW_COPIES_PER_MINUTE,
+        ),
+        "Open copies": (
+            1,
+            limits.COPIES_PER_ADDRESS,
+            f"`SOC_AI_DEMO_COPIES`, {limits.HOSTED_COPIES} in this file",
+        ),
+        "Investigations at one time": (
+            limits.INVESTIGATIONS_AT_ONCE_PER_COPY,
+            limits.INVESTIGATIONS_AT_ONCE_PER_ADDRESS,
+            limits.INVESTIGATIONS_AT_ONCE,
+        ),
+        "Requests at work": (
+            limits.REQUESTS_AT_WORK_PER_COOKIE,
+            limits.REQUESTS_AT_WORK_PER_ADDRESS,
+            limits.REQUESTS_AT_WORK,
+        ),
+        "Requests at work and waiting": (
+            limits.REQUESTS_IN_GATE_PER_COOKIE,
+            limits.REQUESTS_IN_GATE_PER_ADDRESS,
+            in_gate,
+        ),
+        "Requests in the app": (none, limits.REQUESTS_HELD_PER_ADDRESS, limits.REQUESTS_HELD),
+        "Requests that wait for a body": (
+            none,
+            none,
+            f"{limits.BODIES_AWAITED}, for {limits.BODY_SECONDS:g} s",
+        ),
+        "Refused first actions that cost no new copy, in one minute": (
+            limits.REFUSED_FIRST_WRITES_PER_MINUTE,
+            limits.REFUSED_FIRST_WRITES_PER_MINUTE_PER_ADDRESS,
+            none,
+        ),
+    }
+    for name, (cookie, address, total) in rows.items():
+        assert f"| {name} | {cookie} | {address} | {total} |" in page
+    text = " ".join(page.split())
+    held_by_all = -(-limits.FREE_PLAN_COPIES // limits.COPIES_PER_ADDRESS)
+    assert f"With {limits.FREE_PLAN_COPIES} copies, {held_by_all} addresses can hold all" in text
+    assert f"in use for {limits.ADDRESS_IN_USE_SECONDS // 60} minutes after its last" in text
+    assert f"had no action for {limits.COPY_EVICT_IDLE_SECONDS // 60} minutes" in text
+    assert (
+        f"{limits.WRITES_PER_COPY} writes, {limits.INVESTIGATIONS_PER_COPY} investigations, "
+        f"{limits.CASES_PER_COPY} cases, and {limits.WRITES_PER_MINUTE} writes in one minute. "
+        f"They end {limits.COPY_LIFE_SECONDS // 3600} hours after the first copy"
+    ) in text
+
+
+@_needs_the_load_page
+def test_the_load_page_states_each_limit_of_a_connection() -> None:
+    from scripts.demo import load_check
+    from soc_ai.demo import guard, limits
+
+    page = _LOAD_PAGE.read_text(encoding="utf-8")
+    speed = limits.FILE_BYTES_PER_SECOND // 1024
+    most = limits.HEAD_SECONDS
+    for row in (
+        f"| A connection with no request | {most:g} s |",
+        f"| A slow body, with or without a stated size | {limits.BODY_SECONDS:g} s from",
+        f"| A body that no route reads | {limits.BODY_STOP_SECONDS:g} s |",
+        f"| A file that waits for its place | {limits.FILE_WAIT_SECONDS:g} s |",
+        f"| A request with no answer yet | {limits.WORK_SECONDS:g} s |",
+        f"| A client that takes an answer slowly | {limits.TAKE_SECONDS:g} s, and 1 s more",
+        f"| {limits.FILE_FREE_SECONDS:g} s, and then {speed} KB in one second |",
+        f"| All parts of one request | {limits.REQUEST_SECONDS:g} s |",
+        f"| Open connections of the process | {limits.CONNECTIONS} |",
+        # The bounds of the load check.
+        f"| The longest connection with a slow body | {load_check.MAX_BODY_SECONDS:g} s |",
+        f"| The longest connection with a slow reader | {load_check.MAX_ANSWER_SECONDS:g} s |",
+        f"gives their places back in {load_check.GONE_CLIENT_SECONDS:g} s |",
+        f"has the console in {load_check.VISITOR_CONSOLE_SECONDS:g} s and gets no refusal |",
+        f"loses its place after {load_check.Holder(0).may_keep():g} s, and 1 s more for each",
+    ):
+        assert row in page
+    text = " ".join(page.split())
+    waits = guard.REFUSE_OVERLOAD.retry_after, guard.REFUSE_SHARE.retry_after
+    assert f"The time is {waits[0]} s with status 503, and {waits[1]} s with status 429." in text
+
+
+@pytest.mark.parametrize("page", ["CHANGELOG.md", "docs/releases/1.6.3.md"])
+def test_the_release_texts_state_the_rule_for_a_slow_download(page: str) -> None:
+    """The numbers of 1.6.3. A later release that changes a limit removes this test."""
+    from soc_ai.demo import limits
+
+    text = " ".join((REPO_ROOT / page).read_text(encoding="utf-8").split())
+    assert limits.FILE_PATIENCE_SECONDS == limits.FILE_FREE_SECONDS_CROWDED == 1
+    assert (
+        "The rule starts when a file waits for more than 1 second. Each download then has "
+        f"{limits.FILE_FREE_SECONDS:g} seconds with no demand, or 1 second when more than "
+        f"{limits.FILES_HELD} files wait. After that time, it needs a mean speed of "
+        f"{limits.FILE_BYTES_PER_SECOND // 1024} KB in one second."
+    ) in text
+    assert f"at most {limits.CONNECTIONS} open connections" in text
+    assert f"in its first {limits.YOUNG_SECONDS:g} seconds does not end first" in text

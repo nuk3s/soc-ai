@@ -39,6 +39,7 @@ from soc_ai.agent.context import InvestigationContext
 from soc_ai.agent.egress_guard import entity_identifiers
 from soc_ai.api.deps import ctx_from_state
 from soc_ai.api.webui.kind_labels import kind_label
+from soc_ai.demo.chat import fallback_reply
 from soc_ai.dossier.prompt import host_dossier_prompt_block
 from soc_ai.store import general_chat as gc_svc
 from soc_ai.store import leads as leads_store
@@ -214,7 +215,9 @@ def _lead_spec(
         settings = state.settings
         # Demo backstop. The route already answers demo POSTs itself.
         if getattr(settings, "soc_ai_demo", False) is True:
-            await _finish(content=DEMO_REPLY, status="done", meta={"demo": True})
+            await _finish(
+                content=fallback_reply(state, DEMO_REPLY), status="done", meta={"demo": True}
+            )
             return None
         ctx = ctx_from_state(state)
         async with state.db_sessionmaker() as db:

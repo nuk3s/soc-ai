@@ -152,7 +152,7 @@
   "frontend/src/lib/timeRange.ts": 2,
   "frontend/src/lib/useChatThread.ts": 4,
   "frontend/src/lib/useUpdateCheck.ts": 1,
-  "frontend/src/screens/Alerts.tsx": 11,
+  "frontend/src/screens/Alerts.tsx": 10,
   "frontend/src/screens/Config.tsx": 7,
   "frontend/src/screens/DataSourcesPanel.tsx": 3,
   "frontend/src/screens/DetectionTuningPanel.tsx": 2,

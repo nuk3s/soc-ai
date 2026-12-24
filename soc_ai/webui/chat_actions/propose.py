@@ -498,6 +498,24 @@ def may_press(caller: Caller, settings: Any) -> bool:
     return caller.role == "anonymous" and not bool(getattr(settings, "api_auth_required", False))
 
 
+def _demo_words(state: Any, reason: str) -> str | None:
+    """The sentence for the operator when the interactive demo gives no card, else None.
+
+    "The demo changes no record." is false in a private copy.
+    """
+    from soc_ai.demo.guard import DEMO_NO_CARD_HINT, interactive  # noqa: PLC0415 - lazy
+
+    if reason == "demo_mode" and interactive(getattr(state, "settings", None)):
+        return DEMO_NO_CARD_HINT
+    return None
+
+
+def _demo_hint(state: Any, reason: str) -> str | None:
+    """The hint of :func:`_demo_words` for the model."""
+    words = _demo_words(state, reason)
+    return None if words is None else f"Tell the operator: {words}"
+
+
 def blocked_reason(state: Any, caller: Caller) -> str | None:
     """Why no proposal tool works for this caller now, or None.
 
@@ -554,7 +572,7 @@ async def _refuse(
     """
     ctx.tally["refused"] = ctx.tally.get("refused", 0) + 1
     ctx.refused.append(action_id)
-    words = say or refusal_words(reason)
+    words = say or _demo_words(ctx.state, reason) or refusal_words(reason)
     attempt = ctx.tally.get("attempt", 0)
     if reason != "refusal_limit" or attempt not in ctx.said:
         # The limit names no reason, so the sentence of the refusal before it stays.
@@ -578,7 +596,7 @@ async def _refuse(
         "recorded": False,
         "reason": reason,
         "say": words,
-        "hint": hint or HINTS.get(reason, _FALLBACK_HINT),
+        "hint": hint or _demo_hint(ctx.state, reason) or HINTS.get(reason, _FALLBACK_HINT),
     }
 
 
@@ -1617,8 +1635,8 @@ def catalog_answer(ctx: TurnCtx, query: str) -> list[dict[str, Any]] | dict[str,
         return {
             "actions": [],
             "reason": blocked,
-            "say": refusal_words(blocked),
-            "hint": HINTS[blocked],
+            "say": _demo_words(ctx.state, blocked) or refusal_words(blocked),
+            "hint": _demo_hint(ctx.state, blocked) or HINTS[blocked],
         }
     ctx.tally["catalog"] = ctx.tally.get("catalog", 0) + 1
     if ctx.tally["catalog"] > CATALOG_CALLS_MAX:

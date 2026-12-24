@@ -7,11 +7,16 @@ The full changelog lives in the repository, and GitHub renders it:
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and the project
 follows [Semantic Versioning](https://semver.org/) from 1.0 onward.
 
-CHANGELOG.md holds the Unreleased work and the last 3 releases. The sections of 1.5.3 and of
+CHANGELOG.md holds the Unreleased work and the last 3 releases. The sections of 1.6.0 and of
 each earlier release are in the [changelog archive](changelog-archive.md).
 
 ## Highlights
 
+- **1.6.3**: The hands-on demo release. A visitor of the public demo can act on the sample data, and
+  each visitor changes only a private copy. A script takes the place of the model in a new
+  investigation. `SOC_AI_DEMO_COPIES` turns the copies on, and the default is 0. A verdict that
+  changes during a rebuild of the campaigns is no longer missing from them. The release has no
+  migration. See the [1.6.3 release notes](../releases/1.6.3.md).
 - **1.6.2**: The do more release. The bulk bar acknowledges, dismisses, archives and restores many
   records with one press. A chat can propose a change as a card, and one press of the operator makes
   the change. Each list page has a time filter. A threat feed hit or a failed lookup holds the

@@ -61,7 +61,8 @@ from soc_ai.campaigns import finding_names, threat_parts
 from soc_ai.campaigns import service as campaign_svc
 from soc_ai.campaigns.facts import chunked
 from soc_ai.config import Settings
-from soc_ai.demo.guard import is_demo
+from soc_ai.demo import model as demo_model
+from soc_ai.demo.guard import actions_closed, is_demo
 from soc_ai.hunting.step_words import current_activity
 from soc_ai.secret_scrub import scrub_secrets, scrub_value
 from soc_ai.so_client.elastic import ElasticClient
@@ -1216,7 +1217,7 @@ async def list_investigations(  # noqa: PLR0915 - one linear read of the filter 
             waiting = await waiting_actions_by_run(
                 db,
                 [inv for inv in page.rows if inv.id in pending],
-                demo=is_demo(request.app.state.settings),
+                demo=actions_closed(request.app.state.settings),
                 state=request.app.state,
             )
     # Primacy over the FULL groups. A page row that names no group — a blank
@@ -1594,8 +1595,11 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
     promoted = routes_hunts.promoted_finding_out(inv, hunt)
     finding_hosts: list[str] = list(promoted["hosts"]) if promoted is not None else []
     off_finding = bool(finding_hosts) and _anchor_off_finding(alert_obj, inv, finding_hosts)
+    sample_data = is_demo(settings)
     nodes, edges, graph_note = (
-        ([], [], None) if off_finding else _entity_graph(alert_obj, enrichments, inv)
+        ([], [], None)
+        if off_finding
+        else _entity_graph(alert_obj, enrichments, inv, sample_data=sample_data)
     )
     # The text of the run. The headline never contradicts the final verdict,
     # and a row of an older release is repaired (B2).
@@ -1647,7 +1651,10 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
     # asked for, when the run recorded it.
     served_model, requested_model, served_fallback = _timeline._served_model_of(report, events)
     meta = InvMetaOut(
-        model=requested_model or settings.analyst_model,
+        model=requested_model
+        or demo_model.model_line(
+            request.app.state, inv.id, inv.alert_es_id or "", settings.analyst_model
+        ),
         lowReasoning=_timeline._low_reasoning_of(report, events),
         servedModel=served_model,
         requestedModel=requested_model,
@@ -1718,7 +1725,11 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
             [] if off_finding else _timeline._host_contexts(enr_p.get("host_alert_profiles"))
         ),
         graphNote=graph_note,
-        graphScope=None if off_finding else _graph_scope(alert_obj, enrichments, inv),
+        graphScope=(
+            None
+            if off_finding
+            else _graph_scope(alert_obj, enrichments, inv, sample_data=sample_data)
+        ),
         hostContextWindowHours=settings.host_risk_window_hours,
         openQuestions=open_questions,
         openQuestionNotes=_timeline.open_question_notes(open_questions, detail_labels),
@@ -1935,7 +1946,7 @@ async def _apply_action_rule(
             _timeline._executed_actions(list(events))
         ),
         authorized=authorized,
-        demo=is_demo(settings),
+        demo=actions_closed(settings),
         alert_gone=alert_gone,
     )
     facts = action_rules.with_campaign(
@@ -1943,7 +1954,7 @@ async def _apply_action_rule(
     )
     note = action_rules.action_note(facts)
     comment_case = action_rules.comment_case(facts)
-    # The rule of Needs you decides whether an action waits. The demo blocks
+    # The rule of Needs you decides whether an action waits. The replay demo blocks
     # every write, and its count is the count of the deployment it plays.
     # Needs you reads no grid, so it cannot know that the grid no longer holds
     # the alert (ACK2-1), and it lists the acknowledge as the step. The page
@@ -2872,14 +2883,17 @@ async def request_more_info(
     # needs_more_info here: both are terminal NON-committed verdicts, and a
     # focused re-investigation is exactly the right next step for either.
     if (inv.verdict or "").strip() not in ("needs_more_info", "inconclusive"):
+        # A page that is older than the verdict sends this press too.
+        words = first_line_svc.VERDICT_WORDS.get((inv.verdict or "").strip())
+        held = f"the verdict {words.lower()}" if words else "no verdict"
         raise HTTPException(
             status_code=409,
             detail={
                 "reason": "not_needs_more_info",
                 "hint": (
-                    "Request-more-info applies only to a needs_more_info or "
-                    "inconclusive verdict. This investigation is "
-                    f"'{inv.verdict or 'untriaged'}'."
+                    f"This investigation has {held}. Only an investigation with the "
+                    "verdict needs more info or inconclusive takes new questions. "
+                    "Load the page again."
                 ),
             },
         )

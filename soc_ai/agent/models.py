@@ -22,7 +22,7 @@ from pydantic_ai.settings import ModelSettings
 
 from soc_ai.agent._gateway_retry import RetryingAsyncTransport
 from soc_ai.config import Settings
-from soc_ai.demo.guard import assert_egress_allowed
+from soc_ai.demo.guard import assert_egress_allowed, interactive
 
 
 def _build_provider(settings: Settings) -> OpenAIProvider:
@@ -98,6 +98,19 @@ def _analyst_profile(settings: Settings) -> OpenAIModelProfile:
     )
 
 
+def _demo_model(settings: Settings) -> Model | None:
+    """The scripted model of the interactive demo, or None in each other deployment.
+
+    The demo with ``SOC_AI_DEMO_COPIES=0`` gets None too, and then
+    :func:`_build_provider` refuses the gateway.
+    """
+    if not interactive(settings):
+        return None
+    from soc_ai.demo.model import ScriptedModel  # noqa: PLC0415 - the demo only
+
+    return ScriptedModel()
+
+
 def build_investigator_model(settings: Settings) -> Model:
     """PydanticAI model for the investigator phase (heavy model, tool calling).
 
@@ -120,6 +133,8 @@ def build_investigator_model(settings: Settings) -> Model:
     """
     from pydantic_ai.models.openai import OpenAIChatModelSettings  # noqa: PLC0415
 
+    if (scripted := _demo_model(settings)) is not None:
+        return scripted
     return OpenAIChatModel(
         settings.analyst_model,
         provider=_build_provider(settings),
@@ -149,6 +164,8 @@ def build_synthesizer_model(settings: Settings, *, temperature: float | None = N
     """
     from pydantic_ai.models.openai import OpenAIChatModelSettings  # noqa: PLC0415
 
+    if (scripted := _demo_model(settings)) is not None:
+        return scripted
     model_settings = OpenAIChatModelSettings(
         max_tokens=settings.synthesizer_max_response_tokens,
     )

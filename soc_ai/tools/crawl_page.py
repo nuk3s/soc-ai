@@ -27,7 +27,7 @@ from urllib.parse import unquote, urljoin, urlparse, urlsplit, urlunsplit
 
 import httpx
 
-from soc_ai.demo.guard import assert_egress_allowed
+from soc_ai.demo.guard import DemoEgressBlocked, assert_egress_allowed
 from soc_ai.tools.egress_scrub import InternalTokens, scrub_query_string, url_host_refusal
 from soc_ai.tools.online import first_internal_identifier
 
@@ -397,6 +397,13 @@ async def crawl_page(
                 "crawl_page is for EXTERNAL pages only"
             ),
         }
+    # Demo guard before the name lookup: a DNS query leaves the machine too.
+    # Blocked egress becomes a normal error result (this function never raises).
+    try:
+        assert_egress_allowed(settings, "page crawl")
+    except DemoEgressBlocked as e:
+        _LOGGER.warning("crawl_page failed: %s", type(e).__name__)
+        return {"ok": False, "error": type(e).__name__}
     bad, addrs = await _resolve_external(url, settings, suffixes=suffixes)
     if bad is not None:
         return {"ok": False, "error": f"refused: {bad}; crawl_page is for EXTERNAL pages only"}
@@ -411,9 +418,6 @@ async def crawl_page(
         if raw:
             headers["Authorization"] = f"Bearer {raw}"
     try:
-        # Demo guard inside the try: blocked egress becomes a normal error
-        # result (this function never raises), before any client exists.
-        assert_egress_allowed(settings, "page crawl")
         async with httpx.AsyncClient(timeout=timeout, verify=verify) as client:
             # Resolve+revalidate the redirect chain BEFORE handing crawl4ai a
             # url, so a 30x to an internal host can't slip past the SSRF guard

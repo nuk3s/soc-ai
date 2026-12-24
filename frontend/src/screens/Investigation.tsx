@@ -22,7 +22,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { Fragment, type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { DECIDE_ON_RULE, ruleDecisionHeadWords } from '../lib/ruleDecision';
 import { INVESTIGATE_AGAIN, NO_UNDO, failedCauseWords } from '../lib/writeWords';
@@ -41,7 +41,7 @@ import { Panel } from '../components/Panel';
 import { SectionHead } from '../components/ui/SectionHead';
 import { SameFlowBlock, flowHoldsTruePositive, useSameFlowRead } from '../components/SameFlowPanel';
 import { RelatedVerdicts, RelatedVerdictsWarning } from '../components/RelatedVerdicts';
-import { KindBadge, RecordedRunChip, RunClassChip, SeverityTag, SyntheticEvalBadge, VerdictPill } from '../components/Badges';
+import { KindBadge, RunClassChip, SeverityTag, SyntheticEvalBadge, VerdictPill } from '../components/Badges';
 import { BacktestReplayChip, isBacktestReplay } from '../components/BacktestReplayChip';
 import { Spinner } from '../components/States';
 import {
@@ -104,7 +104,10 @@ import {
 import { useAsync } from '../lib/useAsync';
 import { useChat, useChatScope } from '../lib/chatScope';
 import { citedEventIds, splitEventIds } from '../lib/eventIds';
-import { DemoRefusal, demoBlocked, demoRefusal, useDemo } from '../lib/demo';
+import { DemoOriginChip } from '../components/DemoOriginChip';
+import { DemoRefusal, actionsClosed, demoRefusal, useActionsClosed, useDemo } from '../lib/demo';
+import { useDemoCopy } from '../lib/demoCopy';
+import { withCaseNote } from '../lib/demoWords';
 import { errorDismissedLine } from '../lib/errorDismissal';
 import { stepTimeUtc, utcTimesInText } from '../lib/timeRange';
 import { VERDICT } from '../lib/tokens';
@@ -811,7 +814,9 @@ export function Investigation({
   // no `!!about.error` fallback here.
   const about = useAsync(getAbout, []);
   const sigmaAuthoringEnabled = about.data?.sigma_authoring_enabled === true;
-  const demo = useDemo(); // demo deployment → label the verdict as a recorded run
+  const demo = useDemo();
+  const noCancel = useActionsClosed();
+  const copies = useDemoCopy().mode !== 'closed';
   const [actions, setActions] = useState<Record<string, ActionDecision>>({});
   const [actionMsg, setActionMsg] = useState<Record<string, string>>({});
   // Dismissals this tab made or undid, over the server's record until the
@@ -904,6 +909,27 @@ export function Investigation({
     setActions(without);
     setActionMsg(without);
   }, [inv.actions, actions]);
+  // A new verdict replaces the actions, and the id of an action is its position.
+  // The page kept the dismissal of the old "a0" and showed it on the new one,
+  // with an undo of a dismissal that the server did not have (final check of
+  // the demo, M2). A card with other content starts from the stored record.
+  const contentRef = useRef<{ inv: string; of: Record<string, string> }>({ inv: '', of: {} });
+  useLayoutEffect(() => {
+    const of = Object.fromEntries(inv.actions.map((a) => [a.id, JSON.stringify([a.tag, a.title, a.rationale])]));
+    const before = contentRef.current;
+    contentRef.current = { inv: inv.id, of };
+    if (before.inv !== inv.id) return;
+    const changed = Object.keys(before.of).filter((id) => before.of[id] !== of[id]);
+    if (changed.length === 0) return;
+    // An answer that is on its way belongs to the old action.
+    for (const id of changed) delete pageRef.current.press[pressKey(inv.id, id)];
+    const without = <T,>(s: Record<string, T>) =>
+      Object.fromEntries(Object.entries(s).filter(([id]) => !changed.includes(id)));
+    setActions(without);
+    setActionMsg(without);
+    setDismissals(without);
+    setDismissMsg(without);
+  }, [inv.id, inv.actions]);
   // A request from the chat to open the confirm of one action card. The
   // request names its investigation: a card mounts with the request, and the
   // new card "a0" of B read the request of A and opened its confirm (I3).
@@ -1288,7 +1314,7 @@ export function Investigation({
   );
   const writeErrorDismissal = (dismiss: boolean) => {
     if (errDismiss !== 'idle') return;
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setErrDismissMsg(blocked);
       return;
@@ -2010,9 +2036,17 @@ export function Investigation({
       {/* How long a run takes here, from the store (dogfood 2026-10-06,
           first hour W11). The display sat on "Working" for minutes. */}
       <div data-testid="running-estimate" className="mt-3 max-w-[80ch] text-meta text-dim">
-        {runEstimate(inv.typicalRun)} You can close this page. Notifications tells you when the investigation ends.
+        {/* The estimate comes from the times of the sample data. */}
+        {copies ? (
+          <span className="mr-2">
+            <DemoOriginChip type="investigation" id={inv.id} alertId={inv.groupId} servedModel={inv.meta?.servedModel} />
+          </span>
+        ) : (
+          runEstimate(inv.typicalRun)
+        )}{' '}
+        You can close this page. Notifications tells you when the investigation ends.
       </div>
-      {onCancelRun && !demo && (
+      {onCancelRun && !noCancel && (
         <div className="mt-3">
           <Button
             variant="quiet"
@@ -2173,7 +2207,7 @@ export function Investigation({
             cancel is its escape. The running block holds the only other
             cancel, and it does not render here (review 2026-12-06,
             triage-r2). */}
-        {stuck && inv.status === 'investigating' && onCancelRun && !demo && (
+        {stuck && inv.status === 'investigating' && onCancelRun && !noCancel && (
           <Button
             variant="quiet"
             icon={<X size={13} />}
@@ -2304,7 +2338,9 @@ export function Investigation({
               {reHunting ? 'Re-running' : 'Re-run investigation'}
             </Button>
           )}
-          {inv.kind !== 'hunt' && (
+          {/* The server takes this press for a verdict that is not settled only.
+              A settled verdict keeps its questions and Resolve in chat. */}
+          {inv.kind !== 'hunt' && unsettledVerdict && (
             <Button
               variant={newRunVariant}
               size="md"
@@ -2484,7 +2520,12 @@ export function Investigation({
           {inv.isSynthEval && <SyntheticEvalBadge />}
           {/* What the run was allowed to spend, beside what it concluded. */}
           <RunClassChip runClass={inv.runClass} />
-          {demo && <RecordedRunChip type="investigation" />}
+          <DemoOriginChip
+            type="investigation"
+            id={inv.id}
+            alertId={inv.groupId}
+            servedModel={inv.meta?.servedModel}
+          />
           {inv.oracle?.escalated && <OracleBadge oracle={inv.oracle} />}
           {inv.status === 'complete' && inv.meta?.toolCalls === 0 &&
             (inv.kind === 'hunt' ? <HuntEvidenceBadge huntId={inv.huntId ?? null} /> : <HeuristicBadge />)}
@@ -2871,7 +2912,7 @@ export function Investigation({
     // scope again after the failed press.
     expected?: number,
   ) => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) { setActionMsg((m) => ({ ...m, [a.id]: blocked })); return; } // demo: no doomed grid write
     setActions((s) => ({ ...s, [a.id]: 'executing' }));
     setActionMsg((m) => ({ ...m, [a.id]: '' }));
@@ -2907,7 +2948,7 @@ export function Investigation({
         const withWhy = (text: string) => [text, why].filter(Boolean).join(' ');
         if (res.status === 'executed') {
           setActions((s) => ({ ...s, [a.id]: 'approved' }));
-          setActionMsg((m) => ({ ...m, [a.id]: withWhy(res.detail) }));
+          setActionMsg((m) => ({ ...m, [a.id]: withCaseNote(withWhy(res.detail), a.tag === 'escalate') }));
         } else {
           setActions((s) => ({ ...s, [a.id]: 'failed' }));
           setActionMsg((m) => ({ ...m, [a.id]: withWhy(res.error ?? 'The write failed. The server gave no reason.') }));
@@ -2928,7 +2969,7 @@ export function Investigation({
   // (dogfood 2026-10-06, first hour S4). The card changes when the server
   // answers. A failure leaves the card as it was and says why.
   const setDismissal = (a: RecommendedAction, index: number, dismiss: boolean) => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) { setDismissMsg((m) => ({ ...m, [a.id]: blocked })); return; }
     setActions((s) => ({ ...s, [a.id]: 'dismissing' }));
     setDismissMsg((m) => ({ ...m, [a.id]: '' }));
@@ -3693,7 +3734,7 @@ export function Investigation({
             icon={<Check size={13} />}
             disabled={overriding || !overrideVerdictVal || (rationaleRequired && !overrideRationale.trim())}
             onClick={() => {
-              const blocked = demoBlocked(demo);
+              const blocked = actionsClosed(demo);
               if (blocked) { setOverrideError(blocked); return; } // demo: no doomed write
               // The answer belongs to the press, on the investigation of the
               // press. A failure of A showed in the dialog of B, and a success
@@ -3716,6 +3757,11 @@ export function Investigation({
                     .then(() => {
                       if (!shown()) return;
                       setOverrideOpen(false);
+                      // The record that the page read holds each dismissal that
+                      // stands. Two escalates with other case texts look the
+                      // same here, and the server keeps them apart (M2).
+                      setDismissals({});
+                      setDismissMsg({});
                       // The save is confirmed where the analyst looks (first
                       // hour S3): a receipt in the brief (triage-3).
                       setOverrideReceipts((m) => ({
@@ -3778,7 +3824,14 @@ export function Investigation({
       sections={[{ label: `Alerts on either end of this alert${hostWindow}`, signals: inv.hostContext }]}
     />
   ) : null;
-  const metaEl_ = inv.meta ? <InvMetaPanel meta={inv.meta} id={inv.id} toolCalls={tools} /> : null;
+  // The server knows the time of the event when the investigation ends. Until then
+  // it sends the start time in its place, and the demo with copies shows no such time.
+  // The two clocks of the start differ by less than 2 s: only one has fractions.
+  const noEventTime =
+    copies && investigating && Date.parse(inv.meta?.ranAt ?? '') - Date.parse(inv.meta?.eventAt ?? '') < 2000;
+  const metaEl_ = inv.meta ? (
+    <InvMetaPanel meta={inv.meta} id={inv.id} toolCalls={tools} noEventTime={noEventTime} />
+  ) : null;
   // The other detections on the flow of this alert, with their verdicts
   // (R2-D9). A hunt has no alert, so no flow.
   const sameFlow = !huntSubject && inv.alert;
@@ -3843,7 +3896,7 @@ export function Investigation({
   // Restore. The archive changes no verdict, so the rest of the page stays.
   const archived = archiveStateOf(inv);
   const restore = () => {
-    const blocked = demoBlocked(demo);
+    const blocked = actionsClosed(demo);
     if (blocked) {
       setRestoreError(blocked);
       return;
@@ -3929,7 +3982,7 @@ export function Investigation({
       : inv.status === 'error'
         ? `failed after ${inv.elapsedLabel}`
         : `${inv.status} after ${inv.elapsedLabel}`;
-  const eventAt = inv.meta?.eventAt || inv.meta?.ranAt || null;
+  const eventAt = noEventTime ? null : inv.meta?.eventAt || inv.meta?.ranAt || null;
   const metaEl = (
     <>
       {investigationTypeWords(inv.kind, !!inv.promotedFinding)}
@@ -4624,7 +4677,17 @@ function OracleCard({ oracle }: { oracle: OracleAdjudication }) {
   );
 }
 
-function InvMetaPanel({ meta, id, toolCalls }: { meta: InvMeta; id: string; toolCalls: number }) {
+function InvMetaPanel({
+  meta,
+  id,
+  toolCalls,
+  noEventTime,
+}: {
+  meta: InvMeta;
+  id: string;
+  toolCalls: number;
+  noEventTime: boolean;
+}) {
   // The model that served the run, and the model that the run asked for. A
   // gateway can serve a run from a fallback route, and the page named the
   // configured model only (review 2026-11-12). Only the gateway says what a
@@ -4668,6 +4731,7 @@ function InvMetaPanel({ meta, id, toolCalls }: { meta: InvMeta; id: string; tool
     ['event time', <UtcTime key="event-time" iso={meta.eventAt || meta.ranAt} />],
     ['ran at', <UtcTime key="ran-at" iso={meta.ranAt} />],
   ];
+  if (noEventTime) rows.splice(rows.findIndex(([name]) => name === 'event time'), 1);
   return (
     <CollapsiblePanel
       title="Investigation"

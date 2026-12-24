@@ -13,7 +13,21 @@ selection of that canned hunt.
 
 from __future__ import annotations
 
+import re
 from typing import Any, cast
+
+# The hint for a hunt with no sample, in the interactive demo. The New hunt panel, each
+# "Hunt this entity" button and "Hunt again" on the page of a hunt show it. The page of a hunt
+# has no New hunt button, so the hint names the page that has one. That page is Hunts, and
+# each of its tabs has the button.
+DEMO_NO_HUNT_HINT = (
+    "The demo has no sample hunt for this. Open the Hunts page and press New hunt to see the "
+    "questions that have a sample hunt. A live deployment starts the hunt."
+)
+# The hunts that answer a question of a person or of a schedule. The objective of
+# another hunt names a lead or a campaign, so it is no question.
+_QUESTION_KINDS = frozenset({"chat", "scheduled"})
+_SPACE = re.compile(r"\s+")
 
 
 def pick_canned_hunt(fixtures: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -33,3 +47,27 @@ def pick_canned_hunt(fixtures: dict[str, Any] | None) -> dict[str, Any] | None:
         if any(isinstance(e, dict) and e.get("kind") == "hunt_report" for e in events):
             return cast("dict[str, Any]", hunt)
     return None
+
+
+def recorded_questions(fixtures: dict[str, Any] | None) -> dict[str, str]:
+    """The hunt questions of the interactive demo: the objective, then the id of its hunt.
+
+    The console lists the ones of the kind ``chat``.
+    """
+    found: dict[str, str] = {}
+    for hunt in (fixtures or {}).get("hunts") or []:
+        if hunt.get("kind") in _QUESTION_KINDS and hunt.get("status") == "complete":
+            found.setdefault(str(hunt["objective"]), str(hunt["id"]))
+    return found
+
+
+def recorded_hunt_for(fixtures: dict[str, Any] | None, objective: str) -> str | None:
+    """The id of the recorded hunt of this question, or None. Spaces and case do not count."""
+
+    def norm(text: str) -> str:
+        return _SPACE.sub(" ", text).strip().casefold()
+
+    asked = norm(objective)
+    return next(
+        (hid for text, hid in recorded_questions(fixtures).items() if norm(text) == asked), None
+    )

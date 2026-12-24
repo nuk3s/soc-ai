@@ -1,0 +1,1947 @@
+{
+ "alerts": {
+  "BK8SVmwbAbHaEgSq57ps": {
+   "verdict": "false_positive",
+   "confidence": 0.64,
+   "summary": "The rule fired on the address {dst} alone. {own.none}The grid holds no HTTP record and no file record from port {src_port} of {src_name}, so this connection shows no download. An earlier alert of the same rule covers the download of {files.zeek.files.filename} from this address. Work on that alert first.",
+   "cite": [
+    "alert",
+    "files"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "own",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND source.port:{src_port} AND NOT tags:alert",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "files",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "event.dataset:zeek.files AND source.ip:{dst} AND destination.ip:{src}",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "ack_alert",
+     "rationale": "This connection shows no download. The earlier alert stays open."
+    }
+   ]
+  },
+  "1N6cTp8BwxVkvmc70vqC": {
+   "verdict": "true_positive",
+   "confidence": 0.85,
+   "impact": "attempted",
+   "summary": "{src_name} downloaded a Windows program from {dst}. The file record names {files.zeek.files.filename} with the type {files.zeek.files.mime_type}, so the name does not fit the content. The rule lists the address as a source of malware. The grid holds {http.total:HTTP request|HTTP requests} of {src_name} to this address in a window of two days. This investigation did not check if the program started. Isolate {src_name} and collect the file.",
+   "cite": [
+    "alert",
+    "files",
+    "http"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "files",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "event.dataset:zeek.files AND source.ip:{dst} AND destination.ip:{src}",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "http",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.http",
+       "time_range_minutes": 2880,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "escalate_to_case",
+     "title": "Disguised program on {src_name}",
+     "rationale": "{src_name} received a Windows program with an image name from a listed address."
+    }
+   ]
+  },
+  "58W3S3EilqR1AgyhmOM1": {
+   "verdict": "true_positive",
+   "confidence": 0.86,
+   "impact": "unknown",
+   "summary": "{src_name} keeps contact with {dst}, the address of the Emotet alerts on this host. The grid holds {emotet.total:Emotet alert|Emotet alerts} for this pair before this alert. It also holds {flows.total:connection|connections} from {src_name} to port {dst_port} of the same address. {pair.first}The first traffic of this pair came less than one day before this alert, in a search of {pair.evidence.lookback_days:day|days}. This is the traffic of an infected host.",
+   "cite": [
+    "alert",
+    "emotet",
+    "flows"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "emotet",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND rule.name:\"ETPRO TROJAN Win32/Emotet CnC Activity (POST)\"",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "flows",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.conn",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     }
+    ],
+    [
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     },
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "escalate_to_case",
+     "title": "Emotet beacon from {src_name}",
+     "rationale": "{src_name} keeps contact with the command server of the Emotet alerts."
+    }
+   ]
+  },
+  "4N6cTp8BwxVkvmc70vqu": {
+   "verdict": "true_positive",
+   "confidence": 0.92,
+   "impact": "unknown",
+   "summary": "{src_name} ran a program on {dst_name} with PsExec. The SMB record shows the file {file.zeek.smb_name} on {dst_name}. The call {create.zeek.dce_rpc_operation} made the service, and the call {start.zeek.dce_rpc_operation} started it. The records show lateral movement. {pair.first}The first traffic of this pair came less than one day before this alert, in a search of {pair.evidence.lookback_days:day|days}. Isolate {src_name} and check {dst_name} for new accounts and files.",
+   "cite": [
+    "alert",
+    "file",
+    "create",
+    "start"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "file",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.smb_files",
+       "time_range_minutes": 240,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "create",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND zeek.dce_rpc_operation:CreateServiceWOW64W",
+       "time_range_minutes": 240,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "start",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND zeek.dce_rpc_operation:StartServiceW",
+       "time_range_minutes": 240,
+       "max_results": 10
+      }
+     }
+    ],
+    [
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     },
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "escalate_to_case",
+     "title": "PsExec from {src_name} on {dst_name}",
+     "rationale": "{src_name} started a service on {dst_name} with PsExec."
+    }
+   ]
+  }
+ },
+ "rules": {
+  "ET EXPLOIT Apache Struts OGNL Injection Attempt": {
+   "verdict": "true_positive",
+   "confidence": 0.8,
+   "impact": "attempted",
+   "summary": "{src_name} sent a request with an OGNL expression to {dst_name} on port {dst_port}. An OGNL expression in a request is an attempt to run code through Apache Struts. {web.none}The grid holds no other traffic of this pair on port {dst_port}, so the request is not part of the daily traffic. {answer.none}No HTTP record shows an answer of {dst_name}, so the impact stays an attempt. Find the user or the process on {src_name} that sent the request.",
+   "cite": [
+    "alert"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "web",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND destination.port:{dst_port} AND NOT tags:alert",
+       "time_range_minutes": 10080,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "answer",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.http",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     }
+    ],
+    [
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     },
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "escalate_to_case",
+     "title": "Struts attack from {src_name} on {dst_name}",
+     "rationale": "{src_name} sent an OGNL expression to {dst_name}."
+    }
+   ]
+  },
+  "ET EXPLOIT Apache Tomcat Manager Default Credentials Login": {
+   "verdict": "true_positive",
+   "confidence": 0.9,
+   "impact": "succeeded",
+   "summary": "{src_name} logged on to the Tomcat manager of {dst_name} with a default account. The server refused the first request with the status {refused.http.status_code}. It then answered {ok.http.uri} with the status {ok.http.status_code}. The user agent {ok.user_agent.original} shows a tool and no browser. Change the password of the manager and find out who works on {src_name}.",
+   "cite": [
+    "alert",
+    "ok",
+    "refused"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "refused",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.http AND http.status_code:401",
+       "time_range_minutes": 240,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "ok",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND http.uri:\"/manager/html\" AND http.status_code:200",
+       "time_range_minutes": 240,
+       "max_results": 10
+      }
+     }
+    ],
+    [
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     },
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "escalate_to_case",
+     "title": "Default account on the Tomcat manager of {dst_name}",
+     "rationale": "The Tomcat manager of {dst_name} accepted a default account."
+    }
+   ]
+  },
+  "ET WEB_SERVER SQL Injection Attempt": {
+   "verdict": "true_positive",
+   "confidence": 0.84,
+   "impact": "attempted",
+   "summary": "{src_name} sent a SQL injection string to {dst_name} on port {dst_port}. The same host used the Tomcat manager of {dst_name} before, with {manager.total:request|requests} in the records. {answer.none}No HTTP record shows an answer to this request, so the impact stays an attempt. Read this alert and the alert of the Tomcat manager together.",
+   "cite": [
+    "alert",
+    "manager"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "manager",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.http",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "answer",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND source.port:{src_port} AND event.dataset:zeek.http",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     }
+    ],
+    [
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     },
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "escalate_to_case",
+     "title": "SQL injection from {src_name} on {dst_name}",
+     "rationale": "{src_name} sent a SQL injection string to {dst_name}."
+    }
+   ]
+  },
+  "ET WEB_SERVER Tomcat Manager WAR Upload": {
+   "verdict": "true_positive",
+   "confidence": 0.88,
+   "impact": "succeeded",
+   "summary": "{src_name} put a new application on {dst_name} through the Tomcat manager. The upload used {deploy.http.method} {deploy.http.uri}, and the server answered {deploy.http.status_code}. A later request opened {opened.http.uri} with the status {opened.http.status_code}, so the application works. Remove the application and isolate {dst_name}.",
+   "cite": [
+    "alert",
+    "deploy",
+    "opened"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "deploy",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.http AND http.method:PUT",
+       "time_range_minutes": 240,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "opened",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND http.uri:\"/console/\"",
+       "time_range_minutes": 240,
+       "max_results": 10
+      }
+     }
+    ],
+    [
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     },
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{dst}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "escalate_to_case",
+     "title": "New application on {dst_name} from {src_name}",
+     "rationale": "{src_name} uploaded an application to the Tomcat manager of {dst_name}."
+    }
+   ]
+  },
+  "ET WEB_SERVER JSP Webshell Command Execution": {
+   "verdict": "true_positive",
+   "confidence": 0.91,
+   "impact": "succeeded",
+   "summary": "{src_name} ran commands on {dst_name} through a web shell. The records hold {shell.total:request|requests} of the type {shell.http.method} to {shell.http.uri}, and the server answered with {shell.http.status_code}. After the requests, {dst_name} sent the call {groups.dce_rpc.operation} to a domain controller. That call reads the members of a group of the domain. Isolate {dst_name} and remove the web shell.",
+   "cite": [
+    "alert",
+    "shell",
+    "groups"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "shell",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND http.uri:\"/console/cmd.jsp\"",
+       "time_range_minutes": 240,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "groups",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{dst} AND event.dataset:zeek.dce_rpc",
+       "time_range_minutes": 240,
+       "max_results": 10
+      }
+     }
+    ],
+    [
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     },
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{dst}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "escalate_to_case",
+     "title": "Web shell on {dst_name}",
+     "rationale": "{src_name} ran commands on {dst_name} through a web shell."
+    }
+   ]
+  },
+  "ET HUNTING Periodic Outbound HTTPS Connection Possible Beacon": {
+   "verdict": "false_positive",
+   "confidence": 0.93,
+   "summary": "{src_name} read the list of trusted certificates of Windows, and this is a normal update. The TLS records name the server {tls.ssl.server_name}. The grid holds {tls.total:TLS record|TLS records} of this pair in the window of 7 days. It holds traffic of this pair on {pair.distinct_days:day|days}. The rule matches the period of the connections alone.",
+   "cite": [
+    "alert",
+    "tls"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "tls",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.ssl",
+       "time_range_minutes": 10080,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "ack_alert",
+     "rationale": "The server is the update service of Windows."
+    }
+   ]
+  },
+  "ET HUNTING Possible Cobalt Strike Extra Whitespace HTTP Response": {
+   "verdict": "needs_more_info",
+   "confidence": 0.5,
+   "summary": "The rule matched one response from {src} to {dst_name}. It looks for extra white space in an HTTP response, a trait of old Cobalt Strike servers. That trait alone proves no command server. {flows.none}The grid holds no connection from {dst_name} to {src} in the window of 7 days. Collect the process that opened port {dst_port} on {dst_name} to settle the verdict.",
+   "resolve": "The name of the process that opened port {dst_port} on {dst_name} would settle it. The grid holds no connection of this pair in the window of 7 days, so read the process on the host. A browser or an update program would make it a false positive. An unknown program would make it a true positive.",
+   "cite": [
+    "alert"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "flows",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{dst} AND destination.ip:{src}",
+       "time_range_minutes": 10080,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{dst}"
+      }
+     }
+    ]
+   ]
+  },
+  "ET INFO DYNAMIC_DNS Query to a *.duckdns .org Domain": {
+   "verdict": "needs_more_info",
+   "confidence": 0.5,
+   "summary": "The rule reports that {src_name} asked {dst_name} for a name of a dynamic DNS service. The alert does not show which program asked. {later.none}The grid holds no other record of {src_name} for that day, so the full name is not known. The lookup alone decides nothing. Ask the user of {src_name} about a home server or a remote access tool.",
+   "resolve": "The name of the program on {src_name} that asked for the name would settle it. The grid holds no other record of {src_name} for that day, so ask the user. An unknown remote access tool would make it a true positive. A home server of the user would make it a false positive.",
+   "cite": [
+    "alert"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "later",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "(source.ip:{src} OR host.ip:{src}) AND NOT tags:alert",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ]
+  },
+  "ET INFO External IP Lookup Domain (ipify .org) in DNS Lookup": {
+   "verdict": "false_positive",
+   "confidence": 0.9,
+   "summary": "{src_name} asked {dst_name} for the name of a public service. The service tells a host its outside address. Many programs do this, and the lookup carries no data. The rule fired {fired.total_fires:time|times} in {fired.lookback_days:day|days}, on {fired.distinct_src_hosts:host|hosts}. The grid holds traffic of this pair on {pair.distinct_days:day|days}. No evidence of an attack is in these records.",
+   "cite": [
+    "alert",
+    "dns"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "dns",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND dns.query.name:\"api64.ipify.org\"",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "ack_alert",
+     "rationale": "The lookup is a normal task of a program on the host."
+    }
+   ]
+  },
+  "ET INFO Observed DNS Query to .cloud TLD": {
+   "verdict": "false_positive",
+   "confidence": 0.7,
+   "summary": "The rule reports that {src_name} asked {dst_name} for a name with the ending .cloud. {dns.none}The grid holds no DNS record of this lookup, so the full name is not known. The rule fires on the ending of the name alone, and it is an informational rule. The grid holds traffic of this pair on {pair.distinct_days:day|days}. {notable.none}No other alert names {src_name} and {dst_name} in the window of one day. The records give no reason to work on this alert.",
+   "cite": [
+    "alert"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "dns",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND source.port:{src_port} AND event.dataset:zeek.dns",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "notable",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND tags:alert AND NOT rule.name:\"{rule}\"",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "ack_alert",
+     "rationale": "The rule fires on the ending of the name alone."
+    }
+   ]
+  },
+  "ET INFO Packed Executable Download": {
+   "verdict": "false_positive",
+   "confidence": 0.8,
+   "summary": "{src_name} is the build server, and it downloaded a packed program from {dst}. Build tools often come as packed programs. The grid holds {flows.total:connection|connections} of this pair on port {flows.destination.port}. Keep the hash list of the build, because a packed file hides its content.",
+   "cite": [
+    "alert",
+    "flows"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "flows",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.conn",
+       "time_range_minutes": 10080,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "ack_alert",
+     "rationale": "The build server downloads its tools from this address."
+    }
+   ]
+  },
+  "ET MALWARE Possible Cobalt Strike Beacon (GET)": {
+   "verdict": "true_positive",
+   "confidence": 0.9,
+   "impact": "unknown",
+   "summary": "{src_name} sent requests to {dst} that match a Cobalt Strike profile. The records hold {alerts.total:alert|alerts} of this rule for the pair. {pair.first}The first traffic of this pair came less than one day before this alert, in a search of {pair.evidence.lookback_days:day|days}. Isolate {src_name} and collect its memory.",
+   "cite": [
+    "alert",
+    "alerts"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "alerts",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND tags:alert",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "others",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "destination.ip:{dst} AND NOT source.ip:{src}",
+       "time_range_minutes": 10080,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "escalate_to_case",
+     "title": "Cobalt Strike beacon from {src_name}",
+     "rationale": "{src_name} sent requests of a Cobalt Strike profile to {dst}."
+    }
+   ]
+  },
+  "ET MALWARE Potential DNS Command and Control via TXT queries": {
+   "verdict": "false_positive",
+   "confidence": 0.93,
+   "summary": "{src_name} is a Mac, and it looked for services on the local network. The rule matches each TXT query of this form, so it matches the Bonjour service too. The query went to {dst_name}, the DNS server of the network, and to no outside server. The rule fired {fired.total_fires:time|times} in {fired.lookback_days:day|days}, on {fired.distinct_src_hosts:host|hosts}. The grid holds traffic of this pair on {pair.distinct_days:day|days}.",
+   "cite": [
+    "alert",
+    "dns"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "dns",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.dns AND dns.query.type_name:TXT",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "ack_alert",
+     "rationale": "The query is a Bonjour lookup of a Mac."
+    }
+   ]
+  },
+  "ET MALWARE Quasar RAT CnC Checkin": {
+   "verdict": "true_positive",
+   "confidence": 0.9,
+   "impact": "unknown",
+   "summary": "{src_name} is in contact with a server of the Quasar remote access tool. The grid holds {flows.total:connection|connections} from {src_name} to {dst} on port {flows.destination.port}. The program {client.process.name} started on {src_name} under the account {client.user.name}. The rule fired {fired.total_fires:time|times} in {fired.lookback_days:day|days}, on {fired.distinct_src_hosts:host|hosts}. Isolate {src_name} and reset the account.",
+   "cite": [
+    "alert",
+    "client",
+    "flows"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "flows",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.conn",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "client",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "host.ip:{src} AND process.name:Client.exe",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     }
+    ],
+    [
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     },
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "escalate_to_case",
+     "title": "Quasar remote access tool on {src_name}",
+     "rationale": "{src_name} is in contact with a Quasar server."
+    }
+   ]
+  },
+  "ET POLICY Dropbox.com Offsite File Backup in Use": {
+   "verdict": "false_positive",
+   "confidence": 0.85,
+   "summary": "{src_name} synced files to a cloud storage service. The TLS records of the pair name the server {tls.ssl.server_name}. The grid holds traffic of this pair on {pair.distinct_days:day|days}. The rule reports the use of a service and no attack.",
+   "cite": [
+    "alert",
+    "tls"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "tls",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.ssl",
+       "time_range_minutes": 10080,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "ack_alert",
+     "rationale": "The use of this service is normal for the host."
+    }
+   ]
+  },
+  "ET POLICY SMB2 NT Create AndX Request For an Executable File": {
+   "verdict": "needs_more_info",
+   "confidence": 0.5,
+   "summary": "{src_name} wrote the program {file.zeek.smb_name} to {dst_name} over SMB. The IT team uses {src_name} for this kind of work, and the write alone matches such a task. The same session also holds the call {service.zeek.dce_rpc_operation}, which starts a service on {dst_name}. A second alert covers that service, so the file write alone does not show a normal task. Ask the IT team for the change ticket of this session.",
+   "resolve": "The change ticket of the IT team for this session would settle it. The same session started a service on {dst_name}, and this speaks for a true positive. A ticket that names the program would make it a false positive. A session that nobody of the IT team knows would make it a true positive.",
+   "cite": [
+    "alert",
+    "file",
+    "service"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "file",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.smb_files",
+       "time_range_minutes": 240,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "service",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND zeek.dce_rpc_operation:StartServiceW",
+       "time_range_minutes": 240,
+       "max_results": 10
+      }
+     }
+    ],
+    [
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     },
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ]
+  },
+  "ET POLICY curl User-Agent Outbound": {
+   "verdict": "false_positive",
+   "confidence": 0.9,
+   "summary": "{src_name} is the backup server, and it read a page of its backup provider with curl. The TLS records of the pair name the server {tls.ssl.server_name}. The grid holds traffic of this pair on {pair.distinct_days:day|days}. The rule fires on the name of the tool alone.",
+   "cite": [
+    "alert",
+    "tls"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "tls",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.ssl",
+       "time_range_minutes": 10080,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "ack_alert",
+     "rationale": "The backup server reads a page of its provider."
+    }
+   ]
+  },
+  "ET SCAN Nmap Scripting Engine User-Agent Detected (Nmap Scripting Engine)": {
+   "verdict": "false_positive",
+   "confidence": 0.93,
+   "summary": "{src_name} is the vulnerability scanner of the IT team, and it scanned {dst_name}. The host page of {src_name} gives it the role {role.fields.role.value}. The grid holds traffic of this pair on {pair.distinct_days:day|days}. A scanner sends the user agent of Nmap by design.",
+   "cite": [
+    "alert",
+    "flows"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "flows",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.conn",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "ack_alert",
+     "rationale": "The scanner of the IT team sent the request."
+    }
+   ]
+  },
+  "ET WEB_SPECIFIC_APPS Possible SQL Injection UNION SELECT": {
+   "verdict": "false_positive",
+   "confidence": 0.87,
+   "summary": "{src_name} is the vulnerability scanner of the IT team, and it sent a test string to {dst_name}. The host page of {src_name} gives it the role {role.fields.role.value}. The rule fired {fired.total_fires:time|times} in {fired.lookback_days:day|days}, on {fired.distinct_src_hosts:source host|source hosts}. The grid holds traffic of this pair on {pair.distinct_days:day|days}. Keep the scan report, because it says if {dst_name} has the weakness.",
+   "cite": [
+    "alert",
+    "flows"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "flows",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.conn",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "ack_alert",
+     "rationale": "The scanner of the IT team sent the request."
+    }
+   ]
+  },
+  "ET TOR Known Tor Exit Node Traffic group 1": {
+   "verdict": "false_positive",
+   "confidence": 0.8,
+   "summary": "A Tor exit node sent traffic to port {dst_port} of {dst_name}, the VPN server. The rule fired {fired.total_fires:time|times} in {fired.lookback_days:day|days}, on {fired.distinct_src_hosts:source address|source addresses}. {logon.none}No record of the grid shows a logon from {src}. The server is open to the internet, so such probes are normal. Block the address if the VPN server needs no SSH from outside.",
+   "cite": [
+    "alert",
+    "probes"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "probes",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND tags:alert",
+       "time_range_minutes": 10080,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "logon",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND (event.dataset:zeek.ssh OR event.dataset:system.auth)",
+       "time_range_minutes": 10080,
+       "max_results": 10
+      }
+     }
+    ],
+    [
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     },
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{dst}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "ack_alert",
+     "rationale": "No record of the grid shows a logon from {src}."
+    }
+   ]
+  },
+  "ETPRO TROJAN Win32/Emotet CnC Activity (POST)": {
+   "verdict": "true_positive",
+   "confidence": 0.8,
+   "impact": "unknown",
+   "summary": "{src_name} sent check-ins to {dst}, and the rule names the Emotet malware. The records hold {alerts.total:alert|alerts} of this pair in the window of one day. They also hold {flows.total:connection|connections} from {src_name} to the same address. {pair.first}The first traffic of this pair came less than one day before this alert, in a search of {pair.evidence.lookback_days:day|days}. Isolate {src_name} and reset the accounts that used it.",
+   "cite": [
+    "alert",
+    "alerts",
+    "flows"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "alerts",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND tags:alert",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "flows",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.conn",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     }
+    ],
+    [
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     },
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "escalate_to_case",
+     "title": "Emotet on {src_name}",
+     "rationale": "{src_name} sent Emotet check-ins to {dst}."
+    }
+   ]
+  },
+  "SIGMA Kerberos Network Traffic RC4 Ticket Encryption": {
+   "verdict": "true_positive",
+   "confidence": 0.8,
+   "impact": "attempted",
+   "summary": "{src_name} asked {dst_name} for a service ticket with the weak cipher {tickets.zeek.kerberos.cipher}. An attacker asks for such a ticket to find the password of a service account. In the window of two days, {src_name} also sent {service.total:remote procedure call|remote procedure calls} to fs01. One of them is {service.zeek.dce_rpc_operation}. Reset the service account and check {src_name}.",
+   "cite": [
+    "alert",
+    "tickets",
+    "service"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "tickets",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.kerberos",
+       "time_range_minutes": 2880,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "service",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:10.20.0.20 AND event.dataset:zeek.dce_rpc",
+       "time_range_minutes": 2880,
+       "max_results": 10
+      }
+     }
+    ],
+    [
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     },
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "escalate_to_case",
+     "title": "Kerberos ticket attack from {src_name}",
+     "rationale": "{src_name} asked for a service ticket with a weak cipher."
+    }
+   ]
+  },
+  "ATTACK::Execution_Service_Creation": {
+   "verdict": "needs_more_info",
+   "confidence": 0.5,
+   "summary": "{src_name} created a service on {dst_name} over SMB. The IT team works on {src_name}, and the pair has traffic on {pair.distinct_days:day|days}. {calls.none}The grid holds no record of the service name or of the program. Ask the IT team for the change ticket of this service.",
+   "resolve": "The name of the service and the name of its program would settle it. The grid holds no record of them, so read the list of services on {dst_name}. A change ticket of the IT team would make it a false positive. A service that nobody of the IT team knows would make it a true positive.",
+   "cite": [
+    "alert"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "calls",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND (event.dataset:zeek.dce_rpc OR event.dataset:zeek.smb_files)",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ]
+  },
+  "SOC-AI ANALYTIC Long Connection Asymmetric Bytes First-Seen FQDN": {
+   "verdict": "true_positive",
+   "confidence": 0.81,
+   "impact": "unknown",
+   "summary": "{src_name} sent data to {dst} in a long connection, and the analytic reports far more bytes out than in. A connection record shows a duration of {flows.zeek.conn.duration:second|seconds}. {pair.first}The first traffic of this pair came less than one day before this alert, so the nightly backup job does not explain it. The account {logon.user.name} logged on to {src_name} around the same time. Treat this as data theft, and ask the owner of the account.",
+   "cite": [
+    "alert",
+    "flows",
+    "logon"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "flows",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND destination.ip:{dst} AND event.dataset:zeek.conn",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "logon",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "host.ip:{src} AND event.dataset:system.auth AND user.name:it-admin-07",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     }
+    ],
+    [
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     },
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ],
+   "actions": [
+    {
+     "tool_name": "escalate_to_case",
+     "title": "Data from {src_name} to {dst}",
+     "rationale": "{src_name} sent data to an outside address that it never used before."
+    }
+   ]
+  },
+  "SOC-AI ANALYTIC DNS TXT Query With Long Random Label": {
+   "verdict": "needs_more_info",
+   "confidence": 0.55,
+   "summary": "{src_name} asked {dst_name} for the TXT record of a name with a long random label. The name is {lookup.dns.query.name}. A program can hide data in such a name and in the answer. The answer has the code {lookup.dns.response.code_name}, so the name exists. The grid holds {texts.total:TXT lookup|TXT lookups} of {src_name} in the window of 7 days. A data channel needs many of them, so the records do not settle the verdict. Collect the process that opened port {src_port} on {src_name}.",
+   "resolve": "The name of the process that opened port {src_port} on {src_name} would settle it. The grid holds one TXT lookup of {src_name}, and a data channel needs many of them. More lookups with long random names would make it a true positive. A known program that sends such lookups would make it a false positive.",
+   "cite": [
+    "alert",
+    "lookup"
+   ],
+   "turns": [
+    [
+     {
+      "label": "alert",
+      "tool": "t_get_event_raw",
+      "args": {
+       "event_id": "{alert}"
+      }
+     },
+     {
+      "label": "fired",
+      "tool": "t_rule_prevalence",
+      "args": {
+       "rule_name": "{rule}"
+      }
+     }
+    ],
+    [
+     {
+      "label": "lookup",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND source.port:{src_port} AND event.dataset:zeek.dns",
+       "time_range_minutes": 1440,
+       "max_results": 10
+      }
+     },
+     {
+      "label": "texts",
+      "tool": "t_query_events_oql",
+      "args": {
+       "query": "source.ip:{src} AND event.dataset:zeek.dns AND dns.query.type_name:TXT",
+       "time_range_minutes": 10080,
+       "max_results": 10
+      }
+     }
+    ],
+    [
+     {
+      "label": "pair",
+      "tool": "t_prevalence",
+      "args": {
+       "ip": "{src}",
+       "peer_ip": "{dst}"
+      }
+     },
+     {
+      "label": "role",
+      "tool": "t_host_dossier",
+      "args": {
+       "ip": "{src}"
+      }
+     }
+    ]
+   ]
+  }
+ }
+}

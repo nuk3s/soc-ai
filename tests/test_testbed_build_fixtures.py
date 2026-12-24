@@ -181,3 +181,13 @@ def test_an_output_in_a_missing_folder_gives_one_error_line(tmp_path: Path) -> N
 
     assert result.returncode == 1
     assert result.stderr == f"ERROR: {out}: the write failed (FileNotFoundError)\n"
+
+
+def test_the_build_knows_each_section_of_the_sample_data(tmp_path: Path) -> None:
+    """A new section goes to the grid of the testbed, or the build names it as demo data."""
+    sample = REPO / "soc_ai" / "demo" / "fixtures.json"
+    done = _join(tmp_path / "out.json", sample)
+    assert (done.returncode, done.stderr) == (0, "")
+    # The control: a section that the build does not know.
+    odd = _file(tmp_path / "odd.json", documents=[], planted=1)
+    assert "not carried: planted" in _join(tmp_path / "out.json", odd).stderr

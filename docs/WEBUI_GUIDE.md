@@ -438,8 +438,9 @@ No tour starts by itself. The help menu opens each tour. On the first visit, the
 shows the first-visit card.
 
 - The card states what soc-ai does and what the model may do. It links to the list of the
-  automatic writes. In the demo, the card also states that the data is sample data and that
-  actions are off.
+  automatic writes. In the demo, the card also states that the data is sample data. In the demo
+  with private copies, it states that an action changes only the copy of the visitor. In the
+  replay demo, it states that actions are off.
 - The card has one button. In the demo, "See an example attack" opens a campaign. Outside the
   demo, "Close" closes the card. Escape closes the card in both cases.
 - A click or a tap on the dim area closes the card and stays on the page.
@@ -874,7 +875,7 @@ row reads the count again when the pointer or the focus comes to the rule
 button 15 seconds or more after the last read. The press sends the count of the
 label. When the alerts of the rule changed after the count, the press writes
 nothing, the row states it, and the button states the new count. An action
-that cannot write, such as each action of the read-only demo, reads no count.
+that cannot write, such as an action that the demo does not support, reads no count.
 Its rule button reads "Acknowledge rule", takes no press and states the reason
 in its hover. A rule with one alert shows "Acknowledge this alert" only. "Dismiss" writes on one
 press, because the receipt of the row holds the undo. A row of a campaign or
@@ -1303,7 +1304,8 @@ investigation of the alert does not remove the analyst verdict. The page of each
 investigation of the alert names the analyst verdict and links the investigation
 that holds the analyst verdict. An Alerts row names the analyst verdict beside the
 verdict badge. **Re-run** and **Investigate again with these questions** start a new investigation, and
-the new investigation can reach another verdict. Each asks first when an analyst
+the new investigation can reach another verdict. The page shows **Investigate again with these
+questions** only when the verdict is Needs more info or Inconclusive. Each asks first when an analyst
 verdict stands on the alert. The bulk **Re-investigate** of this list skips such
 an alert and names the reason. soc-ai does not acknowledge an alert that an
 analyst set to true positive. A recommended action that disagrees with the

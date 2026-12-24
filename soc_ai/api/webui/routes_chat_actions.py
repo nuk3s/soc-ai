@@ -43,6 +43,7 @@ from soc_ai.api.webui._shared import router
 from soc_ai.audit.origin import CHAT_ORIGIN
 from soc_ai.demo.guard import DEMO_READ_ONLY_HINT, is_demo
 from soc_ai.store import action_proposals
+from soc_ai.store.identity import store_key
 from soc_ai.store.models import ActionProposal, BulkPress
 from soc_ai.webui import bulk_verbs
 from soc_ai.webui.bulk_handlers.campaign import CAMPAIGN_REASONS_OPTION
@@ -175,20 +176,28 @@ _WARNING_SENTENCES = frozenset(
 # the requests that hold each. A card that reads claimed and is not here lost
 # its work on a restart. The bulk engine keeps the same rule for a press
 # (bulk_verbs.read_press). A count, so a second press that loses the claim
-# does not end the hold of the first.
-_RUNNING: dict[int, int] = {}
+# does not end the hold of the first. The key is the store and the proposal id,
+# because two stores can hold proposals with equal ids.
+_RunKey = tuple[str, int]
+_RUNNING: dict[_RunKey, int] = {}
 
 
-def _hold(proposal_id: int) -> None:
-    _RUNNING[proposal_id] = _RUNNING.get(proposal_id, 0) + 1
+async def _run_key(request: Request, proposal_id: int) -> _RunKey:
+    """The key of a proposal in :data:`_RUNNING`. Does no query."""
+    async with request.app.state.db_sessionmaker() as db:
+        return store_key(db), proposal_id
 
 
-def _release(proposal_id: int) -> None:
-    left = _RUNNING.get(proposal_id, 0) - 1
+def _hold(key: _RunKey) -> None:
+    _RUNNING[key] = _RUNNING.get(key, 0) + 1
+
+
+def _release(key: _RunKey) -> None:
+    left = _RUNNING.get(key, 0) - 1
     if left > 0:
-        _RUNNING[proposal_id] = left
+        _RUNNING[key] = left
     else:
-        _RUNNING.pop(proposal_id, None)
+        _RUNNING.pop(key, None)
 
 
 # A bulk card that reads claimed and has no press row after this time lost its
@@ -879,7 +888,7 @@ async def _settle_calls(request: Request, row: ActionProposal) -> ActionProposal
     lost its undo: the card takes back the state of its press, and the undo
     try is kept with the cause ``restart``.
     """
-    if row.state != "claimed" or row.id in _RUNNING:
+    if row.state != "claimed" or await _run_key(request, row.id) in _RUNNING:
         return row
     result = _result(row)
     if "results" in result:
@@ -1363,11 +1372,12 @@ async def _confirm_calls(
                 "count_changed",
                 _HINT_GREW.format(now=now.count, then=int(row.target_count or 0)),
             )
-    _hold(row.id)
+    key = await _run_key(request, row.id)
+    _hold(key)
     try:
         return await _claim_and_press(request, caller, row, action, body, frozen)
     finally:
-        _release(row.id)
+        _release(key)
 
 
 async def _claim_and_press(
@@ -1480,11 +1490,12 @@ async def undo_chat_action(request: Request, proposal_id: StoreInt) -> Any:
 async def _undo_calls(
     request: Request, caller: Caller, row: ActionProposal, action: ChatAction, undo: ChatAction
 ) -> Any:
-    _hold(row.id)
+    key = await _run_key(request, row.id)
+    _hold(key)
     try:
         return await _undo_landed(request, caller, row, action, undo)
     finally:
-        _release(row.id)
+        _release(key)
 
 
 async def _undo_landed(

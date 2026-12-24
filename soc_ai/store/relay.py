@@ -41,6 +41,15 @@ _NOT_INTERNAL = (
 )
 
 
+def is_documentation(value: Any) -> bool:
+    """True for an address of a documentation or benchmark range."""
+    try:
+        addr = ipaddress.ip_address(str(value or "").strip())
+    except ValueError:
+        return False
+    return any(addr in net for net in _NOT_INTERNAL if addr.version == net.version)
+
+
 def is_internal(value: Any) -> bool:
     """True for a private unicast address that is no documentation address.
 
@@ -54,7 +63,7 @@ def is_internal(value: Any) -> bool:
         addr = ipaddress.ip_address(text)
     except ValueError:
         return False
-    if any(addr in net for net in _NOT_INTERNAL if addr.version == net.version):
+    if is_documentation(text):
         return False
     return bool(
         addr.is_private

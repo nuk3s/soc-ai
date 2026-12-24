@@ -40,6 +40,8 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from soc_ai.demo.guard import assert_ambient_egress_allowed
+
 
 @dataclass
 class OracleResponse:
@@ -87,7 +89,10 @@ def call_oracle(
     the input cost. LiteLLM passes the hint through to the upstream
     model. Pass ``arch_context=None`` for the meta-analysis path, which
     doesn't need the agent's verbatim prompts in context.
+
+    Raises ``DemoEgressBlocked`` while the demo flag is on, before a client exists.
     """
+    assert_ambient_egress_allowed("oracle")
     import httpx  # noqa: PLC0415 - lazy import keeps soc-ai's hot path light
 
     url = str(base_url).rstrip("/") + "/v1/chat/completions"

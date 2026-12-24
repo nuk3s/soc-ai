@@ -470,18 +470,18 @@ An install made by `./setup.sh --prebuilt` runs the published image from GHCR. T
 to that command only. Thus `SOC_AI_IMAGE_TAG=1.6.1 docker compose pull soc-ai && docker
 compose up -d` pulls 1.6.1, but it starts the release of the pin in `.env` again.
 
-Do these steps in this order. The commands use 1.6.2 as the example of a new release.
+Do these steps in this order. The commands use 1.6.3 as the example of a new release.
 
 1. Check the data directory and make a backup, as the section [Update](#update) says.
 2. Run `git pull`. A new compose file can add a volume.
 3. Set the new release in `.env`, and read the line again:
 
     ```bash
-    sed -i 's/^SOC_AI_IMAGE_TAG=.*/SOC_AI_IMAGE_TAG=1.6.2/' .env
+    sed -i 's/^SOC_AI_IMAGE_TAG=.*/SOC_AI_IMAGE_TAG=1.6.3/' .env
     grep '^SOC_AI_IMAGE_TAG=' .env
     ```
 
-    If `.env` has no `SOC_AI_IMAGE_TAG` line, add the line `SOC_AI_IMAGE_TAG=1.6.2`.
+    If `.env` has no `SOC_AI_IMAGE_TAG` line, add the line `SOC_AI_IMAGE_TAG=1.6.3`.
 
 4. Pull the image and start the container:
 
@@ -498,7 +498,7 @@ Do these steps in this order. The commands use 1.6.2 as the example of a new rel
     docker compose exec soc-ai python -m soc_ai doctor
     ```
 
-    The image tag and the `version` field of `/healthz` show 1.6.2. If they show the old
+    The image tag and the `version` field of `/healthz` show 1.6.3. If they show the old
     release, step 3 did not change `.env`.
 
 ### Backup and restore

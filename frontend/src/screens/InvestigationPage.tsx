@@ -3,7 +3,7 @@ import { ChevronLeft, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { cancelHunt, deleteInvestigation, getInvestigation, isNotFound } from '../lib/api';
-import { useDemo } from '../lib/demo';
+import { demoRefusal, useActionsClosed } from '../lib/demo';
 import { useToast } from '../lib/toast';
 import { useAsync } from '../lib/useAsync';
 import { useChatActionRefresh } from '../lib/chatActions';
@@ -131,7 +131,7 @@ export function InvestigationPage() {
   // The cancel of an investigation in progress or stuck. Only the Alerts
   // drawer passed it, so a hung investigation opened from Needs you or a
   // link had no stop on its own page (skeptic round 4).
-  const demo = useDemo();
+  const noCancel = useActionsClosed();
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
   const [delErr, setDelErr] = useState('');
@@ -221,7 +221,7 @@ export function InvestigationPage() {
           on every object page and on the skeleton of the page: the h1
           stands at one y before and after the load (review 2026-12-06,
           shell-w2). */}
-      <div data-tour="investigation-header" className="mx-auto mb-3 flex min-h-5 max-w-workstation items-center gap-3">
+      <div data-tour="investigation-header" className="mx-auto mb-3 flex min-h-5 max-w-workstation flex-wrap items-center gap-x-3 gap-y-1">
         <Link
           to={backTo}
           // The link means Back: the list opens at the place that the
@@ -337,13 +337,15 @@ export function InvestigationPage() {
           menuItems={deleteItems}
           menuReplace={deleteConfirm}
           onCancelRun={
-            inv.status === 'investigating' && !demo
+            inv.status === 'investigating' && !noCancel
               ? () => {
                   const runId = inv.id;
                   setCancellingId(runId);
                   void cancelHunt(runId)
                     .then(() => refresh())
-                    .catch(() => toast({ message: 'soc-ai could not cancel the investigation.', tone: 'danger' }))
+                    .catch((e: unknown) =>
+                      toast({ message: demoRefusal(e) ?? 'soc-ai could not cancel the investigation.', tone: 'danger' }),
+                    )
                     .finally(() => setCancellingId((cur) => (cur === runId ? null : cur)));
                 }
               : undefined

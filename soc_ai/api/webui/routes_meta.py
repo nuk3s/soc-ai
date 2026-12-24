@@ -56,7 +56,7 @@ from soc_ai.campaigns import case as campaign_case
 from soc_ai.campaigns import decisions as campaign_decisions
 from soc_ai.campaigns import service as campaign_svc
 from soc_ai.config import Settings
-from soc_ai.demo.guard import is_demo
+from soc_ai.demo.guard import actions_closed, interactive, is_demo
 from soc_ai.doctor import CheckResult, run_doctor
 from soc_ai.hunting.outcome import FindingVerdicts
 from soc_ai.notify import hunt_outcome_tone
@@ -3675,7 +3675,7 @@ async def _investigation_items(
     waiting = await waiting_actions_by_run(
         db,
         [inv for inv in rows if inv.id in pending],
-        demo=is_demo(request.app.state.settings),
+        demo=actions_closed(request.app.state.settings),
         state=request.app.state,
     )
     severities = await ny_facts.run_severities(db, [inv.id for inv in rows])
@@ -5291,12 +5291,17 @@ def _audit_component(state: Any, settings: Settings) -> dict[str, Any] | None:
     from soc_ai.audit.write_health import AuditWriteHealth  # noqa: PLC0415 - lazy
 
     if is_demo(settings):
-        # The demo replays fixtures and has no grid to write to. Its failed
-        # writes are the demo working as designed, like the other legs.
+        # The demo has no real grid to write to. A failed write there is the
+        # demo working as designed, like the other legs. The fake grid of the
+        # interactive demo keeps the records in the view of the copy.
         return {
             "ok": True,
             "state": "ok",
-            "detail": "This is the demo. soc-ai writes no audit record to a grid.",
+            "detail": (
+                "This is the demo. The audit records of your actions stay in your copy."
+                if interactive(settings)
+                else "This is the demo. soc-ai writes no audit record to a grid."
+            ),
         }
     record = getattr(getattr(state, "audit", None), "write_health", None)
     if not isinstance(record, AuditWriteHealth):

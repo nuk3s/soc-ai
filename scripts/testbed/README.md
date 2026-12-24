@@ -241,8 +241,8 @@ seconds, so use a delay of 90 seconds or less for a chat.
 ### Recordings
 
 The recordings are the investigations of the public demo, in `soc_ai/demo/fixtures.json`. The start
-command loads the 114 alerts and the 63 other records of that file into the fake grid. Of these
-alerts, 27 have a recording. Set the time range of the Alerts page to 30d to see them. One of them
+command loads the 114 alerts and the 1,199 other records of that file into the fake grid. Of these
+alerts, 34 have a recording. Set the time range of the Alerts page to 30d to see them. One of them
 is 34 days old, so it needs a custom range. Some examples:
 
 | Rule of the alert | Alert id | Recorded tool calls | Recorded verdict |
@@ -250,7 +250,7 @@ is 34 days old, so it needs a custom range. Some examples:
 | ET MALWARE Possible Cobalt Strike Beacon (GET) | `9F4kTp8BwxVkvmc70zZ9` | 3 | true positive |
 | ET MALWARE Quasar RAT CnC Checkin | `9N6cTp8BwxVkvmc70vrs` | 16 | true positive |
 | ET INFO External IP Lookup Domain (ipify .org) in DNS Lookup | `giGnNJ8BHgFdQVgfxbFA` | 18 | false positive |
-| SOC-AI ANALYTIC Long Connection Asymmetric Bytes | `O9oxTp8BwxVkvmc71EWd` | 19 | needs more info |
+| SOC-AI ANALYTIC Long Connection Asymmetric Bytes First-Seen FQDN | `O9oxTp8BwxVkvmc71EWd` | 19 | needs more info |
 
 The model makes the recorded tool calls in the recorded order, and then it gives the recorded report.
 soc-ai does not load each read tool at the start. Before the first call of such a tool, the model makes
@@ -268,18 +268,19 @@ out:
 The tools read the fake grid at that moment, so a result can differ from the recorded result.
 
 soc-ai checks the report with its evidence gates, so the stored verdict can differ from the recorded
-verdict. In a check of release 1.6.2, 23 of the 27 alerts kept the recorded verdict. The other four
-ended with "needs more info", because a gate lowered the verdict:
+verdict. In a check of this sample data, one copy investigated each alert with a recording, from the
+newest alert to the oldest. Then 31 of the 34 alerts kept the recorded verdict. The other three ended
+with "needs more info", because a gate lowered the verdict:
 
 | Alert id | Recorded verdict | When the verdict changes |
 |---|---|---|
-| `5yePpRXR01bekZLrFVtN` | true positive | Each time. |
 | `BrFAqUE5xphNCjf3as4J` | true positive | Each time. |
 | `KP8NUInJQOwf0XzOJxHY` | true positive | Each time. Its only call is `t_beacon_profile`. |
-| `GhvZ9SLmlg8eboJf5JiD` | false positive | After the investigation of `58W3S3EilqR1AgyhmOM1`, which is a true positive. |
+| `GhvZ9SLmlg8eboJf5JiD` | false positive | After the investigation of `4N6cTp8BwxVkvmc70vqu`, a true positive on the same network session. |
 
-An earlier investigation of the same session can change a verdict, so the order of the investigations
-matters. For an exact test, start a new copy.
+An earlier investigation of the same network session can change a verdict, so the order of the
+investigations matters. From the oldest alert to the newest, 32 of the 34 alerts kept the recorded
+verdict. For an exact test, start a new copy.
 
 An entry of the script file wins over a recording. A hunt, a chat and the Oracle have no recording.
 
@@ -503,7 +504,7 @@ On the testbed, the report always names some changed settings, because the start
 
 ## Build under test
 
-This guide describes release 1.6.2. The item "Copy test report" gives the version and the commit of
+This guide describes release 1.6.3. The item "Copy test report" gives the version and the commit of
 the copy. Use that commit in a report.
 
 The table lists each change of a setting, a default, and a migration since release 1.6.1. No other
@@ -512,6 +513,8 @@ setting has a new default, and no setting is gone.
 | Type | Name | Before | Now |
 |---|---|---|---|
 | Setting | `SOC_AI_DEMO_PEER_CHECK` | None | New, `true`. The public demo logs the first 5 different pairs of socket peer and `X-Forwarded-For` after each start. Only the demo reads it. |
+| Setting | `SOC_AI_DEMO_COPIES` | None | New in 1.6.3, `0`. The number of private copies of the public demo. Only the demo uses it. |
+| Setting | `SOC_AI_DEMO_PUBLIC_ORIGIN` | None | New in 1.6.3, empty. The address of the public demo in the browser. Only the demo uses it. |
 | Setting | `CHAT_ACTIONS_ENABLED` | None | New, `true`. The chat can propose a change on a card, and a person presses the card. With `false`, the chat shows no card. |
 | Setting | `LITELLM_BASE_URL` | soc-ai used the value as written | soc-ai drops one trailing `/v1` from the value, because it adds `/v1` to each call. |
 | Setting | `INVESTIGATION_REAPER_MINUTES` | `30` | `30`. When `INVESTIGATION_RUN_TIMEOUT_S` is longer, soc-ai waits for that limit plus 5 minutes before it marks an investigation as failed. |
@@ -539,4 +542,5 @@ These five changes have no setting:
 - The time range of an acknowledge covers the hour when the clocks go back.
 - A first-visit card replaces the automatic tours.
 
-The [release note](../../docs/releases/1.6.2.md) describes the other changes of the release.
+The [1.6.2 release note](../../docs/releases/1.6.2.md) and the
+[1.6.3 release note](../../docs/releases/1.6.3.md) describe the other changes.

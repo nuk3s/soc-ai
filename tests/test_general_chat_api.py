@@ -295,7 +295,8 @@ def test_demo_answers_the_turn_without_writing_a_row(demo_client: TestClient) ->
     assert body["messages"][0]["text"] == "what datasets do I have?"
     # A suggested question of the page has a recorded sample answer (cloud
     # review 1, D3).
-    assert body["messages"][1]["text"].startswith(SAMPLE_LEAD + " The grid of this demo holds")
+    lead = f"{SAMPLE_LEAD} The sample records of this demo hold "
+    assert body["messages"][1]["text"].startswith(lead)
     assert body["pending"] is False
     # No background turn: a spawned turn would build the model the egress guard
     # refuses, and would need a stored row to write its answer into.
