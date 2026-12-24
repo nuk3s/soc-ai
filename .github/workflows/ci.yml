@@ -125,7 +125,9 @@ jobs:
   frontend:
     name: frontend typecheck + test + build
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The two test steps took 19 to 22 minutes on the 1.6.2 runs. A limit of 20
+    # minutes cancelled the job of the release run.
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: frontend
